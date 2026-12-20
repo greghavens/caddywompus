@@ -1,0 +1,12 @@
+[package]
+name = "cw-nurbs"
+description = "NURBS curves and surfaces: basis functions, evaluation and knot operations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+
+[lints]
+workspace = true

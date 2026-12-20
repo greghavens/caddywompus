@@ -1,0 +1,38 @@
+# caddywompus: goals
+
+caddywompus is an open-source CAD/CAM/CAE/PCB suite for Linux that provides **everything
+Autodesk Fusion does except its cloud features**, in one codebase, with the user **owning their
+own files on their own PC**.
+
+## Scope
+
+- **In scope: all local functionality.** Design, sketching, features, assemblies and joints,
+  surfaces, T-splines and mesh, sheet metal, drawings, rendering and animation, simulation, CAM
+  and additive manufacturing, electronics, file import and export, scripting and add-ins. Designs
+  are built, saved, exported and rendered locally.
+- **Out of scope: cloud features.** Anything that needs Autodesk's servers is not part of
+  caddywompus: cloud storage, sync, sharing and data management, sign-in, licensing,
+  entitlements and credits, telemetry, and features computed on Autodesk's servers (such as
+  generative design, cloud simulation solves and cloud rendering).
+- **Local files.** Where Fusion would save something to its cloud as part of a local workflow,
+  caddywompus saves it to local files the user owns.
+- **Compatibility.** Same inputs give the same outputs as Fusion. This is proven by black-box
+  differential testing: the same operations run in caddywompus and in Fusion, and the results
+  are compared under defined rules per kind of output (exact bytes, geometric tolerance, G-code,
+  images).
+
+## Implementation
+
+- **Rust, for performance.** Compatibility constrains outputs, not algorithms: caddywompus may
+  use different and faster algorithms, data structures and parallelism wherever the outputs
+  still match.
+- **Assembler where it is the only way** to reach the performance a component needs (for
+  example SIMD hot loops in the geometry kernel, meshers, toolpath or solver inner loops). It
+  sits behind a safe Rust interface, keeps a portable reference path for testing, and is
+  justified by a benchmark.
+
+## Clean-room rule
+
+The repository never contains Autodesk code, text, assets or reverse-engineering material.
+caddywompus is written from an understanding of how Fusion behaves, never by translating its
+implementation.

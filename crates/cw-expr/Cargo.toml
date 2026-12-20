@@ -1,0 +1,12 @@
+[package]
+name = "cw-expr"
+description = "Parameter expression language: parsing and evaluation with units."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-units = { path = "../cw-units" }
+
+[lints]
+workspace = true

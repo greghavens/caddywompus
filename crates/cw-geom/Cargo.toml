@@ -1,0 +1,13 @@
+[package]
+name = "cw-geom"
+description = "Analytic curves and surfaces with evaluators."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+cw-nurbs = { path = "../cw-nurbs" }
+
+[lints]
+workspace = true
