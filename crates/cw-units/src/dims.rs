@@ -95,41 +95,74 @@ impl Dimensions {
 
 /// The quantity (unit family) a simple unit measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(missing_docs)]
 pub enum Quantity {
+    /// Length.
     Length,
+    /// Mass.
     Mass,
+    /// Time.
     Time,
+    /// Angle.
     Angle,
+    /// Temperature.
     Temperature,
+    /// Current.
     Current,
+    /// Substance.
     Substance,
+    /// Luminosity.
     Luminosity,
+    /// Currency.
     Currency,
+    /// Percentage.
     Percentage,
+    /// Pieces.
     Pieces,
+    /// Area.
     Area,
+    /// Volume.
     Volume,
+    /// Speed.
     Speed,
+    /// Angular velocity.
     AngularVelocity,
+    /// Flow rate.
     FlowRate,
+    /// Force.
     Force,
+    /// Pressure.
     Pressure,
+    /// Energy.
     Energy,
+    /// Power.
     Power,
+    /// Viscosity.
     Viscosity,
+    /// Frequency.
     Frequency,
+    /// Charge.
     Charge,
+    /// Capacitance.
     Capacitance,
+    /// Conductance.
     Conductance,
+    /// Resistance.
     Resistance,
+    /// Electromotive force.
     ElectromotiveForce,
+    /// Inductance.
     Inductance,
+    /// Magnetic flux.
     MagneticFlux,
+    /// Magnetic field.
     MagneticField,
+    /// Magnetizing field.
     MagnetizingField,
+    /// Luminous flux.
     LuminousFlux,
+    /// Illuminance.
     Illuminance,
+    /// Solid angle.
     SolidAngle,
 }
 

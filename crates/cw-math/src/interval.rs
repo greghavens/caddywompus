@@ -14,7 +14,10 @@ pub struct Interval {
 
 impl Interval {
     /// The interval `(-∞, +∞)`.
-    pub const UNBOUNDED: Interval = Interval { start: f64::NEG_INFINITY, end: f64::INFINITY };
+    pub const UNBOUNDED: Interval = Interval {
+        start: f64::NEG_INFINITY,
+        end: f64::INFINITY,
+    };
 
     /// Creates `[start, end]` as given (no reordering).
     #[inline]

@@ -12,8 +12,8 @@ use cw_math::eval::{
     iso_direction_from_flag,
 };
 use cw_math::{
-    BoundingBox2, BoundingBox3, MathError, Matrix3, Matrix4, OrientedBoundingBox3, Point2, Point3, Tolerance, Vector2,
-    Vector3,
+    BoundingBox2, BoundingBox3, MathError, Matrix3, Matrix4, OrientedBoundingBox3, Point2, Point3,
+    Tolerance, Vector2, Vector3,
 };
 
 const WHY: &str = "needs differential confirmation";
@@ -49,8 +49,13 @@ fn matrix_transform_by_order() {
     // Fusion: T = translation (1,0,0), R = rotation 90° about Z; T.transformBy(R); transform the
     // origin. "Apply T, then R" gives (0,1,0); the other order gives (1,0,0).
     let mut m = Matrix4::from_translation(Vector3::X);
-    m.transform_by(&Matrix4::rotation(std::f64::consts::FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap());
-    assert!(m.transform_point(Point3::ORIGIN).is_equal_to(Point3::new(0.0, 1.0, 0.0)));
+    m.transform_by(
+        &Matrix4::rotation(std::f64::consts::FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap(),
+    );
+    assert!(
+        m.transform_point(Point3::ORIGIN)
+            .is_equal_to(Point3::new(0.0, 1.0, 0.0))
+    );
 }
 
 #[test]
@@ -69,8 +74,14 @@ fn matrix_array_layout() {
 fn matrix_cell_out_of_range() {
     // Fusion: getCell(4, 0) / setCell(-1, 0, 1) on Matrix3D and getCell(3, 0) on Matrix2D:
     // record return value and getLastError.
-    assert!(matches!(Matrix4::IDENTITY.get_cell(4, 0), Err(MathError::IndexOutOfRange { .. })));
-    assert!(matches!(Matrix3::IDENTITY.get_cell(3, 0), Err(MathError::IndexOutOfRange { .. })));
+    assert!(matches!(
+        Matrix4::IDENTITY.get_cell(4, 0),
+        Err(MathError::IndexOutOfRange { .. })
+    ));
+    assert!(matches!(
+        Matrix3::IDENTITY.get_cell(3, 0),
+        Err(MathError::IndexOutOfRange { .. })
+    ));
 }
 
 #[test]
@@ -95,7 +106,10 @@ fn matrix_singular_threshold() {
     };
     assert!(diag(1e-3).inverse().is_ok());
     assert!(diag(1e-4).inverse().is_err());
-    assert_eq!(Matrix3::from_rows([[0.0; 3]; 3]).inverse(), Err(MathError::SingularMatrix));
+    assert_eq!(
+        Matrix3::from_rows([[0.0; 3]; 3]).inverse(),
+        Err(MathError::SingularMatrix)
+    );
 }
 
 #[test]
@@ -104,7 +118,12 @@ fn non_orthogonal_coordinate_systems() {
     // Fusion: setWithCoordinateSystem with x=(1,0,0), y=(1,1,0), z=(0,0,2); read back with
     // getAsCoordinateSystem and asArray. Then setToAlignCoordinateSystems with the same "from"
     // frame to the world frame and transform (1,1,0).
-    let m = Matrix4::from_coordinate_system(Point3::ORIGIN, Vector3::X, Vector3::new(1.0, 1.0, 0.0), Vector3::Z * 2.0);
+    let m = Matrix4::from_coordinate_system(
+        Point3::ORIGIN,
+        Vector3::X,
+        Vector3::new(1.0, 1.0, 0.0),
+        Vector3::Z * 2.0,
+    );
     assert_eq!(m.get_as_coordinate_system().2, Vector3::new(1.0, 1.0, 0.0));
     let a = Matrix4::align_coordinate_systems(
         Point3::ORIGIN,
@@ -117,7 +136,10 @@ fn non_orthogonal_coordinate_systems() {
         Vector3::Z,
     )
     .unwrap();
-    assert!(a.transform_point(Point3::new(1.0, 1.0, 0.0)).is_equal_to(Point3::new(0.0, 1.0, 0.0)));
+    assert!(
+        a.transform_point(Point3::new(1.0, 1.0, 0.0))
+            .is_equal_to(Point3::new(0.0, 1.0, 0.0))
+    );
 }
 
 #[test]
@@ -127,14 +149,20 @@ fn matrix2d_rotate_to_sign() {
     // Also setToRotateTo((0,0), (1,0)): record result and getLastError.
     let m = Matrix3::rotate_to(Vector2::X, -Vector2::Y);
     assert!(m.transform_vector(Vector2::X).is_equal_to(-Vector2::Y));
-    assert_eq!(Matrix3::rotate_to(Vector2::ZERO, Vector2::X), Matrix3::IDENTITY);
+    assert_eq!(
+        Matrix3::rotate_to(Vector2::ZERO, Vector2::X),
+        Matrix3::IDENTITY
+    );
 }
 
 #[test]
 #[ignore = "needs differential confirmation"]
 fn rotation_with_zero_axis() {
     // Fusion: Matrix3D.setToRotation(1.0, Vector3D(0,0,0), origin): record result.
-    assert_eq!(Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN), Err(MathError::InvalidArgument("axis")));
+    assert_eq!(
+        Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN),
+        Err(MathError::InvalidArgument("axis"))
+    );
 }
 
 #[test]
@@ -146,7 +174,10 @@ fn rotate_to_fallback_uses_unnormalised_from() {
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();
-    assert!(m.is_equal_to_with(&Matrix4::rotation_about_unit_axis(std::f64::consts::PI, axis), Tolerance::new(0.0, 1e-15)));
+    assert!(m.is_equal_to_with(
+        &Matrix4::rotation_about_unit_axis(std::f64::consts::PI, axis),
+        Tolerance::new(0.0, 1e-15)
+    ));
 }
 
 #[test]
@@ -179,10 +210,16 @@ fn bounding_box_corner_order() {
     // Fusion: BoundingBox3D.create((1,0,5), (0,1,2)); read minPoint/maxPoint. Then set
     // minPoint to (2,0,0) and read both again.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
-    assert_eq!((b.min, b.max), (Point3::new(0.0, 0.0, 2.0), Point3::new(1.0, 1.0, 5.0)));
+    assert_eq!(
+        (b.min, b.max),
+        (Point3::new(0.0, 0.0, 2.0), Point3::new(1.0, 1.0, 5.0))
+    );
     let mut c = BoundingBox2::new(Point2::ORIGIN, Point2::new(1.0, 1.0));
     c.set_min_point(Point2::new(2.0, 0.0));
-    assert_eq!((c.min, c.max), (Point2::new(1.0, 0.0), Point2::new(2.0, 1.0)));
+    assert_eq!(
+        (c.min, c.max),
+        (Point2::new(1.0, 0.0), Point2::new(2.0, 1.0))
+    );
 }
 
 #[test]
@@ -193,8 +230,14 @@ fn bounding_box_3d_boundaries() {
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
-    assert!(b.intersects(&BoundingBox3::new(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0))));
-    assert!(!b.intersects(&BoundingBox3::new(Point3::new(1.0 + 1e-12, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0))));
+    assert!(b.intersects(&BoundingBox3::new(
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(2.0, 1.0, 1.0)
+    )));
+    assert!(!b.intersects(&BoundingBox3::new(
+        Point3::new(1.0 + 1e-12, 0.0, 0.0),
+        Point3::new(2.0, 1.0, 1.0)
+    )));
 }
 
 #[test]
@@ -206,8 +249,14 @@ fn oriented_box_rules() {
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
-    assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0).is_ok());
-    assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-11, 1.0, 0.0), 1.0, 1.0, 1.0).is_err());
+    assert!(
+        OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0)
+            .is_ok()
+    );
+    assert!(
+        OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-11, 1.0, 0.0), 1.0, 1.0, 1.0)
+            .is_err()
+    );
     let b = OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0).unwrap();
     assert!(b.contains(Point3::new(1.0, 0.0, 0.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -219,7 +268,10 @@ fn projective_point_transform() {
     // Fusion: Matrix3D with cell (3,3) = 2; Point3D(2,4,6).transformBy: divided by w or not.
     let mut m = Matrix4::IDENTITY;
     m.m[3][3] = 2.0;
-    assert_eq!(m.transform_point(Point3::new(2.0, 4.0, 6.0)), Point3::new(1.0, 2.0, 3.0));
+    assert_eq!(
+        m.transform_point(Point3::new(2.0, 4.0, 6.0)),
+        Point3::new(1.0, 2.0, 3.0)
+    );
 }
 
 #[test]
@@ -227,8 +279,14 @@ fn projective_point_transform() {
 fn evaluator_out_of_range_fails() {
     // Fusion: Line3D (0,0,0)-(1,0,0) evaluator: getPointAtParameter(1.5) and (-0.5); fail or
     // extrapolate. Also a batch [0, 2] (all fail, or partial) and an empty batch.
-    let seg = Segment3 { p0: Point3::ORIGIN, p1: Point3::new(1.0, 0.0, 0.0) };
-    assert!(matches!(seg.point_at(1.5), Err(EvalError::ParameterOutOfRange { .. })));
+    let seg = Segment3 {
+        p0: Point3::ORIGIN,
+        p1: Point3::new(1.0, 0.0, 0.0),
+    };
+    assert!(matches!(
+        seg.point_at(1.5),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
     let mut out = [Point3::ORIGIN; 2];
     assert!(seg.points_at(&[0.0, 2.0], &mut out).is_err());
     assert!(seg.points_at(&[], &mut []).is_ok());
@@ -240,13 +298,22 @@ fn tangent_and_curvature_conventions() {
     // Fusion: Circle2D radius 2: getTangent(0) length (1 vs 2), getCurvature(0) direction length
     // and sign; Line2D getCurvature: direction and curvature; a degenerate (zero-length)
     // derivative: result.
-    let c = Circle2 { center: Point2::ORIGIN, radius: 2.0 };
+    let c = Circle2 {
+        center: Point2::ORIGIN,
+        radius: 2.0,
+    };
     assert!((c.tangent(0.0).unwrap().length() - 1.0).abs() < 1e-15);
     let (dir, k) = c.curvature(0.0).unwrap();
     assert!((dir.length() - 1.0).abs() < 1e-15 && (k - 0.5).abs() < 1e-15);
-    let seg = Segment3 { p0: Point3::ORIGIN, p1: Point3::new(1.0, 0.0, 0.0) };
+    let seg = Segment3 {
+        p0: Point3::ORIGIN,
+        p1: Point3::new(1.0, 0.0, 0.0),
+    };
     assert_eq!(seg.curvature(0.5), Ok((Vector3::ZERO, 0.0)));
-    let degenerate = Segment3 { p0: Point3::ORIGIN, p1: Point3::ORIGIN };
+    let degenerate = Segment3 {
+        p0: Point3::ORIGIN,
+        p1: Point3::ORIGIN,
+    };
     assert_eq!(degenerate.tangent(0.5), Err(EvalError::Degenerate));
 }
 
@@ -255,9 +322,16 @@ fn tangent_and_curvature_conventions() {
 fn length_sign_and_overrun() {
     // Fusion: getLengthAtParameter(1, 0) on a curve (negative or positive), and
     // getParameterAtLength running past the end (fail, clamp or extrapolate).
-    let h = Helix3 { radius: 1.0, rise_per_radian: 0.0, turns: 1.0 };
+    let h = Helix3 {
+        radius: 1.0,
+        rise_per_radian: 0.0,
+        turns: 1.0,
+    };
     assert!(h.length_between(1.0, 0.0).unwrap() > 0.0);
-    assert!(matches!(h.parameter_at_length(0.0, 100.0), Err(EvalError::ParameterOutOfRange { .. })));
+    assert!(matches!(
+        h.parameter_at_length(0.0, 100.0),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
 }
 
 #[test]
@@ -265,11 +339,18 @@ fn length_sign_and_overrun() {
 fn strokes_point_counts() {
     // Fusion: Circle2D radius 1 getStrokes(0, 2π, tol) for tol 1e-1..1e-5: compare point counts
     // and coordinates; tolerance 0 accepted or rejected.
-    let c = Circle2 { center: Point2::ORIGIN, radius: 1.0 };
+    let c = Circle2 {
+        center: Point2::ORIGIN,
+        radius: 1.0,
+    };
     let mut pts = Vec::new();
-    c.strokes(0.0, std::f64::consts::TAU, 1e-1, &mut pts).unwrap();
+    c.strokes(0.0, std::f64::consts::TAU, 1e-1, &mut pts)
+        .unwrap();
     assert_eq!(pts.len(), 9);
-    assert_eq!(c.strokes(0.0, 1.0, 0.0, &mut pts), Err(EvalError::InvalidTolerance));
+    assert_eq!(
+        c.strokes(0.0, 1.0, 0.0, &mut pts),
+        Err(EvalError::InvalidTolerance)
+    );
 }
 
 #[test]
@@ -277,7 +358,10 @@ fn strokes_point_counts() {
 fn surface_curvature_sign() {
     // Fusion: Sphere radius 2 evaluator getCurvature at (0.3, 0.4): sign of max/min curvature
     // (+0.5 expected here) and which principal direction is reported first.
-    let s = Sphere { center: Point3::ORIGIN, radius: 2.0 };
+    let s = Sphere {
+        center: Point3::ORIGIN,
+        radius: 2.0,
+    };
     let c = s.curvature(Point2::new(0.3, 0.4)).unwrap();
     assert!((c.max_curvature - 0.5).abs() < 1e-14);
 }
@@ -302,6 +386,9 @@ fn param_anomaly_array_length() {
 #[ignore = "needs differential confirmation"]
 fn area_on_geometry_evaluator() {
     // Fusion: Sphere geometry evaluator area(): fails or returns 4πr².
-    let s = Sphere { center: Point3::ORIGIN, radius: 1.0 };
+    let s = Sphere {
+        center: Point3::ORIGIN,
+        radius: 1.0,
+    };
     assert_eq!(s.area(), Err(EvalError::NotSupported));
 }

@@ -51,7 +51,10 @@ impl Tolerance {
     #[inline]
     #[must_use]
     pub const fn new(equal_point: f64, equal_vector: f64) -> Self {
-        Self { equal_point, equal_vector }
+        Self {
+            equal_point,
+            equal_vector,
+        }
     }
 
     /// Tolerance with the given equal-point value and the default equal-vector value.
@@ -60,7 +63,10 @@ impl Tolerance {
     #[inline]
     #[must_use]
     pub const fn with_equal_point(equal_point: f64) -> Self {
-        Self { equal_point, equal_vector: Self::DEFAULT_EQUAL_VECTOR }
+        Self {
+            equal_point,
+            equal_vector: Self::DEFAULT_EQUAL_VECTOR,
+        }
     }
 }
 
@@ -72,8 +78,27 @@ impl Default for Tolerance {
 }
 
 /// Fusion's documented application point tolerance (cm). Equal to the default
-/// [`kernel::RESABS_DEFAULT`].
+/// [`kernel::RESABS_DEFAULT`]; the live value is [`application_point_tolerance`].
 pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
+
+/// Fusion's `Application.pointTolerance`: the calling thread's current kernel `resabs` (cm).
+///
+/// `1e-6` unless the thread changed it with [`kernel::set_resabs`].
+#[inline]
+#[must_use]
+pub fn application_point_tolerance() -> f64 {
+    kernel::resabs()
+}
+
+/// Fusion's `Application.vectorAngleTolerance`: the current process-wide kernel `resnor`
+/// (radians).
+///
+/// `1e-10` unless changed with [`kernel::set_resnor`].
+#[inline]
+#[must_use]
+pub fn application_vector_angle_tolerance() -> f64 {
+    kernel::resnor()
+}
 
 /// Modelling-kernel tolerances.
 ///
@@ -84,6 +109,7 @@ pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
 /// The squares are computed from the current value (`value * value`).
 pub mod kernel {
     use std::cell::Cell;
+    use std::marker::PhantomData;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Default absolute positional tolerance (cm).
@@ -159,16 +185,23 @@ pub mod kernel {
     }
 
     /// Scope guard that sets this thread's `resabs` and restores the previous value on drop.
+    ///
+    /// The guard cannot be sent to another thread (it is `!Send`), because dropping it there
+    /// would restore the wrong thread's value.
     #[derive(Debug)]
     pub struct ResabsGuard {
         previous: f64,
+        _not_send: PhantomData<*const ()>,
     }
 
     impl ResabsGuard {
         /// Sets this thread's `resabs` to `value` until the guard is dropped.
         #[must_use = "the previous resabs is restored when the guard is dropped"]
         pub fn new(value: f64) -> Self {
-            Self { previous: set_resabs(value) }
+            Self {
+                previous: set_resabs(value),
+                _not_send: PhantomData,
+            }
         }
     }
 
@@ -200,6 +233,13 @@ mod tests {
         assert_eq!(resmch(), 1e-11);
         assert_eq!(RESNOR_DEFAULT, 1e-10);
         assert_eq!(APPLICATION_POINT_TOLERANCE, RESABS_DEFAULT);
+        assert_eq!(application_point_tolerance(), 1e-6);
+    }
+
+    #[test]
+    fn application_point_tolerance_follows_thread_resabs() {
+        let _g = ResabsGuard::new(1e-4);
+        assert_eq!(application_point_tolerance(), 1e-4);
     }
 
     #[test]
@@ -218,6 +258,7 @@ mod tests {
         let old = set_resnor(1e-9);
         assert_eq!(resnor(), 1e-9);
         assert_eq!(resnor_squared(), 1e-9 * 1e-9);
+        assert_eq!(application_vector_angle_tolerance(), 1e-9);
         set_resnor(old);
         assert_eq!(resnor(), old);
     }

@@ -27,7 +27,9 @@ pub enum UnitSpec {
 pub fn resolve_units(s: &str, ctx: Option<&UnitContext>) -> Result<UnitSpec, UnitError> {
     match s {
         INTERNAL_UNITS => Ok(UnitSpec::Internal),
-        DEFAULT_DISTANCE => ctx.map(|c| UnitSpec::Units(c.length)).ok_or(UnitError::NoContext),
+        DEFAULT_DISTANCE => ctx
+            .map(|c| UnitSpec::Units(c.length))
+            .ok_or(UnitError::NoContext),
         _ => parse_unit(s).map(UnitSpec::Units),
     }
 }
@@ -44,7 +46,12 @@ pub struct Conversion {
 
 impl Conversion {
     /// The identity conversion (internal to internal).
-    pub const IDENTITY: Self = Self { from_factor: 1.0, from_offset: 0.0, to_offset: 0.0, to_factor: 1.0 };
+    pub const IDENTITY: Self = Self {
+        from_factor: 1.0,
+        from_offset: 0.0,
+        to_offset: 0.0,
+        to_factor: 1.0,
+    };
 
     /// Prepares a conversion between two units.
     ///
@@ -79,13 +86,21 @@ impl Conversion {
     /// Conversion from a unit to internal units.
     #[must_use]
     pub fn to_internal(from: &ComplexUnit) -> Self {
-        Self { from_factor: from.conversion_factor(), from_offset: from.offset(), ..Self::IDENTITY }
+        Self {
+            from_factor: from.conversion_factor(),
+            from_offset: from.offset(),
+            ..Self::IDENTITY
+        }
     }
 
     /// Conversion from internal units to a unit.
     #[must_use]
     pub fn from_internal(to: &ComplexUnit) -> Self {
-        Self { to_factor: to.conversion_factor(), to_offset: to.offset(), ..Self::IDENTITY }
+        Self {
+            to_factor: to.conversion_factor(),
+            to_offset: to.offset(),
+            ..Self::IDENTITY
+        }
     }
 
     /// Applies the conversion.
@@ -112,7 +127,12 @@ impl Conversion {
 /// Parse errors for either string; [`UnitError::UnitMismatch`] for incompatible dimensions.
 /// The API reports these as [`API_FAILURE_VALUE`](crate::API_FAILURE_VALUE) with an
 /// expression error.
-pub fn convert(value: f64, from: &str, to: &str, ctx: Option<&UnitContext>) -> Result<f64, UnitError> {
+pub fn convert(
+    value: f64,
+    from: &str,
+    to: &str,
+    ctx: Option<&UnitContext>,
+) -> Result<f64, UnitError> {
     let f = resolve_units(from, ctx)?;
     let t = resolve_units(to, ctx)?;
     Ok(Conversion::between(&f, &t)?.apply(value))
@@ -131,7 +151,11 @@ pub fn convert_units(value: f64, from: &ComplexUnit, to: &ComplexUnit) -> Result
 ///
 /// # Errors
 /// [`UnitError::UnitMismatch`] for incompatible dimensions.
-pub fn convert_difference(value: f64, from: &ComplexUnit, to: &ComplexUnit) -> Result<f64, UnitError> {
+pub fn convert_difference(
+    value: f64,
+    from: &ComplexUnit,
+    to: &ComplexUnit,
+) -> Result<f64, UnitError> {
     if !from.is_dimensionally_equivalent(to) {
         return Err(UnitError::UnitMismatch);
     }

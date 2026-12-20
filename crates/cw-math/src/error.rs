@@ -60,7 +60,10 @@ mod tests {
 
     #[test]
     fn messages() {
-        assert_eq!(MathError::InvalidArgument("from").to_string(), "invalid argument from");
+        assert_eq!(
+            MathError::InvalidArgument("from").to_string(),
+            "invalid argument from"
+        );
         assert_eq!(
             MathError::IndexOutOfRange { row: 4, column: 0 }.to_string(),
             "matrix cell (4, 0) is out of range"

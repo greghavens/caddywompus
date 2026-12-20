@@ -41,7 +41,10 @@ impl SurfaceDerivatives {
     #[inline]
     #[must_use]
     pub fn at(point: Point3) -> Self {
-        Self { point, ..Self::default() }
+        Self {
+            point,
+            ..Self::default()
+        }
     }
 }
 
@@ -73,51 +76,50 @@ impl Periodicity {
     }
 }
 
-/// Maximum number of singular parameter values per direction that [`Singularities`] holds.
-pub const MAX_SINGULARITIES: usize = 4;
-
 /// Parameter values in one direction where a surface degenerates (for example the poles of a
-/// sphere, or the apex of a cone). Fixed capacity, no allocation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// sphere, or the apex of a cone). Any number of values is allowed; the empty set
+/// ([`Singularities::NONE`]) does not allocate.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Singularities {
-    values: [f64; MAX_SINGULARITIES],
-    len: usize,
+    values: Vec<f64>,
 }
 
 impl Singularities {
     /// No singularities.
-    pub const NONE: Singularities = Singularities { values: [0.0; MAX_SINGULARITIES], len: 0 };
+    pub const NONE: Singularities = Singularities { values: Vec::new() };
 
-    /// Builds from up to [`MAX_SINGULARITIES`] values.
-    ///
-    /// # Panics
-    /// When more than [`MAX_SINGULARITIES`] values are given.
+    /// Builds from the given values, in the given order.
     #[must_use]
     pub fn new(values: &[f64]) -> Self {
-        assert!(values.len() <= MAX_SINGULARITIES, "too many singular parameter values");
-        let mut s = Self::NONE;
-        s.values[..values.len()].copy_from_slice(values);
-        s.len = values.len();
-        s
+        Self {
+            values: values.to_vec(),
+        }
     }
 
     /// The values.
     #[inline]
     #[must_use]
     pub fn as_slice(&self) -> &[f64] {
-        &self.values[..self.len]
+        &self.values
     }
 
     /// True when there are none.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.values.is_empty()
+    }
+}
+
+impl From<Vec<f64>> for Singularities {
+    #[inline]
+    fn from(values: Vec<f64>) -> Self {
+        Self { values }
     }
 }
 
 /// Parameter-space anomalies of a surface, as Fusion's `getParamAnomaly` reports them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParamAnomaly {
     /// Periodicity in U, if periodic.
     pub periodicity_u: Option<Periodicity>,
@@ -165,7 +167,10 @@ pub const fn surface_curvature_sign() -> f64 {
 ///
 /// # Errors
 /// [`EvalError::Degenerate`] when `du` and `dv` are parallel or zero (`EG − F² <= 0`).
-pub fn principal_curvatures(d: &SurfaceDerivatives, normal: Vector3) -> Result<PrincipalCurvatures, EvalError> {
+pub fn principal_curvatures(
+    d: &SurfaceDerivatives,
+    normal: Vector3,
+) -> Result<PrincipalCurvatures, EvalError> {
     let e = d.du.dot(d.du);
     let f = d.du.dot(d.dv);
     let g = d.dv.dot(d.dv);
@@ -177,22 +182,71 @@ pub fn principal_curvatures(d: &SurfaceDerivatives, normal: Vector3) -> Result<P
     if den.is_nan() || den <= 0.0 {
         return Err(EvalError::Degenerate);
     }
-    let h = (e * n + g * l - 2.0 * f * m) / (2.0 * den);
-    let k = (l * n - m * m) / den;
-    let disc = (h * h - k).max(0.0).sqrt();
+    // Shape operator S = I⁻¹·II = [[sa, sb], [sc, sd]] acting on (du, dv) coefficients. Its
+    // eigenvalues are the principal curvatures; the discriminant form below stays accurate at
+    // umbilic points, where H² − K would cancel catastrophically.
+    let inv = 1.0 / den;
+    let sa = (g * l - f * m) * inv;
+    let sb = (g * m - f * n) * inv;
+    let sc = (e * m - f * l) * inv;
+    let sd = (e * n - f * m) * inv;
+    let h = 0.5 * (sa + sd);
+    let half_diff = 0.5 * (sa - sd);
+    let disc = (half_diff * half_diff + sb * sc).max(0.0).sqrt();
     let kmax = h + disc;
     let kmin = h - disc;
-    let umbilic = disc <= 1e-12 * h.abs().max(1.0);
+    let umbilic = disc <= 1e-12 * h.abs().max(disc).max(f64::MIN_POSITIVE);
     let max_tangent = if umbilic {
         d.du.normalized()
     } else {
-        // Two candidate solutions of (II − k·I)·(a, b) = 0; take the better conditioned one.
-        let c1 = d.du * (m - kmax * f) + d.dv * (kmax * e - l);
-        let c2 = d.du * (n - kmax * g) + d.dv * (kmax * f - m);
-        let c = if c1.length_squared() >= c2.length_squared() { c1 } else { c2 };
-        c.try_normalized().unwrap_or_else(|| d.du.normalized())
+        // Two candidate eigenvectors of S for kmax; take the better conditioned one.
+        let c1 = d.du * sb + d.dv * (kmax - sa);
+        let c2 = d.du * (kmax - sd) + d.dv * sc;
+        let c = if c1.length_squared() >= c2.length_squared() {
+            c1
+        } else {
+            c2
+        };
+        // Any non-zero candidate is a valid direction, however small the curvatures are, so
+        // normalise without the global vector tolerance (which would discard eigenvectors of
+        // a surface whose curvatures are tiny and fall back to the wrong direction).
+        let len = c.length();
+        if len > 0.0 && len.is_finite() {
+            c * (1.0 / len)
+        } else {
+            d.du.normalized()
+        }
     };
-    Ok(PrincipalCurvatures { max_tangent, max_curvature: kmax, min_curvature: kmin })
+    Ok(PrincipalCurvatures {
+        max_tangent,
+        max_curvature: kmax,
+        min_curvature: kmin,
+    })
+}
+
+/// Relative threshold of [`surface_normal`]: the normal is degenerate when
+/// `|du × dv| <= SURFACE_NORMAL_RELATIVE_TOLERANCE · |du| · |dv|`, i.e. when the sine of the
+/// angle between the partials is at most this value.
+pub const SURFACE_NORMAL_RELATIVE_TOLERANCE: f64 = 1e-12;
+
+/// Unit normal `du × dv / |du × dv|` from the first partials.
+///
+/// The degeneracy test is relative to the partials' lengths, so it does not depend on how the
+/// surface is parameterised (a plane with partials of length `1e-7` still has a normal), and
+/// is exact zero when either partial vanishes.
+///
+/// # Errors
+/// [`EvalError::Degenerate`] when either partial is zero, the partials are parallel within
+/// [`SURFACE_NORMAL_RELATIVE_TOLERANCE`], or the result is not finite.
+#[inline]
+pub fn surface_normal(du: Vector3, dv: Vector3) -> Result<Vector3, EvalError> {
+    let n = du.cross(dv);
+    let len = n.length();
+    let scale = du.length() * dv.length();
+    if !(len > SURFACE_NORMAL_RELATIVE_TOLERANCE * scale) || !len.is_finite() {
+        return Err(EvalError::Degenerate);
+    }
+    Ok(n * (1.0 / len))
 }
 
 /// Fusion's `parametricRange` box from the U and V ranges: X holds U, Y holds V. Per
@@ -211,7 +265,10 @@ pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
     }
     let (u0, u1) = map(u);
     let (v0, v1) = map(v);
-    BoundingBox2 { min: Point2::new(u0, v0), max: Point2::new(u1, v1) }
+    BoundingBox2 {
+        min: Point2::new(u0, v0),
+        max: Point2::new(u1, v1),
+    }
 }
 
 /// Evaluates a parametric surface `S(u, v)`.
@@ -307,8 +364,14 @@ pub trait SurfaceEvaluator {
     fn param_anomaly(&self) -> ParamAnomaly {
         let (u, v) = (self.u_range(), self.v_range());
         ParamAnomaly {
-            periodicity_u: self.period_u().map(|period| Periodicity { period, start: u.start }),
-            periodicity_v: self.period_v().map(|period| Periodicity { period, start: v.start }),
+            periodicity_u: self.period_u().map(|period| Periodicity {
+                period,
+                start: u.start,
+            }),
+            periodicity_v: self.period_v().map(|period| Periodicity {
+                period,
+                start: v.start,
+            }),
             singularities_u: self.singularities_u(),
             singularities_v: self.singularities_v(),
             unbounded_u: !u.is_bounded(),
@@ -381,15 +444,15 @@ pub trait SurfaceEvaluator {
         Ok((d.duuu, d.dvvv))
     }
 
-    /// Unit normal at `uv`: `du × dv`, normalised.
+    /// Unit normal at `uv`: `du × dv`, normalised (see [`surface_normal`]).
     ///
     /// # Errors
-    /// [`EvalError::Degenerate`] when `du × dv` is zero-length under the global tolerance, or
-    /// as [`evaluate`](Self::evaluate).
+    /// [`EvalError::Degenerate`] where the partials are (nearly) parallel or zero, or as
+    /// [`evaluate`](Self::evaluate).
     #[inline]
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
         let d = self.evaluate(uv, 1)?;
-        d.du.cross(d.dv).try_normalized().ok_or(EvalError::Degenerate)
+        surface_normal(d.du, d.dv)
     }
 
     /// Unit normal at a point that should lie on the surface (its parameters are found with
@@ -427,7 +490,12 @@ pub trait SurfaceEvaluator {
     ///
     /// # Errors
     /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
-    fn first_derivatives(&self, uvs: &[Point2], du: &mut [Vector3], dv: &mut [Vector3]) -> Result<(), EvalError> {
+    fn first_derivatives(
+        &self,
+        uvs: &[Point2],
+        du: &mut [Vector3],
+        dv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
         check_batch(uvs.len(), du.len())?;
         check_batch(uvs.len(), dv.len())?;
         for (i, &uv) in uvs.iter().enumerate() {
@@ -460,7 +528,12 @@ pub trait SurfaceEvaluator {
     ///
     /// # Errors
     /// [`EvalError::LengthMismatch`] (any output), or the first element failure.
-    fn third_derivatives(&self, uvs: &[Point2], duuu: &mut [Vector3], dvvv: &mut [Vector3]) -> Result<(), EvalError> {
+    fn third_derivatives(
+        &self,
+        uvs: &[Point2],
+        duuu: &mut [Vector3],
+        dvvv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
         check_batch(uvs.len(), duuu.len())?;
         check_batch(uvs.len(), dvvv.len())?;
         for (i, &uv) in uvs.iter().enumerate() {

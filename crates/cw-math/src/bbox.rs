@@ -25,7 +25,10 @@ use crate::vector::{Vector2, Vector3};
 #[inline]
 #[must_use]
 pub fn order_corners_2d(a: Point2, b: Point2) -> (Point2, Point2) {
-    (Point2::new(a.x.min(b.x), a.y.min(b.y)), Point2::new(a.x.max(b.x), a.y.max(b.y)))
+    (
+        Point2::new(a.x.min(b.x), a.y.min(b.y)),
+        Point2::new(a.x.max(b.x), a.y.max(b.y)),
+    )
 }
 
 /// Orders two 3D corners per axis into `(min, max)`; same unconfirmed rule as
@@ -126,14 +129,22 @@ impl BoundingBox2 {
     #[inline]
     #[must_use]
     pub fn intersects(&self, o: &BoundingBox2) -> bool {
-        !(self.min.x > o.max.x || o.min.x > self.max.x || self.min.y > o.max.y || o.min.y > self.max.y)
+        !(self.min.x > o.max.x
+            || o.min.x > self.max.x
+            || self.min.y > o.max.y
+            || o.min.y > self.max.y)
     }
 
     /// Grows this box to the union of both boxes.
+    ///
+    /// Works component-wise on the corners, so combining with [`BoundingBox2::EMPTY`] (in
+    /// either order) leaves the other box unchanged.
     #[inline]
     pub fn combine(&mut self, o: &BoundingBox2) {
-        self.expand(o.min);
-        self.expand(o.max);
+        self.min.x = self.min.x.min(o.min.x);
+        self.min.y = self.min.y.min(o.min.y);
+        self.max.x = self.max.x.max(o.max.x);
+        self.max.y = self.max.y.max(o.max.y);
     }
 
     /// Centre point.
@@ -237,10 +248,17 @@ impl BoundingBox3 {
     }
 
     /// Grows this box to the union of both boxes.
+    ///
+    /// Works component-wise on the corners, so combining with [`BoundingBox3::EMPTY`] (in
+    /// either order) leaves the other box unchanged.
     #[inline]
     pub fn combine(&mut self, o: &BoundingBox3) {
-        self.expand(o.min);
-        self.expand(o.max);
+        self.min.x = self.min.x.min(o.min.x);
+        self.min.y = self.min.y.min(o.min.y);
+        self.min.z = self.min.z.min(o.min.z);
+        self.max.x = self.max.x.max(o.max.x);
+        self.max.y = self.max.y.max(o.max.y);
+        self.max.z = self.max.z.max(o.max.z);
     }
 
     /// Centre point.
@@ -288,7 +306,10 @@ mod tests {
     fn touching_boxes_intersect() {
         let a = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
         let b = BoundingBox3::new(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0));
-        let c = BoundingBox3::new(Point3::new(1.0 + 1e-15, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0));
+        let c = BoundingBox3::new(
+            Point3::new(1.0 + 1e-15, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 1.0),
+        );
         assert!(a.intersects(&b) && b.intersects(&a));
         assert!(!a.intersects(&c) && !c.intersects(&a));
         let d = BoundingBox2::new(Point2::new(1.0, 1.0), Point2::new(2.0, 2.0));
@@ -301,17 +322,42 @@ mod tests {
         let mut b = BoundingBox3::EMPTY;
         assert!(b.is_empty());
         assert!(!b.contains(Point3::ORIGIN));
-        assert!(!b.intersects(&BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0))));
+        assert!(!b.intersects(&BoundingBox3::new(
+            Point3::ORIGIN,
+            Point3::new(1.0, 1.0, 1.0)
+        )));
         b.expand(Point3::new(1.0, 2.0, 3.0));
         assert_eq!(b.min, b.max);
         let mut c = BoundingBox3::EMPTY;
-        c.combine(&BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0)));
+        c.combine(&BoundingBox3::new(
+            Point3::ORIGIN,
+            Point3::new(1.0, 1.0, 1.0),
+        ));
         c.combine(&b);
-        assert_eq!(c, BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 2.0, 3.0)));
+        assert_eq!(
+            c,
+            BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 2.0, 3.0))
+        );
         assert_eq!(c.center(), Point3::new(0.5, 1.0, 1.5));
         assert_eq!(c.size(), Vector3::new(1.0, 2.0, 3.0));
+        // Combining a non-empty box with the empty box leaves it unchanged.
+        let unit3 = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
+        let mut u3 = unit3;
+        u3.combine(&BoundingBox3::EMPTY);
+        assert_eq!(u3, unit3);
+        let unit2 = BoundingBox2::new(Point2::ORIGIN, Point2::new(1.0, 1.0));
+        let mut u2 = unit2;
+        u2.combine(&BoundingBox2::EMPTY);
+        assert_eq!(u2, unit2);
+        let mut e2 = BoundingBox2::EMPTY;
+        e2.combine(&BoundingBox2::EMPTY);
+        assert!(e2.is_empty());
         assert_eq!(BoundingBox2::from_points(&[]), None);
-        let f = BoundingBox2::from_points(&[Point2::new(1.0, -1.0), Point2::new(-2.0, 3.0)]).unwrap();
-        assert_eq!(f, BoundingBox2::new(Point2::new(-2.0, -1.0), Point2::new(1.0, 3.0)));
+        let f =
+            BoundingBox2::from_points(&[Point2::new(1.0, -1.0), Point2::new(-2.0, 3.0)]).unwrap();
+        assert_eq!(
+            f,
+            BoundingBox2::new(Point2::new(-2.0, -1.0), Point2::new(1.0, 3.0))
+        );
     }
 }

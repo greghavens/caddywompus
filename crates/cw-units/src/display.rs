@@ -116,7 +116,12 @@ pub struct FormatOptions {
 
 impl Default for FormatOptions {
     fn default() -> Self {
-        Self { precision: -1, show_trailing_zeros: None, minimum_precision: -1, show_units: true }
+        Self {
+            precision: -1,
+            show_trailing_zeros: None,
+            minimum_precision: -1,
+            show_units: true,
+        }
     }
 }
 
@@ -194,7 +199,11 @@ pub fn write_unit_text(out: &mut String, unit: &ComplexUnit, settings: &DisplayS
         return;
     }
     // Writing into a String cannot fail.
-    let _ = if settings.display_abbreviated { unit.write_canonical(out) } else { write_named(unit, out) };
+    let _ = if settings.display_abbreviated {
+        unit.write_canonical(out)
+    } else {
+        write_named(unit, out)
+    };
 }
 
 /// The current default length unit as displayed (`defaultLengthUnits`).
@@ -236,7 +245,12 @@ pub fn format_value(
     let unit = match spec {
         UnitSpec::Units(u) => u,
         UnitSpec::Internal => {
-            write_number(out, value, resolve_precision(opts, settings, false), settings);
+            write_number(
+                out,
+                value,
+                resolve_precision(opts, settings, false),
+                settings,
+            );
             return Ok(());
         }
     };
@@ -253,11 +267,16 @@ pub fn format_value_in(
     out: &mut String,
 ) {
     let v = unit.from_internal(value);
-    let simple = unit.as_simple().filter(|f| f.prefix.is_none()).map(|f| f.unit);
+    let simple = unit
+        .as_simple()
+        .filter(|f| f.prefix.is_none())
+        .map(|f| f.unit);
     let is_angle = unit.dimensions().is_angle();
     let prec = resolve_precision(opts, settings, is_angle);
 
-    if simple == Some(SimpleUnit::Degree) && settings.degree_display == DegreeDisplay::MinutesAndSeconds {
+    if simple == Some(SimpleUnit::Degree)
+        && settings.degree_display == DegreeDisplay::MinutesAndSeconds
+    {
         write_dms(out, v, prec, settings);
         return;
     }
@@ -270,7 +289,11 @@ pub fn format_value_in(
                 return;
             }
             FootAndInchDisplay::Architectural => {
-                let inches = if simple == Some(SimpleUnit::Foot) { v * 12.0 } else { v };
+                let inches = if simple == Some(SimpleUnit::Foot) {
+                    v * 12.0
+                } else {
+                    v
+                };
                 write_architectural(out, inches, prec.decimals);
                 return;
             }
@@ -280,7 +303,12 @@ pub fn format_value_in(
     append_units(out, unit, opts, settings);
 }
 
-fn append_units(out: &mut String, unit: &ComplexUnit, opts: &FormatOptions, settings: &DisplaySettings) {
+fn append_units(
+    out: &mut String,
+    unit: &ComplexUnit,
+    opts: &FormatOptions,
+    settings: &DisplaySettings,
+) {
     if !opts.show_units || unit.is_unitless() {
         return;
     }
@@ -314,7 +342,10 @@ pub fn format_internal_value(
         minimum_precision: d.minimum_precision,
         ..*settings
     };
-    let opts = FormatOptions { show_units, ..FormatOptions::default() };
+    let opts = FormatOptions {
+        show_units,
+        ..FormatOptions::default()
+    };
     format_value(value, units, &opts, &s, ctx, out)
 }
 
@@ -325,17 +356,36 @@ struct Precision {
     minimum: u32,
 }
 
-fn resolve_precision(opts: &FormatOptions, settings: &DisplaySettings, is_angle: bool) -> Precision {
-    let pref = if is_angle { settings.angular_precision } else { settings.general_precision };
-    let decimals = if opts.precision < 0 { pref } else { opts.precision as u32 }.min(MAX_PRECISION);
-    let keep_trailing = opts.show_trailing_zeros.unwrap_or(!settings.hide_trailing_zeros);
+fn resolve_precision(
+    opts: &FormatOptions,
+    settings: &DisplaySettings,
+    is_angle: bool,
+) -> Precision {
+    let pref = if is_angle {
+        settings.angular_precision
+    } else {
+        settings.general_precision
+    };
+    let decimals = if opts.precision < 0 {
+        pref
+    } else {
+        opts.precision as u32
+    }
+    .min(MAX_PRECISION);
+    let keep_trailing = opts
+        .show_trailing_zeros
+        .unwrap_or(!settings.hide_trailing_zeros);
     let min_pref = if opts.minimum_precision < 0 {
         settings.minimum_precision
     } else {
         opts.minimum_precision as u32
     };
     let minimum = min_pref.min(MAX_MINIMUM_PRECISION).min(decimals);
-    Precision { decimals, keep_trailing, minimum }
+    Precision {
+        decimals,
+        keep_trailing,
+        minimum,
+    }
 }
 
 /// Whether a value is shown in scientific notation under the settings.
@@ -345,7 +395,11 @@ pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {
         return false;
     }
     let a = v.abs();
-    let whole_digits = if a >= 1.0 { a.log10().floor() as i64 + 1 } else { 0 };
+    let whole_digits = if a >= 1.0 {
+        a.log10().floor() as i64 + 1
+    } else {
+        0
+    };
     if whole_digits > i64::from(settings.scientific_above_digits) {
         return true;
     }
@@ -362,7 +416,12 @@ fn write_number(out: &mut String, v: f64, prec: Precision, settings: &DisplaySet
             let exp: i32 = out[epos + 1..].parse().unwrap_or(0);
             out.truncate(epos);
             trim_fraction(out, start, prec.keep_trailing, prec.minimum.min(p as u32));
-            let _ = write!(out, "E{}{:02}", if exp < 0 { '-' } else { '+' }, exp.unsigned_abs());
+            let _ = write!(
+                out,
+                "E{}{:02}",
+                if exp < 0 { '-' } else { '+' },
+                exp.unsigned_abs()
+            );
         }
     } else {
         let d = prec.decimals as usize;
@@ -377,7 +436,9 @@ fn trim_fraction(out: &mut String, start: usize, keep_trailing: bool, minimum: u
     if keep_trailing {
         return;
     }
-    let Some(dot) = out[start..].find('.').map(|i| start + i) else { return };
+    let Some(dot) = out[start..].find('.').map(|i| start + i) else {
+        return;
+    };
     let min_end = dot + 1 + minimum as usize;
     let mut end = out.len();
     while end > min_end && out.as_bytes()[end - 1] == b'0' {
@@ -414,7 +475,11 @@ fn finish_number(out: &mut String, start: usize, settings: &DisplaySettings) {
 #[inline]
 #[must_use]
 pub const fn fraction_denominator(precision: u32) -> u64 {
-    1u64 << if precision > MAX_PRECISION { MAX_PRECISION } else { precision }
+    1u64 << if precision > MAX_PRECISION {
+        MAX_PRECISION
+    } else {
+        precision
+    }
 }
 
 fn split_fraction(a: f64, den: u64) -> (u64, u64, u64) {

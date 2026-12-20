@@ -87,7 +87,9 @@ impl SymText {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match *self {
-            SymText::Text(s) | SymText::Key(s) | SymText::Untranslated(s) | SymText::Pattern(s) => s,
+            SymText::Text(s) | SymText::Key(s) | SymText::Untranslated(s) | SymText::Pattern(s) => {
+                s
+            }
         }
     }
 
@@ -177,7 +179,9 @@ impl UnitInfo {
     pub fn symbols(&self) -> impl Iterator<Item = (u32, SymText)> + use<> {
         let start = self.row.sym_start as usize;
         let end = start + self.row.sym_len as usize;
-        table::SYMBOLS[start..end].iter().map(|s| (u32::from(s.kind), s.text))
+        table::SYMBOLS[start..end]
+            .iter()
+            .map(|s| (u32::from(s.kind), s.text))
     }
 
     /// The symbol of the given kind, if the catalog lists one.
@@ -286,13 +290,19 @@ pub fn units() -> impl Iterator<Item = UnitInfo> {
 /// Finds a unit by its global name (exact, case-sensitive).
 #[must_use]
 pub fn unit_by_global_name(name: &str) -> Option<UnitInfo> {
-    table::UNITS.iter().find(|r| r.name == name).map(|row| UnitInfo { row })
+    table::UNITS
+        .iter()
+        .find(|r| r.name == name)
+        .map(|row| UnitInfo { row })
 }
 
 /// Finds a group by its global name (exact, case-sensitive).
 #[must_use]
 pub fn group_by_global_name(name: &str) -> Option<GroupInfo> {
-    table::GROUPS.iter().position(|g| g.name == name).map(|index| GroupInfo { index })
+    table::GROUPS
+        .iter()
+        .position(|g| g.name == name)
+        .map(|index| GroupInfo { index })
 }
 
 /// The symbol ids reported for a unit: `(kind << 20) | unit` for kinds `1..=symbol_count`.

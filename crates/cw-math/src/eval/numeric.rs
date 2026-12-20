@@ -52,26 +52,47 @@ fn gl5<E: CurveEvaluator + ?Sized>(e: &E, a: f64, b: f64) -> Result<f64, EvalErr
     Ok(sum * half)
 }
 
-fn adaptive<E: CurveEvaluator + ?Sized>(e: &E, a: f64, b: f64, whole: f64, tol: f64, depth: u32) -> Result<f64, EvalError> {
+fn adaptive<E: CurveEvaluator + ?Sized>(
+    e: &E,
+    a: f64,
+    b: f64,
+    whole: f64,
+    tol: f64,
+    depth: u32,
+) -> Result<f64, EvalError> {
     let m = 0.5 * (a + b);
     let left = gl5(e, a, m)?;
     let right = gl5(e, m, b)?;
     let both = left + right;
+    if !both.is_finite() {
+        // An infinite or NaN speed would otherwise never meet the tolerance and recurse to
+        // the depth cap on every panel.
+        return Err(EvalError::NonFinite);
+    }
     if depth == 0 || (both - whole).abs() <= tol {
         return Ok(both);
     }
-    Ok(adaptive(e, a, m, left, 0.5 * tol, depth - 1)? + adaptive(e, m, b, right, 0.5 * tol, depth - 1)?)
+    Ok(adaptive(e, a, m, left, 0.5 * tol, depth - 1)?
+        + adaptive(e, m, b, right, 0.5 * tol, depth - 1)?)
 }
 
 /// Signed integral of the speed `|C'(t)|` from `a` to `b` (negative when `b < a`).
 ///
+/// Equal bounds give 0 after the parameter has been validated by one evaluation.
+///
 /// # Errors
-/// [`EvalError::NonFinite`] for a non-finite bound, or evaluation failures.
-pub fn integrate_speed<E: CurveEvaluator + ?Sized>(e: &E, a: f64, b: f64) -> Result<f64, EvalError> {
+/// [`EvalError::NonFinite`] for a non-finite bound or a non-finite speed, or evaluation
+/// failures.
+pub fn integrate_speed<E: CurveEvaluator + ?Sized>(
+    e: &E,
+    a: f64,
+    b: f64,
+) -> Result<f64, EvalError> {
     if !a.is_finite() || !b.is_finite() {
         return Err(EvalError::NonFinite);
     }
     if a == b {
+        e.evaluate(a, 0)?;
         return Ok(0.0);
     }
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
@@ -79,15 +100,26 @@ pub fn integrate_speed<E: CurveEvaluator + ?Sized>(e: &E, a: f64, b: f64) -> Res
     let mut estimates = [0.0; ARC_LENGTH_INITIAL_PANELS];
     for (i, est) in estimates.iter_mut().enumerate() {
         let p0 = lo + step * i as f64;
-        let p1 = if i + 1 == ARC_LENGTH_INITIAL_PANELS { hi } else { p0 + step };
+        let p1 = if i + 1 == ARC_LENGTH_INITIAL_PANELS {
+            hi
+        } else {
+            p0 + step
+        };
         *est = gl5(e, p0, p1)?;
     }
     let rough: f64 = estimates.iter().sum();
+    if !rough.is_finite() {
+        return Err(EvalError::NonFinite);
+    }
     let tol = ARC_LENGTH_TOLERANCE * rough.max(1.0) / ARC_LENGTH_INITIAL_PANELS as f64;
     let mut total = 0.0;
     for (i, &est) in estimates.iter().enumerate() {
         let p0 = lo + step * i as f64;
-        let p1 = if i + 1 == ARC_LENGTH_INITIAL_PANELS { hi } else { p0 + step };
+        let p1 = if i + 1 == ARC_LENGTH_INITIAL_PANELS {
+            hi
+        } else {
+            p0 + step
+        };
         total += adaptive(e, p0, p1, est, tol, ARC_LENGTH_MAX_DEPTH)?;
     }
     Ok(sign * total)
@@ -122,7 +154,11 @@ pub fn arc_length<E: CurveEvaluator + ?Sized>(e: &E, from: f64, to: f64) -> Resu
 /// [`EvalError::ParameterOutOfRange`] when the requested length runs past a bounded end,
 /// [`EvalError::NonFinite`] for non-finite input, [`EvalError::NoSolution`] when no bracket is
 /// found on an unbounded curve, or evaluation failures.
-pub fn parameter_at_length<E: CurveEvaluator + ?Sized>(e: &E, from: f64, length: f64) -> Result<f64, EvalError> {
+pub fn parameter_at_length<E: CurveEvaluator + ?Sized>(
+    e: &E,
+    from: f64,
+    length: f64,
+) -> Result<f64, EvalError> {
     if !from.is_finite() || !length.is_finite() {
         return Err(EvalError::NonFinite);
     }
@@ -210,7 +246,10 @@ pub fn parameter_at_length<E: CurveEvaluator + ?Sized>(e: &E, from: f64, length:
     Err(EvalError::NoSolution)
 }
 
-/// Maximum bisection depth of [`adaptive_strokes`].
+/// Maximum bisection depth of [`adaptive_strokes`]. A span is not split further once it is
+/// `2^-20` of the requested parameter span, so at most `2^20` chords are produced; below that
+/// resolution the tolerance is no longer guaranteed (for example a tolerance far below the
+/// curve's size times `1e-12`).
 pub const STROKES_MAX_DEPTH: u32 = 20;
 
 #[inline]
@@ -218,39 +257,98 @@ fn distance_to_segment<P: EuclideanPoint>(p: P, a: P, b: P) -> f64 {
     let ab = b - a;
     let ap = p - a;
     let len2 = ab.length_squared();
-    let t = if len2 > 0.0 { (ap.dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let t = if len2 > 0.0 {
+        (ap.dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     (ap - ab * t).length()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Deviation estimate of a chord from its end tangents: a quarter of the chord length times
+/// the sine of the larger angle between the chord and either end derivative (1 when a
+/// derivative points backwards along the chord). For a circular arc this never exceeds the
+/// true sagitta, so it adds no chords there; it catches spans whose interior probes all happen
+/// to land on the chord (for example a sine wave sampled at its zeros).
+#[inline]
+fn tangent_deviation<V: EuclideanVector>(chord: V, da: V, db: V) -> f64 {
+    let c2 = chord.length_squared();
+    if c2 == 0.0 {
+        return 0.0;
+    }
+    let sine = |d: V| -> f64 {
+        let d2 = d.length_squared();
+        if d2 == 0.0 || !d2.is_finite() {
+            return 0.0;
+        }
+        let along = d.dot(chord);
+        if along <= 0.0 {
+            return 1.0;
+        }
+        // Perpendicular part of `d` relative to the chord; this form keeps a derivative that is
+        // parallel to the chord at a sine of rounding size (a `1 − cos²` form would not).
+        let perp = d - chord * (along / c2);
+        (perp.length_squared() / d2).sqrt().min(1.0)
+    };
+    0.25 * c2.sqrt() * sine(da).max(sine(db))
+}
+
+/// One end of a stroke span: parameter, point and first derivative.
+struct StrokeNode<P, V> {
+    t: f64,
+    p: P,
+    d: V,
+}
+
+impl<P: Copy, V: Copy> Clone for StrokeNode<P, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<P: Copy, V: Copy> Copy for StrokeNode<P, V> {}
+
+#[inline]
+fn stroke_node<E: CurveEvaluator + ?Sized>(
+    e: &E,
+    t: f64,
+) -> Result<StrokeNode<E::Point, E::Vector>, EvalError> {
+    let d = e.evaluate(t, 1)?;
+    Ok(StrokeNode {
+        t,
+        p: d.point,
+        d: d.d1,
+    })
+}
+
 fn strokes_rec<E: CurveEvaluator + ?Sized>(
     e: &E,
-    a: f64,
-    pa: E::Point,
-    b: f64,
-    pb: E::Point,
+    a: StrokeNode<E::Point, E::Vector>,
+    b: StrokeNode<E::Point, E::Vector>,
     tol: f64,
     depth: u32,
     out: &mut Vec<E::Point>,
 ) -> Result<(), EvalError> {
-    let mut deviation: f64 = 0.0;
-    for f in [0.25, 0.5, 0.75] {
-        let p = e.point_at(a + (b - a) * f)?;
-        deviation = deviation.max(distance_to_segment(p, pa, pb));
-    }
+    let span = b.t - a.t;
+    let mid = stroke_node(e, a.t + 0.5 * span)?;
+    let q1 = e.point_at(a.t + 0.25 * span)?;
+    let q3 = e.point_at(a.t + 0.75 * span)?;
+    let deviation = distance_to_segment(mid.p, a.p, b.p)
+        .max(distance_to_segment(q1, a.p, b.p))
+        .max(distance_to_segment(q3, a.p, b.p))
+        .max(tangent_deviation(b.p - a.p, a.d, b.d));
     if depth >= STROKES_MAX_DEPTH || deviation <= tol {
-        out.push(pb);
+        out.push(b.p);
         return Ok(());
     }
-    let m = 0.5 * (a + b);
-    let pm = e.point_at(m)?;
-    strokes_rec(e, a, pa, m, pm, tol, depth + 1, out)?;
-    strokes_rec(e, m, pm, b, pb, tol, depth + 1, out)
+    strokes_rec(e, a, mid, tol, depth + 1, out)?;
+    strokes_rec(e, mid, b, tol, depth + 1, out)
 }
 
 /// Adaptive polyline approximation from `from` to `to` (either order) whose chords deviate
-/// from the curve by at most `tolerance`, judged at the quarter points of each chord's
-/// parameter span. `out` is cleared and receives both end points.
+/// from the curve by at most `tolerance`. Each chord is judged at the quarter points and the
+/// midpoint of its parameter span and by the angle between the chord and the end derivatives
+/// (see [`STROKES_MAX_DEPTH`] for the subdivision limit). `out` is cleared and receives both
+/// end points.
 ///
 /// Fusion's own stroker (point counts and placement) is not reproduced; matching it is a
 /// parity item listed in `UNCERTAIN.md`.
@@ -269,13 +367,13 @@ pub fn adaptive_strokes<E: CurveEvaluator + ?Sized>(
         return Err(EvalError::InvalidTolerance);
     }
     out.clear();
-    let pa = e.point_at(from)?;
-    out.push(pa);
+    let a = stroke_node(e, from)?;
+    out.push(a.p);
     if from == to {
         return Ok(());
     }
-    let pb = e.point_at(to)?;
-    strokes_rec(e, from, pa, to, pb, tolerance, 0, out)
+    let b = stroke_node(e, to)?;
+    strokes_rec(e, a, b, tolerance, 0, out)
 }
 
 /// Refines `guess` to the parameter of the curve point closest to `point` by Newton iteration
@@ -284,7 +382,11 @@ pub fn adaptive_strokes<E: CurveEvaluator + ?Sized>(
 ///
 /// # Errors
 /// Evaluation failures.
-pub fn refine_closest_parameter<E: CurveEvaluator + ?Sized>(e: &E, point: E::Point, guess: f64) -> Result<f64, EvalError> {
+pub fn refine_closest_parameter<E: CurveEvaluator + ?Sized>(
+    e: &E,
+    point: E::Point,
+    guess: f64,
+) -> Result<f64, EvalError> {
     let range = e.parameter_range();
     let periodic = e.is_periodic();
     let mut t = guess;

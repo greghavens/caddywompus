@@ -4,8 +4,11 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, SurfaceDerivatives, SurfaceEvaluator, check_parameter, check_uv};
 use cw_math::eval::Singularities;
+use cw_math::eval::{
+    CurveDerivatives, CurveEvaluator, EvalError, SurfaceDerivatives, SurfaceEvaluator,
+    check_parameter, check_uv,
+};
 use cw_math::{Interval, Point2, Point3, Vector2, Vector3};
 
 /// Segment `p0 + t (p1 − p0)`, `t ∈ [0, 1]`.
@@ -21,10 +24,19 @@ impl CurveEvaluator for Segment3 {
     fn parameter_range(&self) -> Interval {
         Interval::new(0.0, 1.0)
     }
-    fn evaluate(&self, t: f64, _order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        _order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         check_parameter(self.parameter_range(), None, t)?;
         let d = self.p1 - self.p0;
-        Ok(CurveDerivatives { point: self.p0 + d * t, d1: d, d2: Vector3::ZERO, d3: Vector3::ZERO })
+        Ok(CurveDerivatives {
+            point: self.p0 + d * t,
+            d1: d,
+            d2: Vector3::ZERO,
+            d3: Vector3::ZERO,
+        })
     }
     fn parameter_at_point(&self, p: Point3) -> Result<f64, EvalError> {
         let d = self.p1 - self.p0;
@@ -45,9 +57,18 @@ impl CurveEvaluator for Line3 {
     fn parameter_range(&self) -> Interval {
         Interval::UNBOUNDED
     }
-    fn evaluate(&self, t: f64, _order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        _order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         check_parameter(self.parameter_range(), None, t)?;
-        Ok(CurveDerivatives { point: self.origin + self.direction * t, d1: self.direction, d2: Vector3::ZERO, d3: Vector3::ZERO })
+        Ok(CurveDerivatives {
+            point: self.origin + self.direction * t,
+            d1: self.direction,
+            d2: Vector3::ZERO,
+            d3: Vector3::ZERO,
+        })
     }
     fn parameter_at_point(&self, p: Point3) -> Result<f64, EvalError> {
         Ok((p - self.origin).dot(self.direction) / self.direction.length_squared())
@@ -70,7 +91,11 @@ impl CurveEvaluator for Circle2 {
     fn period(&self) -> Option<f64> {
         Some(TAU)
     }
-    fn evaluate(&self, t: f64, _order: usize) -> Result<CurveDerivatives<Point2, Vector2>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        _order: usize,
+    ) -> Result<CurveDerivatives<Point2, Vector2>, EvalError> {
         check_parameter(self.parameter_range(), self.period(), t)?;
         let (s, c) = t.sin_cos();
         let r = self.radius;
@@ -102,7 +127,11 @@ impl CurveEvaluator for Helix3 {
     fn parameter_range(&self) -> Interval {
         Interval::new(0.0, self.turns * TAU)
     }
-    fn evaluate(&self, t: f64, _order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        _order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         check_parameter(self.parameter_range(), None, t)?;
         let (s, c) = t.sin_cos();
         let (r, h) = (self.radius, self.rise_per_radian);

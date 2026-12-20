@@ -107,7 +107,10 @@ pub(crate) struct StackBuf<const N: usize> {
 
 impl<const N: usize> StackBuf<N> {
     pub(crate) const fn new() -> Self {
-        Self { buf: [0; N], len: 0 }
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -185,10 +188,17 @@ fn decimal_exponent(a: f64, digits: usize) -> i32 {
         return 0;
     }
     let s = tmp.as_str();
-    s.find('e').and_then(|i| s[i + 1..].parse::<i32>().ok()).unwrap_or(0)
+    s.find('e')
+        .and_then(|i| s[i + 1..].parse::<i32>().ok())
+        .unwrap_or(0)
 }
 
-fn write_exp<W: core::fmt::Write>(out: &mut W, a: f64, precision: usize, letter: u8) -> core::fmt::Result {
+fn write_exp<W: core::fmt::Write>(
+    out: &mut W,
+    a: f64,
+    precision: usize,
+    letter: u8,
+) -> core::fmt::Result {
     let mut tmp = StackBuf::<RAW_CAPACITY>::new();
     write!(tmp, "{a:.precision$e}")?;
     let s = tmp.as_str();
@@ -285,7 +295,11 @@ pub(crate) fn post_process<W: core::fmt::Write>(
     Ok(())
 }
 
-fn write_digits<W: core::fmt::Write>(out: &mut W, digits: &str, native: &[char; 10]) -> core::fmt::Result {
+fn write_digits<W: core::fmt::Write>(
+    out: &mut W,
+    digits: &str,
+    native: &[char; 10],
+) -> core::fmt::Result {
     for b in digits.bytes() {
         if b.is_ascii_digit() {
             out.write_char(native[(b - b'0') as usize])?;
@@ -296,7 +310,11 @@ fn write_digits<W: core::fmt::Write>(out: &mut W, digits: &str, native: &[char; 
 
 /// Writes integer digits with group separators. Group sizes apply from the decimal point
 /// leftward; the last size repeats, and a last size of 0 stops grouping.
-fn write_grouped<W: core::fmt::Write>(out: &mut W, int_part: &str, style: &NumberStyle<'_>) -> core::fmt::Result {
+fn write_grouped<W: core::fmt::Write>(
+    out: &mut W,
+    int_part: &str,
+    style: &NumberStyle<'_>,
+) -> core::fmt::Result {
     if !style.grouping || style.group_sizes.is_empty() || style.group_separator.is_empty() {
         return write_digits(out, int_part, style.native_digits);
     }

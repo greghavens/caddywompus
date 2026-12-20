@@ -195,7 +195,11 @@ macro_rules! vector_common {
             #[must_use]
             pub fn normalized_with(self, tol: Tolerance) -> $V {
                 let len = self.length();
-                if len > tol.equal_vector { self * (1.0 / len) } else { self }
+                if len > tol.equal_vector {
+                    self * (1.0 / len)
+                } else {
+                    self
+                }
             }
 
             /// Returns the unit vector, or `None` when the length is at most the global
@@ -204,7 +208,11 @@ macro_rules! vector_common {
             #[must_use]
             pub fn try_normalized(self) -> Option<$V> {
                 let len = self.length();
-                if len > Tolerance::GLOBAL.equal_vector { Some(self * (1.0 / len)) } else { None }
+                if len > Tolerance::GLOBAL.equal_vector {
+                    Some(self * (1.0 / len))
+                } else {
+                    None
+                }
             }
 
             /// Unsigned angle to `other` in radians, in `[0, π]`.
@@ -245,10 +253,20 @@ macro_rules! vector_common {
             /// the global tolerance.
             #[inline]
             pub fn is_parallel_to(self, other: $V) -> Result<bool, MathError> {
-                if other.is_zero_length() || self.is_zero_length() {
+                // Same result as the zero-length checks followed by `is_parallel_to_with`, with
+                // each length computed once: both lengths exceed the tolerance here, so the
+                // normalisation always scales.
+                let tol = Tolerance::GLOBAL.equal_vector;
+                let (la, lb) = (self.length(), other.length());
+                if lb <= tol || la <= tol {
                     return Err(MathError::ZeroLengthParallelTest);
                 }
-                Ok(self.is_parallel_to_with(other, Tolerance::GLOBAL))
+                let a = self * (1.0 / la);
+                let mut b = other * (1.0 / lb);
+                if a.dot(b) < 0.0 {
+                    b = -b;
+                }
+                Ok((a - b).length() <= tol)
             }
 
             /// Raw parallel test (no zero-length check). Both vectors are normalised (each only
@@ -272,10 +290,16 @@ macro_rules! vector_common {
             /// under the global tolerance.
             #[inline]
             pub fn is_perpendicular_to(self, other: $V) -> Result<bool, MathError> {
-                if other.is_zero_length() || self.is_zero_length() {
+                // Same result as the zero-length checks followed by
+                // `is_perpendicular_to_with`, with each length computed once.
+                let tol = Tolerance::GLOBAL.equal_vector;
+                let (la, lb) = (self.length(), other.length());
+                if lb <= tol || la <= tol {
                     return Err(MathError::ZeroLengthPerpendicularTest);
                 }
-                Ok(self.is_perpendicular_to_with(other, Tolerance::GLOBAL))
+                let a = self * (1.0 / la);
+                let b = other * (1.0 / lb);
+                Ok(a.dot(b).abs() <= tol)
             }
 
             /// Raw perpendicularity test (no zero-length check):
@@ -303,8 +327,9 @@ macro_rules! vector_common {
             /// `InvalidArgument("coordinates")` when the slice length differs.
             #[inline]
             pub fn set_with_array(&mut self, coordinates: &[f64]) -> Result<(), MathError> {
-                let a: [f64; $N] =
-                    coordinates.try_into().map_err(|_| MathError::InvalidArgument("coordinates"))?;
+                let a: [f64; $N] = coordinates
+                    .try_into()
+                    .map_err(|_| MathError::InvalidArgument("coordinates"))?;
                 *self = $V::from(a);
                 Ok(())
             }
@@ -380,7 +405,10 @@ impl Vector2 {
     #[inline]
     #[must_use]
     pub fn perp(self) -> Vector2 {
-        Vector2 { x: -self.y, y: self.x }
+        Vector2 {
+            x: -self.y,
+            y: self.x,
+        }
     }
 
     /// `[x, y]`.
@@ -407,19 +435,39 @@ impl Vector2 {
     #[inline]
     #[must_use]
     pub fn extend(self, z: f64) -> Vector3 {
-        Vector3 { x: self.x, y: self.y, z }
+        Vector3 {
+            x: self.x,
+            y: self.y,
+            z,
+        }
     }
 }
 
 impl Vector3 {
     /// The zero vector.
-    pub const ZERO: Vector3 = Vector3 { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Vector3 = Vector3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
     /// Unit X.
-    pub const X: Vector3 = Vector3 { x: 1.0, y: 0.0, z: 0.0 };
+    pub const X: Vector3 = Vector3 {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
     /// Unit Y.
-    pub const Y: Vector3 = Vector3 { x: 0.0, y: 1.0, z: 0.0 };
+    pub const Y: Vector3 = Vector3 {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
     /// Unit Z.
-    pub const Z: Vector3 = Vector3 { x: 0.0, y: 0.0, z: 1.0 };
+    pub const Z: Vector3 = Vector3 {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
 
     /// Creates a vector. A zero vector is allowed.
     #[inline]
@@ -470,7 +518,10 @@ impl Vector3 {
     #[inline]
     #[must_use]
     pub fn truncate(self) -> Vector2 {
-        Vector2 { x: self.x, y: self.y }
+        Vector2 {
+            x: self.x,
+            y: self.y,
+        }
     }
 
     /// The arbitrary perpendicular of this vector, as Fusion's geometry library chooses it
@@ -487,12 +538,24 @@ impl Vector3 {
     pub fn arbitrary_perpendicular(self) -> Vector3 {
         const ARBITRARY_AXIS_LIMIT: f64 = 1.0 / 64.0;
         const FALLBACK_SQUARED: f64 = 1e-24;
-        let first = Vector3 { x: -self.y, y: self.x, z: 0.0 };
+        let first = Vector3 {
+            x: -self.y,
+            y: self.x,
+            z: 0.0,
+        };
         if self.x.abs() >= ARBITRARY_AXIS_LIMIT || self.y.abs() >= ARBITRARY_AXIS_LIMIT {
             return first;
         }
-        let second = Vector3 { x: self.z, y: 0.0, z: -self.x };
-        if second.length_squared() <= FALLBACK_SQUARED { first } else { second }
+        let second = Vector3 {
+            x: self.z,
+            y: 0.0,
+            z: -self.x,
+        };
+        if second.length_squared() <= FALLBACK_SQUARED {
+            first
+        } else {
+            second
+        }
     }
 }
 
@@ -506,7 +569,11 @@ impl From<[f64; 2]> for Vector2 {
 impl From<[f64; 3]> for Vector3 {
     #[inline]
     fn from(a: [f64; 3]) -> Self {
-        Vector3 { x: a[0], y: a[1], z: a[2] }
+        Vector3 {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        }
     }
 }
 
@@ -555,7 +622,15 @@ mod tests {
         assert_eq!(Vector2::X.angle_to(Vector2::X * 5.0), 0.0);
         assert_eq!(Vector3::ZERO.angle_to(Vector3::X), 0.0);
         assert_eq!(Vector2::ZERO.angle_to(Vector2::ZERO), 0.0);
-        assert_eq!(Vector3::X.angle_to(Vector3::new(1.0, 1.0, 0.0)), PI / 4.0);
+        // The arc-cosine form (not atan2) is used, so 45° lands one ulp above π/4.
+        assert_eq!(
+            Vector3::X.angle_to(Vector3::new(1.0, 1.0, 0.0)),
+            0.785_398_163_397_448_4
+        );
+        assert_eq!(
+            Vector3::X.angle_to(Vector3::new(1.0, 1.0, 0.0)),
+            (1.0 / 2f64.sqrt()).acos()
+        );
         // Symmetric and unsigned.
         assert_eq!(Vector2::X.angle_to(-Vector2::Y), PI / 2.0);
     }
@@ -583,12 +658,27 @@ mod tests {
     #[test]
     fn parallel_and_perpendicular() {
         assert_eq!(Vector3::X.is_parallel_to(-Vector3::X * 3.0), Ok(true));
-        assert_eq!(Vector3::X.is_parallel_to(Vector3::new(1.0, 1e-11, 0.0)), Ok(false));
-        assert_eq!(Vector3::X.is_parallel_to(Vector3::new(1.0, 1e-13, 0.0)), Ok(true));
-        assert_eq!(Vector3::X.is_parallel_to(Vector3::ZERO), Err(MathError::ZeroLengthParallelTest));
-        assert_eq!(Vector2::ZERO.is_parallel_to(Vector2::X), Err(MathError::ZeroLengthParallelTest));
+        assert_eq!(
+            Vector3::X.is_parallel_to(Vector3::new(1.0, 1e-11, 0.0)),
+            Ok(false)
+        );
+        assert_eq!(
+            Vector3::X.is_parallel_to(Vector3::new(1.0, 1e-13, 0.0)),
+            Ok(true)
+        );
+        assert_eq!(
+            Vector3::X.is_parallel_to(Vector3::ZERO),
+            Err(MathError::ZeroLengthParallelTest)
+        );
+        assert_eq!(
+            Vector2::ZERO.is_parallel_to(Vector2::X),
+            Err(MathError::ZeroLengthParallelTest)
+        );
         assert_eq!(Vector3::X.is_perpendicular_to(Vector3::Y * 7.0), Ok(true));
-        assert_eq!(Vector3::X.is_perpendicular_to(Vector3::new(1e-11, 1.0, 0.0)), Ok(false));
+        assert_eq!(
+            Vector3::X.is_perpendicular_to(Vector3::new(1e-11, 1.0, 0.0)),
+            Ok(false)
+        );
         assert_eq!(
             Vector2::X.is_perpendicular_to(Vector2::new(0.0, 1e-12)),
             Err(MathError::ZeroLengthPerpendicularTest)
@@ -599,9 +689,18 @@ mod tests {
 
     #[test]
     fn arbitrary_perpendicular_golden() {
-        assert_eq!(Vector3::Z.arbitrary_perpendicular(), Vector3::new(1.0, 0.0, 0.0));
-        assert_eq!(Vector3::new(0.0, 0.0, -1.0).arbitrary_perpendicular(), Vector3::new(-1.0, 0.0, 0.0));
-        assert_eq!(Vector3::X.arbitrary_perpendicular(), Vector3::new(0.0, 1.0, 0.0));
+        assert_eq!(
+            Vector3::Z.arbitrary_perpendicular(),
+            Vector3::new(1.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            Vector3::new(0.0, 0.0, -1.0).arbitrary_perpendicular(),
+            Vector3::new(-1.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            Vector3::X.arbitrary_perpendicular(),
+            Vector3::new(0.0, 1.0, 0.0)
+        );
         assert_eq!(
             Vector3::new(0.01, 0.0, 1.0).arbitrary_perpendicular(),
             Vector3::new(1.0, 0.0, -0.01)
@@ -621,7 +720,10 @@ mod tests {
         let mut v = Vector3::ZERO;
         assert_eq!(v.set_with_array(&[1.0, 2.0, 3.0]), Ok(()));
         assert_eq!(v.as_array(), [1.0, 2.0, 3.0]);
-        assert_eq!(v.set_with_array(&[1.0, 2.0]), Err(MathError::InvalidArgument("coordinates")));
+        assert_eq!(
+            v.set_with_array(&[1.0, 2.0]),
+            Err(MathError::InvalidArgument("coordinates"))
+        );
         assert_eq!(v.as_point(), Point3::new(1.0, 2.0, 3.0));
         let mut w = Vector2::new(1.0, 2.0);
         w.scale_by(-2.0);

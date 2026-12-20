@@ -70,8 +70,15 @@ impl Converter {
     #[inline]
     pub(crate) fn from_row(row: &UnitRow) -> Self {
         match row.offset {
-            None => Converter::Generic { tag: row.tag, factor: row.factor },
-            Some(offset) => Converter::Linear { tag: row.tag, factor: row.factor, offset },
+            None => Converter::Generic {
+                tag: row.tag,
+                factor: row.factor,
+            },
+            Some(offset) => Converter::Linear {
+                tag: row.tag,
+                factor: row.factor,
+                offset,
+            },
         }
     }
 
@@ -102,7 +109,7 @@ impl Converter {
         if tag != self.tag() {
             return Err(ErrorCode::Incompatible);
         }
-        Ok(self.to_si(v))
+        Ok(self.si_of(v))
     }
 
     /// Converts an SI value with dimension `tag` into this unit.
@@ -114,7 +121,7 @@ impl Converter {
         if tag != self.tag() {
             return Err(ErrorCode::Incompatible);
         }
-        Ok(self.from_si(si))
+        Ok(self.value_of_si(si))
     }
 
     /// Converts `v` in this unit into the unit of `other`: to SI with this converter, then from
@@ -125,7 +132,7 @@ impl Converter {
     /// [`ErrorCode::Incompatible`] when the tags differ.
     #[inline]
     pub fn convert_into(&self, v: f64, other: &Converter) -> Result<f64, ErrorCode> {
-        other.convert_to(self.to_si(v), self.tag())
+        other.convert_to(self.si_of(v), self.tag())
     }
 
     /// The ratio `f_this / f_other`, available only between two converters of the same kind
@@ -135,21 +142,28 @@ impl Converter {
     /// [`ErrorCode::FactorNotAvailable`] otherwise.
     pub fn factor_to(&self, other: &Converter) -> Result<f64, ErrorCode> {
         match (self, other) {
-            (Converter::Generic { tag: a, factor: fa }, Converter::Generic { tag: b, factor: fb })
-                if a == b =>
-            {
-                Ok(fa / fb)
-            }
             (
-                Converter::Linear { tag: a, factor: fa, offset: oa },
-                Converter::Linear { tag: b, factor: fb, offset: ob },
+                Converter::Generic { tag: a, factor: fa },
+                Converter::Generic { tag: b, factor: fb },
+            ) if a == b => Ok(fa / fb),
+            (
+                Converter::Linear {
+                    tag: a,
+                    factor: fa,
+                    offset: oa,
+                },
+                Converter::Linear {
+                    tag: b,
+                    factor: fb,
+                    offset: ob,
+                },
             ) if a == b && oa == ob => Ok(fa / fb),
             _ => Err(ErrorCode::FactorNotAvailable),
         }
     }
 
     #[inline]
-    fn to_si(&self, v: f64) -> f64 {
+    fn si_of(&self, v: f64) -> f64 {
         match *self {
             Converter::Generic { factor, .. } => v * factor,
             Converter::Linear { factor, offset, .. } => v * factor + offset,
@@ -157,7 +171,7 @@ impl Converter {
     }
 
     #[inline]
-    fn from_si(&self, si: f64) -> f64 {
+    fn value_of_si(&self, si: f64) -> f64 {
         match *self {
             Converter::Generic { factor, .. } => si / factor,
             Converter::Linear { factor, offset, .. } => (si - offset) / factor,
@@ -275,7 +289,9 @@ impl UnitsConverter {
     /// # Errors
     /// [`ErrorCode::Incompatible`] when `to` has no converter or the tags differ.
     pub fn convert_from_tag(v: f64, tag: &DimTag, to: u32) -> Result<f64, ErrorCode> {
-        find_converter(to).ok_or(ErrorCode::Incompatible)?.convert_to(v, tag)
+        find_converter(to)
+            .ok_or(ErrorCode::Incompatible)?
+            .convert_to(v, tag)
     }
 
     /// Converts `v` in unit `from` to SI, checked against dimension `tag`.
@@ -283,7 +299,9 @@ impl UnitsConverter {
     /// # Errors
     /// [`ErrorCode::Incompatible`] when `from` has no converter or the tags differ.
     pub fn convert_to_tag(v: f64, from: u32, tag: &DimTag) -> Result<f64, ErrorCode> {
-        find_converter(from).ok_or(ErrorCode::Incompatible)?.convert_from(v, tag)
+        find_converter(from)
+            .ok_or(ErrorCode::Incompatible)?
+            .convert_from(v, tag)
     }
 
     /// The factor from `from` to `to` (`value_to = value_from * factor`): 0.0 when either id is

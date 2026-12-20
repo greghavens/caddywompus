@@ -2,23 +2,38 @@
 
 /// A magnitude prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(missing_docs)]
 pub enum Prefix {
+    /// Exa.
     Exa,
+    /// Peta.
     Peta,
+    /// Tera.
     Tera,
+    /// Giga.
     Giga,
+    /// Mega.
     Mega,
+    /// Kilo.
     Kilo,
+    /// Hecto.
     Hecto,
+    /// Deca.
     Deca,
+    /// Deci.
     Deci,
+    /// Centi.
     Centi,
+    /// Milli.
     Milli,
+    /// Micro.
     Micro,
+    /// Nano.
     Nano,
+    /// Pico.
     Pico,
+    /// Femto.
     Femto,
+    /// Atto.
     Atto,
 }
 

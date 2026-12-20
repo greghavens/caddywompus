@@ -24,11 +24,14 @@ use crate::vector::Vector3;
 /// [`is_singular_determinant`] are the single place that decides it, for both matrix types.
 pub const SINGULAR_DETERMINANT_TOLERANCE: f64 = 1e-12;
 
-/// True when a determinant makes a matrix non-invertible (`|det| <= 1e-12`, or NaN).
+/// True when a determinant makes a matrix non-invertible: `|det| <= 1e-12`, NaN, or infinite.
+///
+/// An infinite determinant (finite cells whose products overflow) is refused because the
+/// cofactor inverse would then be `0 · ∞ = NaN` in every cell.
 #[inline]
 #[must_use]
 pub fn is_singular_determinant(det: f64) -> bool {
-    det.is_nan() || det.abs() <= SINGULAR_DETERMINANT_TOLERANCE
+    !det.is_finite() || det.abs() <= SINGULAR_DETERMINANT_TOLERANCE
 }
 
 /// Cell-wise matrix comparison used by `is_equal_to` on both matrix types: every pair of cells
@@ -39,7 +42,10 @@ pub fn is_singular_determinant(det: f64) -> bool {
 #[inline]
 #[must_use]
 pub fn matrix_cells_equal(a: &[f64], b: &[f64], tol: Tolerance) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol.equal_vector)
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| (x - y).abs() <= tol.equal_vector)
 }
 
 /// A 4×4 homogeneous transform for 3D geometry (see the module docs for conventions).
@@ -61,7 +67,12 @@ impl Default for Matrix4 {
 impl Matrix4 {
     /// The identity matrix.
     pub const IDENTITY: Matrix4 = Matrix4 {
-        m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        m: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
     };
 
     /// Creates a matrix from rows.
@@ -266,7 +277,15 @@ impl Matrix4 {
         let y = m[1][0] * p.x + m[1][1] * p.y + m[1][2] * p.z + m[1][3];
         let z = m[2][0] * p.x + m[2][1] * p.y + m[2][2] * p.z + m[2][3];
         let w = m[3][0] * p.x + m[3][1] * p.y + m[3][2] * p.z + m[3][3];
-        if w == 1.0 { Point3 { x, y, z } } else { Point3 { x: x / w, y: y / w, z: z / w } }
+        if w == 1.0 {
+            Point3 { x, y, z }
+        } else {
+            Point3 {
+                x: x / w,
+                y: y / w,
+                z: z / w,
+            }
+        }
     }
 
     /// Transforms a vector by the linear (upper-left 3×3) part only; translation is ignored.
@@ -287,7 +306,11 @@ impl Matrix4 {
     /// When `src` and `dst` have different lengths.
     #[inline]
     pub fn transform_points(&self, src: &[Point3], dst: &mut [Point3]) {
-        assert_eq!(src.len(), dst.len(), "transform_points: slice lengths differ");
+        assert_eq!(
+            src.len(),
+            dst.len(),
+            "transform_points: slice lengths differ"
+        );
         for (d, s) in dst.iter_mut().zip(src) {
             *d = self.transform_point(*s);
         }
@@ -313,7 +336,11 @@ impl Matrix4 {
     #[inline]
     #[must_use]
     pub fn translation(&self) -> Vector3 {
-        Vector3 { x: self.m[0][3], y: self.m[1][3], z: self.m[2][3] }
+        Vector3 {
+            x: self.m[0][3],
+            y: self.m[1][3],
+            z: self.m[2][3],
+        }
     }
 
     /// Replaces the translation part.
@@ -341,7 +368,13 @@ impl Matrix4 {
 
     /// Replaces the matrix with [`Matrix4::from_coordinate_system`].
     #[inline]
-    pub fn set_with_coordinate_system(&mut self, origin: Point3, x: Vector3, y: Vector3, z: Vector3) {
+    pub fn set_with_coordinate_system(
+        &mut self,
+        origin: Point3,
+        x: Vector3,
+        y: Vector3,
+        z: Vector3,
+    ) {
         *self = Self::from_coordinate_system(origin, x, y, z);
     }
 
@@ -351,10 +384,26 @@ impl Matrix4 {
     pub fn get_as_coordinate_system(&self) -> (Point3, Vector3, Vector3, Vector3) {
         let m = &self.m;
         (
-            Point3 { x: m[0][3], y: m[1][3], z: m[2][3] },
-            Vector3 { x: m[0][0], y: m[1][0], z: m[2][0] },
-            Vector3 { x: m[0][1], y: m[1][1], z: m[2][1] },
-            Vector3 { x: m[0][2], y: m[1][2], z: m[2][2] },
+            Point3 {
+                x: m[0][3],
+                y: m[1][3],
+                z: m[2][3],
+            },
+            Vector3 {
+                x: m[0][0],
+                y: m[1][0],
+                z: m[2][0],
+            },
+            Vector3 {
+                x: m[0][1],
+                y: m[1][1],
+                z: m[2][1],
+            },
+            Vector3 {
+                x: m[0][2],
+                y: m[1][2],
+                z: m[2][2],
+            },
         )
     }
 
@@ -418,9 +467,24 @@ impl Matrix4 {
         let t = 1.0 - c;
         Matrix4 {
             m: [
-                [t * k.x * k.x + c, t * k.x * k.y - s * k.z, t * k.x * k.z + s * k.y, 0.0],
-                [t * k.x * k.y + s * k.z, t * k.y * k.y + c, t * k.y * k.z - s * k.x, 0.0],
-                [t * k.x * k.z - s * k.y, t * k.y * k.z + s * k.x, t * k.z * k.z + c, 0.0],
+                [
+                    t * k.x * k.x + c,
+                    t * k.x * k.y - s * k.z,
+                    t * k.x * k.z + s * k.y,
+                    0.0,
+                ],
+                [
+                    t * k.x * k.y + s * k.z,
+                    t * k.y * k.y + c,
+                    t * k.y * k.z - s * k.x,
+                    0.0,
+                ],
+                [
+                    t * k.x * k.z - s * k.y,
+                    t * k.y * k.z + s * k.x,
+                    t * k.z * k.z + c,
+                    0.0,
+                ],
                 [0.0, 0.0, 0.0, 1.0],
             ],
         }
@@ -433,7 +497,9 @@ impl Matrix4 {
     /// `InvalidArgument("axis")` when `axis` is zero-length under the global tolerance (what
     /// Fusion does with a zero axis is not confirmed; listed in `UNCERTAIN.md`).
     pub fn rotation(angle: f64, axis: Vector3, origin: Point3) -> Result<Matrix4, MathError> {
-        let k = axis.try_normalized().ok_or(MathError::InvalidArgument("axis"))?;
+        let k = axis
+            .try_normalized()
+            .ok_or(MathError::InvalidArgument("axis"))?;
         let mut r = Self::rotation_about_unit_axis(angle, k);
         let o = origin.as_vector();
         r.set_translation(o - r.transform_vector(o));
@@ -444,7 +510,12 @@ impl Matrix4 {
     ///
     /// # Errors
     /// `InvalidArgument("axis")` for a zero-length axis.
-    pub fn set_to_rotation(&mut self, angle: f64, axis: Vector3, origin: Point3) -> Result<(), MathError> {
+    pub fn set_to_rotation(
+        &mut self,
+        angle: f64,
+        axis: Vector3,
+        origin: Point3,
+    ) -> Result<(), MathError> {
         *self = Self::rotation(angle, axis, origin)?;
         Ok(())
     }
@@ -459,7 +530,11 @@ impl Matrix4 {
     ///
     /// # Errors
     /// As listed above.
-    pub fn rotate_to(from: Vector3, to: Vector3, axis: Option<Vector3>) -> Result<Matrix4, MathError> {
+    pub fn rotate_to(
+        from: Vector3,
+        to: Vector3,
+        axis: Option<Vector3>,
+    ) -> Result<Matrix4, MathError> {
         if from.is_zero_length() {
             return Err(MathError::InvalidArgument("from"));
         }
@@ -478,7 +553,12 @@ impl Matrix4 {
     ///
     /// # Errors
     /// As [`Matrix4::rotate_to`].
-    pub fn set_to_rotate_to(&mut self, from: Vector3, to: Vector3, axis: Option<Vector3>) -> Result<(), MathError> {
+    pub fn set_to_rotate_to(
+        &mut self,
+        from: Vector3,
+        to: Vector3,
+        axis: Option<Vector3>,
+    ) -> Result<(), MathError> {
         *self = Self::rotate_to(from, to, axis)?;
         Ok(())
     }
@@ -498,7 +578,10 @@ impl Matrix4 {
         let tol = Tolerance::GLOBAL;
         let f = from.normalized();
         let t = to.normalized();
-        if !from.is_parallel_to_with(to, tol) {
+        // `from.is_parallel_to_with(to, tol)` on the already normalised pair.
+        let t_flipped = if f.dot(t) < 0.0 { -t } else { t };
+        let parallel = (f - t_flipped).length() <= tol.equal_vector;
+        if !parallel {
             let c = f.cross(t);
             let k = c * (1.0 / c.length());
             let angle = f.dot(t).clamp(-1.0, 1.0).acos();
@@ -541,7 +624,8 @@ impl Mul for Matrix4 {
         let mut m = [[0.0; 4]; 4];
         for (r, row) in m.iter_mut().enumerate() {
             for (c, cell) in row.iter_mut().enumerate() {
-                *cell = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + a[r][3] * b[3][c];
+                *cell =
+                    a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + a[r][3] * b[3][c];
             }
         }
         Matrix4 { m }
@@ -578,7 +662,10 @@ mod tests {
     use std::f64::consts::{FRAC_PI_2, PI};
 
     fn close(a: &Matrix4, b: &Matrix4, eps: f64) -> bool {
-        a.m.as_flattened().iter().zip(b.m.as_flattened()).all(|(x, y)| (x - y).abs() <= eps)
+        a.m.as_flattened()
+            .iter()
+            .zip(b.m.as_flattened())
+            .all(|(x, y)| (x - y).abs() <= eps)
     }
 
     #[test]
@@ -586,16 +673,27 @@ mod tests {
         let t = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0));
         assert_eq!(
             t.as_array(),
-            [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0]
+            [
+                1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0
+            ]
         );
         assert_eq!(t.get_cell(0, 3), Ok(1.0));
-        assert_eq!(t.get_cell(4, 0), Err(MathError::IndexOutOfRange { row: 4, column: 0 }));
+        assert_eq!(
+            t.get_cell(4, 0),
+            Err(MathError::IndexOutOfRange { row: 4, column: 0 })
+        );
         assert_eq!(t.translation(), Vector3::new(1.0, 2.0, 3.0));
-        assert_eq!(t.transform_point(Point3::ORIGIN), Point3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            t.transform_point(Point3::ORIGIN),
+            Point3::new(1.0, 2.0, 3.0)
+        );
         assert_eq!(t.transform_vector(Vector3::X), Vector3::X);
         let round = Matrix4::from_array(&t.as_array()).unwrap();
         assert_eq!(round, t);
-        assert_eq!(Matrix4::from_array(&[0.0; 15]), Err(MathError::InvalidArgument("cells")));
+        assert_eq!(
+            Matrix4::from_array(&[0.0; 15]),
+            Err(MathError::InvalidArgument("cells"))
+        );
         let mut s = Matrix4::IDENTITY;
         assert!(s.set_cell(3, 4, 1.0).is_err());
         assert_eq!(s.set_cell(2, 1, 5.0), Ok(()));
@@ -604,7 +702,12 @@ mod tests {
 
     #[test]
     fn inverse_and_singular() {
-        let r = Matrix4::rotation(0.3, Vector3::new(1.0, 2.0, 3.0), Point3::new(4.0, -1.0, 2.0)).unwrap();
+        let r = Matrix4::rotation(
+            0.3,
+            Vector3::new(1.0, 2.0, 3.0),
+            Point3::new(4.0, -1.0, 2.0),
+        )
+        .unwrap();
         let inv = r.inverse().unwrap();
         assert!(close(&(r * inv), &Matrix4::IDENTITY, 1e-14));
         let mut z = Matrix4::IDENTITY;
@@ -621,6 +724,14 @@ mod tests {
         assert!(is_singular_determinant(1e-12));
         assert!(!is_singular_determinant(1.1e-12));
         assert!(is_singular_determinant(f64::NAN));
+        assert!(is_singular_determinant(f64::INFINITY));
+        // Overflowing determinant: refused rather than returning NaN cells.
+        let mut big = Matrix4::IDENTITY;
+        big.m[0][0] = 1e200;
+        big.m[1][1] = 1e200;
+        let before = big;
+        assert_eq!(big.invert(), Err(MathError::SingularMatrix));
+        assert_eq!(big, before);
     }
 
     #[test]
@@ -639,32 +750,61 @@ mod tests {
         let r = Matrix4::rotation(PI, Vector3::Z * 3.0, Point3::new(1.0, 0.0, 0.0)).unwrap();
         let p = r.transform_point(Point3::ORIGIN);
         assert!(p.is_equal_to(Point3::new(2.0, 0.0, 0.0)));
-        assert_eq!(Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN), Err(MathError::InvalidArgument("axis")));
+        assert_eq!(
+            Matrix4::rotation(1.0, Vector3::ZERO, Point3::ORIGIN),
+            Err(MathError::InvalidArgument("axis"))
+        );
     }
 
     #[test]
     fn rotate_to_general_parallel_antiparallel() {
         let r = Matrix4::rotate_to(Vector3::X * 2.0, Vector3::Y * 5.0, None).unwrap();
-        assert!(close(&r, &Matrix4::rotation(FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap(), 1e-15));
-        assert_eq!(Matrix4::rotate_to(Vector3::X, Vector3::X * 3.0, None).unwrap(), Matrix4::IDENTITY);
+        assert!(close(
+            &r,
+            &Matrix4::rotation(FRAC_PI_2, Vector3::Z, Point3::ORIGIN).unwrap(),
+            1e-15
+        ));
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X, Vector3::X * 3.0, None).unwrap(),
+            Matrix4::IDENTITY
+        );
         // Anti-parallel with a valid axis: π about that axis.
         let a = Matrix4::rotate_to(Vector3::X, -Vector3::X, Some(Vector3::Z)).unwrap();
-        assert!(close(&a, &Matrix4::rotation_about_unit_axis(PI, Vector3::Z), 0.0));
+        assert!(close(
+            &a,
+            &Matrix4::rotation_about_unit_axis(PI, Vector3::Z),
+            0.0
+        ));
         // Anti-parallel without axis: π about the arbitrary perpendicular of X, i.e. +Y.
         let b = Matrix4::rotate_to(Vector3::X, -Vector3::X, None).unwrap();
-        assert!(close(&b, &Matrix4::rotation_about_unit_axis(PI, Vector3::Y), 0.0));
+        assert!(close(
+            &b,
+            &Matrix4::rotation_about_unit_axis(PI, Vector3::Y),
+            0.0
+        ));
         // Anti-parallel with a non-perpendicular axis: the axis is ignored.
-        let c = Matrix4::rotate_to(Vector3::X, -Vector3::X, Some(Vector3::new(1.0, 0.0, 1.0))).unwrap();
+        let c =
+            Matrix4::rotate_to(Vector3::X, -Vector3::X, Some(Vector3::new(1.0, 0.0, 1.0))).unwrap();
         assert_eq!(c, b);
         // Anti-parallel along Z without axis: fallback perpendicular of Z is +X.
         let d = Matrix4::rotate_to(Vector3::Z, -Vector3::Z, None).unwrap();
-        assert!(close(&d, &Matrix4::rotation_about_unit_axis(PI, Vector3::X), 0.0));
+        assert!(close(
+            &d,
+            &Matrix4::rotation_about_unit_axis(PI, Vector3::X),
+            0.0
+        ));
     }
 
     #[test]
     fn rotate_to_argument_checks() {
-        assert_eq!(Matrix4::rotate_to(Vector3::ZERO, Vector3::X, None), Err(MathError::InvalidArgument("from")));
-        assert_eq!(Matrix4::rotate_to(Vector3::X, Vector3::ZERO, None), Err(MathError::InvalidArgument("to")));
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::ZERO, Vector3::X, None),
+            Err(MathError::InvalidArgument("from"))
+        );
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X, Vector3::ZERO, None),
+            Err(MathError::InvalidArgument("to"))
+        );
         assert_eq!(
             Matrix4::rotate_to(Vector3::X, Vector3::Y, Some(Vector3::ZERO)),
             Err(MathError::InvalidArgument("axis"))
@@ -684,8 +824,14 @@ mod tests {
     fn coordinate_systems() {
         let o = Point3::new(1.0, 2.0, 3.0);
         let m = Matrix4::from_coordinate_system(o, Vector3::Y, -Vector3::X, Vector3::Z);
-        assert_eq!(m.get_as_coordinate_system(), (o, Vector3::Y, -Vector3::X, Vector3::Z));
-        assert_eq!(m.transform_point(Point3::new(1.0, 0.0, 0.0)), Point3::new(1.0, 3.0, 3.0));
+        assert_eq!(
+            m.get_as_coordinate_system(),
+            (o, Vector3::Y, -Vector3::X, Vector3::Z)
+        );
+        assert_eq!(
+            m.transform_point(Point3::new(1.0, 0.0, 0.0)),
+            Point3::new(1.0, 3.0, 3.0)
+        );
         let a = Matrix4::align_coordinate_systems(
             o,
             Vector3::X,
@@ -728,6 +874,9 @@ mod tests {
     fn projective_point() {
         let mut m = Matrix4::IDENTITY;
         m.m[3][3] = 2.0;
-        assert_eq!(m.transform_point(Point3::new(2.0, 4.0, 6.0)), Point3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            m.transform_point(Point3::new(2.0, 4.0, 6.0)),
+            Point3::new(1.0, 2.0, 3.0)
+        );
     }
 }

@@ -228,7 +228,10 @@ impl UnitsFormatter {
     /// The default unit set for a group, if any.
     #[must_use]
     pub fn default_unit(&self, group: GroupId) -> Option<u32> {
-        self.default_units.iter().find(|(g, _)| *g == group).map(|&(_, u)| u)
+        self.default_units
+            .iter()
+            .find(|(g, _)| *g == group)
+            .map(|&(_, u)| u)
     }
 
     /// Sets the default unit of a group (used for bare numbers).
@@ -242,7 +245,10 @@ impl UnitsFormatter {
     /// The default symbol set for a unit, if any.
     #[must_use]
     pub fn default_symbol(&self, unit_id: u32) -> Option<SymbolId> {
-        self.default_symbols.iter().find(|(u, _)| *u == unit_id).map(|&(_, s)| s)
+        self.default_symbols
+            .iter()
+            .find(|(u, _)| *u == unit_id)
+            .map(|&(_, s)| s)
     }
 
     /// Sets the default symbol of a unit (used for display and for bare numbers).
@@ -261,7 +267,9 @@ impl UnitsFormatter {
         if let Some((_, s)) = self.formatting_strings.iter().find(|(id, _)| *id == symbol) {
             return Ok(s);
         }
-        super::symbol_text(symbol).map(|t| t.as_str()).ok_or(ErrorCode::NotFound)
+        super::symbol_text(symbol)
+            .map(|t| t.as_str())
+            .ok_or(ErrorCode::NotFound)
     }
 
     /// Overrides the display string of a symbol.
@@ -277,7 +285,9 @@ impl UnitsFormatter {
         if let Some((_, s)) = self.parsing_strings.iter().find(|(id, _)| *id == symbol) {
             return Ok(s);
         }
-        super::symbol_text(symbol).map(|t| t.as_str()).ok_or(ErrorCode::NotFound)
+        super::symbol_text(symbol)
+            .map(|t| t.as_str())
+            .ok_or(ErrorCode::NotFound)
     }
 
     /// Overrides the parse string of a symbol: the catalog text no longer parses as this
@@ -318,7 +328,8 @@ impl UnitsFormatter {
     #[must_use]
     pub fn format_number_bounded(&self, value: f64, flags: u32, buf: &mut [u8]) -> Option<usize> {
         let mut tmp = StackBuf::<RAW_CAPACITY>::new();
-        self.write_number(&mut tmp, value, self.numeric_format, flags).ok()?;
+        self.write_number(&mut tmp, value, self.numeric_format, flags)
+            .ok()?;
         let s = tmp.as_str().as_bytes();
         if buf.len() < s.len() + 1 {
             return None;
@@ -328,15 +339,32 @@ impl UnitsFormatter {
         Some(s.len())
     }
 
-    fn format_number_as(&self, value: f64, format: NumberFormat, flags: u32, out: &mut String) -> Result<(), ErrorCode> {
-        self.write_number(out, value, format, flags).map_err(|_| ErrorCode::ParseFailure)
+    fn format_number_as(
+        &self,
+        value: f64,
+        format: NumberFormat,
+        flags: u32,
+        out: &mut String,
+    ) -> Result<(), ErrorCode> {
+        self.write_number(out, value, format, flags)
+            .map_err(|_| ErrorCode::ParseFailure)
     }
 
     fn precision(&self, flags: u32) -> u32 {
-        if flags & FLAG_ZERO_PRECISION != 0 { 0 } else { self.decimal_precision }
+        if flags & FLAG_ZERO_PRECISION != 0 {
+            0
+        } else {
+            self.decimal_precision
+        }
     }
 
-    fn write_number<W: core::fmt::Write>(&self, out: &mut W, value: f64, format: NumberFormat, flags: u32) -> core::fmt::Result {
+    fn write_number<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        value: f64,
+        format: NumberFormat,
+        flags: u32,
+    ) -> core::fmt::Result {
         let v = if value == 0.0 { 0.0 } else { value };
         let precision = self.precision(flags);
         let Some(letter) = format.conversion_letter() else {
@@ -358,7 +386,12 @@ impl UnitsFormatter {
         Ok(())
     }
 
-    fn write_fraction<W: core::fmt::Write>(&self, out: &mut W, v: f64, precision: u32) -> core::fmt::Result {
+    fn write_fraction<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        v: f64,
+        precision: u32,
+    ) -> core::fmt::Result {
         let den = patterns::fraction_denominator(precision);
         let (whole, num, d) = patterns::split_fraction(v.abs(), den);
         self.write_sign(out, v < 0.0 && (whole != 0 || num != 0))?;
@@ -374,7 +407,13 @@ impl UnitsFormatter {
     /// # Errors
     /// [`ErrorCode::NotFound`] for an unknown unit; [`ErrorCode::ParseFailure`] when the
     /// rendering does not fit.
-    pub fn format(&self, value: f64, unit_id: u32, flags: u32, out: &mut String) -> Result<(), ErrorCode> {
+    pub fn format(
+        &self,
+        value: f64,
+        unit_id: u32,
+        flags: u32,
+        out: &mut String,
+    ) -> Result<(), ErrorCode> {
         let base = unit_id & 0xfffff;
         let info = unit(base).ok_or(ErrorCode::NotFound)?;
         let symbol = self.default_symbol(base).unwrap_or((1 << 20) | base);
@@ -393,7 +432,14 @@ impl UnitsFormatter {
         Ok(())
     }
 
-    fn write_pattern<W: core::fmt::Write>(&self, out: &mut W, value: f64, p: Pattern, unit_name: &str, flags: u32) -> core::fmt::Result {
+    fn write_pattern<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        value: f64,
+        p: Pattern,
+        unit_name: &str,
+        flags: u32,
+    ) -> core::fmt::Result {
         let neg = value < 0.0;
         let a = value.abs();
         let precision = self.precision(flags);
@@ -439,7 +485,11 @@ impl UnitsFormatter {
                 let (d, m, s) = split_dms(a, precision);
                 self.write_sign(out, neg)?;
                 patterns::write_native_int(out, d, native)?;
-                out.write_char(if p == Pattern::DegreeLetter { 'd' } else { '°' })?;
+                out.write_char(if p == Pattern::DegreeLetter {
+                    'd'
+                } else {
+                    '°'
+                })?;
                 patterns::write_native_int(out, m, native)?;
                 out.write_char('′')?;
                 fixed(out, s)?;
@@ -484,8 +534,11 @@ impl UnitsFormatter {
     pub fn parse(&self, text: &str, unit_id: u32) -> Result<f64, ErrorCode> {
         let conv = find_converter(unit_id).ok_or(ErrorCode::ParseFailure)?;
         let tag = *conv.tag();
-        let si = self.parse_core(text, &tag, Some(unit_id & 0xff000)).map_err(|_| ErrorCode::ParseFailure)?;
-        conv.convert_to(si, &tag).map_err(|_| ErrorCode::ParseFailure)
+        let si = self
+            .parse_core(text, &tag, Some(unit_id & 0xff000))
+            .map_err(|_| ErrorCode::ParseFailure)?;
+        conv.convert_to(si, &tag)
+            .map_err(|_| ErrorCode::ParseFailure)
     }
 
     /// Parses `text` against a raw dimension tag and returns the SI value. A bare number takes
@@ -494,7 +547,8 @@ impl UnitsFormatter {
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure.
     pub fn parse_si(&self, text: &str, tag: &DimTag) -> Result<f64, ErrorCode> {
-        self.parse_core(text, tag, None).map_err(|_| ErrorCode::ParseFailure)
+        self.parse_core(text, tag, None)
+            .map_err(|_| ErrorCode::ParseFailure)
     }
 
     /// The symbol parser. Returns the SI value, or the parser's own failure code (1 when the
@@ -532,7 +586,12 @@ impl UnitsFormatter {
         Err(2)
     }
 
-    fn tokenize(&self, text: &str, tag: &DimTag, out: &mut [Tok; MAX_TOKENS]) -> Result<usize, i32> {
+    fn tokenize(
+        &self,
+        text: &str,
+        tag: &DimTag,
+        out: &mut [Tok; MAX_TOKENS],
+    ) -> Result<usize, i32> {
         let mut n = 0usize;
         let mut i = 0usize;
         let bytes_len = text.len();
@@ -593,9 +652,17 @@ impl UnitsFormatter {
                 digits += 1;
                 continue;
             }
-            if !seen_decimal && !self.decimal_separator.is_empty() && rest.starts_with(self.decimal_separator.as_str()) {
+            if !seen_decimal
+                && !self.decimal_separator.is_empty()
+                && rest.starts_with(self.decimal_separator.as_str())
+            {
                 let after = &rest[self.decimal_separator.len()..];
-                if after.chars().next().is_some_and(|c| self.digit_value(c).is_some()) || digits > 0 {
+                if after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| self.digit_value(c).is_some())
+                    || digits > 0
+                {
                     seen_decimal = true;
                     i += self.decimal_separator.len();
                     continue;
@@ -607,7 +674,11 @@ impl UnitsFormatter {
                 && rest.starts_with(self.group_separator.as_str())
             {
                 let after = &rest[self.group_separator.len()..];
-                if after.chars().next().is_some_and(|c| self.digit_value(c).is_some()) {
+                if after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| self.digit_value(c).is_some())
+                {
                     i += self.group_separator.len();
                     continue;
                 }
@@ -630,7 +701,9 @@ impl UnitsFormatter {
             let after = &rest[1..];
             if !neg.is_empty() && after.starts_with(neg) {
                 j += neg.len();
-            } else if !self.positive_sign.is_empty() && after.starts_with(self.positive_sign.as_str()) {
+            } else if !self.positive_sign.is_empty()
+                && after.starts_with(self.positive_sign.as_str())
+            {
                 j += self.positive_sign.len();
             }
             let mut ed = 0usize;
@@ -650,7 +723,10 @@ impl UnitsFormatter {
     }
 
     fn digit_value(&self, c: char) -> Option<u32> {
-        self.native_digits.iter().position(|&d| d == c).map(|p| p as u32)
+        self.native_digits
+            .iter()
+            .position(|&d| d == c)
+            .map(|p| p as u32)
     }
 
     /// Converts a number token to f64 by mapping it onto ASCII.
@@ -669,10 +745,16 @@ impl UnitsFormatter {
             if let Some(d) = self.digit_value(c) {
                 buf.write_char(char::from_digit(d, 10)?).ok()?;
                 i += c.len_utf8();
-            } else if !in_exp && !self.decimal_separator.is_empty() && rest.starts_with(self.decimal_separator.as_str()) {
+            } else if !in_exp
+                && !self.decimal_separator.is_empty()
+                && rest.starts_with(self.decimal_separator.as_str())
+            {
                 buf.write_char('.').ok()?;
                 i += self.decimal_separator.len();
-            } else if !in_exp && !self.group_separator.is_empty() && rest.starts_with(self.group_separator.as_str()) {
+            } else if !in_exp
+                && !self.group_separator.is_empty()
+                && rest.starts_with(self.group_separator.as_str())
+            {
                 i += self.group_separator.len();
             } else if c == 'e' || c == 'E' {
                 in_exp = true;
@@ -682,7 +764,9 @@ impl UnitsFormatter {
                 if !neg.is_empty() && r.starts_with(neg) {
                     buf.write_char('-').ok()?;
                     i += neg.len();
-                } else if !self.positive_sign.is_empty() && r.starts_with(self.positive_sign.as_str()) {
+                } else if !self.positive_sign.is_empty()
+                    && r.starts_with(self.positive_sign.as_str())
+                {
                     i += self.positive_sign.len();
                 }
             } else {
@@ -700,7 +784,9 @@ impl UnitsFormatter {
         let mut best: Option<(usize, u16)> = None;
         // Per-instance parse-string overrides.
         for (sym, text) in &self.parsing_strings {
-            if !text.is_empty() && s.starts_with(text.as_str()) && best.is_none_or(|(l, _)| text.len() > l)
+            if !text.is_empty()
+                && s.starts_with(text.as_str())
+                && best.is_none_or(|(l, _)| text.len() > l)
                 && let Some(idx) = unit_index(sym & 0xfffff)
             {
                 best = Some((text.len(), idx));
@@ -900,15 +986,27 @@ fn evaluate(toks: &[Tok]) -> Result<Quantity, ()> {
                 },
                 None => n * u.factor,
             };
-            Quantity { value, tag: u.tag, has_unit: true }
+            Quantity {
+                value,
+                tag: u.tag,
+                has_unit: true,
+            }
         } else {
-            Quantity { value: n, tag: DIMENSIONLESS_TAG, has_unit: false }
+            Quantity {
+                value: n,
+                tag: DIMENSIONLESS_TAG,
+                has_unit: false,
+            }
         };
         total = Some(match total {
             None => q,
             // Later segments continue the first one: `-5′3″` is minus five feet three inches.
             Some(t) if t.has_unit && q.has_unit && t.tag == q.tag => {
-                let v = if first_negative { t.value - q.value } else { t.value + q.value };
+                let v = if first_negative {
+                    t.value - q.value
+                } else {
+                    t.value + q.value
+                };
                 Quantity { value: v, ..t }
             }
             Some(_) => return Err(()),
@@ -928,8 +1026,12 @@ fn read_numeric(c: &mut Cursor<'_>) -> Result<f64, ()> {
         return Ok(a / b);
     }
     // a b/c or a-b/c
-    if let (Some(Tok::Space | Tok::Dash), Some(Tok::Number(b)), Some(Tok::Div), Some(Tok::Number(d))) =
-        (c.peek(), c.peek_at(1), c.peek_at(2), c.peek_at(3))
+    if let (
+        Some(Tok::Space | Tok::Dash),
+        Some(Tok::Number(b)),
+        Some(Tok::Div),
+        Some(Tok::Number(d)),
+    ) = (c.peek(), c.peek_at(1), c.peek_at(2), c.peek_at(3))
         && b >= 0.0
     {
         c.pos += 4;
@@ -946,12 +1048,20 @@ fn read_unit_expr(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
             Some(Tok::Mul) => {
                 c.bump();
                 let t = read_unit_term(c)?;
-                acc = UnitAcc { factor: acc.factor * t.factor, tag: add_tag(&acc.tag, &t.tag, 1), lone: None };
+                acc = UnitAcc {
+                    factor: acc.factor * t.factor,
+                    tag: add_tag(&acc.tag, &t.tag, 1),
+                    lone: None,
+                };
             }
             Some(Tok::Div) => {
                 c.bump();
                 let t = read_unit_term(c)?;
-                acc = UnitAcc { factor: acc.factor / t.factor, tag: add_tag(&acc.tag, &t.tag, -1), lone: None };
+                acc = UnitAcc {
+                    factor: acc.factor / t.factor,
+                    tag: add_tag(&acc.tag, &t.tag, -1),
+                    lone: None,
+                };
             }
             _ => return Ok(acc),
         }
@@ -962,14 +1072,21 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
     let base = match c.bump() {
         Some(Tok::Unit(i)) => {
             let row = &unit_rows()[i as usize];
-            UnitAcc { factor: row.factor, tag: row.tag, lone: Some(i) }
+            UnitAcc {
+                factor: row.factor,
+                tag: row.tag,
+                lone: Some(i),
+            }
         }
         Some(Tok::LParen) => {
             let inner = read_unit_expr(c)?;
             if !matches!(c.bump(), Some(Tok::RParen)) {
                 return Err(());
             }
-            UnitAcc { lone: None, ..inner }
+            UnitAcc {
+                lone: None,
+                ..inner
+            }
         }
         _ => return Err(()),
     };
@@ -1005,7 +1122,11 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
     for (t, b) in tag.iter_mut().zip(base.tag) {
         *t = b.saturating_mul(power as i8);
     }
-    Ok(UnitAcc { factor: f, tag, lone: None })
+    Ok(UnitAcc {
+        factor: f,
+        tag,
+        lone: None,
+    })
 }
 
 fn add_tag(a: &DimTag, b: &DimTag, sign: i8) -> DimTag {

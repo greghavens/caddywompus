@@ -29,10 +29,13 @@ pub mod numeric;
 mod surface;
 
 pub use adapters::{CurveOnSurface, IsoCurve, IsoDirection, iso_direction_from_flag};
-pub use curve::{CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, curve_curvature};
+pub use curve::{
+    CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, curve_curvature,
+};
 pub use surface::{
-    MAX_SINGULARITIES, NOT_PERIODIC_ARRAY_LEN, ParamAnomaly, Periodicity, PrincipalCurvatures, Singularities,
-    SurfaceDerivatives, SurfaceEvaluator, fusion_parametric_range, principal_curvatures, surface_curvature_sign,
+    NOT_PERIODIC_ARRAY_LEN, ParamAnomaly, Periodicity, PrincipalCurvatures,
+    SURFACE_NORMAL_RELATIVE_TOLERANCE, Singularities, SurfaceDerivatives, SurfaceEvaluator,
+    fusion_parametric_range, principal_curvatures, surface_curvature_sign, surface_normal,
 };
 
 use std::fmt;
@@ -74,10 +77,15 @@ pub enum EvalError {
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EvalError::ParameterOutOfRange { parameter } => write!(f, "parameter {parameter} is out of range"),
+            EvalError::ParameterOutOfRange { parameter } => {
+                write!(f, "parameter {parameter} is out of range")
+            }
             EvalError::NonFinite => f.write_str("non-finite input"),
             EvalError::LengthMismatch { expected, actual } => {
-                write!(f, "output length {actual} does not match input length {expected}")
+                write!(
+                    f,
+                    "output length {actual} does not match input length {expected}"
+                )
             }
             EvalError::InvalidTolerance => f.write_str("invalid argument tolerance"),
             EvalError::Degenerate => f.write_str("degenerate geometry at the requested parameter"),
@@ -160,7 +168,10 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
     if input_len == output_len {
         Ok(())
     } else {
-        Err(EvalError::LengthMismatch { expected: input_len, actual: output_len })
+        Err(EvalError::LengthMismatch {
+            expected: input_len,
+            actual: output_len,
+        })
     }
 }
 
@@ -195,15 +206,32 @@ mod tests {
         let r = Interval::new(0.0, 1.0);
         assert_eq!(check_parameter(r, None, 0.5), Ok(()));
         assert_eq!(check_parameter(r, None, 1.0 + 1e-11), Ok(()));
-        assert_eq!(check_parameter(r, None, 1.0 + 1e-9), Err(EvalError::ParameterOutOfRange { parameter: 1.0 + 1e-9 }));
+        assert_eq!(
+            check_parameter(r, None, 1.0 + 1e-9),
+            Err(EvalError::ParameterOutOfRange {
+                parameter: 1.0 + 1e-9
+            })
+        );
         assert_eq!(check_parameter(r, Some(1.0), 7.0), Ok(()));
-        assert_eq!(check_parameter(r, None, f64::NAN), Err(EvalError::NonFinite));
+        assert_eq!(
+            check_parameter(r, None, f64::NAN),
+            Err(EvalError::NonFinite)
+        );
         assert_eq!(check_parameter(Interval::UNBOUNDED, None, -1e300), Ok(()));
         let big = Interval::new(0.0, 1e6);
         assert_eq!(check_parameter(big, None, 1e6 + 1e-5), Ok(()));
         assert!(check_uv(r, r, None, None, Point2::new(0.5, 2.0)).is_err());
         assert_eq!(check_batch(3, 3), Ok(()));
-        assert_eq!(check_batch(3, 2), Err(EvalError::LengthMismatch { expected: 3, actual: 2 }));
-        assert_eq!(EvalError::InvalidTolerance.to_string(), "invalid argument tolerance");
+        assert_eq!(
+            check_batch(3, 2),
+            Err(EvalError::LengthMismatch {
+                expected: 3,
+                actual: 2
+            })
+        );
+        assert_eq!(
+            EvalError::InvalidTolerance.to_string(),
+            "invalid argument tolerance"
+        );
     }
 }

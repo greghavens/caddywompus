@@ -28,7 +28,12 @@ impl<P: EuclideanPoint<Vector = V>, V: EuclideanVector> CurveDerivatives<P, V> {
     #[inline]
     #[must_use]
     pub fn at(point: P) -> Self {
-        Self { point, d1: V::ZERO, d2: V::ZERO, d3: V::ZERO }
+        Self {
+            point,
+            d1: V::ZERO,
+            d2: V::ZERO,
+            d3: V::ZERO,
+        }
     }
 }
 
@@ -53,7 +58,11 @@ pub fn curve_curvature<V: EuclideanVector>(d1: V, d2: V) -> Result<(V, f64), Eva
     let perp = d2 - d1 * (d2.dot(d1) / s2);
     let plen = perp.length();
     let kappa = plen / s2;
-    let dir = if plen > 0.0 { perp * (1.0 / plen) } else { V::ZERO };
+    let dir = if plen > 0.0 {
+        perp * (1.0 / plen)
+    } else {
+        V::ZERO
+    };
     Ok((dir, kappa))
 }
 
@@ -103,7 +112,11 @@ pub trait CurveEvaluator {
     /// Out-of-range or non-finite parameters (see
     /// [`check_parameter`](crate::eval::check_parameter)), or any implementation-specific
     /// failure.
-    fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<Self::Point, Self::Vector>, EvalError>;
+    fn evaluate(
+        &self,
+        t: f64,
+        order: usize,
+    ) -> Result<CurveDerivatives<Self::Point, Self::Vector>, EvalError>;
 
     /// Parameter of `point`. For a point on the curve (within model tolerance) this is its
     /// parameter; for a point off the curve, the parameter of the closest curve point (ties:
@@ -134,7 +147,10 @@ pub trait CurveEvaluator {
             return true;
         }
         match self.end_points() {
-            (Some(a), Some(b)) => a.distance_squared_to(b) <= Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point,
+            Ok((Some(a), Some(b))) => {
+                a.distance_squared_to(b)
+                    <= Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point
+            }
             _ => false,
         }
     }
@@ -148,10 +164,20 @@ pub trait CurveEvaluator {
     }
 
     /// Start and end points; each is `None` when that end of the range is unbounded.
-    fn end_points(&self) -> (Option<Self::Point>, Option<Self::Point>) {
+    ///
+    /// # Errors
+    /// A failure to evaluate a bounded end is reported (it is not folded into `None`, which
+    /// only ever means "unbounded").
+    fn end_points(&self) -> Result<(Option<Self::Point>, Option<Self::Point>), EvalError> {
         let r = self.parameter_range();
-        let at = |t: f64| if t.is_finite() { self.point_at(t).ok() } else { None };
-        (at(r.start), at(r.end))
+        let at = |t: f64| -> Result<Option<Self::Point>, EvalError> {
+            if t.is_finite() {
+                self.point_at(t).map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        Ok((at(r.start)?, at(r.end)?))
     }
 
     // ----- single evaluation -----
@@ -246,7 +272,13 @@ pub trait CurveEvaluator {
     /// # Errors
     /// [`EvalError::InvalidTolerance`] for a tolerance that is not strictly positive, or as
     /// [`evaluate`](Self::evaluate).
-    fn strokes(&self, from: f64, to: f64, tolerance: f64, out: &mut Vec<Self::Point>) -> Result<(), EvalError> {
+    fn strokes(
+        &self,
+        from: f64,
+        to: f64,
+        tolerance: f64,
+        out: &mut Vec<Self::Point>,
+    ) -> Result<(), EvalError> {
         numeric::adaptive_strokes(self, from, to, tolerance, out)
     }
 
@@ -272,7 +304,11 @@ pub trait CurveEvaluator {
     ///
     /// # Errors
     /// [`EvalError::LengthMismatch`], or the first element failure.
-    fn second_derivatives(&self, params: &[f64], out: &mut [Self::Vector]) -> Result<(), EvalError> {
+    fn second_derivatives(
+        &self,
+        params: &[f64],
+        out: &mut [Self::Vector],
+    ) -> Result<(), EvalError> {
         run_batch(params, out, |t| self.second_derivative(t))
     }
 
@@ -304,7 +340,11 @@ pub trait CurveEvaluator {
     ) -> Result<(), EvalError> {
         check_batch(params.len(), directions.len())?;
         check_batch(params.len(), curvatures.len())?;
-        for ((&t, d), k) in params.iter().zip(directions.iter_mut()).zip(curvatures.iter_mut()) {
+        for ((&t, d), k) in params
+            .iter()
+            .zip(directions.iter_mut())
+            .zip(curvatures.iter_mut())
+        {
             (*d, *k) = self.curvature(t)?;
         }
         Ok(())
@@ -315,7 +355,11 @@ pub trait CurveEvaluator {
     ///
     /// # Errors
     /// [`EvalError::LengthMismatch`], or the first element failure.
-    fn parameters_at_points(&self, points: &[Self::Point], out: &mut [f64]) -> Result<(), EvalError> {
+    fn parameters_at_points(
+        &self,
+        points: &[Self::Point],
+        out: &mut [f64],
+    ) -> Result<(), EvalError> {
         run_batch(points, out, |p| self.parameter_at_point(p))
     }
 }

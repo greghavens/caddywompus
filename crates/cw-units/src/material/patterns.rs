@@ -39,7 +39,11 @@ pub(crate) fn split_fraction(a: f64, den: u64) -> (u64, u64, u64) {
 }
 
 /// Writes integer digits mapped to native digits.
-pub(crate) fn write_native_int<W: core::fmt::Write>(out: &mut W, v: u64, native: &[char; 10]) -> core::fmt::Result {
+pub(crate) fn write_native_int<W: core::fmt::Write>(
+    out: &mut W,
+    v: u64,
+    native: &[char; 10],
+) -> core::fmt::Result {
     let mut tmp = super::number::StackBuf::<24>::new();
     write!(tmp, "{v}")?;
     for b in tmp.as_str().bytes() {

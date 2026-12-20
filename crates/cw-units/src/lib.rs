@@ -19,6 +19,8 @@
 //! assert!(convert(1.0, "mm", "deg", None).is_err());
 //! ```
 
+#![warn(missing_docs)]
+
 pub mod complex;
 pub mod convert;
 pub mod dims;
@@ -32,13 +34,13 @@ pub mod system;
 
 pub use complex::{ComplexUnit, MAX_FACTORS, Spelling, UnitFactor};
 pub use convert::{
-    Conversion, DEFAULT_DISTANCE, INTERNAL_UNITS, UnitSpec, convert, convert_difference, convert_units,
-    resolve_units,
+    Conversion, DEFAULT_DISTANCE, INTERNAL_UNITS, UnitSpec, convert, convert_difference,
+    convert_units, resolve_units,
 };
 pub use dims::{Dimensions, Quantity};
 pub use display::{
-    DegreeDisplay, DisplaySettings, FootAndInchDisplay, FormatOptions, default_length_units, format_internal_value,
-    format_units, format_value, format_value_in,
+    DegreeDisplay, DisplaySettings, FootAndInchDisplay, FormatOptions, default_length_units,
+    format_internal_value, format_units, format_value, format_value_in,
 };
 pub use error::{API_FAILURE_VALUE, EXPRESSION_ERROR_CODE, UnitError};
 pub use parse::{lookup_spelling, parse_unit, resolve_name};

@@ -225,7 +225,11 @@ impl From<[f64; 2]> for Point2 {
 impl From<[f64; 3]> for Point3 {
     #[inline]
     fn from(a: [f64; 3]) -> Self {
-        Point3 { x: a[0], y: a[1], z: a[2] }
+        Point3 {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        }
     }
 }
 
@@ -251,13 +255,21 @@ impl Point2 {
     #[inline]
     #[must_use]
     pub fn extend(self, z: f64) -> Point3 {
-        Point3 { x: self.x, y: self.y, z }
+        Point3 {
+            x: self.x,
+            y: self.y,
+            z,
+        }
     }
 }
 
 impl Point3 {
     /// The origin.
-    pub const ORIGIN: Point3 = Point3 { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ORIGIN: Point3 = Point3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     /// Creates a point. Fusion's defaults are `(0, 0, 0)` ([`Point3::ORIGIN`]).
     #[inline]
@@ -277,7 +289,10 @@ impl Point3 {
     #[inline]
     #[must_use]
     pub fn truncate(self) -> Point2 {
-        Point2 { x: self.x, y: self.y }
+        Point2 {
+            x: self.x,
+            y: self.y,
+        }
     }
 }
 
@@ -321,7 +336,10 @@ mod tests {
         let mut s = Point2::ORIGIN;
         assert_eq!(s.set_with_array(&[1.0, 2.0]), Ok(()));
         assert_eq!(s, Point2::new(1.0, 2.0));
-        assert_eq!(s.set_with_array(&[1.0, 2.0, 3.0]), Err(MathError::InvalidArgument("coordinates")));
+        assert_eq!(
+            s.set_with_array(&[1.0, 2.0, 3.0]),
+            Err(MathError::InvalidArgument("coordinates"))
+        );
         assert_eq!(Point2::from([3.0, 4.0]), Point2::new(3.0, 4.0));
         assert_eq!(p.midpoint(q), Point3::new(2.5, 4.0, 3.0));
         assert_eq!(EuclideanPoint::lerp(p, q, 0.5), Point3::new(2.5, 4.0, 3.0));

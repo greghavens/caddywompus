@@ -30,6 +30,9 @@ pub fn obb_directions_perpendicular(length_direction: Vector3, width_direction: 
 
 /// A box with arbitrary orientation: a centre, two perpendicular unit directions (length and
 /// width) and three sizes in cm. The height direction is `length × width`.
+///
+/// Directions that pass the right-angle test but are not exactly perpendicular are stored with
+/// the width direction made exactly perpendicular to the length direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrientedBoundingBox3 {
     center: Point3,
@@ -76,12 +79,28 @@ impl OrientedBoundingBox3 {
         })
     }
 
-    fn orientation(length_direction: Vector3, width_direction: Vector3) -> Result<(Vector3, Vector3, Vector3), MathError> {
-        let l = length_direction.try_normalized().ok_or(MathError::InvalidArgument("lengthDirection"))?;
-        let w = width_direction.try_normalized().ok_or(MathError::InvalidArgument("widthDirection"))?;
+    fn orientation(
+        length_direction: Vector3,
+        width_direction: Vector3,
+    ) -> Result<(Vector3, Vector3, Vector3), MathError> {
+        let l = length_direction
+            .try_normalized()
+            .ok_or(MathError::InvalidArgument("lengthDirection"))?;
+        let w = width_direction
+            .try_normalized()
+            .ok_or(MathError::InvalidArgument("widthDirection"))?;
         if !obb_directions_perpendicular(l, w) {
             return Err(MathError::InvalidArgument("widthDirection"));
         }
+        // Accepted directions may still be off a right angle by up to the tolerance; remove
+        // that residue so the three axes are orthonormal and the box contains its own
+        // corners. Exactly perpendicular input is kept bit for bit.
+        let lw = l.dot(w);
+        let w = if lw == 0.0 {
+            w
+        } else {
+            (w - l * lw).normalized()
+        };
         let h = l.cross(w).normalized();
         Ok((l, w, h))
     }
@@ -103,7 +122,11 @@ impl OrientedBoundingBox3 {
     ///
     /// # Errors
     /// As for the directions in [`OrientedBoundingBox3::new`].
-    pub fn set_orientation(&mut self, length_direction: Vector3, width_direction: Vector3) -> Result<(), MathError> {
+    pub fn set_orientation(
+        &mut self,
+        length_direction: Vector3,
+        width_direction: Vector3,
+    ) -> Result<(), MathError> {
         let (l, w, h) = Self::orientation(length_direction, width_direction)?;
         self.length_direction = l;
         self.width_direction = w;
@@ -182,7 +205,11 @@ impl OrientedBoundingBox3 {
 
     #[inline]
     fn checked_size(value: f64) -> Result<f64, MathError> {
-        if is_valid_obb_size(value) { Ok(value) } else { Err(MathError::InvalidArgument("value")) }
+        if is_valid_obb_size(value) {
+            Ok(value)
+        } else {
+            Err(MathError::InvalidArgument("value"))
+        }
     }
 
     /// Containment test: the offset from the centre, projected on each direction, is at most
@@ -223,7 +250,10 @@ impl OrientedBoundingBox3 {
                 + self.height * axis(self.height_direction).abs())
         };
         let ext = Vector3::new(e(|v| v.x), e(|v| v.y), e(|v| v.z));
-        BoundingBox3 { min: self.center - ext, max: self.center + ext }
+        BoundingBox3 {
+            min: self.center - ext,
+            max: self.center + ext,
+        }
     }
 }
 
@@ -232,8 +262,15 @@ mod tests {
     use super::*;
 
     fn unit_box() -> OrientedBoundingBox3 {
-        OrientedBoundingBox3::new(Point3::new(1.0, 1.0, 1.0), Vector3::X * 5.0, Vector3::Y * 0.1, 2.0, 4.0, 6.0)
-            .unwrap()
+        OrientedBoundingBox3::new(
+            Point3::new(1.0, 1.0, 1.0),
+            Vector3::X * 5.0,
+            Vector3::Y * 0.1,
+            2.0,
+            4.0,
+            6.0,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -285,7 +322,25 @@ mod tests {
         for c in b.corners() {
             assert!(b.contains(c));
         }
+        // Nearly perpendicular directions are accepted and squared up, so every corner is
+        // still inside.
+        let skew = OrientedBoundingBox3::new(
+            Point3::ORIGIN,
+            Vector3::X,
+            Vector3::new(5e-13, 1.0, 0.0),
+            2.0,
+            2.0,
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(skew.length_direction().dot(skew.width_direction()), 0.0);
+        for c in skew.corners() {
+            assert!(skew.contains(c));
+        }
         let aabb = b.axis_aligned();
-        assert_eq!(aabb, BoundingBox3::new(Point3::new(0.0, -1.0, -2.0), Point3::new(2.0, 3.0, 4.0)));
+        assert_eq!(
+            aabb,
+            BoundingBox3::new(Point3::new(0.0, -1.0, -2.0), Point3::new(2.0, 3.0, 4.0))
+        );
     }
 }

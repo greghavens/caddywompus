@@ -28,7 +28,7 @@ pub const ACCEPTS_PLURALS: bool = false;
 
 /// Every exact spelling, sorted by bytes for binary search.
 #[rustfmt::skip]
-pub(crate) static SPELLINGS: [(&str, SimpleUnit, Spelling); 144] = [
+pub static SPELLINGS: [(&str, SimpleUnit, Spelling); 144] = [
     ("\"", SimpleUnit::Inch, Spelling::Alternative),
     ("$", SimpleUnit::Dollar, Spelling::Alternative),
     ("%", SimpleUnit::Percentage, Spelling::Symbol),
@@ -180,9 +180,15 @@ pub(crate) static SPELLINGS: [(&str, SimpleUnit, Spelling); 144] = [
 #[must_use]
 pub fn lookup_spelling(s: &str) -> Option<(SimpleUnit, Spelling)> {
     if UNIT_NAMES_CASE_SENSITIVE {
-        SPELLINGS.binary_search_by(|e| e.0.cmp(s)).ok().map(|i| (SPELLINGS[i].1, SPELLINGS[i].2))
+        SPELLINGS
+            .binary_search_by(|e| e.0.cmp(s))
+            .ok()
+            .map(|i| (SPELLINGS[i].1, SPELLINGS[i].2))
     } else {
-        SPELLINGS.iter().find(|e| e.0.eq_ignore_ascii_case(s)).map(|e| (e.1, e.2))
+        SPELLINGS
+            .iter()
+            .find(|e| e.0.eq_ignore_ascii_case(s))
+            .map(|e| (e.1, e.2))
     }
 }
 
@@ -203,7 +209,12 @@ pub const fn prefix_combination_allowed(long_prefix: bool, unit_spelling: Spelli
 #[must_use]
 pub fn resolve_name(s: &str) -> Option<UnitFactor> {
     if let Some((unit, spelling)) = lookup_spelling(s) {
-        return Some(UnitFactor { unit, prefix: None, power: 1, spelling });
+        return Some(UnitFactor {
+            unit,
+            prefix: None,
+            power: 1,
+            spelling,
+        });
     }
     // Longest prefix first, long forms before short forms.
     for long in [true, false] {
@@ -213,16 +224,28 @@ pub fn resolve_name(s: &str) -> Option<UnitFactor> {
                 // `micro` has no short form.
                 continue;
             }
-            let Some(rest) = s.strip_prefix(text) else { continue };
+            let Some(rest) = s.strip_prefix(text) else {
+                continue;
+            };
             if rest.is_empty() {
                 continue;
             }
             if let Some((unit, spelling)) = lookup_spelling(rest)
                 && unit.def().supports_magnitude
-                && (prefix_combination_allowed(long, spelling) || unit.name() == unit.abbreviation())
+                && (prefix_combination_allowed(long, spelling)
+                    || unit.name() == unit.abbreviation())
             {
-                let spelling = if long { Spelling::Name } else { Spelling::Symbol };
-                return Some(UnitFactor { unit, prefix: Some(p), power: 1, spelling });
+                let spelling = if long {
+                    Spelling::Name
+                } else {
+                    Spelling::Symbol
+                };
+                return Some(UnitFactor {
+                    unit,
+                    prefix: Some(p),
+                    power: 1,
+                    spelling,
+                });
             }
         }
     }
@@ -327,7 +350,9 @@ fn parse_exponent(lx: &mut Lexer<'_>) -> Result<i32, UnitError> {
     if lx.s[lx.pos..].starts_with('.') {
         return Err(UnitError::BadUnitString { position: lx.pos });
     }
-    let v: i32 = lx.s[start..lx.pos].parse().map_err(|_| UnitError::TooComplex)?;
+    let v: i32 = lx.s[start..lx.pos]
+        .parse()
+        .map_err(|_| UnitError::TooComplex)?;
     if paren && !lx.eat(')') {
         return Err(UnitError::BadUnitString { position: lx.pos });
     }
@@ -350,7 +375,11 @@ fn parse_factor(lx: &mut Lexer<'_>, depth: u32) -> Result<ComplexUnit, UnitError
         }
         Some(c) if is_name_char(c) => {
             let start = lx.pos;
-            let len: usize = lx.s[start..].chars().take_while(|&c| is_name_char(c)).map(char::len_utf8).sum();
+            let len: usize = lx.s[start..]
+                .chars()
+                .take_while(|&c| is_name_char(c))
+                .map(char::len_utf8)
+                .sum();
             lx.pos += len;
             let name = &lx.s[start..lx.pos];
             if name == "1" {

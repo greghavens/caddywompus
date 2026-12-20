@@ -2,7 +2,10 @@
 
 use std::f64::consts::PI;
 
-use cw_math::{BoundingBox3, Matrix3, Matrix4, OrientedBoundingBox3, Point2, Point3, Tolerance, Vector2, Vector3};
+use cw_math::{
+    BoundingBox3, MathError, Matrix3, Matrix4, OrientedBoundingBox3, Point2, Point3, Tolerance,
+    Vector2, Vector3,
+};
 use proptest::prelude::*;
 
 fn coord() -> impl Strategy<Value = f64> {
@@ -171,5 +174,46 @@ proptest! {
         let p = Point2::new(p.0, p.1);
         let back = m.inverse().unwrap().transform_point(m.transform_point(p));
         prop_assert!(back.is_equal_to_by_tolerance(p, 1e-9));
+    }
+
+    #[test]
+    fn parallel_perpendicular_match_reference(a in vec3(), b in vec3(), sa in -14i32..2, sb in -14i32..2, tilt in -3e-12..3e-12f64) {
+        let a = a * 10f64.powi(sa);
+        // Mix unrelated pairs with constructed near-parallel and near-perpendicular ones.
+        let near_par = a + a.arbitrary_perpendicular().normalized() * (tilt * a.length());
+        let near_perp = a.arbitrary_perpendicular() + a.normalized() * tilt;
+        for other in [b * 10f64.powi(sb), near_par, -near_par * 3.0, near_perp] {
+            let tol = Tolerance::GLOBAL;
+            let zero = a.is_zero_length() || other.is_zero_length();
+            let par = if zero { Err(MathError::ZeroLengthParallelTest) } else { Ok(a.is_parallel_to_with(other, tol)) };
+            let perp = if zero { Err(MathError::ZeroLengthPerpendicularTest) } else { Ok(a.is_perpendicular_to_with(other, tol)) };
+            prop_assert_eq!(a.is_parallel_to(other), par);
+            prop_assert_eq!(a.is_perpendicular_to(other), perp);
+        }
+    }
+
+    #[test]
+    fn angle_to_recovers_rotation_angle(v in unit3(), theta in 0.0..PI, s in 0.01..100.0f64) {
+        let axis = v.arbitrary_perpendicular().normalized();
+        let w = Matrix4::rotation(theta, axis, Point3::ORIGIN).unwrap().transform_vector(v) * s;
+        let x = v.angle_to(w);
+        // acos loses precision near 0 and π (about sqrt(eps)), so the bound widens there.
+        prop_assert!((x - theta).abs() <= 1e-7, "{} vs {}", x, theta);
+    }
+
+    #[test]
+    fn combine_is_union_with_empty_identity(a in proptest::collection::vec(pt3(), 1..6), b in proptest::collection::vec(pt3(), 1..6)) {
+        let ba = BoundingBox3::from_points(&a).unwrap();
+        let bb = BoundingBox3::from_points(&b).unwrap();
+        let mut ab = ba;
+        ab.combine(&bb);
+        let mut ba2 = bb;
+        ba2.combine(&ba);
+        prop_assert_eq!(ab, ba2);
+        let all: Vec<Point3> = a.iter().chain(&b).copied().collect();
+        prop_assert_eq!(ab, BoundingBox3::from_points(&all).unwrap());
+        let mut e = ba;
+        e.combine(&BoundingBox3::EMPTY);
+        prop_assert_eq!(e, ba);
     }
 }

@@ -110,18 +110,28 @@ impl UnitSystem {
 /// API distance units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
-#[allow(missing_docs)]
 pub enum DistanceUnits {
+    /// Millimeter.
     Millimeter = 0,
+    /// Centimeter.
     Centimeter = 1,
+    /// Meter.
     Meter = 2,
+    /// Inch.
     Inch = 3,
+    /// Foot.
     Foot = 4,
+    /// Yard.
     Yard = 5,
+    /// Micron.
     Micron = 6,
+    /// Hectometer.
     Hectometer = 7,
+    /// Mile.
     Mile = 8,
+    /// Mil.
     Mil = 9,
+    /// Nautical mile.
     NauticalMile = 10,
 }
 
@@ -167,13 +177,18 @@ impl DistanceUnits {
 /// API mass units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
-#[allow(missing_docs)]
 pub enum MassUnits {
+    /// Gram.
     Gram = 0,
+    /// Kilogram.
     Kilogram = 1,
+    /// Pound.
     Pound = 2,
+    /// Ounce.
     Ounce = 3,
+    /// Ton.
     Ton = 4,
+    /// Slug.
     Slug = 5,
 }
 
@@ -340,9 +355,15 @@ impl UnitContext {
     /// The context's default unit for a dimension, if it has one.
     #[must_use]
     pub fn default_for(&self, dims: &Dimensions) -> Option<ComplexUnit> {
-        [self.length, self.mass, self.angle, self.time, self.temperature]
-            .into_iter()
-            .find(|u| u.dimensions() == *dims)
+        [
+            self.length,
+            self.mass,
+            self.angle,
+            self.time,
+            self.temperature,
+        ]
+        .into_iter()
+        .find(|u| u.dimensions() == *dims)
     }
 }
 

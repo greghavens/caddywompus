@@ -35,8 +35,8 @@ pub mod vector;
 pub use bbox::{BoundingBox2, BoundingBox3};
 pub use error::MathError;
 pub use eval::{
-    CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, EvalError, SurfaceDerivatives,
-    SurfaceEvaluator,
+    CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, EvalError,
+    SurfaceDerivatives, SurfaceEvaluator,
 };
 pub use interval::Interval;
 pub use matrix3::Matrix3;

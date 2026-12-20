@@ -54,8 +54,12 @@ impl UnitFactor {
     }
 }
 
-const EMPTY_FACTOR: UnitFactor =
-    UnitFactor { unit: SimpleUnit::Meter, prefix: None, power: 0, spelling: Spelling::Symbol };
+const EMPTY_FACTOR: UnitFactor = UnitFactor {
+    unit: SimpleUnit::Meter,
+    prefix: None,
+    power: 0,
+    spelling: Spelling::Symbol,
+};
 
 /// A product of simple units with integer powers, held as one ordered list in which positive
 /// powers form the numerator and negative powers the denominator. Repeated factors of the same
@@ -81,7 +85,10 @@ impl Default for ComplexUnit {
 
 impl ComplexUnit {
     /// The unitless (empty) unit.
-    pub const UNITLESS: Self = Self { factors: [EMPTY_FACTOR; MAX_FACTORS], len: 0 };
+    pub const UNITLESS: Self = Self {
+        factors: [EMPTY_FACTOR; MAX_FACTORS],
+        len: 0,
+    };
 
     /// A single simple unit to the first power.
     #[inline]
@@ -95,7 +102,12 @@ impl ComplexUnit {
     #[must_use]
     pub const fn prefixed(unit: SimpleUnit, prefix: Option<Prefix>) -> Self {
         let mut u = Self::UNITLESS;
-        u.factors[0] = UnitFactor { unit, prefix, power: 1, spelling: Spelling::Symbol };
+        u.factors[0] = UnitFactor {
+            unit,
+            prefix,
+            power: 1,
+            spelling: Spelling::Symbol,
+        };
         u.len = 1;
         u
     }
@@ -210,9 +222,9 @@ impl ComplexUnit {
     /// The dimension vector.
     #[must_use]
     pub fn dimensions(&self) -> Dimensions {
-        self.factors()
-            .iter()
-            .fold(Dimensions::NONE, |d, f| d.add_scaled(f.unit.quantity().dimensions(), f.power))
+        self.factors().iter().fold(Dimensions::NONE, |d, f| {
+            d.add_scaled(f.unit.quantity().dimensions(), f.power)
+        })
     }
 
     /// Same base dimensions.
@@ -227,9 +239,16 @@ impl ComplexUnit {
     #[must_use]
     pub fn is_equivalent(&self, other: &ComplexUnit) -> bool {
         let net = |u: &ComplexUnit, f: &UnitFactor| -> i32 {
-            u.factors().iter().filter(|g| g.same_base(f)).map(|g| i32::from(g.power)).sum()
+            u.factors()
+                .iter()
+                .filter(|g| g.same_base(f))
+                .map(|g| i32::from(g.power))
+                .sum()
         };
-        self.factors().iter().chain(other.factors()).all(|f| net(self, f) == net(other, f))
+        self.factors()
+            .iter()
+            .chain(other.factors())
+            .all(|f| net(self, f) == net(other, f))
     }
 
     /// Same written form: same factors in the same order with the same spellings.
@@ -264,7 +283,11 @@ impl ComplexUnit {
     #[inline]
     #[must_use]
     pub fn offset(&self) -> f64 {
-        if offset_applies(self) { self.factors[0].unit.offset() } else { 0.0 }
+        if offset_applies(self) {
+            self.factors[0].unit.offset()
+        } else {
+            0.0
+        }
     }
 
     /// Converts a value in this unit to internal units.

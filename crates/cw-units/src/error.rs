@@ -28,7 +28,9 @@ pub enum UnitError {
 impl fmt::Display for UnitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            UnitError::BadUnitString { position } => write!(f, "malformed unit string at byte {position}"),
+            UnitError::BadUnitString { position } => {
+                write!(f, "malformed unit string at byte {position}")
+            }
             UnitError::UnknownUnit { position } => write!(f, "unknown unit at byte {position}"),
             UnitError::TooComplex => f.write_str("unit expression too complex"),
             UnitError::UnitMismatch => f.write_str("units are not dimensionally equivalent"),

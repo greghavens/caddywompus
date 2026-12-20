@@ -31,7 +31,9 @@ impl Default for Matrix3 {
 
 impl Matrix3 {
     /// The identity matrix.
-    pub const IDENTITY: Matrix3 = Matrix3 { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+    pub const IDENTITY: Matrix3 = Matrix3 {
+        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
 
     /// Creates a matrix from rows.
     #[inline]
@@ -123,7 +125,8 @@ impl Matrix3 {
     #[must_use]
     pub fn determinant(&self) -> f64 {
         let a = &self.m;
-        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
             + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
     }
 
@@ -131,7 +134,7 @@ impl Matrix3 {
     ///
     /// # Errors
     /// [`MathError::SingularMatrix`] when
-    /// [`is_singular_determinant`](crate::matrix4::is_singular_determinant) holds.
+    /// [`is_singular_determinant`] holds.
     #[must_use = "the inverse is returned, not applied in place"]
     pub fn inverse(&self) -> Result<Matrix3, MathError> {
         let a = &self.m;
@@ -144,9 +147,21 @@ impl Matrix3 {
         }
         let k = 1.0 / det;
         let m = [
-            [c00 * k, (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * k, (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * k],
-            [c01 * k, (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * k, (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * k],
-            [c02 * k, (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * k, (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * k],
+            [
+                c00 * k,
+                (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * k,
+                (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * k,
+            ],
+            [
+                c01 * k,
+                (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * k,
+                (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * k,
+            ],
+            [
+                c02 * k,
+                (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * k,
+                (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * k,
+            ],
         ];
         Ok(Matrix3 { m })
     }
@@ -176,7 +191,11 @@ impl Matrix3 {
         let x = m[0][0] * p.x + m[0][1] * p.y + m[0][2];
         let y = m[1][0] * p.x + m[1][1] * p.y + m[1][2];
         let w = m[2][0] * p.x + m[2][1] * p.y + m[2][2];
-        if w == 1.0 { Point2 { x, y } } else { Point2 { x: x / w, y: y / w } }
+        if w == 1.0 {
+            Point2 { x, y }
+        } else {
+            Point2 { x: x / w, y: y / w }
+        }
     }
 
     /// Transforms a vector by the linear (upper-left 2×2) part only.
@@ -184,7 +203,10 @@ impl Matrix3 {
     #[must_use]
     pub fn transform_vector(&self, v: Vector2) -> Vector2 {
         let m = &self.m;
-        Vector2 { x: m[0][0] * v.x + m[0][1] * v.y, y: m[1][0] * v.x + m[1][1] * v.y }
+        Vector2 {
+            x: m[0][0] * v.x + m[0][1] * v.y,
+            y: m[1][0] * v.x + m[1][1] * v.y,
+        }
     }
 
     /// Transforms `src` into `dst` element by element, without allocating.
@@ -193,7 +215,11 @@ impl Matrix3 {
     /// When `src` and `dst` have different lengths.
     #[inline]
     pub fn transform_points(&self, src: &[Point2], dst: &mut [Point2]) {
-        assert_eq!(src.len(), dst.len(), "transform_points: slice lengths differ");
+        assert_eq!(
+            src.len(),
+            dst.len(),
+            "transform_points: slice lengths differ"
+        );
         for (d, s) in dst.iter_mut().zip(src) {
             *d = self.transform_point(*s);
         }
@@ -211,7 +237,10 @@ impl Matrix3 {
     #[inline]
     #[must_use]
     pub fn translation(&self) -> Vector2 {
-        Vector2 { x: self.m[0][2], y: self.m[1][2] }
+        Vector2 {
+            x: self.m[0][2],
+            y: self.m[1][2],
+        }
     }
 
     /// Replaces the translation part.
@@ -226,7 +255,9 @@ impl Matrix3 {
     #[inline]
     #[must_use]
     pub fn from_coordinate_system(origin: Point2, x: Vector2, y: Vector2) -> Self {
-        Self { m: [[x.x, y.x, origin.x], [x.y, y.y, origin.y], [0.0, 0.0, 1.0]] }
+        Self {
+            m: [[x.x, y.x, origin.x], [x.y, y.y, origin.y], [0.0, 0.0, 1.0]],
+        }
     }
 
     /// Replaces the matrix with [`Matrix3::from_coordinate_system`].
@@ -241,9 +272,18 @@ impl Matrix3 {
     pub fn get_as_coordinate_system(&self) -> (Point2, Vector2, Vector2) {
         let m = &self.m;
         (
-            Point2 { x: m[0][2], y: m[1][2] },
-            Vector2 { x: m[0][0], y: m[1][0] },
-            Vector2 { x: m[0][1], y: m[1][1] },
+            Point2 {
+                x: m[0][2],
+                y: m[1][2],
+            },
+            Vector2 {
+                x: m[0][0],
+                y: m[1][0],
+            },
+            Vector2 {
+                x: m[0][1],
+                y: m[1][1],
+            },
         )
     }
 
@@ -286,7 +326,9 @@ impl Matrix3 {
     #[must_use]
     pub fn rotation(angle: f64, origin: Point2) -> Matrix3 {
         let (s, c) = angle.sin_cos();
-        let mut r = Matrix3 { m: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]] };
+        let mut r = Matrix3 {
+            m: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        };
         let o = origin.as_vector();
         r.set_translation(o - r.transform_vector(o));
         r
@@ -316,7 +358,7 @@ impl Matrix3 {
     }
 
     /// Cell-wise equality under the global tolerance (see
-    /// [`matrix_cells_equal`](crate::matrix4::matrix_cells_equal)).
+    /// [`matrix_cells_equal`]).
     #[inline]
     #[must_use]
     pub fn is_equal_to(&self, other: &Matrix3) -> bool {
@@ -393,11 +435,23 @@ mod tests {
     fn layout() {
         let t = Matrix3::from_translation(Vector2::new(5.0, 6.0));
         assert_eq!(t.as_array(), [1.0, 0.0, 5.0, 0.0, 1.0, 6.0, 0.0, 0.0, 1.0]);
-        assert_eq!(t.transform_point(Point2::new(1.0, 1.0)), Point2::new(6.0, 7.0));
-        assert_eq!(t.transform_vector(Vector2::new(1.0, 1.0)), Vector2::new(1.0, 1.0));
+        assert_eq!(
+            t.transform_point(Point2::new(1.0, 1.0)),
+            Point2::new(6.0, 7.0)
+        );
+        assert_eq!(
+            t.transform_vector(Vector2::new(1.0, 1.0)),
+            Vector2::new(1.0, 1.0)
+        );
         assert_eq!(Matrix3::from_array(&t.as_array()), Ok(t));
-        assert_eq!(Matrix3::from_array(&[1.0; 10]), Err(MathError::InvalidArgument("cells")));
-        assert_eq!(t.get_cell(3, 0), Err(MathError::IndexOutOfRange { row: 3, column: 0 }));
+        assert_eq!(
+            Matrix3::from_array(&[1.0; 10]),
+            Err(MathError::InvalidArgument("cells"))
+        );
+        assert_eq!(
+            t.get_cell(3, 0),
+            Err(MathError::IndexOutOfRange { row: 3, column: 0 })
+        );
     }
 
     #[test]
@@ -413,12 +467,16 @@ mod tests {
         assert!(ccw.transform_vector(Vector2::X).is_equal_to(Vector2::Y));
         let cw = Matrix3::rotate_to(Vector2::X, -Vector2::Y);
         assert!(cw.transform_vector(Vector2::X).is_equal_to(-Vector2::Y));
-        assert_eq!(Matrix3::rotate_to(Vector2::ZERO, Vector2::X), Matrix3::IDENTITY);
+        assert_eq!(
+            Matrix3::rotate_to(Vector2::ZERO, Vector2::X),
+            Matrix3::IDENTITY
+        );
     }
 
     #[test]
     fn inverse_and_singular() {
-        let m = Matrix3::rotation(0.7, Point2::new(3.0, -2.0)) * Matrix3::from_translation(Vector2::new(1.0, 2.0));
+        let m = Matrix3::rotation(0.7, Point2::new(3.0, -2.0))
+            * Matrix3::from_translation(Vector2::new(1.0, 2.0));
         let i = m.inverse().unwrap();
         assert!((m * i).is_equal_to_with(&Matrix3::IDENTITY, Tolerance::new(1e-10, 1e-14)));
         let s = Matrix3::from_rows([[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 1.0]]);
@@ -433,8 +491,15 @@ mod tests {
         let o = Point2::new(2.0, 3.0);
         let m = Matrix3::from_coordinate_system(o, Vector2::Y, -Vector2::X);
         assert_eq!(m.get_as_coordinate_system(), (o, Vector2::Y, -Vector2::X));
-        let a = Matrix3::align_coordinate_systems(o, Vector2::X, Vector2::Y, Point2::ORIGIN, Vector2::Y, -Vector2::X)
-            .unwrap();
+        let a = Matrix3::align_coordinate_systems(
+            o,
+            Vector2::X,
+            Vector2::Y,
+            Point2::ORIGIN,
+            Vector2::Y,
+            -Vector2::X,
+        )
+        .unwrap();
         assert!(a.transform_point(o).is_equal_to(Point2::ORIGIN));
         assert!(a.transform_vector(Vector2::X).is_equal_to(Vector2::Y));
     }
@@ -443,6 +508,9 @@ mod tests {
     fn transform_by_order() {
         let mut m = Matrix3::from_translation(Vector2::X);
         m.transform_by(&Matrix3::rotation(FRAC_PI_2, Point2::ORIGIN));
-        assert!(m.transform_point(Point2::ORIGIN).is_equal_to(Point2::new(0.0, 1.0)));
+        assert!(
+            m.transform_point(Point2::ORIGIN)
+                .is_equal_to(Point2::new(0.0, 1.0))
+        );
     }
 }

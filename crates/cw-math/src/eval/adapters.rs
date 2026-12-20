@@ -2,7 +2,9 @@
 //! curves mapped onto a surface.
 
 use crate::eval::numeric::refine_closest_parameter;
-use crate::eval::{CurveDerivatives, CurveEvaluator, CurveEvaluator2, EvalError, SurfaceEvaluator, check_parameter};
+use crate::eval::{
+    CurveDerivatives, CurveEvaluator, CurveEvaluator2, EvalError, SurfaceEvaluator, check_parameter,
+};
 use crate::interval::Interval;
 use crate::point::{Point2, Point3};
 use crate::vector::Vector3;
@@ -24,7 +26,11 @@ pub enum IsoDirection {
 #[inline]
 #[must_use]
 pub const fn iso_direction_from_flag(is_u_direction: bool) -> IsoDirection {
-    if is_u_direction { IsoDirection::U } else { IsoDirection::V }
+    if is_u_direction {
+        IsoDirection::U
+    } else {
+        IsoDirection::V
+    }
 }
 
 /// An iso-parametric curve of a surface: the surface with one parameter held fixed.
@@ -56,7 +62,11 @@ impl<'a, S: SurfaceEvaluator + ?Sized> IsoCurve<'a, S> {
             IsoDirection::U => check_parameter(surface.v_range(), surface.period_v(), fixed)?,
             IsoDirection::V => check_parameter(surface.u_range(), surface.period_u(), fixed)?,
         }
-        Ok(Self { surface, fixed, direction })
+        Ok(Self {
+            surface,
+            fixed,
+            direction,
+        })
     }
 
     /// The fixed parameter value.
@@ -110,11 +120,25 @@ impl<S: SurfaceEvaluator + ?Sized> CurveEvaluator for IsoCurve<'_, S> {
     }
 
     #[inline]
-    fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         let d = self.surface.evaluate(self.uv(t), order)?;
         Ok(match self.direction {
-            IsoDirection::U => CurveDerivatives { point: d.point, d1: d.du, d2: d.duu, d3: d.duuu },
-            IsoDirection::V => CurveDerivatives { point: d.point, d1: d.dv, d2: d.dvv, d3: d.dvvv },
+            IsoDirection::U => CurveDerivatives {
+                point: d.point,
+                d1: d.du,
+                d2: d.duu,
+                d3: d.duuu,
+            },
+            IsoDirection::V => CurveDerivatives {
+                point: d.point,
+                d1: d.dv,
+                d2: d.dvv,
+                d3: d.dvvv,
+            },
         })
     }
 
@@ -154,7 +178,9 @@ impl<'a, S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveOnSurfa
     }
 }
 
-impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator for CurveOnSurface<'_, S, C> {
+impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator
+    for CurveOnSurface<'_, S, C>
+{
     type Point = Point3;
     type Vector = Vector3;
 
@@ -168,7 +194,11 @@ impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator f
         self.curve.period()
     }
 
-    fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         let c = self.curve.evaluate(t, order)?;
         let s = self.surface.evaluate(c.point, order)?;
         let mut out = CurveDerivatives::at(s.point);
@@ -177,7 +207,11 @@ impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator f
             out.d1 = s.du * u1 + s.dv * v1;
             if order >= 2 {
                 let (u2, v2) = (c.d2.x, c.d2.y);
-                out.d2 = s.duu * (u1 * u1) + s.duv * (2.0 * u1 * v1) + s.dvv * (v1 * v1) + s.du * u2 + s.dv * v2;
+                out.d2 = s.duu * (u1 * u1)
+                    + s.duv * (2.0 * u1 * v1)
+                    + s.dvv * (v1 * v1)
+                    + s.du * u2
+                    + s.dv * v2;
                 if order >= 3 {
                     let (u3, v3) = (c.d3.x, c.d3.y);
                     out.d3 = s.duuu * (u1 * u1 * u1)
