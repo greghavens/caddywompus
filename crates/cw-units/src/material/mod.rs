@@ -317,7 +317,3 @@ pub(crate) fn symbol_rows() -> &'static [SymbolRow] {
 pub(crate) fn unit_rows() -> &'static [UnitRow] {
     &table::UNITS
 }
-
-pub(crate) fn group_rows() -> &'static [GroupRow] {
-    &table::GROUPS
-}

@@ -16,6 +16,8 @@
 //!   tolerance.
 //! - **Angle**: `acos(a·b / (|a||b|))`; a quotient above 1 gives 0, below −1 gives π, and a
 //!   zero vector (quotient NaN) gives 0.
+//!
+//! Fusion's in-place `add`/`subtract` are the `+=`/`-=` operators here.
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
@@ -147,18 +149,6 @@ macro_rules! vector_common {
             #[must_use]
             pub fn length(self) -> f64 {
                 self.length_squared().sqrt()
-            }
-
-            /// Adds `other` to this vector in place.
-            #[inline]
-            pub fn add(&mut self, other: $V) {
-                *self += other;
-            }
-
-            /// Subtracts `other` from this vector in place.
-            #[inline]
-            pub fn subtract(&mut self, other: $V) {
-                *self -= other;
             }
 
             /// Multiplies this vector by `scale` in place (a negative factor is allowed).
@@ -636,8 +626,8 @@ mod tests {
         let mut w = Vector2::new(1.0, 2.0);
         w.scale_by(-2.0);
         assert_eq!(w, Vector2::new(-2.0, -4.0));
-        w.add(Vector2::new(1.0, 1.0));
-        w.subtract(Vector2::new(0.5, 0.5));
+        w += Vector2::new(1.0, 1.0);
+        w -= Vector2::new(0.5, 0.5);
         assert_eq!(w, Vector2::new(-1.5, -3.5));
     }
 }

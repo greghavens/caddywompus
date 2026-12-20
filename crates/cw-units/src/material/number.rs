@@ -114,10 +114,6 @@ impl<const N: usize> StackBuf<N> {
         // Only `write_str` fills the buffer, with whole UTF-8 strings.
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.len = 0;
-    }
 }
 
 impl<const N: usize> core::fmt::Write for StackBuf<N> {
