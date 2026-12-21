@@ -157,12 +157,20 @@ pub fn record_feature_error(error: &FeatureError) {
 /// already on the thread's call stack) it resets the last-error record before the member
 /// runs; nested API calls made by the implementation itself do not reset it. A successful
 /// outermost call therefore clears an earlier error.
+///
+/// The guard is thread-bound (finding 11): the `CALL_DEPTH` counter it maintains on drop
+/// is a thread local, so a guard moved to another thread would decrement the wrong
+/// thread's depth and leave the entering thread's depth stuck above zero — every later
+/// call on that thread would then look "nested" and never reset the last error. The
+/// `PhantomData<*const ()>` marker makes the guard `!Send` and `!Sync`, so the borrow
+/// checker refuses the move; the probe in the test module turns a regression (the marker
+/// removed, or a manual `Send` impl added) into a compile error.
 #[derive(Debug)]
-pub struct CallScope(());
+pub struct CallScope(std::marker::PhantomData<*const ()>);
 
 impl CallScope {
     /// Opens a call scope. The returned guard must be kept alive for the duration of the
-    /// member call.
+    /// member call, on the thread that entered.
     #[must_use]
     pub fn enter() -> Self {
         let outermost = CALL_DEPTH.with(|depth| {
@@ -173,7 +181,7 @@ impl CallScope {
         if outermost {
             clear_last_error();
         }
-        Self(())
+        Self(std::marker::PhantomData)
     }
 }
 
@@ -403,6 +411,49 @@ mod tests {
         // After the scope the record survives (nothing re-cleared it).
         assert_eq!(get_last_error().message(), "inner");
     }
+
+    #[test]
+    fn the_guard_is_thread_bound() {
+        // Finding 11: the depth counter is thread-local, so a guard's drop must only
+        // ever touch the depth of the thread that entered. A guard entered here and
+        // dropped on another thread (what the pre-marker design allowed) would leave
+        // this thread's depth stuck above zero; the `*const ()` marker now makes that
+        // move a compile error (probed below). The runtime half: a guard's enter and
+        // drop move only this thread's counter.
+        let scope = CallScope::enter();
+        assert_eq!(CALL_DEPTH.with(|depth| depth.get()), 1);
+        std::thread::spawn(|| {
+            // The spawned thread's own guard moves only its own depth (0 -> 1 -> 0).
+            let inner = CallScope::enter();
+            assert_eq!(CALL_DEPTH.with(|depth| depth.get()), 1);
+            drop(inner);
+            assert_eq!(CALL_DEPTH.with(|depth| depth.get()), 0);
+        })
+        .join()
+        .unwrap();
+        // The spawned thread's enter/drop left this thread's depth untouched.
+        assert_eq!(CALL_DEPTH.with(|depth| depth.get()), 1);
+        drop(scope);
+        assert_eq!(CALL_DEPTH.with(|depth| depth.get()), 0);
+    }
+
+    /// Compile-time probe (finding 11): `CallScope` must stay `!Send`. The trait has
+    /// two impls — a blanket one over `()` and one over `SendToken` for every `Send`
+    /// type — so the `_` in the qualified path below resolves to `()` only while
+    /// `CallScope: !Send`. If the marker is ever removed (or a manual `Send` impl
+    /// added), both impls apply, `_` becomes ambiguous, and this fails to compile.
+    /// Never called: its only job is to be type-checked.
+    #[allow(dead_code)]
+    const CALL_SCOPE_IS_NOT_SEND: fn() = || {
+        trait AmbiguousIfSend<A> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        #[allow(dead_code)]
+        struct SendToken;
+        impl<T: ?Sized + Send> AmbiguousIfSend<SendToken> for T {}
+        let _ = <CallScope as AmbiguousIfSend<_>>::probe;
+    };
 
     #[test]
     fn record_feature_error_round_trips() {
