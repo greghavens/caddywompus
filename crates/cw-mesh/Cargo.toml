@@ -1,0 +1,19 @@
+[package]
+name = "cw-mesh"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+cw-geom = { path = "../cw-geom" }
+cw-topology = { path = "../cw-topology" }
+cw-brep = { path = "../cw-brep" }
+# cw-units is kept in the scaffold per the dispatch dependency list; the mesh unit
+# enums of §3.2 are Fusion API enums with their own ordinals, not cw-units SimpleUnits.
+cw-units = { path = "../cw-units" }
+# cw-zip reads the 3MF package container (§7.1 step 8: "3MF = zip + XML — cross-ref
+# cw-zip for zip reading").
+cw-zip = { path = "../cw-zip" }
+
+[lints]
+workspace = true
