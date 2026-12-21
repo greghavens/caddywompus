@@ -34,3 +34,10 @@ function, and each has a test in `tests/uncertain.rs` marked
    040755 and 100644. The defaults are the former; callers can override them through
    `WriterOptions`. Isolated in `format::DEFAULT_DIRECTORY_MODE` and
    `format::DEFAULT_FILE_MODE`; test `default_unix_modes`.
+6. **Names outside ASCII.** Every name in the samples is ASCII. The writer accepts any UTF-8
+   name and writes its bytes unchanged with the archive's flags, so with the default flags 0 a
+   non-ASCII name (for example a sub-asset named after a design with accented letters) is not
+   marked as UTF-8 and other ZIP tools may decode it as code page 437. Whether Fusion sets the
+   UTF-8 flag for such names, on those entries or on all, or transliterates them, is not
+   known. Isolated in `write::check_name` and `WriterOptions::flags`; test
+   `names_outside_ascii`.

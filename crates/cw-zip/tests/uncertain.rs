@@ -77,3 +77,18 @@ fn default_unix_modes() {
     assert_eq!(DEFAULT_DIRECTORY_MODE, 0o040_775);
     assert_eq!(DEFAULT_FILE_MODE, 0o100_664);
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn names_outside_ascii() {
+    // Save a design whose name has non-ASCII letters and read its member names and flags. The
+    // crate writes the name's UTF-8 bytes unchanged with the archive's flags (0 by default).
+    let mut b = ArchiveBuilder::new();
+    b.add_file("Bücher[Active]/Manifest.dat", b"m").unwrap();
+    let bytes = b.to_vec(cw_zip::WriterOptions::default()).unwrap();
+    let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
+    for e in archive.entries() {
+        assert_eq!(e.flags(), DEFAULT_FLAGS);
+        assert!(e.name().unwrap().starts_with("Bücher[Active]/"));
+    }
+}
