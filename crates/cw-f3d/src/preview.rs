@@ -25,6 +25,9 @@ pub const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, 
 
 const PNG: &str = "PNG";
 
+/// The largest width or height a PNG image can have.
+pub const PNG_MAX_DIMENSION: u32 = (1 << 31) - 1;
+
 /// Which preview image to look for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewSize {
@@ -453,6 +456,9 @@ impl<'p> Png<'p> {
         {
             issues.push("chunks are not IHDR, IDAT..., IEND".to_owned());
         }
+        if self.chunks.last().is_some_and(|c| !c.data.is_empty()) {
+            issues.push("IEND chunk carries data".to_owned());
+        }
         let sizes = self.idat_sizes();
         if let Some((last, rest)) = sizes.split_last()
             && (rest.iter().any(|&s| s != IDAT_CHUNK_SIZE) || *last > IDAT_CHUNK_SIZE || *last == 0)
@@ -484,24 +490,45 @@ impl<'p> Png<'p> {
             (8, 2, 0) => 3,
             _ => return Err(F3dError::invalid(PNG, None, format!("cannot decode {h:?}"))),
         };
-        let (w, rows) = (h.width as usize, h.height as usize);
-        let stride = w * channels;
         let z = self.image_data();
-        if z.len() < 2 {
-            return Err(F3dError::invalid(PNG, None, "image data too short"));
+        let too_big = || F3dError::invalid(PNG, None, format!("image size {h:?} is not possible"));
+        if h.width == 0 || h.height == 0 {
+            return Err(too_big());
         }
+        let (w, rows) = (h.width as usize, h.height as usize);
+        let stride = w.checked_mul(channels).ok_or_else(too_big)?;
+        let raw_len = stride
+            .checked_add(1)
+            .and_then(|line| line.checked_mul(rows))
+            .ok_or_else(too_big)?;
+        let out_len = w
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(too_big)?;
+        // Deflate expands at most 1032-fold, so a larger image cannot come from this data;
+        // checking first keeps a forged header from causing a huge allocation.
+        if raw_len / MAX_DEFLATE_RATIO > z.len() {
+            return Err(F3dError::invalid(
+                PNG,
+                None,
+                format!("{} bytes of image data cannot hold {h:?}", z.len()),
+            ));
+        }
+        let deflated = zlib_payload(&z)?;
         let mut raw = Vec::new();
-        Inflater::new().inflate_into(&z[2..], rows * (stride + 1), &mut raw)?;
-        let mut out = vec![0u8; rows * w * 4];
+        Inflater::new().inflate_into(deflated, raw_len, &mut raw)?;
+        let stored = u32::from_be_bytes(z[z.len() - 4..].try_into().expect("4 bytes"));
+        if adler32(&raw) != stored {
+            return Err(F3dError::invalid(PNG, None, "image data checksum mismatch"));
+        }
+        let mut out = vec![0u8; out_len];
         let mut prev = vec![0u8; stride];
         let mut cur = vec![0u8; stride];
-        for y in 0..rows {
-            let line = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+        for (y, line) in raw.chunks_exact(stride + 1).enumerate() {
             cur.copy_from_slice(&line[1..]);
             unfilter(line[0], &mut cur, &prev, channels)?;
-            for x in 0..w {
-                let px = &cur[x * channels..(x + 1) * channels];
-                let o = &mut out[(y * w + x) * 4..(y * w + x + 1) * 4];
+            let row = &mut out[y * w * 4..(y + 1) * w * 4];
+            for (px, o) in cur.chunks_exact(channels).zip(row.as_chunks_mut::<4>().0) {
                 o[..channels].copy_from_slice(px);
                 if channels == 3 {
                     o[3] = 255;
@@ -511,6 +538,33 @@ impl<'p> Png<'p> {
         }
         Ok(out)
     }
+}
+
+/// The largest factor by which deflate can expand data.
+const MAX_DEFLATE_RATIO: usize = 1032;
+
+/// The deflate data inside a zlib stream, after checking its two-byte header (deflate method,
+/// header checksum, no preset dictionary). The four-byte checksum trailer is excluded.
+fn zlib_payload(z: &[u8]) -> Result<&[u8]> {
+    if z.len() < 6 {
+        return Err(F3dError::invalid(PNG, None, "image data too short"));
+    }
+    let (cmf, flg) = (z[0], z[1]);
+    if cmf & 0x0F != 8 || cmf >> 4 > 7 || (u16::from(cmf) << 8 | u16::from(flg)) % 31 != 0 {
+        return Err(F3dError::invalid(
+            PNG,
+            None,
+            "image data is not a zlib stream",
+        ));
+    }
+    if flg & 0x20 != 0 {
+        return Err(F3dError::invalid(
+            PNG,
+            None,
+            "image data uses a preset dictionary",
+        ));
+    }
+    Ok(&z[2..z.len() - 4])
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -590,15 +644,17 @@ pub fn choose_filter(rows: [&[u8]; 5]) -> u8 {
 ///
 /// [`F3dError::Invalid`] when the pixel buffer has the wrong size.
 pub fn encode_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
-    let stride = width as usize * 4;
-    if rgba.len() != stride * height as usize {
-        return Err(F3dError::invalid(
-            PNG,
-            None,
-            "pixel buffer size does not match",
-        ));
+    let bad = |detail: &str| Err(F3dError::invalid(PNG, None, detail.to_owned()));
+    if width == 0 || height == 0 || width > PNG_MAX_DIMENSION || height > PNG_MAX_DIMENSION {
+        return bad("image width and height must be 1 to 2^31 - 1");
     }
-    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
+    let Some(stride) = (width as usize).checked_mul(4) else {
+        return bad("image too large");
+    };
+    if Some(rgba.len()) != stride.checked_mul(height as usize) {
+        return bad("pixel buffer size does not match");
+    }
+    let mut raw = Vec::with_capacity(rgba.len() + height as usize);
     let zero = vec![0u8; stride];
     let mut candidates = vec![vec![0u8; stride]; 5];
     for y in 0..height as usize {
@@ -715,6 +771,64 @@ mod tests {
         let mut bad = png.clone();
         bad[40] ^= 1;
         assert!(Png::parse(&bad).is_err());
+    }
+
+    /// A PNG with the given `IHDR` and image data, with valid chunk CRCs.
+    fn png_with(header: ImageHeader, z: &[u8]) -> Vec<u8> {
+        write_png(header, z)
+    }
+
+    #[test]
+    fn forged_dimensions_are_rejected_without_allocating() {
+        let small = encode_rgba8(2, 2, &[7; 16]).unwrap();
+        let z = Png::parse(&small).unwrap().image_data();
+        for (w, h) in [(u32::MAX, u32::MAX), (0, 2), (2, 0), (1 << 20, 1 << 20)] {
+            let png = png_with(ImageHeader::rgba8(w, h), &z);
+            assert!(Png::parse(&png).unwrap().decode_rgba8().is_err(), "{w}x{h}");
+        }
+        assert!(encode_rgba8(0, 1, &[]).is_err());
+        assert!(encode_rgba8(u32::MAX, u32::MAX, &[]).is_err());
+        assert!(encode_rgba8(2, 2, &[0; 15]).is_err());
+    }
+
+    #[test]
+    fn zlib_wrapper_and_checksum_are_verified() {
+        let good = encode_rgba8(3, 2, &[1, 2, 3, 4].repeat(6)).unwrap();
+        let z = Png::parse(&good).unwrap().image_data();
+        let header = ImageHeader::rgba8(3, 2);
+        assert!(
+            Png::parse(&png_with(header, &z))
+                .unwrap()
+                .decode_rgba8()
+                .is_ok()
+        );
+        let mut bad_header = z.clone();
+        bad_header[1] ^= 1;
+        let mut bad_sum = z.clone();
+        *bad_sum.last_mut().unwrap() ^= 1;
+        for bad in [bad_header, bad_sum, z[..5].to_vec()] {
+            assert!(
+                Png::parse(&png_with(header, &bad))
+                    .unwrap()
+                    .decode_rgba8()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn non_empty_iend_is_a_layout_issue() {
+        let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
+        let cut = png.len() - 12;
+        let mut odd = png[..cut].to_vec();
+        put_chunk(&mut odd, b"IEND", b"x");
+        let parsed = Png::parse(&odd).unwrap();
+        assert!(
+            parsed
+                .preview_layout_issues()
+                .iter()
+                .any(|i| i.contains("IEND"))
+        );
     }
 
     #[test]
