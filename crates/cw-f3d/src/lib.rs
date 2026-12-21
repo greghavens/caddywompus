@@ -19,6 +19,9 @@
 //! [`SaveOptions::reencode`] re-encodes every part from its parsed form and recompresses every
 //! member, which also reproduces Fusion's archives exactly.
 //!
+//! The `.c3d` native container mapping lives in [`c3d`]: [`to_c3d`] writes a document as a
+//! section container, [`from_c3d`] rebuilds it, and the round trip is byte-identical.
+//!
 //! ```
 //! use cw_f3d::{
 //!     Design, F3dDocument, Manifest, MetaHeader, ModuleVersions, Properties, RecordData,
@@ -81,6 +84,7 @@
 #![warn(missing_docs)]
 
 pub mod blob;
+pub mod c3d;
 pub mod codec;
 pub mod design;
 pub mod document;
@@ -92,6 +96,7 @@ pub mod properties;
 pub mod schema;
 
 pub use blob::{BlobKind, BlobName, BlobReference};
+pub use c3d::{from_c3d, to_c3d};
 pub use codec::{ModuleVersion, ModuleVersions, NarrowString, WideString};
 pub use design::{BaseSection, Design, Issue, Record, RecordData, RecordHeader, Rule, SectionData};
 pub use document::{BlobPart, DocumentIssue, DocumentRule, F3dDocument, SaveOptions, SubAsset};
