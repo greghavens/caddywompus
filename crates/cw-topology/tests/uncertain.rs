@@ -347,8 +347,9 @@ fn seam_edge_off_the_surface_is_accepted() {
     let seam_v = topo.add_vertex(p3(3.0, 0.0, 0.0));
     let seam = topo
         .add_edge(
-            Curve3D::Circle(Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 3.0)
-                .unwrap()),
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 3.0).unwrap(),
+            ),
             seam_v,
             seam_v,
         )

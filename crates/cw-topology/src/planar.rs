@@ -167,21 +167,46 @@ mod tests {
     /// nonzero and the overlap was missed.
     #[test]
     fn collinear_overlap_is_detected() {
-        assert!(segments_intersect((0.0, 0.0), (2.0, 0.0), (1.0, 0.0), (3.0, 0.0)));
+        assert!(segments_intersect(
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (1.0, 0.0),
+            (3.0, 0.0)
+        ));
         // Collinear and disjoint: no intersection.
-        assert!(!segments_intersect((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)));
+        assert!(!segments_intersect(
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (2.0, 0.0),
+            (3.0, 0.0)
+        ));
     }
 
     /// An endpoint touching the interior of the other segment.
     #[test]
     fn endpoint_touching_interior_is_detected() {
-        assert!(segments_intersect((0.0, 0.0), (4.0, 0.0), (2.0, 1.0), (2.0, 0.0)));
+        assert!(segments_intersect(
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (2.0, 1.0),
+            (2.0, 0.0)
+        ));
     }
 
     /// Proper crossings and disjoint segments keep their answers.
     #[test]
     fn proper_crossing_and_disjoint() {
-        assert!(segments_intersect((0.0, 0.0), (2.0, 2.0), (0.0, 2.0), (2.0, 0.0)));
-        assert!(!segments_intersect((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 1.0)));
+        assert!(segments_intersect(
+            (0.0, 0.0),
+            (2.0, 2.0),
+            (0.0, 2.0),
+            (2.0, 0.0)
+        ));
+        assert!(!segments_intersect(
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (2.0, 0.0),
+            (3.0, 1.0)
+        ));
     }
 }

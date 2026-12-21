@@ -298,7 +298,10 @@ impl fmt::Display for TopologyError {
                 )
             }
             Self::EdgeGeometryMismatch { index } => {
-                write!(f, "edge {index}: curve geometry disagrees with its end vertices")
+                write!(
+                    f,
+                    "edge {index}: curve geometry disagrees with its end vertices"
+                )
             }
             Self::InnerLoopOutsideOuter { inner, outer } => {
                 write!(f, "inner loop {inner} is not inside outer loop {outer}")

@@ -8,8 +8,8 @@
 //! a body carries its lumps (`BRepBody`).
 
 use cw_geom::{Curve3D, Surface};
-use cw_math::eval::CurveEvaluator;
 use cw_math::Point3;
+use cw_math::eval::CurveEvaluator;
 
 use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId};
 

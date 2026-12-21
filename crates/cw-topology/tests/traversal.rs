@@ -48,18 +48,18 @@ fn nonmanifold_edge_contributes_every_face_use() {
     // One edge used by three co-edges in three loops of three faces (the
     // non-manifold fan the full adjacency must not drop).
     let parts = parts_from(
-        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)], // vertices
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],       // vertices
         &[line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0))], // edges
-        &[(0, 0, true), (0, 1, false), (0, 2, true)], // coedges: edge 0 in loops 0, 1, 2
-        &[(0, vec![0]), (1, vec![1]), (2, vec![2])], // loops: loop i -> face i
+        &[(0, 0, true), (0, 1, false), (0, 2, true)],  // coedges: edge 0 in loops 0, 1, 2
+        &[(0, vec![0]), (1, vec![1]), (2, vec![2])],   // loops: loop i -> face i
         &[
             (0, unit_z_plane(), vec![0]),
             (0, unit_z_plane(), vec![1]),
             (0, unit_z_plane(), vec![2]),
         ], // faces: face i -> loop i
-        &[(vec![0, 1, 2], 0, false)], // shells
-        &[(vec![0], 0)],              // lumps
-        &[vec![0]],                   // bodies
+        &[(vec![0, 1, 2], 0, false)],                  // shells
+        &[(vec![0], 0)],                               // lumps
+        &[vec![0]],                                    // bodies
     );
     let topo = Topology::from_parts(parts);
     let (f0, f1, f2) = (FaceId::new(0), FaceId::new(1), FaceId::new(2));

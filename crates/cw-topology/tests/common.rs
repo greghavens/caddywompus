@@ -108,12 +108,36 @@ pub fn build_box() -> BoxModel {
     let y = v3(0.0, 1.0, 0.0);
     let z = v3(0.0, 0.0, 1.0);
     let face_specs: [FaceSpec; 6] = [
-        (p3(0.0, 0.0, 0.0), z, &[(0, true), (1, true), (2, true), (3, true)]), // bottom
-        (p3(0.0, 0.0, 0.0), y, &[(0, false), (8, true), (4, true), (9, false)]), // front
-        (p3(1.0, 0.0, 0.0), x, &[(9, true), (5, true), (10, false), (1, false)]), // right
-        (p3(0.0, 0.0, 1.0), z, &[(5, false), (4, false), (7, false), (6, false)]), // top
-        (p3(0.0, 1.0, 0.0), y, &[(2, false), (10, true), (6, true), (11, false)]), // back
-        (p3(0.0, 0.0, 0.0), x, &[(3, false), (11, true), (7, true), (8, false)]), // left
+        (
+            p3(0.0, 0.0, 0.0),
+            z,
+            &[(0, true), (1, true), (2, true), (3, true)],
+        ), // bottom
+        (
+            p3(0.0, 0.0, 0.0),
+            y,
+            &[(0, false), (8, true), (4, true), (9, false)],
+        ), // front
+        (
+            p3(1.0, 0.0, 0.0),
+            x,
+            &[(9, true), (5, true), (10, false), (1, false)],
+        ), // right
+        (
+            p3(0.0, 0.0, 1.0),
+            z,
+            &[(5, false), (4, false), (7, false), (6, false)],
+        ), // top
+        (
+            p3(0.0, 1.0, 0.0),
+            y,
+            &[(2, false), (10, true), (6, true), (11, false)],
+        ), // back
+        (
+            p3(0.0, 0.0, 0.0),
+            x,
+            &[(3, false), (11, true), (7, true), (8, false)],
+        ), // left
     ];
     let mut faces = Vec::new();
     for (origin, axis, spec) in face_specs {

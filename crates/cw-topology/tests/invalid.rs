@@ -768,7 +768,9 @@ fn repeated_hierarchy_ids_do_not_amplify_face_reports() {
     topo.add_coedge(e, outer, true).unwrap();
     topo.add_coedge(e, inner, true).unwrap();
     // duplicate the lump under the body
-    topo.parts_mut().bodies[body.index() as usize].lumps.push(lump);
+    topo.parts_mut().bodies[body.index() as usize]
+        .lumps
+        .push(lump);
     let problems = validity::check(&topo);
     let repeated = problems
         .iter()
