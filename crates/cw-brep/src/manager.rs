@@ -10,6 +10,8 @@
 //! is false, `transform` refuses a body whose `isTransient` is false, and `deleteFaces`
 //! has no such guard at this layer.
 
+use std::path::Path;
+
 use cw_geom::{Curve3D, Plane};
 use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
@@ -543,6 +545,39 @@ impl TemporaryBRepManager {
         section_two: &BRepBody,
     ) -> Result<BRepBody, BRepError> {
         kernel::ruled_surface(section_one, section_two)
+    }
+
+    /// §8 `createFromFile(filename)`: reads a SAT/SMB/SMT/SAB file — the
+    /// extension gate is case-insensitive, and SAT/SMT cross-reading is
+    /// verified, so the first-line header (not the extension) decides the
+    /// record layout. Each body in the file becomes one temporary body, in
+    /// file order (§16.1a: reimport preserves the bodies).
+    ///
+    /// # Errors
+    /// A code-3 validation failure for `filename` for an extension outside
+    /// the gate, an unreadable file, or a file whose header or records do
+    /// not match the layout of the `file_io` module (Fusion returns null in
+    /// those cases; the mapping is pinned in `UNCERTAIN.md` entry 28).
+    pub fn create_from_file(&self, filename: &Path) -> Result<Vec<BRepBody>, BRepError> {
+        crate::file_io::read_bodies(filename)
+    }
+
+    /// §8 `exportToFile(bodies, filename)`: writes `.sat` or `.smt` — the
+    /// type comes from the extension, other extensions fail — and existing
+    /// files are overwritten (§16.1a: both cases and both formats succeed).
+    /// The bodies are written in the given order; an empty list writes a
+    /// zero-body file.
+    ///
+    /// # Errors
+    /// A code-3 validation failure for `filename` for an extension outside
+    /// `.sat`/`.smt`; a code-2 internal error for a surface or curve the
+    /// layout cannot represent (M1: Plane/Cylinder/Cone/Sphere surfaces,
+    /// Line/Circle edges); a code-5 operation failure for a write failure
+    /// (Fusion returns false; the mappings are pinned in `UNCERTAIN.md`
+    /// entry 28).
+    pub fn export_to_file(&self, bodies: &[BRepBody], filename: &Path) -> Result<bool, BRepError> {
+        crate::file_io::write_bodies(bodies, filename)?;
+        Ok(true)
     }
 
     /// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input

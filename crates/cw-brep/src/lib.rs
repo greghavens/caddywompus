@@ -18,6 +18,7 @@ pub mod coordinate_system;
 pub mod error;
 pub mod manager;
 
+mod file_io;
 mod kernel;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};

@@ -210,8 +210,24 @@ Section references are to the B-Rep construction feature map (§ numbers).
     (no byte-level ASCII layout is recorded there). The crate implements the settled gate and
     error behaviour and pins the layouts; do NOT invent binary layouts. Also open: relative
     paths and mixed-entity-type order (§8 table; §17 #56). Compare: export/reimport round-trips.
-    Isolated in `manager::create_from_file` / `manager::export_to_file`; test
-    `file_layouts`.
+    Isolated in the `file_io` module (the `manager::create_from_file` /
+    `manager::export_to_file` surface); tests in `file_io::tests`.
+
+28. **File-I/O error mappings.** §8 records the extension gate (code 3 for
+    other extensions) and "null if the file cannot be read", but not the
+    error objects the remaining cases raise. The crate maps: every read
+    refusal — extension outside SMT/SMB/SAT/SAB, missing file, wrong
+    first-line header, truncated or malformed record — to a code-3
+    validation failure for `filename` (Fusion: null); an export to an
+    extension outside `.sat`/`.smt` to the same failure; a body the layout
+    cannot represent (M1: Plane/Cylinder/Cone/Sphere surfaces, Line/Circle
+    edges; the ruled sheet's NURBS face and arc edges are refused) to a
+    code-2 internal error (`file layout: unsupported ...`); a write failure
+    to code-5 `OperationFailed` (Fusion: false); an empty body list to a
+    zero-body file and `true`. Relative-path acceptance and mixed-entity
+    order stay UNCERTAIN (entry 19). Compare: differential confirmation of
+    the exception codes and texts. Isolated in `file_io`; tests in
+    `file_io::tests`.
 
 ## Conventions (§2)
 
