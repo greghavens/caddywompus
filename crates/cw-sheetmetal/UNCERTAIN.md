@@ -398,3 +398,45 @@ recorded); the state-machine expectation is not enforced.
 **Needs:** oracle measurement of a symmetric-gap input switched to Overlap with a stale
 overlap value, and of the feature-side switchers' state checks.
 **Pin:** `corner_alignment_state_machine`.
+
+### SM-39 — join geometry, body resolution and compute context unmodeled
+The join's body-level behavior needs real bodies: the `createInput` same-body check
+(`SM_BEND_SAME_BODY` is the matching failure), the executeRequest parent-body
+resolution ("Could not determine parent bodies of the input edges") and the
+distinct-body check ("edgeOne and edgeTwo must belong to different bodies",
+`180b06ee0`–`180b06f48`), the request-level body union (U-41: a copy of body two
+unites into body one; the original first body survives; `JOIN_BY_BEND_BODY_SPLIT`,
+`JOIN_BY_BEND_EDGE_REFERENCE_LOST`), the compute failure strings
+(`SM_BEND_GEOMETRY_ELIMINATES_PLATE`, `SM_BEND_JUNCTION_INTERSECTION_FAILED`) and
+the `JoinByBendComputeUtil.InvalidContext` failure (no valid compute context) —
+none is evaluable standalone. The joining bend's geometry (which edge moves, bend
+angle sign) and the created parameters are unsettled (U-41).
+**Modeled:** arbitrary edge ids pass the factory and `add`; the modelable compute
+passes (radius, the Tear depth substitution, the toolkit relief check) are free
+functions; the verified literals are recorded at the factory/add/setter doc sites.
+**Needs:** the U-41 fixture (two flat plates in one component with measured edge
+positions: body names, entity tokens, bend face geometry, parameters, relief
+readback) and persistent-token resolution through recompute (§23 items 5, 18).
+**Pin:** `join_geometry_checks_unmodeled`.
+
+### SM-40 — join shape → toolkit relief kind mapping
+The decompiled `Na::JoinByBendComputeUtil::compute` call (`1810f78a0`) passes the
+Fusion-shape → toolkit-kind mapping in a register the decompiled call does not
+show; only the Tear depth substitution (fixed 0.001 cm) suggests kind 1 is Tear.
+The toolkit relief check (`SMTK FUN_180028680`, code 99) itself is settled
+(negative width/depth/remnant and kinds outside 0..3 fail; kind 0 needs width ≠ 0
+and depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0).
+**Modeled:** the check takes the kind explicitly; the mapping function models
+Tear → 1 (the suggestion) with Straight → 0 and Round → 2 by the internal enum
+order.
+**Needs:** oracle capture of the mapping register or measured relief geometry for
+each shape.
+**Pin:** `join_toolkit_kind_mapping`.
+
+### SM-41 — join default naming
+Join naming was not measured: the timeline name of a created join has no captured
+string. The model applies the flange/hem convention (first plain `JoinByBend`, nth
+`JoinByBend{n}`).
+**Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
+**Needs:** oracle capture of a created join's timeline name.
+**Pin:** `join_default_naming`.

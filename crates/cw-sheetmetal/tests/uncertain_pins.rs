@@ -1045,3 +1045,77 @@ fn corner_alignment_state_machine() {
         CornerClosureAlignmentTypes::SymmetricGap
     );
 }
+
+/// SM-39: the join geometry, body resolution and compute context are unmodeled —
+/// the same-body check, the parent-body resolution and the body union need real
+/// bodies, so arbitrary edge ids pass the factory and `add`.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn join_geometry_checks_unmodeled() {
+    use cw_sheetmetal::enums::BendReliefShapes;
+    use cw_sheetmetal::join::{
+        JoinBendComputeValues, JoinByBendFeatures, join_bend_compute_check,
+        join_toolkit_relief_check, join_toolkit_relief_depth,
+    };
+    use cw_topology::EdgeId;
+
+    // createInput accepts arbitrary, unrelated edge ids (no same-body check).
+    let features = JoinByBendFeatures::new();
+    let input = features
+        .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    // add succeeds with the same arbitrary ids (no parent-body resolution).
+    let mut features = JoinByBendFeatures::new();
+    assert!(features.add(input).is_ok());
+
+    // The modelable compute passes: the radius floor and the Tear depth
+    // substitution; the toolkit check takes the kind explicitly.
+    let values = JoinBendComputeValues {
+        bend_radius: 0.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        join_bend_compute_check(&values),
+        Some("JoinByBendComputeUtil.InvalidBendRadius")
+    );
+    assert_eq!(
+        join_toolkit_relief_depth(BendReliefShapes::Tear, 5.0),
+        0.001
+    );
+    assert!(join_toolkit_relief_check(1, 1.0, 0.001, 0.0));
+}
+
+/// SM-40: the Fusion shape → toolkit relief kind mapping is unsettled — only the
+/// Tear depth substitution suggests kind 1 is Tear; Straight → 0 and Round → 2
+/// are the internal enum order.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn join_toolkit_kind_mapping() {
+    use cw_sheetmetal::enums::BendReliefShapes;
+    use cw_sheetmetal::join::join_shape_toolkit_kind;
+
+    assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Straight), 0);
+    assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Tear), 1);
+    assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 2);
+}
+
+/// SM-41: join naming is modeled by convention — first plain `JoinByBend`, nth
+/// `JoinByBend{n}` — the flange/hem analogy; no join-name measurement exists.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn join_default_naming() {
+    use cw_sheetmetal::join::JoinByBendFeatures;
+    use cw_topology::EdgeId;
+
+    let mut features = JoinByBendFeatures::new();
+    let input = features
+        .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    let first = features.add(input).unwrap();
+    assert_eq!(first.name(), "JoinByBend");
+    let input = features
+        .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    let second = features.add(input).unwrap();
+    assert_eq!(second.name(), "JoinByBend2");
+}
