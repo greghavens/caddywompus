@@ -110,6 +110,13 @@ impl Manifest {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, TOP);
         let container_version = r.narrow()?;
+        if !container_version_supported(&container_version) {
+            return Err(F3dError::invalid(
+                TOP,
+                Some(0),
+                format!("unsupported container version {container_version}"),
+            ));
+        }
         let document_type = r.narrow()?;
         let extension = r.wide()?;
         let type_name = r.wide()?;
@@ -229,6 +236,16 @@ impl Manifest {
             .map(|(i, name)| asset_folder(&name.to_string_lossy(), i == 0))
             .collect()
     }
+}
+
+/// Whether the reader accepts a document with container version `version`.
+///
+/// Every known document has [`CONTAINER_VERSION`]; how Fusion treats another value is not
+/// known, so any value is accepted (and written back unchanged).
+#[must_use]
+pub fn container_version_supported(version: &NarrowString) -> bool {
+    let _ = version;
+    true
 }
 
 /// Folder name of a sub-asset called `name`: the name itself, with [`ACTIVE_SUFFIX`] appended

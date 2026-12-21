@@ -482,14 +482,14 @@ impl<'a> F3dDocument<'a> {
         select_preview(names.iter().copied(), patterns, size).map(|i| names[i])
     }
 
-    /// The bytes of the document thumbnail picked by the application's rule for the small
-    /// preview, if there is one.
+    /// The bytes of the document thumbnail picked by [`DEFAULT_PREVIEW`], if there is one.
     ///
     /// # Errors
     ///
     /// [`F3dError::Zip`] when the member cannot be extracted.
     pub fn preview(&self) -> Result<Option<&[u8]>> {
-        match self.preview_member(PreviewPatterns::InApp, PreviewSize::Small) {
+        let (patterns, size) = DEFAULT_PREVIEW;
+        match self.preview_member(patterns, size) {
             Some(name) => self.member_data(name).map(Some),
             None => Ok(None),
         }
@@ -745,15 +745,14 @@ impl<'a> F3dDocument<'a> {
         let live: Vec<usize> = (0..self.members.len())
             .filter(|&i| !self.members[i].removed)
             .collect();
-        let order: Vec<usize> = if self.layout_changed {
-            let names: Vec<&str> = live
-                .iter()
-                .map(|&i| self.members[i].name.as_str())
-                .collect();
-            member_order(&names).into_iter().map(|k| live[k]).collect()
-        } else {
-            live
-        };
+        let names: Vec<&str> = live
+            .iter()
+            .map(|&i| self.members[i].name.as_str())
+            .collect();
+        let order: Vec<usize> = save_order(&names, self.layout_changed)
+            .into_iter()
+            .map(|k| live[k])
+            .collect();
         let mut writer = ZipWriter::new(out, opts);
         for i in order {
             let m = &self.members[i];
@@ -832,6 +831,29 @@ impl<'a> F3dDocument<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// The rule [`F3dDocument::preview`] uses: the application's own patterns, small size.
+///
+/// The desktop shell uses other patterns ([`PreviewPatterns::Shell`]), and which size it asks
+/// for is not confirmed; only small previews occur in saved documents.
+pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
+    (PreviewPatterns::InApp, PreviewSize::Small);
+
+/// The order in which [`F3dDocument::save`] writes the members called `names` (given in the
+/// document's order): a permutation of `0..names.len()`.
+///
+/// An opened document keeps its archive's order, because the order Fusion uses inside one
+/// sub-asset follows no visible rule. Once members were added or removed
+/// (`layout_changed`), Fusion's grouping is applied ([`member_order`]), which keeps the given
+/// order inside each group. Not confirmed against Fusion's own saves of edited documents.
+#[must_use]
+pub fn save_order<S: AsRef<str>>(names: &[S], layout_changed: bool) -> Vec<usize> {
+    if layout_changed {
+        member_order(names)
+    } else {
+        (0..names.len()).collect()
     }
 }
 
