@@ -660,10 +660,18 @@ impl VcssSystem {
     }
 
     /// The replay entry carrying all six verified inputs (F9): new constraint handles
-    /// (one or two), excluded bodies, the redundancy check flag, the disturbed constraint
-    /// handles, the disturbance tolerance and the restore flag. The begin journal record
-    /// writes all six; the internal effect of the handle/body lists beyond the disturbance
-    /// band is unverified (U-SOL-4).
+    /// (one or two), excluded bodies, the disturbed constraint handles, the redundancy
+    /// check flag, the disturbance tolerance and the restore flag — in the reference's
+    /// replay read order. The begin journal record writes all six; the internal effect of
+    /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
+    ///
+    /// P-F9 field mapping (reference `replay_VCSSystem_minMovementSolve`): the third
+    /// field is the replay's "additional option" slot — the option argument of the
+    /// +0x890 slot call. The crate models that slot as disturbed constraint handles;
+    /// the verified assembly-side path passes the option as 0, and the slot call
+    /// additionally inserts a reserved zero between the redundancy and tolerance
+    /// arguments (an ABI constant, not a replay input, so the record omits it). What
+    /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
         &mut self,
@@ -738,16 +746,22 @@ impl VcssSystem {
     ) -> bool {
         // F8/F9: the begin record carries all six verified inputs — typed (P-F8: each
         // handle, body, flag and number as its own argument) plus the legacy projection.
+        // P-F9: the argument order is the reference's replay read order — handle
+        // collection, excluded-body collection, the additional-option slot (modelled as
+        // disturbed constraint handles), redundancy check, disturbance tolerance, restore
+        // flag. The slot +0x890 call additionally inserts a reserved zero between the
+        // redundancy and tolerance arguments; that zero is an ABI constant of the slot
+        // call, not a replay input, so the record does not carry it.
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
         args.extend(excluded_bodies.iter().map(|&b| JournalArg::Body(b)));
-        args.push(JournalArg::Flag(check_redundancy));
         args.extend(disturbed_cons.iter().map(|&h| JournalArg::Handle(h)));
+        args.push(JournalArg::Flag(check_redundancy));
         args.push(JournalArg::Number(disturbance_tolerance));
         args.push(JournalArg::Flag(restore));
         let rendered = format!(
-            "{entry}(newConH={}, excludedBodies={}, checkRedundancy={check_redundancy}, disturbedConH={}, disturbTol={disturbance_tolerance}, needRestore={restore})",
+            "{entry}(newConH={}, excludedBodies={}, disturbedConH={}, checkRedundancy={check_redundancy}, disturbTol={disturbance_tolerance}, needRestore={restore})",
             fmt_id_list(new_cons),
             fmt_id_list(excluded_bodies),
             fmt_id_list(disturbed_cons),
@@ -3360,6 +3374,31 @@ mod tests {
                 .any(|r| r.call == "change_value"
                     && r.to_string().starts_with("change_value(handle=")),
             "{t:?}"
+        );
+    }
+
+    /// P-F9: the begin record's typed arguments follow the reference's replay read
+    /// order — handle collection, excluded-body collection, the additional-option slot
+    /// (modelled as the disturbed handles), redundancy flag, tolerance, restore flag.
+    #[test]
+    fn min_movement_begin_record_arguments_follow_the_reference_order() {
+        let mut s = two_bodies();
+        s.activate_transcripting(true);
+        assert!(s.min_movement_solve_with(&[0], &[1], true, &[0], 0.0002, false));
+        let t = s.transcript();
+        assert_eq!(t.len(), 1);
+        let r = &t[0];
+        assert_eq!(r.call, "minMovementSolve");
+        assert_eq!(
+            r.args,
+            vec![
+                JournalArg::Handle(0),
+                JournalArg::Body(1),
+                JournalArg::Handle(0),
+                JournalArg::Flag(true),
+                JournalArg::Number(0.0002),
+                JournalArg::Flag(false),
+            ]
         );
     }
 

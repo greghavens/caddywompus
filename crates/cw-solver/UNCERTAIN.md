@@ -68,14 +68,23 @@ keys for the observable failure classes.
 
 **Unknown:** the exact solve order of joints versus assembly constraints, which
 constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
-and the internal effect of the handle/body lists beyond the disturbance band.
-**Modelled:** the min-movement replay carries all six verified inputs (new
-constraint handles, excluded bodies, redundancy-check flag, disturbed
-constraint handles, disturbance tolerance, restore flag) and the begin journal
-record writes them; the disturbance band snaps back bodies that moved less than
-the tolerance only while the result still satisfies the active constraint set
-(otherwise the Newton pose is kept); with restore on, a failed solve rolls every
-body back to its pre-solve pose; changes are reported from the committed pose.
+the internal effect of the handle/body lists beyond the disturbance band, and
+what the additional-option slot (the third replay field, modelled as the
+disturbed constraint handles) selects.
+**Modelled:** the min-movement replay carries all six verified inputs in the
+reference's read order (new constraint handles, excluded bodies, disturbed
+constraint handles, redundancy-check flag, disturbance tolerance, restore
+flag) and the begin journal record writes them. The third field is the
+replay's "additional option" slot — the option argument of the +0x890 slot
+call; the crate models it as disturbed constraint handles. The verified
+assembly-side path passes the option as 0, and the slot call additionally
+inserts a reserved zero between the redundancy and tolerance arguments (an
+ABI constant, not a replay input, so the record omits it); what the option
+slot selects is internal to VCS. The disturbance band snaps back bodies that
+moved less than the tolerance only while the result still satisfies the active
+constraint set (otherwise the Newton pose is kept); with restore on, a failed
+solve rolls every body back to its pre-solve pose; changes are reported from
+the committed pose.
 The slot always returns true without checking solve status; the equal-constraint
 variant delegates to the same replay shape with restore on (disturbance
 tolerance 0.0002 as passed by the assembly-side wrapper).
