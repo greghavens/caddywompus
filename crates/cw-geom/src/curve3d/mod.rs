@@ -3,10 +3,12 @@
 pub(crate) mod circular;
 mod elliptical;
 mod line;
+mod polyline;
 
 pub use circular::{ARC3D_OVERLOAD_MESSAGE, Arc3D, Circle3D};
 pub use elliptical::{Ellipse3D, EllipticalArc3D};
 pub use line::{InfiniteLine3D, Line3D};
+pub use polyline::Polyline3D;
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::NurbsCurve3;
@@ -17,7 +19,7 @@ use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
 use crate::util::MATRIX_MESSAGE;
 
-/// Any 3D curve (Fusion's abstract `Curve3D`, without polylines).
+/// Any 3D curve (Fusion's abstract `Curve3D`).
 ///
 /// Implements [`CurveEvaluator`](cw_math::eval::CurveEvaluator) by forwarding to the variant;
 /// the evaluator works on the curve's natural parameter range (unbounded for an infinite
@@ -37,6 +39,8 @@ pub enum Curve3D {
     Ellipse(Ellipse3D),
     /// An elliptical arc.
     EllipticalArc(EllipticalArc3D),
+    /// A polyline.
+    Polyline(Polyline3D),
     /// A NURBS curve.
     Nurbs(NurbsCurve3),
 }
@@ -52,6 +56,7 @@ impl Curve3D {
             Curve3D::Circle(c) => c.curve_type(),
             Curve3D::Ellipse(c) => c.curve_type(),
             Curve3D::EllipticalArc(c) => c.curve_type(),
+            Curve3D::Polyline(c) => c.curve_type(),
             Curve3D::Nurbs(_) => Curve3DType::NurbsCurve3D,
         }
     }
@@ -70,6 +75,7 @@ impl Curve3D {
             Curve3D::Circle(c) => c.transform_by(matrix),
             Curve3D::Ellipse(c) => c.transform_by(matrix),
             Curve3D::EllipticalArc(c) => c.transform_by(matrix),
+            Curve3D::Polyline(c) => c.transform_by(matrix),
             Curve3D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
         }
     }
@@ -88,6 +94,7 @@ impl Curve3D {
             Curve3D::Circle(c) => c.as_nurbs_curve(),
             Curve3D::Ellipse(c) => c.as_nurbs_curve(),
             Curve3D::EllipticalArc(c) => c.as_nurbs_curve(),
+            Curve3D::Polyline(c) => c.as_nurbs_curve(),
             Curve3D::Nurbs(c) => Ok(c.clone()),
         }
     }
@@ -104,6 +111,7 @@ dispatch_curve_evaluator!(
         Circle,
         Ellipse,
         EllipticalArc,
+        Polyline,
         Nurbs
     ]
 );
@@ -116,5 +124,6 @@ from_variant!(
     Circle(Circle3D),
     Ellipse(Ellipse3D),
     EllipticalArc(EllipticalArc3D),
+    Polyline(Polyline3D),
     Nurbs(NurbsCurve3)
 );

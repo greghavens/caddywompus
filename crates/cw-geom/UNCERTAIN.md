@@ -211,8 +211,25 @@ ignored as internal conventions rather than differential-pending items.
     under the tolerance. Where: `src/intersect/tracer.rs`, `TRACER_FIT_TOLERANCE`. Test:
     `tracer_fit_tolerance`.
 
+## Polylines
+
+40. **Degenerate polylines**: a polyline with a zero-length segment is accepted. The
+    evaluator skips zero-length segments in the span search (a binary search over the
+    chord-length knots finds `knots[i] <= t < knots[i + 1]`, which a zero-length segment
+    can never satisfy), and `t = L` clamps to the last non-degenerate segment. A fully
+    degenerate polyline (all points identical) has the degenerate parameter range `[0, 0]`;
+    `evaluate` and `parameterAtPoint` fail, and `asNurbsCurve` fails (the doubled end knots
+    would repeat above the degree multiplicity). Fusion accepts repeated vertices (probed)
+    but its evaluation of a degenerate polyline is untested. Where: `polyline_common`.
+    Test: `polyline_degenerate`.
+41. **Polyline projection and strokes**: `parameterAtPoint` returns the parameter of the
+    closest polyline point — the projection onto each non-degenerate segment, clamped to the
+    segment, with the smallest parameter winning ties (a fully degenerate polyline fails).
+    `getStrokes` outputs the exact polyline: both end points and every vertex strictly
+    between them. Fusion's `getParameterAtPoint` and `getStrokes` on a polyline are untested.
+    Where: `polyline_common`. Test: `polyline_projection_and_strokes`.
+
 ## Not yet provided
 
-- Intersections with NURBS curves: a line or plane with a NURBS curve give no points.
-- A line with a NURBS surface gives no points.
-- Polylines.
+- Intersections involving polylines: a line, a plane or any curve with a polyline gives no
+  points (the polyline variants fall through the intersection dispatch).

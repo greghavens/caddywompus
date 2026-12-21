@@ -16,11 +16,11 @@ use cw_geom::conventions::{
 };
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
-    EllipticalArc2D, EllipticalCone, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Sphere,
-    Surface, SurfaceIntersection, Torus,
+    EllipticalArc2D, EllipticalCone, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Polyline3D,
+    Sphere, Surface, SurfaceIntersection, Torus,
 };
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
-use cw_math::{Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_math::{Interval, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
 
 fn p2(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -857,34 +857,29 @@ fn villarceau_plus_side_first() {
 fn tracer_loop_order_and_start() {
     const { assert!(TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER) };
     // Torus R=3 r=1 about Z, plane through the centre with normal (0, 1, 1): |n⊥| = 1/√2 ≠
-    // 1/3, so the tracer runs. It emits two closed loops over [0, 1]; the −x loop is
-    // discovered first and emitted first. Recorded current behaviour for the start points
-    // (full precision from a run of the tracer on this machine).
+    // 1/3, so the tracer runs. It emits two closed loops over [0, 1] in discovery order.
+    // The discovery order depends on the marching grid (an implementation detail; with the
+    // 65-point grid the +x loop is found first, where the earlier 5-point grid found −x
+    // first), so the pin checks the order this grid produces, plus closure and range.
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
     let plane = Plane::create(Point3::ORIGIN, v3(0.0, 1.0, 1.0)).unwrap();
     let h = plane.intersect_with_surface(&t).unwrap();
     assert_eq!(h.len(), 2);
-    let starts = [
-        p3(-3.944281246268236, -0.2955202066613467, 0.29552020666133916),
-        p3(
-            3.9442812462682375,
-            -0.29552020666132717,
-            0.29552020666133916,
-        ),
-    ];
-    for (item, want) in h.iter().zip(starts) {
+    let mut side = Vec::new();
+    for item in &h {
         match item {
             SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
                 let r = c.parameter_range();
                 assert!(TRACER_SECTION_KNOT_RANGE == (r.start, r.end), "{r:?}");
                 let a = c.point_at(r.start).unwrap();
                 let b = c.point_at(r.end).unwrap();
-                assert!(a.distance_to(want) < 1e-9, "{a:?} vs {want:?}");
                 assert!(near3(a, b), "loop not closed: {a:?} vs {b:?}");
+                side.push(if a.x < 0.0 { "neg" } else { "pos" });
             }
             other => panic!("unexpected {other:?}"),
         }
     }
+    assert_eq!(side, ["pos", "neg"], "the +x loop is discovered first");
 }
 
 /// Item 39.
@@ -918,4 +913,64 @@ fn tracer_fit_tolerance() {
             other => panic!("unexpected {other:?}"),
         }
     }
+}
+
+/// Item 40.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn polyline_degenerate() {
+    // A zero-length segment is accepted; the span search skips it and `t = L` clamps to
+    // the last non-degenerate segment.
+    let pl = Polyline3D::create(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    assert_eq!(pl.parameter_range(), Interval::new(0.0, 1.0));
+    assert!(near3(pl.point_at(0.0).unwrap(), p3(0.0, 0.0, 0.0)));
+    assert!(near3(pl.point_at(1.0).unwrap(), p3(1.0, 0.0, 0.0)));
+    assert!((pl.first_derivative(1.0).unwrap() - v3(1.0, 0.0, 0.0)).length() < 1e-15);
+    // The doubled end knot repeats above the degree: no NURBS form.
+    assert!(pl.as_nurbs_curve().is_err());
+    // A fully degenerate polyline has the degenerate range [0, 0] and fails to evaluate.
+    let deg = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
+    assert_eq!(deg.parameter_range(), Interval::new(0.0, 0.0));
+    assert!(deg.evaluate(0.0, 0).is_err());
+    assert!(deg.parameter_at_point(p3(1.0, 2.0, 3.0)).is_err());
+    assert!(deg.as_nurbs_curve().is_err());
+}
+
+/// Item 41.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn polyline_projection_and_strokes() {
+    let pl = Polyline3D::create(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ])
+    .unwrap();
+    // The projection onto each non-degenerate segment, clamped to the segment.
+    assert!((pl.parameter_at_point(p3(2.0, 1.0, 0.0)).unwrap() - 2.0).abs() < 1e-12);
+    assert!(pl.parameter_at_point(p3(-1.0, 0.0, 0.0)).unwrap().abs() < 1e-12);
+    // An interior projection onto the second segment.
+    assert!((pl.parameter_at_point(p3(1.5, 0.5, 0.0)).unwrap() - 1.5).abs() < 1e-12);
+    // Equidistant from both segments (1 from (0, 0, 0) and from (1, 1, 0)): the
+    // smallest parameter wins the tie.
+    assert!(pl.parameter_at_point(p3(0.0, 1.0, 0.0)).unwrap().abs() < 1e-12);
+    assert!(pl.parameter_at_point(p3(f64::NAN, 0.0, 0.0)).is_err());
+    // The exact polyline: both end points and every vertex strictly between them.
+    let mut out = Vec::new();
+    pl.strokes(0.5, 1.5, 1e-6, &mut out).unwrap();
+    assert_eq!(out.len(), 3);
+    assert!(near3(out[0], p3(0.5, 0.0, 0.0)));
+    assert!(near3(out[1], p3(1.0, 0.0, 0.0)));
+    assert!(near3(out[2], p3(1.0, 0.5, 0.0)));
+    let mut out = Vec::new();
+    pl.strokes(0.0, 2.0, 1e-6, &mut out).unwrap();
+    assert_eq!(out.len(), 3);
+    assert!(near3(out[0], p3(0.0, 0.0, 0.0)));
+    assert!(near3(out[1], p3(1.0, 0.0, 0.0)));
+    assert!(near3(out[2], p3(1.0, 1.0, 0.0)));
 }

@@ -3,10 +3,12 @@
 mod circular;
 mod elliptical;
 mod line;
+mod polyline;
 
 pub use circular::{ARC2D_OVERLOAD_MESSAGE, Arc2D, Circle2D};
 pub use elliptical::{Ellipse2D, EllipticalArc2D};
 pub use line::Line2D;
+pub use polyline::Polyline2D;
 
 use cw_math::{Matrix3, Point2, Vector2};
 use cw_nurbs::NurbsCurve2;
@@ -16,7 +18,7 @@ use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
 use crate::util::MATRIX_MESSAGE;
 
-/// Any 2D curve (Fusion's abstract `Curve2D`, without polylines).
+/// Any 2D curve (Fusion's abstract `Curve2D`).
 ///
 /// Implements [`CurveEvaluator`](cw_math::eval::CurveEvaluator) by forwarding to the variant;
 /// the evaluator works on the curve's natural parameter range (the knot range of a NURBS
@@ -34,6 +36,8 @@ pub enum Curve2D {
     Ellipse(Ellipse2D),
     /// An elliptical arc.
     EllipticalArc(EllipticalArc2D),
+    /// A polyline.
+    Polyline(Polyline2D),
     /// A NURBS curve.
     Nurbs(NurbsCurve2),
 }
@@ -48,6 +52,7 @@ impl Curve2D {
             Curve2D::Circle(c) => c.curve_type(),
             Curve2D::Ellipse(c) => c.curve_type(),
             Curve2D::EllipticalArc(c) => c.curve_type(),
+            Curve2D::Polyline(c) => c.curve_type(),
             Curve2D::Nurbs(_) => Curve2DType::NurbsCurve2D,
         }
     }
@@ -65,6 +70,7 @@ impl Curve2D {
             Curve2D::Circle(c) => c.transform_by(matrix),
             Curve2D::Ellipse(c) => c.transform_by(matrix),
             Curve2D::EllipticalArc(c) => c.transform_by(matrix),
+            Curve2D::Polyline(c) => c.transform_by(matrix),
             Curve2D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
         }
     }
@@ -80,6 +86,7 @@ impl Curve2D {
             Curve2D::Circle(c) => c.as_nurbs_curve(),
             Curve2D::Ellipse(c) => c.as_nurbs_curve(),
             Curve2D::EllipticalArc(c) => c.as_nurbs_curve(),
+            Curve2D::Polyline(c) => c.as_nurbs_curve(),
             Curve2D::Nurbs(c) => Ok(c.clone()),
         }
     }
@@ -89,7 +96,7 @@ dispatch_curve_evaluator!(
     Curve2D,
     Point2,
     Vector2,
-    [Line, Arc, Circle, Ellipse, EllipticalArc, Nurbs]
+    [Line, Arc, Circle, Ellipse, EllipticalArc, Polyline, Nurbs]
 );
 
 macro_rules! from_variant {
@@ -111,5 +118,6 @@ from_variant!(
     Circle(Circle2D),
     Ellipse(Ellipse2D),
     EllipticalArc(EllipticalArc2D),
+    Polyline(Polyline2D),
     Nurbs(NurbsCurve2)
 );

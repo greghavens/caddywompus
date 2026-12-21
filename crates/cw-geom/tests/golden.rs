@@ -6,8 +6,8 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve2D, Curve2DType, Curve3D, Curve3DType, Cylinder,
     Ellipse2D, Ellipse3D, EllipticalArc2D, EllipticalArc3D, EllipticalCone, EllipticalCylinder,
-    ErrorCode, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Sphere, Surface,
-    SurfaceIntersection, SurfaceType, Torus,
+    ErrorCode, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Polyline2D, Polyline3D, Sphere,
+    Surface, SurfaceIntersection, SurfaceType, Torus,
 };
 use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector2, Vector3};
@@ -721,4 +721,125 @@ fn line_as_nurbs_curve_spans_the_segment_length() {
             .distance_to(Point3::new(1.0, 1.0, 1.0))
             < 1e-12
     );
+}
+
+/// The polyline types: the chord-length parameterisation and its probe fixtures, the
+/// validation messages, the repeated-vertex rule and the NURBS layout.
+#[test]
+fn polylines() {
+    // Polyline3D probe: the vertices (0, 0, 0), (1, 0, 0), (1, 1, 0) span `[0, 2]`;
+    // getPointAtParameter(0.0) = (0, 0, 0), getPointAtParameter(2.0) = (1, 1, 0).
+    let pts = vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let pl = Polyline3D::create(pts.clone()).unwrap();
+    assert_eq!(pl.point_count(), 3);
+    assert_eq!(pl.points(), pts.as_slice());
+    assert_eq!(pl.curve_type(), Curve3DType::Polyline3D);
+    assert_eq!(pl.parameter_range(), Interval::new(0.0, 2.0));
+    assert!((pl.length() - 2.0).abs() < 1e-15);
+    close3(pl.point_at(0.0).unwrap(), p3(0.0, 0.0, 0.0));
+    close3(pl.point_at(1.0).unwrap(), p3(1.0, 0.0, 0.0));
+    close3(pl.point_at(2.0).unwrap(), p3(1.0, 1.0, 0.0));
+    // Segment midpoints (the parameterisation is the accumulated chord length).
+    close3(pl.point_at(0.5).unwrap(), p3(0.5, 0.0, 0.0));
+    close3(pl.point_at(1.5).unwrap(), p3(1.0, 0.5, 0.0));
+    // The first derivative is the unit segment direction: the right-hand segment wins at
+    // the interior knot, so the tangent at 1.0 is Y, not X.
+    closev(pl.first_derivative(0.0).unwrap(), v3(1.0, 0.0, 0.0));
+    closev(pl.first_derivative(1.0).unwrap(), v3(0.0, 1.0, 0.0));
+    // The arc-length parameterisation makes length and length-at exact.
+    assert!((pl.length_between(0.5, 1.5).unwrap() - 1.0).abs() < 1e-15);
+    assert!((pl.parameter_at_length(0.5, 1.0).unwrap() - 1.5).abs() < 1e-15);
+    // A point of the polyline projects back to a parameter evaluating to it.
+    for t in [0.0, 0.5, 1.0, 1.5, 2.0] {
+        let q = pl.point_at(t).unwrap();
+        let back = pl.parameter_at_point(q).unwrap();
+        assert!(pl.point_at(back).unwrap().distance_to(q) < 1e-12, "{t}");
+    }
+    // asNurbsCurve: degree 1, non-rational, the vertices as control points, the
+    // chord-length knots with the ends doubled: [0, 0, 1, 2, 2] (probe).
+    let n = pl.as_nurbs_curve().unwrap();
+    assert_eq!(n.degree(), 1);
+    assert!(!n.is_rational());
+    assert_eq!(n.knots(), [0.0, 0.0, 1.0, 2.0, 2.0]);
+    assert_eq!(n.parameter_range(), Interval::new(0.0, 2.0));
+    for i in 0..=2 {
+        let t = f64::from(i);
+        assert!(n.point_at(t).unwrap().distance_to(pl.point_at(t).unwrap()) < 1e-12);
+    }
+
+    // Polyline2D probe: the 3+4 chain spans `[0, 7]`, the tangent at zero is X and the
+    // point at parameter 1 is (1, 0).
+    let chain = Polyline2D::create(vec![p2(0.0, 0.0), p2(3.0, 0.0), p2(3.0, 4.0)]).unwrap();
+    assert_eq!(chain.parameter_range(), Interval::new(0.0, 7.0));
+    assert!(chain.point_at(1.0).unwrap().distance_to(p2(1.0, 0.0)) < 1e-12);
+    assert!((chain.first_derivative(0.0).unwrap() - Vector2::X).length() < 1e-15);
+
+    // Validation: fewer than two points is `invalid argument points` (create) and
+    // `invalid argument value` (the setter, which leaves the polyline unchanged).
+    assert_eq!(
+        Polyline3D::create(vec![p3(0.0, 0.0, 0.0)]).unwrap_err(),
+        bad("invalid argument points")
+    );
+    let mut pl2 = Polyline2D::create(vec![p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
+    assert_eq!(
+        pl2.set_points(vec![p2(5.0, 5.0)]).unwrap_err(),
+        bad("invalid argument value")
+    );
+    assert_eq!(pl2.point_count(), 3);
+    assert!(pl2.set_points(vec![p2(0.0, 0.0), p2(2.0, 0.0)]).is_ok());
+    assert_eq!(pl2.points(), [p2(0.0, 0.0), p2(2.0, 0.0)]);
+    assert_eq!(pl2.parameter_range(), Interval::new(0.0, 2.0));
+
+    // createByArray holds complete vertices only — a partial final pair is rejected
+    // (2D: n = 2, 4, 5, 6, 7 doubles give error 3, 2 points, error 3, 3 points, error 3;
+    // 3D: error 3, error 3, error 3, 2 points, error 3).
+    for (coords, dim, expected) in [
+        (vec![0.0, 1.0], 2, None),
+        (vec![0.0, 1.0, 2.0, 3.0], 2, Some(2)),
+        (vec![0.0, 1.0, 2.0, 3.0, 4.0], 2, None),
+        (vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 2, Some(3)),
+        (vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, None),
+        (vec![0.0; 4], 3, None),
+        (vec![0.0; 6], 3, Some(2)),
+        (vec![0.0; 7], 3, None),
+    ] {
+        let r = if dim == 2 {
+            Polyline2D::create_by_array(&coords).map(|p| p.point_count())
+        } else {
+            Polyline3D::create_by_array(&coords).map(|p| p.point_count())
+        };
+        match expected {
+            Some(count) => assert_eq!(r.unwrap(), count, "{coords:?}"),
+            None => assert_eq!(
+                r.unwrap_err(),
+                bad("invalid argument pointCoordinates"),
+                "{coords:?}"
+            ),
+        }
+    }
+
+    // Repeated vertices are accepted (two and three copies of the same point succeed);
+    // a fully degenerate polyline has no NURBS form (knot multiplicity above the degree).
+    let rep = Polyline3D::create(vec![p3(1.0, 2.0, 3.0); 3]).unwrap();
+    assert_eq!(rep.point_count(), 3);
+    assert!((rep.length()).abs() < 1e-15);
+    assert!(rep.as_nurbs_curve().is_err());
+
+    // transformBy translates every vertex and rebuilds the knots.
+    let mut pl = Polyline3D::create(pts).unwrap();
+    pl.transform_by(&Matrix4::from_translation(v3(10.0, 20.0, 30.0)))
+        .unwrap();
+    close3(pl.point_at(0.0).unwrap(), p3(10.0, 20.0, 30.0));
+    close3(pl.point_at(2.0).unwrap(), p3(11.0, 21.0, 30.0));
+    assert!((pl.length() - 2.0).abs() < 1e-15);
+
+    // Enum dispatch.
+    let c3 = Curve3D::Polyline(pl);
+    assert_eq!(c3.curve_type(), Curve3DType::Polyline3D);
+    assert_eq!(c3.parameter_range(), Interval::new(0.0, 2.0));
+    let n3 = c3.as_nurbs_curve().unwrap();
+    assert_eq!(n3.knots(), [0.0, 0.0, 1.0, 2.0, 2.0]);
+    let c2 = Curve2D::Polyline(Polyline2D::create(vec![p2(0.0, 0.0), p2(1.0, 0.0)]).unwrap());
+    assert_eq!(c2.curve_type(), Curve2DType::Polyline2D);
+    assert_eq!(c2.parameter_range(), Interval::new(0.0, 1.0));
 }
