@@ -1,1 +1,22 @@
-//! NURBS curves and surfaces: basis functions, evaluation and knot operations.
+//! NURBS curves and surfaces for caddywompus.
+//!
+//! - [`basis`]: B-spline basis functions and their derivatives (allocation-free, stack
+//!   buffers), knot spans and knot-vector validation.
+//! - [`policy`]: every behaviour choice not yet confirmed against Fusion, one named item each
+//!   (listed in the crate's `UNCERTAIN.md`).
+//!
+//! Units are centimetres, as everywhere in caddywompus.
+
+#![warn(missing_docs)]
+
+pub mod basis;
+pub mod error;
+pub mod point;
+pub mod policy;
+pub mod properties;
+#[allow(dead_code)]
+pub(crate) mod spline;
+
+pub use error::NurbsError;
+pub use point::{ControlPoint, Homogeneous};
+pub use properties::NurbsSurfaceProperties;
