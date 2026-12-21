@@ -891,8 +891,9 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
 }
 
 /// Whether the shell is closed by its own faces: not empty, and every edge
-/// it uses has exactly two co-edges inside the shell. A partner living in
-/// another shell does not count towards the closure.
+/// it uses has exactly two co-edges inside the shell, except degenerate
+/// (collapsed pole) edges, which leave no boundary segment. A partner living
+/// in another shell does not count towards the closure.
 #[must_use]
 pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
     let coedges = shell_coedges(topo, shell_index);

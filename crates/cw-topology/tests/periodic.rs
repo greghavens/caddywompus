@@ -159,3 +159,77 @@ fn degenerate_edge_on_plane_is_rejected() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn degenerate_edge_at_equator_is_rejected() {
+    // (1,0,0) is a regular point of the unit sphere: the poles are at
+    // (0,0,±1), so a collapsed edge there is off the singular locus even
+    // though the surface has singularities elsewhere
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_sphere(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let equator = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let edge = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), equator, equator)
+        .unwrap();
+    topo.add_coedge(edge, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::DegenerateEdgeOnRegularSurface {
+            edge: edge.index(),
+            face: face.index()
+        }]
+    );
+}
+
+#[test]
+fn degenerate_edge_checked_on_every_owning_face() {
+    // the edge is used by a sphere face (the vertex is a genuine pole, so
+    // that use is fine) and by a plane face: the plane carries no singular
+    // locus, so the second use is reported — every face, not just the first
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let sphere_face = topo.add_face(unit_sphere(), shell).unwrap();
+    let plane_face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let pole = topo.add_vertex(p3(0.0, 0.0, 1.0));
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)), pole, pole)
+        .unwrap();
+    let loop_sphere = topo.add_loop(sphere_face).unwrap();
+    let loop_plane = topo.add_loop(plane_face).unwrap();
+    topo.add_coedge(edge, loop_sphere, true).unwrap();
+    topo.add_coedge(edge, loop_plane, true).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::DegenerateEdgeOnRegularSurface {
+            edge: edge.index(),
+            face: plane_face.index()
+        }]
+    );
+}
+
+#[test]
+fn closed_shell_with_pole_edge_stays_closed() {
+    // a collapsed trim does not leave an open boundary segment: a single use
+    // of a degenerate pole edge in a closed shell does not break closure
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+    let face = topo.add_face(unit_sphere(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let pole = topo.add_vertex(p3(0.0, 0.0, 1.0));
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)), pole, pole)
+        .unwrap();
+    topo.add_coedge(edge, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
