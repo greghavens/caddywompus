@@ -176,6 +176,18 @@ Section references are to the B-Rep construction feature map (§ numbers).
      `kernel::build_face_from_planar_wires`; test
      `face_from_planar_wires_open_conventions`.
 
+26. **`booleanOperation` operand rejections.** §8 records the entry
+     conditions and the three dispatches, but the M1 planar engine refuses
+     operand classes it cannot represent: non-planar or curved faces, faces
+     with more than one loop, and coplanar face pairs whose polygons
+     overlap. The crate rejects these with code-2 internal errors
+     (`boolean engine: ...`); Fusion's boolean handles curved and multi-loop
+     operands routinely. Compare: differential confirmation of the fused
+     result for a cylinder pair, a box with a through-hole face, and two
+     boxes touching face to face. Isolated in the kernel's boolean engine;
+     tests `boolean_engine_rejects_multiloop_faces` and
+     `boolean_engine_rejects_coplanar_overlaps`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;

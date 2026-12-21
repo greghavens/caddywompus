@@ -460,6 +460,70 @@ impl TemporaryBRepManager {
         kernel::plane_intersection(body, plane)
     }
 
+    /// `createSilhouetteCurves(face, viewDirection, returnCoincident)` (§8): the
+    /// locus on the face at which the surface normal is at right angles to the
+    /// view, as wire edges. The checks run in the recorded order — an unresolvable
+    /// face (Fusion: a null face or a face without a kernel face, which has no
+    /// representation at this layer) gives a validation failure for `face`; a
+    /// non-finite or zero-length (`≤ 1e-12`, the gTol inclusive) direction gives
+    /// one for `viewDirection`. A direction of length L with `1e-12 < L ≤ 1e-6`
+    /// passes the API and then fails in the kernel with an error-3 exception
+    /// carrying the mapped kernel message (the two-stage behaviour is pinned).
+    /// The view is always parallel (the sign of the direction does not matter),
+    /// and no curves give an empty body, not null.
+    ///
+    /// # Errors
+    /// A validation failure for `face` (code 3) when the id does not resolve; a
+    /// validation failure for `viewDirection` (code 3) for a non-finite or
+    /// sub-gTol direction; an error-3 kernel failure for a direction within the
+    /// kernel silhouette tolerance (resabs); the curve factories' own rejections.
+    pub fn create_silhouette_curves(
+        &self,
+        body: &BRepBody,
+        face_id: FaceId,
+        view_direction: Vector3,
+        return_coincident: bool,
+    ) -> Result<BRepBody, BRepError> {
+        if !view_direction.x.is_finite()
+            || !view_direction.y.is_finite()
+            || !view_direction.z.is_finite()
+        {
+            return Err(BRepError::validation("viewDirection"));
+        }
+        if view_direction.length() <= crate::conventions::POINT_EQUALITY_TOL {
+            return Err(BRepError::validation("viewDirection"));
+        }
+        let curves = kernel::silhouette_curves(body, face_id, view_direction, return_coincident)?;
+        if curves.is_empty() {
+            // No curves: an empty body is made and returned, not null (§8).
+            return Ok(BRepBody::new_empty());
+        }
+        kernel::silhouette_wire_body(curves)
+    }
+
+    /// `createProjectedBodyOutline(body, projectionPlane, tolerance)` (§8): the
+    /// non-occluded silhouette curves of the body, projected onto the plane, as
+    /// the boundary loops of a planar-face body. The tolerance passes through
+    /// unchanged (no negative-means-default rule and no threshold check at this
+    /// layer — item 14); `containsApproximation` reports the straight-segment
+    /// replacements, which this layer makes only for curves it cannot project
+    /// exactly. A null body or plane has no representation at this layer (the
+    /// arguments are references); a degenerate projection plane (zero normal)
+    /// gives a validation failure for `projectionPlane`.
+    ///
+    /// # Errors
+    /// A validation failure for `projectionPlane` (code 3) for a zero-normal
+    /// plane or an uninvertible occurrence transform; the kernel failure messages
+    /// of the outline computation.
+    pub fn create_projected_body_outline(
+        &self,
+        body: &BRepBody,
+        projection_plane: &Plane,
+        tolerance: f64,
+    ) -> Result<(BRepBody, bool), BRepError> {
+        kernel::projected_body_outline(body, projection_plane, tolerance)
+    }
+
     /// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input
     /// wire bodies hold closed planar wires; nested wires alternate filled
     /// regions and holes, and a filled island inside a hole becomes another
@@ -491,7 +555,7 @@ mod tests {
     use cw_geom::{Circle3D, Curve3D, InfiniteLine3D, Line3D, Plane, Surface};
     use cw_math::{Point3, Vector3};
     use cw_nurbs::NurbsCurve3;
-    use cw_topology::{EdgeId, FaceId, LoopId, TopologyError};
+    use cw_topology::{EdgeId, FaceId, LoopId, Topology, TopologyError, VertexId};
 
     fn segment_line(from: Point3, to: Point3) -> Curve3D {
         Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
@@ -2044,5 +2108,256 @@ mod tests {
             assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
             assert_eq!(err.message(), "a validation failure for `wireBodies`");
         }
+    }
+
+    /// The §8 entry conditions of `booleanOperation`: a null or non-temporary
+    /// target, a null tool and an unknown boolean type each raise the code-3
+    /// validation failure for the matching parameter.
+    #[test]
+    fn boolean_operation_entry_conditions() {
+        let mgr = TemporaryBRepManager::get();
+        let box_body = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::ORIGIN,
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+
+        // A null target and a non-temporary target share the one message.
+        let err = mgr
+            .boolean_operation(None, Some(&box_body), 0)
+            .expect_err("a null target raises 3");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `targetBody`");
+        let mut persisted = box_body.clone();
+        persisted.set_is_temporary(false);
+        let err = mgr
+            .boolean_operation(Some(&mut persisted), Some(&box_body), 0)
+            .expect_err("a non-temporary target raises 3");
+        assert_eq!(err.message(), "a validation failure for `targetBody`");
+
+        // A null tool raises for `toolBody`.
+        let mut target = box_body.clone();
+        let err = mgr
+            .boolean_operation(Some(&mut target), None, 0)
+            .expect_err("a null tool raises 3");
+        assert_eq!(err.message(), "a validation failure for `toolBody`");
+
+        // An unknown boolean type raises for `booleanType`.
+        let err = mgr
+            .boolean_operation(Some(&mut target), Some(&box_body), 3)
+            .expect_err("raw 3 is unknown");
+        assert_eq!(err.message(), "a validation failure for `booleanType`");
+    }
+
+    /// Overlapping boxes through the manager: Difference modifies the target
+    /// in place (the recorded 24-face arrangement) and leaves the tool
+    /// unchanged; the call returns true.
+    #[test]
+    fn boolean_operation_subtract_modifies_target_in_place() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::ORIGIN,
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        let tool = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::new(1.0, 1.0, 1.0),
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        let tool_faces_before = tool.faces().len();
+
+        let ok = mgr
+            .boolean_operation(Some(&mut target), Some(&tool), 0)
+            .expect("the operands are valid");
+        assert!(ok);
+        assert_eq!(target.faces().len(), 24);
+        assert!(target.validate().is_empty());
+        // The tool is not changed.
+        assert_eq!(tool.faces().len(), tool_faces_before);
+        assert_eq!(tool_faces_before, 6);
+    }
+
+    /// The recorded §16.1a probe through the manager: intersecting with an
+    /// identical box far away returns true and leaves zero faces.
+    #[test]
+    fn boolean_operation_disjoint_intersect_is_empty() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::ORIGIN,
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        let tool = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::new(10.0, 0.0, 0.0),
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+
+        let ok = mgr
+            .boolean_operation(Some(&mut target), Some(&tool), 1)
+            .expect("the recorded probe");
+        assert!(ok);
+        assert_eq!(target.faces().len(), 0);
+        assert!(target.validate().is_empty());
+    }
+
+    /// The engine's rejection of a multi-loop face is pinned: the M1 planar
+    /// engine takes one loop per face and refuses the rest with a code-2
+    /// internal error (§8 records no behaviour for the operand class;
+    /// `UNCERTAIN.md` entry 26).
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn boolean_engine_rejects_multiloop_faces() {
+        // One planar sheet face: an outer ±2 square with an inner ±1 hole.
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).expect("the body was just added");
+        let shell = topo
+            .add_shell(lump, false)
+            .expect("the lump was just added");
+        let surface = Surface::Plane(
+            Plane::create(Point3::ORIGIN, Vector3::Z).expect("the z = 0 plane is valid"),
+        );
+        let face = topo
+            .add_face(surface, shell)
+            .expect("the shell was just added");
+        let outer_loop = topo.add_loop(face).expect("the face was just added");
+        let inner_loop = topo.add_loop(face).expect("the face was just added");
+        let rings = [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]];
+        let hole = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let mut points = Vec::new();
+        for (loop_id, ring) in [(outer_loop, rings), (inner_loop, hole)] {
+            let base = topo.parts().vertices.len();
+            for &[x, y] in &ring {
+                let p = Point3::new(x, y, 0.0);
+                points.push(p);
+                topo.add_vertex(p);
+            }
+            for i in 0..4 {
+                let a = VertexId::new((base + i) as u32);
+                let b = VertexId::new((base + (i + 1) % 4) as u32);
+                let curve = Curve3D::Line(
+                    Line3D::create(points[a.index() as usize], points[b.index() as usize])
+                        .expect("a valid segment"),
+                );
+                let edge = topo.add_edge(curve, a, b).expect("the vertices exist");
+                topo.add_coedge(edge, loop_id, true)
+                    .expect("the loop was just added");
+            }
+        }
+        let extent = BoundingBox3::from_points(&points).expect("finite");
+        let sheet = BRepBody::from_topology(topo, extent);
+
+        let mgr = TemporaryBRepManager::get();
+        let mut target = sheet;
+        let tool = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::ORIGIN,
+                    Vector3::X,
+                    Vector3::Y,
+                    1.0,
+                    1.0,
+                    1.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        let err = mgr
+            .boolean_operation(Some(&mut target), Some(&tool), 0)
+            .expect_err("the engine takes one loop per face");
+        assert_eq!(
+            err.code(),
+            crate::error::GenericErrorCode::InternalValidationError
+        );
+        assert!(err.message().contains("loops"), "got: {}", err.message());
+    }
+
+    /// The engine's rejection of coplanar face overlaps is pinned: two boxes
+    /// touching face to face carry one shared coplanar face pair whose
+    /// polygons coincide, and the engine refuses the pair with a code-2
+    /// internal error (§8 records no behaviour for the operand class;
+    /// `UNCERTAIN.md` entry 26).
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn boolean_engine_rejects_coplanar_overlaps() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::ORIGIN,
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        // The tool touches the target's +x face: the two faces share the x = 1
+        // plane and their polygons coincide exactly.
+        let tool = mgr
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::new(2.0, 0.0, 0.0),
+                    Vector3::X,
+                    Vector3::Y,
+                    2.0,
+                    4.0,
+                    6.0,
+                )
+                .expect("a valid box"),
+            )
+            .expect("the box builds");
+        let err = mgr
+            .boolean_operation(Some(&mut target), Some(&tool), 2)
+            .expect_err("the coplanar pair is refused");
+        assert_eq!(
+            err.code(),
+            crate::error::GenericErrorCode::InternalValidationError
+        );
+        assert!(err.message().contains("coplanar"), "got: {}", err.message());
     }
 }
