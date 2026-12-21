@@ -134,11 +134,14 @@ fn oblique_torus_planes_that_miss_or_touch() {
         }
         other => panic!("{other:?}"),
     }
-    // Cutting through it still needs curves this crate does not produce.
+    // Cutting through it traces two closed NURBS loops (|n⊥| = 1/√2 ≠ r/R, so no
+    // Villarceau section).
     let through = Plane::create(Point3::ORIGIN, n).unwrap();
-    assert_eq!(
-        through.intersect_with_surface(&t).unwrap_err(),
-        GeomError::RequiresNurbs
+    let h = through.intersect_with_surface(&t).unwrap();
+    assert_eq!(h.len(), 2);
+    assert!(
+        h.iter()
+            .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
     );
 }
 

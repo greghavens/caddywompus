@@ -18,5 +18,6 @@ mod hits;
 mod line;
 mod plane;
 mod solve;
+mod tracer;
 
 pub use hits::{Hits, MAX_HITS, PointHits, SurfaceHits, SurfaceIntersection};

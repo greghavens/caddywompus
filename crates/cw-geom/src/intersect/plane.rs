@@ -8,13 +8,15 @@ use cw_nurbs::NurbsCurve3;
 
 use crate::conventions::{
     CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS, CONE_SECTION_KNOT_RANGE,
-    INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
+    INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE, VILLARCEAU_ANGLE_TOLERANCE,
+    VILLARCEAU_CENTRE_TOLERANCE,
 };
 use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, InfiniteLine3D, Line3D};
 use crate::error::GeomError;
 use crate::intersect::hits::{PointHits, SurfaceHits, SurfaceIntersection};
 use crate::intersect::line::{LineRef, conic_of, line_surface};
 use crate::intersect::solve::{Cand, Cands, accept};
+use crate::intersect::tracer;
 use crate::surface::ruled::RuledCore;
 use crate::surface::{Plane, Sphere, Surface, Torus};
 
@@ -411,7 +413,24 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
         ));
         return Ok(out);
     }
-    Err(GeomError::RequiresNurbs)
+    // Villarceau section: the plane passes through the torus centre and its normal makes
+    // the bitangent angle with the tube (`|n⊥| = r / R`): the section is two circles of
+    // radius R centred at ± r·unit(n × axis), the + side first.
+    if s.abs() <= VILLARCEAU_CENTRE_TOLERANCE
+        && (n_perp.length() - r / big).abs() <= VILLARCEAU_ANGLE_TOLERANCE
+    {
+        let w = n.cross(f.z).normalized();
+        push_circle(&mut out, f.origin + w * r, n, big);
+        push_circle(&mut out, f.origin - w * r, n, big);
+        return Ok(out);
+    }
+    // General oblique section: trace it as closed cubic NURBS curves. The section is the
+    // plane's own zero set `n·(S − plane origin) = 0`, so the tracer anchors on the plane
+    // origin, not the torus centre (the two differ by the plane's offset from the centre).
+    for curve in tracer::trace_section(t, plane.origin(), n, |p| t.distance_to(p))? {
+        out.push(SurfaceIntersection::Curve(Curve3D::Nurbs(curve)));
+    }
+    Ok(out)
 }
 
 impl Plane {
@@ -439,8 +458,10 @@ impl Plane {
     ///   [`CONE_SECTION_CAP_EXTENT`](crate::conventions::CONE_SECTION_CAP_EXTENT) beyond the
     ///   branch vertex), and the apex point or one or two lines along the generators for a
     ///   plane through the apex.
-    /// - Torus: up to two circles for a plane perpendicular to the axis or containing it
-    ///   (outer or `+` side first); other sections fail with [`GeomError::RequiresNurbs`].
+    /// - Torus: up to two circles for a plane perpendicular to the axis, containing it, or
+    ///   bitangent through the centre (Villarceau, `+` side first); other oblique sections
+    ///   are traced as closed cubic NURBS curves.
+    /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
     /// Result curves lie in this plane and use its normal.
     ///
@@ -466,7 +487,15 @@ impl Plane {
             Surface::Cone(c) => plane_cone(self, n, c.core()),
             Surface::EllipticalCone(c) => plane_cone(self, n, c.core()),
             Surface::Torus(t) => plane_torus(self, n, t),
-            Surface::Nurbs(_) => Err(GeomError::RequiresNurbs),
+            Surface::Nurbs(_) => {
+                let mut out = SurfaceHits::new();
+                for curve in
+                    tracer::trace_section(surface, self.origin(), n, |p| surface.distance_to(p))?
+                {
+                    out.push(SurfaceIntersection::Curve(Curve3D::Nurbs(curve)));
+                }
+                Ok(out)
+            }
             Surface::Plane(_) => unreachable!(),
         }
     }
@@ -832,9 +861,13 @@ mod tests {
         let meridian = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
         assert_eq!(meridian.intersect_with_surface(&t).unwrap().len(), 2);
         let oblique = Plane::create(Point3::ORIGIN, Vector3::new(0.0, 1.0, 1.0)).unwrap();
-        assert_eq!(
-            oblique.intersect_with_surface(&t).unwrap_err(),
-            GeomError::RequiresNurbs
+        // |n⊥| = 1/√2 ≠ r/R, so this is not a Villarceau section: the tracer emits two
+        // closed NURBS loops.
+        let h = oblique.intersect_with_surface(&t).unwrap();
+        assert_eq!(h.len(), 2);
+        assert!(
+            h.iter()
+                .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
         );
     }
 }

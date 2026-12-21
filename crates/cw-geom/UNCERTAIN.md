@@ -188,9 +188,30 @@ ignored as internal conventions rather than differential-pending items.
     plane's range is unbounded. Where: `UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX`,
     `Plane::u_range`, `Plane::v_range`. Test: `plane_parametric_range_null`.
 
+## Traced sections
+
+37. **Villarceau branch order**: the analytic Villarceau section — a plane through the torus
+    centre whose normal is bitangent to the tube (`|n⊥| = r/R`, within
+    `VILLARCEAU_CENTRE_TOLERANCE` and `VILLARCEAU_ANGLE_TOLERANCE`) — is two circles of radius
+    R centred at `±r·unit(n × axis)`; the circle on the + side is emitted first. Where:
+    `plane_torus` in `src/intersect/plane.rs`, `VILLARCEAU_PLUS_SIDE_FIRST`. Test:
+    `villarceau_plus_side_first`.
+
+38. **Tracer loop order, start point and knot range**: a general oblique torus section (or a
+    plane section of a NURBS surface) is emitted as one closed cubic NURBS curve per loop over
+    the knot range `[0, 1]`, in the order the marching-squares chain walk discovers the loops,
+    each loop starting at its first-discovered crossing node and walked in chain order. Where:
+    `src/intersect/tracer.rs`, `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`,
+    `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
+
+39. **Tracer fit tolerance**: a traced section is accepted when the largest distance from the
+    true section, measured at fitted-curve span midpoints, is at most `TRACER_FIT_TOLERANCE`
+    (1e-6 cm); refinement targets a quarter of it at the midpoints so the true error stays
+    under the tolerance. Where: `src/intersect/tracer.rs`, `TRACER_FIT_TOLERANCE`. Test:
+    `tracer_fit_tolerance`.
+
 ## Not yet provided
 
-- Intersections with NURBS geometry: a line or plane with a NURBS curve and a line with a
-  NURBS surface give no points; a plane with a NURBS surface fails with `RequiresNurbs`.
-- General torus sections fail with `RequiresNurbs`.
+- Intersections with NURBS curves: a line or plane with a NURBS curve give no points.
+- A line with a NURBS surface gives no points.
 - Polylines.

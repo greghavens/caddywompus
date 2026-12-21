@@ -1,0 +1,532 @@
+//! Section curves traced numerically over the surface parameter domain.
+//!
+//! The analytic section paths cover the special planes (perpendicular to the surface axis,
+//! containing it, or bitangent Villarceau planes of a torus). Any other plane cuts a surface
+//! along a curve that the analytic geometry cannot represent in closed form, so the section is
+//! traced: the plane-distance function `F(u, v) = n·(S(u, v) − o)` is sampled on a coarse grid
+//! over the parameter range, its zero crossings are found by edge bisection, chained into
+//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose midpoint is further
+//! than [`TRACER_FIT_TOLERANCE`] from the true section are refined by projecting their
+//! midpoint onto the section (Newton on the plane constraint and the closest-point
+//! condition) and re-fitting, until the fit error is within tolerance.
+
+use std::collections::HashMap;
+
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Point2, Point3, Vector3};
+use cw_nurbs::NurbsCurve3;
+
+use crate::conventions::{TRACER_FIT_TOLERANCE, TRACER_SECTION_KNOT_RANGE};
+use crate::error::GeomError;
+
+/// Grid points per direction of the marching-squares seed stage.
+const GRID_POINTS: usize = 5;
+
+/// Bisection iterations per edge crossing, or until the bracket is below this width.
+const BISECT_ITERS: usize = 60;
+const BISECT_BRACKET: f64 = 1e-14;
+
+/// Refinement rounds and seed cap per traced loop, so a stubborn fit terminates. The cap is
+/// generous: a tight refinement target can need a few thousand seeds on an oblique section.
+const MAX_REFINE_ROUNDS: usize = 32;
+const MAX_LOOP_POINTS: usize = 8192;
+
+/// Refinement stops only once every span midpoint is this far below the acceptance tolerance.
+/// The Hermite fit's largest deviation from the true section can sit between two seed midpoints,
+/// so the midpoint sample underestimates the true error; the margin keeps the true error under
+/// [`TRACER_FIT_TOLERANCE`]. Current choice: a factor of four.
+const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
+
+/// Offset applied to the sample grid in every periodic direction. A section that passes
+/// exactly through a grid point makes the cell topology depend on rounding noise (the same
+/// surface point can carry different signs at seam-equivalent parameters), so the grid is
+/// shifted generically. The shift keeps the seam aligned because the offset grid still spans
+/// exactly one period.
+const GRID_OFFSET: f64 = 0.3;
+
+/// Sign of a sampled value with zeros counted as positive, so a grid point exactly on the
+/// section does not flip the parity of its cell's edge crossings.
+#[inline]
+fn sign_of(x: f64) -> i32 {
+    if x < 0.0 { -1 } else { 1 }
+}
+
+/// `n` points evenly spaced from `a` to `b`, inclusive.
+fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|i| a + (b - a) * (i as f64) / (n - 1) as f64)
+        .collect()
+}
+
+/// The zero crossing of `F` on a grid edge running from `a` to `b` at the fixed parameter
+/// `fixed` (`v` for horizontal edges, `u` for vertical ones), bisected to [`BISECT_BRACKET`].
+fn bisect_edge(
+    f_at: &dyn Fn(Point2) -> Option<f64>,
+    fa: f64,
+    fb: f64,
+    fixed: f64,
+    horizontal: bool,
+    a: f64,
+    b: f64,
+) -> Option<Point2> {
+    let at = |t: f64| {
+        if horizontal {
+            Point2::new(t, fixed)
+        } else {
+            Point2::new(fixed, t)
+        }
+    };
+    if fa == 0.0 {
+        return Some(at(a));
+    }
+    if fb == 0.0 {
+        return Some(at(b));
+    }
+    let mut a = a;
+    let mut b = b;
+    let mut fa = fa;
+    for _ in 0..BISECT_ITERS {
+        if b - a <= BISECT_BRACKET {
+            break;
+        }
+        let m = 0.5 * (a + b);
+        let fm = f_at(at(m))?;
+        if fm == 0.0 {
+            return Some(at(m));
+        }
+        if sign_of(fa) == sign_of(fm) {
+            a = m;
+            fa = fm;
+        } else {
+            b = m;
+        }
+    }
+    Some(at(0.5 * (a + b)))
+}
+
+/// Newton-project `target` onto the section curve `{S(u, v) : n·(S − o) = 0}` and return the
+/// projected surface point with its parameters, or `None` when the iteration fails.
+///
+/// The projection solves the two-equation system: the plane constraint `F = 0`, and the
+/// closest-point condition that `S − target` is perpendicular to the section tangent
+/// `Fv·du − Fu·dv`. Newton starts at `uv`, so the result is the section point nearest the
+/// start within its basin — callers pass a start inside the parameter region they mean.
+fn project_onto_section<E: SurfaceEvaluator>(
+    surface: &E,
+    origin: Point3,
+    normal: Vector3,
+    target: Point3,
+    mut uv: Point2,
+) -> Option<(Point3, Point2)> {
+    for _ in 0..40 {
+        let d = surface.evaluate(uv, 2).ok()?;
+        let diff = d.point - target;
+        let fu = normal.dot(d.du);
+        let fv = normal.dot(d.dv);
+        let f = normal.dot(d.point - origin);
+        let tangent = d.du * fv - d.dv * fu;
+        let g2 = diff.dot(tangent);
+        let duu = normal.dot(d.duu);
+        let duv = normal.dot(d.duv);
+        let dvv = normal.dot(d.dvv);
+        // Derivatives of the tangent (fv, −fu) along u and v.
+        let dadu = duv * d.du + fv * d.duu - duu * d.dv - fu * d.duv;
+        let dadv = dvv * d.du + fv * d.duv - duv * d.dv - fu * d.dvv;
+        let j11 = fu;
+        let j12 = fv;
+        let j21 = d.du.dot(tangent) + diff.dot(dadu);
+        let j22 = d.dv.dot(tangent) + diff.dot(dadv);
+        let det = j11 * j22 - j12 * j21;
+        if !det.is_finite() || det.abs() < 1e-30 {
+            return None;
+        }
+        let step_u = (-f * j22 + g2 * j12) / det;
+        let step_v = (-j11 * g2 + j21 * f) / det;
+        if f.abs() <= 1e-10 && step_u.hypot(step_v) <= 1e-12 {
+            break;
+        }
+        // Damped step on the full KKT merit `f² + g2²`: the seed starts with a plane
+        // residual near machine epsilon, so damping on the plane residual alone would
+        // reject every step, whose quadratic residual is larger.
+        let merit = f * f + g2 * g2;
+        let mut scale = 1.0;
+        let mut moved = false;
+        for _ in 0..8 {
+            let next = Point2::new(uv.x + scale * step_u, uv.y + scale * step_v);
+            if let Ok(nd) = surface.evaluate(next, 2) {
+                let nf = normal.dot(nd.point - origin);
+                let nfv = normal.dot(nd.dv);
+                let nfu = normal.dot(nd.du);
+                let ng2 = (nd.point - target).dot(nd.du * nfv - nd.dv * nfu);
+                if nf * nf + ng2 * ng2 < merit {
+                    uv = next;
+                    moved = true;
+                    break;
+                }
+            }
+            scale *= 0.5;
+        }
+        if !moved {
+            return None;
+        }
+    }
+    let d = surface.evaluate(uv, 2).ok()?;
+    let f = normal.dot(d.point - origin);
+    if f.abs() <= 1e-9 {
+        Some((d.point, uv))
+    } else {
+        None
+    }
+}
+
+/// C1 cubic Hermite fit of an ordered seed loop: chord-length parameters, central-difference
+/// tangents, and a triple-knot Bezier chain (the in-handle of a joint uses the incoming
+/// chord, which is what makes the joints exactly C1). A closed loop's seeds are the distinct
+/// crossings around the loop and its curve closes back onto the first seed.
+fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
+    let n = points.len();
+    let segs = if closed { n } else { n - 1 };
+    if segs < 1 {
+        return None;
+    }
+    let mut chords = vec![0.0; segs];
+    for i in 0..segs {
+        chords[i] = (points[(i + 1) % n] - points[i]).length();
+    }
+    let total: f64 = chords.iter().sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut ts = vec![0.0; segs + 1];
+    for i in 0..segs {
+        ts[i + 1] = ts[i] + chords[i] / total;
+    }
+    let mut tangents = vec![Vector3::ZERO; n];
+    for i in 0..n {
+        tangents[i] = if closed {
+            let im = (i + n - 1) % n;
+            (points[(i + 1) % n] - points[im]) / (chords[im] + chords[i])
+        } else if i == 0 {
+            (points[1] - points[0]) / chords[0]
+        } else if i == n - 1 {
+            (points[n - 1] - points[n - 2]) / chords[n - 2]
+        } else {
+            (points[i + 1] - points[i - 1]) / (chords[i - 1] + chords[i])
+        };
+    }
+    let (k0, k1) = TRACER_SECTION_KNOT_RANGE;
+    let mut knots = vec![k0; 4];
+    for &ti in &ts[1..segs] {
+        let t = k0 + (k1 - k0) * ti;
+        knots.push(t);
+        knots.push(t);
+        knots.push(t);
+    }
+    knots.extend_from_slice(&[k1; 4]);
+    let mut cps = Vec::with_capacity(3 * segs + 1);
+    for i in 0..segs {
+        let ip = (i + 1) % n;
+        cps.push(points[i]);
+        cps.push(points[i] + tangents[i] * chords[i] / 3.0);
+        cps.push(points[ip] - tangents[ip] * chords[i] / 3.0);
+    }
+    cps.push(if closed { points[0] } else { points[n - 1] });
+    NurbsCurve3::create_non_rational(&cps, 3, &knots, false).ok()
+}
+
+/// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
+/// NURBS curve per component, in the order their first crossing is found by the
+/// marching-squares scan. `distance` gives the distance from a point to the surface, used
+/// as the fit error together with the plane residual.
+///
+/// # Errors
+/// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
+/// needs a finite box) or a surface evaluation fails; [`GeomError::Nurbs`] when a fit
+/// produces an invalid curve.
+pub(crate) fn trace_section<E: SurfaceEvaluator>(
+    surface: &E,
+    origin: Point3,
+    normal: Vector3,
+    distance: impl Fn(Point3) -> f64,
+) -> Result<Vec<NurbsCurve3>, GeomError> {
+    let ur = surface.u_range();
+    let vr = surface.v_range();
+    if !(ur.start.is_finite() && ur.end.is_finite() && vr.start.is_finite() && vr.end.is_finite()) {
+        return Err(GeomError::InternalValidation(
+            "tracer: unbounded parameter range",
+        ));
+    }
+    let f_at = |uv: Point2| -> Option<f64> {
+        surface
+            .evaluate(uv, 0)
+            .ok()
+            .map(|d| normal.dot(d.point - origin))
+    };
+    let period_u = surface.period_u().is_some();
+    let period_v = surface.period_v().is_some();
+    let off_u = if period_u { GRID_OFFSET } else { 0.0 };
+    let off_v = if period_v { GRID_OFFSET } else { 0.0 };
+    let us = linspace(ur.start + off_u, ur.end + off_u, GRID_POINTS);
+    let vs = linspace(vr.start + off_v, vr.end + off_v, GRID_POINTS);
+    let (nu, nv) = (us.len(), vs.len());
+    let mut grid = vec![0.0; nu * nv];
+    for i in 0..nu {
+        for j in 0..nv {
+            grid[i * nv + j] = f_at(Point2::new(us[i], vs[j])).ok_or(
+                GeomError::InternalValidation("tracer: surface evaluation failed"),
+            )?;
+        }
+    }
+    // Crossings on grid edges. A node is a grid edge: horizontal edges run along u at a
+    // fixed v index, vertical edges along v at a fixed u index. On a surface periodic in a
+    // direction, the edge at the end of the parameter range is the same surface line as the
+    // edge at its start, so the two are merged into one node.
+    let mut node_ids: HashMap<(bool, usize, usize), usize> = HashMap::new();
+    let mut node_uv: Vec<Point2> = Vec::new();
+    let mut adjacency: Vec<Vec<usize>> = Vec::new();
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for ci in 0..nu - 1 {
+        for cj in 0..nv - 1 {
+            let f00 = grid[ci * nv + cj];
+            let f10 = grid[(ci + 1) * nv + cj];
+            let f11 = grid[(ci + 1) * nv + cj + 1];
+            let f01 = grid[ci * nv + cj + 1];
+            let mut edges: [Option<usize>; 4] = [None; 4];
+            // Bottom, right, top and left edges of the cell, in that order.
+            if sign_of(f00) != sign_of(f10) {
+                let line = cj;
+                if let Some(uv) = bisect_edge(&f_at, f00, f10, vs[cj], true, us[ci], us[ci + 1]) {
+                    let id = *node_ids.entry((true, line, ci)).or_insert_with(|| {
+                        node_uv.push(uv);
+                        adjacency.push(Vec::new());
+                        node_uv.len() - 1
+                    });
+                    node_uv[id] = uv;
+                    edges[0] = Some(id);
+                }
+            }
+            if sign_of(f10) != sign_of(f11) {
+                let line = if period_u && ci + 1 == nu - 1 {
+                    0
+                } else {
+                    ci + 1
+                };
+                if let Some(uv) =
+                    bisect_edge(&f_at, f10, f11, us[ci + 1], false, vs[cj], vs[cj + 1])
+                {
+                    let id = *node_ids.entry((false, line, cj)).or_insert_with(|| {
+                        node_uv.push(uv);
+                        adjacency.push(Vec::new());
+                        node_uv.len() - 1
+                    });
+                    node_uv[id] = uv;
+                    edges[1] = Some(id);
+                }
+            }
+            if sign_of(f01) != sign_of(f11) {
+                let line = if period_v && cj + 1 == nv - 1 {
+                    0
+                } else {
+                    cj + 1
+                };
+                if let Some(uv) = bisect_edge(&f_at, f01, f11, vs[cj + 1], true, us[ci], us[ci + 1])
+                {
+                    let id = *node_ids.entry((true, line, ci)).or_insert_with(|| {
+                        node_uv.push(uv);
+                        adjacency.push(Vec::new());
+                        node_uv.len() - 1
+                    });
+                    node_uv[id] = uv;
+                    edges[2] = Some(id);
+                }
+            }
+            if sign_of(f00) != sign_of(f01) {
+                let line = ci;
+                if let Some(uv) = bisect_edge(&f_at, f00, f01, us[ci], false, vs[cj], vs[cj + 1]) {
+                    let id = *node_ids.entry((false, line, cj)).or_insert_with(|| {
+                        node_uv.push(uv);
+                        adjacency.push(Vec::new());
+                        node_uv.len() - 1
+                    });
+                    node_uv[id] = uv;
+                    edges[3] = Some(id);
+                }
+            }
+            // Pair the crossings of this cell: two crossings always belong to the same arc;
+            // four (a saddle) are paired by the sign at the cell centre, which decides which
+            // diagonal corners the zero curve separates.
+            let present: Vec<usize> = edges.iter().flatten().copied().collect();
+            match present.len() {
+                2 => links.push((present[0], present[1])),
+                4 => {
+                    let centre = f_at(Point2::new(
+                        0.5 * (us[ci] + us[ci + 1]),
+                        0.5 * (vs[cj] + vs[cj + 1]),
+                    ));
+                    match centre {
+                        Some(c) if sign_of(c) == sign_of(f00) => {
+                            links.push((edges[0].unwrap(), edges[1].unwrap()));
+                            links.push((edges[2].unwrap(), edges[3].unwrap()));
+                        }
+                        Some(_) => {
+                            links.push((edges[0].unwrap(), edges[3].unwrap()));
+                            links.push((edges[2].unwrap(), edges[1].unwrap()));
+                        }
+                        None => links.push((present[0], present[1])),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (a, b) in links {
+        adjacency[a].push(b);
+        adjacency[b].push(a);
+    }
+    // Chain the nodes into ordered loops (or open chains when the section ends on the
+    // patch boundary of a non-periodic surface).
+    let mut visited = vec![false; node_uv.len()];
+    let mut chains: Vec<(Vec<usize>, bool)> = Vec::new();
+    for start in 0..node_uv.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut chain = vec![start];
+        let mut cur = start;
+        while let Some(&nx) = adjacency[cur].iter().find(|n| !visited[**n]) {
+            visited[nx] = true;
+            chain.push(nx);
+            cur = nx;
+        }
+        let closed = cur != start && adjacency[cur].contains(&start);
+        if !closed {
+            let mut front = Vec::new();
+            let mut cur = start;
+            while let Some(&nx) = adjacency[cur].iter().find(|n| !visited[**n]) {
+                visited[nx] = true;
+                front.push(nx);
+                cur = nx;
+            }
+            front.reverse();
+            chain.splice(0..0, front);
+        }
+        chains.push((chain, closed));
+    }
+    // Deduplicate consecutive coincident seeds (near-tangential double crossings), then
+    // map the surviving seeds to world-space points.
+    let mut loops: Vec<(Vec<Point2>, Vec<Point3>, bool)> = Vec::new();
+    for (chain, closed) in chains {
+        let mut uvs: Vec<Point2> = Vec::with_capacity(chain.len());
+        for &id in &chain {
+            let uv = node_uv[id];
+            if uvs.last().is_some_and(|p| p.distance_to(uv) <= 1e-12) {
+                continue;
+            }
+            uvs.push(uv);
+        }
+        if uvs.len() < 2 {
+            continue;
+        }
+        let mut pts = Vec::with_capacity(uvs.len());
+        for uv in &uvs {
+            pts.push(
+                surface
+                    .evaluate(*uv, 0)
+                    .map(|d| d.point)
+                    .map_err(|_| GeomError::InternalValidation("tracer: seed evaluation failed"))?,
+            );
+        }
+        loops.push((uvs, pts, closed));
+    }
+    let (k0, k1) = TRACER_SECTION_KNOT_RANGE;
+    let mut curves: Vec<NurbsCurve3> = Vec::with_capacity(loops.len());
+    for (_, pts, closed) in &loops {
+        curves.push(
+            hermite_fit(pts, *closed)
+                .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?,
+        );
+    }
+    // Refine: for every span whose fitted midpoint is further than the fit tolerance from
+    // the true section, insert the section point nearest the span's parameter midpoint and
+    // re-fit. The projection is seeded inside the span's parameter region (unwrapped across
+    // periodic seams), so it converges to the section point of this span and cannot jump to
+    // another part of the loop the way projecting the spatial curve midpoint can.
+    let period_u = surface.period_u();
+    let period_v = surface.period_v();
+    for _round in 0..MAX_REFINE_ROUNDS {
+        let mut insertions: Vec<(usize, usize, Point2)> = Vec::new();
+        let mut worst: f64 = 0.0;
+        for (li, curve) in curves.iter().enumerate() {
+            let (uvs, pts, closed) = &loops[li];
+            let n = pts.len();
+            let segs = if *closed { n } else { n - 1 };
+            let mut chords = vec![0.0; segs];
+            for i in 0..segs {
+                chords[i] = (pts[(i + 1) % n] - pts[i]).length();
+            }
+            let total: f64 = chords.iter().sum();
+            if total <= 0.0 {
+                continue;
+            }
+            let mut acc = 0.0;
+            for si in 0..segs {
+                let t0 = acc;
+                acc += chords[si] / total;
+                let tm = k0 + (k1 - k0) * 0.5 * (t0 + acc);
+                let p = curve
+                    .evaluate(tm, 0)
+                    .map(|d| d.point)
+                    .unwrap_or(Point3::ORIGIN);
+                let err = normal.dot(p - origin).abs().max(distance(p));
+                worst = worst.max(err);
+                if err <= REFINE_TARGET || pts.len() >= MAX_LOOP_POINTS {
+                    continue;
+                }
+                let next = (si + 1) % n;
+                let mut du = uvs[next].x - uvs[si].x;
+                let mut dv = uvs[next].y - uvs[si].y;
+                if let Some(pu) = period_u
+                    && du.abs() > 0.5 * pu
+                {
+                    du -= du.signum() * pu;
+                }
+                if let Some(pv) = period_v
+                    && dv.abs() > 0.5 * pv
+                {
+                    dv -= dv.signum() * pv;
+                }
+                let mid = Point2::new(uvs[si].x + 0.5 * du, uvs[si].y + 0.5 * dv);
+                // Project the fitted curve's midpoint `p` — the point where the error was just
+                // measured — onto the true section, seeded at the parameter midpoint. Projecting
+                // `S(mid)` instead places the seed at the surface point over the parameter chord,
+                // which leaves the true section on curved spans and never closes large gaps.
+                if let Some((_, quv)) = project_onto_section(surface, origin, normal, p, mid) {
+                    insertions.push((li, si, quv));
+                } else if let Ok(target) = surface.evaluate(mid, 0)
+                    && let Some((_, quv)) =
+                        project_onto_section(surface, origin, normal, target.point, mid)
+                {
+                    insertions.push((li, si, quv));
+                }
+            }
+        }
+        if worst <= REFINE_TARGET || insertions.is_empty() {
+            break;
+        }
+        insertions.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        for (li, si, uv) in insertions {
+            let p = surface.evaluate(uv, 0).map(|d| d.point).map_err(|_| {
+                GeomError::InternalValidation("tracer: inserted seed evaluation failed")
+            })?;
+            loops[li].0.insert(si + 1, uv);
+            loops[li].1.insert(si + 1, p);
+        }
+        for (li, curve) in curves.iter_mut().enumerate() {
+            let (_, pts, closed) = &loops[li];
+            *curve = hermite_fit(pts, *closed)
+                .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?;
+        }
+    }
+    Ok(curves)
+}

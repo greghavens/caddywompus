@@ -57,11 +57,6 @@ pub enum GeomError {
     /// `Plane.intersectWithSurface` with a parallel plane. Code
     /// [`ErrorCode::BadApiCallError`].
     NullCollectionItem,
-    /// The intersection exists but its curves are not representable by analytic curves (for
-    /// example a parabola or hyperbola from a plane and a cone, or a general plane section of a
-    /// torus). These results need NURBS curves, which this crate does not produce. Code
-    /// [`ErrorCode::OperationFailed`].
-    RequiresNurbs,
     /// A failure reported by the NURBS layer (for example a NURBS curve or surface that a
     /// transform would make invalid). Code [`ErrorCode::BadApiCallError`].
     Nurbs(NurbsError),
@@ -81,7 +76,6 @@ impl GeomError {
             | GeomError::NullCollectionItem
             | GeomError::Nurbs(_) => ErrorCode::BadApiCallError,
             GeomError::InternalValidation(_) => ErrorCode::InternalValidationError,
-            GeomError::RequiresNurbs => ErrorCode::OperationFailed,
             GeomError::Math(MathError::ZeroLengthParallelTest)
             | GeomError::Math(MathError::ZeroLengthPerpendicularTest) => {
                 ErrorCode::ClassSpecificError
@@ -104,9 +98,6 @@ impl fmt::Display for GeomError {
                 write!(f, "InternalValidationError : {condition}")
             }
             GeomError::NullCollectionItem => f.write_str("the input is null"),
-            GeomError::RequiresNurbs => {
-                f.write_str("the intersection curve is not an analytic curve")
-            }
             GeomError::Nurbs(e) => e.fmt(f),
             GeomError::Math(e) => e.fmt(f),
         }
@@ -149,7 +140,6 @@ mod tests {
         assert_eq!(e.code() as i32, 2);
         assert_eq!(e.to_string(), "InternalValidationError : radius >= 0");
         assert_eq!(GeomError::NullCollectionItem.code() as i32, 3);
-        assert_eq!(GeomError::RequiresNurbs.code() as i32, 5);
         assert_eq!(
             GeomError::from(MathError::ZeroLengthParallelTest).code() as i32,
             100

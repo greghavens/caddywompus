@@ -10,8 +10,9 @@ use cw_geom::conventions::{
     CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS, CONE_SECTION_KNOT_RANGE, CONIC_NURBS_IS_PERIODIC,
     INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS,
     OVERLAP_REPORTS_NOTHING, PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START,
-    TORUS_ALLOWS_SPINDLE, arc_sweep, cone_half_angle_is_valid, conic_nurbs_knot_range,
-    curve_radius_is_valid,
+    TORUS_ALLOWS_SPINDLE, TRACER_FIT_TOLERANCE, TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER,
+    TRACER_SECTION_KNOT_RANGE, VILLARCEAU_PLUS_SIDE_FIRST, arc_sweep, cone_half_angle_is_valid,
+    conic_nurbs_knot_range, curve_radius_is_valid,
 };
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
@@ -814,4 +815,98 @@ fn plane_parametric_range_null() {
     assert_eq!((r.min, r.max), (Point2::ORIGIN, Point2::ORIGIN));
     let a = plane.param_anomaly();
     assert!(a.unbounded_u && a.unbounded_v);
+}
+
+/// Item 37.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn villarceau_plus_side_first() {
+    const { assert!(VILLARCEAU_PLUS_SIDE_FIRST) };
+    // Torus R=3 r=1 about Z. The plane through the centre with direction (1, 0, 2√2) has
+    // unit normal (1/3, 0, 2√2/3), so |n⊥| = 1/3 = r/R: bitangent, a Villarceau section.
+    // The two circles have radius 3 and centres ±r·unit(n × Z) = ±(0, −1, 0); the circle on
+    // the + side (along n × Z = −Y) is emitted first.
+    let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
+    let plane = Plane::create(Point3::ORIGIN, v3(1.0, 0.0, 2.0 * 2.0f64.sqrt())).unwrap();
+    let h = plane.intersect_with_surface(&t).unwrap();
+    match (&h[0], &h[1]) {
+        (
+            SurfaceIntersection::Curve(Curve3D::Circle(a)),
+            SurfaceIntersection::Curve(Curve3D::Circle(b)),
+        ) => {
+            assert!((a.radius() - 3.0).abs() < 1e-12 && (b.radius() - 3.0).abs() < 1e-12);
+            assert!(near3(a.center(), p3(0.0, -1.0, 0.0)), "{:?}", a.center());
+            assert!(near3(b.center(), p3(0.0, 1.0, 0.0)), "{:?}", b.center());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Item 38.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn tracer_loop_order_and_start() {
+    const { assert!(TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER) };
+    // Torus R=3 r=1 about Z, plane through the centre with normal (0, 1, 1): |n⊥| = 1/√2 ≠
+    // 1/3, so the tracer runs. It emits two closed loops over [0, 1]; the −x loop is
+    // discovered first and emitted first. Recorded current behaviour for the start points
+    // (full precision from a run of the tracer on this machine).
+    let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
+    let plane = Plane::create(Point3::ORIGIN, v3(0.0, 1.0, 1.0)).unwrap();
+    let h = plane.intersect_with_surface(&t).unwrap();
+    assert_eq!(h.len(), 2);
+    let starts = [
+        p3(-3.944281246268236, -0.2955202066613467, 0.29552020666133916),
+        p3(
+            3.9442812462682375,
+            -0.29552020666132717,
+            0.29552020666133916,
+        ),
+    ];
+    for (item, want) in h.iter().zip(starts) {
+        match item {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                let r = c.parameter_range();
+                assert!(TRACER_SECTION_KNOT_RANGE == (r.start, r.end), "{r:?}");
+                let a = c.point_at(r.start).unwrap();
+                let b = c.point_at(r.end).unwrap();
+                assert!(a.distance_to(want) < 1e-9, "{a:?} vs {want:?}");
+                assert!(near3(a, b), "loop not closed: {a:?} vs {b:?}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Item 39.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn tracer_fit_tolerance() {
+    assert_eq!(TRACER_FIT_TOLERANCE, 1e-6);
+    // Every point of the traced oblique section lies within the fit tolerance of both the
+    // torus and the plane (the refinement targets a quarter of the tolerance at span
+    // midpoints, so the true error stays under it).
+    let n = v3(0.0, 1.0, 1.0);
+    let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
+    let plane = Plane::create(Point3::ORIGIN, n).unwrap();
+    let h = plane.intersect_with_surface(&t).unwrap();
+    assert_eq!(h.len(), 2);
+    for item in &h {
+        match item {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                let r = c.parameter_range();
+                for i in 0..=200 {
+                    let tm = r.start + (r.end - r.start) * i as f64 / 200.0;
+                    let p = c.evaluate(tm, 0).unwrap().point;
+                    let surf = t.distance_to(p);
+                    let pl = (n.dot(p - Point3::ORIGIN) / 2.0f64.sqrt()).abs();
+                    assert!(
+                        surf < TRACER_FIT_TOLERANCE && pl < TRACER_FIT_TOLERANCE,
+                        "{p:?}"
+                    );
+                }
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

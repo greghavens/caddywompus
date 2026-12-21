@@ -281,6 +281,19 @@ pub const TRACER_FIT_TOLERANCE: f64 = 1e-6;
 /// Knot range of the NURBS section curve the tracer produces. Current choice: `[0, 1]`.
 pub const TRACER_SECTION_KNOT_RANGE: (f64, f64) = (0.0, 1.0);
 
+/// Branch order of the analytic Villarceau section: the circle centred at
+/// `centre + r·unit(n × axis)` is emitted first, the circle centred at
+/// `centre − r·unit(n × axis)` second (`n` the unit plane normal, `r` the minor radius,
+/// `centre` the torus centre). Current choice: + side first.
+pub const VILLARCEAU_PLUS_SIDE_FIRST: bool = true;
+
+/// Order, start point and direction of the section curves the tracer produces: one closed
+/// curve per loop, emitted in the order the marching-squares chain walk discovers the loops
+/// (the first crossing node in cell-scan order starts the first loop), each loop starting at
+/// its first-discovered crossing node, walked in chain order, closed over
+/// [`TRACER_SECTION_KNOT_RANGE`]. Current choice: yes.
+pub const TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER: bool = true;
+
 // ----- point helper trait -----
 
 /// Minimal point operations the validation helpers need, for both dimensions.
