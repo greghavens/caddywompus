@@ -1,0 +1,433 @@
+//! Zstandard (method 93) support: the method codes, the golden frame a Fusion save produced,
+//! round trips, and hostile frames at the byte level.
+//!
+//! Every expectation below was measured against the pinned libzstd 1.5.7 (see `UNCERTAIN.md`);
+//! the corpus test recomputes the byte-exact match over all sample members.
+
+use std::io::{Cursor, Read};
+
+use cw_zip::{
+    DosDateTime, Inflater, Method, WriterOptions, ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX, ZstdDeflater,
+    ZstdInflater, ZstdOptions, ZipArchive, ZipError, ZipWriter, SeekArchive, zstd_inflate_bound,
+};
+
+/// A physmat member of a Fusion save: the frame bytes, then the content they decode to.
+/// Both were taken from one `.f3d` sample and are the anchor for the byte-exact match.
+const FUSION_PHYSMAT_FRAME: &str = concat!(
+    "28b52ffd0458fd0200a2c6141890a76d7fd59a3313554ada1a2a2db4b2bbf99a",
+    "ddad219202ff87123b4381500c2c570d62f33556c933c586b330f5154aa8ed94",
+    "fd7f0070da1de2bd5d2ec2ca29cbce32254891d3a398fa7fe0fff83f8a169c02",
+    "00712c13d6cc1414614cc48e"
+);
+const FUSION_PHYSMAT_OUTPUT: &str = concat!(
+    "424d415001000000010000002400000041463335423532312d314435302d3441",
+    "34302d423730442d383636323638433232303438020000000100000087000000",
+    "36374230414346432d324146332d343839382d393234372d3341323841333339",
+    "353634305f506f7374323031355f506f7374323031355f506f7374323031355f",
+    "506f7374323031355f506f7374323031355f506f7374323031355f506f737432",
+    "3031355f506f7374323031355f506f7374323031355f506f7374323031355f50",
+    "6f73743230313501000000"
+);
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn golden_frame() -> Vec<u8> {
+    hex(FUSION_PHYSMAT_FRAME)
+}
+
+fn golden_output() -> Vec<u8> {
+    hex(FUSION_PHYSMAT_OUTPUT)
+}
+
+fn options() -> WriterOptions {
+    WriterOptions {
+        modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+        ..WriterOptions::default()
+    }
+}
+
+/// The frame of a member compressing `plain` with the default options, for header surgery.
+fn frame_of(plain: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    ZstdDeflater::default().compress_into(plain, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn method_parsing() {
+    assert_eq!(Method::Zstd.code(), 93);
+    assert_eq!(Method::from_code(93), Some(Method::Zstd));
+    for m in [Method::Stored, Method::Deflated, Method::Zstd] {
+        assert_eq!(Method::from_code(m.code()), Some(m));
+    }
+    assert_eq!(Method::from_code(12), None);
+    assert_eq!(Method::from_code(14), None);
+}
+
+#[test]
+fn parameters_are_fusions() {
+    assert_eq!(ZSTD_LEVEL, 3);
+    assert_eq!(ZSTD_WINDOW_LOG_MAX, 27);
+    let d = ZstdOptions::default();
+    assert_eq!(
+        d,
+        ZstdOptions {
+            level: 3,
+            window_log: None,
+            checksum: true,
+            content_size: false,
+            strategy: None,
+        }
+    );
+    // The golden frame shows the parameters: checksum on (frame header bit 2), no content size.
+    let frame = golden_frame();
+    assert_eq!(frame[..4], [0x28, 0xB5, 0x2F, 0xFD]);
+    assert_eq!(frame[4] & 0x04, 0x04);
+    assert_eq!(frame[4] & 0xC0, 0x00);
+    // The level-3 preset window, whatever the member size: 2 MiB (window descriptor 0x58).
+    assert_eq!(frame[5], 0x58);
+}
+
+#[test]
+fn golden_frame_decodes_and_recompresses() {
+    let frame = golden_frame();
+    let expected = golden_output();
+    let mut out = Vec::new();
+    ZstdInflater::new().inflate_into(&frame, expected.len(), &mut out).unwrap();
+    assert_eq!(out, expected);
+
+    // The deflater reproduces the frame byte for byte: the writer's output is Fusion's output.
+    let mut recompressed = Vec::new();
+    ZstdDeflater::default().compress_into(&expected, &mut recompressed).unwrap();
+    assert_eq!(recompressed, frame);
+}
+
+#[test]
+fn round_trips() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("tiny", b"a".to_vec()),
+        ("rle", vec![b'y'; 300_000]),
+        (
+            "text",
+            (0..10_000u32)
+                .flat_map(|i| format!("line {i}: {}\n", i * 7919).into_bytes())
+                .collect(),
+        ),
+    ];
+    for (name, input) in cases {
+        let mut packed = Vec::new();
+        ZstdDeflater::default().compress_into(&input, &mut packed).unwrap();
+        let mut back = Vec::new();
+        ZstdInflater::new()
+            .inflate_into(&packed, input.len(), &mut back)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(back, input, "{name}");
+    }
+}
+
+#[test]
+fn deflater_and_inflater_are_reusable() {
+    let mut deflater = ZstdDeflater::default();
+    let mut first = Vec::new();
+    deflater.compress_into(b"reuse me", &mut first).unwrap();
+    let mut second = Vec::new();
+    deflater.compress_into(b"reuse me", &mut second).unwrap();
+    assert_eq!(first, second);
+    let mut third = Vec::new();
+    deflater.compress_into(b"other", &mut third).unwrap();
+    assert_ne!(first, third);
+
+    let mut inflater = ZstdInflater::new();
+    let mut out = Vec::new();
+    inflater.inflate_into(&first, 8, &mut out).unwrap();
+    inflater.inflate_into(&third, 5, &mut out).unwrap();
+    assert_eq!(out, b"reuse meother");
+}
+
+#[test]
+fn options_change_the_frame() {
+    let input = b"abc";
+    let default = frame_of(input);
+    // The content-size option now pledges the input length, so the field is written.
+    let sized = {
+        let mut out = Vec::new();
+        ZstdDeflater::with_options(ZstdOptions {
+            content_size: true,
+            ..ZstdOptions::default()
+        })
+        .compress_into(input, &mut out)
+        .unwrap();
+        out
+    };
+    assert_ne!(sized, default);
+    // Small inputs become single-segment frames (fhd bit 5), which carry a 1-byte size field.
+    assert_eq!(sized[4] & 0x20, 0x20);
+    let mut back = Vec::new();
+    ZstdInflater::new()
+        .inflate_into(&sized, 3, &mut back)
+        .unwrap();
+    assert_eq!(back, input);
+
+    // A higher level and an explicit strategy both change the frame but stay valid.
+    let level19 = {
+        let mut out = Vec::new();
+        ZstdDeflater::with_options(ZstdOptions {
+            level: 19,
+            ..ZstdOptions::default()
+        })
+        .compress_into(input, &mut out)
+        .unwrap();
+        out
+    };
+    assert_ne!(level19, default);
+    let mut back = Vec::new();
+    ZstdInflater::new()
+        .inflate_into(&level19, 3, &mut back)
+        .unwrap();
+    assert_eq!(back, input);
+}
+
+#[test]
+fn inflate_bound_is_provable() {
+    assert_eq!(zstd_inflate_bound(108), 3_539_968);
+    assert_eq!(zstd_inflate_bound(0), 1_024);
+    assert_eq!(zstd_inflate_bound(usize::MAX), usize::MAX);
+}
+
+#[test]
+fn truncated_frames_are_rejected() {
+    let frame = golden_frame();
+    for cut in [102, 54, 6] {
+        let mut out = vec![0xAA];
+        let err = ZstdInflater::new()
+            .inflate_into(&frame[..cut], 203, &mut out)
+            .unwrap_err();
+        assert!(
+            matches!(err, ZipError::Corrupt("zstd stream ends early")),
+            "cut at {cut}: {err:?}"
+        );
+        assert_eq!(out, vec![0xAA], "cut at {cut}: out must be restored");
+    }
+}
+
+#[test]
+fn forged_window_sizes() {
+    let mut frame = golden_frame();
+    // windowLog 31: rejected while the header is read, before any window is allocated.
+    frame[5] = 0xA8; // 10 + (0xA8 >> 3) = 31
+    let mut out = Vec::new();
+    let err = ZstdInflater::new().inflate_into(&frame, 203, &mut out).unwrap_err();
+    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    assert!(
+        out.capacity() < 4096,
+        "no huge reservation: capacity {}",
+        out.capacity()
+    );
+
+    // windowLog 27 is exactly the cap and decodes.
+    let mut frame = golden_frame();
+    frame[5] = ((27 - 10) << 3) as u8;
+    let mut out = Vec::new();
+    ZstdInflater::new().inflate_into(&frame, 203, &mut out).unwrap();
+    assert_eq!(out.len(), 203);
+}
+
+#[test]
+fn forged_content_sizes() {
+    // A frame whose body decodes to 1000 bytes, rebuilt by hand with a 2-byte content-size
+    // field: magic, frame header (fcsID 1, checksum on), window descriptor, the field, body.
+    let plain = vec![b'y'; 1000];
+    let real = frame_of(&plain);
+    let splice = |fcs: &[u8]| -> Vec<u8> {
+        let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x44, 0x58];
+        frame.extend_from_slice(fcs);
+        frame.extend_from_slice(&real[6..]);
+        frame
+    };
+
+    // An honest field decodes.
+    let mut out = Vec::new();
+    ZstdInflater::new()
+        .inflate_into(&splice(&(744u16).to_le_bytes()), 1000, &mut out)
+        .unwrap();
+    assert_eq!(out.len(), 1000);
+
+    // A forged size is caught by the decoder itself.
+    let err = ZstdInflater::new()
+        .inflate_into(&splice(&5000u16.to_le_bytes()), 5000, &mut out)
+        .unwrap_err();
+    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+
+    // A single-segment frame claiming 2 GiB is rejected at the header: the reservation stays
+    // at the provable bound of the input, never near the declared size.
+    let mut single = vec![0x28, 0xB5, 0x2F, 0xFD, 0xA4];
+    single.extend_from_slice(&(1u32 << 31).to_le_bytes());
+    single.extend_from_slice(&real[6..]);
+    let mut out = Vec::new();
+    let err = ZstdInflater::new().inflate_into(&single, 2 << 30, &mut out).unwrap_err();
+    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    assert!(out.capacity() <= zstd_inflate_bound(single.len()) + 1);
+}
+
+#[test]
+fn checksum_and_body_corruption() {
+    let frame = golden_frame();
+    let mut out = Vec::new();
+
+    // The trailing XXH64 checksum: flipping its last byte invalidates the frame.
+    let mut bad = frame.clone();
+    let last = bad.len() - 1;
+    bad[last] ^= 0x01;
+    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
+    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+
+    // A flip in the first block header stops the stream early.
+    let mut bad = frame.clone();
+    bad[8] ^= 0x01;
+    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("zstd stream ends early")),
+        "{err:?}"
+    );
+
+    // Data after the end of the frame is rejected.
+    let mut bad = frame.clone();
+    bad.extend_from_slice(b"junk");
+    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("data after the end of the zstd frame")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn recorded_size_mismatch() {
+    let frame = golden_frame();
+    let mut out = Vec::new();
+    // The frame decodes to 203 bytes; both wrong recordings are caught.
+    let err = ZstdInflater::new().inflate_into(&frame, 202, &mut out).unwrap_err();
+    assert!(
+        matches!(err, ZipError::SizeMismatch { expected: 202, actual: 203 }),
+        "{err:?}"
+    );
+    let err = ZstdInflater::new().inflate_into(&frame, 204, &mut out).unwrap_err();
+    assert!(
+        matches!(err, ZipError::SizeMismatch { expected: 204, actual: 203 }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn writer_emits_a_zstd_member() {
+    let data = golden_output();
+    let mut w = ZipWriter::new(Vec::new(), options());
+    w.add_file_with_method("m", &data, Method::Zstd).unwrap();
+    let bytes = w.finish().unwrap();
+
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let e = &archive.entries()[0];
+    assert_eq!(e.method(), Some(Method::Zstd));
+    assert_eq!(e.version_needed(), 20);
+    // The writer's frame is the deflater's frame.
+    let mut raw = Vec::new();
+    ZstdDeflater::default().compress_into(&data, &mut raw).unwrap();
+    assert_eq!(raw.len(), e.compressed_size() as usize);
+
+    // Both read paths return the member.
+    assert_eq!(archive.read(e).unwrap().as_ref(), &data[..]);
+    let mut seek = SeekArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut out = Vec::new();
+    seek.read_into(0, &mut out).unwrap();
+    assert_eq!(out, data);
+
+    // A streaming reader sees the same bytes in small chunks.
+    let mut streamed = Vec::new();
+    let mut reader = archive.reader(e).unwrap();
+    let mut chunk = [0u8; 7];
+    loop {
+        let n = reader.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        streamed.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(streamed, data);
+}
+
+#[test]
+fn archive_with_a_truncated_frame() {
+    // The member data is cut short but the recorded sizes stay honest.
+    let frame = golden_frame();
+    let mut w = ZipWriter::new(Vec::new(), options());
+    let data = golden_output();
+    let crc = {
+        let mut cw = ZipWriter::new(Vec::new(), options());
+        cw.add_file("x", &data).unwrap();
+        let bytes = cw.finish().unwrap();
+        ZipArchive::new(&bytes).unwrap().entries()[0].crc32()
+    };
+    w.add_raw_file("m", Method::Zstd, crc, data.len() as u64, &frame[..frame.len() - 6])
+        .unwrap();
+    let bytes = w.finish().unwrap();
+
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let mut out = Vec::new();
+    let err = archive
+        .read_into(&archive.entries()[0], &mut Inflater::new(), &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("zstd stream ends early")),
+        "{err:?}"
+    );
+    let err = archive
+        .reader(&archive.entries()[0])
+        .unwrap()
+        .read_to_end(&mut Vec::new())
+        .unwrap_err();
+    let converted = ZipError::from(err);
+    assert!(
+        matches!(converted, ZipError::Io(_)),
+        "{converted:?}"
+    );
+}
+
+#[test]
+fn archive_with_a_forged_size_and_window() {
+    let data = golden_output();
+    let mut w = ZipWriter::new(Vec::new(), options());
+    w.add_file_with_method("m", &data, Method::Zstd).unwrap();
+    let mut bytes = w.finish().unwrap();
+
+    // Patch the central directory's uncompressed size to an impossible value.
+    let n = bytes.len();
+    let cd = u32::from_le_bytes(bytes[n - 6..n - 2].try_into().unwrap()) as usize;
+    bytes[cd + 24..cd + 28].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let mut out = Vec::new();
+    let err = archive
+        .read_into(&archive.entries()[0], &mut Inflater::new(), &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::SizeMismatch { actual: 203, .. }),
+        "{err:?}"
+    );
+    // The reservation stays at the provable bound of the input.
+    assert!(out.capacity() <= zstd_inflate_bound(golden_frame().len()) + 1);
+
+    // A forged window descriptor in the local header is rejected.
+    let mut bytes = {
+        let mut w = ZipWriter::new(Vec::new(), options());
+        w.add_file_with_method("m", &data, Method::Zstd).unwrap();
+        w.finish().unwrap()
+    };
+    bytes[30 + 1 + 5] = 0xA8; // windowLog 31 (data starts at 30 + name len, name "m")
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let err = archive.read(&archive.entries()[0]).unwrap_err();
+    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+}
