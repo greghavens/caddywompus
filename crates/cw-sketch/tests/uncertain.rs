@@ -110,8 +110,10 @@ fn midpoint_constraint_target() {
 }
 
 /// Compare: Fusion's arc when `SketchArcs::addByCenterStartEnd` receives an endPoint off the
-/// circle (U-41). The crate projects it along the centre→end ray to the radius; the passed
-/// point is not shared by the arc (no entity is created for it).
+/// circle (U-41). The dispatch submits the arc's closest point to the given end as the third
+/// point data, never sharing the passed point (X14:42140–42206); the crate models that point
+/// as the projection along the centre→end ray to the radius and creates a fresh SketchPoint
+/// there. Whether Fusion's point lands at exactly that position is the unconfirmed part.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn arc_end_off_circle_projection() {
@@ -134,13 +136,19 @@ fn arc_end_off_circle_projection() {
     assert!((end.y - k).abs() < 1e-12);
     assert!(end.z.abs() < 1e-12);
     assert!((arc.radius() - 1.0).abs() < 1e-12);
-    // The passed point (3, 3, 0) is not shared: no entity sits at it, and the arc references
-    // only the centre and the given start.
-    assert_eq!(s.entity_count(), 4); // origin + centre + start + arc
+    // The passed point (3, 3, 0) is not shared: no entity sits at it. The projected end
+    // position gets a fresh point, and the refs are [centre, given start, fresh point] in
+    // geometric order (this is the CCW case).
+    assert_eq!(s.entity_count(), 5); // origin + centre + start + fresh end + arc
     assert!(!s.iter().any(
         |e| matches!(e, SketchEntity::Point(p) if p.geometry() == Point3::new(3.0, 3.0, 0.0))
     ));
-    assert_eq!(curve_of(&s, id).point_refs().len(), 2);
+    let refs = curve_of(&s, id).point_refs();
+    assert_eq!(refs.len(), 3);
+    match s.entity_by_id(refs[2]) {
+        Some(SketchEntity::Point(p)) => assert!((p.geometry() - end).length() < 1e-12),
+        _ => panic!("third ref is not a point"),
+    }
 }
 
 /// Compare: the order of the auxiliary SketchPoints Fusion's `Sketch::mirror` returns after

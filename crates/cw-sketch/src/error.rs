@@ -134,6 +134,17 @@ impl SketchError {
             Self::InvalidGeometry(ctx) => match *ctx {
                 "not_perpendicular" => "invalid vectors not perpendicular",
                 "zero_length" => "invalid zero length vector",
+                // The center/start/end arc creator's point-set and normal validation
+                // (X14:42046–42135); each message is the verified verbatim string from its
+                // throw site.
+                "arc_points" => "Input points do not create a valid arc",
+                "arc_normal_zero" => "Invalid argument normal",
+                "arc_normal_line" => {
+                    "Normal is not perpendicular to the line formed by the input points"
+                }
+                "arc_normal_plane" => {
+                    "Normal is not perpendicular to the plane on which the input points lie"
+                }
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {

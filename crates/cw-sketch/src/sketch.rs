@@ -548,8 +548,13 @@ impl Sketch {
     /// `startPt->sketch() == sketch` (:42520/:42548). A negative sweep still gives a CCW arc,
     /// from the computed end back to the given start — the stored start/end are swapped
     /// relative to the inputs, so a SketchPoint passed as "start" becomes the arc's
-    /// endSketchPoint. A zero sweep is not rejected by the API body; the request outcome is DT
-    /// (registered), the crate reports a geometry error.
+    /// endSketchPoint. The point refs are stored in geometric order [centre, stored start,
+    /// stored end]: the request's point list is (centre, given start, computed end) for a
+    /// non-negative sweep and (centre, computed end, given start) for a negative one, so the
+    /// computed end carries no SketchPoint — a fresh point at its position — and the given
+    /// start's SketchPoint becomes the arc's end point in the negative case
+    /// (X14:42591–42615). A zero sweep is not rejected by the API body; the request outcome is
+    /// DT (registered), the crate reports a geometry error.
     pub fn add_arc_by_center_start_sweep(
         &mut self,
         center_point: Option<PointArg>,
@@ -590,14 +595,20 @@ impl Sketch {
         )
         .map_err(|_| SketchError::InvalidGeometry("arc"))?;
         let center_id = self.point_for(center_shared, center);
-        // Point sharing (§2.3 / §8.3): the computed end carries no SketchPoint in the
-        // negative case — the given start's point becomes the arc's end point.
-        let given_start_id = self.point_for(start_shared, start);
+        // Point sharing (§2.3 / §8.3): the refs follow the request's point list in geometric
+        // order — (centre, given start, computed end) for a non-negative sweep, so the
+        // computed end carries a fresh point; (centre, computed end, given start) for a
+        // negative sweep, so the computed end still carries the fresh point and the given
+        // start's SketchPoint becomes the arc's end point (X14:42591–42615). Fresh points
+        // are created in the point list's order.
         let point_refs = if sweep_angle >= 0.0 {
+            let given_start_id = self.point_for(start_shared, start);
             let end_point = arc.end_point();
             vec![center_id, given_start_id, self.add_raw_point(end_point)]
         } else {
-            vec![center_id, given_start_id]
+            let computed_end_id = self.add_raw_point(arc.start_point());
+            let given_start_id = self.point_for(start_shared, start);
+            vec![center_id, computed_end_id, given_start_id]
         };
         Ok(self.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), point_refs))
     }
@@ -612,11 +623,20 @@ impl Sketch {
     /// `"Invalid parameter centerPoint/startPoint/endPoint"` (X14:41900–41922) — then the
     /// foreign SketchPoint handle checks, code 3 `"centerPoint is not on this sketch"` /
     /// `"startPoint is not on this sketch"` / `"endPoint is not on this sketch"`
-    /// (:41974/:42002/:42030).
+    /// (:41974/:42002/:42030) — then the point-set checks (:42046–42076): pairwise coincident
+    /// points and codirectional start/end rays from the centre both log code 3
+    /// `"Input points do not create a valid arc"`; a supplied zero-length normal logs code 3
+    /// `"Invalid argument normal"` (:42093); collinear input rays require a normal
+    /// perpendicular to the line through the points (:42112), otherwise the normal must be
+    /// parallel to the plane's normal (:42126). The tolerances come from `getResabs`
+    /// (:42035–42038) — the kernel's global tolerance.
     ///
     /// If endPoint is not on the circle, a new point on the arc is created; where exactly is
     /// U-41 — this crate projects it along the centre→end ray to the radius, and the passed
-    /// point is not shared by the arc.
+    /// point is not shared by the arc. The point refs are stored in geometric order
+    /// `[centre, stored start, stored end]` along the arc's own CCW traversal, so a
+    /// clockwise input's refs follow the swap (§8.3); the fresh points are created in the
+    /// request's input order — centre, given start, arc end (X14:42160–42206).
     pub fn add_arc_by_center_start_end(
         &mut self,
         center_point: Option<PointArg>,
@@ -624,7 +644,8 @@ impl Sketch {
         end_point: Option<PointArg>,
         normal: Option<Vector3>,
     ) -> Result<EntityId, SketchError> {
-        // Nulls first (X14:41900–41922), then the ownership checks (:41974/:42002/:42030).
+        // Nulls first (X14:41900–41922), then the ownership checks (:41974/:42002/:42030),
+        // then the point-set and normal validation (:42035–42135).
         let center_arg = Self::require_point("centerPoint", center_point)?;
         let start_arg = Self::require_point("startPoint", start_point)?;
         let end_arg = Self::require_point("endPoint", end_point)?;
@@ -634,22 +655,49 @@ impl Sketch {
             self.resolve_owned("startPoint", start_arg, ForeignStyle::NotOnSketch)?;
         let (end, end_shared) =
             self.resolve_owned("endPoint", end_arg, ForeignStyle::NotOnSketch)?;
-        let normal = normal.unwrap_or(Vector3::Z);
-        let radius = start.distance_to(center);
-        if radius <= 0.0 {
-            return Err(SketchError::InvalidArgument("radius"));
+        let tol = Tolerance::GLOBAL;
+        // Pairwise coincident points (:42046–42060) and codirectional start/end rays from
+        // the centre (:42061–42076) both log "Input points do not create a valid arc". The
+        // codirectional test is parallel-and-same-direction (ODA `isCodirectionalTo`).
+        if center.is_equal_to_with(start, tol)
+            || center.is_equal_to_with(end, tol)
+            || start.is_equal_to_with(end, tol)
+        {
+            return Err(SketchError::InvalidGeometry("arc_points"));
         }
+        let to_start = start - center;
+        let to_end = end - center;
+        if to_start.is_parallel_to_with(to_end, tol) && to_start.dot(to_end) > 0.0 {
+            return Err(SketchError::InvalidGeometry("arc_points"));
+        }
+        // A supplied zero-length normal (:42085–42093; the body tests it against the
+        // gTol_exref global, whose value the decompile does not show — modelled with the
+        // kernel tolerance). The normal is normalised before any angle is computed, so its
+        // magnitude cannot change the arc (:42160 onward).
+        let normal = normal.unwrap_or(Vector3::Z);
+        if normal.is_zero_length_with(tol) {
+            return Err(SketchError::InvalidGeometry("arc_normal_zero"));
+        }
+        let normal = normal.normalized();
+        // Collinear input rays: the normal must be perpendicular to the line through the
+        // points (:42104–42116). Otherwise the normal must be parallel to the plane's
+        // normal (:42117–42131).
+        if to_start.is_parallel_to_with(to_end, tol) {
+            if !to_start.is_perpendicular_to_with(normal, tol) {
+                return Err(SketchError::InvalidGeometry("arc_normal_line"));
+            }
+        } else if !to_start.cross(to_end).is_parallel_to_with(normal, tol) {
+            return Err(SketchError::InvalidGeometry("arc_normal_plane"));
+        }
+        let radius = start.distance_to(center);
         // endPoint on the circle? Within the global equal-point tolerance.
-        let tol = Tolerance::GLOBAL.equal_point;
-        let end_on_circle = (end.distance_to(center) - radius).abs() <= tol;
+        let end_on_circle = (end.distance_to(center) - radius).abs() <= tol.equal_point;
         let (end_position, end_shared) = if end_on_circle {
             (end, end_shared)
         } else {
             // U-41 model: project along the centre→end ray; the passed point is not shared.
+            // The coincident check above keeps `end − centre` away from zero.
             let offset = end - center;
-            if offset.is_zero_length() {
-                return Err(SketchError::InvalidGeometry("arc"));
-            }
             (center + offset.normalized() * radius, None)
         };
         let reference = (start - center).normalized();
@@ -667,21 +715,23 @@ impl Sketch {
         let arc =
             Arc3D::create_by_center(center, normal, reference, radius, start_angle, end_angle)
                 .map_err(|_| SketchError::InvalidGeometry("arc"))?;
+        // Point refs in geometric order — [centre, stored start, stored end] along the
+        // arc's own CCW traversal. Fresh points are created in the request's input order
+        // (centre, given start, arc end); the stored order follows the swap. The arc's end
+        // position shares the input SketchPoint only when endPoint lies on the circle and
+        // was passed as a handle (X14:42193–42206); an off-circle end always gets a fresh
+        // point at its projected position and the input is never shared.
         let center_id = self.point_for(center_shared, center);
         let given_start_id = self.point_for(start_shared, start);
-        let mut point_refs = vec![center_id, given_start_id];
-        if end_on_circle {
-            if let Some(end_id) = end_shared {
-                // A shared end point stays the arc's end (or start after the clockwise swap —
-                // §2.3 consequence registered in §8.3).
-                point_refs.push(end_id);
-            } else {
-                let end_point = arc.end_point();
-                point_refs.push(self.add_raw_point(end_point));
-            }
-        }
-        // When endPoint was off the circle, the new point on the arc carries no SketchPoint
-        // share from the input (the created point belongs to the arc itself).
+        let end_id = match end_shared {
+            Some(id) => id,
+            None => self.add_raw_point(end_position),
+        };
+        let point_refs = if t_end >= 0.0 {
+            vec![center_id, given_start_id, end_id]
+        } else {
+            vec![center_id, end_id, given_start_id]
+        };
         Ok(self.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), point_refs))
     }
 
@@ -967,13 +1017,15 @@ impl Sketch {
             return Ok(vec![]);
         };
         // Commit: the original keeps its id and now ends at the split; the new curve is
-        // appended. Point references follow the geometry. A line's references are its
-        // endpoints in geometric order: the original keeps its start reference and drops
-        // its stale end reference (the end moved to the split); the new piece, which ends
-        // where the original ended, inherits that end reference. An arc's references are
-        // [centre, given start]: the split leaves both still describing the original (its
-        // start is unchanged), and the new piece — starting at the split and ending where
-        // the original ended — carries none.
+        // appended. Point references follow the geometry: each piece keeps the reference
+        // for its kept end. A line's refs are [start, end]: the original keeps its start
+        // reference and drops its stale end reference (the end moved to the split); the
+        // new piece, which ends where the original ended, inherits that end reference.
+        // An arc's refs are [centre, stored start, stored end] in geometric order (§8.3):
+        // the original keeps centre and stored start (its end moved to the split), and
+        // the new piece inherits the stored end reference. Whether Fusion also associates
+        // the centre SketchPoint with the new piece is unverified; the crate gives it to
+        // the original only.
         let old_refs = match &self.entities[index] {
             SketchEntity::Curve(c) => c.point_refs.clone(),
             _ => unreachable!(),
@@ -984,7 +1036,10 @@ impl Sketch {
                 old_refs.get(1).copied().into_iter().collect(),
             )
         } else {
-            (old_refs, Vec::new())
+            (
+                old_refs.iter().take(2).copied().collect(),
+                old_refs.get(2).copied().into_iter().collect(),
+            )
         };
         if let SketchEntity::Curve(c) = &mut self.entities[index] {
             c.curve = original_geometry;
@@ -1852,7 +1907,7 @@ mod tests {
             .add_line_by_midpoint(Some(foreign), Some(foreign))
             .unwrap_err();
         assert_eq!(err, SketchError::NotOnSketch("midPoint"));
-        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         assert_eq!(err.message(), "midPoint is not on this sketch");
 
         // Two-point line: (foreign, null) → the null endPoint; (foreign, foreign) → the
@@ -2045,12 +2100,27 @@ mod tests {
             },
             _ => panic!("not a curve"),
         }
-        // The given start's point is referenced as the arc's end point (point sharing).
+        // The refs follow the geometric order (centre, stored start, stored end): the
+        // negative case's point list is (centre, computed end, given start), so the computed
+        // end gets a fresh point and the given start's point becomes the arc's end point.
         let curve = match s.entity_by_id(id).unwrap() {
             SketchEntity::Curve(c) => c,
             _ => panic!(),
         };
-        assert_eq!(curve.point_refs().len(), 2);
+        let refs = curve.point_refs();
+        assert_eq!(refs.len(), 3);
+        let point_at = |s: &Sketch, pid: EntityId| match s.entity_by_id(pid).unwrap() {
+            SketchEntity::Point(p) => p.geometry(),
+            _ => panic!(),
+        };
+        assert!(point_at(&s, refs[0]).is_equal_to(Point3::ORIGIN));
+        // Stored start = computed end at angle −1 rad.
+        let stored_start = point_at(&s, refs[1]);
+        assert!((stored_start.x - (-1.0f64).cos()).abs() < 1e-12);
+        assert!((stored_start.y - (-1.0f64).sin()).abs() < 1e-12);
+        // Stored end = the given start.
+        assert!(point_at(&s, refs[2]).is_equal_to(Point3::new(1.0, 0.0, 0.0)));
+        assert_point_refs_resolve(&s, &[id]);
     }
 
     #[test]
@@ -2098,6 +2168,20 @@ mod tests {
             },
             _ => panic!(),
         }
+        // The refs follow the geometric order: the stored start is the input end, so they
+        // are [centre, end position, given start]. The on-circle raw end gets a fresh point
+        // at its own position (X14:42193–42206) — not at the stored end, which is already
+        // the given start's position.
+        let refs = point_refs_of(&s, cw);
+        assert_eq!(refs.len(), 3);
+        let point_at = |pid: EntityId| match s.entity_by_id(pid).unwrap() {
+            SketchEntity::Point(p) => p.geometry(),
+            _ => panic!(),
+        };
+        assert!(point_at(refs[0]).is_equal_to(Point3::ORIGIN));
+        assert!(point_at(refs[1]).is_equal_to(Point3::new(0.0, -1.0, 0.0)));
+        assert!(point_at(refs[2]).is_equal_to(Point3::new(1.0, 0.0, 0.0)));
+        assert_point_refs_resolve(&s, &[ccw, cw]);
     }
 
     #[test]
@@ -2126,10 +2210,140 @@ mod tests {
             },
             _ => panic!(),
         }
-        // The off-circle input point is not shared: no entity sits at (3,4,0).
+        // The off-circle input point is not shared: no entity sits at (3,4,0). Instead the
+        // projected end position gets a fresh point (X14:42193–42206: the computed position
+        // is submitted as fresh point data, never sharing the supplied point).
         assert!(!s
             .iter()
             .any(|e| matches!(e, SketchEntity::Point(p) if p.geometry().is_equal_to(Point3::new(3.0, 4.0, 0.0)))));
+        let refs = point_refs_of(&s, id);
+        assert_eq!(refs.len(), 3);
+        match s.entity_by_id(refs[2]).unwrap() {
+            SketchEntity::Point(p) => {
+                assert!(p.geometry().is_equal_to(Point3::new(0.6, 0.8, 0.0)));
+            }
+            _ => panic!(),
+        }
+        assert_point_refs_resolve(&s, &[id]);
+    }
+
+    #[test]
+    fn arc_center_start_end_normal_magnitude_does_not_change_the_arc() {
+        let mut s = sketch();
+        // (0.6, 0.8) lies on the unit circle; the custom normal's magnitude must not change
+        // the arc — the body normalises before computing angles (X14:42160 onward).
+        let base = s
+            .add_arc_by_center_start_end(
+                Some(PointArg::Raw(Point3::ORIGIN)),
+                Some(raw(1.0, 0.0)),
+                Some(raw(0.6, 0.8)),
+                Some(Vector3::Z),
+            )
+            .unwrap();
+        let scaled = s
+            .add_arc_by_center_start_end(
+                Some(PointArg::Raw(Point3::ORIGIN)),
+                Some(raw(1.0, 0.0)),
+                Some(raw(0.6, 0.8)),
+                Some(Vector3::new(0.0, 0.0, 2.5)),
+            )
+            .unwrap();
+        let base_arc = curve_arc(&s, base);
+        let scaled_arc = curve_arc(&s, scaled);
+        assert!(base_arc.start_point().is_equal_to(scaled_arc.start_point()));
+        assert!(base_arc.end_point().is_equal_to(scaled_arc.end_point()));
+        assert!((base_arc.sweep() - scaled_arc.sweep()).abs() < 1e-12);
+        assert!((base_arc.radius() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn arc_center_start_end_point_set_and_normal_validation() {
+        let mut s = sketch();
+        let arc = |s: &mut Sketch, start: Point3, end: Point3, normal: Option<Vector3>| {
+            s.add_arc_by_center_start_end(
+                Some(PointArg::Raw(Point3::ORIGIN)),
+                Some(PointArg::Raw(start)),
+                Some(PointArg::Raw(end)),
+                normal,
+            )
+        };
+        // Pairwise coincident points (X14:42046–42060).
+        for (start, end) in [
+            (Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            (Point3::new(1.0, 0.0, 0.0), Point3::ORIGIN),
+            (Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
+        ] {
+            let err = arc(&mut s, start, end, None).unwrap_err();
+            assert_eq!(err, SketchError::InvalidGeometry("arc_points"));
+            assert_eq!(err.message(), "Input points do not create a valid arc");
+            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        }
+        // Codirectional start/end rays from the centre (X14:42061–42076): the same message,
+        // checked before the off-circle projection.
+        let err = arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.message(), "Input points do not create a valid arc");
+        // A supplied zero-length normal (X14:42093).
+        let err = arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Some(Vector3::ZERO),
+        )
+        .unwrap_err();
+        assert_eq!(err.message(), "Invalid argument normal");
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        // Collinear input rays: the normal must be perpendicular to the line through the
+        // points (X14:42112). Anticodirectional (1,0,0) and (−2,0,0) are collinear; the
+        // end is off the circle and gets projected, so the valid variant is a half turn.
+        let err = arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(-2.0, 0.0, 0.0),
+            Some(Vector3::new(1.0, 1.0, 0.0)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.message(),
+            "Normal is not perpendicular to the line formed by the input points"
+        );
+        arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(-2.0, 0.0, 0.0),
+            Some(Vector3::new(0.0, 1.0, 0.0)),
+        )
+        .unwrap();
+        // Non-collinear input rays: the normal must be parallel to the plane's normal
+        // (X14:42126). The points lie in the X-Y plane, so a +X normal fails.
+        let err = arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Some(Vector3::X),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.message(),
+            "Normal is not perpendicular to the plane on which the input points lie"
+        );
+        // A scaled +Z normal passes the plane check and gives the quarter arc.
+        let id = arc(
+            &mut s,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Some(Vector3::Z * 3.0),
+        )
+        .unwrap();
+        assert!((curve_arc(&s, id).sweep() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        // Every failure left the sketch untouched: only the projected origin plus the
+        // successful arc's entities.
+        assert_point_refs_resolve(&s, &[id]);
     }
 
     #[test]
