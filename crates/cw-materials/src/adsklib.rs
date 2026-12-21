@@ -3,18 +3,20 @@
 //! `Favorites.adsklib`, `ExportedPhysicalMaterial.adsklib`,
 //! `ExportedAssetlibrary_base.adsklib`, plus user libraries).
 //!
-//! Every observed file is a ZIP with every member deflated. Each carries
-//! `[Content_Types].xml`, `autodesk-design-package.xml`, `cnx.xml`, and a GUID directory
-//! with `core.xml`, `cnx.xml`, `Schemas/` and `AssetData/`; the AssetData directory holds
-//! its own core and cnx XML plus the streams. Versions are read per stream from the
-//! version member (`StreamVersionTable` or `StreamVersionTable.inf`): LF-separated stream
-//! names followed by a colon and a decimal version, with a comma after each of the first
-//! three lines. The two property streams use 3.2, AssetLibVersion is 1.0. Empty property
-//! streams still hold four little-endian words (136, `0xffffffff`, `0xffffffff`, 0).
+//! Every observed file is a ZIP with every member deflated — and no directory entries at
+//! all: the folders exist only implicitly through the member names. Each carries
+//! `[Content_Types].xml`, `autodesk-design-package.xml`, `cnx.xml` and `core.xml` at the top
+//! level, and under the GUID directory `core.xml`, `cnx.xml` and `Schemas/core.xml`, plus an
+//! AssetData directory holding its own `core.xml` and `cnx.xml` and the streams; the version
+//! member (`StreamVersionTable` or `StreamVersionTable.inf`) sits in AssetData too.
+//! Versions are read per stream from the version member: LF-separated stream names followed
+//! by a colon and a decimal version, with a comma after each of the first three lines. The
+//! two property streams use 3.2, AssetLibVersion is 1.0. Empty property streams still hold
+//! four little-endian words (136, `0xffffffff`, `0xffffffff`, 0).
 //!
 //! Extra members and opaque data are kept verbatim on a round trip; the per-record encoding
-//! of the streams remains U-AL-1, and the exact member list of the empty sample plus the
-//! identity of the fourth stream remain U-AL-32.
+//! of the streams remains U-AL-1, and the identity of the fourth version stream remains
+//! U-AL-32.
 
 use crate::error::{MaterialsError, Result};
 use cw_zip::format::Method;
