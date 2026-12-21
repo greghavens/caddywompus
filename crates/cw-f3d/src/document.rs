@@ -918,6 +918,17 @@ impl<'a> F3dDocument<'a> {
         }
     }
 
+    /// The compression method Fusion 2707 writes a member of `size` uncompressed bytes with:
+    /// Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for everything
+    /// above. No member of any 2707 sample is Deflated.
+    const fn fusion_method(size: u64) -> Method {
+        if size <= cw_zip::STORED_MAX_SIZE {
+            Method::Stored
+        } else {
+            Method::Zstd
+        }
+    }
+
     fn write_members<W: Write>(&self, out: W, options: &SaveOptions) -> Result<W> {
         let mut opts = self.options;
         if let Some(t) = options.modified {
@@ -942,7 +953,7 @@ impl<'a> F3dDocument<'a> {
                 continue;
             }
             if let Some(bytes) = self.encoded_part(i, options.reencode)? {
-                writer.add_file(&m.name, &bytes)?;
+                writer.add_file_with_method(&m.name, &bytes, Self::fusion_method(bytes.len() as u64))?;
                 continue;
             }
             match (self.entry(m), self.archive.as_ref()) {
@@ -962,7 +973,7 @@ impl<'a> F3dDocument<'a> {
                         Some(d) => Cow::Borrowed(&**d),
                         None => self.read_member(i)?,
                     };
-                    writer.add_file(&m.name, &data)?;
+                    writer.add_file_with_method(&m.name, &data, Self::fusion_method(data.len() as u64))?;
                 }
             }
         }
