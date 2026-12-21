@@ -53,6 +53,8 @@ pub mod files {
     pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial.adsklib";
     /// `ExportedAssetlibrary_base.adsklib` (§9.6).
     pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base.adsklib";
+    /// `ReducedLibraryContent.xml` (§9.6 filter set), under the current version folder.
+    pub const REDUCED: &str = "ReducedLibraryContent.xml";
     /// Texture folder under `assetlibrary_base.fbm`, preferred form. The binary builds these
     /// with forward slashes (`L"assetlibrary_base.fbm/1/Mats"`, 28 chars).
     pub const TEXTURE_PREFERRED: &str = "assetlibrary_base.fbm/1/Mats";
@@ -623,44 +625,89 @@ pub fn decide_state(current_ready: bool, legacy: &[(bool, bool)]) -> MigrationSt
     MigrationState::Nothing
 }
 
-/// A §9.6 platform operation behind the state actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A §9.6 platform operation. Every operation that identifies its source and destination
+/// carries the paths it needs, so the action contract is self-contained (the review of the
+/// first port found the enum-only contract could not identify them).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformAction {
     /// State 1 and the state 2/3 tail: open the current libraries for writing
     /// (`FUN_1400091d0`) and copy the filtered definitions from the exported libraries
-    /// (`FUN_140008930`).
-    CopyFilteredDefinitions,
+    /// (`FUN_140008930`). `from` is the folder holding the source exported libraries,
+    /// `to` the folder holding the libraries opened for writing.
+    CopyFilteredDefinitions { from: PathBuf, to: PathBuf },
     /// State 2/3 prefix (`FUN_1400068c0` + `FUN_140006a80`): for every sub-folder holding
     /// a `Presets` folder, copy every file that does not yet exist in the destination.
-    CopyUserPresets,
-    /// State 3 only: run the export copy (`FUN_140007560`).
-    RunExportCopy,
-    /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls; a failure returns 1.
-    UnloadLoadedLibraries,
-    /// State 2/3 tail: copy `Favorites.adsklib` (`FUN_1400065e0`). The source is not pinned
-    /// here; the caller passes it through the favourites step when it runs the state actions
-    /// with a known source.
-    CopyFavourites,
+    /// `from` is the winning legacy folder, `to` the current folder.
+    CopyUserPresets { from: PathBuf, to: PathBuf },
+    /// State 3 only: run the export copy (`FUN_140007560`) from the winning legacy folder
+    /// into the current folder.
+    RunExportCopy { from: PathBuf, to: PathBuf },
+    /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls for the libraries
+    /// loaded from `folder`; a failure returns 1.
+    UnloadLoadedLibraries { folder: PathBuf },
+    /// State 2/3 tail: copy `Favorites.adsklib` (`FUN_1400065e0`) from the winning legacy
+    /// folder to the current folder, only when the destination has none (no-overwrite,
+    /// the decoded contract). Runs after the definition copy.
+    CopyFavourites { from: PathBuf, to: PathBuf },
+    /// §9.6 export chain: open the old `PhysicalMaterial.adsklib` and
+    /// `assetlibrary_base.adsklib` read-only (`LoadLibraryByURI`).
+    LoadOldLibraries { physical: PathBuf, base: PathBuf },
+    /// §9.6 export chain: create `ExportedPhysicalMaterial.adsklib` and
+    /// `ExportedAssetlibrary_base.adsklib` (`CreateNewAssetLibrary`, 0x140006ef0).
+    CreateExportLibraries { physical: PathBuf, base: PathBuf },
+    /// §9.6 export chain: for every physical-material definition and then every
+    /// appearance definition whose identifier is in `ids` (the filter set of
+    /// [`filter_ids`]), `OverrideCopyDefinitionByLibrary` into the export library.
+    CopyDefinitionsById {
+        ids: Vec<String>,
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// §9.6 export chain: commit both libraries
+    /// (`CommitLibraryForAssetLibManager`).
+    CommitLibraries { physical: PathBuf, base: PathBuf },
 }
 
-/// Run the state actions of a decided state (§9.6, `FUN_14000a670` lines 8498–8553).
+/// The folders the state executor works with (§9.6): the current tag's folder and, when
+/// a legacy tag qualified, the winning legacy folder the state actions read from.
+/// [`run_migrate`] records the winning folder while walking the legacy tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateContext {
+    /// The current tag's folder (`<base>/<current tag>`).
+    pub current: PathBuf,
+    /// The winning legacy folder (`<base>/<tag>`); set for states 2 and 3.
+    pub legacy: Option<PathBuf>,
+}
+
+/// Run the state actions of a decided state (§9.6, `FUN_14000a670` lines 8498–8553) with
+/// the folders [`StateContext`] identifies.
 ///
 /// - State 0: return 0.
 /// - State 1: open the current libraries writable (`CopyFilteredDefinitions`); success →
 ///   return 0, open failure → return 1.
 /// - States 2 and 3 share a tail: open the current libraries writable
-///   (`CopyFilteredDefinitions`) plus the favourites copy (`CopyFavourites`); success →
-///   return 0, open failure → return 1. State 2 runs `CopyUserPresets` first; state 3 runs
-///   `CopyUserPresets`, `RunExportCopy` and `UnloadLoadedLibraries` before the shared tail.
-///   State 2 does NOT recurse into state 3.
+///   (`CopyFilteredDefinitions`) plus the favourites copy (`CopyFavourites`) from the
+///   winning legacy folder; success → return 0, any failure → return 1. State 2 runs
+///   `CopyUserPresets` first; state 3 runs `CopyUserPresets`, `RunExportCopy` and
+///   `UnloadLoadedLibraries` before the shared tail. State 2 does NOT recurse into
+///   state 3.
+///
+/// States 2 and 3 imply a winning legacy folder; called with a context that lacks one
+/// they return 1 (the state cannot be decided without it, so this is unreachable from
+/// [`run_migrate`]).
 ///
 /// Returns the process exit code: 0 on success, 1 on any failure (the decoded structure
 /// returns 1 on every action failure, not only unload).
-pub fn apply_state(state: MigrationState, env: &mut dyn Env) -> i32 {
+pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env) -> i32 {
     match state {
         MigrationState::Nothing => 0,
         MigrationState::CurrentReady => {
-            match env.platform_action(PlatformAction::CopyFilteredDefinitions) {
+            // State 1: the exported pair and the libraries being written both live in
+            // the current folder.
+            match env.platform_action(PlatformAction::CopyFilteredDefinitions {
+                from: ctx.current.clone(),
+                to: ctx.current.clone(),
+            }) {
                 Ok(()) => 0,
                 Err(e) => {
                     env.log(&format!("state 1 open/copy failed: {e}"));
@@ -669,39 +716,64 @@ pub fn apply_state(state: MigrationState, env: &mut dyn Env) -> i32 {
             }
         }
         MigrationState::LegacyExportReady => {
+            let Some(legacy) = ctx.legacy.clone() else {
+                return 1;
+            };
             // State 2: presets first, then the shared tail. No recursion into state 3.
-            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets) {
+            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets {
+                from: legacy.clone(),
+                to: ctx.current.clone(),
+            }) {
                 env.log(&format!("presets copy failed: {e}"));
                 return 1;
             }
-            shared_tail(env)
+            shared_tail(&legacy, &ctx.current, env)
         }
         MigrationState::LegacyCreateExport => {
-            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets) {
+            let Some(legacy) = ctx.legacy.clone() else {
+                return 1;
+            };
+            if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets {
+                from: legacy.clone(),
+                to: ctx.current.clone(),
+            }) {
                 env.log(&format!("presets copy failed: {e}"));
                 return 1;
             }
-            if let Err(e) = env.platform_action(PlatformAction::RunExportCopy) {
+            if let Err(e) = env.platform_action(PlatformAction::RunExportCopy {
+                from: legacy.clone(),
+                to: ctx.current.clone(),
+            }) {
                 env.log(&format!("export copy failed: {e}"));
                 return 1;
             }
-            if let Err(e) = env.platform_action(PlatformAction::UnloadLoadedLibraries) {
+            if let Err(e) = env.platform_action(PlatformAction::UnloadLoadedLibraries {
+                folder: legacy.clone(),
+            }) {
                 env.log(&format!("library unload failed: {e}"));
                 return 1;
             }
-            shared_tail(env)
+            shared_tail(&legacy, &ctx.current, env)
         }
     }
 }
 
 /// The state 2/3 shared tail: open the current libraries writable, copy the filtered
-/// definitions and copy the favourites.
-fn shared_tail(env: &mut dyn Env) -> i32 {
-    if let Err(e) = env.platform_action(PlatformAction::CopyFilteredDefinitions) {
+/// definitions from the winning legacy folder and then copy `Favorites.adsklib` from the
+/// winning legacy folder into the current folder (no-overwrite, after the definition
+/// copy).
+fn shared_tail(legacy: &Path, current: &Path, env: &mut dyn Env) -> i32 {
+    if let Err(e) = env.platform_action(PlatformAction::CopyFilteredDefinitions {
+        from: legacy.to_path_buf(),
+        to: current.to_path_buf(),
+    }) {
         env.log(&format!("tail open/copy failed: {e}"));
         return 1;
     }
-    if let Err(e) = env.platform_action(PlatformAction::CopyFavourites) {
+    if let Err(e) = env.platform_action(PlatformAction::CopyFavourites {
+        from: legacy.join(files::FAVOURITES),
+        to: current.join(files::FAVOURITES),
+    }) {
         env.log(&format!("tail favourites copy failed: {e}"));
         return 1;
     }
@@ -902,6 +974,7 @@ fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32
     // when it succeeds, the texture probe never runs (the probes can create files or
     // acquire handles, so the extra calls would change the installation).
     let mut legacy: Vec<(bool, bool)> = Vec::new();
+    let mut winning: Option<PathBuf> = None;
     if !current_ready {
         for tag in history.tags() {
             let folder = base.join(tag);
@@ -913,19 +986,28 @@ fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32
             };
             legacy.push((create_ok, probe_ok));
             if create_ok || probe_ok {
+                // Carry the winning folder into the state executor (§9.6 state actions
+                // read the legacy folder and write the current one).
+                winning = Some(folder);
                 break;
             }
         }
     }
     let state = decide_state(current_ready, &legacy);
     env.log(&format!("migration state {}", state as u8));
-    apply_state(state, env)
+    let ctx = StateContext {
+        current: current_folder,
+        legacy: winning,
+    };
+    apply_state(state, &ctx, env)
 }
 
 /// The `export` command (`FUN_140007420`, lines 5564–5647): build the paths from the
-/// current tag and the base, point the working folder at them, run the `FUN_140009e50`
-/// probe; on success run the export copy (`FUN_140007560`); **always return 0**, whatever
-/// the probe decided. The probe and copy are Fusion asset-platform hooks.
+/// current tag and the base, then drive the §9.6 export chain — open the old pair
+/// read-only, create the export pair, copy the filtered definitions, commit both.
+/// **Always return 0**, whatever the operations decided (U-MIG-2: the decoded command
+/// never folds action failures into its exit code); failures are logged instead. The
+/// operations are Fusion asset-platform hooks.
 fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     // The export pair paths come from the current tag of the history file; when the
     // history cannot be read there is no current tag and the command does nothing but
@@ -939,10 +1021,57 @@ fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 
         Err(_) => return 0,
     };
     let folder = base.join(&history.current);
-    if env.creatable(&folder) {
-        // The copy failure does not change the exit code (§9.4: the child's exit code and
-        // action failures never change the migrator's own exit code on this path).
-        let _ = env.platform_action(PlatformAction::RunExportCopy);
+    let old_physical = folder.join(files::PHYSICAL);
+    let old_base = folder.join(files::BASE);
+    let new_physical = folder.join(files::EXPORT_PHYSICAL);
+    let new_base = folder.join(files::EXPORT_BASE);
+    // §9.6 (FUN_140009e50 then FUN_140007560): the four platform operations, in order.
+    // The creation operation is the probe — it succeeds only when the old pair loads and
+    // the export pair can be created; a creation failure releases the first export
+    // (§9.6), which the platform hook owns.
+    if let Err(e) = env.platform_action(PlatformAction::LoadOldLibraries {
+        physical: old_physical,
+        base: old_base,
+    }) {
+        env.log(&format!("export: load old pair failed: {e}"));
+        return 0;
+    }
+    if let Err(e) = env.platform_action(PlatformAction::CreateExportLibraries {
+        physical: new_physical.clone(),
+        base: new_base.clone(),
+    }) {
+        env.log(&format!("export: create export pair failed: {e}"));
+        return 0;
+    }
+    // The filter set (§9.6, FUN_14000a770): ReducedLibraryContent.xml under the current
+    // version folder plus the identifier PhysMat. An unreadable or unparseable filter
+    // file aborts the chain before anything is committed; the exit code stays 0.
+    let ids = match env.read_file(&folder.join(files::REDUCED)) {
+        Ok(data) => match filter_ids(&data) {
+            Ok(ids) => ids,
+            Err(e) => {
+                env.log(&format!("export: filter parse failed: {e}"));
+                return 0;
+            }
+        },
+        Err(e) => {
+            env.log(&format!("export: filter read failed: {e}"));
+            return 0;
+        }
+    };
+    if let Err(e) = env.platform_action(PlatformAction::CopyDefinitionsById {
+        ids,
+        from: folder.clone(),
+        to: folder.clone(),
+    }) {
+        env.log(&format!("export: filtered copy failed: {e}"));
+        return 0;
+    }
+    if let Err(e) = env.platform_action(PlatformAction::CommitLibraries {
+        physical: new_physical,
+        base: new_base,
+    }) {
+        env.log(&format!("export: commit failed: {e}"));
     }
     0
 }
@@ -990,6 +1119,8 @@ mod tests {
         unloaded: Vec<PathBuf>,
         /// Every path the texture probe's stat checks saw, in call order.
         probes: Vec<PathBuf>,
+        /// Bytes returned for `ReducedLibraryContent.xml`; `None` makes the read fail.
+        filter_data: Option<Vec<u8>>,
     }
 
     impl FakeEnv {
@@ -1009,6 +1140,7 @@ mod tests {
                 cleared_opened: 0,
                 unloaded: Vec::new(),
                 probes: Vec::new(),
+                filter_data: None,
             }
         }
     }
@@ -1017,7 +1149,13 @@ mod tests {
         fn file_exists(&mut self, path: &Path) -> bool {
             self.existing.iter().any(|p| p == path)
         }
-        fn read_file(&mut self, _path: &Path) -> std::io::Result<Vec<u8>> {
+        fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+            if path.file_name().is_some_and(|n| n == files::REDUCED) {
+                return match &self.filter_data {
+                    Some(data) => Ok(data.clone()),
+                    None => Err(std::io::Error::other("missing filter file")),
+                };
+            }
             Ok(HISTORY.as_bytes().to_vec())
         }
         fn log(&mut self, message: &str) {
@@ -1293,18 +1431,41 @@ mod tests {
         );
     }
 
+    /// The state-executor folders the action assertions use: the winning legacy folder
+    /// and the current folder.
+    fn state_ctx() -> StateContext {
+        StateContext {
+            current: Path::new("/base").join("5.0.0"),
+            legacy: Some(Path::new("/base").join("16021701")),
+        }
+    }
+
     #[test]
     fn state_2_runs_presets_then_the_shared_tail_not_state_3() {
         let mut env = FakeEnv::new();
+        let ctx = state_ctx();
+        let legacy = Path::new("/base").join("16021701");
         // State 2: presets, then the shared tail (open/copy + favourites). It must NOT run
-        // state 3's export copy or unloads.
-        assert_eq!(apply_state(MigrationState::LegacyExportReady, &mut env), 0);
+        // state 3's export copy or unloads. Every action carries its paths.
+        assert_eq!(
+            apply_state(MigrationState::LegacyExportReady, &ctx, &mut env),
+            0
+        );
         assert_eq!(
             env.actions,
             vec![
-                PlatformAction::CopyUserPresets,
-                PlatformAction::CopyFilteredDefinitions,
-                PlatformAction::CopyFavourites,
+                PlatformAction::CopyUserPresets {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                },
+                PlatformAction::CopyFilteredDefinitions {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                },
+                PlatformAction::CopyFavourites {
+                    from: legacy.join(files::FAVOURITES),
+                    to: ctx.current.join(files::FAVOURITES),
+                },
             ]
         );
     }
@@ -1312,15 +1473,34 @@ mod tests {
     #[test]
     fn state_3_runs_presets_export_copy_unloads_then_the_shared_tail() {
         let mut env = FakeEnv::new();
-        assert_eq!(apply_state(MigrationState::LegacyCreateExport, &mut env), 0);
+        let ctx = state_ctx();
+        let legacy = Path::new("/base").join("16021701");
+        assert_eq!(
+            apply_state(MigrationState::LegacyCreateExport, &ctx, &mut env),
+            0
+        );
         assert_eq!(
             env.actions,
             vec![
-                PlatformAction::CopyUserPresets,
-                PlatformAction::RunExportCopy,
-                PlatformAction::UnloadLoadedLibraries,
-                PlatformAction::CopyFilteredDefinitions,
-                PlatformAction::CopyFavourites,
+                PlatformAction::CopyUserPresets {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                },
+                PlatformAction::RunExportCopy {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                },
+                PlatformAction::UnloadLoadedLibraries {
+                    folder: legacy.clone(),
+                },
+                PlatformAction::CopyFilteredDefinitions {
+                    from: legacy.clone(),
+                    to: ctx.current.clone(),
+                },
+                PlatformAction::CopyFavourites {
+                    from: legacy.join(files::FAVOURITES),
+                    to: ctx.current.join(files::FAVOURITES),
+                },
             ]
         );
     }
@@ -1328,16 +1508,49 @@ mod tests {
     #[test]
     fn state_1_open_failure_returns_1() {
         let mut env = FakeEnv::new();
+        let ctx = state_ctx();
         env.action_results = vec![Err(std::io::Error::other("open"))];
-        assert_eq!(apply_state(MigrationState::CurrentReady, &mut env), 1);
+        assert_eq!(apply_state(MigrationState::CurrentReady, &ctx, &mut env), 1);
+        // State 1 identifies its folder: source and destination are the current folder.
+        assert_eq!(
+            env.actions,
+            vec![PlatformAction::CopyFilteredDefinitions {
+                from: ctx.current.clone(),
+                to: ctx.current.clone(),
+            }]
+        );
     }
 
     #[test]
     fn unload_failure_returns_1() {
         let mut env = FakeEnv::new();
+        let ctx = state_ctx();
         // presets ok, export copy ok, unload fails → 1 before the shared tail.
         env.action_results = vec![Ok(()), Ok(()), Err(std::io::Error::other("unload"))];
-        assert_eq!(apply_state(MigrationState::LegacyCreateExport, &mut env), 1);
+        assert_eq!(
+            apply_state(MigrationState::LegacyCreateExport, &ctx, &mut env),
+            1
+        );
+    }
+
+    #[test]
+    fn legacy_states_without_a_winning_folder_return_1() {
+        let mut env = FakeEnv::new();
+        // States 2/3 imply a winning legacy folder; a context without one fails loudly
+        // instead of guessing a source.
+        let ctx = StateContext {
+            current: Path::new("/base").join("5.0.0"),
+            legacy: None,
+        };
+        assert_eq!(
+            apply_state(MigrationState::LegacyExportReady, &ctx, &mut env),
+            1
+        );
+        assert_eq!(
+            apply_state(MigrationState::LegacyCreateExport, &ctx, &mut env),
+            1
+        );
+        assert!(env.actions.is_empty());
     }
 
     #[test]
@@ -1491,6 +1704,81 @@ mod tests {
             "logs: {:?}",
             env.logs
         );
+    }
+
+    #[test]
+    fn export_chain_drives_the_four_operations() {
+        let mut env = FakeEnv::new();
+        env.filter_data = Some(
+            "<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
+                .as_bytes()
+                .to_vec(),
+        );
+        // The decoded command always exits 0 (U-MIG-2).
+        assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
+        let folder = Path::new("/base").join("5.0.0");
+        assert_eq!(
+            env.actions,
+            vec![
+                PlatformAction::LoadOldLibraries {
+                    physical: folder.join(files::PHYSICAL),
+                    base: folder.join(files::BASE),
+                },
+                PlatformAction::CreateExportLibraries {
+                    physical: folder.join(files::EXPORT_PHYSICAL),
+                    base: folder.join(files::EXPORT_BASE),
+                },
+                PlatformAction::CopyDefinitionsById {
+                    ids: vec!["A".to_string(), "B".to_string(), "PhysMat".to_string()],
+                    from: folder.clone(),
+                    to: folder.clone(),
+                },
+                PlatformAction::CommitLibraries {
+                    physical: folder.join(files::EXPORT_PHYSICAL),
+                    base: folder.join(files::EXPORT_BASE),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn export_chain_aborts_before_commit_when_the_filter_file_is_missing() {
+        let mut env = FakeEnv::new();
+        // filter_data stays None: the filter file cannot be read.
+        assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
+        // The chain stops after creation: no filtered copy, no commit.
+        assert_eq!(env.actions.len(), 2);
+        assert!(matches!(
+            env.actions[0],
+            PlatformAction::LoadOldLibraries { .. }
+        ));
+        assert!(matches!(
+            env.actions[1],
+            PlatformAction::CreateExportLibraries { .. }
+        ));
+        assert!(
+            env.logs
+                .iter()
+                .any(|l| l.starts_with("export: filter read failed:")),
+            "logs: {:?}",
+            env.logs
+        );
+    }
+
+    #[test]
+    fn export_action_failures_never_change_the_exit_code() {
+        let mut env = FakeEnv::new();
+        env.filter_data = Some(b"<ReducedLibraryContent/>".to_vec());
+        // Every operation would fail; the decoded contract keeps the exit code at 0.
+        env.action_results = vec![
+            Err(std::io::Error::other("load")),
+            Err(std::io::Error::other("create")),
+            Err(std::io::Error::other("copy")),
+            Err(std::io::Error::other("commit")),
+        ];
+        assert_eq!(dispatch(&argv("export"), &paths(), &mut env), 0);
+        // The chain aborts at the first failure: only the load ran.
+        assert_eq!(env.actions.len(), 1);
     }
 
     #[test]

@@ -129,6 +129,22 @@ paths render natively (the original, running on Windows, rendered backslash sepa
 only the worker adapter renders the Windows form.
 Pin: `only_two_verbatim_log_lines_are_known`.
 
+## U-MIG-6 — export chain: filter file location and failure semantics (§9.6)
+
+The export chain (`FUN_140009e50` then `FUN_140007560`) is decoded as four platform
+operations in order — load the old pair read-only, create the export pair,
+`OverrideCopyDefinitionByLibrary` for every definition whose identifier is in the filter
+set, commit both. The filter set comes from `ReducedLibraryContent.xml` (`FUN_14000a770`),
+but the path construction that reads it is not decoded. The port reads it from the current
+version folder (`<base>/<current tag>/ReducedLibraryContent.xml`): the only copy observed
+in the install tree sits under the current version folder, and its shape (root
+`ReducedLibraryContent`, `Material` children with `ID` attributes, `PhysMat` appended) is
+the shape `filter_ids` parses. Aborting the chain before the commit when the filter file
+cannot be read or parsed is the port's own semantics; the decoded binary's behaviour on
+that failure is a T-MIG capture. The decoded exit-0 contract is kept (U-MIG-3) even though
+the review suggested returning a failure — a differential run decides.
+Pin: `export_filter_file_location_unconfirmed`.
+
 ## U-AL-8 — gradient conversion to the ten shader modes (§6.2, §6)
 
 Stored `gradient_type` choices are settled: the appearance store's `GradientSchema.xml`

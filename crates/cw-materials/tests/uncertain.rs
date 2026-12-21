@@ -105,7 +105,8 @@ const HISTORY_XML: &[u8] =
     b"<MaterialLibraryHistory><Current GUID=\"5.0.0\"/><Legacy ID=\"0\" GUID=\"16021701\"/></MaterialLibraryHistory>";
 
 /// A minimal [`migrator::Env`]: canned answer sets plus the observed side effects, enough to
-/// drive the texture probe, the favourites step and the history-driven dispatch.
+/// drive the texture probe, the favourites step, the state actions and the history-driven
+/// dispatch.
 struct ProbeEnv {
     existing: Vec<PathBuf>,
     stat_ok: Vec<PathBuf>,
@@ -116,6 +117,10 @@ struct ProbeEnv {
     cleared_preferred: usize,
     cleared_opened: usize,
     unloaded: Vec<PathBuf>,
+    /// Every platform action the dispatch drove, in call order.
+    actions: Vec<migrator::PlatformAction>,
+    /// Bytes returned for `ReducedLibraryContent.xml`; `None` makes the read fail.
+    filter_data: Option<Vec<u8>>,
 }
 
 impl ProbeEnv {
@@ -130,6 +135,8 @@ impl ProbeEnv {
             cleared_preferred: 0,
             cleared_opened: 0,
             unloaded: Vec::new(),
+            actions: Vec::new(),
+            filter_data: None,
         }
     }
 }
@@ -138,7 +145,16 @@ impl migrator::Env for ProbeEnv {
     fn file_exists(&mut self, path: &Path) -> bool {
         self.existing.iter().any(|p| p == path)
     }
-    fn read_file(&mut self, _path: &Path) -> std::io::Result<Vec<u8>> {
+    fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path
+            .file_name()
+            .is_some_and(|n| n == migrator::files::REDUCED)
+        {
+            return match &self.filter_data {
+                Some(data) => Ok(data.clone()),
+                None => Err(std::io::Error::other("missing filter file")),
+            };
+        }
         Ok(HISTORY_XML.to_vec())
     }
     fn log(&mut self, message: &str) {
@@ -174,7 +190,8 @@ impl migrator::Env for ProbeEnv {
     fn creatable(&mut self, _folder: &Path) -> bool {
         false
     }
-    fn platform_action(&mut self, _action: migrator::PlatformAction) -> std::io::Result<()> {
+    fn platform_action(&mut self, action: migrator::PlatformAction) -> std::io::Result<()> {
+        self.actions.push(action);
         Ok(())
     }
 }
@@ -346,4 +363,60 @@ fn local_material_records_reader_ignores_status() {
     // `Status="1"` parsed without error and is not exposed anywhere: the struct has no
     // status field. If a future differential run pins the mutation rule, this pin is the
     // place that changes.
+}
+
+/// U-MIG-6 (export chain): the filter file location is not decoded. The port reads
+/// `<base>/<current tag>/ReducedLibraryContent.xml` — the only copy observed in the
+/// install tree — and passes the parsed identifiers (plus `PhysMat`) with the library
+/// paths to the copy operation. The decoded exit-0 contract is kept even though the
+/// review suggested returning a failure. A differential run confirms the location, the
+/// operation order and the failure semantics.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn export_filter_file_location_unconfirmed() {
+    let mut env = ProbeEnv::new();
+    env.filter_data = Some(
+        b"<ReducedLibraryContent><Material ID=\"A\"/><Material ID=\"B\"/></ReducedLibraryContent>"
+            .to_vec(),
+    );
+    let argv: Vec<String> = vec![
+        "MaterialLibraryMigrator".into(),
+        "export".into(),
+        "/base".into(),
+    ];
+    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
+    let folder = Path::new("/base").join("5.0.0");
+    assert_eq!(
+        env.actions,
+        vec![
+            migrator::PlatformAction::LoadOldLibraries {
+                physical: folder.join(migrator::files::PHYSICAL),
+                base: folder.join(migrator::files::BASE),
+            },
+            migrator::PlatformAction::CreateExportLibraries {
+                physical: folder.join(migrator::files::EXPORT_PHYSICAL),
+                base: folder.join(migrator::files::EXPORT_BASE),
+            },
+            migrator::PlatformAction::CopyDefinitionsById {
+                ids: vec!["A".to_string(), "B".to_string(), "PhysMat".to_string()],
+                from: folder.clone(),
+                to: folder.clone(),
+            },
+            migrator::PlatformAction::CommitLibraries {
+                physical: folder.join(migrator::files::EXPORT_PHYSICAL),
+                base: folder.join(migrator::files::EXPORT_BASE),
+            },
+        ]
+    );
+    // Without the filter file the chain aborts before the commit; the exit code stays 0.
+    let mut env = ProbeEnv::new();
+    assert_eq!(migrator::dispatch(&argv, &probe_paths(), &mut env), 0);
+    assert_eq!(env.actions.len(), 2);
+    assert!(
+        env.logs
+            .iter()
+            .any(|l| l.starts_with("export: filter read failed:")),
+        "logs: {:?}",
+        env.logs
+    );
 }
