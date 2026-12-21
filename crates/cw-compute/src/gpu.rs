@@ -361,12 +361,17 @@ fn k_min_reduce(vals: &[f64], idx: &[f64], out_vals: &mut [f64], out_idx: &mut [
         let ia = idx[2 * i];
         if 2 * i + 1 < len {
             let b = vals[2 * i + 1];
-            if a <= b {
+            let ib = idx[2 * i + 1];
+            // Right wins only if strictly smaller, or equal with a smaller original index —
+            // exactly the CPU `pick` rule. A NaN on either side loses to the running winner
+            // (both comparisons are false), so a finite left value beats a NaN right value and
+            // a NaN left value is never displaced, matching the serial fold.
+            if b < a || (b == a && ib < ia) {
+                out_vals[i] = b;
+                out_idx[i] = ib;
+            } else {
                 out_vals[i] = a;
                 out_idx[i] = ia;
-            } else {
-                out_vals[i] = b;
-                out_idx[i] = idx[2 * i + 1];
             }
         } else {
             out_vals[i] = a;
