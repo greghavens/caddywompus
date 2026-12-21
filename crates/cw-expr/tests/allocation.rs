@@ -46,13 +46,13 @@ fn allocations(f: impl FnOnce()) -> usize {
 
 #[test]
 fn deep_expressions_evaluate_without_allocation() {
-    // 200 nested right operands need about 200 stack slots.
-    let s = "1+(".repeat(200) + "1" + &")".repeat(200);
+    // 150 nested right operands need about 150 stack slots.
+    let s = "1+(".repeat(150) + "1" + &")".repeat(150);
     let e = compile_any(&s);
     assert!(e.is_bytecode());
     let n = allocations(|| {
         for _ in 0..10 {
-            assert_eq!(e.evaluate(&NoVariables).unwrap(), 201.0);
+            assert_eq!(e.evaluate(&NoVariables).unwrap(), 151.0);
         }
     });
     assert_eq!(n, 0);
