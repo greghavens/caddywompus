@@ -184,29 +184,35 @@ impl Property {
     }
 
     /// Decode a `vec4f` value; one stored value has `None` in two channels
-    /// (`0.0 None None 1.0`), which a reader must tolerate (section 2.1).
+    /// (`0.0 None None 1.0`), which a reader must tolerate (section 2.1). The value must
+    /// hold exactly four whitespace-separated tokens; the literal `None` marks a channel
+    /// with no value, while any other token that does not parse is a malformed value and
+    /// decodes to `None` (no channels) rather than a missing channel.
     #[must_use]
     pub fn vec4f_channels(&self) -> Option<[Option<f64>; 4]> {
+        let mut tokens = self.value.split_whitespace();
         let mut out = [None; 4];
-        for (slot, token) in self.value.split_whitespace().enumerate().take(4) {
-            out[slot] = if token == "None" {
-                None
-            } else {
-                token.parse().ok()
+        for slot in out.iter_mut() {
+            let token = tokens.next()?;
+            *slot = match token {
+                "None" => None,
+                _ => Some(token.parse().ok()?),
             };
         }
-        Some(out)
+        // Exact arity: a fifth token makes the value malformed, not a wider vector.
+        tokens.next().is_none().then_some(out)
     }
 
-    /// Decode a `double3` value.
+    /// Decode a `double3` value; exactly three whitespace-separated decimals, no more.
     #[must_use]
     pub fn double3_channels(&self) -> Option<[f64; 3]> {
         let mut parts = self.value.split_whitespace();
-        Some([
+        let out = [
             parts.next()?.parse().ok()?,
             parts.next()?.parse().ok()?,
             parts.next()?.parse().ok()?,
-        ])
+        ];
+        parts.next().is_none().then_some(out)
     }
 
     /// Decode a plain decimal value (`float`, `double`, `integer`).
@@ -324,10 +330,13 @@ impl Library {
         let mut order: Vec<String> = Vec::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for asset in &self.assets {
-            if counts.insert(asset.class.clone(), 0).is_none() {
-                order.push(asset.class.clone());
+            match counts.entry(asset.class.clone()) {
+                std::collections::btree_map::Entry::Occupied(counter) => *counter.into_mut() += 1,
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    order.push(asset.class.clone());
+                    vacant.insert(1);
+                }
             }
-            *counts.get_mut(&asset.class).unwrap() += 1;
         }
         order
             .into_iter()
@@ -395,6 +404,47 @@ mod tests {
             "0.0 None None 1.0",
         );
         assert_eq!(p.vec4f_channels(), Some([Some(0.0), None, None, Some(1.0)]));
+    }
+
+    #[test]
+    fn vec4f_requires_exact_arity_and_parses_every_channel() {
+        // Too few and too many tokens are malformed, not short/long vectors.
+        let short = Property::new("x", ValueType::Vec4f, None, "0.0 None None");
+        assert_eq!(short.vec4f_channels(), None);
+        let long = Property::new("x", ValueType::Vec4f, None, "0.0 None None 1.0 2.0");
+        assert_eq!(long.vec4f_channels(), None);
+        // A malformed channel is a parse failure, distinct from the literal `None`.
+        let bad = Property::new("x", ValueType::Vec4f, None, "0.0 abc None 1.0");
+        assert_eq!(bad.vec4f_channels(), None);
+        // Empty and whitespace-only values carry no channels.
+        let empty = Property::new("x", ValueType::Vec4f, None, "");
+        assert_eq!(empty.vec4f_channels(), None);
+    }
+
+    #[test]
+    fn double3_requires_exact_arity() {
+        let ok = Property::new("x", ValueType::Double3, None, "0.1 0.2 0.3");
+        assert_eq!(ok.double3_channels(), Some([0.1, 0.2, 0.3]));
+        let long = Property::new("x", ValueType::Double3, None, "0.1 0.2 0.3 0.4");
+        assert_eq!(long.double3_channels(), None);
+        let short = Property::new("x", ValueType::Double3, None, "0.1 0.2");
+        assert_eq!(short.double3_channels(), None);
+        let bad = Property::new("x", ValueType::Double3, None, "0.1 abc 0.3");
+        assert_eq!(bad.double3_channels(), None);
+    }
+
+    #[test]
+    fn class_counts_tallies_every_asset() {
+        let mut lib = Library::new();
+        lib.push(Asset::new("Generic", "Generic-001"));
+        lib.push(Asset::new("Appearance", "Appearance-001"));
+        lib.push(Asset::new("Generic", "Generic-002"));
+        // First-appearance order with the true tallies (the counter must not reset per
+        // asset).
+        assert_eq!(
+            lib.class_counts(),
+            [("Generic".to_string(), 2), ("Appearance".to_string(), 1)]
+        );
     }
 
     #[test]
