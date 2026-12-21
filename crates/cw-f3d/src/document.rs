@@ -1059,7 +1059,8 @@ const BODY_HEADER_PREFIX: usize = 4096;
 /// The rule [`F3dDocument::preview`] uses: the application's own patterns, small size.
 ///
 /// The desktop shell uses other patterns ([`PreviewPatterns::Shell`]), and which size it asks
-/// for is not confirmed; only small previews occur in saved documents.
+/// for is not confirmed; saved documents hold both a small and a big preview (see item 4 of
+/// `UNCERTAIN.md`).
 pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
     (PreviewPatterns::InApp, PreviewSize::Small);
 

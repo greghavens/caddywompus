@@ -859,6 +859,19 @@ mod tests {
         assert!(Png::parse(&bad).is_err());
     }
 
+    /// A freshly encoded preview carries the same chunk pair as a stored one: `IHDR`, the
+    /// constant `eXIf` and `oFFs` chunks, `IDAT`, `IEND`. The encoder once omitted the two
+    /// 2707 chunks, so its previews differed in layout from every stored preview.
+    #[test]
+    fn write_png_carries_the_pair() {
+        let png = write_png(ImageHeader::rgba8(PREVIEW_SIZE, PREVIEW_SIZE), &[7; 16]);
+        let parsed = Png::parse(&png).unwrap();
+        let kinds: Vec<[u8; 4]> = parsed.chunks().iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [*b"IHDR", *b"eXIf", *b"oFFs", *b"IDAT", *b"IEND"]);
+        assert_eq!(parsed.chunks()[1].data, PREVIEW_EXIF);
+        assert_eq!(parsed.chunks()[2].data, PREVIEW_OFFSETS);
+    }
+
     /// A PNG with the given `IHDR` and image data, with valid chunk CRCs.
     fn png_with(header: ImageHeader, z: &[u8]) -> Vec<u8> {
         write_png(header, z)
