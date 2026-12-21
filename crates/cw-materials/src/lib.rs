@@ -18,6 +18,7 @@ pub mod checksum;
 pub mod document;
 pub mod error;
 pub mod model;
+pub mod physical;
 pub mod schema;
 pub mod spd;
 pub mod xmlmini;

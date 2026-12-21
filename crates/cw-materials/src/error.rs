@@ -58,6 +58,8 @@ pub enum MaterialsError {
     },
     /// An atom-encoded document is missing a part the grammar requires.
     MalformedDocument(String),
+    /// A JSON document (ATF physical-material extension data, section 7.3) is malformed.
+    Json(String),
     /// A link names an asset that is not in this library (kept by the reader, reported).
     UnresolvedLink(String),
     /// An `.adsklib` ZIP layout problem (section 7.4).
@@ -118,6 +120,7 @@ impl fmt::Display for MaterialsError {
                 )
             }
             Self::MalformedDocument(msg) => write!(f, "malformed SPD document: {msg}"),
+            Self::Json(msg) => write!(f, "malformed JSON document: {msg}"),
             Self::UnresolvedLink(link) => write!(f, "unresolved link {link}"),
             Self::AdskLib(msg) => write!(f, "adsklib error: {msg}"),
             Self::XmlCar(msg) => write!(f, "XML side-car error: {msg}"),
