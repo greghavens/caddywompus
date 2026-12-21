@@ -732,4 +732,136 @@ mod tests {
         });
         assert!(!multiline.is2d());
     }
+
+    fn curve(kind: CurveKind, geometry: CurveGeometry) -> SketchCurve {
+        SketchCurve {
+            id: 0,
+            name: None,
+            kind,
+            curve: geometry,
+            is_fixed: false,
+            is_reference: false,
+            is_construction: false,
+            is_visible: true,
+            is_projected: false,
+            point_refs: Vec::new(),
+        }
+    }
+
+    fn ellipse_at(center: Point3, normal: Vector3, major_axis: Vector3) -> CurveGeometry {
+        CurveGeometry::Ellipse(
+            Ellipse3D::create(center, normal, major_axis, 3.0, 2.0).expect("valid ellipse"),
+        )
+    }
+
+    fn elliptical_arc_at(center: Point3, normal: Vector3, major_axis: Vector3) -> CurveGeometry {
+        CurveGeometry::EllipticalArc(
+            EllipticalArc3D::create(
+                center,
+                normal,
+                major_axis,
+                3.0,
+                2.0,
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            )
+            .expect("valid elliptical arc"),
+        )
+    }
+
+    fn conic_at(points: [Point3; 3]) -> CurveGeometry {
+        // The §22.5 rational quadratic form: weights 1, ρ/(1−ρ), 1 with ρ = 0.5 and clamped
+        // knots repeating each endpoint three times.
+        let rho = 0.5;
+        CurveGeometry::Conic {
+            nurbs: NurbsCurve3::create_rational(
+                &points,
+                2,
+                &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                &[1.0, rho / (1.0 - rho), 1.0],
+                false,
+            )
+            .expect("valid rational quadratic"),
+            rho,
+            control_points: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn ellipse_is2d_requires_planar_centre_and_z_normal() {
+        // In-plane ellipse about a centre at z = 0: 2D.
+        assert!(
+            curve(
+                CurveKind::Ellipse,
+                ellipse_at(Point3::ORIGIN, Vector3::Z, Vector3::X)
+            )
+            .is2d()
+        );
+        // A centre above the plane is not 2D even with a +Z normal.
+        assert!(
+            !curve(
+                CurveKind::Ellipse,
+                ellipse_at(Point3::new(0.0, 0.0, 1.0), Vector3::Z, Vector3::X)
+            )
+            .is2d()
+        );
+        // A tilted normal about a centre at z = 0 is not 2D (the centre test alone is not
+        // enough — same rule as circles and arcs).
+        assert!(
+            !curve(
+                CurveKind::Ellipse,
+                ellipse_at(
+                    Point3::ORIGIN,
+                    Vector3::new(1.0, 1.0, 0.0).normalized(),
+                    Vector3::new(-1.0, 1.0, 0.0).normalized(),
+                )
+            )
+            .is2d()
+        );
+    }
+
+    #[test]
+    fn elliptical_arc_is2d_requires_planar_centre_and_z_normal() {
+        assert!(
+            curve(
+                CurveKind::EllipticalArc,
+                elliptical_arc_at(Point3::ORIGIN, Vector3::Z, Vector3::X)
+            )
+            .is2d()
+        );
+        assert!(
+            !curve(
+                CurveKind::EllipticalArc,
+                elliptical_arc_at(Point3::new(0.0, 0.0, 1.0), Vector3::Z, Vector3::X)
+            )
+            .is2d()
+        );
+        assert!(
+            !curve(
+                CurveKind::EllipticalArc,
+                elliptical_arc_at(
+                    Point3::ORIGIN,
+                    Vector3::new(1.0, 1.0, 0.0).normalized(),
+                    Vector3::new(-1.0, 1.0, 0.0).normalized(),
+                )
+            )
+            .is2d()
+        );
+    }
+
+    #[test]
+    fn conic_is2d_tests_its_defining_points() {
+        // A conic tests its three defining points (registered choice — UNCERTAIN): all at
+        // z = 0 is 2D; any defining point off the plane is not.
+        let planar = [
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 3.0, 0.0),
+            Point3::new(5.0, 1.0, 0.0),
+        ];
+        assert!(curve(CurveKind::Conic, conic_at(planar)).is2d());
+        let lifted = [planar[0], planar[1], Point3::new(5.0, 1.0, 1.0)];
+        assert!(!curve(CurveKind::Conic, conic_at(lifted)).is2d());
+        let lifted_start = [Point3::new(1.0, 1.0, 1.0), planar[1], planar[2]];
+        assert!(!curve(CurveKind::Conic, conic_at(lifted_start)).is2d());
+    }
 }

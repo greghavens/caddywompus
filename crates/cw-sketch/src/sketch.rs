@@ -2160,4 +2160,207 @@ mod tests {
         ));
         assert!(s.constraints().is_empty());
     }
+
+    use cw_geom::{Ellipse3D, EllipticalArc3D};
+
+    fn push_ellipse(s: &mut Sketch, centre: Point3) -> EntityId {
+        let el =
+            Ellipse3D::create(centre, Vector3::Z, Vector3::X, 3.0, 2.0).expect("valid ellipse");
+        s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(el), Vec::new())
+    }
+
+    fn push_elliptical_arc(s: &mut Sketch, centre: Point3) -> EntityId {
+        let ea = EllipticalArc3D::create(
+            centre,
+            Vector3::Z,
+            Vector3::X,
+            3.0,
+            2.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("valid elliptical arc");
+        s.push_curve(
+            CurveKind::EllipticalArc,
+            CurveGeometry::EllipticalArc(ea),
+            Vec::new(),
+        )
+    }
+
+    /// The §22.1 conic: start A=(1,1), apex T=(2,3), end B=(5,1), ρ = 0.5.
+    fn push_conic(s: &mut Sketch) -> EntityId {
+        let pts = [
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(2.0, 3.0, 0.0),
+            Point3::new(5.0, 1.0, 0.0),
+        ];
+        s.push_curve(
+            CurveKind::Conic,
+            CurveGeometry::Conic {
+                nurbs: conic_nurbs(pts[0], pts[1], pts[2], 0.5),
+                rho: 0.5,
+                control_points: pts.to_vec(),
+            },
+            Vec::new(),
+        )
+    }
+
+    fn curve_of(s: &Sketch, id: EntityId) -> &SketchCurve {
+        match s.entity_by_id(id).expect("entity") {
+            SketchEntity::Curve(c) => c,
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn y_axis() -> MirrorLineArg {
+        MirrorLineArg::Projected {
+            point: Point3::ORIGIN,
+            direction: Vector3::Y,
+        }
+    }
+
+    #[test]
+    fn split_new_kinds_is_a_no_op() {
+        // Ellipses, elliptical arcs and conics grow the closed/divergence arm of split: an
+        // empty collection, no new entities and no constraints (§7.2 closed-curve rule).
+        let mut s = sketch();
+        let ids = [
+            push_ellipse(&mut s, Point3::ORIGIN),
+            push_elliptical_arc(&mut s, Point3::new(1.0, 0.0, 0.0)),
+            push_conic(&mut s),
+        ];
+        let before = s.entity_count();
+        for id in ids {
+            assert_eq!(
+                s.split(id, Point3::new(1.0, 1.0, 0.0), true).unwrap(),
+                Vec::<EntityId>::new()
+            );
+        }
+        assert_eq!(s.entity_count(), before);
+        assert!(s.constraints().is_empty());
+    }
+
+    #[test]
+    fn trim_new_kinds_deletes_original_and_returns_empty() {
+        // Registered divergence (trim case d): the original is deleted per the spec and the
+        // crate returns no replacement curves.
+        let mut s = sketch();
+        let ids = [
+            push_ellipse(&mut s, Point3::ORIGIN),
+            push_elliptical_arc(&mut s, Point3::new(1.0, 0.0, 0.0)),
+            push_conic(&mut s),
+        ];
+        for id in ids {
+            assert_eq!(
+                s.trim(id, Point3::new(1.0, 1.0, 0.0), true).unwrap(),
+                Vec::<EntityId>::new()
+            );
+            assert!(s.entity_by_id(id).is_none());
+        }
+    }
+
+    #[test]
+    fn mirror_ellipse_and_elliptical_arc_reflect_the_geometry() {
+        let mut s = sketch();
+        let el = push_ellipse(&mut s, Point3::new(1.0, 0.0, 0.0));
+        let ea = push_elliptical_arc(&mut s, Point3::new(1.0, 2.0, 0.0));
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(el), MirrorInput::Entity(ea)],
+                Some(y_axis()),
+            )
+            .unwrap();
+        // Two direct mirrors, then one auxiliary point each (the mirrored centres).
+        assert_eq!(out.len(), 4);
+        match &curve_of(&s, out[0]).curve {
+            CurveGeometry::Ellipse(e) => {
+                assert_eq!(e.center(), Point3::new(-1.0, 0.0, 0.0));
+                assert!((e.major_radius() - 3.0).abs() < 1e-12);
+                assert!((e.minor_radius() - 2.0).abs() < 1e-12);
+                // The reflected normal stays ±Z (the mirror flips its sign, not its plane).
+                assert!(e.normal().x.abs() < 1e-12 && e.normal().y.abs() < 1e-12);
+            }
+            other => panic!("expected an ellipse, got {other:?}"),
+        }
+        match &curve_of(&s, out[1]).curve {
+            CurveGeometry::EllipticalArc(ea2) => {
+                assert_eq!(ea2.center(), Point3::new(-1.0, 2.0, 0.0));
+                assert!((ea2.major_radius() - 3.0).abs() < 1e-12);
+            }
+            other => panic!("expected an elliptical arc, got {other:?}"),
+        }
+        // Auxiliary points: the mirrored centres, grouped per source in input order (U-88).
+        let expected_aux = [Point3::new(-1.0, 0.0, 0.0), Point3::new(-1.0, 2.0, 0.0)];
+        for (i, expected) in expected_aux.into_iter().enumerate() {
+            match s.entity_by_id(out[2 + i]).expect("auxiliary") {
+                SketchEntity::Point(p) => assert_eq!(p.point, expected),
+                _ => panic!("auxiliary must be a point"),
+            }
+        }
+        // One Symmetry constraint per source, original → mirror.
+        assert_eq!(s.constraints().len(), 2);
+        assert!(matches!(
+            s.constraints()[0],
+            GeometricConstraint::Symmetry { first, second }
+                if first == el && second == out[0]
+        ));
+        assert!(matches!(
+            s.constraints()[1],
+            GeometricConstraint::Symmetry { first, second }
+                if first == ea && second == out[1]
+        ));
+    }
+
+    #[test]
+    fn mirror_conic_rebuilds_from_reflected_defining_points() {
+        let mut s = sketch();
+        let conic_id = push_conic(&mut s);
+        let out = s
+            .mirror(&[MirrorInput::Entity(conic_id)], Some(y_axis()))
+            .unwrap();
+        // The mirror plus three auxiliary points — the reflected defining points.
+        assert_eq!(out.len(), 4);
+        match &curve_of(&s, out[0]).curve {
+            CurveGeometry::Conic {
+                nurbs,
+                rho,
+                control_points,
+            } => {
+                assert_eq!(*rho, 0.5);
+                assert_eq!(
+                    control_points,
+                    &vec![
+                        Point3::new(-1.0, 1.0, 0.0),
+                        Point3::new(-2.0, 3.0, 0.0),
+                        Point3::new(-5.0, 1.0, 0.0),
+                    ]
+                );
+                // The §22.5 rational quadratic form is preserved: ρ = 0.5 gives the weight
+                // ρ/(1−ρ) = 1 and the clamped knots repeat each endpoint three times.
+                assert_eq!(nurbs.degree(), 2);
+                assert_eq!(nurbs.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+                assert_eq!(nurbs.knots(), &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+            }
+            other => panic!("expected a conic, got {other:?}"),
+        }
+        for (i, expected) in [
+            Point3::new(-1.0, 1.0, 0.0),
+            Point3::new(-2.0, 3.0, 0.0),
+            Point3::new(-5.0, 1.0, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match s.entity_by_id(out[1 + i]).expect("auxiliary") {
+                SketchEntity::Point(p) => assert_eq!(p.point, expected),
+                _ => panic!("auxiliary must be a point"),
+            }
+        }
+        assert_eq!(s.constraints().len(), 1);
+        assert!(matches!(
+            s.constraints()[0],
+            GeometricConstraint::Symmetry { first, second }
+                if first == conic_id && second == out[0]
+        ));
+    }
 }
