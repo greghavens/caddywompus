@@ -725,6 +725,149 @@ fn overlapping_holes_are_reported() {
 }
 
 #[test]
+fn tessellation_refines_to_catch_a_near_tangent_hole() {
+    // A unit circular hole in a square of half-width 0.997 whose outward
+    // normals sit halfway between the directions of a fixed 32-sample
+    // tessellation (the seam is at angle 0, so samples run at multiples of
+    // 11.25 deg and the normals at 5.625 deg + k*90 deg). Every fixed-
+    // resolution sample projects to at most cos(pi/32) ~= 0.99518 and stays
+    // inside, while the true circle reaches 1.0 and crosses all four sides.
+    // The error-bounded tessellation must refine near the ambiguous
+    // separations and report the hole outside the outer loop.
+    let half = 0.997;
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let hole = topo.add_loop(face).unwrap();
+    // The square: corners at the intersections of adjacent half-planes with
+    // normals 5.625 deg + k*90 deg, i.e. at radius half*sqrt(2) and angle
+    // 50.625 deg + k*90 deg, counter-clockwise seen from +z.
+    let corner_r = half * std::f64::consts::SQRT_2;
+    let mut corners = Vec::new();
+    let mut verts = Vec::new();
+    for k in 0..4u32 {
+        let ang = (50.625 + 90.0 * f64::from(k)).to_radians();
+        let corner = p3(corner_r * ang.cos(), corner_r * ang.sin(), 0.0);
+        let v = topo.add_vertex(corner);
+        corners.push(corner);
+        verts.push(v);
+    }
+    for i in 0..4usize {
+        let j = (i + 1) % 4;
+        let e = topo
+            .add_edge(line(corners[i], corners[j]), verts[i], verts[j])
+            .unwrap();
+        topo.add_coedge(e, outer, true).unwrap();
+    }
+    // The hole: one backward co-edge on a unit circle with its seam at
+    // (1, 0, 0), wound clockwise.
+    let hv = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let circle = Curve3D::Circle(
+        Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+    );
+    let he = topo.add_edge(circle, hv, hv).unwrap();
+    topo.add_coedge(he, hole, false).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::InnerLoopOutsideOuter {
+            inner: hole.index(),
+            outer: outer.index(),
+        }),
+        "the near-tangent hole crosses the square: {problems:?}"
+    );
+}
+
+#[test]
+fn inner_simplicity_is_checked_without_an_outer_area() {
+    // A face whose outer loop projects to zero area (two co-edges on one
+    // collapsed stand-in edge: the loop is a single point) must not skip the
+    // inner loops' simplicity check — a bowtie hole is still a bowtie.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let inner = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let de = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
+        .unwrap();
+    topo.add_coedge(de, outer, true).unwrap();
+    topo.add_coedge(de, outer, false).unwrap();
+    // The inner loop: the bowtie from the self-intersection fixture.
+    let a = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(2.0, 0.0, 0.0));
+    let c = topo.add_vertex(p3(0.0, 2.0, 0.0));
+    let d = topo.add_vertex(p3(2.0, 2.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), a, b)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(2.0, 0.0, 0.0), p3(0.0, 2.0, 0.0)), b, c)
+        .unwrap();
+    let e2 = topo
+        .add_edge(line(p3(0.0, 2.0, 0.0), p3(2.0, 2.0, 0.0)), c, d)
+        .unwrap();
+    let e3 = topo
+        .add_edge(line(p3(2.0, 2.0, 0.0), p3(0.0, 0.0, 0.0)), d, a)
+        .unwrap();
+    topo.add_coedge(e0, inner, true).unwrap();
+    topo.add_coedge(e1, inner, true).unwrap();
+    topo.add_coedge(e2, inner, true).unwrap();
+    topo.add_coedge(e3, inner, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::SelfIntersectingLoop {
+            index: inner.index()
+        }),
+        "inner simplicity must not depend on the outer projection: {problems:?}"
+    );
+}
+
+#[test]
+fn hole_overlap_is_checked_without_an_outer_area() {
+    // The same zero-area outer projection must not skip the hole-hole pass:
+    // two overlapping circular holes are reported even when the outer loop
+    // is degenerate.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let hole_a = topo.add_loop(face).unwrap();
+    let hole_b = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let de = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
+        .unwrap();
+    topo.add_coedge(de, outer, true).unwrap();
+    topo.add_coedge(de, outer, false).unwrap();
+    // Two unit circles centred at (+-0.75, 0): their discs overlap.
+    for cx in [0.75, -0.75] {
+        let hv = topo.add_vertex(p3(cx + 1.0, 0.0, 0.0));
+        let circle = Curve3D::Circle(
+            Circle3D::create_by_center(p3(cx, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+        );
+        let e = topo.add_edge(circle, hv, hv).unwrap();
+        let loop_id = if cx > 0.0 { hole_a } else { hole_b };
+        topo.add_coedge(e, loop_id, false).unwrap();
+    }
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::HolesIntersecting {
+            first: hole_a.index(),
+            second: hole_b.index(),
+        }),
+        "hole-hole overlap must not depend on the outer projection: {problems:?}"
+    );
+}
+
+#[test]
 fn infinite_line_edge_is_rejected() {
     // an infinite line is unbounded curve geometry: valid edge curves are
     // arc, circle, ellipse, elliptical arc, line and NURBS (the body

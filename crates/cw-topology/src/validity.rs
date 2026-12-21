@@ -27,10 +27,10 @@
 //!   from each other. The winding direction of an inner loop is not a rule:
 //!   the kernel derives a hole's orientation from the face and validates
 //!   containment alone, so a hole wound like its outer loop is valid.
-//!   Boundaries are sampled from the edge curves
-//!   (a fixed-resolution tessellation for curved edges); the containment
-//!   rules need p-curves on non-planar faces and are skipped there (deferred
-//!   to the construction round).
+//!   Boundaries are sampled from the edge curves with an error-bounded
+//!   adaptive tessellation (curved edges); the containment rules need
+//!   p-curves on non-planar faces and are skipped there (deferred to the
+//!   construction round).
 //! - **Shells**: a shell marked closed must have no boundary edge (an edge
 //!   with a single co-edge reachable from its faces), `SHEET_NOT_CLOSED`.
 
@@ -787,9 +787,9 @@ fn check_repeated_edges(
 /// Planar containment and simplicity of a face's loops, plus boundary
 /// self-intersection and hole-hole intersection. Every loop (outer and
 /// inner) is checked against itself; every pair of inner loops against each
-/// other. The containment checks need a non-degenerate outer projection;
-/// the self-intersection checks do not. The winding direction of an inner
-/// loop is not checked: containment alone is the rule.
+/// other — neither depends on the outer projection. Only the containment
+/// check needs a non-degenerate outer polygon to test against. The winding
+/// direction of an inner loop is not checked: containment alone is the rule.
 fn check_planar_loops(
     topo: &Topology,
     plane: &cw_geom::Plane,
@@ -805,10 +805,10 @@ fn check_planar_loops(
             index: outer.index(),
         });
     }
-    let outer_area = planar::signed_area(&outer_points);
-    if outer_area.abs() < AREA_EPS {
-        return; // degenerate projection; nothing to check
-    }
+    // A degenerate outer projection cannot answer containment, but it does
+    // not excuse the inner loops' own checks: their simplicity and the
+    // hole-hole disjointness are checked regardless.
+    let outer_usable = planar::signed_area(&outer_points).abs() >= AREA_EPS;
     let mut inner_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
     for &inner in &loops[1..] {
         let inner_points = loop_points(topo, inner, plane);
@@ -817,7 +817,7 @@ fn check_planar_loops(
                 index: inner.index(),
             });
         }
-        if !loop_inside_outer(&outer_points, &inner_points) {
+        if outer_usable && !loop_inside_outer(&outer_points, &inner_points) {
             problems.push(TopologyError::InnerLoopOutsideOuter {
                 inner: inner.index(),
                 outer: outer.index(),
@@ -868,8 +868,8 @@ fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
 /// at the same vertex; a curved edge therefore contributes only the interior
 /// samples between its junctions. Straight, unbounded, degenerate or
 /// unevaluable edges contribute their single junction vertex. The
-/// tessellation is a fixed-resolution structural approximation: exact
-/// trimmed-curve evaluation is deferred.
+/// tessellation is an error-bounded adaptive approximation of the curve;
+/// exact trimmed-curve evaluation is deferred.
 fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<planar::Pt> {
     let mut points = Vec::new();
     if let Some(loop_) = topo.loop_(id) {
@@ -898,20 +898,40 @@ fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<plana
     points
 }
 
-/// Chord segments per tessellated curved edge. A fixed, generous resolution
-/// for the structural checks; see [`loop_points`].
-const TESSELLATION_SEGMENTS: usize = 32;
+/// Maximum chord deviation of the adaptive tessellation, as a 3D distance:
+/// a parameter sub-interval becomes a leaf when the curve's midpoint lies at
+/// most this far from the sub-interval's chord. The bound is tied to the
+/// tolerance the validity checks act at: `Tolerance::GLOBAL.equal_point`
+/// (1e-10) is the scale at which points count as coincident, and resolving
+/// boundaries a thousand times finer than that scale keeps every
+/// projection-rule decision stable at the tolerances the checks use, while
+/// keeping the sample count low — the simplicity check is quadratic in it.
+const TESSELLATION_TOLERANCE: f64 = 1e-7;
+
+/// Safety valves on the subdivision, both documented fallbacks that sane
+/// curves never reach (the deviation criterion binds first): a depth cap at
+/// the parameter-resolution limit of bisection, and a work budget. On either
+/// trigger the current chord is accepted.
+const TESSELLATION_MAX_DEPTH: u32 = 64;
+const TESSELLATION_MAX_SUBDIVISIONS: usize = 1 << 18;
 
 /// The edge's curve tessellated into interior chord points on the plane, in
 /// traversal order, excluding both junctions: the caller emits each junction
 /// once from the topology vertex. Returns `None` when the edge is not a
 /// curved type, is degenerate (a pole's curve is a stand-in), its parameter
-/// range is unbounded, or evaluation fails — the caller then contributes
-/// only the junction vertex. Bounded and periodic curves sample the same
-/// interior parameter fractions (`TESSELLATION_SEGMENTS - 1` points); for a
-/// bounded edge the chords run junction → first interior → … → last interior
-/// → the next co-edge's junction, and for a periodic edge the closing chord
-/// runs from the last interior sample back to the start junction.
+/// range is unbounded, or any evaluation fails or is non-finite — the caller
+/// then contributes only the junction vertex.
+///
+/// The tessellation is adaptive: each parameter sub-interval is bisected
+/// until the curve deviates from its chord by at most
+/// [`TESSELLATION_TOLERANCE`], so the sampled boundary approximates the
+/// curve to a bounded 3D error instead of a fixed sample count. Closed and
+/// periodic curves need no special case: their root chord joins a point to
+/// itself, the deviation test rejects it, and bisection splits the period.
+/// For a bounded edge the chords run junction → first interior → … → last
+/// interior → the next co-edge's junction, and for a periodic edge the
+/// closing chord runs from the last interior sample back to the start
+/// junction. Exact trimmed-curve evaluation is deferred.
 fn tessellate_edge(
     edge: &crate::entities::Edge,
     forward: bool,
@@ -932,19 +952,81 @@ fn tessellate_edge(
     if !range.is_bounded() {
         return None;
     }
-    let span = range.end - range.start;
-    let mut sampled = Vec::with_capacity(TESSELLATION_SEGMENTS);
-    for i in 1..TESSELLATION_SEGMENTS {
-        let t = range.start + span * (i as f64) / (TESSELLATION_SEGMENTS as f64);
-        let Ok(point) = edge.curve.point_at(t) else {
-            return None;
-        };
-        sampled.push(planar::project(plane, point));
+    let pa = edge.curve.point_at(range.start).ok()?;
+    let pb = edge.curve.point_at(range.end).ok()?;
+    if !point_is_finite(pa) || !point_is_finite(pb) {
+        return None;
     }
+    let mut sampled = Vec::new();
+    let mut budget = TESSELLATION_MAX_SUBDIVISIONS;
+    tessellate_interval(
+        &edge.curve,
+        range.start,
+        pa,
+        range.end,
+        pb,
+        0,
+        plane,
+        &mut sampled,
+        &mut budget,
+    );
     if !forward {
         sampled.reverse();
     }
     Some(sampled)
+}
+
+/// Bisects `[ta, tb]` (with the curve points at its ends) until the curve
+/// deviates from the chord by at most [`TESSELLATION_TOLERANCE`], pushing
+/// each leaf's midpoint as an interior sample, in parameter order. Returns
+/// `false` when an evaluation fails or is non-finite, aborting the whole
+/// edge's tessellation (the caller then contributes only the junction
+/// vertex). The depth and budget valves accept the chord when they bind.
+#[allow(clippy::too_many_arguments)] // one refinement context, passed through by value
+fn tessellate_interval(
+    curve: &Curve3D,
+    ta: f64,
+    pa: cw_math::Point3,
+    tb: f64,
+    pb: cw_math::Point3,
+    depth: u32,
+    plane: &cw_geom::Plane,
+    out: &mut Vec<planar::Pt>,
+    budget: &mut usize,
+) -> bool {
+    let tm = (ta + tb) / 2.0;
+    let Ok(pm) = curve.point_at(tm) else {
+        return false;
+    };
+    if !point_is_finite(pm) {
+        return false;
+    }
+    *budget = budget.saturating_sub(1);
+    let dev2 = chord_deviation_squared(pa, pb, pm);
+    if depth >= TESSELLATION_MAX_DEPTH
+        || *budget == 0
+        || dev2 <= TESSELLATION_TOLERANCE * TESSELLATION_TOLERANCE
+    {
+        out.push(planar::project(plane, pm));
+        return true;
+    }
+    tessellate_interval(curve, ta, pa, tm, pm, depth + 1, plane, out, budget)
+        && tessellate_interval(curve, tm, pm, tb, pb, depth + 1, plane, out, budget)
+}
+
+/// Squared distance from `p` to the line through `a`–`b`: the curve's
+/// deviation from the sub-interval's chord. A zero-length chord (the root of
+/// a closed curve) falls back to the distance from `a`, which rejects it and
+/// lets bisection split the period.
+fn chord_deviation_squared(a: cw_math::Point3, b: cw_math::Point3, p: cw_math::Point3) -> f64 {
+    let ab = b - a;
+    let ap = p - a;
+    let len2 = ab.dot(ab);
+    if len2 <= 0.0 {
+        return ap.dot(ap);
+    }
+    let proj = ap.dot(ab);
+    (ap.dot(ap) - proj * proj / len2).max(0.0)
 }
 
 /// Shells marked closed must have no boundary edge reachable from their faces.
