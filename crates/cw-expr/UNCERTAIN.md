@@ -15,7 +15,8 @@ and each has a test in `tests/uncertain.rs` marked
 3. **Comma** is neither an argument separator nor a decimal separator (syntax error).
    `policy::COMMA_ACCEPTED`; test `comma_is_rejected`.
 4. **Percent sign versus modulo.** `%` right after a number with no operand after it is the
-   percent unit (`50%`, `50% + 1`); otherwise it is the modulo operator.
+   percent unit (`50%`, `50% + 1`); otherwise it is the modulo operator. A signed operand
+   does not count, so `7 % -3` is `7% - 3`, not a modulo by -3 (write `7 % (-3)`).
    `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
 5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
    text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
@@ -121,10 +122,13 @@ and each has a test in `tests/uncertain.rs` marked
 
 ## Parameters
 
-31. **Bare numbers in a parameter** are read in the parameter's own unit, not the document's
-    default unit of that type. The documented setter behavior names the document default,
-    while the add call suggests the given unit; this follows the latter.
-    `policy::parameter_bare_number_unit`; test
+31. **Bare numbers in a parameter.** Documented: creation reads them in the given unit and
+    stores the standardized text (`"5"` in inches is stored as `5 in`); an edit reads them in
+    the document's default unit of the parameter's unit type. Unconfirmed: the documented
+    creation path standardizes with the document length unit when the unit string is empty,
+    while here a unitless parameter reads bare numbers as plain numbers; and a unit type with
+    no document default (a speed is built from the length and time defaults, a percentage or
+    currency keeps the parameter's own unit). `policy::edited_bare_number_unit`; test
     `parameter_bare_number_unit`.
 32. **Expression written by the value setter**: the value in the parameter's unit with the
     shortest text that reads back exactly, a space and the canonical unit (`1 in`, `5 / s`,

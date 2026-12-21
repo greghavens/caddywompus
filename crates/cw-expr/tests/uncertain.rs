@@ -46,6 +46,9 @@ fn percent_sign_versus_modulo() {
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
     close(ev("50% + 1", "%").unwrap(), 0.51);
+    // "7 % -3" is 7 percent minus 3 percent here (0.04), not 7 modulo -3 (1).
+    close(ev("7 % -3", "%").unwrap(), 0.04);
+    assert_eq!(ev("7 % (-3)", "").unwrap(), 1.0);
 }
 
 #[test]
@@ -226,10 +229,18 @@ fn standardized_layout() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn parameter_bare_number_unit() {
-    // UserParameters.add("a", "5", "in") in a mm document: 5 in here (12.7 cm), not 5 mm.
+    // UserParameters.add("a", "5", "in") in a mm document: 5 in here (12.7 cm), stored as
+    // "5 in"; then a.expression = "5": 5 mm. UserParameters.add("n", "5", ""): a unitless 5
+    // here (the documented standardization with the document length unit would make it 5 mm).
     let mut t = ParameterTable::new(mm());
     let id = t.add("a", "5", "in", "").unwrap();
     close(t.value(id).unwrap(), 12.7);
+    assert_eq!(t.get(id).unwrap().expression(), "5 in");
+    t.set_expression(id, "5").unwrap();
+    close(t.value(id).unwrap(), 0.5);
+    let n = t.add("n", "5", "", "").unwrap();
+    assert_eq!(t.value(n).unwrap(), 5.0);
+    assert_eq!(t.get(n).unwrap().expression(), "5");
 }
 
 #[test]
