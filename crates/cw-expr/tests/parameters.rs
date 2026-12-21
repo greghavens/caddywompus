@@ -348,3 +348,110 @@ fn variable_exponent_guard() {
         ErrorKind::UnitsDontEval
     );
 }
+
+#[test]
+fn creation_reads_bare_numbers_in_the_unit_and_edits_in_the_document_unit() {
+    // mm document. Creating "5" in inches stores the standardized `5 in` (12.7 cm).
+    let mut t = table();
+    let w = t.add("width", "5", "in", "").unwrap();
+    assert_eq!(t.get(w).unwrap().expression(), "5 in");
+    close(t.value(w).unwrap(), 12.7);
+    let h = t.add("h", "2 * 3 + width", "in", "").unwrap();
+    assert_eq!(t.get(h).unwrap().expression(), "2 in * 3 + width");
+    close(t.value(h).unwrap(), 6.0 * 2.54 + 12.7);
+    // Editing reads a bare number in the document's length unit: 5 mm.
+    t.set_expression(w, "5").unwrap();
+    assert_eq!(t.get(w).unwrap().expression(), "5");
+    close(t.value(w).unwrap(), 0.5);
+    close(t.value(h).unwrap(), 6.0 * 2.54 + 0.5);
+    // Explicit units still win.
+    t.set_expression(w, "1 in").unwrap();
+    close(t.value(w).unwrap(), 2.54);
+    // Angles edit in the document's angle unit (degrees), unitless parameters stay unitless.
+    let a = t.add("a", "1", "rad", "").unwrap();
+    close(t.value(a).unwrap(), 1.0);
+    t.set_expression(a, "90").unwrap();
+    close(t.value(a).unwrap(), core::f64::consts::FRAC_PI_2);
+    let n = t.add("n", "3", "", "").unwrap();
+    t.set_expression(n, "4").unwrap();
+    assert_eq!(t.value(n).unwrap(), 4.0);
+    // An area edits in the square of the document's length unit.
+    let s = t.add("s", "1", "cm^2", "").unwrap();
+    t.set_expression(s, "100").unwrap();
+    close(t.value(s).unwrap(), 1.0);
+    // A later full recompute keeps each expression's meaning.
+    assert_eq!(t.recompute_all(), 0);
+    close(t.value(w).unwrap(), 2.54);
+    close(t.value(a).unwrap(), core::f64::consts::FRAC_PI_2);
+}
+
+#[test]
+fn api_codes_of_parameter_failures() {
+    let mut t = table();
+    // Creation fails with a bad API call (3) for an expression that does not evaluate.
+    let e = t.add("bad", "1 / 0", "", "").unwrap_err();
+    assert_eq!(e.add_api_code(), 3);
+    assert_eq!(t.id_by_name("bad"), None);
+    // A direct self reference is a cyclic reference (200) like an indirect one.
+    let w = t.add("w", "1", "mm", "").unwrap();
+    let e = t.set_expression(w, "w + 1").unwrap_err();
+    assert_eq!(expr_err(Err::<(), _>(e.clone())), ErrorKind::SameVariableUsed);
+    assert_eq!(e.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
+    // Other expression errors are expression errors (6).
+    let e = t.set_expression(w, "1 kg").unwrap_err();
+    assert_eq!(e.api_code(), 6);
+}
+
+#[test]
+fn repeated_edits_of_one_parameter_apply_in_order() {
+    let mut t = table();
+    let w = t.add("w", "1", "mm", "").unwrap();
+    let d = t.add("d", "w * 2", "mm", "").unwrap();
+    // An invalid edit is not hidden by a later edit of the same parameter.
+    let e = t.modify(&[
+        (w, ParameterEdit::Expression("1 / 0".into())),
+        (w, ParameterEdit::Expression("2".into())),
+    ]);
+    assert!(e.is_err());
+    assert_eq!(t.get(w).unwrap().expression(), "1 mm");
+    // Neither is an intermediate cycle.
+    let e = t
+        .modify(&[
+            (w, ParameterEdit::Expression("d".into())),
+            (w, ParameterEdit::Expression("3".into())),
+        ])
+        .unwrap_err();
+    assert_eq!(e.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
+    assert_eq!(t.get(w).unwrap().expression(), "1 mm");
+    close(t.value(d).unwrap(), 0.2);
+    // Valid repeated edits: the last one stays, and the others in the batch apply too.
+    t.modify(&[
+        (w, ParameterEdit::Expression("3".into())),
+        (d, ParameterEdit::Expression("w * 3".into())),
+        (w, ParameterEdit::Value(0.4)),
+    ])
+    .unwrap();
+    assert_eq!(t.get(w).unwrap().expression(), "4 mm");
+    close(t.value(d).unwrap(), 1.2);
+}
+
+#[test]
+fn batches_with_text_parameters() {
+    let mut t = table();
+    let label = t.add("label", "'a'", "Text", "").unwrap();
+    let k = t.add("k", "if(label == 'b'; 2; 1)", "", "").unwrap();
+    let full = t.add("full", "label + '-' + k", "Text", "").unwrap();
+    assert_eq!(t.text_value(full).unwrap(), "a-1");
+    t.modify(&[(label, ParameterEdit::TextValue("b".into()))])
+        .unwrap();
+    assert_eq!(t.value(k).unwrap(), 2.0);
+    assert_eq!(t.text_value(full).unwrap(), "b-2");
+    // A failing batch leaves the text values as they were.
+    let e = t.modify(&[
+        (label, ParameterEdit::TextValue("a".into())),
+        (k, ParameterEdit::Expression("if(label == 'a'; 1 / 0; 1)".into())),
+    ]);
+    assert!(e.is_err());
+    assert_eq!(t.text_value(label).unwrap(), "b");
+    assert_eq!(t.text_value(full).unwrap(), "b-2");
+}
