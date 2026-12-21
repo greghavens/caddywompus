@@ -184,7 +184,7 @@ fn points_collection_and_handle_sharing() {
     // Raw inputs create a fresh point per endpoint (§2.3 Point3D rule).
     s.add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(2.0, 2.0)))
         .unwrap();
-    assert_eq!(s.points().count(), 4);
+    assert_eq!(s.points().count(), 3);
 
     // A SketchPoint handle shares the point: no new point for the start (the raw end still
     // creates one), and the line references the origin directly.

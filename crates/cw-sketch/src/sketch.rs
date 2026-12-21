@@ -240,14 +240,28 @@ impl Sketch {
     }
 
     /// Deletes the entity with this id. Returns false when no such entity exists. Ids are
-    /// never reused; positional collection indices shift.
+    /// never reused; positional collection indices shift. Every constraint referencing the
+    /// deleted entity and every point reference to it is removed with the entity.
     pub fn delete_entity(&mut self, id: EntityId) -> bool {
         match self.entities.iter().position(|e| e.id() == id) {
             Some(index) => {
-                self.entities.remove(index);
+                self.remove_entity_at(index);
                 true
             }
             None => false,
+        }
+    }
+
+    /// Removes the entity at `index`, dropping every constraint that referenced it and every
+    /// point reference to it (a deleted entity must not leave dangling references behind).
+    fn remove_entity_at(&mut self, index: usize) {
+        let id = self.entities[index].id();
+        self.entities.remove(index);
+        self.constraints.retain(|c| !c.entities().contains(&id));
+        for entity in &mut self.entities {
+            if let SketchEntity::Curve(c) = entity {
+                c.point_refs.retain(|r| *r != id);
+            }
         }
     }
 
@@ -788,6 +802,11 @@ impl Sketch {
         if !matches!(self.entities[index], SketchEntity::Curve(_)) {
             return Err(SketchError::InvalidArgument("curve"));
         }
+        // A non-finite pick is rejected before any edit: it would poison the parameter
+        // comparison below (every NaN comparison is false) and commit NaN geometry.
+        if !all_finite(split_point) {
+            return Err(SketchError::InvalidArgument("splitPoint"));
+        }
         let tol = Tolerance::GLOBAL.equal_point;
         // Clone the target geometry, split it, then commit.
         let kind = match &self.entities[index] {
@@ -869,12 +888,30 @@ impl Sketch {
             return Ok(vec![]);
         };
         // Commit: the original keeps its id and now ends at the split; the new curve is
-        // appended. The original's point references are kept (the endpoints the caller
-        // supplied still describe the shortened piece).
+        // appended. Point references follow the geometry. A line's references are its
+        // endpoints in geometric order: the original keeps its start reference and drops
+        // its stale end reference (the end moved to the split); the new piece, which ends
+        // where the original ended, inherits that end reference. An arc's references are
+        // [centre, given start]: the split leaves both still describing the original (its
+        // start is unchanged), and the new piece — starting at the split and ending where
+        // the original ended — carries none.
+        let old_refs = match &self.entities[index] {
+            SketchEntity::Curve(c) => c.point_refs.clone(),
+            _ => unreachable!(),
+        };
+        let (original_refs, new_refs) = if kind == CurveKind::Line {
+            (
+                old_refs.first().copied().into_iter().collect(),
+                old_refs.get(1).copied().into_iter().collect(),
+            )
+        } else {
+            (old_refs, Vec::new())
+        };
         if let SketchEntity::Curve(c) = &mut self.entities[index] {
             c.curve = original_geometry;
+            c.point_refs = original_refs;
         }
-        let new_id = self.push_curve(kind, new_geometry, Vec::new());
+        let new_id = self.push_curve(kind, new_geometry, new_refs);
         if create_constraints {
             self.constraints.push(GeometricConstraint::Coincident {
                 first: curve_id,
@@ -896,15 +933,26 @@ impl Sketch {
     ///   rebuild these kinds);
     /// - (e) a curve with no intersections is deleted, and an empty collection is returned.
     ///
-    /// Boundary computation covers line targets bounded by line and circle curves, and circle
-    /// targets bounded by line and circle curves; arc targets are a registered divergence
-    /// (empty result). The returned order is U-32.
+    /// Boundaries are finite 3D intersections, each paired with the cutter curve that
+    /// produced it; they are sorted and deduplicated on the target's parameter domain and,
+    /// for a circle target, the cyclic neighbours are selected. The constraints tie each new
+    /// cut end to its cutter (kind is U-32; the crate adds Coincident), and the replacement
+    /// geometry is built before the original is deleted. A non-finite pick is rejected before
+    /// any edit. Boundary computation covers line targets bounded by line and circle curves,
+    /// and circle targets bounded by line and circle curves; arc targets and arc/spline
+    /// cutters are registered divergences (arcs are ignored as cutters). The returned order
+    /// is U-32.
     pub fn trim(
         &mut self,
         curve_id: EntityId,
         segment_point: Point3,
         create_constraints: bool,
     ) -> Result<Vec<EntityId>, SketchError> {
+        // A non-finite pick is rejected before any edit: a NaN parameter makes every
+        // comparison false and would drive the boundary search into its fallbacks.
+        if !all_finite(segment_point) {
+            return Err(SketchError::InvalidArgument("segmentPoint"));
+        }
         let index = match self.entity_index(curve_id) {
             Some(i) => i,
             None => return Err(SketchError::InvalidArgument("curve")),
@@ -913,11 +961,12 @@ impl Sketch {
             SketchEntity::Curve(c) => c.kind,
             _ => return Err(SketchError::InvalidArgument("curve")),
         };
-        // Intersections of the target with every other curve (splines ignored — registered).
+        // Intersections of the target with every other curve, each paired with its cutter
+        // (splines and arc boundaries ignored — registered).
         let boundaries = self.boundaries_for(curve_id);
         if boundaries.is_empty() {
             // Case (e): no intersections — deleted, empty collection.
-            self.entities.remove(index);
+            self.remove_entity_at(index);
             return Ok(vec![]);
         }
         match kind {
@@ -929,79 +978,115 @@ impl Sketch {
                     },
                     _ => return Ok(vec![]),
                 };
+                let old_refs = match &self.entities[index] {
+                    SketchEntity::Curve(c) => c.point_refs.clone(),
+                    _ => return Ok(vec![]),
+                };
                 let (start, end) = (line.start(), line.end());
                 let dir = end - start;
                 let dd = dir.dot(dir);
                 if dd <= 0.0 {
-                    self.entities.remove(index);
+                    self.remove_entity_at(index);
                     return Ok(vec![]);
                 }
                 // Parameter of the nearest point to segmentPoint along the line.
                 let ts = (segment_point - start).dot(dir) / dd;
-                // The two intersections bounding the segment nearest ts.
-                let mut sorted: Vec<f64> = boundaries.clone();
-                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                sorted.retain(|t| (0.0..=1.0).contains(t));
-                if sorted.is_empty() {
-                    self.entities.remove(index);
+                // Boundaries on the target's parameter domain, sorted and deduplicated.
+                let mut sorted: Vec<(f64, EntityId)> = boundaries;
+                sorted.retain(|(t, _)| (0.0..=1.0).contains(t));
+                sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let bounds = dedupe_boundaries(sorted);
+                if bounds.is_empty() {
+                    self.remove_entity_at(index);
                     return Ok(vec![]);
                 }
-                // Bounding pair: the intersections just below and just above ts (or the
-                // extreme segment when ts is outside them).
-                let first = sorted[0];
-                let last = *sorted.last().expect("non-empty");
-                if ts <= first {
+                // The two intersections bounding the segment nearest ts.
+                let first = bounds[0];
+                let last = *bounds.last().expect("non-empty");
+                if ts <= first.0 {
                     // Case (a): start portion removed — the original keeps [first, end].
-                    let p = start + dir * first;
+                    let p = start + dir * first.0;
                     if let SketchEntity::Curve(c) = &mut self.entities[index] {
                         c.curve = CurveGeometry::Line(SketchLine::new(p, end));
+                        // The start reference is stale (the start moved to the cut); the
+                        // end reference still describes the kept end.
+                        c.point_refs = old_refs.get(1).copied().into_iter().collect();
+                    }
+                    if create_constraints {
+                        // The cut junction: the new end lies on its cutter.
+                        self.constraints.push(GeometricConstraint::Coincident {
+                            first: curve_id,
+                            second: first.1,
+                        });
                     }
                     return Ok(vec![curve_id]);
                 }
-                if ts >= last {
+                if ts >= last.0 {
                     // Case (a): end portion removed — the original keeps [start, last].
-                    let p = start + dir * last;
+                    let p = start + dir * last.0;
                     if let SketchEntity::Curve(c) = &mut self.entities[index] {
                         c.curve = CurveGeometry::Line(SketchLine::new(start, p));
+                        // The end reference is stale; the start reference still describes
+                        // the kept end.
+                        c.point_refs = old_refs.first().copied().into_iter().collect();
+                    }
+                    if create_constraints {
+                        self.constraints.push(GeometricConstraint::Coincident {
+                            first: curve_id,
+                            second: last.1,
+                        });
                     }
                     return Ok(vec![curve_id]);
                 }
-                let below = sorted
+                // The bounding pair: the intersections just below and just above ts. ts is
+                // strictly between first and last here, so both searches succeed; the
+                // fallback keeps the search total without an unchecked assumption.
+                let below = bounds
                     .iter()
                     .rev()
-                    .find(|t| **t <= ts)
+                    .find(|(t, _)| *t <= ts)
                     .copied()
-                    .expect("first <= ts");
-                let above = sorted.iter().find(|t| **t >= ts).copied();
-                let (lo, hi) = match above {
-                    Some(hi) => (below, hi),
-                    None => (below, 1.0),
-                };
+                    .unwrap_or(first);
+                let above = bounds.iter().find(|(t, _)| *t >= ts).copied();
+                let (lo, c_lo) = below;
+                let hi = above.map_or(1.0, |(t, _)| t);
                 let p_lo = start + dir * lo;
                 let p_hi = start + dir * hi;
-                // Case (b): middle removed — delete the original, return two new curves.
+                // Case (b): middle removed — build the pieces first, then delete the
+                // original. Each piece keeps the point reference for its kept end.
                 let mut left = None;
                 let mut right = None;
                 if lo > 0.0 {
                     left = Some(self.push_curve(
                         CurveKind::Line,
                         CurveGeometry::Line(SketchLine::new(start, p_lo)),
-                        Vec::new(),
+                        old_refs.first().copied().into_iter().collect(),
                     ));
                 }
                 if hi < 1.0 {
                     right = Some(self.push_curve(
                         CurveKind::Line,
                         CurveGeometry::Line(SketchLine::new(p_hi, end)),
-                        Vec::new(),
+                        old_refs.get(1).copied().into_iter().collect(),
                     ));
                 }
-                self.entities.remove(index);
-                if create_constraints && let (Some(l), Some(r)) = (left, right) {
-                    self.constraints.push(GeometricConstraint::Coincident {
-                        first: l,
-                        second: r,
-                    });
+                self.remove_entity_at(index);
+                if create_constraints {
+                    // The constraints bind at the actual cut junctions: each kept piece's
+                    // cut end lies on its cutter. (Tying the two pieces to each other would
+                    // span the removed gap.)
+                    if let Some(l) = left {
+                        self.constraints.push(GeometricConstraint::Coincident {
+                            first: l,
+                            second: c_lo,
+                        });
+                    }
+                    if let (Some(r), Some((_, c_hi))) = (right, above) {
+                        self.constraints.push(GeometricConstraint::Coincident {
+                            first: r,
+                            second: c_hi,
+                        });
+                    }
                 }
                 let mut out = Vec::new();
                 out.extend(left);
@@ -1010,8 +1095,11 @@ impl Sketch {
             }
             CurveKind::Circle => {
                 // Case (c): any portion of a closed curve — delete it, return one new curve.
-                // Boundaries are angles on the target circle; the removed portion is the one
-                // nearest segmentPoint, bounded by the two angles around it.
+                // The boundary angles are normalised to [0, tau), sorted and deduplicated;
+                // the cyclic interval containing the pick's angle is removed and the kept
+                // arc runs CCW from the interval's end boundary to its start (the full
+                // circle minus the removed portion). A pick exactly on a boundary belongs
+                // to the interval starting there.
                 let circle = match &self.entities[index] {
                     SketchEntity::Curve(c) => match &c.curve {
                         CurveGeometry::Circle(cir) => *cir,
@@ -1019,54 +1107,77 @@ impl Sketch {
                     },
                     _ => return Ok(vec![]),
                 };
-                if boundaries.is_empty() {
-                    self.entities.remove(index);
+                let tau = std::f64::consts::TAU;
+                let mut cuts: Vec<(f64, EntityId)> = boundaries
+                    .iter()
+                    .map(|(angle, cutter)| (angle.rem_euclid(tau), *cutter))
+                    .collect();
+                cuts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut bounds = dedupe_boundaries(cuts);
+                // A last boundary coinciding with the first across the 0/tau seam is the
+                // same cut seen from both sides.
+                if bounds.len() >= 2 {
+                    let (first, _) = bounds[0];
+                    let (last, _) = *bounds.last().expect("non-empty");
+                    if (tau - (last - first)).abs() <= Tolerance::GLOBAL.equal_point {
+                        bounds.pop();
+                    }
+                }
+                if bounds.len() < 2 {
+                    // Fewer than two distinct boundaries: a tangent cut or a single cut —
+                    // the degenerate choice (registered): delete, empty collection.
+                    self.remove_entity_at(index);
                     return Ok(vec![]);
                 }
-                let tau = std::f64::consts::TAU;
-                let b = circle.normal().cross(circle.reference_vector());
-                let offset = segment_point - circle.center();
-                let point_angle = offset.dot(b).atan2(offset.dot(circle.reference_vector()));
-                // Distances of the boundary angles from point_angle, in (−π, π].
-                let mut sorted: Vec<(f64, f64)> = boundaries
-                    .iter()
-                    .map(|a| {
-                        let mut d = (*a - point_angle).rem_euclid(tau);
-                        if d > std::f64::consts::PI {
-                            d -= tau;
+                let n = bounds.len();
+                let pick = angle_on_circle(&circle, segment_point).rem_euclid(tau);
+                // The cyclic interval [b_i, b_{i+1}) containing the pick; the wrap interval
+                // covers [b_{n-1}, tau) ∪ [0, b_0).
+                let cut_index = (0..n)
+                    .find(|&i| {
+                        let lo = bounds[i].0;
+                        if i + 1 < n {
+                            pick >= lo && pick < bounds[i + 1].0
+                        } else {
+                            pick >= lo || pick < bounds[0].0
                         }
-                        (*a, d)
                     })
-                    .collect();
-                sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-                let below = sorted
-                    .iter()
-                    .rev()
-                    .find(|(_, d)| *d <= 0.0)
-                    .map(|(a, _)| *a);
-                let above = sorted.iter().find(|(_, d)| *d > 0.0).map(|(a, _)| *a);
-                let (lo_a, hi_a) = match (below, above) {
-                    (Some(lo), Some(hi)) => (lo, hi),
-                    (Some(lo), None) => (lo, lo), // point inside the last portion only
-                    (None, Some(hi)) => (hi, hi),
-                    (None, None) => (sorted[0].0, sorted[0].0),
-                };
-                let _ = lo_a;
-                // The remaining arc runs CCW from hi back around to lo.
-                let remaining = Arc3D::create_by_center(
+                    .unwrap_or(n - 1);
+                let (a0, c0) = bounds[cut_index];
+                let (a1, c1) = bounds[(cut_index + 1) % n];
+                // Build the replacement arc BEFORE deleting the original; on failure the
+                // sketch is untouched. The kept arc runs CCW from a1 to a0 (a0 + tau when
+                // a0 falls before a1).
+                let end_angle = if a0 >= a1 { a0 } else { a0 + tau };
+                let arc = Arc3D::create_by_center(
                     circle.center(),
                     circle.normal(),
                     circle.reference_vector(),
                     circle.radius(),
-                    hi_a,
-                    lo_a + tau,
+                    a1,
+                    end_angle,
                 );
-                self.entities.remove(index);
-                match remaining {
-                    Ok(a) => {
-                        let new_id =
-                            self.push_curve(CurveKind::Arc, CurveGeometry::Arc(a), Vec::new());
-                        let _ = create_constraints;
+                match arc {
+                    Ok(arc_geom) => {
+                        self.remove_entity_at(index);
+                        let new_id = self.push_curve(
+                            CurveKind::Arc,
+                            CurveGeometry::Arc(arc_geom),
+                            Vec::new(),
+                        );
+                        if create_constraints {
+                            // Each endpoint of the kept arc lies on the cutter that cut it
+                            // there (the circle fixture's two coincidences: one per
+                            // endpoint; the same cutter twice is acceptable).
+                            self.constraints.push(GeometricConstraint::Coincident {
+                                first: new_id,
+                                second: c1,
+                            });
+                            self.constraints.push(GeometricConstraint::Coincident {
+                                first: new_id,
+                                second: c0,
+                            });
+                        }
                         Ok(vec![new_id])
                     }
                     Err(_) => Ok(vec![]),
@@ -1082,16 +1193,16 @@ impl Sketch {
             | CurveKind::ControlPointSpline
             | CurveKind::FittedSpline
             | CurveKind::FixedSpline => {
-                self.entities.remove(index);
+                self.remove_entity_at(index);
                 Ok(vec![])
             }
         }
     }
 
-    /// The intersection markers of the target curve with every other curve: parameters on
-    /// the target (line parameters 0..1 for a line target, angles for a circle target).
-    /// Splines and arc boundaries are registered divergences (ignored).
-    fn boundaries_for(&self, target_id: EntityId) -> Vec<f64> {
+    /// The intersection markers of the target curve with every other curve, each paired
+    /// with the cutter's id: parameters on the target (0..1 for a line target, angles for a
+    /// circle target). Splines and arc boundaries are registered divergences (ignored).
+    fn boundaries_for(&self, target_id: EntityId) -> Vec<(f64, EntityId)> {
         let mut out = Vec::new();
         let target = match self.entity_by_id(target_id) {
             Some(SketchEntity::Curve(c)) => c,
@@ -1105,17 +1216,23 @@ impl Sketch {
             match (&target.curve, &other_curve.curve) {
                 (CurveGeometry::Line(l1), CurveGeometry::Line(l2)) => {
                     if let Some(t) = line_line_param(l1, l2) {
-                        out.push(t);
+                        out.push((t, other_curve.id()));
                     }
                 }
                 (CurveGeometry::Line(l1), CurveGeometry::Circle(c2)) => {
-                    out.extend(line_circle_params(l1, c2));
+                    for t in line_circle_params(l1, c2) {
+                        out.push((t, other_curve.id()));
+                    }
                 }
                 (CurveGeometry::Circle(c1), CurveGeometry::Line(l2)) => {
-                    out.extend(line_circle_angles(l2, c1));
+                    for p in circle_line_intersections(l2, c1) {
+                        out.push((angle_on_circle(c1, p), other_curve.id()));
+                    }
                 }
                 (CurveGeometry::Circle(c1), CurveGeometry::Circle(c2)) => {
-                    out.extend(circle_circle_angles(c1, c2));
+                    for p in circle_circle_intersections(c1, c2) {
+                        out.push((angle_on_circle(c1, p), other_curve.id()));
+                    }
                 }
                 // Arc boundaries and spline boundaries: registered divergences.
                 _ => {}
@@ -1321,30 +1438,68 @@ pub(crate) fn conic_nurbs(start: Point3, apex: Point3, end: Point3, rho: f64) ->
     .expect("conic NURBS parts are valid for 0 < rho < 1")
 }
 
-/// The parameter on `l1` (0..1) where the two finite segments cross; `None` when they are
-/// parallel, zero-length, or cross outside either segment.
+/// True when every coordinate of `p` is finite.
+fn all_finite(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Deduplicate sorted boundary values: entries within the global point tolerance of their
+/// predecessor collapse onto the first — the same cut reached through two cutters keeps the
+/// first cutter.
+fn dedupe_boundaries(sorted: Vec<(f64, EntityId)>) -> Vec<(f64, EntityId)> {
+    let tol = Tolerance::GLOBAL.equal_point;
+    let mut out: Vec<(f64, EntityId)> = Vec::new();
+    for (value, cutter) in sorted {
+        if out
+            .last()
+            .is_none_or(|(prev, _)| (value - prev).abs() > tol)
+        {
+            out.push((value, cutter));
+        }
+    }
+    out
+}
+
+/// The parameter on `l1` (0..1) where the two finite segments come closest, provided the
+/// closest points coincide: two segments crossing in the XY projection at different z are
+/// not an intersection. `None` when they are parallel, zero-length, or cross outside either
+/// segment.
 fn line_line_param(l1: &SketchLine, l2: &SketchLine) -> Option<f64> {
     let d1 = l1.direction();
     let d2 = l2.direction();
     let s1 = l1.start();
     let s2 = l2.start();
-    let dx = s2.x - s1.x;
-    let dy = s2.y - s1.y;
-    let det = d1.y * d2.x - d1.x * d2.y;
-    if det.abs() <= Tolerance::GLOBAL.equal_vector {
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    if a <= 0.0 || e <= 0.0 {
+        return None; // zero-length segment
+    }
+    let b = d1.dot(d2);
+    let w = s1 - s2;
+    let c = w.dot(d1);
+    let d = w.dot(d2);
+    let denom = a * e - b * b;
+    if denom.abs() <= Tolerance::GLOBAL.equal_vector * a * e {
+        return None; // parallel
+    }
+    let t = (b * d - c * e) / denom;
+    let u = (a * d - b * c) / denom;
+    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&u) {
         return None;
     }
-    let t = (d2.x * dy - d2.y * dx) / det;
-    let u = (d1.x * dy - dx * d1.y) / det;
-    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
-        Some(t)
-    } else {
-        None
+    // The closest points must coincide within the point tolerance.
+    let p1 = s1 + d1 * t;
+    let p2 = s2 + d2 * u;
+    if p1.distance_to(p2) > Tolerance::GLOBAL.equal_point {
+        return None;
     }
+    Some(t)
 }
 
-/// The intersection points of the finite segment `l` with the circle `c`.
-fn circle_line_intersections(l: &SketchLine, c: &Circle3D) -> Vec<Point3> {
+/// The parameters on the segment `l` where it crosses the circle `c` (0..1 each). The
+/// sphere roots are filtered to the circle's plane: a line piercing the sphere above or
+/// below the plane does not cut the circle.
+fn line_circle_params(l: &SketchLine, c: &Circle3D) -> Vec<f64> {
     let s = l.start();
     let d = l.direction();
     let m = s - c.center();
@@ -1363,35 +1518,21 @@ fn circle_line_intersections(l: &SketchLine, c: &Circle3D) -> Vec<Point3> {
     let mut out = Vec::new();
     for t in [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] {
         if (0.0..=1.0).contains(&t) {
-            out.push(s + d * t);
+            let p = s + d * t;
+            if (p - c.center()).dot(c.normal()).abs() <= Tolerance::GLOBAL.equal_point {
+                out.push(t);
+            }
         }
     }
     out
 }
 
-/// The parameters on the segment `l` where it crosses the circle `c` (0..1 each).
-fn line_circle_params(l: &SketchLine, c: &Circle3D) -> Vec<f64> {
-    let s = l.start();
-    let d = l.direction();
-    let m = s - c.center();
-    let a = d.dot(d);
-    if a <= 0.0 {
-        return Vec::new();
-    }
-    let b = 2.0 * d.dot(m);
-    let cc = m.dot(m) - c.radius() * c.radius();
-    let disc = b * b - 4.0 * a * cc;
-    if disc < 0.0 {
-        return Vec::new();
-    }
-    let root = disc.sqrt();
-    let mut out = Vec::new();
-    for t in [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] {
-        if (0.0..=1.0).contains(&t) {
-            out.push(t);
-        }
-    }
-    out
+/// The intersection points of the finite segment `l` with the circle `c`.
+fn circle_line_intersections(l: &SketchLine, c: &Circle3D) -> Vec<Point3> {
+    line_circle_params(l, c)
+        .iter()
+        .map(|&t| l.start() + l.direction() * t)
+        .collect()
 }
 
 /// The angle on the circle `c` of the point `p` (p must lie on the circle), measured in the
@@ -1402,17 +1543,18 @@ fn angle_on_circle(c: &Circle3D, p: Point3) -> f64 {
     offset.dot(b).atan2(offset.dot(c.reference_vector()))
 }
 
-/// The angles on the circle `c` where the segment `l` crosses it.
-fn line_circle_angles(l: &SketchLine, c: &Circle3D) -> Vec<f64> {
-    circle_line_intersections(l, c)
-        .iter()
-        .map(|p| angle_on_circle(c, *p))
-        .collect()
-}
-
-/// The intersection points of the two circles.
+/// The intersection points of the two circles. Circles whose planes do not coincide share
+/// no isolated intersection point.
 fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<Point3> {
+    // Coplanarity: parallel normals and coplanar centres.
+    let n1 = c1.normal();
+    if n1.cross(c2.normal()).length() > Tolerance::GLOBAL.equal_vector {
+        return Vec::new();
+    }
     let delta = c2.center() - c1.center();
+    if delta.dot(n1).abs() > Tolerance::GLOBAL.equal_point {
+        return Vec::new();
+    }
     let d = delta.length();
     let r1 = c1.radius();
     let r2 = c2.radius();
@@ -1426,7 +1568,8 @@ fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<Point3> {
     }
     let h = h_sq.sqrt();
     let base = c1.center() + delta * (a / d);
-    let perp = Vector3::new(-delta.y, delta.x, delta.z);
+    // In-plane direction perpendicular to the centre line (|perp| = d for unit n1).
+    let perp = n1.cross(delta);
     let mut out = Vec::new();
     for sign in [1.0, -1.0] {
         let p = base + perp * (sign * h / d);
@@ -1436,14 +1579,6 @@ fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<Point3> {
         }
     }
     out
-}
-
-/// The angles on `c1` where the circle `c2` crosses it.
-fn circle_circle_angles(c1: &Circle3D, c2: &Circle3D) -> Vec<f64> {
-    circle_circle_intersections(c1, c2)
-        .iter()
-        .map(|p| angle_on_circle(c1, *p))
-        .collect()
 }
 
 #[cfg(test)]
@@ -1474,6 +1609,61 @@ mod tests {
             },
             _ => panic!("not a curve"),
         }
+    }
+
+    fn curve_arc(s: &Sketch, id: EntityId) -> Arc3D {
+        match s.entity_by_id(id).expect("entity") {
+            SketchEntity::Curve(c) => match &c.curve {
+                CurveGeometry::Arc(a) => *a,
+                _ => panic!("not an arc"),
+            },
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn point_refs_of(s: &Sketch, id: EntityId) -> Vec<EntityId> {
+        match s.entity_by_id(id).expect("entity") {
+            SketchEntity::Curve(c) => c.point_refs.clone(),
+            _ => panic!("not a curve"),
+        }
+    }
+
+    /// Every point reference of every curve in `ids` resolves to a live SketchPoint.
+    fn assert_point_refs_resolve(s: &Sketch, ids: &[EntityId]) {
+        for id in ids {
+            for r in point_refs_of(s, *id) {
+                assert!(
+                    matches!(s.entity_by_id(r), Some(SketchEntity::Point(_))),
+                    "point ref {r} of curve {id} does not resolve"
+                );
+            }
+        }
+    }
+
+    /// Every constraint references entities that still exist.
+    fn assert_constraints_resolve(s: &Sketch) {
+        for c in s.constraints() {
+            for e in c.entities() {
+                assert!(
+                    s.entity_by_id(e).is_some(),
+                    "constraint references deleted entity {e}"
+                );
+            }
+        }
+    }
+
+    /// The number of Coincident constraints between `first` and `second`.
+    fn coincidences_between(s: &Sketch, first: EntityId, second: EntityId) -> usize {
+        s.constraints()
+            .iter()
+            .filter(|c| match c {
+                GeometricConstraint::Coincident {
+                    first: f,
+                    second: e,
+                } => *f == first && *e == second,
+                _ => false,
+            })
+            .count()
     }
 
     #[test]
@@ -2090,6 +2280,224 @@ mod tests {
         let out = s.trim(line, Point3::new(5.0, 0.0, 0.0), true).unwrap();
         assert!(out.is_empty()); // case (e)
         assert!(s.entity_by_id(line).is_none());
+    }
+
+    #[test]
+    fn trim_circle_review_example_keeps_the_short_right_arc() {
+        // Unit circle cut by x = 0.8: the cuts are at (0.8, ±0.6); the pick (0, 1) lies in
+        // the removed interval, so the kept arc is the short right arc through (1, 0) —
+        // not the full turn the same-side reuse produced.
+        let mut s = sketch();
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
+            .unwrap();
+        let cutter = s
+            .add_line_by_two_points(Some(raw(0.8, -1.0)), Some(raw(0.8, 1.0)))
+            .unwrap();
+        let out = s.trim(circle, Point3::new(0.0, 1.0, 0.0), true).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(s.entity_by_id(circle).is_none());
+        let arc = curve_arc(&s, out[0]);
+        // Both endpoints are the cut points on the cutter; the sweep is the short arc.
+        assert!((arc.start_point().x - 0.8).abs() < 1e-9);
+        assert!((arc.end_point().x - 0.8).abs() < 1e-9);
+        assert!((arc.start_point().y.abs() - 0.6).abs() < 1e-9);
+        assert!((arc.end_point().y.abs() - 0.6).abs() < 1e-9);
+        assert!((arc.sweep() - 2.0 * 0.6435011087932844).abs() < 1e-9);
+        assert!(arc.sweep() < std::f64::consts::PI);
+        // Two coincidences: one per arc endpoint, both with the cutter.
+        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn trim_circle_fixture_keeps_the_left_semicircle() {
+        // §22.6: circle r = 2 cut by the y-axis line; the pick (2, 0) removes the right
+        // half, keeping the left semicircle from (0, 2) CCW through (−2, 0) to (0, −2).
+        let mut s = sketch();
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 2.0)
+            .unwrap();
+        let cutter = s
+            .add_line_by_two_points(Some(raw(0.0, -4.0)), Some(raw(0.0, 4.0)))
+            .unwrap();
+        let out = s.trim(circle, Point3::new(2.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(s.entity_by_id(circle).is_none());
+        let arc = curve_arc(&s, out[0]);
+        assert!((arc.sweep() - std::f64::consts::PI).abs() < 1e-9);
+        assert!(arc.start_point().x.abs() < 1e-9);
+        assert!((arc.start_point().y - 2.0).abs() < 1e-9);
+        assert!(arc.end_point().x.abs() < 1e-9);
+        assert!((arc.end_point().y + 2.0).abs() < 1e-9);
+        // The fixture's two coincidences, one per endpoint, both with the cutter.
+        assert_eq!(coincidences_between(&s, out[0], cutter), 2);
+        assert_constraints_resolve(&s);
+        assert!(point_refs_of(&s, out[0]).is_empty());
+    }
+
+    #[test]
+    fn trim_circle_by_a_tangent_is_degenerate() {
+        // A tangent line touches the circle once: fewer than two distinct boundaries —
+        // the registered degenerate choice deletes the circle and returns empty.
+        let mut s = sketch();
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
+            .unwrap();
+        let _tangent = s
+            .add_line_by_two_points(Some(raw(1.0, -1.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        let out = s.trim(circle, Point3::new(0.5, 0.5, 0.0), true).unwrap();
+        assert!(out.is_empty());
+        assert!(s.entity_by_id(circle).is_none());
+    }
+
+    #[test]
+    fn trim_line_crossing_in_projection_at_different_z_is_not_an_intersection() {
+        // The cutter crosses the target in the XY projection but 5 units above it: the
+        // closest points do not coincide, so there is no intersection and no trim.
+        let mut s = sketch();
+        let target = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        let cutter = s
+            .add_line_by_two_points(
+                Some(PointArg::Raw(Point3::new(1.0, -1.0, 5.0))),
+                Some(PointArg::Raw(Point3::new(1.0, 1.0, 5.0))),
+            )
+            .unwrap();
+        let out = s.trim(target, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+        assert!(out.is_empty());
+        assert!(s.entity_by_id(target).is_none());
+        assert!(s.entity_by_id(cutter).is_some());
+    }
+
+    #[test]
+    fn trim_circle_by_a_line_off_its_plane_is_not_a_cut() {
+        // The line pierces the circle's sphere above the plane (z = 0.5): the sphere
+        // roots are not circle intersections, so nothing cuts the circle.
+        let mut s = sketch();
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
+            .unwrap();
+        let cutter = s
+            .add_line_by_two_points(
+                Some(PointArg::Raw(Point3::new(-2.0, 0.0, 0.5))),
+                Some(PointArg::Raw(Point3::new(2.0, 0.0, 0.5))),
+            )
+            .unwrap();
+        let out = s.trim(circle, Point3::new(0.5, 0.5, 0.0), true).unwrap();
+        assert!(out.is_empty());
+        assert!(s.entity_by_id(circle).is_none());
+        assert!(s.entity_by_id(cutter).is_some());
+    }
+
+    #[test]
+    fn non_finite_pick_is_rejected_without_edits() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
+            .unwrap();
+        let count = s.entity_count();
+        // A NaN pick would poison the parameter comparison; an infinite one drives the
+        // boundary search into its fallbacks. Both are rejected before any edit.
+        let err = s
+            .split(line, Point3::new(f64::NAN, 0.0, 0.0), true)
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s
+            .trim(line, Point3::new(0.0, f64::INFINITY, 0.0), true)
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), count);
+        assert!(s.entity_by_id(line).is_some());
+    }
+
+    #[test]
+    fn split_updates_point_refs_and_leaves_no_dangling_references() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        let before = point_refs_of(&s, line);
+        assert_eq!(before.len(), 2);
+        let parts = s.split(line, Point3::new(2.0, 0.0, 0.0), true).unwrap();
+        // The original keeps its start reference; the new piece inherits the end
+        // reference (it ends where the original ended).
+        assert_eq!(point_refs_of(&s, parts[0]), vec![before[0]]);
+        assert_eq!(point_refs_of(&s, parts[1]), vec![before[1]]);
+        assert_point_refs_resolve(&s, &parts);
+        assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn trim_start_portion_keeps_the_end_reference() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
+            .unwrap();
+        let before = point_refs_of(&s, line);
+        let _cross = s
+            .add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
+            .unwrap();
+        let out = s.trim(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(out, vec![line]);
+        // The start moved to the cut (its reference is stale); the end is kept.
+        assert_eq!(point_refs_of(&s, line), vec![before[1]]);
+        assert_point_refs_resolve(&s, &out);
+        assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn trim_middle_binds_pieces_to_their_cutters() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(10.0, 0.0)))
+            .unwrap();
+        let before = point_refs_of(&s, line);
+        let c1 = s
+            .add_line_by_two_points(Some(raw(3.0, -1.0)), Some(raw(3.0, 1.0)))
+            .unwrap();
+        let c2 = s
+            .add_line_by_two_points(Some(raw(7.0, -1.0)), Some(raw(7.0, 1.0)))
+            .unwrap();
+        let out = s.trim(line, Point3::new(5.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(out.len(), 2);
+        // Each piece keeps the point reference for its kept end.
+        assert_eq!(point_refs_of(&s, out[0]), vec![before[0]]);
+        assert_eq!(point_refs_of(&s, out[1]), vec![before[1]]);
+        // The constraints bind at the actual cut junctions: each kept piece's cut end
+        // lies on its cutter — not a constraint spanning the removed gap.
+        assert_eq!(coincidences_between(&s, out[0], c1), 1);
+        assert_eq!(coincidences_between(&s, out[1], c2), 1);
+        assert_eq!(coincidences_between(&s, out[0], out[1]), 0);
+        assert_point_refs_resolve(&s, &out);
+        assert_constraints_resolve(&s);
+    }
+
+    #[test]
+    fn delete_entity_drops_constraints_and_point_refs() {
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)))
+            .unwrap();
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(5.0, 0.0)), 1.0)
+            .unwrap();
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: line,
+            second: circle,
+        });
+        let line_refs = point_refs_of(&s, line);
+        // Deleting a point strips the reference from the curves that had it.
+        assert!(s.delete_entity(line_refs[0]));
+        assert_eq!(point_refs_of(&s, line), vec![line_refs[1]]);
+        // Deleting the line drops the constraint that referenced it; a second delete
+        // finds no such entity.
+        assert!(s.delete_entity(line));
+        assert!(!s.delete_entity(line));
+        assert!(s.constraints().is_empty());
+        assert!(s.entity_by_id(circle).is_some());
     }
 
     #[test]
