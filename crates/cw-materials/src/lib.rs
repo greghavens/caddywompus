@@ -17,6 +17,7 @@ pub mod atom;
 pub mod checksum;
 pub mod document;
 pub mod error;
+pub mod migrator;
 pub mod model;
 pub mod physical;
 pub mod schema;

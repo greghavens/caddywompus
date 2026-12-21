@@ -73,3 +73,24 @@ Not observed in any shipped sample; the prism/physical library contents beyond
 
 Not observed anywhere (presumably `PrismWood`); the conversion to the ten shader modes stays
 open until the shader-conversion item is settled.
+## U-MIG-1 — fallback identifiers beyond the first (§9.4)
+
+The favourites fallback search uses a fixed list of 20 older identifiers compiled into the
+program (compiled-in static initialiser). The first is `15050701`; the other 19 are
+40-hex-digit hashes that were not recorded, so `migrator::default_fallback_ids` returns only
+the first and the caller supplies the rest when known.
+
+## U-MIG-2 — terminate `wmic` argument text (§9.1)
+
+The `terminate` command runs the Windows `wmic` tool on the `process` alias, filtered on the
+`ExecutablePath` property being equal to `<dir>\adexmtsv.exe`, with the `DELETE` verb, through
+`QProcess`. The exact argument text is a T-MIG-1 capture (a captured log under Wine);
+`migrator::terminate_wmic_args` is the reconstructed form.
+
+## U-MIG-3 — undocumented migrator exit codes (§9.1, §9.6)
+
+§9 pins exit 1 for fewer than three argv entries and for an unreadable history file on the
+`migratelib`/`migratecache` path, and exit 1 on any unload failure in the `migrate` state
+actions. Not pinned: the exit code when the asset-library-manager initialisation fails on the
+in-process branch, and the handling of state-action failures other than unload. The port
+returns 1 for the former and logs the latter; both are best guesses.
