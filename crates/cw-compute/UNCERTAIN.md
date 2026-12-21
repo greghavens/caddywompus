@@ -21,3 +21,16 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    this cannot be disabled at the moment. Test: `gpu_singular_threshold_contraction` (needs a
    device; skipped without one). Compare a near-threshold determinant against Fusion's
    singular/rejection behaviour on both backends.
+
+3. **GPU basis parity tolerance under FMA contraction** (`gpu::basis_derivatives`,
+   `gpu::find_spans`). The GPU basis recurrence contains multiply-add expressions that may
+   contract and round differently from the CPU reference, while the routed NURBS evaluator
+   claims bit identity between backends and the registered contraction exception above covers
+   matrix singularity classification only. The tolerance for basis values — and for the
+   downstream `EvalError::Degenerate` classification near stationary points, where a rounding
+   difference can flip the error — is not yet defined against Fusion. The curve `tangents`
+   path already re-verifies degenerate candidates with the scalar kernel (cw-nurbs); the
+   reverse direction (GPU non-zero where scalar zero) stays an open tolerance question.
+   Test: `gpu_basis_parity_fma_contraction` (needs a device; skipped without one). Compare a
+   representative batch of basis rows on both backends, and the evaluator tolerance, against
+   Fusion's batch evaluation.

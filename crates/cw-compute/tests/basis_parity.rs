@@ -36,6 +36,29 @@ fn domain_params(raw: &[f64], lo: f64, hi: f64) -> Vec<f64> {
         .collect()
 }
 
+/// Batches above the serial cutoff exercise the chunked parallel branch of `cpu::find_spans`:
+/// chunks run in order with the hint carried from chunk to chunk, and a hint that misses falls
+/// back to the binary search, so the spans must still match the reference exactly.
+#[test]
+fn find_spans_parallel_chunks_match_reference() {
+    let degree = 3;
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0];
+    let n = 8;
+    // A sorted run far above the cutoff, then a backward jump into an earlier span: the hint
+    // must miss there and the fallback must recover the right span.
+    let mut params: Vec<f64> = (0..6000).map(|i| i as f64 / 6000.0).collect();
+    params.extend([0.05, 0.15, 0.05, 0.95, 0.05]);
+    let mut got = vec![f64::NAN; params.len()];
+    cpu::find_spans(degree, &knots, n, &params, &mut got);
+    for (i, &t) in params.iter().enumerate() {
+        assert_eq!(
+            got[i],
+            find_span(degree, &knots, n, t) as f64,
+            "param {i} = {t}"
+        );
+    }
+}
+
 proptest! {
     /// `cpu::find_spans` matches `basis::find_span` exactly, including parameters outside the
     /// knot range (clamped below, scanned back from the last non-empty span above).

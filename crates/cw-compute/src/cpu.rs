@@ -674,10 +674,36 @@ fn find_span_scalar(degree: usize, knots: &[f64], n: usize, t: f64) -> usize {
     lo
 }
 
+/// [`find_span_scalar`] that first tries `hint` and the span after it (the hinted variant of
+/// the reference `find_span_hinted`): sorted or locally coherent batches answer in constant
+/// time, and the returned span is the same as the unhinted binary search for every valid
+/// input (a hint passing the defining test `knots[hint] <= t < knots[hint + 1]` is the unique
+/// span of `t`).
+#[inline]
+fn find_span_hinted_scalar(degree: usize, knots: &[f64], n: usize, t: f64, hint: usize) -> usize {
+    if hint >= degree && hint < n {
+        if knots[hint] <= t && t < knots[hint + 1] {
+            return hint;
+        }
+        let next = hint + 1;
+        if next < n && knots[next] <= t && t < knots[next + 1] {
+            return next;
+        }
+    }
+    find_span_scalar(degree, knots, n, t)
+}
+
+/// Chunk size of the parallel [`find_spans`] branch: chunks run in order, so each one starts
+/// from the last span of the chunk before it, and Rayon splits each chunk across workers.
+const SPAN_CHUNK: usize = 1024;
+
 /// Batch knot-span lookup: `dst[i]` is the span `s` in `[degree, n - 1]` with
 /// `knots[s] <= params[i] < knots[s + 1]`, written as an f64 (spans are small integers, exactly
 /// representable). Mirrors [`find_span_scalar`] per element; parameters at or beyond
 /// `knots[n]` give the last non-empty span, parameters before `knots[degree]` give `degree`.
+/// The previous span is kept as a lookup hint (per element in the serial branch, per chunk in
+/// the parallel one), so same-span and adjacent-span lookups on sorted inputs skip the binary
+/// search.
 ///
 /// # Panics
 /// When `dst` is not as long as `params`, `knots` is shorter than `n + degree + 1`, or
@@ -693,15 +719,32 @@ pub fn find_spans(degree: usize, knots: &[f64], n: usize, params: &[f64], dst: &
         "find_spans: knot vector must hold n + degree + 1 knots"
     );
     if params.len() < SERIAL_MAX {
+        // Carry the previous span as a hint: sorted or locally coherent batches answer in
+        // constant time.
+        let mut hint = degree;
         for i in 0..params.len() {
-            dst[i] = find_span_scalar(degree, knots, n, params[i]) as f64;
+            hint = find_span_hinted_scalar(degree, knots, n, params[i], hint);
+            dst[i] = hint as f64;
         }
     } else {
-        // Rayon hands each worker an exclusive `&mut f64` slot, so concurrent workers never
-        // alias the same cell (the `parallel_for` route gives them overlapping `&mut` to `dst`).
-        dst.par_iter_mut().enumerate().for_each(|(i, out)| {
-            *out = find_span_scalar(degree, knots, n, params[i]) as f64;
-        });
+        // Chunks run in order, so each one starts from the last span of the chunk before it;
+        // within a chunk Rayon hands each worker an exclusive `&mut f64` slot, so concurrent
+        // workers never alias the same cell (the `parallel_for` route gives them overlapping
+        // `&mut` to `dst`).
+        let mut hint = degree;
+        let mut start = 0;
+        while start < dst.len() {
+            let end = (start + SPAN_CHUNK).min(dst.len());
+            dst[start..end]
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(j, out)| {
+                    *out =
+                        find_span_hinted_scalar(degree, knots, n, params[start + j], hint) as f64;
+                });
+            hint = dst[end - 1] as usize;
+            start = end;
+        }
     }
 }
 

@@ -107,3 +107,70 @@ fn gpu_singular_threshold_contraction() {
         );
     }
 }
+
+/// UNCERTAIN.md item 3: the GPU basis recurrence may contract its multiply-add chains into
+/// FMAs and round differently from the CPU reference, while the routed evaluator claims bit
+/// identity between backends. Pins that CPU and GPU currently produce bit-identical basis rows
+/// on a representative batch (sorted parameters, repeated spans, exact endpoints); any
+/// divergence here is the registered uncertainty. Skipped (with a notice) without a GPU
+/// feature or an f64-capable device.
+#[test]
+#[ignore = "UNCERTAIN.md item 3: GPU basis parity tolerance under FMA contraction, unconfirmed against Fusion"]
+fn gpu_basis_parity_fma_contraction() {
+    #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+    {
+        eprintln!("gpu_basis_parity_fma_contraction: skipping — built without a GPU feature");
+    }
+    #[cfg(any(feature = "cuda", feature = "wgpu"))]
+    {
+        let Some(selected) = cw_compute::probe()
+            .into_iter()
+            .find(|d| d.backend != cw_compute::Backend::Cpu && d.f64)
+            .map(|d| match d.backend {
+                cw_compute::Backend::Cuda => cw_compute::Target::Cuda,
+                cw_compute::Backend::Wgpu => cw_compute::Target::Wgpu,
+                cw_compute::Backend::Cpu => unreachable!(),
+            })
+            .and_then(|target| cw_compute::select(target).ok())
+        else {
+            eprintln!("gpu_basis_parity_fma_contraction: skipping — no f64-capable device");
+            return;
+        };
+        let Some(client) = selected.client.as_ref() else {
+            return;
+        };
+
+        // Clamped cubic knots with a repeated interior knot, sorted parameters including both
+        // exact endpoints and several same-span repeats.
+        let degree = 3;
+        let n = 5;
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let params = vec![0.0, 0.1, 0.25, 0.25, 0.25, 0.5, 0.5, 0.75, 0.99, 1.0, 1.0];
+        let mut spans = vec![f64::NAN; params.len()];
+        cw_compute::gpu::find_spans(client, degree, &knots, n, &params, &mut spans)
+            .expect("gpu find_spans");
+        let mut cpu_spans = vec![f64::NAN; params.len()];
+        cpu::find_spans(degree, &knots, n, &params, &mut cpu_spans);
+        assert_eq!(
+            spans, cpu_spans,
+            "CPU and GPU disagree on spans — UNCERTAIN.md item 3"
+        );
+
+        let order = 2;
+        let row = (order + 1) * (degree + 1);
+        let mut got = vec![f64::NAN; params.len() * row];
+        cw_compute::gpu::basis_derivatives(
+            client, degree, &knots, &spans, &params, order, &mut got,
+        )
+        .expect("gpu basis_derivatives");
+        let mut want = vec![f64::NAN; params.len() * row];
+        cpu::basis_derivatives(degree, &knots, &cpu_spans, &params, order, &mut want);
+        for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "CPU and GPU basis rows differ at cell {i} — UNCERTAIN.md item 3"
+            );
+        }
+    }
+}
