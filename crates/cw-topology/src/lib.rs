@@ -43,7 +43,7 @@
 mod entities;
 mod error;
 mod ids;
-mod planar;
+pub mod planar;
 pub mod repair;
 pub mod traversal;
 pub mod validity;

@@ -1712,12 +1712,13 @@ fn interior_rep(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
 }
 
 /// True when `rep` lies inside the region bounded by `faces`, by ray-cast
-/// parity: a generic ray from `rep` is counted against every boundary edge
-/// of every face and an odd count is inside. A direction that produces a
-/// degenerate hit (the ray passing through a vertex, lying in a face's
-/// plane, or starting on a face) is retried against the next candidate
-/// direction; when every direction degenerates the classification fails as
-/// an engine error.
+/// parity: each face the generic ray crosses transversally contributes one
+/// to the count when the crossing point lies inside the face (a 2D
+/// point-in-polygon test in the face's frame), and an odd count is inside.
+/// A direction that produces a degenerate crossing (the ray starting on a
+/// face, or crossing one on its boundary) is retried against the next
+/// candidate direction; when every direction degenerates the classification
+/// fails as an engine error.
 #[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn ray_inside(rep: Point3, faces: &[OperandFace]) -> Result<bool, BRepError> {
     for d in RAY_DIRECTIONS {
@@ -1725,59 +1726,40 @@ fn ray_inside(rep: Point3, faces: &[OperandFace]) -> Result<bool, BRepError> {
         let mut degenerate = false;
         'directions: for face in faces {
             let w = rep - face.origin;
-            // A ray lying in a face's plane slides along the surface: its
-            // parity against that face is undefined.
-            if d.dot(face.normal).abs() <= crate::conventions::VECTOR_EQUALITY_TOL
-                && face.normal.dot(w).abs() <= POINT_EQUALITY_TOL
-            {
-                degenerate = true;
-                break 'directions;
-            }
-            // A ray starting on the face (in its plane, inside or on its
-            // boundary) also has undefined parity.
-            if face.normal.dot(w).abs() <= POINT_EQUALITY_TOL {
+            let wn = face.normal.dot(w);
+            // A ray starting on a face (in its plane, inside or on its
+            // boundary) has undefined parity.
+            if wn.abs() <= POINT_EQUALITY_TOL {
                 let q = (w.dot(face.u), w.dot(face.v));
                 if face.near_boundary2d(q) || face.contains2d(q) {
                     degenerate = true;
                     break 'directions;
                 }
+                // In the plane but outside the face: no crossing.
+                continue;
             }
-            for loop_ in &face.loops {
-                let n = loop_.poly.len();
-                for i in 0..n {
-                    let a = loop_.poly[i];
-                    let b = loop_.poly[(i + 1) % n];
-                    let e = b - a;
-                    let v = a - rep;
-                    let p = d.cross(e);
-                    let pp = p.length_squared();
-                    if pp <= crate::conventions::VECTOR_EQUALITY_TOL.powi(2) {
-                        // Ray parallel to the edge: a crossing only when the
-                        // ray's line is the edge's line, which is degenerate.
-                        let q = v - d * v.dot(d);
-                        if q.length_squared() <= POINT_EQUALITY_TOL_SQ {
-                            degenerate = true;
-                            break 'directions;
-                        }
-                        continue;
-                    }
-                    let t = v.cross(e).dot(p) / pp;
-                    if t < -POINT_EQUALITY_TOL {
-                        continue; // behind the ray
-                    }
-                    if t <= POINT_EQUALITY_TOL {
-                        degenerate = true; // the representative sits on the edge
-                        break 'directions;
-                    }
-                    let ee = e.length_squared();
-                    let s = (t * d.dot(e) - v.dot(e)) / ee;
-                    let tol_s = POINT_EQUALITY_TOL / ee.sqrt();
-                    if s <= tol_s || s >= 1.0 - tol_s {
-                        degenerate = true; // the hit lands on a vertex
-                        break 'directions;
-                    }
-                    count += 1;
-                }
+            let denom = d.dot(face.normal);
+            if denom.abs() <= crate::conventions::VECTOR_EQUALITY_TOL {
+                continue; // parallel: the ray never crosses this face
+            }
+            // (rep + t·d − origin)·normal = 0.
+            let t = -wn / denom;
+            if t < -POINT_EQUALITY_TOL {
+                continue; // behind the ray
+            }
+            if t <= POINT_EQUALITY_TOL {
+                // The crossing sits at the representative itself.
+                degenerate = true;
+                break 'directions;
+            }
+            let q3 = w + d * t;
+            let q = (q3.dot(face.u), q3.dot(face.v));
+            if face.near_boundary2d(q) {
+                degenerate = true; // the crossing grazes the face's boundary
+                break 'directions;
+            }
+            if face.contains2d(q) {
+                count += 1;
             }
         }
         if !degenerate {
@@ -1857,17 +1839,17 @@ fn operand_view(faces: &[ResultFace]) -> Vec<OperandFace> {
         .collect()
 }
 
-/// Snaps `p` to the vertex list: reuses a vertex within the point tolerance,
-/// otherwise appends one.
+/// Snaps `p` to the topology's vertex list: reuses a vertex within the point
+/// tolerance, otherwise appends one to the topology.
 #[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
-fn snap_vertex(points: &mut Vec<Point3>, p: Point3) -> VertexId {
-    for (k, &q) in points.iter().enumerate() {
-        if points_equal(p, q) {
+fn snap_vertex(topo: &mut Topology, p: Point3) -> VertexId {
+    // The topology stores the points, so the scan runs over its vertices.
+    for (k, v) in topo.parts().vertices.iter().enumerate() {
+        if points_equal(p, v.point) {
             return VertexId::new(k as u32);
         }
     }
-    points.push(p);
-    VertexId::new(points.len() as u32 - 1)
+    topo.add_vertex(p)
 }
 
 /// The representative of `x`'s union-find set, with path halving.
@@ -1950,17 +1932,22 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
                 let rep = interior_rep(&pts2).ok_or_else(|| {
                     BRepError::internal("boolean engine: cell without an interior point")
                 })?;
-                let inside = ray_inside(face.to3d(rep), &other.faces)?;
-                keep[ci] = match (op, side) {
-                    (BooleanOp::Subtract, 0) | (BooleanOp::Union, 0) => !inside,
-                    (BooleanOp::Intersect, 0) => inside,
-                    (BooleanOp::Subtract, 1) | (BooleanOp::Intersect, 1) => inside,
-                    (BooleanOp::Union, 1) => !inside,
-                    // The loop only iterates sides 0 and 1; the arms below
-                    // keep the match exhaustive.
-                    (BooleanOp::Subtract | BooleanOp::Union, _) => !inside,
-                    (BooleanOp::Intersect, _) => inside,
-                };
+                // A cell between the face's own boundary and an extended
+                // cut line is not part of the face: it never survives,
+                // whatever the operation's keep rule says.
+                let in_face = face.contains2d(rep);
+                let inside = in_face && ray_inside(face.to3d(rep), &other.faces)?;
+                keep[ci] = in_face
+                    && match (op, side) {
+                        (BooleanOp::Subtract, 0) | (BooleanOp::Union, 0) => !inside,
+                        (BooleanOp::Intersect, 0) => inside,
+                        (BooleanOp::Subtract, 1) | (BooleanOp::Intersect, 1) => inside,
+                        (BooleanOp::Union, 1) => !inside,
+                        // The loop only iterates sides 0 and 1; the arms below
+                        // keep the match exhaustive.
+                        (BooleanOp::Subtract | BooleanOp::Union, _) => !inside,
+                        (BooleanOp::Intersect, _) => inside,
+                    };
             }
             // Every kept cell becomes a face; the clockwise cycles pair with
             // their container cell and ride along as holes.
@@ -1975,11 +1962,18 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
                     let Some(rep) = interior_rep(&hole2) else {
                         continue; // a hole without an interior point: degenerate
                     };
-                    let container = cells.iter().position(|(cyc, _)| {
+                    // The innermost (smallest-area) cell that strictly
+                    // contains the hole's representative point.
+                    let mut container: Option<(usize, f64)> = None;
+                    for (cj, (cyc, area)) in cells.iter().enumerate() {
                         let pts: Vec<(f64, f64)> = cyc.iter().map(|&i| arr.verts[i]).collect();
-                        cw_topology::planar::point_in_polygon(rep, &pts)
-                    });
-                    if container == Some(ci) {
+                        if cw_topology::planar::point_in_polygon(rep, &pts)
+                            && container.is_none_or(|(_, a)| *area < a)
+                        {
+                            container = Some((cj, *area));
+                        }
+                    }
+                    if container.is_some_and(|(cj, _)| cj == ci) {
                         loops.push(
                             hole_cycle
                                 .iter()
@@ -2017,7 +2011,6 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
     let mut topo = Topology::new();
     // Vertices and merged edges first: identical 3D segments across faces
     // become one edge with two co-edges.
-    let mut vpoints: Vec<Point3> = Vec::new();
     let mut edge_map: HashMap<(u32, u32), EdgeId> = HashMap::new();
     let mut face_segs: Vec<Vec<Vec<(EdgeId, bool)>>> = Vec::with_capacity(kept.len());
     for face in &kept {
@@ -2028,8 +2021,8 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
             for i in 0..n {
                 let a = loop_[i];
                 let b = loop_[(i + 1) % n];
-                let va = snap_vertex(&mut vpoints, a);
-                let vb = snap_vertex(&mut vpoints, b);
+                let va = snap_vertex(&mut topo, a);
+                let vb = snap_vertex(&mut topo, b);
                 if va == vb {
                     continue; // a zero-length step: the loop repeats a vertex
                 }
@@ -2040,7 +2033,13 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
                         segs.push((edge, start == va));
                     }
                     None => {
-                        let curve = Curve3D::Line(Line3D::create(a, b).map_err(|_| {
+                        // The edge's curve runs between the stored vertex
+                        // positions, so the endpoints match the vertices
+                        // exactly (the loop points may differ within the
+                        // point tolerance).
+                        let pa = topo.parts().vertices[va.index() as usize].point;
+                        let pb = topo.parts().vertices[vb.index() as usize].point;
+                        let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
                             BRepError::internal("boolean engine: zero-length edge")
                         })?);
                         let edge = topo
@@ -2567,4 +2566,101 @@ fn finish(topo: Topology) -> BRepBody {
     let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
     let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     BRepBody::from_topology(topo, extent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An axis-aligned box topology: extents `size` centred on `center`.
+    fn box_topology(center: Point3, size: (f64, f64, f64)) -> Topology {
+        let obb = OrientedBoundingBox3::new(center, Vector3::X, Vector3::Y, size.0, size.1, size.2)
+            .expect("valid box");
+        build_box(&obb).expect("the box builds").topology().clone()
+    }
+
+    /// The recorded §16.1a probe: intersecting the 2×4×6 box at the origin
+    /// with an identical box far away leaves zero faces — one body, one
+    /// lump, no shells. The two boxes do carry coplanar face pairs (the
+    /// y = ±2 and z = ±3 planes), which the engine must accept because the
+    /// polygons do not overlap.
+    #[test]
+    fn disjoint_boxes_intersect_is_empty() {
+        let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
+        let tool = box_topology(Point3::new(10.0, 0.0, 0.0), (2.0, 4.0, 6.0));
+        let out = boolean_intersect(&target, &tool).expect("disjoint boxes are valid operands");
+        assert_eq!(out.parts().bodies.len(), 1);
+        assert_eq!(out.parts().lumps.len(), 1);
+        assert_eq!(out.parts().shells.len(), 0);
+        assert_eq!(out.parts().faces.len(), 0);
+        assert!(cw_topology::validity::check(&out).is_empty());
+    }
+
+    /// Two overlapping boxes with no coplanar face pairs: A at the origin
+    /// and B at (1, 1, 1), both 2×4×6. Their intersection is the box
+    /// x ∈ [0, 1], y ∈ [−1, 2], z ∈ [−2, 3]: six faces, twelve edges,
+    /// eight vertices, one closed shell.
+    #[test]
+    fn overlap_boxes_intersect_is_the_overlap_box() {
+        let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
+        let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
+        let out = boolean_intersect(&target, &tool).expect("the operands are valid");
+        assert!(
+            cw_topology::validity::check(&out).is_empty(),
+            "the result must be a valid topology"
+        );
+        assert_eq!(out.parts().faces.len(), 6);
+        assert_eq!(out.parts().edges.len(), 12);
+        assert_eq!(out.parts().vertices.len(), 8);
+        assert_eq!(out.parts().lumps.len(), 1);
+        assert_eq!(out.parts().shells.len(), 1);
+        assert!(out.parts().shells[0].closed);
+        // The result's extent is exactly the overlap box.
+        let points: Vec<Point3> = out.parts().vertices.iter().map(|v| v.point).collect();
+        let bbox = BoundingBox3::from_points(&points).expect("finite");
+        assert!(
+            bbox.contains(Point3::new(0.0, -1.0, -2.0))
+                && bbox.contains(Point3::new(1.0, 2.0, 3.0)),
+            "expected extent [0,1]×[−1,2]×[−2,3], got {:?}",
+            bbox
+        );
+    }
+
+    /// The same pair under Difference: the target's pieces outside the tool
+    /// (every target face, split where the tool's planes cut it) plus the
+    /// tool's pieces inside the target with flipped normals. The exact face
+    /// count follows from the arrangement: each target face is cut by the
+    /// tool's planes lying in it, so the three fully-outside faces carry
+    /// four cells each and the three cut faces carry three kept cells each,
+    /// and the tool contributes its three inside pieces.
+    #[test]
+    fn overlap_boxes_subtract_keeps_the_expected_pieces() {
+        let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
+        let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
+        let out = boolean_subtract(&target, &tool).expect("the operands are valid");
+        assert!(
+            cw_topology::validity::check(&out).is_empty(),
+            "the result must be a valid topology"
+        );
+        assert_eq!(out.parts().faces.len(), 24);
+        assert_eq!(out.parts().shells.len(), 1);
+        assert!(out.parts().shells[0].closed);
+    }
+
+    /// The same pair under Union: the target's pieces outside the tool plus
+    /// the tool's pieces outside the target — 21 + 21 faces, one closed
+    /// shell.
+    #[test]
+    fn overlap_boxes_union_keeps_the_expected_pieces() {
+        let target = box_topology(Point3::ORIGIN, (2.0, 4.0, 6.0));
+        let tool = box_topology(Point3::new(1.0, 1.0, 1.0), (2.0, 4.0, 6.0));
+        let out = boolean_union(&target, &tool).expect("the operands are valid");
+        assert!(
+            cw_topology::validity::check(&out).is_empty(),
+            "the result must be a valid topology"
+        );
+        assert_eq!(out.parts().faces.len(), 42);
+        assert_eq!(out.parts().shells.len(), 1);
+        assert!(out.parts().shells[0].closed);
+    }
 }
