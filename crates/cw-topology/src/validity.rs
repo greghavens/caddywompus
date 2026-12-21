@@ -325,6 +325,17 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
                 index: index as u32,
             });
         }
+        // A dangling edge reference sits outside the hierarchy (edges are
+        // not parent-child entities), so the hierarchy pass does not report
+        // it: name it here with both the referring entity and the bad
+        // reference. A dangling loop reference is a hierarchy reference and
+        // the hierarchy pass reports it.
+        if !edge_ok {
+            problems.push(TopologyError::DanglingReference {
+                entity: format!("co-edge {index}"),
+                reference: format!("edge {}", coedge.edge.index()),
+            });
+        }
     }
     for (index, loop_) in parts.loops.iter().enumerate() {
         if parts.faces.get(loop_.face.index() as usize).is_none() {

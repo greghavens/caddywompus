@@ -55,8 +55,10 @@ fn dangling_references_are_reported() {
     // from_parts skips validation: a co-edge with a missing edge, a loop with
     // a missing face and a face with a missing shell all survive into the
     // topology and are reported by check. The loop's dangling face reference
-    // is additionally reported with both the referring entity and the bad
-    // reference.
+    // and the face's dangling shell reference are additionally reported with
+    // both the referring entity and the bad reference — the shell one even
+    // though the shell arena is empty — and the co-edge's dangling edge
+    // reference, which sits outside the hierarchy, is named the same way.
     let parts = TopologyParts {
         coedges: vec![CoEdge {
             edge: EdgeId::new(9),
@@ -91,6 +93,29 @@ fn dangling_references_are_reported() {
             *p == TopologyError::DanglingReference {
                 entity: "loop 0".into(),
                 reference: "face 9".into(),
+            }
+        }),
+        "{problems:?}"
+    );
+    // The co-edge's dangling edge reference sits outside the hierarchy, so
+    // it is named with both the referring entity and the bad reference.
+    assert!(
+        problems.iter().any(|p| {
+            *p == TopologyError::DanglingReference {
+                entity: "co-edge 0".into(),
+                reference: "edge 9".into(),
+            }
+        }),
+        "{problems:?}"
+    );
+    // The face's dangling shell reference is a hierarchy reference and is
+    // reported even though the shell arena is empty: the reverse pass is
+    // independent of the parents.
+    assert!(
+        problems.iter().any(|p| {
+            *p == TopologyError::DanglingReference {
+                entity: "face 0".into(),
+                reference: "shell 9".into(),
             }
         }),
         "{problems:?}"
