@@ -1,0 +1,109 @@
+# Unconfirmed behavior in cw-brep
+
+Each item below is the choice the crate makes where the decompiled `FusionXLayer10` /
+`XLayer10` bodies leave a behaviour open. Each has a test in `tests/uncertain.rs` marked
+`#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
+Section references are to the B-Rep construction feature map (§ numbers).
+
+## Builder (§7)
+
+1. **Loop outer/inner classification.** The kernel converter decides which loop of a face is
+   outer and whether a loop runs reversed; the builder never declares either. This crate keeps
+   definition order and lets `cw-topology` treat the first loop as outer. Open: the converter's
+   outer-loop and loop-repair rules (§17 #29). Compare: a face whose hole loop is added first.
+   Isolated in `builder::create_body`; test `hole_loop_added_first`.
+2. **`isMergeable` merging.** The flag is stored but no edge merging happens in this
+   reimplementation; whether merging changes the built topology for collinear/seam edges is
+   open (§7.2). Compare: two collinear edges on one loop with `isMergeable` true.
+   Isolated in `builder::BRepEdgeDefinition`; test `mergeable_edges_not_merged`.
+3. **`doFullHealing`.** Configured but never passed to the converter (§7.2): the setting cannot
+   change the build here. Compare: a definition that healing would repair, with the flag both
+   ways. Isolated in `builder::BRepBodyDefinition`; test `full_healing_no_effect`.
+4. **Wire definitions.** A shell's wire definition does not influence the built topology in
+   this crate (§7.1: exactly one per shell, contents unread). Compare: a shell whose wire
+   differs from its loops. Isolated in `builder::BRepWireDefinition`; test
+   `wire_definition_unused`.
+5. **`associativeID` default and tagging.** The −1 default means "never set" and the converter
+   tags faces/edges whose data-extension id is present (§7.2); this layer stores the id but has
+   no entity-tagging channel to tag. Open: which conditions tag an entity, and the id source
+   (§17 #53). Compare: tagged vs untagged entities after `createBody`. Isolated in
+   `builder::entity_id_for`; test `associative_id_default_negative`.
+6. **Extent sampling.** The body extent is sampled from the vertices only; curved geometry is
+   not sampled (§8: `getEntityBox` is exact in the kernel). Compare: a sphere/cylinder body's
+   bounding box. Isolated in `builder::create_body` / `body::BRepBody::bounding_box`; test
+   `extent_samples_vertices_only`.
+7. **Edge-consistency tolerance.** `create_body` phase 2 compares an edge's curve ends with its
+   vertex positions under the point tolerance; the converter's own tolerance is not settled
+   (§16.1a stage 5 fixes the code sequence, not the epsilon). Compare: near-miss vertex/curve
+   pairs. Isolated in `builder::edge_data_is_consistent`; test `edge_consistency_epsilon`.
+
+## Transient copy semantics (§5)
+
+8. **Partial state after a failed `set`.** A failed whole-definition `set` returns false; whether
+   it can leave the object partially changed is open (the recorded probes do not read back
+   after a failed set). The crate's setters validate first and leave the object unchanged on
+   failure. Compare: read back every field after a failed set. Isolated in the `set_*` methods
+   of the definition types; test `failed_set_leaves_no_partial_state`.
+
+## CoordinateSystem3D
+
+9. **No ground truth.** The construction feature map describes no `CoordinateSystem3D` member
+   set (it appears only in the dispatch scope); the crate stores origin + three axes as a 4×4
+   placement, axes normalised, non-perpendicular axes accepted. Compare: the Fusion type's
+   member set and normalisation. Isolated in `coordinate_system`; test
+   `coordinate_system provisional`.
+
+## TemporaryBRepManager (§8)
+
+10. **`planeIntersection` disk sizing.** The section is inferred to be made by a planar disk
+    sized from the body's bounding box (`getEntityBox` + `sheetFromFaces`); the disk sizing rule
+    is unknown, and tangent contact plus the order/orientation of the section edges are open
+    (§8 table; §16.1a fixes only: a separated plane fails with code 2). Compare: section curves
+    of a sphere/cylinder by an offset plane. Isolated in `manager::plane_intersection`; test
+    `plane_intersection_disk_sizing`.
+11. **Silhouette kernel tolerance and order.** The "at right angles" tolerance and the curve
+    order live inside the kernel silhouette and edge-making routines (`ASMINTR232`); the API
+    layer's checks and the two-stage zero-direction behaviour are settled (§8, §17 #30).
+    Compare: silhouette curve sets and order on curved faces. Isolated in
+    `kernel::silhouette_curves`; test `silhouette_tolerance_and_order`.
+12. **Elliptical major-axis projection.** Whether a `majorAxisDirection` that is not perpendicular
+    to the axis is projected or rejected is open (§8 table; §17 #30). Compare: a tilted
+    direction on `createEllipticalCylinderOrCone`. Isolated in
+    `manager::create_elliptical_cylinder_or_cone`; test `elliptical_axis_projection`.
+13. **Ruled-surface matching.** The matching rule between two wires with different edge counts
+    is open (§8 table; §17 #30). Compare: ruled surfaces from 2-edge and 3-edge wires.
+    Isolated in `manager::create_ruled_surface`; test `ruled_matching_rule`.
+14. **Outline tolerance clamping.** `createProjectedBodyOutline` passes `tolerance` unchanged
+    (settled, §8 round 3); the negative-means-default rule (1/1000 of the bbox diagonal) and the
+    1e-6 threshold live in the kernel call (`SMI_APPROX_OUTLINE::set_tolerance`). The recorded
+    probes cannot distinguish internal clamping on a straight outline (§16.1a). Compare: a
+    curved silhouette at tolerances across the threshold. Isolated in
+    `manager::create_projected_body_outline`; test `outline_tolerance_passthrough`.
+15. **Helix taper limits.** The turn where the taper angle reaches the axis, and negative pitch
+    behaviour, are open (§8 table: "check negative pitch and the turn where taper reaches the
+    axis"). Compare: taper fixtures. Isolated in `manager::create_helix_wire`; test
+    `helix_taper_limits`.
+16. **Handle lifetime after manager operations.** Which temporary-body operations invalidate
+    existing handles, and collection order after reopen, are open (§17 #21, #52). The recorded
+    probe: disjoint intersection invalidates both handles. Compare: handle reads after each
+    operation. Isolated in `manager`; test `handle_lifetime`.
+
+## File I/O (§8 `createFromFile` / `exportToFile`)
+
+17. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;
+    case-insensitive; existing files overwritten; other extensions fail with code 3; SAT/SMT
+    cross-reading verified; first-line integer fields (700, 0, 2, 0) for SAT and (23200, 0, 3, 2)
+    for SMT, §16.1a), but the record layouts are not settled in the translators feature map §6
+    (no byte-level ASCII layout is recorded there). The crate implements the settled gate and
+    error behaviour and pins the layouts; do NOT invent binary layouts. Also open: relative
+    paths and mixed-entity-type order (§8 table; §17 #56). Compare: export/reimport round-trips.
+    Isolated in `manager::create_from_file` / `manager::export_to_file`; test
+    `file_layouts`.
+
+## Conventions (§2)
+
+18. **Undo-label counts (§2.3).** The temporary-manager operations run outside any document: no
+    transactions, no undo labels (§8 preamble). The label table itself (§15.3) belongs to the
+    document layer; whether each manager call would emit one label is open (§17 #34, #64).
+    Compare: undo history around each operation. Isolated in `manager`; test
+    `undo_labels`.
