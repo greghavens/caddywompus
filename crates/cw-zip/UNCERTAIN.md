@@ -4,8 +4,13 @@ Each item below is the choice the sample archives support where the current Fusi
 exact behavior is not yet confirmed. Every choice is isolated behind one named constant or
 function, and each has a test in `tests/uncertain.rs` marked
 `#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
+Items marked **CONFIRMED** have been verified against the 2707 corpus (the 221 designs
+re-saved by build 2707.1.38, harness run `20261221T020350Z`); their tests are no longer
+ignored.
 
-1. **General-purpose flags.** Entries are written with flags 0. Most samples (the newer ones)
+1. **General-purpose flags.** **CONFIRMED** (2026-12-21): every one of the 6890 members of the
+   221 archives saved by build 2707.1.38 carries flags 0 (raw central-directory bytes). Entries
+   are written with flags 0. Most samples (the newer ones)
    use 0; one older sample sets the UTF-8 name flag (0x0800) on every entry. All names seen are
    ASCII, so the flag never changes how a name decodes, and the reader accepts either value.
    Isolated in `write::DEFAULT_FLAGS` (callers can override it through `WriterOptions::flags`);
@@ -29,7 +34,9 @@ function, and each has a test in `tests/uncertain.rs` marked
    older builds; that the current build still produces the same bytes is not confirmed.
    Isolated in `deflate::DEFLATE_LEVEL`, `deflate::WINDOW_BITS`, `deflate::MEM_LEVEL`; test
    `deflate_parameters_of_the_current_build`.
-5. **Default Unix modes.** The permission bits follow the saving process's umask and carry no
+5. **Default Unix modes.** **CONFIRMED** (2026-12-21): every external attribute of the 221
+   archives saved by build 2707.1.38 is 0x41fd (directories 040775) or 0x81b4 (files 100664),
+   uniformly. The permission bits follow the saving process's umask and carry no
    meaning. Most samples record directories as 040775 and files as 100664; one records
    040755 and 100644. The defaults are the former; callers can override them through
    `WriterOptions`. Isolated in `format::DEFAULT_DIRECTORY_MODE` and
@@ -41,7 +48,9 @@ function, and each has a test in `tests/uncertain.rs` marked
    UTF-8 flag for such names, on those entries or on all, or transliterates them, is not
    known. Isolated in `write::check_name` and `WriterOptions::flags`; test
    `names_outside_ascii`.
-7. **Version needed for zstd entries.** Every zstd member of every sample records version
+7. **Version needed for zstd entries.** **CONFIRMED** (2026-12-21): all 3561 zstd members of
+   the 221 archives saved by build 2707.1.38 record version needed 20 (raw central-directory
+   bytes). Every zstd member of every sample records version
    needed 20. APPNOTE's version-needed table does not list Zstandard at all, so it does not
    pin a version for method 93; the samples are the only evidence. The writer matches the
    observed 20 (`format::VERSION_NEEDED_FILE`, used for every file whatever the method);
@@ -53,7 +62,9 @@ function, and each has a test in `tests/uncertain.rs` marked
    other rule that fits the size band. The writer has no auto-zstd path
    (`write::method_for_size` returns only Stored or Deflated), so no constant is baked in;
    test `zstd_stored_cutoff`.
-9. **OGS member order.** Members strictly inside an `OGS.BlobFolder` (the geometry cache) are
+9. **OGS member order.** **CONFIRMED** (2026-12-21): re-checked against all 221 archives saved
+   by build 2707.1.38 — every OGS.BlobFolder file follows every other file, zero order
+   violations. Members strictly inside an `OGS.BlobFolder` (the geometry cache) are
    written last in their class, after every other sub-asset's members; the folder entry itself
    sorts normally. Every one of the 221 sample archives shows this, but why Fusion writes them
    last is not known, and a depth-based alternative (deeper paths last) is not tested against

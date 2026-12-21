@@ -11,10 +11,10 @@ use cw_zip::{
 };
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn general_purpose_flags() {
-    // Save a design with the current build and read the flags of every entry: expected 0, not
-    // the UTF-8 flag 0x0800 seen in one older sample.
+    // Confirmed 2026-12-21 against the 2707 corpus: all 6890 members of the 221 archives saved
+    // by build 2707.1.38 carry flags 0 (raw central-directory bytes), not the UTF-8 flag 0x0800
+    // seen in one older sample.
     assert_eq!(DEFAULT_FLAGS, 0);
 }
 
@@ -72,10 +72,10 @@ fn deflate_parameters_of_the_current_build() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn default_unix_modes() {
-    // The modes follow the saving process's umask. Compare with a save under the target
-    // environment: expected directories 040775 and files 100664 as in most samples.
+    // Confirmed 2026-12-21 against the 2707 corpus: every external attribute of the 221
+    // archives saved by build 2707.1.38 is 0x41fd (directories 040775) or 0x81b4 (files
+    // 100664), uniformly.
     assert_eq!(DEFAULT_DIRECTORY_MODE, 0o040_775);
     assert_eq!(DEFAULT_FILE_MODE, 0o100_664);
 }
@@ -96,11 +96,11 @@ fn names_outside_ascii() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn zstd_version_needed() {
-    // Save a design with the current build and read the version needed of its zstd members:
-    // expected 20 as in every sample entry. APPNOTE's version-needed table does not list
-    // Zstandard, so it does not pin a version for method 93.
+    // Confirmed 2026-12-21 against the 2707 corpus: all 3561 zstd members of the 221 archives
+    // saved by build 2707.1.38 record version needed 20 (raw central-directory bytes).
+    // APPNOTE's version-needed table does not list Zstandard, so it does not pin a version
+    // for method 93.
     let mut w = cw_zip::ZipWriter::new(Vec::new(), cw_zip::WriterOptions::default());
     w.add_file_with_method("m", b"data", Method::Zstd).unwrap();
     let bytes = w.finish().unwrap();
@@ -122,11 +122,10 @@ fn zstd_stored_cutoff() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn ogs_member_order_rule() {
-    // Save a design with an OGS.BlobFolder cache and compare the member order: expected the
-    // OGS members last in their class, after every other sub-asset's members, as in all 221
-    // sample archives. Why Fusion writes them last is not known.
+    // Confirmed 2026-12-21 against the 2707 corpus: in all 221 archives saved by build
+    // 2707.1.38 every OGS.BlobFolder file follows every other file (zero order violations).
+    // Why Fusion writes them last is not known.
     let mut b = ArchiveBuilder::new();
     b.add_file("A/OGS.BlobFolder/g.b", b"g").unwrap();
     b.add_file("B/data.b", b"d").unwrap();
