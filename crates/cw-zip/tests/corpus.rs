@@ -48,16 +48,15 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
     Ok(options)
 }
 
-/// Rewrite `archive` entry by entry, recompressing every file. Zstd members are recompressed
-/// with [`ZstdDeflater::default`] and copied back through [`ZipWriter::add_raw_file`], the
-/// same way Fusion's re-save path does it; every other member goes through `add_file`, which
-/// picks Stored or Deflated by size.
+/// Rewrite `archive` entry by entry. Zstd members go back through
+/// [`ZipWriter::add_file_with_method`] with `Method::Zstd`, so the public writer path is part
+/// of the byte-for-byte check (its default zstd options are the parameter set the samples'
+/// frames are byte-identical to); every other member goes through `add_file`, which picks
+/// Stored or Deflated by size.
 fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
     let mut writer = ZipWriter::new(Vec::with_capacity(archive.data().len()), options);
     let mut inflater = Inflater::new();
-    let mut deflater = ZstdDeflater::default();
     let mut data = Vec::new();
-    let mut packed = Vec::new();
     for e in archive.entries() {
         let name = e.name().expect("ASCII name");
         if e.is_dir() {
@@ -67,10 +66,8 @@ fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
             archive.read_into(e, &mut inflater, &mut data).unwrap();
             match e.method() {
                 Some(Method::Zstd) => {
-                    packed.clear();
-                    deflater.compress_into(&data, &mut packed).unwrap();
                     writer
-                        .add_raw_file(name, Method::Zstd, e.crc32(), data.len() as u64, &packed)
+                        .add_file_with_method(name, &data, Method::Zstd)
                         .unwrap();
                 }
                 _ => writer.add_file(name, &data).unwrap(),
