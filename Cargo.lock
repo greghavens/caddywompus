@@ -1480,6 +1480,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "criterion",
+ "cw-c3d",
  "cw-sab",
  "cw-zip",
  "proptest",
@@ -1521,6 +1522,15 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "cw-zip",
+ "proptest",
+]
+
+[[package]]
+name = "cw-sketch"
+version = "0.1.0"
+dependencies = [
+ "cw-geom",
+ "cw-math",
  "proptest",
 ]
 
