@@ -161,19 +161,24 @@ impl PhysicalMaterialExtensionData {
     /// non-empty, the name, then for the types in [`prop::CHANGE_KEY_ORDER`] the value (and
     /// unit) of each specified property. `None` when the name is empty.
     ///
-    /// The order of the appended parts is settled; the exact byte encoding of each value
-    /// (separator, number spelling) is not recorded — see UNCERTAIN.md (U-AL-3).
+    /// The order of the appended parts is settled; every part is framed with its byte
+    /// length (`<len>:<bytes>`) so adjacent parts cannot merge: a material named `A1` with
+    /// a unitless Poisson's ratio of `2` no longer produces the same key as one named `A`
+    /// with a ratio of `12` (both spelled `A12` unframed). The framing and the number
+    /// spelling are local conventions; the product's native byte encoding is not recorded —
+    /// see UNCERTAIN.md (U-AL-3).
     pub fn change_key(&self) -> Option<String> {
         if self.name.is_empty() {
             return None;
         }
-        let mut key = self.name.clone();
+        let mut key = String::new();
+        push_framed(&mut key, &self.name);
         for &ty in &prop::CHANGE_KEY_ORDER {
             if let Some(p) = self.properties.get(&ty)
                 && self.is_value_specified(ty)
             {
-                key.push_str(&p.value.to_string());
-                key.push_str(&p.unit);
+                push_framed(&mut key, &p.value.to_string());
+                push_framed(&mut key, &p.unit);
             }
         }
         Some(key)
@@ -320,6 +325,14 @@ impl PhysicalMaterialExtensionData {
 
 fn json_err(message: &str) -> MaterialsError {
     MaterialsError::Json(message.to_string())
+}
+
+/// Appends `part` to `key` framed with its byte length: `<len>:<part>`. The length makes
+/// the decomposition unambiguous, so two records differ whenever any part differs.
+fn push_framed(key: &mut String, part: &str) {
+    key.push_str(&part.len().to_string());
+    key.push(':');
+    key.push_str(part);
 }
 
 /// A minimal JSON reader and writer for the ATF extension-data document: objects, arrays,
@@ -766,7 +779,8 @@ mod tests {
             );
         }
         let key = data.change_key().unwrap();
-        assert!(key.starts_with("Steel"));
+        // The name is the first framed part: "5:Steel".
+        assert!(key.starts_with("5:Steel"), "{key}");
         // Order 0, 1, 4, 5, 3, 2, 6, 7 → values 100, 200, 500, 600, 400, 300, 700, 800.
         let expected = ["100", "200", "500", "600", "400", "300", "700", "800"];
         let mut last = 0;
@@ -779,6 +793,43 @@ mod tests {
         let mut unnamed = data.clone();
         unnamed.name.clear();
         assert!(unnamed.change_key().is_none());
+    }
+
+    #[test]
+    fn change_key_framing_separates_adjacent_parts() {
+        // Unframed, a material named `A1` with unitless Poisson's ratio `2` and one named
+        // `A` with ratio `12` both spell `A12`; the framed keys must differ.
+        let mut one = PhysicalMaterialExtensionData::new("A1");
+        one.set_material_property(
+            prop::POISSONS_RATIO,
+            PhysicalMaterialProperty {
+                value: 2.0,
+                unit: String::new(),
+            },
+        );
+        let mut two = PhysicalMaterialExtensionData::new("A");
+        two.set_material_property(
+            prop::POISSONS_RATIO,
+            PhysicalMaterialProperty {
+                value: 12.0,
+                unit: String::new(),
+            },
+        );
+        let k1 = one.change_key().unwrap();
+        let k2 = two.change_key().unwrap();
+        assert_ne!(k1, k2, "{k1} vs {k2}");
+        // Each record differs from a record whose only property changed.
+        let mut changed = one.clone();
+        changed.set_material_property(
+            999,
+            PhysicalMaterialProperty {
+                value: 5.0,
+                unit: String::new(),
+            },
+        );
+        // Type 999 is not in the visit order, so the key is unchanged — a change outside
+        // the order never reaches the key.
+        assert_eq!(changed.change_key().unwrap(), k1);
     }
 
     #[test]

@@ -51,10 +51,13 @@ implemented, so nothing pins record-level round-trip fidelity yet.
 ## U-AL-3 — ChangeKey value encoding in physical ATF (§7)
 
 The settled ChangeKey order (name, then types 0, 1, 4, 5, 3, 2, 6, 7) is implemented
-in `physical::PhysicalMaterialExtensionData::change_key` and pinned by a test. The
-exact byte encoding of each appended value — separator between name and values, and
-number spelling (nlohmann shortest form vs. something else) — is not recorded, so the
-writer's concatenation is a best guess pending a sample ChangeKey.
+in `physical::PhysicalMaterialExtensionData::change_key` and pinned by a test. The local
+key frames every part with its byte length (`<len>:<bytes>`) so adjacent parts cannot
+merge — an unframed key let `A1` + Poisson `2` collide with `A` + ratio `12` (both
+`A12`) — and a test pins the collision case. Still open: the product's native byte
+encoding — the separator between name and values and the number spelling (nlohmann
+shortest form vs. something else) — is not recorded, so the framing is a local convention
+pending a sample ChangeKey.
 
 ## U-AL-4 — binary assets live outside library.spdc (§4)
 
