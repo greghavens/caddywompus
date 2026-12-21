@@ -388,8 +388,10 @@ impl Component {
     }
 
     /// Mutably borrows the feature with this id, when it is live. Foreign handles
-    /// resolve to nothing here (finding 2).
-    pub fn feature_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
+    /// resolve to nothing here (finding 2). Crate-internal (finding 13): whole-record
+    /// mutable access is for validated operations only; the public API edits fields
+    /// through the validated members (`rename`, `set_suppressed`, ...).
+    pub(crate) fn feature_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
         if id.component() != self.id {
             return None;
         }
@@ -1306,6 +1308,31 @@ mod tests {
             get_last_error().code(),
             FeatureErrorCode::InternalValidationError
         );
+    }
+
+    #[test]
+    fn field_specific_edits_keep_the_arena_invariants() {
+        // Finding 13: the public API edits fields through validated members; the
+        // clone-assign attack (clone A, assign through feature_mut(B)) is closed —
+        // Feature is no longer Clone and feature_mut is crate-internal (compile-time
+        // probes in feature.rs). This test asserts the invariant the attack broke:
+        // deleting B can never remove A's parameters.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        let a_params = c.feature(a).unwrap().parameters().to_vec();
+        assert!(!a_params.is_empty());
+        // Field-specific edits go through the validated members only.
+        c.rename(a, "ExtrudeX").unwrap();
+        assert_eq!(c.feature(a).unwrap().name(), "ExtrudeX");
+        assert_eq!(c.feature(b).unwrap().name(), "Extrude2"); // B untouched
+        // Deleting B leaves A's record and parameters intact.
+        c.delete_me(b).unwrap();
+        assert!(c.feature(b).is_none());
+        assert_eq!(c.feature(a).unwrap().name(), "ExtrudeX");
+        for pid in &a_params {
+            assert!(c.param(*pid).is_some(), "A's parameter {pid:?} survived");
+        }
     }
 
     #[test]

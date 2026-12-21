@@ -313,7 +313,12 @@ pub struct ExtentBindings {
 
 /// The base of every feature class (§3.1). Concrete classes add their own members; the
 /// members here are the settled base ones.
-#[derive(Clone, Debug)]
+/// A feature record. Deliberately **not** `Clone` (finding 13): a clone of `A` assigned
+/// through `feature_mut(B)` would give `B` the arena slot with `A`'s id, name, timeline
+/// slot and parameter list — deleting `B` would then remove `A`'s parameters. Whole-record
+/// replacement stays internal to validated operations (`feature_mut` is crate-internal);
+/// the public API edits fields through the validated members.
+#[derive(Debug)]
 pub struct Feature {
     pub(crate) id: FeatureId,
     pub(crate) class: FeatureClass,
@@ -722,4 +727,22 @@ mod tests {
         assert_eq!(one_sided.side_two, None);
         assert_eq!(ExtentBindings::default(), ExtentBindings::default());
     }
+
+    /// Compile-time probe (finding 13): `Feature` must stay **not** `Clone` — a clone of
+    /// `A` assigned through `feature_mut(B)` is the whole-record replacement that lets a
+    /// caller give `B` the arena slot with `A`'s id, name, timeline slot and parameter
+    /// list. The trait has a blanket impl over `()` and a `Clone`-bounded one over a
+    /// token, so the `_` below resolves only while `Feature: !Clone`; re-adding `Clone`
+    /// makes it ambiguous and fails the build.
+    #[allow(dead_code)]
+    const FEATURE_IS_NOT_CLONE: fn() = || {
+        trait AmbiguousIfClone<A> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+        #[allow(dead_code)]
+        struct CloneToken;
+        impl<T: Clone> AmbiguousIfClone<CloneToken> for T {}
+        let _ = <Feature as AmbiguousIfClone<_>>::probe;
+    };
 }
