@@ -55,9 +55,25 @@ fn parallel_for(n: usize, mut work: impl FnMut(usize) + Sync + Send) {
         // (which is `Sync`) rather than the raw `UnsafeCell` field (which is `!Sync`).
         let shared = &shared;
         (0..n).into_par_iter().for_each(|i| {
-            // SAFETY: rayon visits each `i` exactly once and the call borrow does not
-            // outlive the call; the closure is `Sync`, so concurrent reads of the cell
-            // are sound.
+            // SAFETY:
+            // 1. `for_each` visits each `i` in `0..n` exactly once, and each visit runs to
+            //    completion before the enclosing `for_each` joins, so every deref below
+            //    happens-before the serial reads of `dst`/flags after the call.
+            // 2. `shared.0.get()` yields the same `*mut F` to every worker; the call
+            //    `(*ptr)(i)` auto-reborrows it to a short-lived `&mut F` that lives only for
+            //    the duration of one `work(i)` invocation. Two workers therefore hold two
+            //    distinct `&mut F` reborrows of the same raw pointer at once. This is sound
+            //    under Stacked Borrows because each reborrow is derived fresh from the raw
+            //    pointer (raw pointers may be reborrowed repeatedly) and the reborrows do
+            //    not write through `F` itself: the closure body only *reads* its captured
+            //    `&`/`&mut` slice pointers/lengths, so no worker observes another's
+            //    intermediate `F` state.
+            // 3. Every caller maps index `i` to a fixed-size, pairwise-disjoint output
+            //    region (e.g. `dst[k*i .. k*(i+1)]`), so the `&mut` slice reborrows derived
+            //    inside `work(i)` never overlap between concurrent calls; writes to disjoint
+            //    sub-slices of the same allocation are sound (the `split_at_mut` contract).
+            // 4. `SharedWork<F>: Sync` requires `F: Sync`, satisfied by all callers (their
+            //    captures are shared references to slices/vectors, which are `Sync`).
             unsafe { (*shared.0.get())(i) };
         });
     }
