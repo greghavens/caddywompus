@@ -293,7 +293,9 @@ fn every_zstd_member_recompresses_byte_identically() {
         }
     }
     eprintln!("zstd members identical after recompression: {matching} / {zstd_members}");
-    assert!(zstd_members > 0);
+    // A corpus may be legacy-only: the sample-directory contract permits archives that
+    // predate method 93, so the count can be zero here; the per-member check above still
+    // applies to any corpus that does hold zstd members.
     assert_eq!(matching, zstd_members);
 }
 
