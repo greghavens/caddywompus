@@ -216,14 +216,12 @@ pub fn resolve_name(s: &str) -> Option<UnitFactor> {
             spelling,
         });
     }
-    // Longest prefix first, long forms before short forms.
+    // Long forms before short forms. `micro` has no short form of its own: its short slot
+    // holds `micro` again, so `microm` (the canonical text of a micrometre) parses while `um`
+    // and `µm` do not.
     for long in [true, false] {
         for p in Prefix::ALL {
             let text = if long { p.long() } else { p.short() };
-            if !long && p == Prefix::Micro {
-                // `micro` has no short form.
-                continue;
-            }
             let Some(rest) = s.strip_prefix(text) else {
                 continue;
             };

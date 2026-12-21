@@ -44,7 +44,9 @@ pub mod policy;
 pub mod text;
 mod vm;
 
-pub use api::{evaluate_expression, expected_from_units, is_valid_expression, standardize_expression};
+pub use api::{
+    evaluate_expression, expected_from_units, is_valid_expression, standardize_expression,
+};
 pub use ast::{Ast, BinOp, Node, NodeId, NodeKind, NumericDetails};
 pub use compile::{
     CompileOptions, Expected, Expression, NoVariables, ResultType, Variable, VariableKind,

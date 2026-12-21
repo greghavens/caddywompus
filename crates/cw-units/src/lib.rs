@@ -42,7 +42,10 @@ pub use display::{
     DegreeDisplay, DisplaySettings, FootAndInchDisplay, FormatOptions, default_length_units,
     format_internal_value, format_units, format_value, format_value_in,
 };
-pub use error::{API_FAILURE_VALUE, EXPRESSION_ERROR_CODE, UnitError};
+pub use error::{
+    API_FAILURE_VALUE, EXPRESSION_ERROR_CODE, INTERNAL_ERROR_CODE, INVALID_ARGUMENT_ERROR_CODE,
+    UnitError,
+};
 pub use parse::{lookup_spelling, parse_unit, resolve_name};
 pub use prefix::Prefix;
 pub use simple::{SIMPLE_UNITS, SimpleUnit, SimpleUnitDef};

@@ -161,7 +161,10 @@ fn equations() {
     let (name, ast) = parse_equation("d1 = 10 mm + 2").unwrap();
     assert_eq!(name, 0..2);
     assert_eq!(ast.source().trim(), "10 mm + 2");
-    assert_eq!(parse_equation("10 = 2").unwrap_err().kind, ErrorKind::FailedToParse);
+    assert_eq!(
+        parse_equation("10 = 2").unwrap_err().kind,
+        ErrorKind::FailedToParse
+    );
     assert_eq!(cw_expr::construct_equation("d1", "10 mm"), "d1 = 10 mm");
 }
 

@@ -13,9 +13,9 @@ fn function_table() {
     assert_eq!(
         names,
         [
-            "cos", "acos", "cosh", "acosh", "sin", "asin", "sinh", "asinh", "tan", "atan",
-            "tanh", "atanh", "sqrt", "exp", "pow", "ln", "log", "floor", "ceil", "round", "abs",
-            "sign", "max", "min", "if", "not", "random"
+            "cos", "acos", "cosh", "acosh", "sin", "asin", "sinh", "asinh", "tan", "atan", "tanh",
+            "atanh", "sqrt", "exp", "pow", "ln", "log", "floor", "ceil", "round", "abs", "sign",
+            "max", "min", "if", "not", "random"
         ]
     );
     for f in Function::ALL {
@@ -37,7 +37,10 @@ fn trigonometry_reads_bare_numbers_in_degrees() {
     close(ev("cosh(1 rad)", "").unwrap(), 1f64.cosh());
     close(ev("tanh(1 rad)", "").unwrap(), 1f64.tanh());
     // A unitless trig result times a length.
-    close(ev("10 mm * sin(30)", "mm").unwrap(), 1.0 * (30.0 * DEG).sin());
+    close(
+        ev("10 mm * sin(30)", "mm").unwrap(),
+        1.0 * (30.0 * DEG).sin(),
+    );
     close(ev("10 * sin(30)", "mm").unwrap(), 1.0 * (30.0 * DEG).sin());
 }
 
@@ -107,7 +110,10 @@ fn max_and_min() {
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
     close(ev("max(1 in; 30 mm)", "mm").unwrap(), 3.0);
     close(ev("min(1 in; 30 mm)", "mm").unwrap(), 2.54);
-    assert_eq!(compile_any("max(1 in; 30 mm)").unit(), Some(common::u("in")));
+    assert_eq!(
+        compile_any("max(1 in; 30 mm)").unit(),
+        Some(common::u("in"))
+    );
     assert_eq!(kind("max(1 in; 1 kg)", "mm"), ErrorKind::UnitsDontEval);
 }
 

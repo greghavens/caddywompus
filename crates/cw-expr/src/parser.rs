@@ -40,6 +40,7 @@ pub fn parse(src: &str) -> Result<Ast, ExprError> {
         toks,
         i: 0,
         nodes: Vec::new(),
+        heights: Vec::new(),
         args: Vec::new(),
         open: 0,
         depth: 0,
@@ -61,6 +62,8 @@ struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     nodes: Vec<Node>,
+    /// Height of each node's subtree (1 for a leaf).
+    heights: Vec<u32>,
     args: Vec<NodeId>,
     /// Number of open parentheses / calls.
     open: u32,
@@ -126,9 +129,31 @@ impl Parser<'_> {
         }
     }
 
-    fn push(&mut self, kind: NodeKind, start: u32, end: u32) -> NodeId {
+    /// Adds a node. Fails when the tree would get deeper than [`policy::MAX_TREE_DEPTH`], so
+    /// that the recursive passes over the tree (type inference, code generation, formatting)
+    /// cannot exhaust the stack on long operator chains such as `1+1+...+1`.
+    fn push(&mut self, kind: NodeKind, start: u32, end: u32) -> Result<NodeId, ExprError> {
+        let d = |p: &Self, id: NodeId| p.heights[id as usize];
+        let height = 1 + match &kind {
+            NodeKind::Neg(a) | NodeKind::Paren(a) => d(self, *a),
+            NodeKind::Binary { lhs, rhs, .. } => d(self, *lhs).max(d(self, *rhs)),
+            NodeKind::Call { first, count, .. } => self.args
+                [*first as usize..(*first + *count) as usize]
+                .iter()
+                .map(|&a| d(self, a))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        if height > policy::MAX_TREE_DEPTH {
+            return Err(ExprError::at(
+                ErrorKind::FailedToParse,
+                char_index(self.src, start as usize),
+            ));
+        }
         self.nodes.push(Node { kind, start, end });
-        (self.nodes.len() - 1) as NodeId
+        self.heights.push(height);
+        Ok((self.nodes.len() - 1) as NodeId)
     }
 
     fn span(&self, id: NodeId) -> (u32, u32) {
@@ -136,7 +161,13 @@ impl Parser<'_> {
         (n.start, n.end)
     }
 
-    fn binary(&mut self, op: BinOp, lhs: NodeId, rhs: NodeId, juxtaposed: bool) -> NodeId {
+    fn binary(
+        &mut self,
+        op: BinOp,
+        lhs: NodeId,
+        rhs: NodeId,
+        juxtaposed: bool,
+    ) -> Result<NodeId, ExprError> {
         let (s, _) = self.span(lhs);
         let (_, e) = self.span(rhs);
         self.push(
@@ -165,7 +196,7 @@ impl Parser<'_> {
         while self.peek() == &Tok::Or {
             self.bump();
             let rhs = self.and()?;
-            lhs = self.binary(BinOp::Or, lhs, rhs, false);
+            lhs = self.binary(BinOp::Or, lhs, rhs, false)?;
         }
         self.depth -= 1;
         Ok(lhs)
@@ -176,7 +207,7 @@ impl Parser<'_> {
         while self.peek() == &Tok::And {
             self.bump();
             let rhs = self.cmp()?;
-            lhs = self.binary(BinOp::And, lhs, rhs, false);
+            lhs = self.binary(BinOp::And, lhs, rhs, false)?;
         }
         Ok(lhs)
     }
@@ -195,7 +226,7 @@ impl Parser<'_> {
             };
             self.bump();
             let rhs = self.add()?;
-            lhs = self.binary(op, lhs, rhs, false);
+            lhs = self.binary(op, lhs, rhs, false)?;
         }
     }
 
@@ -209,7 +240,7 @@ impl Parser<'_> {
             };
             self.bump();
             let rhs = self.mul()?;
-            lhs = self.binary(op, lhs, rhs, false);
+            lhs = self.binary(op, lhs, rhs, false)?;
         }
     }
 
@@ -224,7 +255,7 @@ impl Parser<'_> {
             };
             self.bump();
             let rhs = self.pow()?;
-            lhs = self.binary(op, lhs, rhs, false);
+            lhs = self.binary(op, lhs, rhs, false)?;
         }
     }
 
@@ -243,7 +274,7 @@ impl Parser<'_> {
                 self.unary()?
             };
             self.depth -= 1;
-            Ok(self.binary(BinOp::Pow, base, exp, false))
+            self.binary(BinOp::Pow, base, exp, false)
         } else {
             Ok(base)
         }
@@ -256,7 +287,7 @@ impl Parser<'_> {
                 self.enter()?;
                 let inner = self.unary()?;
                 self.depth -= 1;
-                Ok(self.negate(inner, t.start))
+                self.negate(inner, t.start)
             }
             Tok::Plus if policy::UNARY_PLUS_ACCEPTED => {
                 self.bump();
@@ -276,12 +307,12 @@ impl Parser<'_> {
     }
 
     /// Unary minus; folded into a number literal written right after it.
-    fn negate(&mut self, inner: NodeId, start: u32) -> NodeId {
+    fn negate(&mut self, inner: NodeId, start: u32) -> Result<NodeId, ExprError> {
         let end = self.nodes[inner as usize].end;
         if let NodeKind::Number { negative, .. } = &mut self.nodes[inner as usize].kind {
             *negative = !*negative;
             self.nodes[inner as usize].start = start;
-            return inner;
+            return Ok(inner);
         }
         self.push(NodeKind::Neg(inner), start, end)
     }
@@ -292,7 +323,7 @@ impl Parser<'_> {
             Tok::Num(_) => self.quantity(),
             Tok::Text(s) => {
                 self.bump();
-                Ok(self.push(NodeKind::Text(s), t.start, t.end))
+                self.push(NodeKind::Text(s), t.start, t.end)
             }
             Tok::LParen => {
                 self.bump();
@@ -303,7 +334,7 @@ impl Parser<'_> {
                 }
                 let close = self.bump();
                 self.open -= 1;
-                Ok(self.push(NodeKind::Paren(inner), t.start, close.end))
+                self.push(NodeKind::Paren(inner), t.start, close.end)
             }
             Tok::Name => {
                 let name = &self.src[t.start as usize..t.end as usize];
@@ -321,7 +352,7 @@ impl Parser<'_> {
                         None => NodeKind::Name,
                     },
                 };
-                Ok(self.push(kind, t.start, t.end))
+                self.push(kind, t.start, t.end)
             }
             _ => Err(self.missing_operand()),
         }
@@ -359,11 +390,11 @@ impl Parser<'_> {
         let first = self.args.len() as u32;
         let count = list.len() as u32;
         self.args.extend_from_slice(&list);
-        Ok(self.push(
+        self.push(
             NodeKind::Call { func, first, count },
             name_tok.start,
             close.end,
-        ))
+        )
     }
 
     /// A number with an optional unit, followed by further side-by-side quantities.
@@ -375,8 +406,11 @@ impl Parser<'_> {
                 NodeKind::Number { unit: Some(_), .. }
             )
         };
+        // The last quantity of the chain decides whether another one may follow
+        // (`1 ft 2 in 3 in`).
+        let mut last = lhs;
         while policy::JUXTAPOSED_QUANTITIES_ADD
-            && has_unit(self, lhs)
+            && has_unit(self, last)
             && matches!(self.peek(), Tok::Num(_))
         {
             let rhs = self.number()?;
@@ -387,7 +421,8 @@ impl Parser<'_> {
                     char_index(self.src, n.end as usize),
                 ));
             }
-            lhs = self.binary(BinOp::Add, lhs, rhs, true);
+            lhs = self.binary(BinOp::Add, lhs, rhs, true)?;
+            last = rhs;
         }
         Ok(lhs)
     }
@@ -409,7 +444,8 @@ impl Parser<'_> {
             Tok::Name => {
                 let nt = self.tok().clone();
                 let name = &self.src[nt.start as usize..nt.end as usize];
-                let is_call = self.peek_at(1) == &Tok::LParen && Function::from_name(name).is_some();
+                let is_call =
+                    self.peek_at(1) == &Tok::LParen && Function::from_name(name).is_some();
                 if !is_call && let Some(f) = resolve_name(name) {
                     self.bump();
                     end = nt.end;
@@ -425,7 +461,7 @@ impl Parser<'_> {
             f.power = power;
             end = e;
         }
-        Ok(self.push(
+        self.push(
             NodeKind::Number {
                 value,
                 negative: false,
@@ -434,7 +470,7 @@ impl Parser<'_> {
             },
             t.start,
             end,
-        ))
+        )
     }
 
     /// `^` followed by an optionally signed whole number binds to the unit before it
@@ -492,7 +528,8 @@ fn numeric_details(text: &str) -> NumericDetails {
 ///
 /// # Errors
 /// [`ErrorKind::FailedToParse`] when the text does not start with a name and `=`; the errors of
-/// [`parse`] for the expression (positions relative to the expression part).
+/// [`parse`] for the expression. Error positions are character indexes in the whole equation
+/// text; node positions in the returned tree are relative to the expression part.
 pub fn parse_equation(src: &str) -> Result<(core::ops::Range<usize>, Ast), ExprError> {
     let toks = tokenize(src)?;
     match (toks.first(), toks.get(1)) {
@@ -508,7 +545,11 @@ pub fn parse_equation(src: &str) -> Result<(core::ops::Range<usize>, Ast), ExprE
                 ..
             }),
         ) => {
-            let ast = parse(&src[*eq_end as usize..])?;
+            let offset = char_index(src, *eq_end as usize);
+            let ast = parse(&src[*eq_end as usize..]).map_err(|mut e| {
+                e.position += offset;
+                e
+            })?;
             Ok((*start as usize..*end as usize, ast))
         }
         _ => Err(ExprError::at(ErrorKind::FailedToParse, 0)),

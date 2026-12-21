@@ -73,7 +73,10 @@ fn self_reference_and_cycles() {
     let mut t = table();
     let a = t.add("a", "10", "mm", "").unwrap();
     let b = t.add("b", "a + 1", "mm", "").unwrap();
-    assert_eq!(expr_err(t.set_expression(a, "a + 1")), ErrorKind::SameVariableUsed);
+    assert_eq!(
+        expr_err(t.set_expression(a, "a + 1")),
+        ErrorKind::SameVariableUsed
+    );
     // A new parameter cannot reference its own name either.
     assert_eq!(
         expr_err(t.add("c", "c * 2", "mm", "")),
@@ -91,9 +94,22 @@ fn self_reference_and_cycles() {
     // Nothing changed.
     assert_eq!(t.get(a).unwrap().expression(), "10");
     close(t.value(b).unwrap(), 1.1);
+    // In a batch, the error names the parameter on the cycle, not one downstream of it.
+    let d = t.add("d", "1", "mm", "").unwrap();
+    let r = t.modify(&[
+        (d, cw_expr::ParameterEdit::Expression("a".into())),
+        (a, cw_expr::ParameterEdit::Expression("b".into())),
+    ]);
+    match r.unwrap_err() {
+        ParameterError::Expression(e) => assert_eq!(e.name.as_deref(), Some("a")),
+        other => panic!("{other:?}"),
+    }
     // A longer cycle through three parameters.
     let c = t.add("c", "b", "mm", "").unwrap();
-    assert_eq!(expr_err(t.set_expression(a, "c")), ErrorKind::CyclicDependentVariable);
+    assert_eq!(
+        expr_err(t.set_expression(a, "c")),
+        ErrorKind::CyclicDependentVariable
+    );
     let _ = c;
 }
 
@@ -130,12 +146,27 @@ fn batch_edits_are_all_or_nothing() {
 #[test]
 fn unit_errors_in_parameters() {
     let mut t = table();
-    assert_eq!(expr_err(t.add("a", "1 kg", "mm", "")), ErrorKind::UnitMismatch);
-    assert_eq!(t.add("a", "1", "furlong", "").unwrap_err(), ParameterError::BadUnit);
-    assert_eq!(t.add("1a", "1", "mm", "").unwrap_err(), ParameterError::InvalidName);
+    assert_eq!(
+        expr_err(t.add("a", "1 kg", "mm", "")),
+        ErrorKind::UnitMismatch
+    );
+    assert_eq!(
+        t.add("a", "1", "furlong", "").unwrap_err(),
+        ParameterError::BadUnit
+    );
+    assert_eq!(
+        t.add("1a", "1", "mm", "").unwrap_err(),
+        ParameterError::InvalidName
+    );
     t.add("a", "1", "mm", "").unwrap();
-    assert_eq!(t.add("a", "1", "mm", "").unwrap_err(), ParameterError::DuplicateName);
-    assert_eq!(expr_err(t.add("b", "zz", "mm", "")), ErrorKind::InvalidVariable);
+    assert_eq!(
+        t.add("a", "1", "mm", "").unwrap_err(),
+        ParameterError::DuplicateName
+    );
+    assert_eq!(
+        expr_err(t.add("b", "zz", "mm", "")),
+        ErrorKind::InvalidVariable
+    );
     let e = match t.add("b", "a + zz", "mm", "").unwrap_err() {
         ParameterError::Expression(e) => e,
         other => panic!("{other:?}"),
@@ -170,8 +201,14 @@ fn text_parameters() {
     t.set_text_value(s, "it's").unwrap();
     assert_eq!(t.get(s).unwrap().expression(), "'it\\'s'");
     assert_eq!(t.text_value(s).unwrap(), "it's");
-    assert_eq!(expr_err(t.add("bad", "plain", "Text", "")), ErrorKind::InvalidVariable);
-    assert_eq!(expr_err(t.add("bad", "5", "Text", "")), ErrorKind::UnitMismatch);
+    assert_eq!(
+        expr_err(t.add("bad", "plain", "Text", "")),
+        ErrorKind::InvalidVariable
+    );
+    assert_eq!(
+        expr_err(t.add("bad", "5", "Text", "")),
+        ErrorKind::UnitMismatch
+    );
     assert_eq!(t.set_value(s, 1.0).unwrap_err(), ParameterError::NotNumeric);
     let a = t.add("a2", "'x'", "Text", "").unwrap();
     let b = t.add("b2", "a2 + 'y'", "Text", "").unwrap();
@@ -233,7 +270,9 @@ fn add_from_internal_value() {
     let mut t = table();
     let a = t.add_value("a", 5.0, "in", "").unwrap();
     close(t.value(a).unwrap(), 5.0);
-    let d = t.add_value("ang", core::f64::consts::PI, "deg", "").unwrap();
+    let d = t
+        .add_value("ang", core::f64::consts::PI, "deg", "")
+        .unwrap();
     close(t.value(d).unwrap(), core::f64::consts::PI);
     assert_eq!(t.get(d).unwrap().expression(), "180 deg");
 }
@@ -289,6 +328,12 @@ fn variable_exponent_guard() {
     let e = Expression::compile("(3 mm)^n", &CompileOptions::default(), &t).unwrap();
     let mut vals = t.values().to_vec();
     vals[n as usize] = 3.0;
-    assert_eq!(e.evaluate(&vals).unwrap_err().kind, ErrorKind::UnitsDontEval);
-    assert_eq!(e.evaluate_tree(&vals).unwrap_err().kind, ErrorKind::UnitsDontEval);
+    assert_eq!(
+        e.evaluate(&vals).unwrap_err().kind,
+        ErrorKind::UnitsDontEval
+    );
+    assert_eq!(
+        e.evaluate_tree(&vals).unwrap_err().kind,
+        ErrorKind::UnitsDontEval
+    );
 }

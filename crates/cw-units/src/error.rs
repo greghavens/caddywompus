@@ -23,6 +23,29 @@ pub enum UnitError {
     UnitMismatch,
     /// A context-dependent unit (`DefaultDistance`) was used without a context that defines it.
     NoContext,
+    /// An argument is out of its documented range (for example a precision below -1).
+    InvalidArgument,
+    /// The state needed by the call is missing (for example no default length unit).
+    Internal,
+}
+
+impl UnitError {
+    /// The API error code the native call records with this failure:
+    /// [`EXPRESSION_ERROR_CODE`] (6) for unit-string and dimension errors,
+    /// [`INVALID_ARGUMENT_ERROR_CODE`] (3) for out-of-range arguments and
+    /// [`INTERNAL_ERROR_CODE`] (2) for missing state.
+    #[must_use]
+    pub const fn api_code(&self) -> i32 {
+        match self {
+            UnitError::InvalidArgument => INVALID_ARGUMENT_ERROR_CODE,
+            UnitError::Internal => INTERNAL_ERROR_CODE,
+            UnitError::BadUnitString { .. }
+            | UnitError::UnknownUnit { .. }
+            | UnitError::TooComplex
+            | UnitError::UnitMismatch
+            | UnitError::NoContext => EXPRESSION_ERROR_CODE,
+        }
+    }
 }
 
 impl fmt::Display for UnitError {
@@ -35,6 +58,8 @@ impl fmt::Display for UnitError {
             UnitError::TooComplex => f.write_str("unit expression too complex"),
             UnitError::UnitMismatch => f.write_str("units are not dimensionally equivalent"),
             UnitError::NoContext => f.write_str("unit needs a unit context"),
+            UnitError::InvalidArgument => f.write_str("argument out of range"),
+            UnitError::Internal => f.write_str("required unit state is missing"),
         }
     }
 }
@@ -48,3 +73,9 @@ pub const API_FAILURE_VALUE: f64 = -1.0;
 /// The API error code reported with a failed expression evaluation or conversion
 /// (`ExpressionError`).
 pub const EXPRESSION_ERROR_CODE: i32 = 6;
+
+/// The API error code reported for an out-of-range argument (`InvalidArgument`).
+pub const INVALID_ARGUMENT_ERROR_CODE: i32 = 3;
+
+/// The API error code reported for missing internal state (`InternalValidationError`).
+pub const INTERNAL_ERROR_CODE: i32 = 2;

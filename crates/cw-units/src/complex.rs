@@ -8,7 +8,11 @@ use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
 /// Maximum number of distinct factors in a [`ComplexUnit`].
-pub const MAX_FACTORS: usize = 8;
+pub const MAX_FACTORS: usize = 16;
+
+/// Largest magnitude of a factor's power. Powers lie in `-MAX_POWER..=MAX_POWER`, so negating
+/// a power (inverting a unit) can never overflow.
+pub const MAX_POWER: i8 = i8::MAX;
 
 /// How a factor was written in the source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -30,7 +34,7 @@ pub struct UnitFactor {
     pub unit: SimpleUnit,
     /// Optional magnitude prefix.
     pub prefix: Option<Prefix>,
-    /// Power (never 0).
+    /// Power (never 0, magnitude at most [`MAX_POWER`]).
     pub power: i8,
     /// How the factor was written.
     pub spelling: Spelling,
@@ -133,15 +137,23 @@ impl ComplexUnit {
     /// side).
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] when the factor list is full or a power overflows.
+    /// [`UnitError::TooComplex`] when the factor list is full or a power leaves
+    /// `-MAX_POWER..=MAX_POWER`; the unit is then unchanged.
     pub fn push(&mut self, f: UnitFactor) -> Result<(), UnitError> {
         if f.power == 0 {
             return Ok(());
         }
+        if f.power < -MAX_POWER {
+            return Err(UnitError::TooComplex);
+        }
         let n = self.len as usize;
         for e in &mut self.factors[..n] {
             if e.same_base(&f) && (e.power > 0) == (f.power > 0) {
-                e.power = e.power.checked_add(f.power).ok_or(UnitError::TooComplex)?;
+                let p = e.power.checked_add(f.power).ok_or(UnitError::TooComplex)?;
+                if p < -MAX_POWER {
+                    return Err(UnitError::TooComplex);
+                }
+                e.power = p;
                 return Ok(());
             }
         }
@@ -156,18 +168,20 @@ impl ComplexUnit {
     /// `self * other`.
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] on overflow.
+    /// [`UnitError::TooComplex`] on overflow; the unit is then unchanged.
     pub fn multiply_by(&mut self, other: &ComplexUnit) -> Result<(), UnitError> {
+        let mut r = *self;
         for f in other.factors() {
-            self.push(*f)?;
+            r.push(*f)?;
         }
+        *self = r;
         Ok(())
     }
 
     /// `self / other`.
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] on overflow.
+    /// [`UnitError::TooComplex`] on overflow; the unit is then unchanged.
     pub fn divide_by(&mut self, other: &ComplexUnit) -> Result<(), UnitError> {
         let mut inv = *other;
         inv.invert();
@@ -177,7 +191,8 @@ impl ComplexUnit {
     /// Swaps numerator and denominator.
     pub fn invert(&mut self) {
         for f in &mut self.factors[..self.len as usize] {
-            f.power = -f.power;
+            // Powers never reach `i8::MIN`, so this cannot overflow.
+            f.power = f.power.saturating_neg();
         }
     }
 
@@ -185,16 +200,22 @@ impl ComplexUnit {
     /// inverts).
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] when a power overflows.
+    /// [`UnitError::TooComplex`] when a power leaves `-MAX_POWER..=MAX_POWER`; the unit is
+    /// then unchanged.
     pub fn powi(&mut self, n: i32) -> Result<(), UnitError> {
         if n == 0 {
             *self = Self::UNITLESS;
             return Ok(());
         }
-        for f in &mut self.factors[..self.len as usize] {
-            let p = i32::from(f.power) * n;
-            f.power = i8::try_from(p).map_err(|_| UnitError::TooComplex)?;
+        let mut r = *self;
+        for f in &mut r.factors[..r.len as usize] {
+            let p = i64::from(f.power) * i64::from(n);
+            if p.abs() > i64::from(MAX_POWER) {
+                return Err(UnitError::TooComplex);
+            }
+            f.power = p as i8;
         }
+        *self = r;
         Ok(())
     }
 

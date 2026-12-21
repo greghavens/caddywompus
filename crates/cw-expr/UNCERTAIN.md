@@ -1,0 +1,118 @@
+# Unconfirmed behavior in cw-expr
+
+Each item below is the most plausible choice where Fusion's exact behavior is not yet confirmed.
+Every choice is isolated behind one named constant or function (almost all in `src/policy.rs`),
+and each has a test in `tests/uncertain.rs` marked
+`#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
+
+## Grammar
+
+1. **Precedence of unary minus.** Highest first: unary minus, `^` (right-associative),
+   `* / %`, `+ -`, comparisons (one left-associative level), `and`, `or`. So `-2^2` is 4.
+   `policy::UNARY_MINUS_ABOVE_POWER`; test `precedence_of_unary_minus_and_power`.
+2. **Unary plus** is accepted and dropped. `policy::UNARY_PLUS_ACCEPTED`; test
+   `unary_plus_is_dropped`.
+3. **Comma** is neither an argument separator nor a decimal separator (syntax error).
+   `policy::COMMA_ACCEPTED`; test `comma_is_rejected`.
+4. **Percent sign versus modulo.** `%` right after a number with no operand after it is the
+   percent unit (`50%`, `50% + 1`); otherwise it is the modulo operator.
+   `policy::percent_sign_is_unit`; test `percent_sign_versus_modulo`.
+5. **Double quote versus text.** `"` after a number is the inch; anywhere else it starts quoted
+   text. `policy::double_quote_is_inch`; test `double_quote_versus_text`.
+6. **Quantities side by side** (`1 ft 2 in`) add; each one after the first needs its own unit.
+   `policy::JUXTAPOSED_QUANTITIES_ADD`; test `side_by_side_quantities`.
+7. **Escape character** is the backslash, inside quoted text (`\'`, `\"`, `\\`) and in
+   curly-brace text (`\{`, `\}`, `\\`). `policy::ESCAPE_CHAR`; test `escape_character`.
+8. **Parameter names** start with a letter or `_` and continue with letters, digits or `_`
+   (Unicode letters allowed); keywords, function names, constants and every unit spelling,
+   prefixed ones included (`mm`, `min`, `s`), are refused. `policy::is_name_start`,
+   `policy::is_name_continue`, `params::is_valid_parameter_name`; test `parameter_name_rules`.
+9. **Number literals.** `.5`, `5.`, exponents (`1e3`, `1E-3`); an `E` not followed by digits
+   starts a unit (`1Em` is one exametre). Lexer `scan_number`; test `number_literal_forms`.
+10. **A unit power binds to the unit**: `10 mm^2` is ten square millimetres; `^` followed by an
+    optionally signed whole number right after a unit is the unit's power. Parser
+    `unit_power`; test `unit_power_binds_to_unit`.
+11. **Standalone unit names** are operands worth one of the unit (`10 m / s`, `mm`). Compiler
+    `resolve_name` (parameters are looked up first); test `standalone_units`.
+12. **Syntax error kinds.** An operator without operand is an incomplete expression; text that
+    ends inside parentheses, a call or a quote is an abrupt termination; a wrong argument count
+    fails to parse at the function name; an unknown name followed by `(` fails to parse; a
+    function name without `(` is an unknown parameter. Positions are character indexes.
+    Parser `unexpected` / `missing_operand`; test `error_kinds_of_syntax_errors`.
+
+## Functions and units
+
+13. **Trigonometric argument unit.** A dimensionless argument is read in the document's angle
+    unit (degrees). The hyperbolic functions are treated as trigonometric (they take angles)
+    and the inverse hyperbolic functions as inverse trigonometric (they return angles).
+    `policy::trig_default_angle_unit`, `Function::is_trig`, `Function::is_inverse_trig`; test
+    `trigonometric_argument_unit`.
+14. **Inverse trigonometric result unit** is radians (affects only display and the unit a
+    bare sibling takes). `policy::inverse_trig_result_unit`; test
+    `inverse_trigonometric_result_unit`.
+15. **`log` is base 10.** `policy::LOG_BASE`; test `log_base`.
+16. **Rounding.** `round` rounds halves away from zero; `floor`, `ceil`, `round` and `sign` act
+    in the argument's own unit. `policy::round_half`, `policy::rounding_unit`; test
+    `rounding_rules`.
+17. **Modulo** takes the sign of the dividend and is computed in internal units.
+    `policy::modulo`; test `modulo_rules`.
+18. **`max` / `min`** take one or more arguments; the result has the first dimensioned
+    argument's unit. `policy::MIN_VARIADIC_ARGS`; test `max_min_arity_and_unit`.
+19. **`random()`** takes no argument and returns a uniform value in `[0, 1)`.
+    `policy::RANDOM_ARITY`; test `random_form`.
+20. **Dimensionless results take the expected unit**, including ratios (`10 mm / 2 mm`
+    expected in mm is 5 mm), and a product of bare numbers takes it once (`2 * 3` is 6 mm).
+    `policy::DIMENSIONLESS_RESULT_TAKES_EXPECTED_UNIT`; test
+    `dimensionless_result_takes_expected_unit`.
+21. **Unitless parameters next to dimensioned values** are read in the sibling's unit like a
+    bare number (`n + 1 mm`). Compiler `unify`; test `unitless_parameter_next_to_length`.
+22. **Booleans and conditions.** Booleans act as 1 and 0 in arithmetic; a dimensionless number
+    is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
+    `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
+23. **Equality** of numbers is exact. `policy::values_equal`; test `exact_equality`.
+24. **Non-finite results** (division by zero, a function outside its domain) are errors; `if`
+    evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
+    `policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY`; test `non_finite_results`.
+25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
+    when compiled; evaluating after `n` changed is a units error until recompiled (the
+    parameter table recompiles). Compiler `power`; test `variable_exponent_of_a_length`.
+26. **Temperatures.** Every literal with a temperature unit is an absolute temperature
+    (`20 C + 5 C` is 571.3 K); a unary minus written before a number belongs to the number
+    (`-20 C` is 253.15 K); an implicit Celsius or Fahrenheit unit applies once to a whole bare
+    sub-expression (`20 + 5` expected in Celsius is 25 °C). Parser `negate`,
+    `policy::offset_unit_reads_whole_value`; test `temperatures_are_absolute`.
+
+## Text
+
+27. **Text concatenation** of a number formats it in its unit with the display settings
+    (`'w = ' + 10 mm` is `w = 10.000 mm` with default settings); a boolean gives `true` or
+    `false`. `policy::TEXT_CONCAT_FORMATS_NUMBERS`; test `text_concatenation_of_numbers`.
+28. **Text comparisons.** `==` and `<>` compare texts; ordering comparisons on text do not
+    evaluate. Compiler `binary`; test `text_comparisons`.
+
+## Results and formatting
+
+29. **Result codes.** Success is 0, then the error kinds in the order `ErrorKind` declares
+    them, from 1. `policy::result_code`; test `result_code_values`.
+30. **Canonical text layout** (`standardizeExpression`): one space around binary operators,
+    `; ` between arguments, numbers with 7 decimals and trailing zeros hidden, canonical unit
+    abbreviations, the implicit unit attached to the left operand of a product (`2 mm * 3`),
+    ` = ` in equations. `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
+    `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
+
+## Parameters
+
+31. **Bare numbers in a parameter** are read in the parameter's own unit, not the document's
+    default unit of that type. `policy::parameter_bare_number_unit`; test
+    `parameter_bare_number_unit`.
+32. **Expression written by the value setter**: the value in the parameter's unit with the
+    shortest text that reads back exactly, a space and the canonical unit (`1 in`,
+    `25.4 mm`). `policy::value_expression`; test `value_setter_expression_text`.
+
+## Not implemented
+
+- The expression format version stored with parameters (needs save-file inspection).
+- The output layout of Fusion's expression debug text command.
+- Re-formatting a value in the style the user typed (the per-literal precision and scientific
+  hints are captured in `NumericDetails` but canonical text does not use them yet).
+- The design-configuration name carried by a failed parse result.

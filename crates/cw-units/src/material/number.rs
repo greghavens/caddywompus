@@ -160,7 +160,7 @@ pub(crate) fn c_printf<W: core::fmt::Write>(
         b'e' | b'E' => write_exp(out, a, precision, letter),
         _ => {
             let p = if precision == 0 { 1 } else { precision };
-            let x = decimal_exponent(a, p - 1);
+            let x = decimal_exponent(a, p - 1)?;
             let mut tmp = StackBuf::<RAW_CAPACITY>::new();
             if (x as i64) < p as i64 && x >= -4 {
                 let fp = (p as i64 - 1 - x as i64) as usize;
@@ -179,18 +179,20 @@ pub(crate) fn c_printf<W: core::fmt::Write>(
 }
 
 /// The decimal exponent of `a` after rounding to `digits + 1` significant digits.
-fn decimal_exponent(a: f64, digits: usize) -> i32 {
+///
+/// # Errors
+/// When the rendering does not fit the internal buffer (a precision of about a thousand
+/// digits); the caller then fails like an overlong rendering.
+fn decimal_exponent(a: f64, digits: usize) -> Result<i32, core::fmt::Error> {
     if a == 0.0 {
-        return 0;
+        return Ok(0);
     }
-    let mut tmp = StackBuf::<64>::new();
-    if write!(tmp, "{a:.digits$e}").is_err() {
-        return 0;
-    }
+    let mut tmp = StackBuf::<RAW_CAPACITY>::new();
+    write!(tmp, "{a:.digits$e}")?;
     let s = tmp.as_str();
     s.find('e')
         .and_then(|i| s[i + 1..].parse::<i32>().ok())
-        .unwrap_or(0)
+        .ok_or(core::fmt::Error)
 }
 
 fn write_exp<W: core::fmt::Write>(

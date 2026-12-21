@@ -67,6 +67,10 @@ pub fn is_name_continue(c: char) -> bool {
 /// Maximum nesting depth of parentheses, calls, signs and powers; deeper input fails to parse.
 pub const MAX_NESTING: u32 = 256;
 
+/// Maximum height of the syntax tree (a chain of `n` binary operators is `n + 1` high); taller
+/// input fails to parse. This bounds the recursion of every later pass over the tree.
+pub const MAX_TREE_DEPTH: u32 = 1024;
+
 // ---------------------------------------------------------------------------------------------
 // Functions and units
 // ---------------------------------------------------------------------------------------------
@@ -140,6 +144,35 @@ pub const NON_FINITE_IS_ERROR: bool = true;
 /// division by zero, does not fail the expression).
 pub const IF_EVALUATES_CHOSEN_BRANCH_ONLY: bool = true;
 
+/// Whether an implicit unit with an offset (Celsius, Fahrenheit) applies to a whole bare
+/// sub-expression at once instead of to each bare number in it: `20 + 5` expected in Celsius
+/// is 25 °C rather than the sum of two absolute temperatures.
+#[inline]
+#[must_use]
+pub fn offset_unit_reads_whole_value(unit: &ComplexUnit) -> bool {
+    unit.offset() != 0.0
+}
+
+/// Relative distance, in units of `f64::EPSILON`, within which a value converted to the
+/// rounding unit is snapped to the nearest multiple of one half before `floor`, `ceil` or
+/// `round` act. Converting `43 mm` to internal centimetres and back gives
+/// `42.99999999999999`; without the snap `floor(43 mm)` would be 42 mm and `round(2.5 mm)`
+/// would be 2 mm.
+pub const ROUNDING_SNAP_EPSILONS: f64 = 8.0;
+
+/// Removes the conversion noise from a value about to be rounded (see
+/// [`ROUNDING_SNAP_EPSILONS`]).
+#[inline]
+#[must_use]
+pub fn snap_for_rounding(v: f64) -> f64 {
+    let half = (v * 2.0).round() * 0.5;
+    if (v - half).abs() <= ROUNDING_SNAP_EPSILONS * f64::EPSILON * v.abs().max(1.0) {
+        half
+    } else {
+        v
+    }
+}
+
 /// Display unit in which `floor`, `ceil`, `round` and `sign` act: the argument's own unit.
 #[inline]
 #[must_use]
@@ -151,7 +184,7 @@ pub fn rounding_unit(argument_unit: &ComplexUnit) -> ComplexUnit {
 // Results and text
 // ---------------------------------------------------------------------------------------------
 
-/// The numeric value of a result kind: success is 0, then the kinds in table order.
+/// The numeric value of a result kind: success is 0, then the kinds in declaration order.
 #[must_use]
 pub const fn result_code(kind: ErrorKind) -> u32 {
     match kind {

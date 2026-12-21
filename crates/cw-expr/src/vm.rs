@@ -110,10 +110,17 @@ pub(crate) fn apply_f1(f: F1, x: f64) -> f64 {
 #[inline]
 pub(crate) fn apply_rounding(r: Rounding, x: f64, factor: f64, offset: f64) -> f64 {
     let v = (x - offset) / factor;
+    // Only a real unit conversion adds noise worth removing; the sign is taken as it is.
+    let converted = factor != 1.0 || offset != 0.0;
+    let s = if converted && r != Rounding::Sign {
+        policy::snap_for_rounding(v)
+    } else {
+        v
+    };
     let w = match r {
-        Rounding::Floor => v.floor(),
-        Rounding::Ceil => v.ceil(),
-        Rounding::Round => policy::round_half(v),
+        Rounding::Floor => s.floor(),
+        Rounding::Ceil => s.ceil(),
+        Rounding::Round => policy::round_half(s),
         Rounding::Sign => {
             if v > 0.0 {
                 1.0

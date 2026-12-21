@@ -2,8 +2,7 @@
 
 use core::fmt;
 
-/// The kind of a failed parse or evaluation, in the order of the reference implementation's
-/// result table.
+/// The kind of a failed parse or evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
     /// The text is empty or blank.
@@ -34,7 +33,7 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// All kinds, in result-table order.
+    /// All kinds, in result-code order.
     pub const ALL: [ErrorKind; 12] = [
         ErrorKind::ExpressionIsEmpty,
         ErrorKind::AbruptTermination,
@@ -50,8 +49,8 @@ impl ErrorKind {
         ErrorKind::NonFiniteResult,
     ];
 
-    /// The numeric result value: 0 is success, then the kinds in table order from 1. The
-    /// reference values are not confirmed (see `UNCERTAIN.md`).
+    /// The numeric result value: 0 is success, then the kinds in declaration order from 1. The
+    /// values are not confirmed (see `UNCERTAIN.md`).
     #[must_use]
     pub const fn code(self) -> u32 {
         crate::policy::result_code(self)
@@ -71,9 +70,7 @@ impl ErrorKind {
             ErrorKind::CyclicDependentVariable => "cyclic parameter reference",
             ErrorKind::SameVariableUsed => "a parameter cannot reference itself",
             ErrorKind::IncompleteExpression => "an operator is missing an operand",
-            ErrorKind::ConfiguredVariableUsed => {
-                "a configured parameter cannot be referenced here"
-            }
+            ErrorKind::ConfiguredVariableUsed => "a configured parameter cannot be referenced here",
             ErrorKind::NonFiniteResult => "the result is not a finite number",
         }
     }

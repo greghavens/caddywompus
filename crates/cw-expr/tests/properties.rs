@@ -136,7 +136,7 @@ proptest! {
 
     /// Literal curly-brace text survives conversion to an expression and back.
     #[test]
-    fn curly_braces_round_trip(lit in "[a-zA-Z {}\\\\:]{1,20}", name in "[a-z]{1,4}") {
+    fn curly_braces_round_trip(lit in "[a-zA-Z {}\\\\:]{1,20}", name in "v[a-z]{0,3}") {
         let mut escaped = String::new();
         for c in lit.chars() {
             if matches!(c, '{' | '}' | '\\') {

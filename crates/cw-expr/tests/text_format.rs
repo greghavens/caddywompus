@@ -44,8 +44,12 @@ fn text_comparisons() {
     let e = Expression::compile("'a' == 'a'", &CompileOptions::default(), &NoVariables).unwrap();
     assert_eq!(e.evaluate(&NoVariables).unwrap(), 1.0);
     assert!(!e.is_bytecode());
-    let e = Expression::compile("if('a' <> 'b'; 1; 2)", &CompileOptions::default(), &NoVariables)
-        .unwrap();
+    let e = Expression::compile(
+        "if('a' <> 'b'; 1; 2)",
+        &CompileOptions::default(),
+        &NoVariables,
+    )
+    .unwrap();
     assert_eq!(e.evaluate(&NoVariables).unwrap(), 1.0);
     assert_eq!(
         Expression::compile("'a' > 'b'", &CompileOptions::default(), &NoVariables)
@@ -96,14 +100,20 @@ fn curly_braces() {
     assert_eq!(expression_to_curly_braces("'a{b}'").unwrap(), "a\\{b\\}");
     assert_eq!(expression_to_curly_braces("d1 * 2").unwrap(), "{d1 * 2}");
     // Numbers added before the first text stay one braced part.
-    assert_eq!(expression_to_curly_braces("1 + 2 + 'a'").unwrap(), "{1 + 2}a");
+    assert_eq!(
+        expression_to_curly_braces("1 + 2 + 'a'").unwrap(),
+        "{1 + 2}a"
+    );
     assert_eq!(
         split_curly_braces("{a").unwrap_err().kind,
         ErrorKind::AbruptTermination
     );
     let e = split_curly_braces("a}").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 1));
-    assert_eq!(split_curly_braces("{ }").unwrap_err().kind, ErrorKind::FailedToParse);
+    assert_eq!(
+        split_curly_braces("{ }").unwrap_err().kind,
+        ErrorKind::FailedToParse
+    );
     assert_eq!(
         evaluate_curly_braces(
             "L = {10 mm + 1 cm} ({2 > 1})",
@@ -119,7 +129,10 @@ fn curly_braces() {
 #[test]
 fn literal_text_conversion() {
     assert_eq!(literal_text_to_expression("it's"), "'it\\'s'");
-    assert_eq!(expression_to_literal_text("'it\\'s'").as_deref(), Some("it's"));
+    assert_eq!(
+        expression_to_literal_text("'it\\'s'").as_deref(),
+        Some("it's")
+    );
     assert_eq!(expression_to_literal_text("'a' + 'b'"), None);
 }
 
@@ -143,7 +156,9 @@ fn standardized_text() {
     assert_eq!(std("'a' + 'b'", "Text"), "'a' + 'b'");
     assert_eq!(std("if(1 > 0; true; false)", ""), "if(1 > 0; true; false)");
     assert_eq!(
-        standardize_expression("", "mm", &mm(), &NoVariables).unwrap_err().kind,
+        standardize_expression("", "mm", &mm(), &NoVariables)
+            .unwrap_err()
+            .kind,
         ErrorKind::ExpressionIsEmpty
     );
     assert_eq!(cw_expr::STANDARDIZE_EMPTY_ERROR_CODE, 3);

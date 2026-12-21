@@ -125,7 +125,7 @@ pub enum NodeKind {
     Call {
         /// The function.
         func: Function,
-        /// Index of the first argument in [`Ast::args`].
+        /// Index of the first argument in the tree's argument table (see [`Ast::call_args`]).
         first: u32,
         /// Number of arguments.
         count: u32,

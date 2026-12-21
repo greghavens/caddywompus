@@ -327,16 +327,13 @@ impl UnitsFormatter {
     /// written, or `None` (the native -1) when `buf` is shorter than the rendering plus one.
     #[must_use]
     pub fn format_number_bounded(&self, value: f64, flags: u32, buf: &mut [u8]) -> Option<usize> {
-        let mut tmp = StackBuf::<RAW_CAPACITY>::new();
-        self.write_number(&mut tmp, value, self.numeric_format, flags)
+        let mut w = SliceWriter { buf, len: 0 };
+        self.write_number(&mut w, value, self.numeric_format, flags)
             .ok()?;
-        let s = tmp.as_str().as_bytes();
-        if buf.len() < s.len() + 1 {
-            return None;
-        }
-        buf[..s.len()].copy_from_slice(s);
-        buf[s.len()] = 0;
-        Some(s.len())
+        let n = w.len;
+        // `SliceWriter` always leaves room for the terminator.
+        w.buf[n] = 0;
+        Some(n)
     }
 
     fn format_number_as(
@@ -560,8 +557,9 @@ impl UnitsFormatter {
         if toks.is_empty() {
             return Err(2);
         }
+        let wide_tag = widen(tag);
         match evaluate(toks) {
-            Ok(q) if q.tag == *tag => return Ok(q.value),
+            Ok(q) if q.tag == wide_tag => return Ok(q.value),
             Ok(_) | Err(()) => {}
         }
         // A lone number in a dimensioned context: append the default symbol and retry.
@@ -731,7 +729,7 @@ impl UnitsFormatter {
 
     /// Converts a number token to f64 by mapping it onto ASCII.
     fn parse_number(&self, s: &str) -> Option<f64> {
-        let mut buf = StackBuf::<128>::new();
+        let mut buf = StackBuf::<RAW_CAPACITY>::new();
         let mut i = 0usize;
         let neg = self.negative_sign.as_str();
         if !neg.is_empty() && s.starts_with(neg) {
@@ -1144,4 +1142,24 @@ fn push_tok(out: &mut [Tok; MAX_TOKENS], n: &mut usize, t: Tok) -> Result<(), i3
     out[*n] = t;
     *n += 1;
     Ok(())
+}
+
+/// Writes into a caller buffer, always keeping one byte free for a terminator; a write that
+/// does not fit fails.
+struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for SliceWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let b = s.as_bytes();
+        let end = self.len + b.len();
+        if end >= self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(b);
+        self.len = end;
+        Ok(())
+    }
 }

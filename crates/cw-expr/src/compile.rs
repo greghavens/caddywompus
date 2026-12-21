@@ -293,6 +293,9 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 NodeKind::Number { unit: None, .. } => {
                     self.ann[id as usize].literal_unit = Some(u);
                 }
+                // A unit with an offset (Celsius, Fahrenheit) reads the whole value once, so
+                // `20 + 5` expected in Celsius is 25 degrees, not two offsets.
+                _ if policy::offset_unit_reads_whole_value(&u) => wrap = true,
                 NodeKind::Neg(a) | NodeKind::Paren(a) => self.apply_default(a, u),
                 NodeKind::Binary {
                     op: BinOp::Add | BinOp::Sub | BinOp::Mod,
@@ -682,15 +685,12 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                         bare,
                     });
                 }
-                let unit = unit_powf(&u, 0.5).ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
+                let unit =
+                    unit_powf(&u, 0.5).ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
                 Ok(Ty::Num { unit, bare: false })
             }
             Function::Pow => self.power(id, args[0], args[1]),
-            Function::Floor
-            | Function::Ceil
-            | Function::Round
-            | Function::Abs
-            | Function::Sign => {
+            Function::Floor | Function::Ceil | Function::Round | Function::Abs | Function::Sign => {
                 let a = args[0];
                 let (unit, bare) = self.num(a, self.ty(a))?;
                 Ok(Ty::Num { unit, bare })
@@ -980,6 +980,8 @@ pub(crate) fn f1_of(f: Function) -> F1 {
 
 /// Stack size evaluated without heap allocation.
 pub(crate) const INLINE_STACK: usize = 64;
+/// Stack size of typical expressions (cheaper to set up).
+const SMALL_STACK: usize = 8;
 
 impl Expression {
     /// Parses and compiles expression text.
@@ -1089,6 +1091,14 @@ impl Expression {
         self.variables.iter().any(|v| v.id == id)
     }
 
+    /// Whether the result's unit depends on a variable's value (a variable exponent of a
+    /// dimensioned value): such an expression must be compiled again when that variable
+    /// changes.
+    #[must_use]
+    pub fn has_value_dependent_unit(&self) -> bool {
+        self.ann.iter().any(|a| a.pow_guard.is_some())
+    }
+
     /// Whether the expression uses `random` (and so is not reproducible).
     #[must_use]
     pub fn uses_random(&self) -> bool {
@@ -1125,7 +1135,10 @@ impl Expression {
                 crate::eval::Val::Text(_) => Err(ExprError::new(ErrorKind::UnitMismatch)),
             };
         }
-        let v = if self.max_stack <= INLINE_STACK {
+        let v = if self.max_stack <= SMALL_STACK {
+            let mut stack = [0.0f64; SMALL_STACK];
+            vm::run(&self.code, vars, &mut stack)
+        } else if self.max_stack <= INLINE_STACK {
             let mut stack = [0.0f64; INLINE_STACK];
             vm::run(&self.code, vars, &mut stack)
         } else {

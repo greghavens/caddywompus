@@ -396,7 +396,11 @@ impl ParameterTable {
     #[must_use]
     pub fn dependents(&self, id: ParamId) -> Vec<ParamId> {
         self.ids()
-            .filter(|&o| self.slots[o as usize].as_ref().is_some_and(|p| p.deps.contains(&id)))
+            .filter(|&o| {
+                self.slots[o as usize]
+                    .as_ref()
+                    .is_some_and(|p| p.deps.contains(&id))
+            })
             .collect()
     }
 
@@ -604,9 +608,7 @@ impl ParameterTable {
                 (ParameterEdit::Value(_), ParameterUnit::Text) => {
                     return Err(ParameterError::NotNumeric);
                 }
-                (ParameterEdit::TextValue(t), ParameterUnit::Text) => {
-                    literal_text_to_expression(t)
-                }
+                (ParameterEdit::TextValue(t), ParameterUnit::Text) => literal_text_to_expression(t),
                 (ParameterEdit::TextValue(_), ParameterUnit::Number(_)) => {
                     return Err(ParameterError::NotText);
                 }
@@ -636,7 +638,7 @@ impl ParameterTable {
             let named = texts
                 .iter()
                 .map(|(i, _)| *i)
-                .find(|i| cyclic.contains(i))
+                .find(|&i| on_cycle(i, &deps))
                 .or_else(|| cyclic.first().copied())
                 .unwrap_or(0);
             let name = self.slots[named as usize]
@@ -665,7 +667,9 @@ impl ParameterTable {
             if !affected[id as usize] {
                 continue;
             }
-            let p = self.slots[id as usize].as_ref().ok_or(ParameterError::NotFound)?;
+            let p = self.slots[id as usize]
+                .as_ref()
+                .ok_or(ParameterError::NotFound)?;
             let text = texts
                 .iter()
                 .find(|(i, _)| *i == id)
@@ -675,6 +679,14 @@ impl ParameterTable {
                 values: &values,
                 texts: &tvals,
             };
+            let edited = texts.iter().any(|(i, _)| *i == id);
+            if !edited && !p.compiled.has_value_dependent_unit() {
+                // Units cannot have changed: re-evaluate the stored program.
+                let (v, t) = self.evaluate_into(&p.compiled, p.unit, &scope)?;
+                values[id as usize] = v;
+                tvals[id as usize] = t;
+                continue;
+            }
             let e = self.compile(&p.name, p.unit, text, &scope)?;
             let (v, t) = self.evaluate_into(&e, p.unit, &scope)?;
             values[id as usize] = v;
@@ -683,7 +695,9 @@ impl ParameterTable {
         }
         // 5. Commit.
         for (id, e) in compiled {
-            let p = self.slots[id as usize].as_mut().ok_or(ParameterError::NotFound)?;
+            let p = self.slots[id as usize]
+                .as_mut()
+                .ok_or(ParameterError::NotFound)?;
             if let Some((_, t)) = texts.iter().find(|(i, _)| *i == id) {
                 p.expression.clone_from(t);
             }
@@ -750,7 +764,7 @@ impl ParameterTable {
 
     /// Deletes a parameter that nothing references.
     ///
-    /// The native user-parameter `deleteMe` reports success even when it refuses because the
+    /// Fusion's user-parameter `deleteMe` reports success even when it refuses because the
     /// parameter is referenced; an API layer reproducing that returns `true` on
     /// [`ParameterError::Referenced`].
     ///
@@ -824,6 +838,21 @@ impl ParameterTable {
         }
         out
     }
+}
+
+/// Whether `id` reaches itself through references.
+fn on_cycle(id: ParamId, deps: &[Vec<ParamId>]) -> bool {
+    let mut seen = vec![false; deps.len()];
+    let mut stack: Vec<ParamId> = deps[id as usize].clone();
+    while let Some(x) = stack.pop() {
+        if x == id {
+            return true;
+        }
+        if !core::mem::replace(&mut seen[x as usize], true) {
+            stack.extend_from_slice(&deps[x as usize]);
+        }
+    }
+    false
 }
 
 /// Kahn's algorithm over the live slots. On a cycle, returns the ids that could not be

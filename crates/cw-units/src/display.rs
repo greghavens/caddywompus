@@ -99,11 +99,26 @@ pub const MAX_MINIMUM_PRECISION: u32 = 8;
 /// Separator between a value and its unit text.
 pub const VALUE_UNIT_SEPARATOR: &str = " ";
 
-/// Per-call options of [`format_value`]. Negative precisions and `None` mean "use the
-/// preference".
+/// General precision `formatInternalValue` forces for a non-empty unit string (trailing zeros
+/// hidden).
+pub const INTERNAL_VALUE_PRECISION: u32 = 7;
+
+/// Significant digits of the bare number `formatInternalValue` prints for an empty unit
+/// string (C `%.17g`).
+pub const INTERNAL_VALUE_BARE_DIGITS: usize = 17;
+
+/// Whether an explicit `precision` argument of `formatValue` also replaces the angular
+/// precision. The call replaces the *general* precision of a copy of the display settings, and
+/// angle values are shown with the angular precision, so an explicit precision does not reach
+/// angle values. See `UNCERTAIN.md`.
+pub const EXPLICIT_PRECISION_APPLIES_TO_ANGLES: bool = false;
+
+/// Per-call options of [`format_value`]. -1 and `None` mean "use the preference"; precisions
+/// below -1 are invalid arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FormatOptions {
-    /// Decimals; -1 for the preference, values above 9 clamp to 9.
+    /// Decimals; -1 for the preference, values above 9 clamp to 9. It replaces the general
+    /// precision (see [`EXPLICIT_PRECISION_APPLIES_TO_ANGLES`]).
     pub precision: i32,
     /// Show trailing zeros; `None` for the preference.
     pub show_trailing_zeros: Option<bool>,
@@ -207,11 +222,20 @@ pub fn write_unit_text(out: &mut String, unit: &ComplexUnit, settings: &DisplayS
 }
 
 /// The current default length unit as displayed (`defaultLengthUnits`).
-#[must_use]
-pub fn default_length_units(ctx: &UnitContext, settings: &DisplaySettings) -> String {
+///
+/// # Errors
+/// [`UnitError::Internal`] when the context has no default length unit (the unit is
+/// unitless).
+pub fn default_length_units(
+    ctx: &UnitContext,
+    settings: &DisplaySettings,
+) -> Result<String, UnitError> {
+    if ctx.length.is_unitless() {
+        return Err(UnitError::Internal);
+    }
     let mut s = String::new();
     write_unit_text(&mut s, &ctx.length, settings);
-    s
+    Ok(s)
 }
 
 /// Canonical unit text (`formatUnits`): abbreviations, short prefixes, repeated factors
@@ -232,7 +256,8 @@ pub fn format_units(units: &str, out: &mut String) -> Result<(), UnitError> {
 /// `45.0 deg`; 1.5 cm in `mm` with precision 8 and trailing zeros shown gives `15.00000000 mm`.
 ///
 /// # Errors
-/// Unit parse errors (the API then returns an empty string).
+/// [`UnitError::InvalidArgument`] when `precision` or `minimum_precision` is below -1 (API
+/// code 3); unit parse errors. The API then returns an empty string.
 pub fn format_value(
     value: f64,
     units: &str,
@@ -241,6 +266,9 @@ pub fn format_value(
     ctx: &UnitContext,
     out: &mut String,
 ) -> Result<(), UnitError> {
+    if opts.precision < -1 || opts.minimum_precision < -1 {
+        return Err(UnitError::InvalidArgument);
+    }
     let spec = resolve_units(units, Some(ctx))?;
     let unit = match spec {
         UnitSpec::Units(u) => u,
@@ -258,7 +286,8 @@ pub fn format_value(
     Ok(())
 }
 
-/// [`format_value`] with an already parsed unit. Cannot fail.
+/// [`format_value`] with an already parsed unit. Cannot fail: every negative precision in
+/// `opts` means "use the preference" here.
 pub fn format_value_in(
     value: f64,
     unit: &ComplexUnit,
@@ -274,13 +303,17 @@ pub fn format_value_in(
     let is_angle = unit.dimensions().is_angle();
     let prec = resolve_precision(opts, settings, is_angle);
 
-    if simple == Some(SimpleUnit::Degree)
+    // Non-finite values have no degree-minute-second or fractional form; they are written as
+    // plain numbers.
+    let finite = v.is_finite();
+    if finite
+        && simple == Some(SimpleUnit::Degree)
         && settings.degree_display == DegreeDisplay::MinutesAndSeconds
     {
         write_dms(out, v, prec, settings);
         return;
     }
-    if matches!(simple, Some(SimpleUnit::Inch | SimpleUnit::Foot)) {
+    if finite && matches!(simple, Some(SimpleUnit::Inch | SimpleUnit::Foot)) {
         match settings.length_display {
             FootAndInchDisplay::Decimal => {}
             FootAndInchDisplay::Fractional => {
@@ -321,9 +354,14 @@ fn append_units(
     }
 }
 
-/// Formats an internal value with preference settings but without the precision preferences
-/// (`formatInternalValue`, a retired call whose precision handling is preserved): the
-/// precision values of [`DisplaySettings::default`] are used instead of the user's.
+/// Formats an internal value without the user's precision preferences (`formatInternalValue`,
+/// a retired call whose precision handling is preserved).
+///
+/// With a non-empty unit string the value is formatted with the user's display settings,
+/// except that the general precision is forced to [`INTERNAL_VALUE_PRECISION`] (7) and trailing
+/// zeros are hidden; `show_units` false suppresses the unit text. With an empty unit string the
+/// bare internal value is written like C `%.17g` (`nan`, `-nan`, `inf`, `-inf` for non-finite
+/// values) and the call cannot fail.
 ///
 /// # Errors
 /// Unit parse errors (the API then returns an empty string).
@@ -335,11 +373,13 @@ pub fn format_internal_value(
     ctx: &UnitContext,
     out: &mut String,
 ) -> Result<(), UnitError> {
-    let d = DisplaySettings::default();
+    if units.is_empty() {
+        write_bare_internal_value(out, value);
+        return Ok(());
+    }
     let s = DisplaySettings {
-        general_precision: d.general_precision,
-        angular_precision: d.angular_precision,
-        minimum_precision: d.minimum_precision,
+        general_precision: INTERNAL_VALUE_PRECISION,
+        hide_trailing_zeros: true,
         ..*settings
     };
     let opts = FormatOptions {
@@ -347,6 +387,25 @@ pub fn format_internal_value(
         ..FormatOptions::default()
     };
     format_value(value, units, &opts, &s, ctx, out)
+}
+
+/// Writes `v` like C `printf("%.17g", v)`, with `nan` / `-nan` and `inf` / `-inf` for
+/// non-finite values.
+fn write_bare_internal_value(out: &mut String, v: f64) {
+    if v.is_nan() {
+        out.push_str(if v.is_sign_negative() { "-nan" } else { "nan" });
+        return;
+    }
+    if v.is_infinite() {
+        out.push_str(if v < 0.0 { "-inf" } else { "inf" });
+        return;
+    }
+    let start = out.len();
+    // `c_printf` always writes a sign; `%g` writes only a minus.
+    let _ = crate::material::number::c_printf(out, v, b'g', INTERNAL_VALUE_BARE_DIGITS);
+    if out[start..].starts_with('+') {
+        out.remove(start);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -361,15 +420,15 @@ fn resolve_precision(
     settings: &DisplaySettings,
     is_angle: bool,
 ) -> Precision {
-    let pref = if is_angle {
-        settings.angular_precision
+    // The explicit precision replaces the general precision only.
+    let explicit = (opts.precision >= 0).then_some(opts.precision as u32);
+    let decimals = if is_angle {
+        match explicit {
+            Some(p) if EXPLICIT_PRECISION_APPLIES_TO_ANGLES => p,
+            _ => settings.angular_precision,
+        }
     } else {
-        settings.general_precision
-    };
-    let decimals = if opts.precision < 0 {
-        pref
-    } else {
-        opts.precision as u32
+        explicit.unwrap_or(settings.general_precision)
     }
     .min(MAX_PRECISION);
     let keep_trailing = opts
@@ -403,7 +462,9 @@ pub fn uses_scientific(v: f64, settings: &DisplaySettings) -> bool {
     if whole_digits > i64::from(settings.scientific_above_digits) {
         return true;
     }
-    a < 1.0 && a < 10f64.powi(-(settings.scientific_below_digits as i32))
+    // Thresholds beyond the double range behave like the largest meaningful one.
+    let below = settings.scientific_below_digits.min(400) as i32;
+    a < 1.0 && a < 10f64.powi(-below)
 }
 
 fn write_number(out: &mut String, v: f64, prec: Precision, settings: &DisplaySettings) {

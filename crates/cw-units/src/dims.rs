@@ -6,7 +6,10 @@
 /// and pieces are kept as independent dimensions, so for example an angle is never
 /// dimensionally equivalent to a plain number or to a length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Dimensions(pub [i8; Dimensions::COUNT]);
+///
+/// Exponents are `i32`, so the sum over every factor of a complex unit is exact (no
+/// saturation can make two different units compare equal).
+pub struct Dimensions(pub [i32; Dimensions::COUNT]);
 
 impl Dimensions {
     /// Number of base quantities.
@@ -41,8 +44,8 @@ impl Dimensions {
 
     /// Builds a vector from `(index, exponent)` pairs.
     #[must_use]
-    pub const fn from_pairs(pairs: &[(usize, i8)]) -> Self {
-        let mut d = [0i8; Self::COUNT];
+    pub const fn from_pairs(pairs: &[(usize, i32)]) -> Self {
+        let mut d = [0i32; Self::COUNT];
         let mut i = 0;
         while i < pairs.len() {
             d[pairs[i].0] = pairs[i].1;
@@ -51,14 +54,14 @@ impl Dimensions {
         Self(d)
     }
 
-    /// `self + other * power`, saturating.
+    /// `self + other * power`, saturating (saturation needs exponents far beyond any unit).
     #[inline]
     #[must_use]
     pub const fn add_scaled(self, other: Self, power: i8) -> Self {
         let mut d = self.0;
         let mut i = 0;
         while i < Self::COUNT {
-            d[i] = d[i].saturating_add(other.0[i].saturating_mul(power));
+            d[i] = d[i].saturating_add(other.0[i].saturating_mul(power as i32));
             i += 1;
         }
         Self(d)

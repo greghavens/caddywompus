@@ -121,8 +121,10 @@ fn negative_literal_with_offset_unit() {
     close(ev("20 C", "K").unwrap(), 293.15);
     close(ev("-(20 C)", "K").unwrap(), -293.15);
     close(ev("32 F", "C").unwrap(), 273.15);
-    // A bare number read in Celsius takes the offset.
+    // A bare number read in Celsius takes the offset, once for a whole bare sum.
     close(ev("25", "C").unwrap(), 298.15);
+    close(ev("20 + 5", "C").unwrap(), 298.15);
+    close(ev("-(25)", "C").unwrap(), 248.15);
 }
 
 #[test]
@@ -189,8 +191,14 @@ fn constants() {
     close(ev("SpeedOfLight", "m/s").unwrap(), 29979245800.0);
     assert_eq!(kind("Gravity", "mm"), ErrorKind::UnitMismatch);
     // A unitless constant next to a length takes its unit.
-    close(ev("PI + 1 mm", "mm").unwrap(), (core::f64::consts::PI + 1.0) * 0.1);
-    close(ev("2 * PI", "mm").unwrap(), 2.0 * core::f64::consts::PI * 0.1);
+    close(
+        ev("PI + 1 mm", "mm").unwrap(),
+        (core::f64::consts::PI + 1.0) * 0.1,
+    );
+    close(
+        ev("2 * PI", "mm").unwrap(),
+        2.0 * core::f64::consts::PI * 0.1,
+    );
     close(ev("Gravity * 2 s", "m/s").unwrap(), 1961.33);
     let e = compile_any("Gravity");
     assert_eq!(e.result_type(), ResultType::Number(u("cm/s^2")));

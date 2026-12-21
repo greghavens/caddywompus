@@ -57,8 +57,13 @@ fn bench_table(c: &mut Criterion) {
     let mut t = ParameterTable::new(UnitContext::for_system(UnitSystem::MillimeterGram));
     t.add("p0", "1", "mm", "").unwrap();
     for i in 1..1000 {
-        t.add(&format!("p{i}"), &format!("p{} * 1.001 + 1 mm", i - 1), "mm", "")
-            .unwrap();
+        t.add(
+            &format!("p{i}"),
+            &format!("p{} * 1.001 + 1 mm", i - 1),
+            "mm",
+            "",
+        )
+        .unwrap();
     }
     c.bench_function("recompute_all 1000-parameter chain", |b| {
         b.iter(|| black_box(&mut t).recompute_all())
@@ -73,5 +78,11 @@ fn bench_table(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_parse, bench_compile, bench_evaluate, bench_table);
+criterion_group!(
+    benches,
+    bench_parse,
+    bench_compile,
+    bench_evaluate,
+    bench_table
+);
 criterion_main!(benches);

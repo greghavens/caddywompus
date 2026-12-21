@@ -146,11 +146,13 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             return Err(self.err(ErrorKind::UnitsDontEval, id));
         }
         let v = vm::apply_binary(binop_code(op, guard), a, b);
-        Ok(if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) {
-            Val::Bool(vm::truthy(v))
-        } else {
-            Val::Num(v)
-        })
+        Ok(
+            if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) {
+                Val::Bool(vm::truthy(v))
+            } else {
+                Val::Num(v)
+            },
+        )
     }
 
     fn call(&self, id: NodeId, func: Function) -> Result<Val, ExprError> {

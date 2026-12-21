@@ -140,7 +140,10 @@ impl Function {
             Function::Pow => (2, Some(2)),
             Function::If => (3, Some(3)),
             Function::Max | Function::Min => (crate::policy::MIN_VARIADIC_ARGS, None),
-            Function::Random => (crate::policy::RANDOM_ARITY, Some(crate::policy::RANDOM_ARITY)),
+            Function::Random => (
+                crate::policy::RANDOM_ARITY,
+                Some(crate::policy::RANDOM_ARITY),
+            ),
             _ => (1, Some(1)),
         }
     }
@@ -233,7 +236,7 @@ impl Constant {
     #[must_use]
     pub const fn value(self) -> f64 {
         match self {
-            // The exact doubles of the reference: 3.141592653589793 and 2.718281828459045.
+            // Exactly 3.141592653589793 and 2.718281828459045, as in Fusion.
             Constant::Pi => core::f64::consts::PI,
             Constant::E => core::f64::consts::E,
             Constant::Gravity => 980.665,

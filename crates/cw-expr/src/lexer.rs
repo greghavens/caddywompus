@@ -140,7 +140,13 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
             continue;
         }
         let start = pos;
-        let prev_num = matches!(toks.last(), Some(Token { tok: Tok::Num(_), .. }));
+        let prev_num = matches!(
+            toks.last(),
+            Some(Token {
+                tok: Tok::Num(_),
+                ..
+            })
+        );
         let (tok, len) = if c.is_ascii_digit()
             || (c == '.' && bytes.get(pos + 1).is_some_and(u8::is_ascii_digit))
         {

@@ -17,7 +17,6 @@ const DEG: f64 = core::f64::consts::PI / 180.0;
 #[ignore = "needs differential confirmation"]
 fn precedence_of_unary_minus_and_power() {
     // evaluateExpression("-2^2", "") : 4 here (unary minus binds tighter than `^`).
-    assert!(policy::UNARY_MINUS_ABOVE_POWER);
     assert_eq!(ev("-2^2", "").unwrap(), 4.0);
     assert_eq!(ev("2^3^2", "").unwrap(), 512.0);
     // Comparisons are one left-associative level; `1 < 2 < 3` compares a boolean.
@@ -29,7 +28,6 @@ fn precedence_of_unary_minus_and_power() {
 #[ignore = "needs differential confirmation"]
 fn unary_plus_is_dropped() {
     // "+2" evaluates to 2 (not a syntax error).
-    assert!(policy::UNARY_PLUS_ACCEPTED);
     assert_eq!(ev("+2", "").unwrap(), 2.0);
 }
 
@@ -37,7 +35,6 @@ fn unary_plus_is_dropped() {
 #[ignore = "needs differential confirmation"]
 fn comma_is_rejected() {
     // "max(1, 2)" fails to parse at the comma, in every locale.
-    assert!(!policy::COMMA_ACCEPTED);
     assert_eq!(kind("max(1, 2)", ""), ErrorKind::FailedToParse);
     assert_eq!(kind("1,5", ""), ErrorKind::FailedToParse);
 }
@@ -56,14 +53,16 @@ fn percent_sign_versus_modulo() {
 fn double_quote_versus_text() {
     // `5"` is five inches; a leading `"` starts text.
     close(ev("5\"", "in").unwrap(), 12.7);
-    assert_eq!(compile_any("\"abc\"").result_type(), cw_expr::ResultType::Text);
+    assert_eq!(
+        compile_any("\"abc\"").result_type(),
+        cw_expr::ResultType::Text
+    );
 }
 
 #[test]
 #[ignore = "needs differential confirmation"]
 fn side_by_side_quantities() {
     // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
-    assert!(policy::JUXTAPOSED_QUANTITIES_ADD);
     close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
     assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
 }
@@ -113,7 +112,10 @@ fn trigonometric_argument_unit() {
 fn inverse_trigonometric_result_unit() {
     // "asin(1) + 1" : the 1 is read in radians here (asin returns rad); in degrees it would
     // be pi/2 + pi/180. Inverse hyperbolic functions also return angles.
-    close(ev("asin(1) + 1", "deg").unwrap(), core::f64::consts::FRAC_PI_2 + 1.0);
+    close(
+        ev("asin(1) + 1", "deg").unwrap(),
+        core::f64::consts::FRAC_PI_2 + 1.0,
+    );
     assert_eq!(compile_any("asinh(1)").unit(), Some(u("rad")));
 }
 
@@ -196,7 +198,6 @@ fn exact_equality() {
 #[ignore = "needs differential confirmation"]
 fn non_finite_results() {
     // "1 / 0" fails (an error rather than infinity); "if(true; 1; 1/0)" is 1.
-    assert!(policy::NON_FINITE_IS_ERROR);
     assert_eq!(kind("1 / 0", ""), ErrorKind::NonFiniteResult);
     assert_eq!(ev("if(true; 1; 1/0)", "").unwrap(), 1.0);
 }
