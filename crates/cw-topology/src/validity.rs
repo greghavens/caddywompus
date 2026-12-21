@@ -15,7 +15,8 @@
 //! - **Degenerate edges** (zero-length, poles): co-edges in both directions
 //!   are `SPUR_AT_BOTH_ENDS`; every use of a degenerate edge must lie on the
 //!   singular locus of the owning face's surface (a sphere pole, a cone
-//!   apex), and a collapsed trim is exempt from the shell closure rule.
+//!   apex), and a collapsed trim is exempt from the shell closure rule only
+//!   after the collapse is validated on its owning surface.
 //! - **Loops**: an empty loop is outcome code 43; consecutive co-edges must
 //!   chain vertex-to-vertex under the global point tolerance, cyclically
 //!   (`INCONSISTENT_COEDGES`).
@@ -944,7 +945,10 @@ fn check_shells(topo: &Topology) -> Vec<TopologyError> {
     problems
 }
 
-/// The co-edges of the shell's own faces, deduplicated in face order.
+/// The co-edges of the shell's own faces, deduplicated in face order. A
+/// face counts only when it reciprocally belongs to this shell: the shell
+/// lists it (iterated here) and the face names this shell back, so a shell
+/// cannot borrow another shell's face towards its closure tally.
 fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
     let mut result = Vec::new();
     let Some(shell) = topo.parts().shells.get(shell_index) else {
@@ -954,6 +958,9 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
         let Some(face) = topo.face(face) else {
             continue;
         };
+        if face.shell.index() != shell_index as u32 {
+            continue; // borrowed face: owned by another shell
+        }
         for &loop_id in &face.loops {
             for &coedge in topo.loop_coedges(loop_id) {
                 if !result.contains(&coedge) {
@@ -965,10 +972,13 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
     result
 }
 
-/// Whether the shell is closed by its own faces: not empty, and every edge
-/// it uses has exactly two co-edges inside the shell, except degenerate
-/// (collapsed pole) edges, which leave no boundary segment. A partner living
-/// in another shell does not count towards the closure.
+/// Whether the shell is closed by its own faces: not empty, every co-edge
+/// resolves, and every non-degenerate edge it uses has exactly two co-edges
+/// inside the shell. A degenerate (collapsed) edge is exempt from the
+/// two-use rule only after its collapse is validated on every face that
+/// owns it — a sphere pole or cone apex carries one, a regular surface
+/// cannot. A partner living in another shell does not count towards the
+/// closure.
 #[must_use]
 pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
     use std::collections::HashMap;
@@ -977,23 +987,71 @@ pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
         return false;
     }
     // One hashed incidence pass: count the co-edges of every edge inside the
-    // shell (the review's linear-search-per-edge concern), then require each
-    // to be used exactly twice. A partner living in another shell was already
-    // excluded by shell_coedges.
+    // shell, then require each to be used exactly twice. A co-edge that does
+    // not resolve makes the closure claim unsound — the co-edge check reports
+    // it separately — so the shell is not closed rather than skipped towards
+    // an empty tally.
     let mut uses: HashMap<crate::ids::EdgeId, usize> = HashMap::new();
     for &coedge in &coedges {
         let Some(c) = topo.coedge(coedge) else {
-            continue;
+            return false; // dangling co-edge: closure cannot be verified
         };
-        // A collapsed trim (a degenerate pole edge) does not leave an open
-        // boundary segment, so the shell can be closed without a second use
-        // of the edge: degenerate edges are exempt from the two-use rule.
-        if topo.edge(c.edge).is_some_and(|e| e.is_degenerate()) {
+        let Some(edge) = topo.edge(c.edge) else {
+            return false; // dangling edge reference: likewise unsound
+        };
+        if edge.is_degenerate() {
+            // A collapsed trim leaves no open boundary segment, but only
+            // where the collapse is valid on its owning surface.
+            if !degenerate_collapse_is_valid(topo, c.edge) {
+                return false;
+            }
             continue;
         }
         *uses.entry(c.edge).or_insert(0) += 1;
     }
     uses.values().all(|&count| count == 2)
+}
+
+/// Whether the degenerate edge `edge` carries a valid collapse: all of its
+/// uses run in one direction (opposed uses are a spur, which
+/// `check_degenerate` reports), and every face owning a use carries the
+/// edge's start vertex on its singular locus. A use whose loop, face or the
+/// edge's start vertex does not resolve cannot show ownership and fails the
+/// exemption. Mirrors the degenerate-edge check without its diagnostics.
+fn degenerate_collapse_is_valid(topo: &Topology, edge: crate::ids::EdgeId) -> bool {
+    let Some(edge_ref) = topo.edge(edge) else {
+        return false;
+    };
+    let mut forward = None;
+    let mut owners: Vec<u32> = Vec::new();
+    for &coedge in topo.edge_coedges(edge) {
+        let Some(c) = topo.coedge(coedge) else {
+            continue;
+        };
+        match forward {
+            None => forward = Some(c.forward),
+            Some(f) if f != c.forward => return false, // spur, not a collapse
+            Some(_) => {}
+        }
+        if let Some(face_id) = topo.loop_(c.in_loop).map(|l| l.face) {
+            let face_index = face_id.index();
+            if !owners.contains(&face_index) {
+                owners.push(face_index);
+            }
+        }
+    }
+    if owners.is_empty() {
+        return false; // no resolvable owner: the exemption cannot be shown
+    }
+    let Some(start_v) = topo.vertex(edge_ref.start) else {
+        return false; // dangling vertex: ownership cannot be shown
+    };
+    owners.iter().all(|&face_index| {
+        topo.parts()
+            .faces
+            .get(face_index as usize)
+            .is_some_and(|face| point_is_on_singular_locus(&face.surface, start_v.point))
+    })
 }
 
 /// Whether the faces of the shell form one connected sheet: every face is

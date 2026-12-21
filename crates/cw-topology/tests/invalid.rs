@@ -8,7 +8,7 @@ use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
 use cw_geom::{Arc3D, Circle3D, Curve3D, InfiniteLine3D};
 use cw_math::eval::CurveEvaluator;
 use cw_topology::{
-    CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
+    BodyId, CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
     TopologyError, TopologyParts, VertexId, repair, validity,
 };
 
@@ -138,6 +138,64 @@ fn cross_shell_edge_does_not_close_either_shell() {
         !topo.is_solid(body).unwrap(),
         "a body whose shells are only closed by each other's co-edges is not solid"
     );
+}
+
+#[test]
+fn degenerate_stand_in_does_not_certify_shell_closure() {
+    // A line stand-in with one shared vertex on a plane, one use in one
+    // loop, shell marked closed: edge validation reports
+    // DegenerateEdgeOnRegularSurface, and closure must not exempt the
+    // collapse on a surface without a singular locus. The empty tally must
+    // not pass, and is_solid must not certify the body.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+    let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
+        .unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(edge, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems
+            .iter()
+            .any(|p| matches!(p, TopologyError::DegenerateEdgeOnRegularSurface { .. })),
+        "{problems:?}"
+    );
+    assert!(
+        !validity::shell_is_closed(&topo, shell.index() as usize),
+        "a rejected collapse must not close the shell, got {problems:?}"
+    );
+    assert!(
+        !topo.is_solid(body).unwrap(),
+        "is_solid must not certify a rejected collapse"
+    );
+}
+
+#[test]
+fn dangling_coedges_do_not_reach_an_empty_closure_tally() {
+    // A closed shell whose only loop lists a dangling co-edge id: the
+    // unresolvable use makes the closure claim unsound, so the shell must
+    // not tally as closed through an empty incidence map.
+    let parts = parts_from(
+        &[],                             // no vertices
+        &[],                             // no edges
+        &[],                             // no co-edges
+        &[(0, vec![5])],                 // loop 0 lists co-edge 5, which is missing
+        &[(0, unit_z_plane(), vec![0])], // face 0 → shell 0
+        &[(vec![0], 0, true)],           // shell 0 lists face 0, marked closed
+        &[(vec![0], 0)],                 // lump 0 lists shell 0
+        &[vec![0]],                      // body 0 lists lump 0
+    );
+    let topo = Topology::from_parts(parts);
+    assert!(
+        !validity::shell_is_closed(&topo, 0),
+        "dangling co-edges must not close a shell"
+    );
+    assert!(!topo.is_solid(BodyId::new(0)).unwrap());
 }
 
 #[test]
