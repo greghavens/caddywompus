@@ -1,0 +1,224 @@
+//! Token tags and the [`Token`] value type.
+
+use std::fmt;
+
+/// Token tag bytes. Every token starts with one of these.
+pub mod tag {
+    /// Signed integer of the stream's width.
+    pub const INT: u8 = 0x04;
+    /// Single-precision value, 4 bytes.
+    pub const FLOAT: u8 = 0x05;
+    /// Double, 8 bytes.
+    pub const DOUBLE: u8 = 0x06;
+    /// String with a 1-byte length.
+    pub const STR_SHORT: u8 = 0x07;
+    /// String with a 2-byte length.
+    pub const STR_MEDIUM: u8 = 0x08;
+    /// Logical true, no payload.
+    pub const TRUE: u8 = 0x0A;
+    /// Logical false, no payload.
+    pub const FALSE: u8 = 0x0B;
+    /// Pointer (record index, -1 for null) of the stream's width.
+    pub const POINTER: u8 = 0x0C;
+    /// Identifier: an entity type name, or the last part of a compound one; 1-byte length.
+    pub const IDENT: u8 = 0x0D;
+    /// Sub-identifier: a leading part of a compound type name or of a marker; 1-byte length.
+    pub const SUB_IDENT: u8 = 0x0E;
+    /// Opens a subtype block, no payload.
+    pub const SUBTYPE_OPEN: u8 = 0x0F;
+    /// Closes a subtype block, no payload.
+    pub const SUBTYPE_CLOSE: u8 = 0x10;
+    /// Ends a record, no payload.
+    pub const END_RECORD: u8 = 0x11;
+    /// String with a 4-byte length.
+    pub const STR_LONG: u8 = 0x12;
+    /// Position: three doubles.
+    pub const POSITION: u8 = 0x13;
+    /// Vector: three doubles.
+    pub const VECTOR: u8 = 0x14;
+    /// Enumeration value of the stream's width.
+    pub const ENUM: u8 = 0x15;
+}
+
+/// The three encodings of a string token, which differ only in the size of the length prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StrForm {
+    /// Tag 0x07, 1-byte length (the only form seen in Fusion's files).
+    Short,
+    /// Tag 0x08, 2-byte length.
+    Medium,
+    /// Tag 0x12, 4-byte length.
+    Long,
+}
+
+impl StrForm {
+    /// The tag byte of this form.
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Short => tag::STR_SHORT,
+            Self::Medium => tag::STR_MEDIUM,
+            Self::Long => tag::STR_LONG,
+        }
+    }
+
+    /// The longest string this form can hold.
+    pub const fn max_len(self) -> usize {
+        match self {
+            Self::Short => u8::MAX as usize,
+            Self::Medium => u16::MAX as usize,
+            Self::Long => u32::MAX as usize,
+        }
+    }
+
+    /// The form a writer uses for a new string of `len` bytes: the smallest that fits.
+    ///
+    /// Fusion's files only contain strings shorter than 256 bytes, all in the short form; which
+    /// form it uses for longer ones is not confirmed. `None` when `len` exceeds `u32::MAX`.
+    pub const fn for_len(len: usize) -> Option<Self> {
+        if len <= Self::Short.max_len() {
+            Some(Self::Short)
+        } else if len <= Self::Medium.max_len() {
+            Some(Self::Medium)
+        } else if len <= Self::Long.max_len() {
+            Some(Self::Long)
+        } else {
+            None
+        }
+    }
+}
+
+/// A string token's bytes (borrowed from the stream) and the form it is encoded in.
+///
+/// The content is a byte string: every string seen is ASCII, but nothing in the format
+/// requires it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Str<'a> {
+    /// Encoding of the length prefix.
+    pub form: StrForm,
+    /// The string's bytes, without prefix or terminator.
+    pub bytes: &'a [u8],
+}
+
+impl<'a> Str<'a> {
+    /// A string in the form [`StrForm::for_len`] picks for its length.
+    ///
+    /// # Panics
+    /// If `bytes` is longer than `u32::MAX`.
+    pub fn new(bytes: &'a [u8]) -> Self {
+        let form = StrForm::for_len(bytes.len()).expect("string longer than u32::MAX bytes");
+        Self { form, bytes }
+    }
+
+    /// The content as `&str` when it is valid UTF-8.
+    pub fn as_str(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.bytes).ok()
+    }
+}
+
+impl fmt::Debug for Str<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:?}{:?}",
+            self.form,
+            self.bytes.escape_ascii().to_string()
+        )
+    }
+}
+
+impl<'a> From<&'a str> for Str<'a> {
+    fn from(s: &'a str) -> Self {
+        Self::new(s.as_bytes())
+    }
+}
+
+/// One token. Strings and names borrow from the stream; numbers are decoded (doubles keep
+/// their exact bit patterns, so encoding a token reproduces its bytes).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Token<'a> {
+    /// Tag 0x04: a signed integer, sign-extended from the stream's width.
+    Int(i64),
+    /// Tag 0x05: a single-precision value.
+    Float(f32),
+    /// Tag 0x06: a double.
+    Double(f64),
+    /// Tags 0x07, 0x08, 0x12: a string.
+    Str(Str<'a>),
+    /// Tag 0x0A (`true`) or 0x0B (`false`).
+    Bool(bool),
+    /// Tag 0x0C: a pointer, the index of a record, or -1 for null; sign-extended.
+    Pointer(i64),
+    /// Tag 0x0D: an identifier (entity type name or its last part).
+    Ident(&'a [u8]),
+    /// Tag 0x0E: a sub-identifier (leading part of a compound name or of a marker).
+    SubIdent(&'a [u8]),
+    /// Tag 0x0F: opens a subtype block.
+    SubtypeOpen,
+    /// Tag 0x10: closes a subtype block.
+    SubtypeClose,
+    /// Tag 0x11: ends a record.
+    EndRecord,
+    /// Tag 0x13: a position.
+    Position([f64; 3]),
+    /// Tag 0x14: a vector.
+    Vector([f64; 3]),
+    /// Tag 0x15: an enumeration value, sign-extended from the stream's width.
+    Enum(i64),
+}
+
+impl Token<'_> {
+    /// The tag byte this token is encoded with.
+    pub const fn tag(&self) -> u8 {
+        match self {
+            Self::Int(_) => tag::INT,
+            Self::Float(_) => tag::FLOAT,
+            Self::Double(_) => tag::DOUBLE,
+            Self::Str(s) => s.form.tag(),
+            Self::Bool(true) => tag::TRUE,
+            Self::Bool(false) => tag::FALSE,
+            Self::Pointer(_) => tag::POINTER,
+            Self::Ident(_) => tag::IDENT,
+            Self::SubIdent(_) => tag::SUB_IDENT,
+            Self::SubtypeOpen => tag::SUBTYPE_OPEN,
+            Self::SubtypeClose => tag::SUBTYPE_CLOSE,
+            Self::EndRecord => tag::END_RECORD,
+            Self::Position(_) => tag::POSITION,
+            Self::Vector(_) => tag::VECTOR,
+            Self::Enum(_) => tag::ENUM,
+        }
+    }
+
+    /// Number of bytes the token occupies (tag included) in a stream whose integers are
+    /// `width` bytes wide.
+    pub const fn encoded_len(&self, width: u8) -> usize {
+        1 + match self {
+            Self::Int(_) | Self::Pointer(_) | Self::Enum(_) => width as usize,
+            Self::Float(_) => 4,
+            Self::Double(_) => 8,
+            Self::Str(s) => {
+                s.bytes.len()
+                    + match s.form {
+                        StrForm::Short => 1,
+                        StrForm::Medium => 2,
+                        StrForm::Long => 4,
+                    }
+            }
+            Self::Ident(b) | Self::SubIdent(b) => 1 + b.len(),
+            Self::Bool(_) | Self::SubtypeOpen | Self::SubtypeClose | Self::EndRecord => 0,
+            Self::Position(_) | Self::Vector(_) => 24,
+        }
+    }
+
+    /// Bit-exact equality: like `==`, but doubles and floats compare by bit pattern (so a NaN
+    /// equals itself and `0.0` differs from `-0.0`).
+    pub fn bit_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            (Self::Position(a), Self::Position(b)) | (Self::Vector(a), Self::Vector(b)) => {
+                a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+            }
+            _ => self == other,
+        }
+    }
+}
