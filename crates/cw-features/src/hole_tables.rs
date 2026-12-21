@@ -28,7 +28,7 @@ pub struct ThreadFamilyData {
 }
 
 /// One designation within a size: the callout string and its entries.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadDesignationData {
     /// The full designation string (e.g. "M6x1", "1/4-20").
     pub designation: &'static str,
