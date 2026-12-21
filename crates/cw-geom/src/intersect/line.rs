@@ -254,6 +254,8 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
             ];
             polynomial_candidates(&c, &mut cands);
         }
+        // Not implemented yet: NURBS surfaces give no points (see the crate's UNCERTAIN.md).
+        Surface::Nurbs(_) => return PointHits::new(),
     }
     // Candidates are unit-speed distances from the shifted origin; convert to line parameters.
     for c in cands.as_mut_slice() {

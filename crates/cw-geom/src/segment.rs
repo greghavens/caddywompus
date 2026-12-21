@@ -93,6 +93,15 @@ macro_rules! segment_common {
                 self.end - self.start
             }
 
+            /// The segment as a degree-1 NURBS curve over `[0, 1]` (Fusion's
+            /// `asNurbsCurve`): knots `[0, 0, 1, 1]`, so it has the segment's parameterisation.
+            ///
+            /// # Errors
+            /// None for a valid segment.
+            pub fn as_nurbs_curve(&self) -> Result<cw_nurbs::NurbsCurve<$P>, GeomError> {
+                crate::nurbs_form::segment_nurbs(self.start, self.end)
+            }
+
             /// Segment length.
             #[inline]
             #[must_use]

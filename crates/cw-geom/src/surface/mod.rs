@@ -1,4 +1,4 @@
-//! Analytic surfaces.
+//! Surfaces: the analytic types and NURBS surfaces.
 
 pub(crate) mod frame;
 mod plane;
@@ -11,16 +11,18 @@ pub use ruled::{Cone, Cylinder, EllipticalCone, EllipticalCylinder};
 
 use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
+use cw_nurbs::NurbsSurface;
 
 use crate::curve2d::from_variant;
-use crate::error::GeomError;
+use crate::error::{GeomError, invalid};
 use crate::types::SurfaceType;
+use crate::util::MATRIX_MESSAGE;
 
-/// Any analytic surface (the analytic part of Fusion's abstract `Surface`).
+/// Any surface (Fusion's abstract `Surface`).
 ///
 /// Implements [`SurfaceEvaluator`] by forwarding to the variant; the evaluator works on the
-/// surface's natural (untrimmed) parameter range.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// surface's natural (untrimmed) parameter range (the knot ranges of a NURBS surface).
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Surface {
     /// An infinite plane.
@@ -37,6 +39,8 @@ pub enum Surface {
     EllipticalCylinder(EllipticalCylinder),
     /// An elliptical cone.
     EllipticalCone(EllipticalCone),
+    /// A NURBS surface.
+    Nurbs(NurbsSurface),
 }
 
 macro_rules! each {
@@ -49,6 +53,7 @@ macro_rules! each {
             Surface::Torus($c) => $e,
             Surface::EllipticalCylinder($c) => $e,
             Surface::EllipticalCone($c) => $e,
+            Surface::Nurbs($c) => $e,
         }
     };
 }
@@ -57,21 +62,59 @@ impl Surface {
     /// The surface type.
     #[must_use]
     pub fn surface_type(&self) -> SurfaceType {
-        each!(self, s => s.surface_type())
+        match self {
+            Surface::Nurbs(_) => SurfaceType::Nurbs,
+            Surface::Plane(s) => s.surface_type(),
+            Surface::Cylinder(s) => s.surface_type(),
+            Surface::Cone(s) => s.surface_type(),
+            Surface::Sphere(s) => s.surface_type(),
+            Surface::Torus(s) => s.surface_type(),
+            Surface::EllipticalCylinder(s) => s.surface_type(),
+            Surface::EllipticalCone(s) => s.surface_type(),
+        }
     }
 
-    /// Transforms the surface in place (see each type's `transform_by`).
+    /// Transforms the surface in place (see each type's `transform_by`; a NURBS surface
+    /// accepts any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by`; unchanged on error.
+    /// As the variant's `transform_by` (`invalid argument matrix` for a NURBS surface);
+    /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
-        each!(self, s => s.transform_by(matrix))
+        match self {
+            Surface::Nurbs(s) => s.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Surface::Plane(s) => s.transform_by(matrix),
+            Surface::Cylinder(s) => s.transform_by(matrix),
+            Surface::Cone(s) => s.transform_by(matrix),
+            Surface::Sphere(s) => s.transform_by(matrix),
+            Surface::Torus(s) => s.transform_by(matrix),
+            Surface::EllipticalCylinder(s) => s.transform_by(matrix),
+            Surface::EllipticalCone(s) => s.transform_by(matrix),
+        }
     }
 
-    /// Distance from `point` to the (untrimmed) surface.
+    /// Distance from `point` to the (untrimmed) surface (for a NURBS surface, to its closest
+    /// point found by projection).
     #[must_use]
     pub fn distance_to(&self, point: Point3) -> f64 {
-        each!(self, s => s.distance_to(point))
+        match self {
+            Surface::Nurbs(s) => nurbs_distance(s, point),
+            Surface::Plane(s) => s.distance_to(point),
+            Surface::Cylinder(s) => s.distance_to(point),
+            Surface::Cone(s) => s.distance_to(point),
+            Surface::Sphere(s) => s.distance_to(point),
+            Surface::Torus(s) => s.distance_to(point),
+            Surface::EllipticalCylinder(s) => s.distance_to(point),
+            Surface::EllipticalCone(s) => s.distance_to(point),
+        }
+    }
+}
+
+/// Distance from `point` to the NURBS surface (infinite for a non-finite point).
+pub(crate) fn nurbs_distance(s: &NurbsSurface, point: Point3) -> f64 {
+    match s.parameter_at_point(point).and_then(|uv| s.point_at(uv)) {
+        Ok(q) => q.distance_to(point),
+        Err(_) => f64::INFINITY,
     }
 }
 
@@ -133,6 +176,11 @@ impl SurfaceEvaluator for Surface {
     fn normal_at_point(&self, point: Point3) -> Result<Vector3, EvalError> {
         each!(self, s => s.normal_at_point(point))
     }
+
+    #[inline]
+    fn points_at(&self, uvs: &[Point2], out: &mut [Point3]) -> Result<(), EvalError> {
+        each!(self, s => s.points_at(uvs, out))
+    }
 }
 
 from_variant!(
@@ -143,5 +191,6 @@ from_variant!(
     Sphere(Sphere),
     Torus(Torus),
     EllipticalCylinder(EllipticalCylinder),
-    EllipticalCone(EllipticalCone)
+    EllipticalCone(EllipticalCone),
+    Nurbs(NurbsSurface)
 );

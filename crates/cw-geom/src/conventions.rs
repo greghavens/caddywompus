@@ -159,6 +159,26 @@ pub const MAX_STROKE_SEGMENTS: usize = 1 << 20;
 /// is `end − start` as is.
 pub const AS_INFINITE_LINE_NORMALIZES: bool = false;
 
+// ----- NURBS forms -----
+
+/// Knot range of the NURBS form (`asNurbsCurve`) of a circular or elliptical curve whose own
+/// parameter range is `[start, end]`. Current choice: the curve's own range, so the knots at
+/// the segment joints are the curve parameters (angles) of the joints and the NURBS curve
+/// has the same parameter extents as the curve. (Lines use `[0, 1]`, their own range too.)
+///
+/// The rest of the form (rational quadratic, one Bézier segment per started quarter turn,
+/// interior knots of multiplicity 2, middle weights `cos(Δθ/2)`) is the standard exact
+/// construction of the NURBS crate.
+#[inline]
+#[must_use]
+pub fn conic_nurbs_knot_range(start: f64, end: f64) -> (f64, f64) {
+    (start, end)
+}
+
+/// Whether the NURBS form of a full circle or ellipse is periodic. Current choice: no, it is
+/// a closed (clamped) curve that starts and ends at parameter 0.
+pub const CONIC_NURBS_IS_PERIODIC: bool = false;
+
 // ----- surfaces -----
 
 /// Start of the principal period of every angular surface parameter (the U angle around the

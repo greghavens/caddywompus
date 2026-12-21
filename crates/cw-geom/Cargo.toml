@@ -1,12 +1,13 @@
 [package]
 name = "cw-geom"
-description = "Analytic curves and surfaces with evaluators."
+description = "Analytic and NURBS curves and surfaces with evaluators and intersections."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 cw-math = { path = "../cw-math" }
+cw-nurbs = { path = "../cw-nurbs" }
 
 [dev-dependencies]
 criterion = "0.8.2"

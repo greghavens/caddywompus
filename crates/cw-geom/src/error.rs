@@ -3,6 +3,7 @@
 use std::fmt;
 
 use cw_math::MathError;
+use cw_nurbs::NurbsError;
 
 /// Fusion's generic error codes, as an API layer reports them through `getLastError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +62,9 @@ pub enum GeomError {
     /// torus). These results need NURBS curves, which this crate does not produce. Code
     /// [`ErrorCode::OperationFailed`].
     RequiresNurbs,
+    /// A failure reported by the NURBS layer (for example a NURBS curve or surface that a
+    /// transform would make invalid). Code [`ErrorCode::BadApiCallError`].
+    Nurbs(NurbsError),
     /// A failure reported by the math layer.
     Math(MathError),
 }
@@ -74,7 +78,8 @@ impl GeomError {
             | GeomError::ZeroLengthVector
             | GeomError::VectorsNotPerpendicular
             | GeomError::CollinearPoints
-            | GeomError::NullCollectionItem => ErrorCode::BadApiCallError,
+            | GeomError::NullCollectionItem
+            | GeomError::Nurbs(_) => ErrorCode::BadApiCallError,
             GeomError::InternalValidation(_) => ErrorCode::InternalValidationError,
             GeomError::RequiresNurbs => ErrorCode::OperationFailed,
             GeomError::Math(MathError::ZeroLengthParallelTest)
@@ -102,12 +107,20 @@ impl fmt::Display for GeomError {
             GeomError::RequiresNurbs => {
                 f.write_str("the intersection curve is not an analytic curve")
             }
+            GeomError::Nurbs(e) => e.fmt(f),
             GeomError::Math(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for GeomError {}
+
+impl From<NurbsError> for GeomError {
+    #[inline]
+    fn from(e: NurbsError) -> Self {
+        GeomError::Nurbs(e)
+    }
+}
 
 impl From<MathError> for GeomError {
     #[inline]

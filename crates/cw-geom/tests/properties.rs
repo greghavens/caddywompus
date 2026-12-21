@@ -182,7 +182,7 @@ proptest! {
     #[test]
     fn curve_transform_commutes(c in curves(), m in similarity(), f in 0.0..1.0f64) {
         let t = param_in(&c, f);
-        let mut moved = c;
+        let mut moved = c.clone();
         moved.transform_by(&m).unwrap();
         let expect = m.transform_point(c.point_at(t).unwrap());
         prop_assert!(close(moved.point_at(t).unwrap(), expect, 1e-9));
@@ -217,7 +217,7 @@ proptest! {
     #[test]
     fn surface_transform_commutes(s in surfaces(), m in similarity(), fu in 0.0..1.0f64, fv in 0.0..1.0f64) {
         let uv = uv_in(&s, fu, fv);
-        let mut moved = s;
+        let mut moved = s.clone();
         moved.transform_by(&m).unwrap();
         let expect = m.transform_point(s.point_at(uv).unwrap());
         // Lengths in parameter space scale with the transform: both parameters of a plane

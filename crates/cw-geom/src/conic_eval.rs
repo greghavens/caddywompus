@@ -6,6 +6,22 @@
 /// (the radius when the curve is circular, enabling closed-form lengths and strokes).
 macro_rules! conic_evaluator {
     ($T:ty, $P:ty, $V:ty) => {
+        impl $T {
+            /// The curve as a NURBS curve (Fusion's `asNurbsCurve`): an exact rational
+            /// quadratic with the same start, end and direction (see
+            /// [`conic_nurbs_knot_range`](crate::conventions::conic_nurbs_knot_range) for its
+            /// knots).
+            ///
+            /// # Errors
+            /// [`GeomError::Nurbs`](crate::GeomError::Nurbs) when the control points overflow
+            /// (radii near the largest finite number).
+            pub fn as_nurbs_curve(
+                &self,
+            ) -> Result<cw_nurbs::NurbsCurve<$P>, crate::error::GeomError> {
+                crate::nurbs_form::conic_nurbs(&self.conic(), self.param_range())
+            }
+        }
+
         impl cw_math::eval::CurveEvaluator for $T {
             type Point = $P;
             type Vector = $V;

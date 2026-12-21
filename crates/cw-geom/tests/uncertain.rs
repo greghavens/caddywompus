@@ -6,10 +6,10 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cw_geom::conventions::{
-    AS_INFINITE_LINE_NORMALIZES, INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
-    LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING, PLANE_EVALUATOR_USES_UNIT_DIRECTIONS,
-    SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE, arc_sweep, cone_half_angle_is_valid,
-    curve_radius_is_valid,
+    AS_INFINITE_LINE_NORMALIZES, CONIC_NURBS_IS_PERIODIC, INTERSECTION_TOLERANCE,
+    IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING,
+    PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE, arc_sweep,
+    cone_half_angle_is_valid, conic_nurbs_knot_range, curve_radius_is_valid,
 };
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
@@ -565,7 +565,7 @@ fn plane_section_curves() {
     let cyl = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, -Vector3::Z, 1.0).unwrap());
     let h = cut.intersect_with_surface(&cyl).unwrap();
     assert_eq!(h.len(), 1);
-    match h[0] {
+    match &h[0] {
         SurfaceIntersection::Curve(Curve3D::Circle(c)) => {
             assert!(near3(c.center(), p3(0.0, 0.0, 1.0)));
             assert_eq!(c.normal(), Vector3::Z);
@@ -675,4 +675,25 @@ fn stroke_limit() {
     );
     c.strokes(0.0, TAU, 1e-10, &mut out).unwrap();
     assert!(out.len() > 200_000 && out.len() <= (1 << 20) + 1);
+}
+
+/// Item 31.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn as_nurbs_curve_layout() {
+    const { assert!(!CONIC_NURBS_IS_PERIODIC) };
+    assert_eq!(conic_nurbs_knot_range(0.5, 2.0), (0.5, 2.0));
+    let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
+    let n = c.as_nurbs_curve().unwrap();
+    assert_eq!(n.degree(), 2);
+    assert_eq!(n.control_point_count(), 9);
+    assert_eq!(n.knots()[0], 0.0);
+    assert_eq!(n.knots()[11], TAU);
+    assert!((n.knots()[3] - FRAC_PI_2).abs() < 1e-15);
+    assert!(n.is_rational() && !n.is_periodic() && n.is_closed());
+    let a = Arc2D::create_by_center(p2(0.0, 0.0), 1.0, 0.0, FRAC_PI_2, true).unwrap();
+    let n = a.as_nurbs_curve().unwrap();
+    assert_eq!(n.parameter_range(), a.parameter_range());
+    // Clockwise from 0 to π/2 sweeps 3π/2: three segments.
+    assert_eq!(n.knots().len(), 10);
 }

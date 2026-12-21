@@ -1,4 +1,4 @@
-//! 3D analytic curves.
+//! 3D curves: the analytic types and NURBS curves.
 
 pub(crate) mod circular;
 mod elliptical;
@@ -9,18 +9,20 @@ pub use elliptical::{Ellipse3D, EllipticalArc3D};
 pub use line::{InfiniteLine3D, Line3D};
 
 use cw_math::{Matrix4, Point3, Vector3};
+use cw_nurbs::NurbsCurve3;
 
 use crate::curve2d::from_variant;
 use crate::dispatch::dispatch_curve_evaluator;
-use crate::error::GeomError;
+use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
+use crate::util::MATRIX_MESSAGE;
 
-/// Any analytic 3D curve (the analytic part of Fusion's abstract `Curve3D`).
+/// Any 3D curve (Fusion's abstract `Curve3D`, without polylines).
 ///
 /// Implements [`CurveEvaluator`](cw_math::eval::CurveEvaluator) by forwarding to the variant;
 /// the evaluator works on the curve's natural parameter range (unbounded for an infinite
-/// line).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// line, the knot range of a NURBS curve).
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Curve3D {
     /// A line segment.
@@ -35,6 +37,8 @@ pub enum Curve3D {
     Ellipse(Ellipse3D),
     /// An elliptical arc.
     EllipticalArc(EllipticalArc3D),
+    /// A NURBS curve.
+    Nurbs(NurbsCurve3),
 }
 
 impl Curve3D {
@@ -48,13 +52,16 @@ impl Curve3D {
             Curve3D::Circle(c) => c.curve_type(),
             Curve3D::Ellipse(c) => c.curve_type(),
             Curve3D::EllipticalArc(c) => c.curve_type(),
+            Curve3D::Nurbs(_) => Curve3DType::NurbsCurve3D,
         }
     }
 
-    /// Transforms the curve in place (see each type's `transform_by`).
+    /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
+    /// any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by`; unchanged on error.
+    /// As the variant's `transform_by` (`invalid argument matrix` for a NURBS curve);
+    /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
             Curve3D::Line(c) => c.transform_by(matrix),
@@ -63,6 +70,25 @@ impl Curve3D {
             Curve3D::Circle(c) => c.transform_by(matrix),
             Curve3D::Ellipse(c) => c.transform_by(matrix),
             Curve3D::EllipticalArc(c) => c.transform_by(matrix),
+            Curve3D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+        }
+    }
+
+    /// The curve as a NURBS curve (Fusion's `asNurbsCurve` of the bounded curve types; a NURBS
+    /// curve is copied).
+    ///
+    /// # Errors
+    /// `invalid argument curve` for an [`InfiniteLine3D`], which has no NURBS form (Fusion's
+    /// `InfiniteLine3D` has no `asNurbsCurve`); otherwise as the variant's `as_nurbs_curve`.
+    pub fn as_nurbs_curve(&self) -> Result<NurbsCurve3, GeomError> {
+        match self {
+            Curve3D::Line(c) => c.as_nurbs_curve(),
+            Curve3D::InfiniteLine(_) => invalid("invalid argument curve"),
+            Curve3D::Arc(c) => c.as_nurbs_curve(),
+            Curve3D::Circle(c) => c.as_nurbs_curve(),
+            Curve3D::Ellipse(c) => c.as_nurbs_curve(),
+            Curve3D::EllipticalArc(c) => c.as_nurbs_curve(),
+            Curve3D::Nurbs(c) => Ok(c.clone()),
         }
     }
 }
@@ -71,7 +97,15 @@ dispatch_curve_evaluator!(
     Curve3D,
     Point3,
     Vector3,
-    [Line, InfiniteLine, Arc, Circle, Ellipse, EllipticalArc]
+    [
+        Line,
+        InfiniteLine,
+        Arc,
+        Circle,
+        Ellipse,
+        EllipticalArc,
+        Nurbs
+    ]
 );
 
 from_variant!(
@@ -81,5 +115,6 @@ from_variant!(
     Arc(Arc3D),
     Circle(Circle3D),
     Ellipse(Ellipse3D),
-    EllipticalArc(EllipticalArc3D)
+    EllipticalArc(EllipticalArc3D),
+    Nurbs(NurbsCurve3)
 );

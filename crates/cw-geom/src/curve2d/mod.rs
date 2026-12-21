@@ -1,4 +1,4 @@
-//! 2D analytic curves.
+//! 2D curves: the analytic types and NURBS curves.
 
 mod circular;
 mod elliptical;
@@ -9,16 +9,19 @@ pub use elliptical::{Ellipse2D, EllipticalArc2D};
 pub use line::Line2D;
 
 use cw_math::{Matrix3, Point2, Vector2};
+use cw_nurbs::NurbsCurve2;
 
 use crate::dispatch::dispatch_curve_evaluator;
-use crate::error::GeomError;
+use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
+use crate::util::MATRIX_MESSAGE;
 
-/// Any analytic 2D curve (the analytic part of Fusion's abstract `Curve2D`).
+/// Any 2D curve (Fusion's abstract `Curve2D`, without polylines).
 ///
 /// Implements [`CurveEvaluator`](cw_math::eval::CurveEvaluator) by forwarding to the variant;
-/// the evaluator works on the curve's natural parameter range.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// the evaluator works on the curve's natural parameter range (the knot range of a NURBS
+/// curve).
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Curve2D {
     /// A line segment.
@@ -31,6 +34,8 @@ pub enum Curve2D {
     Ellipse(Ellipse2D),
     /// An elliptical arc.
     EllipticalArc(EllipticalArc2D),
+    /// A NURBS curve.
+    Nurbs(NurbsCurve2),
 }
 
 impl Curve2D {
@@ -43,13 +48,16 @@ impl Curve2D {
             Curve2D::Circle(c) => c.curve_type(),
             Curve2D::Ellipse(c) => c.curve_type(),
             Curve2D::EllipticalArc(c) => c.curve_type(),
+            Curve2D::Nurbs(_) => Curve2DType::NurbsCurve2D,
         }
     }
 
-    /// Transforms the curve in place (see each type's `transform_by`).
+    /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
+    /// any matrix that keeps it valid).
     ///
     /// # Errors
-    /// As the variant's `transform_by`; unchanged on error.
+    /// As the variant's `transform_by` (`invalid argument matrix` for a NURBS curve);
+    /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         match self {
             Curve2D::Line(c) => c.transform_by(matrix),
@@ -57,6 +65,22 @@ impl Curve2D {
             Curve2D::Circle(c) => c.transform_by(matrix),
             Curve2D::Ellipse(c) => c.transform_by(matrix),
             Curve2D::EllipticalArc(c) => c.transform_by(matrix),
+            Curve2D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+        }
+    }
+
+    /// The curve as a NURBS curve (Fusion's `asNurbsCurve`; a NURBS curve is copied).
+    ///
+    /// # Errors
+    /// As the variant's `as_nurbs_curve`.
+    pub fn as_nurbs_curve(&self) -> Result<NurbsCurve2, GeomError> {
+        match self {
+            Curve2D::Line(c) => c.as_nurbs_curve(),
+            Curve2D::Arc(c) => c.as_nurbs_curve(),
+            Curve2D::Circle(c) => c.as_nurbs_curve(),
+            Curve2D::Ellipse(c) => c.as_nurbs_curve(),
+            Curve2D::EllipticalArc(c) => c.as_nurbs_curve(),
+            Curve2D::Nurbs(c) => Ok(c.clone()),
         }
     }
 }
@@ -65,7 +89,7 @@ dispatch_curve_evaluator!(
     Curve2D,
     Point2,
     Vector2,
-    [Line, Arc, Circle, Ellipse, EllipticalArc]
+    [Line, Arc, Circle, Ellipse, EllipticalArc, Nurbs]
 );
 
 macro_rules! from_variant {
@@ -86,5 +110,6 @@ from_variant!(
     Arc(Arc2D),
     Circle(Circle2D),
     Ellipse(Ellipse2D),
-    EllipticalArc(EllipticalArc2D)
+    EllipticalArc(EllipticalArc2D),
+    Nurbs(NurbsCurve2)
 );

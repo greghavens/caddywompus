@@ -369,6 +369,7 @@ impl Plane {
             Surface::Cone(c) => plane_cone(self, n, c.core()),
             Surface::EllipticalCone(c) => plane_cone(self, n, c.core()),
             Surface::Torus(t) => plane_torus(self, n, t),
+            Surface::Nurbs(_) => Err(GeomError::RequiresNurbs),
             Surface::Plane(_) => unreachable!(),
         }
     }
@@ -445,7 +446,7 @@ mod tests {
     fn plane_sphere_and_cylinder() {
         let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
         let h = xy(1.0).intersect_with_surface(&s).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Circle(c)) => {
                 assert!(close(c.center(), p(0.0, 0.0, 1.0)));
                 assert!((c.radius() - 3.0f64.sqrt()).abs() < 1e-15);
@@ -466,7 +467,7 @@ mod tests {
         // Oblique at 45°: ellipse with radii √2 and 1.
         let tilted = Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 1.0)).unwrap();
         let h = tilted.intersect_with_surface(&cyl).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
                 assert!((e.major_radius() - 2.0f64.sqrt()).abs() < 1e-14);
                 assert!((e.minor_radius() - 1.0).abs() < 1e-14);
@@ -488,7 +489,7 @@ mod tests {
             EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap(),
         );
         let h = tilted.intersect_with_surface(&ec).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
                 for i in 0..8 {
                     let q = e.point_at(i as f64).unwrap();
@@ -503,7 +504,7 @@ mod tests {
     fn plane_cones() {
         let k = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
         let h = xy(1.0).intersect_with_surface(&k).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Circle(c)) => {
                 assert!((c.radius() - 2.0).abs() < 1e-14);
             }
@@ -520,7 +521,7 @@ mod tests {
         // Slightly tilted plane: ellipse on the cone.
         let tilted = Plane::create(p(0.0, 0.0, 1.0), Vector3::new(0.3, 0.0, 1.0)).unwrap();
         let h = tilted.intersect_with_surface(&k).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
                 for i in 0..8 {
                     let q = e.point_at(i as f64).unwrap();
@@ -541,7 +542,7 @@ mod tests {
                 .unwrap(),
         );
         let h = tilted.intersect_with_surface(&ek).unwrap();
-        match h[0] {
+        match &h[0] {
             SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
                 for i in 0..8 {
                     let q = e.point_at(i as f64).unwrap();
@@ -559,7 +560,7 @@ mod tests {
         let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
         let h = xy(0.0).intersect_with_surface(&t).unwrap();
         assert_eq!(h.len(), 2);
-        match (h[0], h[1]) {
+        match (&h[0], &h[1]) {
             (
                 SurfaceIntersection::Curve(Curve3D::Circle(a)),
                 SurfaceIntersection::Curve(Curve3D::Circle(b)),

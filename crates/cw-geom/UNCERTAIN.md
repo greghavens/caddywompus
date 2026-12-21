@@ -132,9 +132,17 @@ needed and remove the `#[ignore]`.
     span and tolerance fails with `InvalidTolerance`. Where: `MAX_STROKE_SEGMENTS`. Test:
     `stroke_limit`.
 
+31. **`asNurbsCurve` of circles, arcs and ellipses** keeps the curve's own parameter range as
+    its knot range (segment joints at the curve angles of the joints; a clockwise 2D arc runs
+    over its mirrored range), and a full circle or ellipse gives a closed, non-periodic curve.
+    The control points and weights are the standard rational quadratic ones of the NURBS
+    crate (one segment per started quarter turn). Where: `conic_nurbs_knot_range`,
+    `CONIC_NURBS_IS_PERIODIC`. Test: `as_nurbs_curve_layout`.
+
 ## Not yet provided
 
-- `asNurbsCurve` and every result that needs a NURBS curve (parabolic and hyperbolic cone
-  sections, general torus sections) — these fail with `RequiresNurbs` until the NURBS crate is
-  available.
-- Intersections with NURBS curves and surfaces and with polylines.
+- Intersections with NURBS geometry: a line or plane with a NURBS curve and a line with a
+  NURBS surface give no points; a plane with a NURBS surface fails with `RequiresNurbs`.
+- Parabolic and hyperbolic cone sections and general torus sections fail with
+  `RequiresNurbs`.
+- Polylines.

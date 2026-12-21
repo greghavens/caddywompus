@@ -558,7 +558,7 @@ fn plane_surface_sections() {
     let cyl = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
     let h = tilt.intersect_with_surface(&cyl).unwrap();
     assert_eq!(h.len(), 1);
-    match h[0] {
+    match &h[0] {
         SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
             close(e.major_radius(), 2.0_f64.sqrt(), 1e-12);
             close(e.minor_radius(), 1.0, 1e-12);
@@ -585,4 +585,71 @@ fn plane_surface_sections() {
         steep.intersect_with_surface(&cone).unwrap_err(),
         GeomError::RequiresNurbs
     );
+}
+
+/// `asNurbsCurve` of every bounded curve type lies on the curve, keeps its ends, direction
+/// and parameter extents.
+#[test]
+fn as_nurbs_curve_matches_the_curve() {
+    use cw_geom::{Curve2D, Curve3DType};
+    let curves3: Vec<Curve3D> = vec![
+        Line3D::create(Point3::new(1.0, 2.0, 3.0), Point3::new(-1.0, 0.5, 2.0))
+            .unwrap()
+            .into(),
+        Circle3D::create_by_center(Point3::new(1.0, 0.0, 0.0), Vector3::new(0.3, 0.2, 1.0), 2.0)
+            .unwrap()
+            .into(),
+        Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.5, 0.3, 2.9)
+            .unwrap()
+            .into(),
+        Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 3.0, 1.0)
+            .unwrap()
+            .into(),
+        EllipticalArc3D::create(Point3::ORIGIN, Vector3::Y, Vector3::X, 3.0, 1.0, -1.0, 4.0)
+            .unwrap()
+            .into(),
+    ];
+    for c in &curves3 {
+        let n = c.as_nurbs_curve().unwrap();
+        let (r, rn) = (c.parameter_range(), n.parameter_range());
+        assert!((r.start - rn.start).abs() < 1e-15 && (r.end - rn.end).abs() < 1e-15);
+        assert!(
+            c.point_at(r.start)
+                .unwrap()
+                .distance_to(n.point_at(rn.start).unwrap())
+                < 1e-12
+        );
+        assert!(
+            c.point_at(r.end)
+                .unwrap()
+                .distance_to(n.point_at(rn.end).unwrap())
+                < 1e-12
+        );
+        for i in 0..=64 {
+            let t = rn.start + rn.length() * f64::from(i) / 64.0;
+            let q = n.point_at(t).unwrap();
+            let back = c.parameter_at_point(q).unwrap();
+            assert!(
+                c.point_at(back).unwrap().distance_to(q) < 1e-12,
+                "{c:?} {t}"
+            );
+            let (dn, dc) = (
+                n.first_derivative(t).unwrap(),
+                c.first_derivative(back).unwrap(),
+            );
+            assert!(dn.dot(dc) > 0.0);
+        }
+        assert_eq!(Curve3D::Nurbs(n).curve_type(), Curve3DType::NurbsCurve3D);
+    }
+    let arc = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, 2.0, true).unwrap();
+    let n = Curve2D::Arc(arc).as_nurbs_curve().unwrap();
+    assert!(arc.start_point().distance_to(n.end_points().0) < 1e-12);
+    assert!(arc.end_point().distance_to(n.end_points().1) < 1e-12);
+    for i in 0..=16 {
+        let r = n.parameter_range();
+        let q = n
+            .point_at(r.start + r.length() * f64::from(i) / 16.0)
+            .unwrap();
+        assert!((q.distance_to(Point2::ORIGIN) - 1.0).abs() < 1e-12);
+    }
 }
