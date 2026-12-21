@@ -229,8 +229,14 @@ mod tests {
         assert_eq!(FormInsertionMode::Exact.raw(), 1);
         assert_eq!(FormInsertionMode::from_raw(1), FormInsertionMode::Exact);
         assert_eq!(FormInsertionMode::from_raw(2), FormInsertionMode::Simple);
-        assert_eq!(FormInsertionMode::try_from_raw(0), Some(FormInsertionMode::Simple));
-        assert_eq!(FormInsertionMode::try_from_raw(1), Some(FormInsertionMode::Exact));
+        assert_eq!(
+            FormInsertionMode::try_from_raw(0),
+            Some(FormInsertionMode::Simple)
+        );
+        assert_eq!(
+            FormInsertionMode::try_from_raw(1),
+            Some(FormInsertionMode::Exact)
+        );
         assert_eq!(FormInsertionMode::try_from_raw(2), None);
         assert_eq!(FormInsertionMode::try_from_raw(-1), None);
     }
@@ -239,7 +245,10 @@ mod tests {
     fn form_edge_insertion_sides_match_section_3_1() {
         assert_eq!(FormEdgeInsertionSide::Single.raw(), 0);
         assert_eq!(FormEdgeInsertionSide::Both.raw(), 1);
-        assert_eq!(FormEdgeInsertionSide::from_raw(1), FormEdgeInsertionSide::Both);
+        assert_eq!(
+            FormEdgeInsertionSide::from_raw(1),
+            FormEdgeInsertionSide::Both
+        );
         assert_eq!(FormEdgeInsertionSide::try_from_raw(2), None);
     }
 

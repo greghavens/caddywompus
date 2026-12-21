@@ -16,6 +16,8 @@
 
 pub mod enums;
 pub mod error;
+pub mod tsm;
 
 pub use enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 pub use error::{GenericErrorCode, TsplineError};
+pub use tsm::{CapType, TsmError, TsmSurface, VertexDirection, read_tsm, write_tsm};
