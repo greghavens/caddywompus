@@ -641,6 +641,11 @@ impl NurbsSurface {
     /// Unchecked explicit-span kernel. Internal callers derive the spans with
     /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from parameters
     /// inside the range, which guarantees active, non-degenerate spans containing them.
+    ///
+    /// A cache rescued away from an underflow whose Cartesian quotient is finite while its
+    /// homogeneous accumulation overflows is re-evaluated on a scaled copy (see
+    /// [`with_eval_headroom`](crate::point::with_eval_headroom) and the note on
+    /// [`eval_span_unchecked`](NurbsCurve::eval_span_unchecked)).
     #[inline]
     pub(crate) fn eval_spans_unchecked(
         &self,
@@ -650,20 +655,37 @@ impl NurbsSurface {
         v: f64,
         order: usize,
     ) -> [[[f64; 3]; 4]; 4] {
-        let h = crate::eval::surface_hders(
-            self.degree_u,
-            self.degree_v,
-            &self.knots_u,
-            &self.knots_v,
+        let rational = self.weights.is_some();
+        crate::point::with_eval_headroom(
+            rational,
             &self.hw,
-            self.count_v,
-            su,
-            sv,
-            u,
-            v,
-            order,
-        );
-        crate::eval::rational_surface_ders(&h, order, self.weights.is_some())
+            |cache| {
+                let h = crate::eval::surface_hders(
+                    self.degree_u,
+                    self.degree_v,
+                    &self.knots_u,
+                    &self.knots_v,
+                    cache,
+                    self.count_v,
+                    su,
+                    sv,
+                    u,
+                    v,
+                    order,
+                );
+                crate::eval::rational_surface_ders(&h, order, rational)
+            },
+            |s| s.iter().flatten().flatten().all(|c| c.is_finite()),
+            |out, s| {
+                for block in out.iter_mut() {
+                    for row in block.iter_mut() {
+                        for c in row.iter_mut() {
+                            *c *= s;
+                        }
+                    }
+                }
+            },
+        )
     }
 
     // ----- editing -----
@@ -852,7 +874,9 @@ impl NurbsSurface {
     ///
     /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
     /// vector (mirroring can carry an exterior knot out of the finite range or collapse
-    /// distinct knots onto one another) and leaves the surface unchanged.
+    /// distinct knots onto one another), or when mirroring collapses a nonzero-width active
+    /// span to zero width, which would silently drop the polynomial piece that span carried,
+    /// and leaves the surface unchanged.
     pub fn reverse(&mut self, dir: Direction) -> Result<(), NurbsError> {
         let r = self.range(dir);
         let periodic = self.periodic(dir);
@@ -863,6 +887,19 @@ impl NurbsSurface {
             .collect();
         let first = &lines[0];
         if !knot_vector_is_valid(&first.knots, first.degree, first.cps.len()) {
+            return invalid("knots");
+        }
+        // As in `NurbsCurve::reverse`: reject when mirroring collapses a nonzero-width
+        // active span to zero width. All lines along `dir` share its knots, so the first
+        // line's mirrored knots represent the whole direction.
+        let old = match dir {
+            Direction::U => self.knots_u(),
+            Direction::V => self.knots_v(),
+        };
+        let m = first.knots.len();
+        if (first.degree..first.cps.len())
+            .any(|s| old[s] < old[s + 1] && !(first.knots[m - 2 - s] < first.knots[m - 1 - s]))
+        {
             return invalid("knots");
         }
         *self = self.with_lines(dir, lines, periodic);

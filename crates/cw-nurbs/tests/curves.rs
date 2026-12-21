@@ -107,6 +107,33 @@ fn rational_derivatives_match_finite_differences() {
 }
 
 #[test]
+fn rescued_cache_keeps_the_derivative_finite() {
+    // Re-review finding 3: the cache-scale rescue doubles the homogeneous X components to
+    // 2.4e308, which overflows the first span's homogeneous derivative accumulation while
+    // the Cartesian quotient — the actual derivative — is finite (1.2e308). Evaluation
+    // retries on the cache scaled by exact powers of two, so the derivative stays finite
+    // and exact instead of turning Inf.
+    let sub = f64::from_bits(1);
+    let c = NurbsCurve3::create_rational(
+        &[p3(-6e307, 0.0, 0.0), p3(6e307, 0.0, 0.0), p3(0.0, 0.0, sub)],
+        1,
+        &[0.0, 0.0, 1.0, 2.0, 2.0],
+        &[1.0, 1.0, 0.5],
+        false,
+    )
+    .unwrap();
+    for t in [0.25, 0.5, 0.75] {
+        let d = c.evaluate(t, 1).unwrap();
+        assert!(d.d1.x.is_finite(), "t={t}: d1 = {:?}", d.d1);
+        assert!(
+            (d.d1.x - 1.2e308).abs() <= 1.2e308 * 1e-9,
+            "t={t}: d1.x = {} vs the Cartesian derivative 1.2e308",
+            d.d1.x
+        );
+    }
+}
+
+#[test]
 fn evaluation_matches_reference() {
     let c = example_curve();
     for i in 0..=50 {

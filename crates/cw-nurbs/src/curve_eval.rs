@@ -134,14 +134,32 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let base = spans[i] as usize - degree;
-            let mut h = [[0.0; 4]; 4];
-            for k in 0..=order {
-                let mut acc = [0.0; 4];
-                for j in 0..=degree {
-                    acc = axpy(acc, ders[i * row + k * (degree + 1) + j], hw[base + j]);
-                }
-                h[k] = acc;
-            }
+            // Same headroom retry as the serial kernel: the accumulation below is
+            // homogeneous of degree one in the cache, so a power-of-two scale rounds
+            // exactly and the quotient rule is scale invariant.
+            let h = crate::point::with_eval_headroom(
+                rational,
+                &hw[base..base + degree + 1],
+                |cache| {
+                    let mut h = [[0.0; 4]; 4];
+                    for k in 0..=order {
+                        let mut acc = [0.0; 4];
+                        for j in 0..=degree {
+                            acc = axpy(acc, ders[i * row + k * (degree + 1) + j], cache[j]);
+                        }
+                        h[k] = acc;
+                    }
+                    h
+                },
+                |h| h.iter().flatten().all(|c| c.is_finite()),
+                |h, s| {
+                    for r in h.iter_mut() {
+                        for c in r.iter_mut() {
+                            *c *= s;
+                        }
+                    }
+                },
+            );
             out.push(crate::eval::rational_curve_ders(&h, order, rational));
         }
         Ok(out)

@@ -12,7 +12,7 @@ use crate::curve_eval::{
     COMPUTE_BATCH_MIN, PROJECTION_HIT_TOLERANCE, PROJECTION_MAX_LEVELS, PROJECTION_SAMPLE_BUDGET,
 };
 use crate::eval::MAX_DERIVATIVE_ORDER;
-use crate::point::axpy;
+use crate::point::{Homogeneous, axpy};
 use crate::surface::{Direction, NurbsSurface};
 
 /// Samples per knot span and direction used to seed the closest-point search.
@@ -450,23 +450,44 @@ impl NurbsSurface {
         // One scratch buffer for the whole batch: every element writes all `rv` entries
         // before the next element reads them, so nothing carries over between elements.
         let mut temp = vec![[0.0; 4]; rv];
+        // Contiguous copy of each element's (du + 1) × (dv + 1) control subgrid: the
+        // storage is U-major with stride `cv`, and the headroom retry works on a slice.
+        let mut sub: Vec<Homogeneous> = vec![[0.0; 4]; ru * rv];
         for i in 0..count {
             let bu = spans_u[i] as usize - du;
             let bv = spans_v[i] as usize - dv;
-            // Mirror `surface_hders_k` at order 0: contract U over the control grid
-            // (`temp[s]`), then V over the result, each accumulated in index order with
-            // `axpy`, then the reference quotient rule on the single homogeneous derivative.
-            for s in 0..=dv {
-                let mut acc = [0.0; 4];
-                for r in 0..=du {
-                    acc = axpy(acc, ders_u[i * ru + r], hw[(bu + r) * cv + bv + s]);
-                }
-                temp[s] = acc;
+            for r in 0..=du {
+                let row = (bu + r) * cv + bv;
+                sub[r * rv..(r + 1) * rv].copy_from_slice(&hw[row..row + rv]);
             }
-            let mut acc = [0.0; 4];
-            for s in 0..=dv {
-                acc = axpy(acc, ders_v[i * rv + s], temp[s]);
-            }
+            // Same headroom retry as the serial kernel (see NurbsCurve::eval_span_unchecked).
+            let acc = crate::point::with_eval_headroom(
+                rational,
+                &sub,
+                |cache| {
+                    // Mirror `surface_hders_k` at order 0: contract U over the control
+                    // grid (`temp[s]`), then V over the result, each accumulated in index
+                    // order with `axpy`.
+                    for s in 0..=dv {
+                        let mut acc = [0.0; 4];
+                        for r in 0..=du {
+                            acc = axpy(acc, ders_u[i * ru + r], cache[r * rv + s]);
+                        }
+                        temp[s] = acc;
+                    }
+                    let mut acc = [0.0; 4];
+                    for s in 0..=dv {
+                        acc = axpy(acc, ders_v[i * rv + s], temp[s]);
+                    }
+                    acc
+                },
+                |h| h.iter().all(|c| c.is_finite()),
+                |h, s| {
+                    for c in h.iter_mut() {
+                        *c *= s;
+                    }
+                },
+            );
             let mut h = [[[0.0; 4]; 4]; 4];
             h[0][0] = acc;
             let c = crate::eval::rational_surface_ders(&h, 0, rational);
@@ -530,33 +551,60 @@ impl NurbsSurface {
         let rational = self.is_rational();
         let mut out = Vec::with_capacity(count);
         let mut temp = vec![[0.0; 4]; dv + 1];
+        // Contiguous copy of each element's (du + 1) × (dv + 1) control subgrid (see
+        // `compute_points`): the storage is U-major with stride `cv`, and the headroom
+        // retry works on a slice.
+        let mut sub: Vec<Homogeneous> = vec![[0.0; 4]; (du + 1) * (dv + 1)];
         for i in 0..count {
             let bu = spans_u[i] as usize - du;
             let bv = spans_v[i] as usize - dv;
-            let mut h = [[[0.0; 4]; 4]; 4];
-            // Mirror `surface_hders_k`: for each U derivative row `k`, contract U over the
-            // control grid (`temp[s]`), then contract V over the result for every V row `l`
-            // with `k + l <= order`, each accumulated in index order with `axpy`.
-            for k in 0..=order.min(du) {
-                for s in 0..=dv {
-                    let mut acc = [0.0; 4];
-                    for r in 0..=du {
-                        acc = axpy(
-                            acc,
-                            ders_u[i * ru + k * (du + 1) + r],
-                            hw[(bu + r) * cv + bv + s],
-                        );
-                    }
-                    temp[s] = acc;
-                }
-                for l in 0..=(order - k).min(order.min(dv)) {
-                    let mut acc = [0.0; 4];
-                    for s in 0..=dv {
-                        acc = axpy(acc, ders_v[i * rv + l * (dv + 1) + s], temp[s]);
-                    }
-                    h[k][l] = acc;
-                }
+            for r in 0..=du {
+                let row = (bu + r) * cv + bv;
+                sub[r * (dv + 1)..(r + 1) * (dv + 1)].copy_from_slice(&hw[row..row + dv + 1]);
             }
+            // Same headroom retry as the serial kernel (see NurbsCurve::eval_span_unchecked).
+            let h = crate::point::with_eval_headroom(
+                rational,
+                &sub,
+                |cache| {
+                    // Mirror `surface_hders_k`: for each U derivative row `k`, contract U
+                    // over the control grid (`temp[s]`), then contract V over the result
+                    // for every V row `l` with `k + l <= order`, each accumulated in index
+                    // order with `axpy`.
+                    let mut h = [[[0.0; 4]; 4]; 4];
+                    for k in 0..=order.min(du) {
+                        for s in 0..=dv {
+                            let mut acc = [0.0; 4];
+                            for r in 0..=du {
+                                acc = axpy(
+                                    acc,
+                                    ders_u[i * ru + k * (du + 1) + r],
+                                    cache[r * (dv + 1) + s],
+                                );
+                            }
+                            temp[s] = acc;
+                        }
+                        for l in 0..=(order - k).min(order.min(dv)) {
+                            let mut acc = [0.0; 4];
+                            for s in 0..=dv {
+                                acc = axpy(acc, ders_v[i * rv + l * (dv + 1) + s], temp[s]);
+                            }
+                            h[k][l] = acc;
+                        }
+                    }
+                    h
+                },
+                |h| h.iter().flatten().flatten().all(|c| c.is_finite()),
+                |h, s| {
+                    for block in h.iter_mut() {
+                        for row in block.iter_mut() {
+                            for c in row.iter_mut() {
+                                *c *= s;
+                            }
+                        }
+                    }
+                },
+            );
             out.push(crate::eval::rational_surface_ders(&h, order, rational));
         }
         Ok(out)

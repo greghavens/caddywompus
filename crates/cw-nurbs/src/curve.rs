@@ -456,10 +456,31 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// Unchecked explicit-span kernel. Internal callers derive the span with
     /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from a parameter
     /// inside the range, which guarantees an active, non-degenerate span containing `t`.
+    ///
+    /// The homogeneous accumulation and quotient rule are homogeneous of degree one in the
+    /// cache, and a power-of-two scale rounds exactly, so a cache rescued away from an
+    /// underflow — whose Cartesian quotient is finite while its homogeneous accumulation
+    /// overflows — is re-evaluated on a scaled copy until the result is finite (see
+    /// [`with_eval_headroom`](crate::point::with_eval_headroom)).
     #[inline]
     pub(crate) fn eval_span_unchecked(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
-        let h = crate::eval::curve_hders(self.degree, &self.knots, &self.hw, span, t, order);
-        crate::eval::rational_curve_ders(&h, order, self.weights.is_some())
+        let rational = self.weights.is_some();
+        crate::point::with_eval_headroom(
+            rational,
+            &self.hw,
+            |cache| {
+                let h = crate::eval::curve_hders(self.degree, &self.knots, cache, span, t, order);
+                crate::eval::rational_curve_ders(&h, order, rational)
+            },
+            |c| c.iter().flatten().all(|x| x.is_finite()),
+            |out, s| {
+                for row in out.iter_mut() {
+                    for c in row.iter_mut() {
+                        *c *= s;
+                    }
+                }
+            },
+        )
     }
 
     // ----- Bézier decomposition -----
@@ -524,7 +545,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
     /// vector — mirroring can carry an exterior knot out of the finite range, or round
     /// distinct knots onto one another past the multiplicity limit, which would silently drop
-    /// a span — and leaves the curve unchanged.
+    /// a span — or when mirroring collapses a nonzero-width active span to zero width
+    /// (distinct knots rounding onto one another inside the range), which would silently
+    /// drop the polynomial piece that span carried — and leaves the curve unchanged.
     pub fn reverse(&mut self) -> Result<(), NurbsError> {
         let r = self.parameter_range();
         let knots: Vec<f64> = self
@@ -534,6 +557,15 @@ impl<P: ControlPoint> NurbsCurve<P> {
             .map(|&k| reversed_knot(r.start, r.end, k))
             .collect();
         if !knot_vector_is_valid(&knots, self.degree, self.points.len()) {
+            return invalid("knots");
+        }
+        // Mirroring maps old span `s` onto mirrored span `m - 2 - s` (with
+        // `m = knots.len()`): reject when a nonzero-width active span has zero width
+        // after mirroring, which the validity check alone cannot see.
+        let m = knots.len();
+        if (self.degree..self.points.len())
+            .any(|s| self.knots[s] < self.knots[s + 1] && !(knots[m - 2 - s] < knots[m - 1 - s]))
+        {
             return invalid("knots");
         }
         self.knots = knots;
