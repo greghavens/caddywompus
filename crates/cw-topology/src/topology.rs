@@ -38,16 +38,12 @@ impl Topology {
     /// and [`validity::check`](crate::validity::check) reports them.
     #[must_use]
     pub fn from_parts(parts: TopologyParts) -> Self {
-        let mut edge_coedges = vec![Vec::new(); parts.edges.len()];
-        for (index, coedge) in parts.coedges.iter().enumerate() {
-            if let Some(slot) = edge_coedges.get_mut(coedge.edge.index() as usize) {
-                slot.push(CoEdgeId::new(index as u32));
-            }
-        }
-        Self {
+        let mut topo = Self {
             parts,
-            edge_coedges,
-        }
+            edge_coedges: Vec::new(),
+        };
+        topo.rebuild_index();
+        topo
     }
 
     /// The stored parts (read-only).
@@ -57,8 +53,29 @@ impl Topology {
     }
 
     /// The stored parts (mutable, for repairs).
+    ///
+    /// The derived edge index is only kept in step by the validating
+    /// constructors, by [`Topology::add_coedge`] and by
+    /// [`Topology::rebuild_index`]: after a bulk edit through this handle,
+    /// call [`Topology::rebuild_index`] before querying incidence. Note
+    /// that removing or reordering arena entries also breaks ID identity
+    /// (an existing id may resolve to a different entity);
+    /// [`validity::check`](crate::validity::check) reports the result.
     pub fn parts_mut(&mut self) -> &mut TopologyParts {
         &mut self.parts
+    }
+
+    /// Rebuilds the derived edge-to-co-edge index from the stored parts:
+    /// the checked reconstruction path for bulk edits made through
+    /// [`Topology::parts_mut`].
+    pub fn rebuild_index(&mut self) {
+        let mut edge_coedges = vec![Vec::new(); self.parts.edges.len()];
+        for (index, coedge) in self.parts.coedges.iter().enumerate() {
+            if let Some(slot) = edge_coedges.get_mut(coedge.edge.index() as usize) {
+                slot.push(CoEdgeId::new(index as u32));
+            }
+        }
+        self.edge_coedges = edge_coedges;
     }
 
     /// Splits the topology back into stored parts, dropping the derived
@@ -206,9 +223,16 @@ impl Topology {
             in_loop,
             forward,
         });
-        if let Some(slot) = self.edge_coedges.get_mut(edge.index() as usize) {
-            slot.push(CoEdgeId::new((self.parts.coedges.len() - 1) as u32));
+        // The edge exists (validated above), so the cache must have a slot
+        // for it. A bulk edit through `parts_mut` can have grown the edge
+        // arena behind the cache's back; grow the cache to match instead of
+        // silently dropping the incidence.
+        while self.edge_coedges.len() < self.parts.edges.len() {
+            self.edge_coedges.push(Vec::new());
         }
+        // Sound: edge.index() < edges.len() <= edge_coedges.len().
+        self.edge_coedges[edge.index() as usize]
+            .push(CoEdgeId::new((self.parts.coedges.len() - 1) as u32));
         Ok(CoEdgeId::new((self.parts.coedges.len() - 1) as u32))
     }
 
