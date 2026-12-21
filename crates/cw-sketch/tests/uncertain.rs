@@ -1,0 +1,400 @@
+//! Choices the crate makes where the XLayer bodies leave a behaviour open (see
+//! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
+//! against Fusion confirms it.
+//!
+//! Two choices are pinned by ignored unit tests inside the crate instead, because the public
+//! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`) and the
+//! spline-split divergence (item 7, `sketch.rs`).
+
+use cw_math::{Matrix4, Point3, Vector3};
+use cw_sketch::{
+    CurveGeometry, GeometricConstraint, MirrorInput, MirrorLineArg, PointArg, Sketch, SketchEntity,
+    SketchError, SketchErrorCode, SketchPointHandle,
+};
+
+fn sketch() -> Sketch {
+    Sketch::new("Sketch1", Matrix4::IDENTITY)
+}
+
+fn raw(x: f64, y: f64) -> PointArg {
+    PointArg::Raw(Point3::new(x, y, 0.0))
+}
+
+fn curve_of(s: &Sketch, id: cw_sketch::EntityId) -> &cw_sketch::SketchCurve {
+    match s.entity_by_id(id).expect("entity") {
+        SketchEntity::Curve(c) => c,
+        _ => panic!("not a curve"),
+    }
+}
+
+/// Compare: a point just outside the sketch plane (z past the tolerance) in Fusion's `is2D`
+/// report. The crate uses `1e-7`; the kernel's exact epsilon is not visible in the bodies.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn is2d_epsilon() {
+    let tol = cw_sketch::entity::IS_2D_TOLERANCE;
+    let mut s = sketch();
+    s.add_line_by_two_points(
+        Some(PointArg::Raw(Point3::new(0.0, 0.0, tol))),
+        Some(PointArg::Raw(Point3::new(1.0, 0.0, tol * 2.0))),
+    )
+    .unwrap();
+    // The projected origin comes first; then the line's two input points, in input order.
+    let flags: Vec<(f64, bool)> = s
+        .iter()
+        .filter_map(|e| match e {
+            SketchEntity::Point(p) => Some((p.geometry().z, p.is2d())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flags, vec![(0.0, true), (tol, true), (tol * 2.0, false)]);
+}
+
+/// Compare: which SketchPoint Fusion's midpoint constraint references after
+/// `SketchLines::addByMidpoint` — the caller's point (handle input) or a fresh point at the
+/// midpoint (raw input). The crate constrains the point at the midpoint's location.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn midpoint_constraint_target() {
+    // Raw midpoint: the constrained point is fresh and is not one of the line's endpoints.
+    let mut s = sketch();
+    let line = s
+        .add_line_by_midpoint(Some(raw(1.0, 0.0)), Some(raw(3.0, 0.0)))
+        .unwrap();
+    let constrained = s
+        .constraints()
+        .iter()
+        .find_map(|c| match c {
+            GeometricConstraint::MidPoint { line: l, point } => Some((*l, *point)),
+            _ => None,
+        })
+        .expect("midpoint constraint");
+    assert_eq!(constrained.0, line);
+    assert!(!curve_of(&s, line).point_refs().contains(&constrained.1));
+    assert!(matches!(
+        s.entity_by_id(constrained.1).unwrap(),
+        SketchEntity::Point(_)
+    ));
+
+    // Handle midpoint: the constrained point is the caller's SketchPoint.
+    let mut s = sketch();
+    s.add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)))
+        .unwrap();
+    let caller = s
+        .iter()
+        .find_map(|e| match e {
+            SketchEntity::Point(p)
+                if p.geometry() == Point3::new(1.0, 0.0, 0.0) && !p.is_fixed() =>
+            {
+                Some(p.id())
+            }
+            _ => None,
+        })
+        .expect("caller point");
+    let handle = SketchPointHandle {
+        sketch: s.id(),
+        id: caller,
+        point: Point3::new(1.0, 0.0, 0.0),
+    };
+    s.add_line_by_midpoint(Some(PointArg::Handle(handle)), Some(raw(3.0, 0.0)))
+        .unwrap();
+    let constrained = s
+        .constraints()
+        .iter()
+        .find_map(|c| match c {
+            GeometricConstraint::MidPoint { point, .. } => Some(*point),
+            _ => None,
+        })
+        .expect("midpoint constraint");
+    assert_eq!(constrained, caller);
+}
+
+/// Compare: Fusion's arc when `SketchArcs::addByCenterStartEnd` receives an endPoint off the
+/// circle (U-41). The crate projects it along the centre→end ray to the radius; the passed
+/// point is not shared by the arc (no entity is created for it).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn arc_end_off_circle_projection() {
+    let mut s = sketch();
+    let id = s
+        .add_arc_by_center_start_end(
+            Some(raw(0.0, 0.0)),
+            Some(raw(1.0, 0.0)),
+            Some(raw(3.0, 3.0)),
+            None,
+        )
+        .unwrap();
+    let arc = match curve_of(&s, id).geometry() {
+        CurveGeometry::Arc(a) => *a,
+        _ => panic!("not an arc"),
+    };
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    let end = arc.end_point();
+    assert!((end.x - k).abs() < 1e-12);
+    assert!((end.y - k).abs() < 1e-12);
+    assert!(end.z.abs() < 1e-12);
+    assert!((arc.radius() - 1.0).abs() < 1e-12);
+    // The passed point (3, 3, 0) is not shared: no entity sits at it, and the arc references
+    // only the centre and the given start.
+    assert_eq!(s.entity_count(), 4); // origin + centre + start + arc
+    assert!(!s.iter().any(
+        |e| matches!(e, SketchEntity::Point(p) if p.geometry() == Point3::new(3.0, 3.0, 0.0))
+    ));
+    assert_eq!(curve_of(&s, id).point_refs().len(), 2);
+}
+
+/// Compare: the order of the auxiliary SketchPoints Fusion's `Sketch::mirror` returns after
+/// the direct mirrors (U-88). The crate groups them per source entity, in input order: the
+/// mirror line's endpoints, then the mirror arc's centre.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_auxiliary_order() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-1.0, 1.0)))
+        .unwrap();
+    let arc = s
+        .add_arc_by_center_start_sweep(
+            Some(raw(0.0, 0.0)),
+            Some(raw(2.0, 0.0)),
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+    let axis = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(line), MirrorInput::Entity(arc)],
+            Some(MirrorLineArg::Line(axis)),
+        )
+        .unwrap();
+    // Two direct mirrors (input order), then the auxiliary points grouped per source.
+    assert_eq!(out.len(), 5);
+    assert!(matches!(
+        s.entity_by_id(out[0]).unwrap(),
+        SketchEntity::Curve(_)
+    ));
+    assert!(matches!(
+        s.entity_by_id(out[1]).unwrap(),
+        SketchEntity::Curve(_)
+    ));
+    for id in &out[2..] {
+        assert!(matches!(
+            s.entity_by_id(*id).unwrap(),
+            SketchEntity::Point(_)
+        ));
+    }
+    // The first mirror's auxiliary points are its point references, in reference order.
+    assert_eq!(curve_of(&s, out[0]).point_refs(), &out[2..4]);
+    assert_eq!(curve_of(&s, out[1]).point_refs(), &out[4..5]);
+}
+
+/// Compare: the order of the collection `SketchCurve::split` returns and the constraint kind
+/// it creates (U-32). The crate returns the original (shortened) first, then the new curve,
+/// and adds a Coincident constraint.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_result_order_and_constraint() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+        .unwrap();
+    let out = s.split(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+    // The original keeps its id and comes first.
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0], line);
+    // The original now ends at the split; the new piece runs from the split to the old end.
+    let (orig_start, orig_end) = match curve_of(&s, out[0]).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert_eq!(orig_start, Point3::new(0.0, 0.0, 0.0));
+    assert!((orig_end.x - 1.0).abs() < 1e-12);
+    let (new_start, new_end) = match curve_of(&s, out[1]).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert!((new_start.x - 1.0).abs() < 1e-12);
+    assert_eq!(new_end, Point3::new(2.0, 0.0, 0.0));
+    // The constraint tying the pieces is Coincident (kind settled by U-32).
+    assert!(s.constraints().iter().any(
+        |c| matches!(c, GeometricConstraint::Coincident { first, second }
+            if *first == line && *second == out[1])
+    ));
+}
+
+/// Compare: Fusion's trim of an arc target. The crate does not compute arc boundaries, so
+/// the arc is deleted per the no-intersections case and an empty collection is returned
+/// (registered divergence).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn arc_trim_is_divergence() {
+    let mut s = sketch();
+    let arc = s
+        .add_arc_by_center_start_sweep(
+            Some(raw(0.0, 0.0)),
+            Some(raw(1.0, 0.0)),
+            std::f64::consts::PI,
+        )
+        .unwrap();
+    // A line crossing the arc's circle: the boundary computation ignores arc targets.
+    s.add_line_by_two_points(Some(raw(-2.0, 0.0)), Some(raw(2.0, 0.0)))
+        .unwrap();
+    let out = s.trim(arc, Point3::new(0.0, 1.0, 0.0), true).unwrap();
+    assert!(out.is_empty());
+    assert!(s.entity_by_id(arc).is_none());
+}
+
+/// Compare: the flag values a mirror copy carries (DT). The crate gives copies the
+/// fresh-geometry defaults rather than the source's flags — pinned here on the projected
+/// origin, which the crate creates as invisible, fixed reference geometry.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_copies_get_fresh_flags() {
+    let mut s = sketch();
+    let origin = s
+        .iter()
+        .find_map(|e| match e {
+            SketchEntity::Point(p) if p.is_projected() => Some(p.id()),
+            _ => None,
+        })
+        .expect("projected origin");
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(origin)],
+            Some(MirrorLineArg::Projected {
+                point: Point3::ORIGIN,
+                direction: Vector3::X,
+            }),
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    let copy = match s.entity_by_id(out[0]).unwrap() {
+        SketchEntity::Point(p) => p,
+        _ => panic!("not a point"),
+    };
+    assert!(copy.is_visible());
+    assert!(!copy.is_fixed());
+    assert!(!copy.is_reference());
+    assert!(!copy.is_projected());
+    // The source keeps its own flags.
+    let source = match s.entity_by_id(origin).unwrap() {
+        SketchEntity::Point(p) => p,
+        _ => panic!("not a point"),
+    };
+    assert!(source.is_projected() && !source.is_visible());
+}
+
+/// Compare: where Fusion's mirror symmetry constraints attach for a SketchLine source (the
+/// endpoint SketchPoints). The crate models the pair at entity level — the constraint
+/// references the original curve and its mirror.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_symmetry_attaches_to_curves() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-1.0, 1.0)))
+        .unwrap();
+    let axis = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let out = s
+        .mirror(
+            &[MirrorInput::Entity(line)],
+            Some(MirrorLineArg::Line(axis)),
+        )
+        .unwrap();
+    let symmetry = s
+        .constraints()
+        .iter()
+        .find_map(|c| match c {
+            GeometricConstraint::Symmetry { first, second } => Some((*first, *second)),
+            _ => None,
+        })
+        .expect("symmetry constraint");
+    assert_eq!(symmetry.0, line);
+    assert_eq!(symmetry.1, out[0]);
+    // Entity level, not endpoint-point level: the referenced entities are curves.
+    assert!(matches!(
+        s.entity_by_id(symmetry.0).unwrap(),
+        SketchEntity::Curve(_)
+    ));
+    assert!(matches!(
+        s.entity_by_id(symmetry.1).unwrap(),
+        SketchEntity::Curve(_)
+    ));
+}
+
+/// Compare: Fusion's per-check mirror failure messages (§6.6). Every check fails with code 3
+/// and an empty result; only the null-mirrorLine message is individually verified (the
+/// layer-wide null-argument pattern), the others report the generic form.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mirror_check_codes_and_messages() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-1.0, 1.0)))
+        .unwrap();
+    let axis = MirrorLineArg::Line(
+        s.add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap(),
+    );
+
+    // 1. empty array — checked before the null mirrorLine.
+    let err = s.mirror(&[], None).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "invalid mirror input");
+
+    // 2. null mirrorLine — the verified null-argument message.
+    let err = s.mirror(&[MirrorInput::Null], None).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Invalid parameter mirrorLine");
+
+    // 3. null entry.
+    let err = s.mirror(&[MirrorInput::Null], Some(axis)).unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "invalid mirror input");
+
+    // 5. foreign entry.
+    let err = s
+        .mirror(&[MirrorInput::Foreign(99, 0)], Some(axis))
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+
+    // 6. foreign mirrorLine.
+    let err = s
+        .mirror(
+            &[MirrorInput::Entity(line)],
+            Some(MirrorLineArg::Foreign(99)),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+
+    // 8. unreducible mirrorLine.
+    let err = s
+        .mirror(&[MirrorInput::Null], Some(MirrorLineArg::Unreducible))
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+
+    // Every failure leaves the sketch untouched.
+    assert_eq!(s.entity_count(), 7); // origin + line + axis, each with its points
+}
+
+/// Compare: the literal Fusion logs for the `getAcGePoint3D` conversion checks. The crate
+/// assembles the condition from the decompiled call; the kernel's literal is registered.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn get_ac_ge_point3d_condition_literals() {
+    let err = SketchError::InternalValidation("getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)");
+    assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+    assert_eq!(
+        err.message(),
+        "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
+    );
+    // The verified two-point-line ownership conditions keep their verbatim strings.
+    assert_eq!(
+        SketchError::InternalValidation("pStartPoint->sketch() == mSketch").message(),
+        "InternalValidationError : pStartPoint->sketch() == mSketch"
+    );
+}

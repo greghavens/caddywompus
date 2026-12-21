@@ -8,15 +8,18 @@
 //! leave a behaviour open, the crate registers it in `UNCERTAIN.md` with an ignored pin test.
 
 pub mod collections;
+pub mod constraints;
 pub mod entity;
 pub mod error;
 pub mod sketch;
 #[cfg(test)]
 pub mod support;
 
-pub use collections::EntityCollection;
+pub use collections::{SketchCurves, Sketches};
+pub use constraints::GeometricConstraint;
 pub use entity::{
-    CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchPoint, SketchText,
+    CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
+    SketchPoint, SketchText, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
-pub use sketch::Sketch;
+pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};

@@ -1531,7 +1531,6 @@ version = "0.1.0"
 dependencies = [
  "cw-geom",
  "cw-math",
- "proptest",
 ]
 
 [[package]]

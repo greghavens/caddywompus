@@ -1,29 +1,34 @@
 //! The sketch entity model: points, curves and text, with the per-type state flags.
 //!
-//! Mirrors `Xl::Fusion::SketchEntity` / `SketchPoint` / `SketchCurve<...>` and the concrete
-//! curve classes from `FusionXLayer10`. State flags follow the spec's member table, which
-//! was read off the `*_raw` bodies: `isReference` only transitions true→false, `isFixed` and
-//! `isConstruction` are plain settable booleans, and `isVisible` is read-only and false for
+//! Mirrors the `SketchEntity` base and its three families (points, curves, text) from the
+//! XLayer layer. State flags follow the spec's member tables, read off the `*_raw` bodies:
+//! `isReference` only transitions true→false, `isFixed` is a plain settable boolean,
+//! `isConstruction` exists on curves only, and `isVisible` is read-only and false for
 //! automatically added geometry (origin point, projected face edges).
 
-use cw_geom::{Arc3D, Circle3D, Line3D};
-use cw_math::{Matrix4, Point3, Vector3};
-
-use crate::error::SketchError;
+use cw_geom::{Arc3D, Circle3D};
+use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 /// Tolerance used by the per-type `is2D` test (sketch-space z == 0 within tolerance).
 ///
-/// UNCERTAIN: the exact epsilon lives in the geometry kernel (`Ns::Geometry`), not in the
-/// XLayer bodies; pinned as a behaviour test and registered in the UNCERTAIN register.
+/// UNCERTAIN: the exact epsilon lives in the geometry kernel, not in the XLayer bodies;
+/// registered in `UNCERTAIN.md` with an ignored pin test. This is a point-plane tolerance;
+/// it is deliberately not reused as an ownership or vector tolerance.
 pub const IS_2D_TOLERANCE: f64 = 1e-7;
 
 /// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
-/// dense ids assigned at creation in the order entities enter the sketch.
+/// dense ids assigned at creation in the order entities enter the sketch. Ids are stable: a
+/// removed entity's id is never reused, so collection indices (which shift on removal) are a
+/// separate concept from entity ids.
 pub type EntityId = usize;
 
+/// Identifies a sketch. Assigned from a process-wide counter at construction so that
+/// cross-sketch references (a SketchPoint handle naming its owning sketch) can be checked
+/// against the receiving sketch.
+pub type SketchId = usize;
+
 /// Which flavour of curve an entity is. Mirrors the concrete `SketchCurve<T>` instantiations
-/// found in the vtable thunks (1807e8c10 family): line, arc, circle, and the three spline
-/// kinds, plus text variants.
+/// found in the vtable thunks: line, arc, circle and the three spline kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CurveKind {
     Line,
@@ -32,71 +37,196 @@ pub enum CurveKind {
     ControlPointSpline,
     FittedSpline,
     FixedSpline,
+}
+
+/// Which flavour of text an entity is. The three variants have different `is2D` tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextKind {
     LegacyText,
     MultiLineText,
     PathText,
 }
 
+/// A sketch line: two endpoints in sketch space.
+///
+/// Sketch lines may be zero-length: the two-point creator has no coincident-point check, and
+/// identical point inputs produce a valid zero-length line (measured). `cw_geom::Line3D`
+/// rejects coincident endpoints, so it is the wrong storage type for sketch lines; this type
+/// stores the endpoints directly and converts to `Line3D` only where a non-degenerate segment
+/// is required.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SketchLine {
+    start: Point3,
+    end: Point3,
+}
+
+impl SketchLine {
+    /// Creates a line from two endpoints; no validation (zero length is valid).
+    #[must_use]
+    pub fn new(start: Point3, end: Point3) -> Self {
+        Self { start, end }
+    }
+
+    #[must_use]
+    pub fn start(&self) -> Point3 {
+        self.start
+    }
+
+    #[must_use]
+    pub fn end(&self) -> Point3 {
+        self.end
+    }
+
+    /// Length in cm (Euclidean distance between the endpoints).
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.start.distance_to(self.end)
+    }
+
+    /// True when both endpoints are equal within the global equal-point tolerance.
+    #[must_use]
+    pub fn is_zero_length(&self) -> bool {
+        self.start.is_equal_to_with(self.end, Tolerance::GLOBAL)
+    }
+
+    /// The direction from start to end, unnormalised.
+    #[must_use]
+    pub fn direction(&self) -> Vector3 {
+        self.end - self.start
+    }
+
+    /// The endpoints as a `cw_geom::Line3D`; `None` for a zero-length line (which has no
+    /// valid `Line3D` representation).
+    #[must_use]
+    pub fn to_line3d(&self) -> Option<cw_geom::Line3D> {
+        cw_geom::Line3D::create(self.start, self.end).ok()
+    }
+}
+
 /// A sketch point. `point` is stored in sketch space (the plane's local frame); the owning
-/// sketch maps it to world space through its placement matrix.
+/// sketch maps it to world space through its placement matrix. Creation inputs are already in
+/// sketch space (§2.2) and are never transformed on the way in.
 #[derive(Clone, Debug)]
 pub struct SketchPoint {
-    pub id: EntityId,
-    pub name: Option<String>,
-    pub point: Point3,
-    pub is_fixed: bool,
-    pub is_reference: bool,
-    pub is_construction: bool,
-    /// False for automatically added geometry (the origin point, projected face edges).
-    pub is_visible: bool,
+    pub(crate) id: EntityId,
+    pub(crate) name: Option<String>,
+    pub(crate) point: Point3,
+    pub(crate) is_fixed: bool,
+    pub(crate) is_reference: bool,
+    pub(crate) is_visible: bool,
     /// True when this point was created by projection/inclusion (link to source geometry).
-    pub is_projected: bool,
+    pub(crate) is_projected: bool,
 }
 
 impl SketchPoint {
-    /// Creates a sketch point with the default state flags (all false except visibility).
-    #[cfg(test)]
-    fn new(id: EntityId, point: Point3, visible: bool) -> Self {
-        Self {
-            id,
-            name: None,
-            point,
-            is_fixed: false,
-            is_reference: false,
-            is_construction: false,
-            is_visible: visible,
-            is_projected: false,
-        }
-    }
-
     /// `is2D` for points: the negation of the kernel's `is3D` test — sketch-space z is zero
     /// within [`IS_2D_TOLERANCE`].
     #[must_use]
     pub fn is2d(&self) -> bool {
-        self.point.z.abs() <= IS_2D_TOLERANCE
+        z_ok(self.point.z)
+    }
+
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    #[must_use]
+    pub fn geometry(&self) -> Point3 {
+        self.point
+    }
+
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.is_fixed
+    }
+
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        self.is_reference
+    }
+
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
+    #[must_use]
+    pub fn is_projected(&self) -> bool {
+        self.is_projected
+    }
+
+    /// `isReference` setter semantics for this entity: only the true→false transition
+    /// succeeds (it breaks the link); false→true fails.
+    pub(crate) fn set_is_reference(
+        &mut self,
+        value: bool,
+    ) -> Result<(), crate::error::SketchError> {
+        if !self.is_reference && value {
+            return Err(crate::error::SketchError::InvalidArgument("isReference"));
+        }
+        self.is_reference = value;
+        Ok(())
+    }
+
+    pub(crate) fn set_is_fixed(&mut self, value: bool) {
+        self.is_fixed = value;
     }
 }
 
 /// A sketch curve. The concrete geometry is one of the `curve` variants; splines keep their
-/// control points for the `is2D` test (U-29: splines additionally test their control points).
+/// control points for the `is2D` test (splines additionally test their control points).
 #[derive(Clone, Debug)]
 pub struct SketchCurve {
-    pub id: EntityId,
-    pub name: Option<String>,
-    pub kind: CurveKind,
-    pub curve: CurveGeometry,
-    pub is_fixed: bool,
-    pub is_reference: bool,
-    pub is_construction: bool,
-    pub is_visible: bool,
-    pub is_projected: bool,
+    pub(crate) id: EntityId,
+    pub(crate) name: Option<String>,
+    pub(crate) kind: CurveKind,
+    pub(crate) curve: CurveGeometry,
+    pub(crate) is_fixed: bool,
+    pub(crate) is_reference: bool,
+    pub(crate) is_construction: bool,
+    pub(crate) is_visible: bool,
+    pub(crate) is_projected: bool,
+    /// The sketch points this curve uses as defining points (§2.3 point sharing: a
+    /// point-like creator input that is a SketchPoint is shared by the new geometry; a
+    /// Point3D input creates a fresh point). Used by `connectedEntities` (§7.3).
+    pub(crate) point_refs: Vec<EntityId>,
+}
+
+impl SketchCurve {
+    /// A curve with the default entity flags (fresh geometry: visible, not fixed, not a
+    /// reference, not construction, not projected).
+    pub(crate) fn fresh(
+        id: EntityId,
+        kind: CurveKind,
+        curve: CurveGeometry,
+        point_refs: Vec<EntityId>,
+    ) -> Self {
+        Self {
+            id,
+            name: None,
+            kind,
+            curve,
+            is_fixed: false,
+            is_reference: false,
+            is_construction: false,
+            is_visible: true,
+            is_projected: false,
+            point_refs,
+        }
+    }
 }
 
 /// The analytic backing of a sketch curve. Lines and arcs/circles are stored in sketch space;
 /// splines store their control polygon (and, for fitted splines, the fit points).
 #[derive(Clone, Debug)]
 pub enum CurveGeometry {
-    Line(Line3D),
+    Line(SketchLine),
     Arc(Arc3D),
     Circle(Circle3D),
     ControlPointSpline {
@@ -116,19 +246,30 @@ pub enum CurveGeometry {
     },
 }
 
+impl CurveGeometry {
+    /// The control/fit points a spline variant tests for `is2D`; `None` for analytic curves.
+    #[must_use]
+    pub fn spline_points(&self) -> Option<Vec<Point3>> {
+        match self {
+            Self::ControlPointSpline { control_points, .. }
+            | Self::FixedSpline { control_points, .. } => Some(control_points.clone()),
+            Self::FittedSpline { fit_points, .. } => Some(fit_points.clone()),
+            Self::Line(_) | Self::Arc(_) | Self::Circle(_) => None,
+        }
+    }
+}
+
 impl SketchCurve {
     /// `is2D` for curves. Points and plain curves test sketch-space z = 0 / coplanarity with
-    /// the sketch X-Y plane within tolerance; splines additionally test their control points
-    /// (U-29, read off the per-instantiation vtable thunks).
+    /// the sketch X-Y plane within tolerance; arcs and circles additionally test that their
+    /// normal is ±Z (a tilted circle about a centre at z = 0 is not 2D); splines additionally
+    /// test their control points.
     #[must_use]
     pub fn is2d(&self) -> bool {
         match &self.curve {
-            CurveGeometry::Line(l) => {
-                let (s, e) = l.get_data();
-                z_ok(s.z) && z_ok(e.z)
-            }
-            CurveGeometry::Arc(a) => z_ok(a.center().z),
-            CurveGeometry::Circle(c) => z_ok(c.center().z),
+            CurveGeometry::Line(l) => z_ok(l.start().z) && z_ok(l.end().z),
+            CurveGeometry::Arc(a) => z_ok(a.center().z) && normal_is_plus_minus_z(a.normal()),
+            CurveGeometry::Circle(c) => z_ok(c.center().z) && normal_is_plus_minus_z(c.normal()),
             CurveGeometry::ControlPointSpline { control_points, .. }
             | CurveGeometry::FixedSpline { control_points, .. } => {
                 control_points.iter().all(|p| z_ok(p.z))
@@ -136,51 +277,206 @@ impl SketchCurve {
             CurveGeometry::FittedSpline { fit_points, .. } => fit_points.iter().all(|p| z_ok(p.z)),
         }
     }
+
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> CurveKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn geometry(&self) -> &CurveGeometry {
+        &self.curve
+    }
+
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.is_fixed
+    }
+
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        self.is_reference
+    }
+
+    #[must_use]
+    pub fn is_construction(&self) -> bool {
+        self.is_construction
+    }
+
+    /// The sketch points this curve uses as defining points (§7.3 `connectedEntities`).
+    #[must_use]
+    pub fn point_refs(&self) -> &[EntityId] {
+        &self.point_refs
+    }
+
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
+    #[must_use]
+    pub fn is_projected(&self) -> bool {
+        self.is_projected
+    }
+
+    /// `isConstruction` setter (curves only — points and text have no such member).
+    pub fn set_is_construction(&mut self, value: bool) {
+        self.is_construction = value;
+    }
+
+    /// `isReference` setter: only the true→false transition succeeds.
+    pub fn set_is_reference(&mut self, value: bool) -> Result<(), crate::error::SketchError> {
+        if !self.is_reference && value {
+            return Err(crate::error::SketchError::InvalidArgument("isReference"));
+        }
+        self.is_reference = value;
+        Ok(())
+    }
+
+    pub fn set_is_fixed(&mut self, value: bool) {
+        self.is_fixed = value;
+    }
 }
 
-fn z_ok(z: f64) -> bool {
-    z.abs() <= IS_2D_TOLERANCE
+fn normal_is_plus_minus_z(n: Vector3) -> bool {
+    // A normal of ±Z has zero x/y components within the global vector tolerance.
+    let tol = Tolerance::GLOBAL.equal_vector;
+    n.x.abs() <= tol && n.y.abs() <= tol
 }
 
 /// Text entities: legacy text carries a placement matrix; multi-line and path text carry a
-/// placement plane. `is2D` differs per variant (U-29): legacy text tests the placement matrix
-/// against identity; multi-line/path text test plane coplanarity.
+/// placement plane. `is2D` differs per variant: legacy text tests the placement matrix against
+/// the identity (exact equality — UNCERTAIN, registered); multi-line/path text test plane
+/// coplanarity with the sketch X-Y plane (origin z = 0 and normal parallel to Z — a plane at
+/// z = 5 is not coplanar even though its normal is parallel to Z).
 #[derive(Clone, Debug)]
 pub struct SketchText {
-    pub id: EntityId,
-    pub name: Option<String>,
-    pub kind: CurveKind,
-    pub content: String,
+    pub(crate) id: EntityId,
+    pub(crate) name: Option<String>,
+    pub(crate) kind: TextKind,
+    pub(crate) content: String,
     /// Legacy text placement matrix (identity means 2D).
-    pub matrix: Option<Matrix4>,
-    /// Multi-line / path text placement normal (zero z within tolerance means 2D).
-    pub plane_normal: Option<Vector3>,
-    pub is_fixed: bool,
-    pub is_reference: bool,
-    pub is_construction: bool,
-    pub is_visible: bool,
+    pub(crate) matrix: Option<Matrix4>,
+    /// Multi-line / path text placement plane.
+    pub(crate) plane: Option<TextPlane>,
+    pub(crate) is_fixed: bool,
+    pub(crate) is_reference: bool,
+    pub(crate) is_visible: bool,
+}
+
+/// A text placement plane: origin and normal, in sketch space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextPlane {
+    origin: Point3,
+    normal: Vector3,
+}
+
+impl TextPlane {
+    #[must_use]
+    pub fn new(origin: Point3, normal: Vector3) -> Self {
+        Self { origin, normal }
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> Point3 {
+        self.origin
+    }
+
+    #[must_use]
+    pub fn normal(&self) -> Vector3 {
+        self.normal
+    }
+
+    /// Coplanar with the sketch X-Y plane: the origin lies at z = 0 within tolerance and the
+    /// normal is parallel to Z (either direction).
+    #[must_use]
+    pub fn is_coplanar_with_sketch_plane(&self) -> bool {
+        z_ok(self.origin.z) && {
+            let n = self.normal;
+            let len = n.length();
+            len > 0.0
+                && (n / len).x.abs() <= Tolerance::GLOBAL.equal_vector
+                && (n / len).y.abs() <= Tolerance::GLOBAL.equal_vector
+        }
+    }
 }
 
 impl SketchText {
     #[must_use]
     pub fn is2d(&self) -> bool {
         match self.kind {
-            CurveKind::LegacyText => match &self.matrix {
+            TextKind::LegacyText => match &self.matrix {
                 Some(m) => matrix_is_identity(m),
                 None => false,
             },
-            _ => match &self.plane_normal {
-                // Multi-line/path text is 2D when its placement plane is coplanar with the
-                // sketch X-Y plane: the normal is parallel to the sketch normal (Z).
-                Some(n) => {
-                    n.z.abs() > IS_2D_TOLERANCE
-                        && n.x.abs() <= IS_2D_TOLERANCE * n.z.abs().max(1.0)
-                        && n.y.abs() <= IS_2D_TOLERANCE * n.z.abs().max(1.0)
-                }
+            _ => match &self.plane {
+                Some(p) => p.is_coplanar_with_sketch_plane(),
                 None => false,
             },
         }
     }
+
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> TextKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    #[must_use]
+    pub fn is_fixed(&self) -> bool {
+        self.is_fixed
+    }
+
+    #[must_use]
+    pub fn is_reference(&self) -> bool {
+        self.is_reference
+    }
+
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
+    /// `isReference` setter: only the true→false transition succeeds.
+    pub fn set_is_reference(&mut self, value: bool) -> Result<(), crate::error::SketchError> {
+        if !self.is_reference && value {
+            return Err(crate::error::SketchError::InvalidArgument("isReference"));
+        }
+        self.is_reference = value;
+        Ok(())
+    }
+
+    pub fn set_is_fixed(&mut self, value: bool) {
+        self.is_fixed = value;
+    }
+}
+
+fn z_ok(z: f64) -> bool {
+    z.abs() <= IS_2D_TOLERANCE
 }
 
 fn matrix_is_identity(m: &Matrix4) -> bool {
@@ -206,33 +502,21 @@ impl SketchEntity {
     }
 
     /// `isReference` setter semantics: only the true→false transition succeeds (it breaks the
-    /// link); false→true fails. Returns `Err(SketchError::InvalidArgument)` on the failing
-    /// transition, matching the zero-value (`false`) return.
-    pub fn set_is_reference(&mut self, value: bool) -> Result<(), SketchError> {
-        let current = match self {
-            Self::Point(p) => &mut p.is_reference,
-            Self::Curve(c) => &mut c.is_reference,
-            Self::Text(t) => &mut t.is_reference,
-        };
-        if !*current && value {
-            return Err(SketchError::InvalidArgument("isReference"));
+    /// link); false→true fails.
+    pub fn set_is_reference(&mut self, value: bool) -> Result<(), crate::error::SketchError> {
+        match self {
+            Self::Point(p) => p.set_is_reference(value),
+            Self::Curve(c) => c.set_is_reference(value),
+            Self::Text(t) => t.set_is_reference(value),
         }
-        *current = value;
-        Ok(())
     }
 
-    /// `isFixed` / `isConstruction` setters: plain settable booleans, always succeed.
+    /// `isFixed` setter: plain settable booleans, always succeed.
     pub fn set_is_fixed(&mut self, value: bool) {
         match self {
-            Self::Point(p) => p.is_fixed = value,
-            Self::Curve(c) => c.is_fixed = value,
-            Self::Text(t) => t.is_fixed = value,
-        }
-    }
-
-    pub fn set_is_construction(&mut self, value: bool) {
-        if let Self::Curve(c) = self {
-            c.is_construction = value;
+            Self::Point(p) => p.set_is_fixed(value),
+            Self::Curve(c) => c.set_is_fixed(value),
+            Self::Text(t) => t.set_is_fixed(value),
         }
     }
 
@@ -245,7 +529,7 @@ impl SketchEntity {
         }
     }
 
-    pub fn set_id(&mut self, id: EntityId) {
+    pub(crate) fn set_id(&mut self, id: EntityId) {
         match self {
             Self::Point(p) => p.id = id,
             Self::Curve(c) => c.id = id,
@@ -259,7 +543,15 @@ mod tests {
     use super::*;
 
     fn point(z: f64) -> SketchPoint {
-        SketchPoint::new(0, Point3::new(1.0, 2.0, z), true)
+        SketchPoint {
+            id: 0,
+            name: None,
+            point: Point3::new(1.0, 2.0, z),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+            is_projected: false,
+        }
     }
 
     #[test]
@@ -268,6 +560,16 @@ mod tests {
         assert!(point(IS_2D_TOLERANCE).is2d());
         assert!(!point(IS_2D_TOLERANCE * 2.0).is2d());
         assert!(!point(-1.0).is2d());
+    }
+
+    #[test]
+    fn sketch_line_allows_zero_length() {
+        let z = SketchLine::new(Point3::ORIGIN, Point3::ORIGIN);
+        assert!(z.is_zero_length());
+        assert!(z.to_line3d().is_none());
+        let l = SketchLine::new(Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 4.0, 0.0));
+        assert!((l.length() - 5.0).abs() < 1e-12);
+        assert!(l.to_line3d().is_some());
     }
 
     #[test]
@@ -289,13 +591,12 @@ mod tests {
         let mut t = SketchText {
             id: 0,
             name: None,
-            kind: CurveKind::LegacyText,
+            kind: TextKind::LegacyText,
             content: "hi".into(),
             matrix: Some(Matrix4::IDENTITY),
-            plane_normal: None,
+            plane: None,
             is_fixed: false,
             is_reference: false,
-            is_construction: false,
             is_visible: true,
         };
         assert!(t.is2d());
@@ -307,19 +608,100 @@ mod tests {
     }
 
     #[test]
-    fn multiline_text_is2d_tests_plane_normal() {
+    fn multiline_text_is2d_tests_plane_coplanarity() {
         let t = SketchText {
             id: 0,
             name: None,
-            kind: CurveKind::MultiLineText,
+            kind: TextKind::MultiLineText,
             content: "hi".into(),
             matrix: None,
-            plane_normal: Some(Vector3::Z),
+            plane: Some(TextPlane::new(Point3::ORIGIN, Vector3::Z)),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+        };
+        assert!(t.is2d());
+    }
+
+    #[test]
+    fn multiline_text_plane_at_z5_is_not_coplanar() {
+        // A plane whose normal is parallel to Z but which sits at z = 5 is not coplanar with
+        // the sketch X-Y plane.
+        let p = TextPlane::new(Point3::new(0.0, 0.0, 5.0), Vector3::Z);
+        assert!(!p.is_coplanar_with_sketch_plane());
+        let t = SketchText {
+            id: 0,
+            name: None,
+            kind: TextKind::PathText,
+            content: "hi".into(),
+            matrix: None,
+            plane: Some(p),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+        };
+        assert!(!t.is2d());
+    }
+
+    #[test]
+    fn tilted_arc_about_centre_z0_is_not_2d() {
+        // An arc whose centre lies at z = 0 but whose normal is tilted out of ±Z is not 2D.
+        let normal = Vector3::new(1.0, 1.0, 0.0).normalized();
+        let reference = Vector3::new(-1.0, 1.0, 0.0).normalized();
+        let arc = Arc3D::create_by_center(Point3::ORIGIN, normal, reference, 1.0, 0.0, 1.0)
+            .expect("valid arc");
+        let curve = SketchCurve {
+            id: 0,
+            name: None,
+            kind: CurveKind::Arc,
+            curve: CurveGeometry::Arc(arc),
             is_fixed: false,
             is_reference: false,
             is_construction: false,
             is_visible: true,
+            is_projected: false,
+            point_refs: Vec::new(),
         };
-        assert!(t.is2d());
+        assert!(!curve.is2d());
+        let _ = arc;
+    }
+
+    /// Compare: Fusion's `is2D` report for legacy text whose placement matrix is the identity
+    /// versus one scaled by 1 + 1e-12 (exact equality — UNCERTAIN register item 2), and for
+    /// multi-line text on a plane offset from the sketch plane.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn legacy_text_is2d_identity_equality() {
+        let mut scaled = Matrix4::IDENTITY;
+        scaled.set_cell(0, 0, 1.0 + 1e-12).unwrap();
+        let legacy = |matrix: Matrix4| {
+            SketchEntity::Text(SketchText {
+                id: 0,
+                name: None,
+                kind: TextKind::LegacyText,
+                content: String::new(),
+                matrix: Some(matrix),
+                plane: None,
+                is_fixed: false,
+                is_reference: false,
+                is_visible: true,
+            })
+        };
+        assert!(legacy(Matrix4::IDENTITY).is2d());
+        assert!(!legacy(scaled).is2d());
+        // Multi-line text tests plane coplanarity instead: a plane at z = 5 with a Z-parallel
+        // normal is not coplanar with the sketch X-Y plane.
+        let multiline = SketchEntity::Text(SketchText {
+            id: 0,
+            name: None,
+            kind: TextKind::MultiLineText,
+            content: String::new(),
+            matrix: None,
+            plane: Some(TextPlane::new(Point3::new(0.0, 0.0, 5.0), Vector3::Z)),
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+        });
+        assert!(!multiline.is2d());
     }
 }

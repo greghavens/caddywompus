@@ -7,8 +7,5 @@ edition = "2024"
 cw-math = { path = "../cw-math" }
 cw-geom = { path = "../cw-geom" }
 
-[dev-dependencies]
-proptest = "1.12.0"
-
 [lints]
 workspace = true

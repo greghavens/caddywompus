@@ -1,17 +1,17 @@
 //! Error type of the sketch layer.
 //!
-//! The XLayer API wraps every validation failure as
-//! `Xl::Exception(file, line, message, code)`; the `*_raw` member catches it, logs the message
-//! and code (code 1 for any other C++ exception) and returns its zero value — null for
-//! factories, `false` for setters, empty arrays for array returns. `SketchError` reproduces the
-//! (message, code) pairs; [`SketchError::code`] gives the Fusion error code.
+//! The XLayer API wraps every validation failure as `Xl::Exception(file, line, message, code)`;
+//! the `*_raw` member catches it, logs the message and code (code 1 for any other C++ exception)
+//! and returns its zero value — null for factories, `false` for setters, empty arrays for array
+//! returns. `SketchError` reproduces the (message, code) pairs; [`SketchError::code`] gives the
+//! Fusion error code and [`SketchError::message`] the exact logged string.
 
 use std::fmt;
 
 /// Fusion's generic error codes, as the sketch layer reports them through `getLastError`.
 ///
-/// Verified verbatim from the `Xl::Exception` call sites in `FusionXLayer10`: the sketch
-/// classes only ever throw codes 1, 2 and 3 plus the class/function-specific 100/200 ranges.
+/// The sketch classes only ever throw codes 1, 2 and 3 plus the class/function-specific
+/// 100/200 ranges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum SketchErrorCode {
@@ -36,32 +36,42 @@ pub enum SketchErrorCode {
 /// Failure of a sketch factory, setter or editing operation.
 ///
 /// Factories return `Err` where Fusion returns null, setters `Err` where Fusion returns false.
-/// The payload message is the complete string Fusion logs (e.g.
-/// `"midPoint is not on this sketch"`), used verbatim in the register.
+/// The payload is the parameter/condition name the call site interpolates into its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SketchError {
     /// A null pointer argument: message `"Invalid parameter <name>"`, code
     /// [`SketchErrorCode::BadApiCallError`]. The name is the parameter's API name.
     InvalidParameter(&'static str),
-    /// A point argument that does not belong to this sketch: message
-    /// `"<name> is not on this sketch"`, code [`SketchErrorCode::BadApiCallError`].
+    /// A point argument that is a SketchPoint owned by another sketch, checked by the
+    /// midpoint-style creators: message `"<name> is not on this sketch"`, code
+    /// [`SketchErrorCode::BadApiCallError`]. The two-point line creator rejects the same
+    /// input with an internal check instead (see [`SketchError::InternalValidation`]).
     NotOnSketch(&'static str),
-    /// A name argument that is null or empty in `itemByName`: code
-    /// [`SketchErrorCode::BadApiCallError`].
+    /// A name argument that is null or empty in `itemByName`: message
+    /// `"invalid argument name"`, code [`SketchErrorCode::BadApiCallError`].
     InvalidName,
     /// An index at or above `count` in a collection `item`: the call returns null and records
-    /// [`SketchErrorCode::BadApiCallError`] (verified for `Sketches`, `SketchCurves` and the
-    /// type-filtered typed collections through the shared lookup at 180804c30).
-    IndexOutOfRange,
-    /// A setter rejected its value: message `"invalid argument value"` (the 72-site variant) or
-    /// another per-class spelling, code [`SketchErrorCode::BadApiCallError`].
+    /// message `"Bad index parameter"`, code [`SketchErrorCode::BadApiCallError`] (verified for
+    /// `Sketches`, `SketchCurves` and the type-filtered typed collections through the shared
+    /// lookup).
+    BadIndex,
+    /// A setter rejected its value: message `"invalid argument <name>"` (the dominant spelling;
+    /// the 72-site variant is the bare `"invalid argument value"`), code
+    /// [`SketchErrorCode::BadApiCallError`].
     InvalidArgument(&'static str),
-    /// A geometry precondition failed (coincident points, non-planar input, …): message varies
+    /// A geometry precondition failed (non-perpendicular vectors, zero length, …): message varies
     /// per call site, code [`SketchErrorCode::BadApiCallError`].
     InvalidGeometry(&'static str),
+    /// A mirror input check failed (§6.6: empty array, null entry, wrong entry type, foreign
+    /// entry, foreign/unsupported/unreducible mirrorLine, mirrorLine also listed among the
+    /// entities). Every check fails the whole call with code 3 and an empty result; the exact
+    /// per-check message strings are not individually verified and are registered in
+    /// `UNCERTAIN.md` — `message` reports the generic form.
+    MirrorInput(&'static str),
     /// An internal check failed: message `"InternalValidationError : <cond>"`, code
     /// [`SketchErrorCode::InternalValidationError`]. The condition string is reproduced verbatim
-    /// from the decompiled call sites where the crate models that check.
+    /// from the decompiled call sites where the crate models that check; conditions the crate
+    /// models without a verified literal are registered in `UNCERTAIN.md`.
     InternalValidation(&'static str),
     /// The sketch or an entity was deleted: code
     /// [`SketchErrorCode::UnderlyingObjectDeletedError`].
@@ -76,54 +86,93 @@ impl SketchError {
             Self::InvalidParameter(_)
             | Self::NotOnSketch(_)
             | Self::InvalidName
-            | Self::IndexOutOfRange
+            | Self::BadIndex
             | Self::InvalidArgument(_)
-            | Self::InvalidGeometry(_) => SketchErrorCode::BadApiCallError,
+            | Self::InvalidGeometry(_)
+            | Self::MirrorInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
     }
 
-    /// The exact message Fusion logs for this failure. `None` when Fusion logs no message of
-    /// its own (the zero-value return happens silently).
+    /// The exact message Fusion logs for this failure. Every modelled failure has a logged
+    /// message; the interpolations follow the call sites (parameter names and internal
+    /// condition strings).
     #[must_use]
-    pub fn message(&self) -> Option<&'static str> {
+    pub fn message(&self) -> &'static str {
         match self {
             // The call sites interpolate the parameter name; the logged string is
             // "Invalid parameter <name>".
-            Self::InvalidParameter(name) => Some(match *name {
+            Self::InvalidParameter(name) => match *name {
                 "midPoint" => "Invalid parameter midPoint",
                 "secondPoint" => "Invalid parameter secondPoint",
                 "startPoint" => "Invalid parameter startPoint",
                 "endPoint" => "Invalid parameter endPoint",
                 "centerPoint" => "Invalid parameter centerPoint",
-                "planeSketchPoint" => "Invalid parameter planeSketchPoint",
                 _ => "Invalid parameter",
-            }),
-            Self::NotOnSketch(name) => Some(match *name {
+            },
+            Self::NotOnSketch(name) => match *name {
                 "midPoint" => "midPoint is not on this sketch",
                 "secondPoint" => "secondPoint is not on this sketch",
+                "startPoint" => "startPoint is not on this sketch",
+                "endPoint" => "endPoint is not on this sketch",
+                "centerPoint" => "centerPoint is not on this sketch",
                 _ => "point is not on this sketch",
-            }),
-            Self::InternalValidation(cond) => Some(match *cond {
+            },
+            Self::InvalidName => "invalid argument name",
+            Self::BadIndex => "Bad index parameter",
+            Self::InvalidArgument(name) => match *name {
+                "radius" => "invalid argument radius",
+                "normal" => "invalid argument normal",
+                "angle" => "invalid argument angle",
+                _ => "invalid argument value",
+            },
+            Self::InvalidGeometry(ctx) => match *ctx {
+                "not_perpendicular" => "invalid vectors not perpendicular",
+                "zero_length" => "invalid zero length vector",
+                _ => "invalid geometry",
+            },
+            Self::MirrorInput(cond) => match *cond {
+                // The null-argument pattern is the layer-wide convention; the empty-input
+                // check's exact string is not individually verified (UNCERTAIN register).
+                "null_mirror_line" => "Invalid parameter mirrorLine",
+                _ => "invalid mirror input",
+            },
+            Self::InternalValidation(cond) => match *cond {
                 "sketchCurves_" => "InternalValidationError : sketchCurves_",
                 "sketchCurves" => "InternalValidationError : sketchCurves",
                 "mSketch" => "InternalValidationError : mSketch",
+                "pStartPoint->sketch() == mSketch" => {
+                    "InternalValidationError : pStartPoint->sketch() == mSketch"
+                }
+                "pEndPoint->sketch() == mSketch" => {
+                    "InternalValidationError : pEndPoint->sketch() == mSketch"
+                }
                 "requestData" => "InternalValidationError : requestData",
                 "sketch" => "InternalValidationError : sketch",
+                // Modelled conditions without a verified literal (UNCERTAIN register).
+                "getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
+                }
+                "getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)"
+                }
+                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+                }
+                "getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)"
+                }
                 _ => "InternalValidationError",
-            }),
-            _ => None,
+            },
+            Self::Deleted => "underlying object deleted",
         }
     }
 }
 
 impl fmt::Display for SketchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.message() {
-            Some(m) => write!(f, "{m} (code {})", self.code() as i32),
-            None => write!(f, "{self:?} (code {})", self.code() as i32),
-        }
+        write!(f, "{} (code {})", self.message(), self.code() as i32)
     }
 }
 
@@ -134,7 +183,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_match_the_decompiled_call_sites() {
+    fn codes_match_the_call_sites() {
         assert_eq!(
             SketchError::InvalidParameter("midPoint").code(),
             SketchErrorCode::BadApiCallError
@@ -144,11 +193,23 @@ mod tests {
             SketchErrorCode::BadApiCallError
         );
         assert_eq!(
-            SketchError::IndexOutOfRange.code(),
+            SketchError::BadIndex.code(),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            SketchError::InvalidName.code(),
+            SketchErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            SketchError::MirrorInput("null_entry").code(),
             SketchErrorCode::BadApiCallError
         );
         assert_eq!(
             SketchError::InternalValidation("mSketch").code(),
+            SketchErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            SketchError::InternalValidation("pStartPoint->sketch() == mSketch").code(),
             SketchErrorCode::InternalValidationError
         );
         assert_eq!(
@@ -161,15 +222,40 @@ mod tests {
     fn messages_are_verbatim() {
         assert_eq!(
             SketchError::InvalidParameter("midPoint").message(),
-            Some("Invalid parameter midPoint")
+            "Invalid parameter midPoint"
         );
         assert_eq!(
             SketchError::NotOnSketch("secondPoint").message(),
-            Some("secondPoint is not on this sketch")
+            "secondPoint is not on this sketch"
         );
         assert_eq!(
             SketchError::InternalValidation("sketchCurves_").message(),
-            Some("InternalValidationError : sketchCurves_")
+            "InternalValidationError : sketchCurves_"
+        );
+        // The two-point line creator's foreign-point check logs this exact condition.
+        assert_eq!(
+            SketchError::InternalValidation("pStartPoint->sketch() == mSketch").message(),
+            "InternalValidationError : pStartPoint->sketch() == mSketch"
+        );
+        // The out-of-range lookup and the name check log their own strings (verified at the
+        // shared type-filtered lookup and the Sketches name lookup).
+        assert_eq!(SketchError::BadIndex.message(), "Bad index parameter");
+        assert_eq!(SketchError::InvalidName.message(), "invalid argument name");
+    }
+
+    #[test]
+    fn display_prints_the_message_not_the_debug_form() {
+        assert_eq!(
+            SketchError::NotOnSketch("centerPoint").to_string(),
+            "centerPoint is not on this sketch (code 3)"
+        );
+        assert_eq!(
+            SketchError::BadIndex.to_string(),
+            "Bad index parameter (code 3)"
+        );
+        assert_eq!(
+            SketchError::MirrorInput("null_entry").to_string(),
+            "invalid mirror input (code 3)"
         );
     }
 }

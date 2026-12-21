@@ -1,136 +1,157 @@
 //! Typed sketch collections with the exact `item` / `itemByName` semantics read off the
-//! decompiled bodies (`Sketches::itemByName_raw` 18085acc0 and the shared type-filtered
-//! lookup at 180804c30).
+//! decompiled bodies: the shared type-filtered lookup and the `Sketches` name lookup.
+//!
+//! Two index spaces exist and must not be conflated:
+//! - collection indices are positional (`item(index)` is 0-based over the collection's own
+//!   members, recomputed whenever membership changes);
+//! - entity ids are stable per entity and never reused.
+//!
+//! An out-of-range index fails with a recorded message and code 3 (verified for `Sketches`,
+//! `SketchCurves` and every typed curve collection through the shared lookup).
 
-use crate::entity::{EntityId, SketchEntity};
+use crate::entity::{EntityId, SketchCurve, SketchEntity};
 use crate::error::SketchError;
+use crate::sketch::Sketch;
 
-/// A collection over sketch entities of one kind. `item(index)` is 0-based; an index at or
-/// above `count` returns null **and records** [`SketchError::IndexOutOfRange`] (code 3) — the
-/// verified rule for `Sketches`, `SketchCurves` and every typed curve collection.
-#[derive(Clone, Debug, Default)]
-pub struct EntityCollection {
-    entities: Vec<SketchEntity>,
+/// The sketch's curve collection (§8.1): every curve of every type — points and text are
+/// excluded, so collection indices differ from entity indices. Indices are positional over the
+/// curves (recomputed whenever membership changes); [`SketchCurves::entity_id`] maps a
+/// collection index to the entity's stable id, which is never reused.
+#[derive(Debug)]
+pub struct SketchCurves<'a> {
+    entities: &'a [SketchEntity],
 }
 
-impl EntityCollection {
+impl<'a> SketchCurves<'a> {
+    pub(crate) fn new(entities: &'a [SketchEntity]) -> Self {
+        Self { entities }
+    }
+
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.entities
+            .iter()
+            .filter(|e| matches!(e, SketchEntity::Curve(_)))
+            .count()
+    }
+
+    /// `item(index)`: positional over the curves; out of range records
+    /// [`SketchError::BadIndex`] (code 3, `"Bad index parameter"` — the shared type-filtered
+    /// lookup's verified behaviour).
+    pub fn item(&self, index: usize) -> Result<&SketchCurve, SketchError> {
+        self.curve_at(index).ok_or(SketchError::BadIndex)
+    }
+
+    /// The stable entity id of the curve at collection index `index`.
+    #[must_use]
+    pub fn entity_id(&self, index: usize) -> Option<EntityId> {
+        self.curve_at(index).map(|c| c.id())
+    }
+
+    /// The curves, in creation order.
+    pub fn iter(&self) -> impl Iterator<Item = &SketchCurve> + '_ {
+        self.entities.iter().filter_map(|e| match e {
+            SketchEntity::Curve(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    fn curve_at(&self, index: usize) -> Option<&SketchCurve> {
+        self.iter().nth(index)
+    }
+}
+
+/// The component's `Sketches` collection (§5). Owned by a component (outside this scope).
+///
+/// `item(index)` is 0-based; an index at or above `count` returns an error recording
+/// [`SketchError::BadIndex`] (code 3). `itemByName` walks the collection in index order and
+/// returns the first sketch whose stored name matches exactly — same length, same characters,
+/// case-sensitive, no trimming; no match returns `Ok(None)` without an error, while a null or
+/// empty name fails with [`SketchError::InvalidName`] (code 3).
+#[derive(Clone, Debug, Default)]
+pub struct Sketches {
+    sketches: Vec<Sketch>,
+}
+
+impl Sketches {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn push(&mut self, entity: SketchEntity) -> EntityId {
-        let id = entity.id();
-        self.entities.push(entity);
-        id
+    pub fn push(&mut self, sketch: Sketch) {
+        self.sketches.push(sketch);
     }
 
     #[must_use]
     pub fn count(&self) -> usize {
-        self.entities.len()
+        self.sketches.len()
     }
 
-    /// `item(index)`: null plus a recorded [`SketchError::IndexOutOfRange`] when `index >=
-    /// count`.
-    pub fn item(&self, index: usize) -> Result<&SketchEntity, SketchError> {
-        self.entities.get(index).ok_or(SketchError::IndexOutOfRange)
+    /// `item(index)`: out-of-range records [`SketchError::BadIndex`].
+    pub fn item(&self, index: usize) -> Result<&Sketch, SketchError> {
+        self.sketches.get(index).ok_or(SketchError::BadIndex)
     }
 
     /// `item(index)` as a mutable borrow; same out-of-range rule.
-    pub fn item_mut(&mut self, index: usize) -> Result<&mut SketchEntity, SketchError> {
-        self.entities
-            .get_mut(index)
-            .ok_or(SketchError::IndexOutOfRange)
+    pub fn item_mut(&mut self, index: usize) -> Result<&mut Sketch, SketchError> {
+        self.sketches.get_mut(index).ok_or(SketchError::BadIndex)
     }
 
-    /// `itemByName(name)`: walks in index order, returns the first entity whose stored name has
-    /// the same length and the same characters — exact, case-sensitive, no trimming. No match →
-    /// `Ok(None)` without an error. The name being null or empty is rejected with code 3.
-    pub fn item_by_name(&self, name: Option<&str>) -> Result<Option<&SketchEntity>, SketchError> {
+    /// `itemByName(name)` (§5): exact, case-sensitive match in index order; no match is
+    /// `Ok(None)`; null or empty name is [`SketchError::InvalidName`].
+    pub fn item_by_name(&self, name: Option<&str>) -> Result<Option<&Sketch>, SketchError> {
         let name = name.ok_or(SketchError::InvalidName)?;
         if name.is_empty() {
             return Err(SketchError::InvalidName);
         }
-        Ok(self
-            .entities
-            .iter()
-            .find(|e| entity_name(e).is_some_and(|n| n == name)))
+        Ok(self.sketches.iter().find(|s| s.name() == name))
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, SketchEntity> {
-        self.entities.iter()
-    }
-
-    pub fn remove(&mut self, index: usize) -> Result<SketchEntity, SketchError> {
-        if index >= self.entities.len() {
-            return Err(SketchError::IndexOutOfRange);
-        }
-        Ok(self.entities.remove(index))
-    }
-
-    pub fn len(&self) -> usize {
-        self.entities.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
-    }
-}
-
-fn entity_name(e: &SketchEntity) -> Option<&str> {
-    match e {
-        crate::entity::SketchEntity::Point(p) => p.name.as_deref(),
-        crate::entity::SketchEntity::Curve(c) => c.name.as_deref(),
-        crate::entity::SketchEntity::Text(t) => t.name.as_deref(),
+    pub fn iter(&self) -> std::slice::Iter<'_, Sketch> {
+        self.sketches.iter()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{CurveGeometry, CurveKind, SketchCurve};
-    use crate::support::fixtures;
+    use cw_math::Matrix4;
 
-    fn line_entity(id: EntityId, name: Option<&str>) -> SketchEntity {
-        SketchEntity::Curve(SketchCurve {
-            id,
-            name: name.map(str::to_owned),
-            kind: CurveKind::Line,
-            curve: CurveGeometry::Line(fixtures::line()),
-            is_fixed: false,
-            is_reference: false,
-            is_construction: false,
-            is_visible: true,
-            is_projected: false,
-        })
+    fn sketches() -> Sketches {
+        let mut c = Sketches::new();
+        c.push(Sketch::new("Sketch1", Matrix4::IDENTITY));
+        c.push(Sketch::new("Sketch2", Matrix4::IDENTITY));
+        c.push(Sketch::new("sketch1", Matrix4::IDENTITY));
+        c
     }
 
     #[test]
-    fn item_out_of_range_records_bad_api_call() {
-        let mut c = EntityCollection::new();
-        c.push(line_entity(0, Some("L1")));
-        assert_eq!(c.count(), 1);
-        let err = c.item(1).unwrap_err();
-        assert_eq!(err, SketchError::IndexOutOfRange);
+    fn item_out_of_range_records_bad_index() {
+        let c = sketches();
+        let err = c.item(3).unwrap_err();
+        assert_eq!(err, SketchError::BadIndex);
         assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "Bad index parameter");
     }
 
     #[test]
     fn item_by_name_is_exact_and_case_sensitive() {
-        let mut c = EntityCollection::new();
-        c.push(line_entity(0, Some("Line1")));
-        c.push(line_entity(1, Some("line1")));
-        assert!(matches!(c.item_by_name(Some("Line1")).unwrap(), Some(e) if e.id() == 0));
-        assert!(matches!(c.item_by_name(Some("line1")).unwrap(), Some(e) if e.id() == 1));
+        let c = sketches();
+        assert!(
+            matches!(c.item_by_name(Some("Sketch1")).unwrap(), Some(s) if s.name() == "Sketch1")
+        );
+        assert!(
+            matches!(c.item_by_name(Some("sketch1")).unwrap(), Some(s) if s.name() == "sketch1")
+        );
         // No trimming, no partial match.
-        assert!(c.item_by_name(Some("Line1 ")).unwrap().is_none());
-        assert!(c.item_by_name(Some("Line")).unwrap().is_none());
+        assert!(c.item_by_name(Some("Sketch1 ")).unwrap().is_none());
+        assert!(c.item_by_name(Some("Sketch")).unwrap().is_none());
     }
 
     #[test]
     fn item_by_name_null_or_empty_is_code_3() {
-        let c = EntityCollection::new();
+        let c = sketches();
         assert_eq!(c.item_by_name(None).unwrap_err(), SketchError::InvalidName);
         assert_eq!(
             c.item_by_name(Some("")).unwrap_err(),
@@ -140,21 +161,18 @@ mod tests {
             SketchError::InvalidName.code(),
             crate::error::SketchErrorCode::BadApiCallError
         );
+        assert_eq!(SketchError::InvalidName.message(), "invalid argument name");
     }
 
     #[test]
     fn first_match_wins_in_index_order() {
-        let mut c = EntityCollection::new();
-        c.push(line_entity(0, Some("dup")));
-        c.push(line_entity(1, Some("dup")));
-        assert!(matches!(c.item_by_name(Some("dup")).unwrap(), Some(e) if e.id() == 0));
-    }
-
-    #[test]
-    fn unnamed_entities_are_never_matched() {
-        let mut c = EntityCollection::new();
-        c.push(line_entity(0, None));
-        assert!(c.item_by_name(Some("")).is_err());
-        assert!(c.item_by_name(Some("anything")).unwrap().is_none());
+        let mut c = Sketches::new();
+        let first = Sketch::new("dup", Matrix4::IDENTITY);
+        let first_id = first.id();
+        c.push(first);
+        c.push(Sketch::new("dup", Matrix4::IDENTITY));
+        let found = c.item_by_name(Some("dup")).unwrap().expect("match");
+        // Sketch ids are process-wide; the first pushed sketch wins regardless of its value.
+        assert_eq!(found.id(), first_id);
     }
 }
