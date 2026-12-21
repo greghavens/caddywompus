@@ -97,6 +97,13 @@ pub enum TopologyError {
         /// Raw index of the shell.
         index: u32,
     },
+    /// The faces of a shell do not form one connected sheet: a face is not
+    /// reachable from the rest of the shell across the shell's own edges.
+    /// Kernel identifier `DISCONNECTED_SHEET`.
+    ShellNotConnected {
+        /// Raw index of the shell.
+        index: u32,
+    },
     /// A body claimed solid has no closed shell. Kernel identifier
     /// `NO_OUTSIDE_SHELL`.
     NoOutsideShell {
@@ -180,6 +187,7 @@ impl TopologyError {
             Self::InconsistentOrientation { .. } => Some("INCONSISTENT_ORIENTATION"),
             Self::NonManifoldEdge { .. } => Some("NONMANIFOLD_EDGE"),
             Self::SheetNotClosed { .. } => Some("SHEET_NOT_CLOSED"),
+            Self::ShellNotConnected { .. } => Some("DISCONNECTED_SHEET"),
             Self::NoOutsideShell { .. } => Some("NO_OUTSIDE_SHELL"),
             Self::SpurAtBothEnds { .. } => Some("SPUR_AT_BOTH_ENDS"),
             Self::InnerLoopOutsideOuter { .. } => Some("UNZIP_OUTSIDE_FACE"),
@@ -212,6 +220,9 @@ impl fmt::Display for TopologyError {
             }
             Self::SheetNotClosed { index } => {
                 write!(f, "shell {index} is marked closed but has a boundary edge")
+            }
+            Self::ShellNotConnected { index } => {
+                write!(f, "shell {index} is not a connected sheet")
             }
             Self::NoOutsideShell { index } => {
                 write!(f, "body {index} has no closed shell")

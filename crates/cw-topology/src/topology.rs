@@ -369,12 +369,24 @@ impl Topology {
                 solid = false;
                 continue;
             };
-            if lump.shells.is_empty() {
+            // A solid lump needs an exterior (non-void) shell, and every
+            // shell must be closed by its own faces — the stored `closed`
+            // flag alone is not enough.
+            let has_exterior = lump
+                .shells
+                .iter()
+                .any(|&s| self.shell(s).is_some_and(|sh| !sh.void));
+            if !has_exterior {
                 solid = false;
                 continue;
             }
             for &shell in &lump.shells {
-                if !self.shell(shell).is_some_and(|s| s.closed) {
+                let index = shell.index() as usize;
+                if !self
+                    .shell(shell)
+                    .is_some_and(|s| s.closed && crate::validity::shell_is_closed(self, index))
+                    || !crate::validity::shell_is_connected(self, index)
+                {
                     solid = false;
                 }
             }

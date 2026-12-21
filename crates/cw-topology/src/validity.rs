@@ -520,33 +520,132 @@ fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<plana
 /// Shells marked closed must have no boundary edge reachable from their faces.
 fn check_shells(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
-    for (shell_index, shell) in topo.parts().shells.iter().enumerate() {
+    let parts = topo.parts();
+    for (shell_index, shell) in parts.shells.iter().enumerate() {
         if !shell.closed {
             continue;
         }
-        let mut checked = Vec::new();
-        for &face in &shell.faces {
-            let Some(face) = topo.face(face) else {
-                continue;
-            };
-            for &loop_id in &face.loops {
-                for &coedge in topo.loop_coedges(loop_id) {
-                    let Some(c) = topo.coedge(coedge) else {
-                        continue;
-                    };
-                    if checked.contains(&c.edge) {
-                        continue;
-                    }
-                    checked.push(c.edge);
-                    if topo.edge_coedges(c.edge).len() != 2 {
-                        problems.push(TopologyError::SheetNotClosed {
-                            index: shell_index as u32,
-                        });
-                        break;
-                    }
+        // Incidence is validated within the shell: a co-edge living in
+        // another shell does not close this one.
+        if !shell_is_closed(topo, shell_index) {
+            problems.push(TopologyError::SheetNotClosed {
+                index: shell_index as u32,
+            });
+            continue;
+        }
+        // The faces must form one connected sheet.
+        if !shell_is_connected(topo, shell_index) {
+            problems.push(TopologyError::ShellNotConnected {
+                index: shell_index as u32,
+            });
+        }
+    }
+    problems
+}
+
+/// The co-edges of the shell's own faces, deduplicated in face order.
+fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
+    let mut result = Vec::new();
+    let Some(shell) = topo.parts().shells.get(shell_index) else {
+        return result;
+    };
+    for &face in &shell.faces {
+        let Some(face) = topo.face(face) else {
+            continue;
+        };
+        for &loop_id in &face.loops {
+            for &coedge in topo.loop_coedges(loop_id) {
+                if !result.contains(&coedge) {
+                    result.push(coedge);
                 }
             }
         }
     }
-    problems
+    result
+}
+
+/// Whether the shell is closed by its own faces: not empty, and every edge
+/// it uses has exactly two co-edges inside the shell. A partner living in
+/// another shell does not count towards the closure.
+#[must_use]
+pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
+    let coedges = shell_coedges(topo, shell_index);
+    if coedges.is_empty() {
+        return false;
+    }
+    let mut checked_edges: Vec<crate::ids::EdgeId> = Vec::new();
+    for &coedge in &coedges {
+        let Some(c) = topo.coedge(coedge) else {
+            continue;
+        };
+        if checked_edges.contains(&c.edge) {
+            continue;
+        }
+        checked_edges.push(c.edge);
+        let inside = coedges
+            .iter()
+            .filter(|&&other| topo.coedge(other).is_some_and(|o| o.edge == c.edge))
+            .count();
+        if inside != 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the faces of the shell form one connected sheet: every face is
+/// reachable from the first resolvable face across the shell's own edges.
+/// `true` when no face resolves (the dangling faces are reported elsewhere).
+#[must_use]
+pub fn shell_is_connected(topo: &Topology, shell_index: usize) -> bool {
+    use std::collections::BTreeMap;
+    let parts = topo.parts();
+    let Some(shell) = parts.shells.get(shell_index) else {
+        return true;
+    };
+    let Some(seed) = shell.faces.iter().copied().find(|f| topo.face(*f).is_some()) else {
+        return true;
+    };
+    // Faces adjacent across each edge of the shell.
+    let mut by_edge: BTreeMap<u32, Vec<crate::ids::FaceId>> = BTreeMap::new();
+    for &coedge in &shell_coedges(topo, shell_index) {
+        let Some(c) = topo.coedge(coedge) else {
+            continue;
+        };
+        if let Some(face) = topo.loop_(c.in_loop).map(|l| l.face) {
+            by_edge.entry(c.edge.index()).or_default().push(face);
+        }
+    }
+    let mut adjacency: BTreeMap<u32, Vec<crate::ids::FaceId>> = BTreeMap::new();
+    for faces in by_edge.values() {
+        for &f in faces {
+            for &g in faces {
+                if f != g {
+                    adjacency.entry(f.index()).or_default().push(g);
+                }
+            }
+        }
+    }
+    let mut seen = vec![false; parts.faces.len()];
+    let mut queue = vec![seed];
+    if let Ok(slot) = usize::try_from(seed.index()) {
+        seen[slot] = true;
+    }
+    while let Some(face) = queue.pop() {
+        if let Some(neighbors) = adjacency.get(&face.index()) {
+            for &neighbor in neighbors {
+                if let Ok(nslot) = usize::try_from(neighbor.index())
+                    && nslot < seen.len()
+                    && !seen[nslot]
+                {
+                    seen[nslot] = true;
+                    queue.push(neighbor);
+                }
+            }
+        }
+    }
+    shell.faces.iter().copied().all(|f| {
+        topo.face(f).is_none()
+            || usize::try_from(f.index()).is_ok_and(|slot| slot < seen.len() && seen[slot])
+    })
 }

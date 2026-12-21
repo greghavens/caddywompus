@@ -96,6 +96,106 @@ fn dangling_references_are_reported() {
 }
 
 #[test]
+fn cross_shell_edge_does_not_close_either_shell() {
+    // Two closed-marked shells using the same edge in opposite directions:
+    // each shell must be rejected by its own incidence, and the body must
+    // not be solid.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell_a = topo.add_shell(lump, true).unwrap();
+    let shell_b = topo.add_shell(lump, true).unwrap();
+
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+
+    let face_a = topo.add_face(unit_z_plane(), shell_a).unwrap();
+    let loop_a = topo.add_loop(face_a).unwrap();
+    topo.add_coedge(edge, loop_a, true).unwrap();
+    let face_b = topo.add_face(unit_z_plane(), shell_b).unwrap();
+    let loop_b = topo.add_loop(face_b).unwrap();
+    topo.add_coedge(edge, loop_b, false).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::SheetNotClosed {
+            index: shell_a.index()
+        }),
+        "{problems:?}"
+    );
+    assert!(
+        problems.contains(&TopologyError::SheetNotClosed {
+            index: shell_b.index()
+        }),
+        "{problems:?}"
+    );
+    assert!(
+        !topo.is_solid(body).unwrap(),
+        "a body whose shells are only closed by each other's co-edges is not solid"
+    );
+}
+
+#[test]
+fn empty_closed_shell_is_rejected() {
+    // An empty closed-marked shell bounds no volume.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::SheetNotClosed {
+            index: shell.index()
+        }),
+        "{problems:?}"
+    );
+    assert!(!topo.is_solid(body).unwrap());
+}
+
+#[test]
+fn disconnected_closed_shell_is_rejected() {
+    // Two components, each closed by its own doubled edge, sharing no edge:
+    // the shell is closed but not one connected sheet.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e1 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e2 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+
+    let face1 = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop1 = topo.add_loop(face1).unwrap();
+    topo.add_coedge(e1, loop1, true).unwrap();
+    topo.add_coedge(e1, loop1, false).unwrap();
+    let face2 = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop2 = topo.add_loop(face2).unwrap();
+    topo.add_coedge(e2, loop2, true).unwrap();
+    topo.add_coedge(e2, loop2, false).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::ShellNotConnected {
+            index: shell.index()
+        }),
+        "{problems:?}"
+    );
+    assert!(
+        !topo.is_solid(body).unwrap(),
+        "a disconnected shell is not a solid boundary"
+    );
+}
+
+#[test]
 fn hierarchy_references_are_checked_in_both_directions() {
     // Stored parts with: edge endpoints missing (no vertices at all), a loop
     // listing a nonexistent co-edge, a face listing its loop twice, a face
