@@ -93,8 +93,10 @@ macro_rules! segment_common {
                 self.end - self.start
             }
 
-            /// The segment as a degree-1 NURBS curve over `[0, 1]` (Fusion's
-            /// `asNurbsCurve`): knots `[0, 0, 1, 1]`, so it has the segment's parameterisation.
+            /// The segment as a degree-1 NURBS curve (Fusion's `asNurbsCurve`): knots
+            /// `[0, 0, L, L]` with `L` the segment length, so the NURBS curve spans `[0, L]`
+            /// while the segment spans `[0, 1]` (Fusion's line→NURBS constructor measures the
+            /// segment length into the knots).
             ///
             /// # Errors
             /// None for a valid segment.

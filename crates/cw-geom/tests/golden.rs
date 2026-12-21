@@ -10,7 +10,7 @@ use cw_geom::{
     SurfaceIntersection, SurfaceType, Torus,
 };
 use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
-use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_math::{Interval, Matrix4, Point2, Point3, Vector2, Vector3};
 
 fn p2(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -638,7 +638,14 @@ fn as_nurbs_curve_matches_the_curve() {
     for c in &curves3 {
         let n = c.as_nurbs_curve().unwrap();
         let (r, rn) = (c.parameter_range(), n.parameter_range());
-        assert!((r.start - rn.start).abs() < 1e-15 && (r.end - rn.end).abs() < 1e-15);
+        // The line's NURBS form spans the segment length rather than the segment's own
+        // `[0, 1]` (Fusion's line→NURBS constructor measures the length into the knots);
+        // every other curve keeps its own parameter range.
+        let expected = match c {
+            Curve3D::Line(l) => cw_math::Interval::new(0.0, l.length()),
+            _ => r,
+        };
+        assert!((expected.start - rn.start).abs() < 1e-15 && (expected.end - rn.end).abs() < 1e-15);
         assert!(
             c.point_at(r.start)
                 .unwrap()
@@ -678,4 +685,40 @@ fn as_nurbs_curve_matches_the_curve() {
             .unwrap();
         assert!((q.distance_to(Point2::ORIGIN) - 1.0).abs() < 1e-12);
     }
+}
+
+/// Fusion's line→NURBS constructor (`AcGeImpNurbCurve3d::AcGeImpNurbCurve3d(AcGeImpLinearEnt3d
+/// const&)`) measures the segment length into the knots: `[0, 0, L, L]`, degree 1, the two
+/// end points as control points — while the segment itself spans `[0, 1]`, a genuine Fusion
+/// asymmetry (probes: line2d (0, 0)→(1, 1) gives `[0, 0, √2, √2]`, line3d (0, 0, 0)→
+/// (1, 1, 1) gives `[0, 0, √3, √3]`).
+#[test]
+fn line_as_nurbs_curve_spans_the_segment_length() {
+    let l2 = Line2D::create(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();
+    let n2 = l2.as_nurbs_curve().unwrap();
+    assert_eq!(n2.degree(), 1);
+    assert!(!n2.is_rational());
+    assert_eq!(n2.knots(), [0.0, 0.0, 2.0f64.sqrt(), 2.0f64.sqrt()]);
+    assert_eq!(n2.parameter_range(), Interval::new(0.0, 2.0f64.sqrt()));
+    assert!(n2.point_at(0.0).unwrap().distance_to(Point2::ORIGIN) < 1e-12);
+    assert!(
+        n2.point_at(2.0f64.sqrt())
+            .unwrap()
+            .distance_to(Point2::new(1.0, 1.0))
+            < 1e-12
+    );
+    // The NURBS curve traces the segment at unit speed: half the length is the midpoint.
+    let mid = 0.5f64 * 2.0f64.sqrt();
+    assert!(n2.point_at(mid).unwrap().distance_to(Point2::new(0.5, 0.5)) < 1e-12);
+
+    let l3 = Line3D::create(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let n3 = l3.as_nurbs_curve().unwrap();
+    assert_eq!(n3.knots(), [0.0, 0.0, 3.0f64.sqrt(), 3.0f64.sqrt()]);
+    assert_eq!(n3.parameter_range(), Interval::new(0.0, 3.0f64.sqrt()));
+    assert!(
+        n3.point_at(3.0f64.sqrt())
+            .unwrap()
+            .distance_to(Point3::new(1.0, 1.0, 1.0))
+            < 1e-12
+    );
 }
