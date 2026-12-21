@@ -617,6 +617,20 @@ pub fn multiply_scalar(a: f64, b: f64) -> f64 {
     a * b
 }
 
+/// `MultiplyVector`: the component-wise product of the two vectors (item 5 reference
+/// maths; the registry gives the node no formula of its own).
+#[must_use]
+pub fn multiply_vector(a: Vector3D, b: Vector3D) -> Vector3D {
+    Vector3D::new(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+
+/// `MultiplyColor`: the component-wise product of the two RGBA colours (item 5
+/// reference maths).
+#[must_use]
+pub fn multiply_color(a: Color, b: Color) -> Color {
+    Color::new(a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a)
+}
+
 // ---------------------------------------------------------------- constants / combine / split ----------------------------------------------------------------
 
 /// `ConstantScalar` / `ConstantVector` / `ConstantColor`: the value property passes
@@ -941,6 +955,28 @@ mod tests {
             Color::new(1.0, 1.0, 0.0, 2.0)
         );
         assert_eq!(multiply_scalar(2.5, 4.0), 10.0);
+    }
+
+    #[test]
+    fn multiply_vector_and_color_are_componentwise() {
+        // MultiplyVector: component-wise product, no scaling.
+        assert_eq!(
+            multiply_vector(Vector3D::new(1.0, 2.0, 3.0), Vector3D::new(4.0, 0.5, -2.0)),
+            Vector3D::new(4.0, 1.0, -6.0)
+        );
+        // MultiplyColor: component-wise product over all four channels.
+        assert_eq!(
+            multiply_color(
+                Color::new(0.5, 1.0, 0.25, 1.0),
+                Color::new(2.0, 0.5, 4.0, 0.5)
+            ),
+            Color::new(1.0, 0.5, 1.0, 0.5)
+        );
+        // Zero annihilates component-wise.
+        assert_eq!(
+            multiply_vector(Vector3D::new(1.0, 2.0, 3.0), Vector3D::ZERO),
+            Vector3D::ZERO
+        );
     }
 
     #[test]
