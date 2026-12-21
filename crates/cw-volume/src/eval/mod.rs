@@ -1077,9 +1077,12 @@ mod tests {
             },
         );
         assert!(vor.is_finite());
-        // SmoothMinimum: a = 0, b = 1, type 0, tolerance 0.5, maximum 0.
-        let sm = smooth_minimum(0.0, 1.0, 0, 0.5, 0.0);
+        // SmoothMinimum: a = 0, b = 1, type 0, tolerance 2 (interior blend h = 0.75),
+        // maximum 0: r = 1 − 0.75 − 2·0.75·0.25 = −0.125.
+        let sm = smooth_minimum(0.0, 1.0, 0, 2.0, 0.0);
         assert!(sm < 0.0);
+        // With tolerance 0.5 over a 1-unit gap the blend saturates onto a: h = 1, r = a.
+        assert_eq!(smooth_minimum(0.0, 1.0, 0, 0.5, 0.0), 0.0);
         // SphereUVW: radius 0.5, center (0, 0, 0), inverse false, point (0.5, 0, 0).
         let su = sphere_uvw(Point3D::new(0.5, 0.0, 0.0), 0.5, Point3D::ORIGIN, false);
         assert!(su.x.is_finite());
