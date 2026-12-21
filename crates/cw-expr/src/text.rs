@@ -132,7 +132,8 @@ impl NumberTail {
     /// Records that `c` is appended to `expr`.
     fn push(&mut self, expr: &str, c: char) {
         if Self::in_run(c) {
-            let continues = !self.blanks_after && expr.chars().next_back().is_some_and(Self::in_run);
+            let continues =
+                !self.blanks_after && expr.chars().next_back().is_some_and(Self::in_run);
             if !continues {
                 self.run_start = expr.len();
             }
