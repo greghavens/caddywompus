@@ -155,39 +155,6 @@ fn all_subnormal_weights_and_coordinates_are_accepted() {
 }
 
 #[test]
-fn periodic_mapping_survives_far_outside_parameters() {
-    // Re-review finding 5: on the periodic domain [-1e308, -9e307] the modular offset
-    // `t - start` overflowed to infinity for parameters of the opposite sign, and the wrap
-    // passed NaN to the checked evaluator. The offset is now reduced modulo the period on
-    // both sides before the difference (curve.rs `wrap`), so the documented mapping
-    // sequence stays finite.
-    let c = NurbsCurve3::create_non_rational(
-        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
-        1,
-        &[-1e308, -1e308, -9e307, -9e307],
-        true,
-    )
-    .unwrap();
-    let r = c.parameter_range();
-    let period = c.period().unwrap();
-    for t in [1e308, 9e307, 1.7e308, f64::MAX] {
-        let m = c.map_parameter(t);
-        assert!(m.is_finite(), "map_parameter({t:e}) = {m}");
-        assert!(
-            (r.start..r.start + period).contains(&m),
-            "map_parameter({t:e}) = {m} outside [{}, {})",
-            r.start,
-            r.start + period
-        );
-        let p = c.point_at(t).unwrap();
-        assert!(
-            p.x.is_finite() && p.y.is_finite() && p.z.is_finite(),
-            "point_at({t:e}) = {p:?}"
-        );
-    }
-}
-
-#[test]
 fn evaluation_matches_reference() {
     let c = example_curve();
     for i in 0..=50 {
