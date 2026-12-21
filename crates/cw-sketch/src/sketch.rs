@@ -910,14 +910,16 @@ impl Sketch {
     /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2. For lines and arcs
     /// (open, non-spline curves) the result is 2 curves: the original, now ending at the
     /// split, and one newly created curve; both are returned (order is U-32). A closed curve
-    /// (circle) is not split: the collection is empty. Splines: neither returned curve is the
+    /// (circle, or an arc geometrically closed as a full turn) is not split: the collection is
+    /// empty. Splines: neither returned curve is the
     /// original — the original is removed and two new splines replace it; the crate builds no
     /// splines, so spline splits are a registered divergence (empty result).
     ///
     /// `createConstraints` adds the constraints that tie the two pieces together at the split
     /// (coincident, tangent or smooth — which kind is U-32); this crate adds a Coincident
     /// constraint. A split at an endpoint, off the curve, or at an unknown id is a registered
-    /// DT: endpoints and off-curve points are no-ops (empty result), unknown ids are errors.
+    /// DT: endpoints and off-curve points are no-ops (empty result) — an arc pick must lie on
+    /// the evaluated arc, not merely inside its angular range — unknown ids are errors.
     pub fn split(
         &mut self,
         curve_id: EntityId,
@@ -969,7 +971,16 @@ impl Sketch {
                 ))
             }
             CurveGeometry::Arc(arc) => {
-                // The split point must lie on the arc; split at its angle.
+                // A geometrically closed arc (full turn) is a closed curve: nothing is split
+                // (§7.2 closed-curve rule). Arc3D accepts a full turn — and the sweep creator
+                // can produce one with a 2π angle — so reject it before the angle arithmetic
+                // would split it as an open arc. Within the kernel tolerance of a whole turn
+                // the arc is indistinguishable from closed.
+                let tau = std::f64::consts::TAU;
+                if arc.sweep() >= tau - tol {
+                    return Ok(vec![]);
+                }
+                // The split point must lie on the evaluated arc; split at its angle.
                 let normal = arc.normal();
                 let reference = arc.reference_vector();
                 let b = normal.cross(reference);
@@ -979,6 +990,18 @@ impl Sketch {
                 let from_start = cw_geom::conventions::arc_sweep(arc.start_angle(), t);
                 if from_start > sweep + tol {
                     return Ok(vec![]); // not on the arc (registered)
+                }
+                // The angle test alone accepts points off the circle or off the arc's plane —
+                // (2,2,5) has an inside angle for a quarter unit arc — so also require the
+                // positional distance to the arc to be within the global point tolerance.
+                // Arc3D stores a unit, perpendicular frame, so the circle point at the pick's
+                // angle is centre + r(cos t · reference + sin t · normal × reference); the
+                // pick's out-of-plane component drops out of both dot products above.
+                let on_circle = arc.center()
+                    + reference * (arc.radius() * t.cos())
+                    + b * (arc.radius() * t.sin());
+                if on_circle.distance_to(split_point) > tol {
+                    return Ok(vec![]);
                 }
                 if from_start <= tol || sweep - from_start <= tol {
                     return Ok(vec![]); // endpoint: degenerate piece (DT registered)
@@ -2696,6 +2719,81 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn arc_split_requires_positional_ownership() {
+        let mut s = sketch();
+        // A quarter of the unit circle: start (1,0), CCW π/2.
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(PointArg::Raw(Point3::ORIGIN)),
+                Some(raw(1.0, 0.0)),
+                std::f64::consts::FRAC_PI_2,
+            )
+            .unwrap();
+        let before = s.entity_count();
+        // (2,2,5) lies inside the arc's angular range but not on the evaluated arc.
+        assert!(
+            s.split(arc, Point3::new(2.0, 2.0, 5.0), true)
+                .unwrap()
+                .is_empty()
+        );
+        // In-plane but off the circle: (2,2,0) has the same angle at radius 2√2.
+        assert!(
+            s.split(arc, Point3::new(2.0, 2.0, 0.0), true)
+                .unwrap()
+                .is_empty()
+        );
+        // On the circle's angle but off the arc's plane: 5 cm above (cos π/4, sin π/4, 0).
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            s.split(arc, Point3::new(k, k, 5.0), true)
+                .unwrap()
+                .is_empty()
+        );
+        // The rejected splits changed nothing.
+        assert_eq!(s.entity_count(), before);
+        assert!(s.constraints().is_empty());
+        // A pick on the evaluated arc still splits: two quarter arcs, each keeping the
+        // reference for its kept end — the original keeps centre and stored start, the new
+        // piece inherits the arc's end reference.
+        let old_refs = point_refs_of(&s, arc);
+        assert_eq!(old_refs.len(), 3);
+        let parts = s.split(arc, Point3::new(k, k, 0.0), true).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(point_refs_of(&s, parts[0]), old_refs[..2].to_vec());
+        assert_eq!(point_refs_of(&s, parts[1]), vec![old_refs[2]]);
+        let first = curve_arc(&s, parts[0]);
+        let second = curve_arc(&s, parts[1]);
+        assert!((first.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        assert!((second.sweep() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        assert!(second.start_point().is_equal_to(Point3::new(k, k, 0.0)));
+        assert!(second.end_point().is_equal_to(Point3::new(0.0, 1.0, 0.0)));
+        assert_point_refs_resolve(&s, &parts);
+    }
+
+    #[test]
+    fn arc_split_full_turn_is_a_no_op() {
+        let mut s = sketch();
+        // A 2π sweep produces a geometrically closed arc: Arc3D accepts a full turn.
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(PointArg::Raw(Point3::ORIGIN)),
+                Some(raw(1.0, 0.0)),
+                std::f64::consts::TAU,
+            )
+            .unwrap();
+        assert!((curve_arc(&s, arc).sweep() - std::f64::consts::TAU).abs() < 1e-12);
+        let before = s.entity_count();
+        // A closed curve is not split (§7.2): empty collection, nothing changed.
+        assert!(
+            s.split(arc, Point3::new(0.0, 1.0, 0.0), true)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(s.entity_count(), before);
+        assert!(s.constraints().is_empty());
     }
 
     #[test]
