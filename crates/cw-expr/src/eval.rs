@@ -1,5 +1,7 @@
 //! Tree-walking evaluator: the reference path, and the evaluator of text expressions.
 
+use std::borrow::Cow;
+
 use cw_units::{ComplexUnit, DisplaySettings, FormatOptions, format_value_in};
 
 use crate::ast::{Ast, BinOp, NodeId, NodeKind};
@@ -10,15 +12,16 @@ use crate::lexer::char_index;
 use crate::policy;
 use crate::vm::{self, Rounding, VariableValues};
 
-/// A value during tree evaluation.
+/// A value during tree evaluation. Text borrows from the expression or the variables where it
+/// can, so that comparing texts (`if(label == 'a'; 1; 2)`) does not allocate.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Val {
+pub(crate) enum Val<'a> {
     Num(f64),
     Bool(bool),
-    Text(String),
+    Text(Cow<'a, str>),
 }
 
-impl Val {
+impl Val<'_> {
     fn num(&self) -> f64 {
         match self {
             Val::Num(v) => *v,
@@ -53,7 +56,7 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
         )
     }
 
-    pub fn eval(&self, id: NodeId) -> Result<Val, ExprError> {
+    pub fn eval(&self, id: NodeId) -> Result<Val<'a>, ExprError> {
         let v = self.eval_inner(id)?;
         let v = match (self.ann[id as usize].wrap, v) {
             (Some(u), v) => Val::Num(v.num() * u.conversion_factor() + u.offset()),
@@ -69,10 +72,10 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
         Ok(v)
     }
 
-    fn text_of(&self, id: NodeId, v: Val) -> String {
+    fn text_of(&self, id: NodeId, v: Val<'a>) -> Cow<'a, str> {
         match v {
             Val::Text(s) => s,
-            Val::Bool(b) => if b { "true" } else { "false" }.to_owned(),
+            Val::Bool(b) => Cow::Borrowed(if b { "true" } else { "false" }),
             Val::Num(x) => {
                 let unit = match self.ann[id as usize].ty {
                     Ty::Num { unit, .. } => unit,
@@ -87,12 +90,12 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
                     self.settings.unwrap_or(&d),
                     &mut s,
                 );
-                s
+                Cow::Owned(s)
             }
         }
     }
 
-    fn eval_inner(&self, id: NodeId) -> Result<Val, ExprError> {
+    fn eval_inner(&self, id: NodeId) -> Result<Val<'a>, ExprError> {
         let ann = &self.ann[id as usize];
         Ok(match &self.ast.node(id).kind {
             NodeKind::Number {
@@ -103,11 +106,11 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             }
             NodeKind::Constant(c) => Val::Num(c.value()),
             NodeKind::Bool(b) => Val::Bool(*b),
-            NodeKind::Text(s) => Val::Text(s.to_string()),
+            NodeKind::Text(s) => Val::Text(Cow::Borrowed(s)),
             NodeKind::Name => match (ann.var, ann.unit_operand) {
                 (Some(v), _) => {
                     if ann.ty == Ty::Text {
-                        Val::Text(self.vars.text(v).unwrap_or_default().to_owned())
+                        Val::Text(Cow::Borrowed(self.vars.text(v).unwrap_or_default()))
                     } else {
                         Val::Num(self.vars.number(v))
                     }
@@ -132,13 +135,13 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
         op: BinOp,
         lhs: NodeId,
         rhs: NodeId,
-        l: Val,
-        r: Val,
-    ) -> Result<Val, ExprError> {
+        l: Val<'a>,
+        r: Val<'a>,
+    ) -> Result<Val<'a>, ExprError> {
         if self.ann[id as usize].ty == Ty::Text {
-            let mut s = self.text_of(lhs, l);
+            let mut s = self.text_of(lhs, l).into_owned();
             s.push_str(&self.text_of(rhs, r));
-            return Ok(Val::Text(s));
+            return Ok(Val::Text(Cow::Owned(s)));
         }
         match (op, &l, &r) {
             (BinOp::Eq, Val::Text(a), Val::Text(b)) => return Ok(Val::Bool(a == b)),
@@ -163,7 +166,7 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
         )
     }
 
-    fn call(&self, id: NodeId, func: Function) -> Result<Val, ExprError> {
+    fn call(&self, id: NodeId, func: Function) -> Result<Val<'a>, ExprError> {
         let args = self.ast.call_args(id);
         let num = |i: usize| -> Result<f64, ExprError> { Ok(self.eval(args[i])?.num()) };
         Ok(match func {
@@ -244,7 +247,7 @@ impl Expression {
         match self.result {
             crate::ResultType::Text => {
                 match Walker::new(self, vars, Some(settings)).eval(self.ast.root)? {
-                    Val::Text(s) => Ok(Value::Text(s)),
+                    Val::Text(s) => Ok(Value::Text(s.into_owned())),
                     _ => Err(ExprError::new(ErrorKind::UnitMismatch)),
                 }
             }

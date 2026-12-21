@@ -1160,6 +1160,10 @@ pub(crate) fn f1_of(f: Function) -> F1 {
 pub(crate) const INLINE_STACK: usize = 64;
 /// Stack size of typical expressions (cheaper to set up).
 const SMALL_STACK: usize = 8;
+/// Stack size of the deepest expression the parser accepts: the stack never holds more values
+/// than the syntax tree is high (a leaf pushes one value, an operator pops what its operands
+/// pushed but one), so every accepted expression evaluates without heap allocation.
+const DEEP_STACK: usize = policy::MAX_TREE_DEPTH as usize;
 
 impl Expression {
     /// Parses and compiles expression text.
@@ -1297,8 +1301,8 @@ impl Expression {
     }
 
     /// Evaluates a numeric or boolean expression to a value in internal units (booleans are 1
-    /// or 0). Does not allocate unless the expression is deeper than 64 stack slots or
-    /// contains text.
+    /// or 0). Does not allocate, unless text is concatenated or a number is formatted into
+    /// text.
     ///
     /// # Errors
     /// [`ErrorKind::UnitMismatch`] for a text result, [`ErrorKind::NonFiniteResult`] for an
@@ -1319,7 +1323,11 @@ impl Expression {
         } else if self.max_stack <= INLINE_STACK {
             let mut stack = [0.0f64; INLINE_STACK];
             vm::run(&self.code, vars, &mut stack)
+        } else if self.max_stack <= DEEP_STACK {
+            let mut stack = [0.0f64; DEEP_STACK];
+            vm::run(&self.code, vars, &mut stack)
         } else {
+            // Not reached: the stack depth is bounded by the tree height.
             let mut stack = vec![0.0f64; self.max_stack];
             vm::run(&self.code, vars, &mut stack)
         }
