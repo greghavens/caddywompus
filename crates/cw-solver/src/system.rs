@@ -185,6 +185,10 @@ impl VcssSystem {
 
     /// `deleteRBody`: removes a body and every constraint that touches it, then renumbers
     /// the body indices of the surviving constraints so they still address the right bodies.
+    ///
+    /// F6: handle geometry metadata is rebuilt from the remapped constraint (never left
+    /// pointing at the deleted body), and the cached body-index collections (`groups`) are
+    /// remapped in the same operation; a group left empty is dropped with it.
     pub fn delete_rbody(&mut self, body: usize) -> Result<(), VcssError> {
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
@@ -194,23 +198,42 @@ impl VcssSystem {
         self.bodies.remove(body);
         self.radii.remove(body);
         // Constraint geom indices refer to bodies by index, so removing one shifts every
-        // index above it down by one — remap the surviving constraints and their handles.
+        // index above it down by one — remap the surviving constraints, then rebuild the
+        // handle metadata from the remapped constraint so it can never reference the
+        // deleted body.
         for (h, c) in &mut self.constraints {
             remap_body_indices(c, body, |i| if i > body { i - 1 } else { i });
-            if h.geom1.is_some_and(|g| g > body) {
-                h.geom1 = Some(h.geom1.unwrap() - 1);
-            }
-            if h.geom2.is_some_and(|g| g > body) {
-                h.geom2 = Some(h.geom2.unwrap() - 1);
-            }
+            let g = c.geom();
+            h.geom1 = g.geom1;
+            h.geom2 = g.geom2;
         }
+        for group in &mut self.groups {
+            group.retain(|&i| i != body);
+            group.iter_mut().filter(|&&mut i| i > body).for_each(|i| *i -= 1);
+        }
+        self.groups.retain(|g| !g.is_empty());
         Ok(())
     }
 
     // ------------------------------------------------------------- constraints
 
     /// `create2d*` family entry: adds a constraint, returns its handle.
-    pub fn add_constraint(&mut self, c: Constraint2D) -> ConHandle {
+    ///
+    /// F6: operands are validated at insertion — a missing geometry-pair operand or an
+    /// out-of-range body index would otherwise panic residual evaluation later. The error
+    /// variant is `InvalidHandle`.
+    pub fn add_constraint(&mut self, c: Constraint2D) -> Result<ConHandle, VcssError> {
+        let n = self.bodies.len();
+        // Every body the constraint evaluates against must exist.
+        if !c.bodies().iter().all(|&i| i < n) {
+            return Err(VcssError::InvalidHandle);
+        }
+        // Every variant except DistPtLn evaluates its geometry pair, so both entries must
+        // be present (DistPtLn evaluates its explicit body fields, which the range check
+        // above covers; its stored pair is metadata).
+        if !matches!(c, Constraint2D::DistPtLn { .. }) && !c.pair_operands_present() {
+            return Err(VcssError::InvalidHandle);
+        }
         let id = self.next_handle;
         self.next_handle += 1;
         let g = c.geom();
@@ -226,7 +249,7 @@ impl VcssSystem {
             geom2: g.geom2,
         };
         self.constraints.push((h.clone(), c));
-        h
+        Ok(h)
     }
 
     /// `deleteConstraint`.
@@ -1225,6 +1248,12 @@ impl VcssSystem {
         Ok(())
     }
 
+    /// The body indices of a group.
+    #[must_use]
+    pub fn group_bodies(&self, id: usize) -> Option<&[usize]> {
+        self.groups.get(id).map(Vec::as_slice)
+    }
+
     /// `setTol` / `linTol` / `angTol`.
     pub fn set_tol(&mut self, lin: f64, ang: f64) {
         self.tol.set_tol(lin, ang);
@@ -1606,7 +1635,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         let report = s.solve().unwrap();
         assert!(report.converged);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
@@ -1625,7 +1654,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         s.solve().unwrap();
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         // The mate coincides the two bodies; where they meet depends on the solver's
@@ -1650,7 +1679,7 @@ mod tests {
             value: 2.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         s.solve().unwrap();
         let b0 = s.body(0).unwrap();
         assert_eq!((b0.x, b0.y), (1.0, 1.0));
@@ -1674,7 +1703,7 @@ mod tests {
             value: -5.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         assert!(s.min_movement_solve(0.0002, true));
     }
 
@@ -1688,7 +1717,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         s.drag(1, (7.0, 7.0, 0.0)).unwrap();
         let b1 = s.body(1).unwrap();
         assert_eq!((b1.x, b1.y), (7.0, 7.0));
@@ -1718,7 +1747,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         let report = s.solve1body(1).unwrap();
         assert!(report.converged);
         let b1 = s.body(1).unwrap();
@@ -1757,7 +1786,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         assert!(u.solve().is_err());
     }
 
@@ -1779,7 +1808,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         assert!(s.drag(1, (7.0, 7.0, 0.0)).is_err());
         assert!(!s.body(1).unwrap().externally_positioned);
     }
@@ -1796,7 +1825,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         s.drag(1, (7.0, 7.0, 0.0)).unwrap();
         assert!(
             s.changed_geometries().contains(&1),
@@ -1831,7 +1860,7 @@ mod tests {
                     value,
                     signed: false,
                     dir: Local::pt(1.0, 0.0),
-                });
+                }).unwrap();
             }
             // Pin body 2 in place; bodies 0 and 1 absorb the constraint error.
             s.prioritized_drag(2, (10.0, 10.0, 0.0)).unwrap();
@@ -1882,7 +1911,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         assert!(!s.is_fully_constrained());
         s.add_constraint(Constraint2D::AngleVecVec {
             geom: GeomPair {
@@ -1892,7 +1921,7 @@ mod tests {
             dir1: Local::pt(1.0, 0.0),
             dir2: Local::pt(1.0, 0.0),
             value: 0.0,
-        });
+        }).unwrap();
         assert!(s.is_fully_constrained());
     }
 
@@ -1916,7 +1945,7 @@ mod tests {
             dir1: Local::pt(1.0, 0.0),
             dir2: Local::pt(1.0, 0.0),
             value,
-        });
+        }).unwrap();
         assert!(s.is_constraint_met());
         let before = s.body(1).unwrap().angle;
         s.solve().unwrap();
@@ -1941,7 +1970,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         let groups = s.form_rigid_set();
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| g == &vec![0, 1]));
@@ -1958,7 +1987,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         s.delete_rbody(0).unwrap();
         assert!(s.handle(h.id).is_none());
         assert_eq!(s.bodies.len(), 1);
@@ -1983,7 +2012,7 @@ mod tests {
             value: 1.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         s.delete_rbody(0).unwrap();
         assert_eq!(s.bodies.len(), 2);
         let hc = s.handle(h.id).unwrap();
@@ -2014,7 +2043,7 @@ mod tests {
             line1: Local::pt(0.0, 0.0),
             line2: Local::pt(1.0, 0.0),
         };
-        let h = s.add_constraint(c);
+        let h = s.add_constraint(c).unwrap();
         s.delete_rbody(0).unwrap();
         assert_eq!(s.constraints.len(), 1);
         // After the shift the point is on body 1 and the line spans bodies 0 and 1.
@@ -2028,6 +2057,131 @@ mod tests {
         assert!(s.constraints[0].1.bodies().contains(&0));
         assert!(s.constraints[0].1.bodies().contains(&1));
         assert!(!s.constraints[0].1.bodies().contains(&2));
+    }
+
+    #[test]
+    fn add_constraint_rejects_missing_or_out_of_range_operands() {
+        // F6: insertion validates operands — a missing geometry pair or an out-of-range
+        // body index would panic residual evaluation later.
+        let mut s = two_bodies();
+        let out_of_range = s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(7),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 1.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap_err();
+        assert!(matches!(out_of_range, VcssError::InvalidHandle));
+        let missing_pair = s
+            .add_constraint(Constraint2D::AngleVecVec {
+                geom: GeomPair {
+                    geom1: None,
+                    geom2: Some(1),
+                },
+                dir1: Local::pt(1.0, 0.0),
+                dir2: Local::pt(1.0, 0.0),
+                value: 0.0,
+            })
+            .unwrap_err();
+        assert!(matches!(missing_pair, VcssError::InvalidHandle));
+        let out_of_range_field = s
+            .add_constraint(Constraint2D::DistPtLn {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                point: Local::pt(0.0, 0.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 9,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 1.0,
+            })
+            .unwrap_err();
+        assert!(matches!(out_of_range_field, VcssError::InvalidHandle));
+        // A valid constraint is still accepted, and a DistPtLn whose stored pair is
+        // metadata (unused by evaluation) passes on its explicit fields alone.
+        assert!(s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 1.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .is_ok());
+        assert!(s
+            .add_constraint(Constraint2D::DistPtLn {
+                geom: GeomPair {
+                    geom1: None,
+                    geom2: None,
+                },
+                point: Local::pt(0.0, 0.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 1.0,
+            })
+            .is_ok());
+        assert_eq!(s.constraints.len(), 2);
+    }
+
+    #[test]
+    fn delete_rbody_rebuilds_handle_metadata_and_updates_groups() {
+        // F6: a DistPtLn whose stored geometry pair references the deleted body while its
+        // explicit operands survive must keep its constraint but never keep stale handle
+        // metadata; the cached body-index collections are remapped in the same operation.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(2, 2.0, 0.0, 0.0)); // deleted
+        let h = s
+            .add_constraint(Constraint2D::DistPtLn {
+                geom: GeomPair {
+                    geom1: Some(2),
+                    geom2: None,
+                },
+                point: Local::pt(0.0, 0.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 1.0,
+            })
+            .unwrap();
+        let gid = s.create_group(vec![0, 1, 2]);
+        let empty_gid = s.create_group(vec![2]);
+        s.delete_rbody(2).unwrap();
+        // The constraint survives (its evaluated bodies do not include the deletion)...
+        assert_eq!(s.constraints.len(), 1);
+        // ...and the handle metadata is rebuilt from the remapped constraint: the stored
+        // pair entry that referenced the deleted body is gone, never stale.
+        let hc = s.handle(h.id).unwrap();
+        assert_eq!(hc.geom1, None);
+        assert_eq!(hc.geom2, None);
+        // The groups cache was updated in the same operation.
+        assert_eq!(s.group_bodies(gid), Some([0, 1].as_slice()));
+        assert_eq!(s.group_bodies(empty_gid), None);
+        // The surviving constraint still evaluates without panicking.
+        let mut rows = Vec::new();
+        let c = &s.constraints[0].1;
+        let pose = crate::constraints::pose_fn(&s.bodies, &s.radii);
+        c.residuals(0, pose, &mut rows);
+        assert!(rows.iter().all(|r| r.is_finite()));
     }
 
     #[test]
@@ -2047,7 +2201,7 @@ mod tests {
             value: 2.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         // Snapshot body 1, then move it: it counts as changed.
         s.body_mut(1).unwrap().cache_body_state();
         s.body_mut(1).unwrap().set_transform(9.0, 0.0, 0.0);
@@ -2090,7 +2244,7 @@ mod tests {
             value: 5.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         s.change_value(h.id, 8.0).unwrap();
         s.solve().unwrap();
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
@@ -2113,7 +2267,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         s.set_handle_active(h.id, false).unwrap();
         let before = (
             s.body(0).unwrap().x,
@@ -2166,7 +2320,7 @@ mod tests {
         let mut s = VcssSystem::new();
         s.add_body(grounded(0, 0.0));
         s.add_body(grounded(1, 3.0));
-        s.add_constraint(dist(10.0));
+        s.add_constraint(dist(10.0)).unwrap();
         assert!(
             s.solve().is_err(),
             "unsatisfied zero-DOF system reported success"
@@ -2175,7 +2329,7 @@ mod tests {
         let mut ok = VcssSystem::new();
         ok.add_body(grounded(0, 0.0));
         ok.add_body(grounded(1, 3.0));
-        ok.add_constraint(dist(3.0));
+        ok.add_constraint(dist(3.0)).unwrap();
         ok.solve().unwrap();
         assert!(ok.is_constraint_met());
     }
@@ -2193,7 +2347,7 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        });
+        }).unwrap();
         // `f64::max` skips NaN, so a plain fold reported 0.0 and "converged"; the
         // NaN-propagating maximum must reject the invalid geometry.
         assert!(s.solve().is_err(), "NaN residual reported as convergence");
@@ -2246,8 +2400,8 @@ mod tests {
             signed: false,
             dir: Local::pt(1.0, 0.0),
         };
-        s.add_constraint(c.clone());
-        s.add_constraint(c);
+        s.add_constraint(c.clone()).unwrap();
+        s.add_constraint(c).unwrap();
         s.solve().unwrap();
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);

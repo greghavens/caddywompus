@@ -133,6 +133,20 @@ impl Constraint2D {
         }
     }
 
+    /// Whether the geometry-pair operands the constraint evaluates against are present.
+    /// `DistPtLn` evaluates its explicit body fields (always present); every other variant
+    /// evaluates its `geom` pair, so both entries must be set.
+    #[must_use]
+    pub fn pair_operands_present(&self) -> bool {
+        match self {
+            Self::DistPtLn { .. } => true,
+            other => {
+                let g = other.geom();
+                g.geom1.is_some() && g.geom2.is_some()
+            }
+        }
+    }
+
     /// Number of residual rows.
     #[must_use]
     pub fn rows(&self) -> usize {
@@ -193,6 +207,15 @@ impl Constraint2D {
         F: Fn(usize) -> (f64, f64, f64, f64),
     {
         out.resize(row_offset + self.rows(), 0.0);
+        // F6: a missing geometry operand poisons every row with NaN (which the solver's
+        // NaN-propagating residual scan turns into a failed solve) instead of panicking on
+        // an unwrap. Insertion-time validation keeps well-formed systems off this path;
+        // only a directly constructed constraint can reach it. Body indices must be valid
+        // for the pose closure — the same contract insertion validation enforces.
+        if !self.pair_operands_present() {
+            out[row_offset..row_offset + self.rows()].fill(f64::NAN);
+            return;
+        }
         let pt = |body: usize, l: Local| {
             let (x, y, a, _) = pose(body);
             let (cos, sin) = (a.cos(), a.sin());
@@ -539,5 +562,39 @@ mod tests {
         c.residuals(0, pose_fn(&bs, &[0.0; 3]), &mut out);
         assert!(out[0].abs() < 1e-12); // midpoint (0, 0) on the line
         assert!((out[1] - 2.0).abs() < 1e-12); // segment (2, 0) projected on (1, 0)
+    }
+
+    #[test]
+    fn residuals_poison_rows_on_missing_operands() {
+        // F6: a directly constructed constraint with a missing geometry operand degrades
+        // to NaN rows (a failed solve) instead of panicking on an unwrap.
+        let bs = bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: None,
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut out = Vec::new();
+        c.residuals(0, pose_fn(&bs, &radii()), &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is_nan());
+        // A two-row variant poisons both rows.
+        let m = Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: None,
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        };
+        let mut out = Vec::new();
+        m.residuals(0, pose_fn(&bs, &radii()), &mut out);
+        assert!(out.iter().all(|r| r.is_nan()));
     }
 }
