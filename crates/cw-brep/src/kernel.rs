@@ -3107,6 +3107,10 @@ fn loop_cut_lines(face: &OperandFace) -> Vec<(Point3, Vector3)> {
 /// oriented loop. Imprint splits the face and removes nothing, so no holes
 /// arise; only the counter-clockwise (bounded) cycles are cells — the
 /// clockwise cycles are the unbounded face traced over the same vertices.
+/// A cut line coinciding with the face's boundary clips to a segment partly
+/// outside it, and the walk can trace degenerate cycles over those stubs:
+/// cycles without an interior point are not regions of the face and are
+/// dropped, never cells.
 fn imprint_face(
     face: &OperandFace,
     cuts: &[(Point3, Vector3)],
@@ -3119,9 +3123,7 @@ fn imprint_face(
         }
         let pts2: Vec<(f64, f64)> = cycle.iter().map(|&i| arr.verts[i]).collect();
         let Some(rep) = interior_rep(&pts2) else {
-            return Err(BRepError::internal(
-                "imprint engine: cell without an interior point",
-            ));
+            continue; // a degenerate cycle over the stubs: not a cell
         };
         if !face.contains2d(rep) {
             continue; // a cell between the face's boundary and the cuts
