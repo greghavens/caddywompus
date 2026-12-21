@@ -47,6 +47,79 @@ pub fn zstd_version() -> &'static str {
 /// The frame magic number (RFC 8878 section 3.1.1).
 const ZSTD_MAGIC: u32 = 0xFD2FB528;
 
+/// The first of the sixteen skippable frame magic numbers (RFC 8878 section 3.1.2);
+/// the variants run from this value up to `ZSTD_MAGIC_SKIPPABLE_START + 15`.
+const ZSTD_MAGIC_SKIPPABLE_START: u32 = 0x184D2A50;
+
+/// The mask isolating the four variant bits of a skippable frame magic number.
+const ZSTD_MAGIC_SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
+
+/// The length of a skippable frame's header: the magic number followed by the
+/// little-endian content length (RFC 8878 section 3.1.2).
+const ZSTD_SKIPPABLE_HEADER: usize = 8;
+
+/// Classify the frame boundary at `inp.pos`, scanning past skippable frames, and
+/// check the window every real frame declares before the decoder reads it.
+///
+/// Returns `false` when skippable frames have run to the end of the input, leaving
+/// no frame to decode; `true` when the decoder should continue at `inp.pos`. A
+/// truncated frame header, a skippable frame without its full content, or empty
+/// input at the very start is left for the decoder to classify: it reports the
+/// stall itself.
+fn check_frame_boundary(input: &[u8], inp: &mut InBuffer<'_>) -> Result<bool> {
+    loop {
+        let rest = &input[inp.pos..];
+        if rest.is_empty() {
+            // Reached only by skipping skippable frames; empty input at the very
+            // start falls through so the decoder reports the stream ending early.
+            return Ok(inp.pos == 0);
+        }
+        let magic = if rest.len() >= 4 {
+            u32::from_le_bytes(rest[..4].try_into().unwrap())
+        } else {
+            // Fewer than four bytes start no frame: after a completed frame that
+            // is data following the frame; at the start it is a truncated stream,
+            // left for the decoder's stall detection to report.
+            if inp.pos == 0 {
+                return Ok(true);
+            }
+            return Err(ZipError::Corrupt("data after the end of the zstd frame"));
+        };
+        if magic == ZSTD_MAGIC {
+            // Check the window declared by the frame header before the decoder
+            // reads it: the library's single-pass shortcut allocates it without
+            // consulting the context's cap, so a frame declaring a window above
+            // the bound would otherwise be accepted here and rejected on the
+            // chunked path.
+            if let Some(window) = frame_window_size(rest)?
+                && window > 1u64 << ZSTD_WINDOW_LOG_MAX
+            {
+                return Err(ZipError::Corrupt("invalid zstd data"));
+            }
+            return Ok(true);
+        }
+        if magic & ZSTD_MAGIC_SKIPPABLE_MASK == ZSTD_MAGIC_SKIPPABLE_START {
+            // A skippable frame is eight header bytes plus its declared content;
+            // scan past it so the frame that follows gets the same check. A
+            // truncated skippable frame is left for the decoder to stall on.
+            if rest.len() >= ZSTD_SKIPPABLE_HEADER {
+                let content = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
+                if content <= rest.len() - ZSTD_SKIPPABLE_HEADER {
+                    inp.pos += ZSTD_SKIPPABLE_HEADER + content;
+                    continue;
+                }
+            }
+            return Ok(true);
+        }
+        // Unknown magic: after a completed frame this is data following the frame;
+        // at the very start of the input the decoder classifies it.
+        if inp.pos == 0 {
+            return Ok(true);
+        }
+        return Err(ZipError::Corrupt("data after the end of the zstd frame"));
+    }
+}
+
 /// The window size declared by the frame header at the start of `rest`, or `None` when
 /// `rest` does not start with a complete zstd frame header: a non-zstd magic, a skippable
 /// frame, or a truncated header is left for the decoder to classify.
@@ -309,9 +382,10 @@ impl ZstdInflater {
         Self { dctx }
     }
 
-    /// Decompress the zstd frame `input`, which must expand to exactly `expected_len` bytes and
-    /// end exactly at the end of `input`, and append the result to `out`. On error `out` is left
-    /// as it was.
+    /// Decompress the zstd stream `input` — one or more concatenated frames, with any
+    /// skippable frames scanned past — which must expand to exactly `expected_len` bytes
+    /// and end exactly at the end of `input`, and append the result to `out`. On error `out`
+    /// is left as it was.
     ///
     /// `expected_len` may come from an untrusted header: the output buffer starts with a
     /// small reservation and grows geometrically as the stream produces, so a forged size
@@ -321,7 +395,7 @@ impl ZstdInflater {
     /// # Errors
     ///
     /// [`ZipError::Corrupt`] for malformed or truncated data or data after the end of the
-    /// frame, [`ZipError::SizeMismatch`] when the frame expands to a different length.
+    /// frame, [`ZipError::SizeMismatch`] when the frames expand to a different length.
     pub fn inflate_into(
         &mut self,
         input: &[u8],
@@ -346,21 +420,29 @@ impl ZstdInflater {
         self.dctx
             .init()
             .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
-        // Check the window declared by the frame header before the first decode step: the
-        // library's single-pass shortcut allocates it without consulting the context's
-        // cap, so a frame declaring a window above the bound would otherwise be accepted
-        // here and rejected on the chunked path.
-        if let Some(window) = frame_window_size(input)?
-            && window > 1u64 << ZSTD_WINDOW_LOG_MAX
-        {
-            return Err(ZipError::Corrupt("invalid zstd data"));
-        }
         // Start from a small reservation and let the loop below grow geometrically: a
         // forged `expected_len` must not drive a large allocation before the data it
         // describes has even been read.
         out.reserve(INITIAL_RESERVE);
         let mut inp = InBuffer::around(input);
+        // libzstd concatenates frames natively and skips skippable frames, so the
+        // member may hold more than one frame: classify the boundary before the
+        // first frame (whose check cannot end the input, empty input included) and
+        // again after every completed frame.
+        let mut decoding = check_frame_boundary(input, &mut inp)?;
         loop {
+            if !decoding {
+                // Skippable frames ran to the end of the input without a frame
+                // following: whatever the frames produced must fill the member.
+                let produced = out.len() - start;
+                if produced != expected_len {
+                    return Err(ZipError::SizeMismatch {
+                        expected: expected_len as u64,
+                        actual: produced as u64,
+                    });
+                }
+                return Ok(());
+            }
             let (before_in, before_out) = (inp.pos, out.len());
             let pos = out.len();
             // A return of 0 means the frame ended; anything else is a hint for the next call.
@@ -378,16 +460,14 @@ impl ZstdInflater {
                 });
             }
             if hint == 0 {
-                if produced != expected_len {
-                    return Err(ZipError::SizeMismatch {
-                        expected: expected_len as u64,
-                        actual: produced as u64,
-                    });
-                }
-                if inp.pos != input.len() {
-                    return Err(ZipError::Corrupt("data after the end of the zstd frame"));
-                }
-                return Ok(());
+                decoding = if inp.pos == input.len() {
+                    false
+                } else {
+                    // The frame ended with input left: it must start the next frame
+                    // or a skippable one.
+                    check_frame_boundary(input, &mut inp)?
+                };
+                continue;
             }
             if out.len() == out.capacity() {
                 // Grow geometrically, but never past one byte more than the recorded size.

@@ -6,7 +6,8 @@ use std::io::{self, BufRead, Read};
 use std::sync::OnceLock;
 
 use flate2::bufread::DeflateDecoder;
-use zstd::stream::read::Decoder;
+use zstd::stream::{raw, zio};
+use zstd::zstd_safe::DParameter;
 
 use crate::deflate::Inflater;
 use crate::error::{Result, ZipError};
@@ -16,7 +17,7 @@ use crate::format::{
     LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method, ZIP64_LOCATOR_LEN,
     ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
 };
-use crate::zstd::{CountRead, ZstdInflater};
+use crate::zstd::{CountRead, ZSTD_WINDOW_LOG_MAX, ZstdInflater};
 
 /// One central directory entry, borrowing its name, extra field and comment from the archive.
 ///
@@ -597,10 +598,10 @@ fn check_crc(entry: &Entry<'_>, data: &[u8]) -> Result<()> {
 enum Source<R: BufRead> {
     Stored(R),
     Deflated(DeflateDecoder<R>),
-    Zstd(Decoder<'static, CountRead<R>>),
+    Zstd(zio::Reader<CountRead<R>, raw::Decoder<'static>>),
 }
 
-// `Decoder` does not implement Debug, so the variants are named without their contents.
+// `zio::Reader` does not implement Debug, so the variants are named without their contents.
 impl<R: BufRead> std::fmt::Debug for Source<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -632,16 +633,18 @@ impl<R: BufRead> EntryReader<R> {
         let source = match method {
             Method::Stored => Source::Stored(raw),
             Method::Deflated => Source::Deflated(DeflateDecoder::new(raw)),
-            // `with_buffer` adds no buffering of its own, so the raw reader (a slice or a
-            // `Take<BufReader>` from the seek path) is already the buffer. Its internal decode
-            // context uses libzstd's default window limit, the same bound as the whole-member
-            // inflater; a frame declaring a larger window is rejected before any window is
-            // allocated.
-            Method::Zstd => Source::Zstd(
-                Decoder::with_buffer(CountRead::new(raw))
-                    .map_err(ZipError::Io)?
-                    .single_frame(),
-            ),
+            // The raw reader (a slice or a `Take<BufReader>` from the seek path) is
+            // already the decoder's buffer. The decode context carries the same window
+            // cap as the whole-member inflater, and no `single_frame` limit: libzstd's own
+            // frame concatenation and skippable-frame skipping apply, as they do on the
+            // whole-member path.
+            Method::Zstd => {
+                let mut operation = raw::Decoder::with_dictionary(&[]).map_err(ZipError::Io)?;
+                operation
+                    .set_parameter(DParameter::WindowLogMax(ZSTD_WINDOW_LOG_MAX))
+                    .map_err(ZipError::Io)?;
+                Source::Zstd(zio::Reader::new(CountRead::new(raw), operation))
+            }
         };
         Ok(Self {
             source,
@@ -679,10 +682,11 @@ impl<R: BufRead> EntryReader<R> {
             return Err(ZipError::Corrupt("deflate stream does not fill the member").into());
         }
         if let Source::Zstd(r) = &self.source
-            && r.get_ref().consumed != self.compressed_size
+            && r.reader().consumed != self.compressed_size
         {
-            // The single-frame decoder stopped at the end of its frame: the recorded size
-            // runs past the end of the data, or data follows the frame inside the member.
+            // The decoder read the member to its end without an error, so a mismatch
+            // means the recorded compressed size disagrees with the bytes the member
+            // holds — for instance a size running past the end of the data.
             return Err(ZipError::Corrupt("zstd stream does not fill the member").into());
         }
         let actual = self.hasher.clone().finalize();
