@@ -19,7 +19,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// Item 1. Record groups split by size only: 256 KiB boundaries, no record counting.
 ///
-/// Compare against: a mapping layer that splits at record boundaries instead; the design's
+/// Compare against: a mapping layer that splits at record boundaries instead; the
 /// "or N records" alternative.
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -95,9 +95,11 @@ fn commit_count_is_not_enforced() {
     c.set_section("index/main", b"x").unwrap();
     c.save("one").unwrap();
     let bytes = c.bytes().to_vec();
-    // Corrupt only the count field (offset 29: magic 5 + 4 + 4 + 8 + 8 = 29).
+    // Corrupt only the count field: header magic 5 + version 4 + header size 4 +
+    // arena start 8 = 21, so the commit hint is bytes 21..29 and the count is bytes
+    // 29..33. Byte 29 is the count's low byte.
     let mut bad = bytes.clone();
-    bad[21] = 0xFF;
+    bad[29] = 0xFF;
     let bad_path = scratch("commit_count_bad.c3d");
     fs::write(&bad_path, &bad).unwrap();
     let reopened = Container::open(&bad_path).unwrap();
@@ -106,18 +108,21 @@ fn commit_count_is_not_enforced() {
     let _ = fs::remove_file(&bad_path);
 }
 
-/// Item 6. No advisory lock is taken by open or save.
+/// Item 6. One writer per file, enforced by an advisory lock taken at open.
 ///
-/// Compare against: a file lock that would serialise concurrent writers.
+/// Compare against: a file with no lock, where concurrent writers interleave arena
+/// appends and the torn-tail truncation recovers only the common crash cases.
 #[test]
 #[ignore = "needs differential confirmation"]
-fn no_lock_is_taken() {
+fn writer_lock_is_taken() {
     let path = scratch("no_lock.c3d");
     let _ = fs::remove_file(&path);
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/main", b"x").unwrap();
     c.save("one").unwrap();
-    // A second handle opens the same file while the first is alive: no lock error.
+    // A second handle on the same path is refused while the first is alive.
+    assert!(matches!(Container::open(&path), Err(cw_c3d::Error::Locked)));
+    drop(c);
     let second = Container::open(&path).unwrap();
     assert!(second.versions().is_ok());
     drop(second);
@@ -141,6 +146,7 @@ fn blob_refs_are_at_least_once() {
     c.reference_blob("blob/body").unwrap();
     assert!(c.save("dup ref").is_ok());
     // An unreferenced blob is rejected.
+    drop(c);
     let mut c2 = Container::open(&path).unwrap();
     c2.set_section("blob/orphan", b"orphan").unwrap();
     assert!(matches!(
@@ -194,9 +200,11 @@ fn empty_section_has_no_chunks() {
     let _ = fs::remove_file(&path);
 }
 
-/// Item 10. Restore appends a re-point commit without rewriting arena bytes.
+/// Item 10. Restore re-points by copying the target's exact references, not by
+/// re-chunking.
 ///
-/// Compare against: a restore that copies chunk references verbatim (no re-chunking).
+/// Compare against: a restore that re-chunks the content (same hashes, possibly
+/// different arena placement).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn restore_appends_without_rewriting() {
@@ -205,13 +213,18 @@ fn restore_appends_without_rewriting() {
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/main", b"original").unwrap();
     c.save("v1").unwrap();
-    let len_after_v1 = c.file_len();
     c.set_section("index/main", b"changed").unwrap();
     c.save("v2").unwrap();
+    let len_before_restore = c.file_len();
     let restored = c.restore(1).unwrap();
     assert_eq!(restored.flags & COMMIT_FLAG_RESTORED, COMMIT_FLAG_RESTORED);
-    // The arena grew only by the new commit record: no chunk bytes were rewritten.
-    assert!(c.file_len() > len_after_v1);
+    // The arena grew only by the new commit record: the restored commit starts exactly
+    // where the file ended before the restore, and points at the target's references.
+    assert_eq!(restored.offset, len_before_restore);
+    assert_eq!(
+        restored.sections["index/main"].refs,
+        c.commit_at(1).unwrap().sections["index/main"].refs
+    );
     assert_eq!(
         c.read_section(&restored, "index/main").unwrap(),
         b"original".to_vec()
