@@ -10,7 +10,10 @@
 //! is false, `transform` refuses a body whose `isTransient` is false, and `deleteFaces`
 //! has no such guard at this layer.
 
-use crate::body::{BRepBody, BRepEntity};
+use cw_math::Matrix4;
+use cw_topology::FaceId;
+
+use crate::body::{BRepBody, BRepEntity, FaceRef};
 use crate::error::BRepError;
 use crate::kernel;
 
@@ -52,10 +55,104 @@ impl TemporaryBRepManager {
             BRepEntity::Edge(body, edge) => kernel::copy_edge_entity(body, edge),
         }
     }
+
+    /// `transform(body, transform)` (§8): applies the 4×4 homogeneous transform to the
+    /// body's geometry, in place. Scale, reflection and shear succeed (the layer makes no
+    /// rigidity check); the identity matrix is skipped. The extent follows the transformed
+    /// vertices.
+    ///
+    /// # Errors
+    /// A validation failure for `body` (code 3) when the body is null or its `isTransient`
+    /// flag is false; a validation failure for `transform` (code 3) when the matrix is
+    /// null. A geometry rejection of the matrix (a NURBS curve or surface with a non-finite
+    /// matrix) leaves the body unchanged.
+    pub fn transform(
+        &self,
+        body: Option<&mut BRepBody>,
+        transform: Option<Matrix4>,
+    ) -> Result<bool, BRepError> {
+        let Some(body) = body else {
+            return Err(BRepError::validation("body"));
+        };
+        if !body.is_transient() {
+            return Err(BRepError::validation("body"));
+        }
+        let Some(matrix) = transform else {
+            return Err(BRepError::validation("transform"));
+        };
+        kernel::transform_body(body, &matrix)?;
+        Ok(true)
+    }
+
+    /// `deleteFaces(faces, deleteSpecifiedFaces)` (§8), the validation half: checks the
+    /// array and returns the ids of the faces to delete from the single owning body. An
+    /// element that is not a face cannot be expressed at this layer (the array carries
+    /// faces); a null element and a face without a resolvable owning body share the one
+    /// message.
+    ///
+    /// # Errors
+    /// A validation failure for `faces` (code 3) for a null or empty array; a null element;
+    /// a face whose id does not resolve in its owning body; or faces of two different
+    /// bodies (the owning bodies are compared).
+    pub fn plan_face_deletion(
+        &self,
+        faces: &[Option<FaceRef<'_>>],
+        delete_specified_faces: bool,
+    ) -> Result<Vec<FaceId>, BRepError> {
+        if faces.is_empty() {
+            return Err(BRepError::validation("faces"));
+        }
+        let mut owner: Option<&BRepBody> = None;
+        let mut listed: Vec<FaceId> = Vec::new();
+        for entry in faces {
+            let Some(face_ref) = entry else {
+                return Err(BRepError::validation("faces"));
+            };
+            if face_ref.body.face(face_ref.id).is_none() {
+                // A face without an owning body: the id does not resolve.
+                return Err(BRepError::validation("faces"));
+            }
+            match owner {
+                None => owner = Some(face_ref.body),
+                Some(current) if std::ptr::eq(current, face_ref.body) => {}
+                Some(_) => return Err(BRepError::validation("faces")),
+            }
+            listed.push(face_ref.id);
+        }
+        let owner = owner.expect("a non-empty array validated every entry");
+        if delete_specified_faces {
+            Ok(listed)
+        } else {
+            // Every OTHER face of the owning body is collected and deleted.
+            Ok(owner
+                .faces()
+                .into_iter()
+                .filter(|face| !listed.contains(face))
+                .collect())
+        }
+    }
+
+    /// `deleteFaces` (§8), the application half: removes the planned faces from the body
+    /// in place, without healing — the body becomes open where faces were removed, and the
+    /// edges and vertices survive as free entities. Faces of a persisted body reach the
+    /// kernel call directly: this layer checks neither temporariness nor transient flag.
+    ///
+    /// # Errors
+    /// Never fails at this layer (the removal is total); the `Result` mirrors the API's
+    /// `bool` return.
+    #[must_use]
+    pub fn delete_faces(
+        &self,
+        body: &mut BRepBody,
+        face_ids: &[FaceId],
+    ) -> Result<bool, BRepError> {
+        body.remove_faces(face_ids);
+        Ok(true)
+    }
 }
 
-// The manager methods of §8 are added step by step (transform, deleteFaces,
-// booleanOperation, the primitive builders and the file I/O).
+// The manager methods of §8 are added step by step (booleanOperation, the primitive
+// builders and the file I/O follow).
 
 #[cfg(test)]
 mod tests {
@@ -207,5 +304,291 @@ mod tests {
             .copy(BRepEntity::Edge(&body, EdgeId::new(99)))
             .expect_err("dangling edge fails");
         assert_eq!(err.message(), "a validation failure for `bRepEntity`");
+    }
+
+    /// A temporary body with two planar square faces (two lumps, one shell and one
+    /// face each), at z = 0 and z = 1: enough faces for the `deleteFaces` cases.
+    fn two_face_body() -> BRepBody {
+        let def = BRepBodyDefinition::create();
+        for z in [0.0, 1.0] {
+            let corners = [
+                Point3::new(0.0, 0.0, z),
+                Point3::new(1.0, 0.0, z),
+                Point3::new(1.0, 1.0, z),
+                Point3::new(0.0, 1.0, z),
+            ];
+            let verts: Vec<_> = corners
+                .iter()
+                .map(|c| def.create_vertex_definition(*c))
+                .collect();
+            let mut edges = Vec::new();
+            for i in 0..4 {
+                let edge = def
+                    .create_edge_definition_by_curve(
+                        verts[i].clone(),
+                        verts[(i + 1) % 4].clone(),
+                        line(corners[i], corners[(i + 1) % 4]),
+                    )
+                    .expect("valid edge");
+                edges.push(edge);
+            }
+            let lump = def.lump_definitions().add();
+            let shell = lump.shell_definitions().add();
+            let plane = Plane::create(Point3::new(0.0, 0.0, z), Vector3::Z)
+                .map(Surface::Plane)
+                .expect("valid plane");
+            let face = shell.face_definitions().add(plane, false);
+            let loop_def = face.loop_definitions().add();
+            for edge in edges {
+                loop_def.b_rep_co_edge_definitions().add(edge, false);
+            }
+        }
+        def.create_body().expect("two-face body builds")
+    }
+
+    #[test]
+    fn transform_rejects_a_null_body() {
+        let err = TemporaryBRepManager::get()
+            .transform(None, Some(Matrix4::IDENTITY))
+            .expect_err("null body fails");
+        assert_eq!(err.message(), "a validation failure for `body`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn transform_rejects_a_non_transient_body() {
+        let mut body = two_face_body();
+        body.set_is_transient(false);
+        let err = TemporaryBRepManager::get()
+            .transform(Some(&mut body), Some(Matrix4::IDENTITY))
+            .expect_err("non-transient body fails");
+        assert_eq!(err.message(), "a validation failure for `body`");
+    }
+
+    #[test]
+    fn transform_rejects_a_null_matrix() {
+        let mut body = two_face_body();
+        let err = TemporaryBRepManager::get()
+            .transform(Some(&mut body), None)
+            .expect_err("null matrix fails");
+        assert_eq!(err.message(), "a validation failure for `transform`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn transform_identity_is_a_no_op() {
+        let mut body = two_face_body();
+        let before = body.topology().parts().clone();
+        assert!(
+            TemporaryBRepManager::get()
+                .transform(Some(&mut body), Some(Matrix4::IDENTITY))
+                .expect("identity succeeds")
+        );
+        assert_eq!(body.topology().parts(), &before);
+    }
+
+    #[test]
+    fn transform_scale_succeeds_without_a_rigidity_check() {
+        let mut body = two_face_body();
+        // Diagonal scale (2, 1, 1): the x coordinates double.
+        let m = Matrix4::from_rows([
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        assert!(
+            TemporaryBRepManager::get()
+                .transform(Some(&mut body), Some(m))
+                .expect("scale succeeds")
+        );
+        let points: Vec<Point3> = body
+            .topology()
+            .parts()
+            .vertices
+            .iter()
+            .map(|v| v.point)
+            .collect();
+        // The z = 0 square's (1, 0, 0) corner moved to (2, 0, 0).
+        assert!(points.contains(&Point3::new(2.0, 0.0, 0.0)));
+        // The extent follows the transformed vertices.
+        assert_eq!(body.bounding_box().max.x, 2.0);
+    }
+
+    #[test]
+    fn transform_shear_and_reflection_succeed() {
+        let mut body = two_face_body();
+        // Shear: cell (0, 1) = 1 maps (x, y, z) to (x + y, y, z).
+        let shear = Matrix4::from_rows([
+            [1.0, 1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        assert!(
+            TemporaryBRepManager::get()
+                .transform(Some(&mut body), Some(shear))
+                .expect("shear succeeds")
+        );
+        let points: Vec<Point3> = body
+            .topology()
+            .parts()
+            .vertices
+            .iter()
+            .map(|v| v.point)
+            .collect();
+        // The (1, 1, 0) corner moved to (2, 1, 0).
+        assert!(points.contains(&Point3::new(2.0, 1.0, 0.0)));
+
+        // Reflection: scale (−1, 1, 1) negates the x coordinates.
+        let reflect = Matrix4::from_rows([
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        assert!(
+            TemporaryBRepManager::get()
+                .transform(Some(&mut body), Some(reflect))
+                .expect("reflection succeeds")
+        );
+        let points: Vec<Point3> = body
+            .topology()
+            .parts()
+            .vertices
+            .iter()
+            .map(|v| v.point)
+            .collect();
+        assert!(points.contains(&Point3::new(-2.0, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn delete_faces_rejects_an_empty_array() {
+        let err = TemporaryBRepManager::get()
+            .plan_face_deletion(&[], true)
+            .expect_err("empty array fails");
+        assert_eq!(err.message(), "a validation failure for `faces`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn delete_faces_rejects_a_null_element() {
+        let body = two_face_body();
+        // A valid entry first, then a null element: the null fails the array.
+        let faces: Vec<Option<FaceRef>> = vec![
+            Some(FaceRef {
+                body: &body,
+                id: FaceId::new(0),
+            }),
+            None,
+        ];
+        let err = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, true)
+            .expect_err("null element fails");
+        assert_eq!(err.message(), "a validation failure for `faces`");
+    }
+
+    #[test]
+    fn delete_faces_rejects_a_face_without_an_owning_body() {
+        let body = two_face_body();
+        let faces = [Some(FaceRef {
+            body: &body,
+            id: FaceId::new(99),
+        })];
+        let err = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, true)
+            .expect_err("dangling face fails");
+        assert_eq!(err.message(), "a validation failure for `faces`");
+    }
+
+    #[test]
+    fn delete_faces_rejects_faces_of_two_bodies() {
+        let body_one = two_face_body();
+        let body_two = two_face_body();
+        let faces = [
+            Some(FaceRef {
+                body: &body_one,
+                id: FaceId::new(0),
+            }),
+            Some(FaceRef {
+                body: &body_two,
+                id: FaceId::new(0),
+            }),
+        ];
+        let err = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, true)
+            .expect_err("two bodies fail");
+        assert_eq!(err.message(), "a validation failure for `faces`");
+    }
+
+    #[test]
+    fn delete_faces_deletes_the_specified_faces_without_healing() {
+        let mut body = two_face_body();
+        let ids = body.faces();
+        assert_eq!(ids.len(), 2);
+        let faces = [Some(FaceRef {
+            body: &body,
+            id: ids[0],
+        })];
+        let planned = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, true)
+            .expect("plan succeeds");
+        assert_eq!(planned, vec![ids[0]]);
+        assert!(
+            TemporaryBRepManager::get()
+                .delete_faces(&mut body, &planned)
+                .expect("delete succeeds")
+        );
+        assert_eq!(body.faces().len(), 1);
+        // No healing: the edges and vertices survive as free entities.
+        assert_eq!(body.edges().len(), 8);
+        assert_eq!(body.vertices().len(), 8);
+    }
+
+    #[test]
+    fn delete_faces_false_deletes_every_other_face() {
+        let mut body = two_face_body();
+        let ids = body.faces();
+        let faces = [Some(FaceRef {
+            body: &body,
+            id: ids[0],
+        })];
+        let planned = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, false)
+            .expect("plan succeeds");
+        // Every OTHER face of the owning body: the one not listed.
+        assert_eq!(planned, vec![ids[1]]);
+        assert!(
+            TemporaryBRepManager::get()
+                .delete_faces(&mut body, &planned)
+                .expect("delete succeeds")
+        );
+        assert_eq!(body.faces().len(), 1);
+    }
+
+    #[test]
+    fn delete_faces_deletes_all_faces() {
+        let mut body = two_face_body();
+        let ids = body.faces();
+        let faces: Vec<Option<FaceRef>> = ids
+            .iter()
+            .map(|id| {
+                Some(FaceRef {
+                    body: &body,
+                    id: *id,
+                })
+            })
+            .collect();
+        let planned = TemporaryBRepManager::get()
+            .plan_face_deletion(&faces, true)
+            .expect("plan succeeds");
+        assert_eq!(planned.len(), 2);
+        // Deleting every face of a temporary body returns true (§16.1a).
+        assert!(
+            TemporaryBRepManager::get()
+                .delete_faces(&mut body, &planned)
+                .expect("delete succeeds")
+        );
+        assert_eq!(body.faces().len(), 0);
     }
 }

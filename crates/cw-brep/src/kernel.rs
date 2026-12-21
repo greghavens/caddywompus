@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use cw_math::{BoundingBox3, Point3};
+use cw_math::{BoundingBox3, Matrix4, Point3};
 use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
 
 use crate::body::BRepBody;
@@ -121,6 +121,39 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     }
     let _ = out_body;
     Ok(finish(out))
+}
+
+/// `ASMInterface::transformBody`: applies the 4×4 homogeneous `matrix` to every vertex,
+/// edge curve and face surface of the body, in place (§8 `transform`). The identity matrix
+/// is skipped (the interface layer skips it before the kernel call). Scale, reflection and
+/// shear are all accepted — the layer makes no rigidity check. The body is left unchanged
+/// when any geometry rejects the matrix (the kernel transform is all-or-nothing here: the
+/// parts are transformed on a clone and committed only when every piece accepts).
+///
+/// # Errors
+/// The geometry kernel's rejection of the matrix (a NURBS curve or surface rejects a
+/// non-finite one, mapped through the geometry error); the body is then untouched.
+pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepError> {
+    if *matrix == Matrix4::IDENTITY {
+        return Ok(());
+    }
+    let mut parts = body.topology().parts().clone();
+    for vertex in &mut parts.vertices {
+        vertex.point = vertex.point.transformed(matrix);
+    }
+    for edge in &mut parts.edges {
+        edge.curve.transform_by(matrix)?;
+    }
+    for face in &mut parts.faces {
+        face.surface.transform_by(matrix)?;
+    }
+    // The extent follows the transformed vertices (the crate's sampling rule; see
+    // `UNCERTAIN.md`).
+    let points: Vec<Point3> = parts.vertices.iter().map(|v| v.point).collect();
+    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    *body.topology_mut().parts_mut() = parts;
+    body.set_bounding_box(extent);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
