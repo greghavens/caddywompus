@@ -1,0 +1,606 @@
+//! Reading archives held in memory (for example a whole file or a memory map), without copying.
+
+use std::borrow::Cow;
+use std::io::{self, BufRead, Read};
+
+use flate2::bufread::DeflateDecoder;
+
+use crate::deflate::Inflater;
+use crate::error::{Result, ZipError};
+use crate::format::{
+    CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
+    END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8, HOST_UNIX,
+    LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method, ZIP64_LOCATOR_LEN,
+    ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
+};
+
+/// One central directory entry, borrowing its name, extra field and comment from the archive.
+///
+/// All fields are exactly as recorded; nothing is normalised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    name: &'a [u8],
+    extra: &'a [u8],
+    comment: &'a [u8],
+    version_made_by: u16,
+    version_needed: u16,
+    flags: u16,
+    method: u16,
+    modified: DosDateTime,
+    crc32: u32,
+    compressed_size: u32,
+    size: u32,
+    internal_attributes: u16,
+    external_attributes: u32,
+    local_header_offset: u32,
+}
+
+impl<'a> Entry<'a> {
+    /// Parse the central directory record at the start of `rec`; returns the entry and the
+    /// record length.
+    pub(crate) fn parse(rec: &'a [u8], offset: u64) -> Result<(Self, usize)> {
+        if rec.len() < CENTRAL_HEADER_LEN {
+            return Err(ZipError::Truncated("central directory"));
+        }
+        if u32_at(rec, 0) != CENTRAL_HEADER_SIGNATURE {
+            return Err(ZipError::BadSignature {
+                what: "central directory header",
+                offset,
+            });
+        }
+        let name_len = usize::from(u16_at(rec, 28));
+        let extra_len = usize::from(u16_at(rec, 30));
+        let comment_len = usize::from(u16_at(rec, 32));
+        let total = CENTRAL_HEADER_LEN + name_len + extra_len + comment_len;
+        if rec.len() < total {
+            return Err(ZipError::Truncated("central directory"));
+        }
+        if u16_at(rec, 34) != 0 {
+            return Err(ZipError::Unsupported("multi-disk archive"));
+        }
+        let compressed_size = u32_at(rec, 20);
+        let size = u32_at(rec, 24);
+        let local_header_offset = u32_at(rec, 42);
+        if compressed_size == u32::MAX || size == u32::MAX || local_header_offset == u32::MAX {
+            return Err(ZipError::Unsupported("ZIP64 entry"));
+        }
+        let name_end = CENTRAL_HEADER_LEN + name_len;
+        let extra_end = name_end + extra_len;
+        let entry = Self {
+            name: &rec[CENTRAL_HEADER_LEN..name_end],
+            extra: &rec[name_end..extra_end],
+            comment: &rec[extra_end..total],
+            version_made_by: u16_at(rec, 4),
+            version_needed: u16_at(rec, 6),
+            flags: u16_at(rec, 8),
+            method: u16_at(rec, 10),
+            modified: DosDateTime::from_raw(u16_at(rec, 14), u16_at(rec, 12)),
+            crc32: u32_at(rec, 16),
+            compressed_size,
+            size,
+            internal_attributes: u16_at(rec, 36),
+            external_attributes: u32_at(rec, 38),
+            local_header_offset,
+        };
+        Ok((entry, total))
+    }
+
+    /// The member name as raw bytes.
+    #[must_use]
+    pub const fn name_bytes(&self) -> &'a [u8] {
+        self.name
+    }
+
+    /// The member name, if it is valid UTF-8 (always so for ASCII names, whatever the UTF-8 flag
+    /// says).
+    #[must_use]
+    pub fn name(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.name).ok()
+    }
+
+    /// True for a directory entry (name ending in `/`).
+    #[must_use]
+    pub fn is_dir(&self) -> bool {
+        self.name.last() == Some(&b'/')
+    }
+
+    /// The compression method, or `None` for a method other than Stored and Deflate.
+    #[must_use]
+    pub const fn method(&self) -> Option<Method> {
+        Method::from_code(self.method)
+    }
+
+    /// The raw compression method code.
+    #[must_use]
+    pub const fn method_code(&self) -> u16 {
+        self.method
+    }
+
+    /// General-purpose bit flags.
+    #[must_use]
+    pub const fn flags(&self) -> u16 {
+        self.flags
+    }
+
+    /// True when the UTF-8 name flag is set.
+    #[must_use]
+    pub const fn is_utf8(&self) -> bool {
+        self.flags & FLAG_UTF8 != 0
+    }
+
+    /// True when the entry is encrypted.
+    #[must_use]
+    pub const fn is_encrypted(&self) -> bool {
+        self.flags & FLAG_ENCRYPTED != 0
+    }
+
+    /// True when the entry's data is followed by a data descriptor.
+    #[must_use]
+    pub const fn has_data_descriptor(&self) -> bool {
+        self.flags & FLAG_DATA_DESCRIPTOR != 0
+    }
+
+    /// The "version made by" field: host system in the high byte, specification version in the
+    /// low byte.
+    #[must_use]
+    pub const fn version_made_by(&self) -> u16 {
+        self.version_made_by
+    }
+
+    /// Host system code (high byte of "version made by"); 3 is Unix.
+    #[must_use]
+    pub const fn host_system(&self) -> u8 {
+        (self.version_made_by >> 8) as u8
+    }
+
+    /// The "version needed to extract" field.
+    #[must_use]
+    pub const fn version_needed(&self) -> u16 {
+        self.version_needed
+    }
+
+    /// Last-modified timestamp.
+    #[must_use]
+    pub const fn modified(&self) -> DosDateTime {
+        self.modified
+    }
+
+    /// CRC-32 of the uncompressed data.
+    #[must_use]
+    pub const fn crc32(&self) -> u32 {
+        self.crc32
+    }
+
+    /// Size of the stored (possibly compressed) data.
+    #[must_use]
+    pub const fn compressed_size(&self) -> u64 {
+        self.compressed_size as u64
+    }
+
+    /// Uncompressed size.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size as u64
+    }
+
+    /// Internal file attributes.
+    #[must_use]
+    pub const fn internal_attributes(&self) -> u16 {
+        self.internal_attributes
+    }
+
+    /// External file attributes (host specific).
+    #[must_use]
+    pub const fn external_attributes(&self) -> u32 {
+        self.external_attributes
+    }
+
+    /// Unix mode (file type and permission bits) when the host system is Unix.
+    #[must_use]
+    pub const fn unix_mode(&self) -> Option<u32> {
+        if self.host_system() == HOST_UNIX {
+            Some(self.external_attributes >> 16)
+        } else {
+            None
+        }
+    }
+
+    /// Offset of the entry's local header from the start of the archive.
+    #[must_use]
+    pub const fn local_header_offset(&self) -> u64 {
+        self.local_header_offset as u64
+    }
+
+    /// The central directory extra field (empty in Fusion archives).
+    #[must_use]
+    pub const fn extra(&self) -> &'a [u8] {
+        self.extra
+    }
+
+    /// The file comment (empty in Fusion archives).
+    #[must_use]
+    pub const fn comment(&self) -> &'a [u8] {
+        self.comment
+    }
+
+    /// The method, or an error when the entry cannot be extracted by this crate.
+    pub(crate) fn extractable_method(&self) -> Result<Method> {
+        if self.is_encrypted() {
+            return Err(ZipError::Unsupported("encrypted entry"));
+        }
+        self.method().ok_or(ZipError::Unsupported(
+            "compression method other than Stored or Deflate",
+        ))
+    }
+
+    /// Offset of the data, given the bytes of the entry's local header (at least its fixed part).
+    pub(crate) fn data_offset(&self, local_header: &[u8]) -> Result<u64> {
+        if local_header.len() < LOCAL_HEADER_LEN {
+            return Err(ZipError::Truncated("local header"));
+        }
+        if u32_at(local_header, 0) != LOCAL_HEADER_SIGNATURE {
+            return Err(ZipError::BadSignature {
+                what: "local header",
+                offset: self.local_header_offset(),
+            });
+        }
+        let variable = u64::from(u16_at(local_header, 26)) + u64::from(u16_at(local_header, 28));
+        Ok(self.local_header_offset() + LOCAL_HEADER_LEN as u64 + variable)
+    }
+}
+
+/// The end-of-central-directory record.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EndRecord {
+    /// Offset of the record from the start of the archive.
+    pub position: u64,
+    pub entries: u16,
+    pub cd_size: u32,
+    pub cd_offset: u32,
+    pub comment_len: u16,
+}
+
+/// Find and parse the end-of-central-directory record in `tail`, the last bytes of an archive
+/// whose total length is `archive_len`.
+pub(crate) fn find_end_record(tail: &[u8], archive_len: u64) -> Result<EndRecord> {
+    if tail.len() < END_OF_CENTRAL_DIRECTORY_LEN {
+        return Err(ZipError::NotZip);
+    }
+    let tail_start = archive_len - tail.len() as u64;
+    let lowest = tail
+        .len()
+        .saturating_sub(END_OF_CENTRAL_DIRECTORY_LEN + MAX_COMMENT_LEN);
+    let mut pos = tail.len() - END_OF_CENTRAL_DIRECTORY_LEN;
+    loop {
+        if u32_at(tail, pos) == END_OF_CENTRAL_DIRECTORY_SIGNATURE {
+            let comment_len = u16_at(tail, pos + 20);
+            // The comment must reach exactly to the end of the archive.
+            if pos + END_OF_CENTRAL_DIRECTORY_LEN + usize::from(comment_len) == tail.len() {
+                return parse_end_record(tail, pos, tail_start);
+            }
+        }
+        if pos == lowest {
+            return Err(ZipError::NotZip);
+        }
+        pos -= 1;
+    }
+}
+
+fn parse_end_record(tail: &[u8], pos: usize, tail_start: u64) -> Result<EndRecord> {
+    let r = &tail[pos..];
+    if u16_at(r, 4) != 0 || u16_at(r, 6) != 0 || u16_at(r, 8) != u16_at(r, 10) {
+        return Err(ZipError::Unsupported("multi-disk archive"));
+    }
+    let record = EndRecord {
+        position: tail_start + pos as u64,
+        entries: u16_at(r, 10),
+        cd_size: u32_at(r, 12),
+        cd_offset: u32_at(r, 16),
+        comment_len: u16_at(r, 20),
+    };
+    let zip64_marker = record.entries == u16::MAX
+        || record.cd_size == u32::MAX
+        || record.cd_offset == u32::MAX
+        || (pos >= ZIP64_LOCATOR_LEN
+            && u32_at(tail, pos - ZIP64_LOCATOR_LEN) == ZIP64_LOCATOR_SIGNATURE);
+    if zip64_marker {
+        return Err(ZipError::Unsupported("ZIP64 archive"));
+    }
+    if u64::from(record.cd_offset) + u64::from(record.cd_size) > record.position {
+        return Err(ZipError::Truncated("central directory"));
+    }
+    Ok(record)
+}
+
+/// Visit the records of a central directory, calling `f` with each entry and the offset of its
+/// record inside `cd`. Fails unless exactly `count` records fill `cd`.
+pub(crate) fn walk_central_directory<'a>(
+    cd: &'a [u8],
+    cd_offset: u64,
+    count: usize,
+    mut f: impl FnMut(Entry<'a>, usize),
+) -> Result<()> {
+    let mut at = 0;
+    for _ in 0..count {
+        let (entry, len) = Entry::parse(&cd[at..], cd_offset + at as u64)?;
+        f(entry, at);
+        at += len;
+    }
+    if at != cd.len() {
+        return Err(ZipError::Corrupt(
+            "central directory size disagrees with its entries",
+        ));
+    }
+    Ok(())
+}
+
+/// A ZIP archive held in memory. Parsing reads only the central directory; member data is read
+/// on demand and never copied unless it must be inflated.
+#[derive(Clone, Debug)]
+pub struct ZipArchive<'a> {
+    data: &'a [u8],
+    entries: Vec<Entry<'a>>,
+    comment: &'a [u8],
+}
+
+impl<'a> ZipArchive<'a> {
+    /// Parse the archive in `data`. Accepts any entry order, host system, flag and method
+    /// combination; only ZIP64, multi-disk archives are rejected here (encrypted entries and
+    /// unknown methods are rejected when extracted).
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::NotZip`], [`ZipError::Truncated`], [`ZipError::BadSignature`],
+    /// [`ZipError::Unsupported`] or [`ZipError::Corrupt`] for a malformed central directory.
+    pub fn new(data: &'a [u8]) -> Result<Self> {
+        let end = find_end_record(data, data.len() as u64)?;
+        let cd_start = end.cd_offset as usize;
+        let cd = &data[cd_start..cd_start + end.cd_size as usize];
+        let mut entries = Vec::with_capacity(usize::from(end.entries));
+        walk_central_directory(cd, cd_start as u64, usize::from(end.entries), |e, _| {
+            entries.push(e);
+        })?;
+        let comment_start = end.position as usize + END_OF_CENTRAL_DIRECTORY_LEN;
+        Ok(Self {
+            data,
+            entries,
+            comment: &data[comment_start..comment_start + usize::from(end.comment_len)],
+        })
+    }
+
+    /// The whole archive.
+    #[must_use]
+    pub const fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// The archive comment (empty in Fusion archives).
+    #[must_use]
+    pub const fn comment(&self) -> &'a [u8] {
+        self.comment
+    }
+
+    /// Number of entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when the archive has no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The entries in central directory order.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry<'a>] {
+        &self.entries
+    }
+
+    /// The first entry whose name is exactly `name` (byte comparison, case-sensitive).
+    #[must_use]
+    pub fn by_name(&self, name: &str) -> Option<&Entry<'a>> {
+        self.entries.iter().find(|e| e.name == name.as_bytes())
+    }
+
+    /// The entry's stored bytes (compressed when the method is Deflate), borrowed from the
+    /// archive.
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::BadSignature`] or [`ZipError::Truncated`] for a damaged local header or data.
+    pub fn raw_data(&self, entry: &Entry<'_>) -> Result<&'a [u8]> {
+        let header_start = usize::try_from(entry.local_header_offset())
+            .map_err(|_| ZipError::Truncated("local header"))?;
+        let header = self
+            .data
+            .get(header_start..)
+            .ok_or(ZipError::Truncated("local header"))?;
+        let start = usize::try_from(entry.data_offset(header)?)
+            .map_err(|_| ZipError::Truncated("entry data"))?;
+        let end = start.saturating_add(entry.compressed_size as usize);
+        self.data
+            .get(start..end)
+            .ok_or(ZipError::Truncated("entry data"))
+    }
+
+    /// A streaming reader of the entry's uncompressed data. It checks the size and CRC-32 when
+    /// it reaches the end and reports a mismatch as an [`io::ErrorKind::InvalidData`] error.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::raw_data`], plus [`ZipError::Unsupported`] for encrypted entries and unknown
+    /// methods.
+    pub fn reader(&self, entry: &Entry<'_>) -> Result<EntryReader<&'a [u8]>> {
+        let method = entry.extractable_method()?;
+        Ok(EntryReader::new(self.raw_data(entry)?, method, entry))
+    }
+
+    /// The entry's uncompressed data, checked against the recorded size and CRC-32. Stored
+    /// entries are borrowed from the archive; deflated ones are inflated into a new buffer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reader`], plus [`ZipError::Corrupt`], [`ZipError::SizeMismatch`] and
+    /// [`ZipError::CrcMismatch`].
+    pub fn read(&self, entry: &Entry<'_>) -> Result<Cow<'a, [u8]>> {
+        match entry.extractable_method()? {
+            Method::Stored => {
+                let data = self.raw_data(entry)?;
+                if data.len() as u64 != entry.size() {
+                    return Err(ZipError::SizeMismatch {
+                        expected: entry.size(),
+                        actual: data.len() as u64,
+                    });
+                }
+                check_crc(entry, data)?;
+                Ok(Cow::Borrowed(data))
+            }
+            Method::Deflated => {
+                let mut out = Vec::new();
+                self.read_into(entry, &mut Inflater::new(), &mut out)?;
+                Ok(Cow::Owned(out))
+            }
+        }
+    }
+
+    /// Append the entry's uncompressed data to `out`, reusing `inflater`, and check its size and
+    /// CRC-32. On error `out` is left as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn read_into(
+        &self,
+        entry: &Entry<'_>,
+        inflater: &mut Inflater,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let method = entry.extractable_method()?;
+        let raw = self.raw_data(entry)?;
+        let start = out.len();
+        match method {
+            Method::Stored => {
+                if raw.len() as u64 != entry.size() {
+                    return Err(ZipError::SizeMismatch {
+                        expected: entry.size(),
+                        actual: raw.len() as u64,
+                    });
+                }
+                out.extend_from_slice(raw);
+            }
+            Method::Deflated => inflater.inflate_into(raw, entry.size as usize, out)?,
+        }
+        if let Err(e) = check_crc(entry, &out[start..]) {
+            out.truncate(start);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+fn check_crc(entry: &Entry<'_>, data: &[u8]) -> Result<()> {
+    let actual = crc32fast::hash(data);
+    if actual == entry.crc32() {
+        Ok(())
+    } else {
+        Err(ZipError::CrcMismatch {
+            expected: entry.crc32(),
+            actual,
+        })
+    }
+}
+
+#[derive(Debug)]
+enum Source<R: BufRead> {
+    Stored(R),
+    Deflated(DeflateDecoder<R>),
+}
+
+/// A streaming reader of one entry's uncompressed data.
+///
+/// `R` yields exactly the entry's stored bytes. At end of data the reader checks the size and
+/// CRC-32 recorded in the central directory and fails with [`io::ErrorKind::InvalidData`] (the
+/// inner error is a [`ZipError`]) on a mismatch.
+#[derive(Debug)]
+pub struct EntryReader<R: BufRead> {
+    source: Source<R>,
+    hasher: crc32fast::Hasher,
+    expected_crc: u32,
+    expected_size: u64,
+    produced: u64,
+    verified: bool,
+}
+
+impl<R: BufRead> EntryReader<R> {
+    pub(crate) fn new(raw: R, method: Method, entry: &Entry<'_>) -> Self {
+        let source = match method {
+            Method::Stored => Source::Stored(raw),
+            Method::Deflated => Source::Deflated(DeflateDecoder::new(raw)),
+        };
+        Self {
+            source,
+            hasher: crc32fast::Hasher::new(),
+            expected_crc: entry.crc32(),
+            expected_size: entry.size(),
+            produced: 0,
+            verified: false,
+        }
+    }
+
+    /// Uncompressed size recorded for the entry.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.expected_size
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        if self.verified {
+            return Ok(());
+        }
+        if self.produced != self.expected_size {
+            return Err(ZipError::SizeMismatch {
+                expected: self.expected_size,
+                actual: self.produced,
+            }
+            .into());
+        }
+        let actual = self.hasher.clone().finalize();
+        if actual != self.expected_crc {
+            return Err(ZipError::CrcMismatch {
+                expected: self.expected_crc,
+                actual,
+            }
+            .into());
+        }
+        self.verified = true;
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for EntryReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = match &mut self.source {
+            Source::Stored(r) => r.read(buf)?,
+            Source::Deflated(r) => r.read(buf)?,
+        };
+        if n == 0 {
+            self.finish()?;
+            return Ok(0);
+        }
+        self.produced += n as u64;
+        if self.produced > self.expected_size {
+            return Err(ZipError::SizeMismatch {
+                expected: self.expected_size,
+                actual: self.produced,
+            }
+            .into());
+        }
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+}
