@@ -3,7 +3,7 @@
 //! The kernels compute derivatives of the homogeneous (weighted) curve or surface and then
 //! apply the quotient rule for rational geometry (Piegl & Tiller A4.2 and A4.4). All
 //! intermediate storage is on the stack, sized by the degree tier (see
-//! [`SMALL_DEGREE_LIMIT`](crate::basis::SMALL_DEGREE_LIMIT)).
+//! [`SMALL_DEGREE_LIMIT`]).
 
 use crate::basis::{MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core};
 use crate::point::{Homogeneous, axpy, dehomogenize};

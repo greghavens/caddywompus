@@ -42,7 +42,12 @@ fn knot_count_must_be_exact() {
 fn knot_multiplicity_limit_is_degree_plus_one() {
     // Fusion: a degree-1 curve with an interior knot of multiplicity 2 (accepted here) and 3
     // (rejected), and a decreasing knot vector (rejected).
-    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0), p3(3.0, 0.0, 0.0)];
+    let pts = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(2.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+    ];
     let ok = [0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
     assert!(NurbsCurve3::create_non_rational(&pts, 1, &ok, false).is_ok());
     let pts5 = [pts[0], pts[1], pts[2], pts[3], p3(4.0, 0.0, 0.0)];
@@ -104,11 +109,12 @@ fn non_rational_get_data_and_set_weights() {
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let mut c = NurbsCurve3::create_non_rational(&line_pts(), 2, &k, false).unwrap();
     assert!(c.get_data().weights.is_empty());
-    assert!(policy::SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL);
-    c.set(&line_pts(), 2, &k, false, &[2.0, 2.0], false).unwrap();
+    const { assert!(policy::SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL) };
+    c.set(&line_pts(), 2, &k, false, &[2.0, 2.0], false)
+        .unwrap();
     assert!(!c.is_rational());
     let r = NurbsCurve3::create_rational(&line_pts(), 2, &k, &[1.0; 3], false).unwrap();
-    assert!(policy::RATIONAL_MEANS_HAS_WEIGHTS);
+    const { assert!(policy::RATIONAL_MEANS_HAS_WEIGHTS) };
     assert!(r.is_rational());
 }
 
@@ -124,7 +130,7 @@ fn periodic_encoding_is_wrapped() {
     let c = NurbsCurve2::create_non_rational(&pts, 3, &knots, true).unwrap();
     assert_eq!(c.parameter_extents(), Some((3.0, 7.0)));
     assert!(c.is_closed());
-    assert!(!policy::PERIODIC_REQUIRES_WRAPPED_POINTS);
+    const { assert!(!policy::PERIODIC_REQUIRES_WRAPPED_POINTS) };
     let open: Vec<Point2> = (0..7).map(|i| p2(i as f64, 0.0)).collect();
     assert!(NurbsCurve2::create_non_rational(&open, 3, &knots, true).is_ok());
 }
@@ -135,7 +141,12 @@ fn is_closed_uses_the_global_point_tolerance() {
     // Fusion: isClosed for a curve whose end points are 0.9e-10 and 1.1e-10 cm apart.
     let mk = |gap: f64| {
         NurbsCurve3::create_non_rational(
-            &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(gap, 0.0, 0.0)],
+            &[
+                p3(0.0, 0.0, 0.0),
+                p3(1.0, 0.0, 0.0),
+                p3(1.0, 1.0, 0.0),
+                p3(gap, 0.0, 0.0),
+            ],
             1,
             &[0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
             false,
@@ -158,7 +169,10 @@ fn merge_keeps_gap_and_removes_junction_knots() {
     assert_eq!(m.knots(), &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]);
     assert_eq!(m.control_point_count(), 4);
     let corner = convert::line_segment(p2(1.0, 0.0), p2(1.0, 1.0));
-    assert_eq!(a.merge(&corner).unwrap().knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    assert_eq!(
+        a.merge(&corner).unwrap().knots(),
+        &[0.0, 0.0, 1.0, 2.0, 2.0]
+    );
     let straight = convert::line_segment(p2(1.0, 0.0), p2(2.0, 0.0));
     assert_eq!(a.merge(&straight).unwrap().knots(), &[0.0, 0.0, 2.0, 2.0]);
     assert_eq!(policy::merge_max_junction_removals(1), 2);
@@ -170,7 +184,7 @@ fn extract_rules() {
     // Fusion: extract(0.8, 0.2) and extract(-0.5, 0.5) on a [0, 1] curve (both fail here);
     // extract across the seam of a periodic curve (wraps here).
     let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
-    assert!(policy::EXTRACT_REVERSED_RANGE_FAILS);
+    const { assert!(policy::EXTRACT_REVERSED_RANGE_FAILS) };
     assert_eq!(
         c.extract(0.8, 0.2).unwrap_err(),
         NurbsError::InvalidArgument("endParam")
@@ -188,7 +202,12 @@ fn extract_rules() {
 fn reverse_keeps_the_parameter_range() {
     // Fusion: knots of a curve with knots [0, 0, 0, 1, 3, 3, 3] after reverse (here
     // [0, 0, 0, 2, 3, 3, 3]).
-    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(2.0, 0.0, 0.0), p3(3.0, 1.0, 0.0)];
+    let pts = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(2.0, 0.0, 0.0),
+        p3(3.0, 1.0, 0.0),
+    ];
     let mut c =
         NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 3.0], false)
             .unwrap();
@@ -235,16 +254,43 @@ fn surface_control_points_are_u_major() {
 fn surface_properties() {
     // Fusion: create with propertiesU = 0x20 (unknown bit) and with Open|Closed; read
     // propertiesU/V of an open, a closed and a periodic surface, rational or not.
-    let pts = [p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let pts = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
     let k = [0.0, 0.0, 1.0, 1.0];
     assert_eq!(
-        NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[], Props::from_bits(0x20), Props::OPEN)
-            .unwrap_err(),
+        NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &k,
+            &[],
+            Props::from_bits(0x20),
+            Props::OPEN
+        )
+        .unwrap_err(),
         NurbsError::InvalidArgument(policy::PROPERTIES_U_ERROR_NAME)
     );
     assert_eq!(policy::PROPERTIES_U_ERROR_NAME, "PropertiesV");
-    let s = NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[1.0; 4], Props::NONE, Props::NONE)
-        .unwrap();
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &pts,
+        &k,
+        &k,
+        &[1.0; 4],
+        Props::NONE,
+        Props::NONE,
+    )
+    .unwrap();
     assert_eq!(s.properties_u(), Props::OPEN | Props::RATIONAL);
     assert_eq!(
         policy::output_properties(true, true, false),
@@ -258,7 +304,7 @@ fn surface_properties() {
 fn conic_conversion_layout() {
     // Fusion: Arc2D(center 0, radius 1, 0 to π).asNurbsCurve: here degree 2, 5 points,
     // knots [0, 0, 0, 0.5, 0.5, 1, 1, 1], weights [1, √½, 1, √½, 1]; Circle2D: 9 points.
-    assert!(policy::CONIC_KNOTS_NORMALISED);
+    const { assert!(policy::CONIC_KNOTS_NORMALISED) };
     let arc = convert::circular_arc(
         Point2::ORIGIN,
         Vector2::X,
@@ -271,8 +317,8 @@ fn conic_conversion_layout() {
     assert_eq!(arc.knots(), &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
     let w = arc.weights().unwrap();
     assert!((w[1] - FRAC_1_SQRT_2).abs() < 1e-16);
-    let circle = convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 0.0, TAU)
-        .unwrap();
+    let circle =
+        convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 0.0, TAU).unwrap();
     assert_eq!(circle.control_point_count(), 9);
 }
 
@@ -290,8 +336,13 @@ fn off_geometry_projection() {
     // Fusion: getParameterAtPoint for a point equidistant from two curve points (the centre
     // of a full circle: here any circle point may be returned, whichever seed converges best)
     // and for a point far from a surface.
-    let circle = convert::circle(Point3::ORIGIN, cw_math::Vector3::X, cw_math::Vector3::Y, 1.0)
-        .unwrap();
+    let circle = convert::circle(
+        Point3::ORIGIN,
+        cw_math::Vector3::X,
+        cw_math::Vector3::Y,
+        1.0,
+    )
+    .unwrap();
     let t = circle.parameter_at_point(Point3::ORIGIN).unwrap();
     assert!((0.0..=1.0).contains(&t));
     assert!((circle.point_at(t).unwrap().distance_to(Point3::ORIGIN) - 1.0).abs() < 1e-15);
@@ -300,7 +351,12 @@ fn off_geometry_projection() {
         1,
         2,
         2,
-        &[p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)],
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+        ],
         &[0.0, 0.0, 1.0, 1.0],
         &[0.0, 0.0, 1.0, 1.0],
         &[],

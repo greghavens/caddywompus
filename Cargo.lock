@@ -320,6 +320,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-sab"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "cw-zip",
+ "proptest",
+]
+
+[[package]]
 name = "cw-units"
 version = "0.1.0"
 dependencies = [

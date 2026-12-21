@@ -600,7 +600,12 @@ fn unclamped_and_periodic_editing() {
     }
 
     // A periodic curve: elevation gives a closed non-periodic curve with the same shape.
-    let base = [p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.5), p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, -0.5)];
+    let base = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.5),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, -0.5),
+    ];
     let pp: Vec<Point3> = (0..7).map(|i| base[i % 4]).collect();
     let pk: Vec<f64> = (0..11).map(f64::from).collect();
     let periodic = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
