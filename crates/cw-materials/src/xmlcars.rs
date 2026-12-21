@@ -43,8 +43,21 @@ pub fn decode_input(data: &[u8]) -> Result<Vec<u8>> {
         })
         .collect();
     let mut out = String::with_capacity(units.len());
+    let mut unit_pos = 0usize;
     for r in char::decode_utf16(units) {
-        out.push(r.unwrap_or('\u{fffd}'));
+        match r {
+            Ok(c) => {
+                out.push(c);
+                // A non-BMP character came from a surrogate pair (two code units); a BMP
+                // character came from a single unit.
+                unit_pos += if c as u32 > 0xFFFF { 2 } else { 1 };
+            }
+            Err(_) => {
+                return Err(MaterialsError::XmlCar(format!(
+                    "UTF-16 side-car has an unpaired surrogate at code unit {unit_pos}"
+                )));
+            }
+        }
     }
     Ok(out.into_bytes())
 }
@@ -437,6 +450,26 @@ mod tests {
         // Odd UTF-16 body is an error.
         let odd = vec![0xff, 0xfe, b'<'];
         assert!(decode_input(&odd).is_err());
+    }
+
+    #[test]
+    fn unpaired_surrogates_are_a_decode_error() {
+        // A lone high surrogate (U+D83D) followed by a BMP unit, with no low surrogate to
+        // pair with. The body is an even number of bytes so it passes the length check.
+        let lone_high = vec![0xff, 0xfe, 0x3d, 0xd8, 0x3e, 0x3e];
+        assert!(matches!(
+            decode_input(&lone_high),
+            Err(MaterialsError::XmlCar(_))
+        ));
+        // A lone low surrogate (U+DC00) with no high surrogate before it.
+        let lone_low = vec![0xff, 0xfe, 0x00, 0xdc, 0x3e, 0x3e];
+        assert!(decode_input(&lone_low).is_err());
+        // A well-formed surrogate pair (U+1F600) still decodes.
+        let mut pair = vec![0xff, 0xfe];
+        for u in "\u{1F600}".encode_utf16() {
+            pair.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_input(&pair).unwrap(), "\u{1F600}".as_bytes());
     }
 
     #[test]
