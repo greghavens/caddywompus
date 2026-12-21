@@ -3105,15 +3105,18 @@ fn loop_cut_lines(face: &OperandFace) -> Vec<(Point3, Vector3)> {
 /// The split cells of one operand face: its arrangement under the cuts, every
 /// cell whose interior point lies inside the face kept, each as a single
 /// oriented loop. Imprint splits the face and removes nothing, so no holes
-/// arise; the keep rule is winding-independent (a cell survives by being
-/// inside the face, whatever its traced sign).
+/// arise; only the counter-clockwise (bounded) cycles are cells — the
+/// clockwise cycles are the unbounded face traced over the same vertices.
 fn imprint_face(
     face: &OperandFace,
     cuts: &[(Point3, Vector3)],
 ) -> Result<Vec<SplitCell>, BRepError> {
     let arr = build_arrangement(face, cuts);
     let mut kept = Vec::new();
-    for (cycle, _) in arrangement_cells(&arr) {
+    for (cycle, area) in arrangement_cells(&arr) {
+        if area <= 0.0 {
+            continue; // the unbounded face's mirror cycle
+        }
         let pts2: Vec<(f64, f64)> = cycle.iter().map(|&i| arr.verts[i]).collect();
         let Some(rep) = interior_rep(&pts2) else {
             return Err(BRepError::internal(
@@ -3159,7 +3162,11 @@ fn choice_of(
                 acc = acc + (p - first);
             }
             let rep = first + acc * (1.0 / n as f64);
-            if ray_inside(rep, other)? {
+            // A representative on a face of the other operand has undefined
+            // ray parity (the coplanar-face instability): it is not strictly
+            // inside; the touching check below covers the coincident case.
+            let on_other = other.iter().any(|g| point_on_face(rep, g, ptol));
+            if !on_other && ray_inside(rep, other)? {
                 inside = true;
             }
             if imprint_coincident_edges && !touching {
