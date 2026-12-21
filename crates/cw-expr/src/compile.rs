@@ -307,7 +307,7 @@ pub(crate) fn unit_powf_in(u: &ComplexUnit, n: f64, ctx: &UnitContext) -> Option
 /// A unit of the given dimensions built from the context's default unit of each base quantity
 /// (`sqrt(1 m * 1 in / s^2)` is in mm/s in a millimetre document). `None` when a base quantity
 /// has no default unit.
-fn unit_from_base_defaults(dims: &Dimensions, ctx: &UnitContext) -> Option<ComplexUnit> {
+pub(crate) fn unit_from_base_defaults(dims: &Dimensions, ctx: &UnitContext) -> Option<ComplexUnit> {
     let bases = [
         (Dimensions::LENGTH, ctx.length),
         (Dimensions::MASS, ctx.mass),

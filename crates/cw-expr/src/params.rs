@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use cw_units::{ComplexUnit, DisplaySettings, UnitContext, parse_unit, resolve_name};
+use cw_units::{
+    ComplexUnit, DisplaySettings, UnitContext, format_internal_value, parse_unit, resolve_name,
+};
 
 use crate::ast::{NodeId, NodeKind};
 use crate::compile::{
@@ -66,18 +68,33 @@ pub enum ParameterError {
 }
 
 impl ParameterError {
-    /// The API error code: 200 for a cyclic reference and for a deletion blocked by
-    /// references, 6 for other expression errors, 3 (bad API call) otherwise.
+    /// The API error code of a parameter setter: 200 for a cyclic reference (a parameter
+    /// referencing itself directly included) and for a deletion blocked by references, 6 for
+    /// other expression errors, 3 (bad API call) otherwise.
     #[must_use]
     pub fn api_code(&self) -> i32 {
         match self {
-            ParameterError::Expression(e) if e.kind == ErrorKind::CyclicDependentVariable => {
+            ParameterError::Expression(e)
+                if matches!(
+                    e.kind,
+                    ErrorKind::CyclicDependentVariable | ErrorKind::SameVariableUsed
+                ) =>
+            {
                 CYCLIC_PARAMETER_REFERENCE_ERROR
             }
             ParameterError::Expression(e) => e.api_code(),
             ParameterError::Referenced => PARAMETER_REFERENCED_BY_OTHER_PARAMETER_ERROR,
             _ => 3,
         }
+    }
+
+    /// The API error code of a failed user-parameter creation (`UserParameters.add`, which
+    /// returns null): the expression passes through the units manager's standardization, and
+    /// any failure, an expression that does not parse or evaluate included, is reported as a
+    /// bad API call (3).
+    #[must_use]
+    pub const fn add_api_code(&self) -> i32 {
+        3
     }
 
     /// The API error code of a batch edit that fails (`Design.modifyParameters`): the whole
@@ -143,6 +160,8 @@ pub struct Parameter {
     favorite: bool,
     configured: bool,
     deps: Vec<ParamId>,
+    /// The unit bare numbers of the expression were read in when it was set (`None` for text).
+    bare_unit: Option<ComplexUnit>,
 }
 
 impl Parameter {
@@ -238,6 +257,8 @@ struct Scope<'a> {
     table: &'a ParameterTable,
     values: &'a [f64],
     texts: &'a [Option<String>],
+    /// Tentative text values that replace those in `texts`.
+    text_overrides: &'a [(ParamId, Option<String>)],
 }
 
 impl VariableResolver for Scope<'_> {
@@ -262,7 +283,10 @@ impl VariableValues for Scope<'_> {
     }
 
     fn text(&self, id: u32) -> Option<&str> {
-        self.texts.get(id as usize)?.as_deref()
+        match self.text_overrides.iter().rev().find(|(i, _)| *i == id) {
+            Some((_, t)) => t.as_deref(),
+            None => self.texts.get(id as usize)?.as_deref(),
+        }
     }
 }
 
@@ -329,6 +353,7 @@ impl ParameterTable {
             table: self,
             values: &self.values,
             texts: &self.texts,
+            text_overrides: &[],
         }
     }
 
@@ -423,18 +448,20 @@ impl ParameterTable {
         self.get(id).is_some() && self.dependents(id).is_empty()
     }
 
+    /// Compiles a parameter's expression; bare numbers are read in `bare_unit` (ignored for a
+    /// text parameter).
     fn compile(
         &self,
         name: &str,
         unit: ParameterUnit,
+        bare_unit: Option<ComplexUnit>,
         expression: &str,
         scope: &Scope<'_>,
     ) -> Result<Expression, ExprError> {
-        let expected = match unit {
-            ParameterUnit::Text => Expected::Text,
-            ParameterUnit::Number(u) => {
-                Expected::Unit(policy::parameter_bare_number_unit(&u, &self.context))
-            }
+        let expected = match (unit, bare_unit) {
+            (ParameterUnit::Text, _) => Expected::Text,
+            (ParameterUnit::Number(_), Some(b)) => Expected::Unit(b),
+            (ParameterUnit::Number(u), None) => Expected::Unit(u),
         };
         let opts = CompileOptions {
             context: self.context,
@@ -457,10 +484,20 @@ impl ParameterTable {
         }
     }
 
-    /// Adds a user parameter.
+    /// The unit bare numbers are read in when a parameter's expression is edited.
+    fn edited_bare_unit(&self, unit: ParameterUnit) -> Option<ComplexUnit> {
+        match unit {
+            ParameterUnit::Number(u) => Some(policy::edited_bare_number_unit(&u, &self.context)),
+            ParameterUnit::Text => None,
+        }
+    }
+
+    /// Adds a user parameter (`UserParameters.add` with a string value).
     ///
     /// `unit` is a unit string, `""` for a unitless parameter or `"Text"` for a text parameter
-    /// (whose expression must be text, such as a quoted literal).
+    /// (whose expression must be text, such as a quoted literal). Bare numbers are read in
+    /// `unit`, and the expression is stored in its standardized form, so `"5"` in inches is
+    /// stored as `5 in`.
     ///
     /// # Errors
     /// [`ParameterError::InvalidName`], [`ParameterError::DuplicateName`],
@@ -476,7 +513,9 @@ impl ParameterTable {
     }
 
     /// Adds a user parameter from a value in internal units of the unit's type (5 with any
-    /// length unit is 5 cm).
+    /// length unit is 5 cm). The expression is the value formatted in `unit` with 7 decimals,
+    /// trailing zeros hidden (`formatInternalValue`); for a unitless parameter, the bare
+    /// value with 17 significant digits.
     ///
     /// # Errors
     /// As [`ParameterTable::add`]; [`ParameterError::NotNumeric`] for a text unit.
@@ -491,8 +530,17 @@ impl ParameterTable {
             return Err(ParameterError::NotNumeric);
         };
         let mut expr = String::new();
-        policy::value_expression(value, &u, &mut expr);
-        self.add(name, &expr, unit, comment)
+        if u.is_unitless() {
+            format_internal_value(value, "", true, &self.settings, &self.context, &mut expr)
+        } else {
+            // The canonical unit text reads back as the same unit (`1 / s` as `/ s`).
+            let mut canonical = String::new();
+            let _ = u.write_canonical(&mut canonical);
+            format_internal_value(value, &canonical, false, &self.settings, &self.context, &mut expr)
+                .map(|()| crate::format::write_unit_after_number(&mut expr, &u))
+        }
+        .map_err(|_| ParameterError::BadUnit)?;
+        self.add_inner(ParameterKind::User, name, &expr, unit, comment, false)
     }
 
     /// Adds a parameter of the given kind.
@@ -507,6 +555,18 @@ impl ParameterTable {
         unit: &str,
         comment: &str,
     ) -> Result<ParamId, ParameterError> {
+        self.add_inner(kind, name, expression, unit, comment, true)
+    }
+
+    fn add_inner(
+        &mut self,
+        kind: ParameterKind,
+        name: &str,
+        expression: &str,
+        unit: &str,
+        comment: &str,
+        standardize: bool,
+    ) -> Result<ParamId, ParameterError> {
         if !is_valid_parameter_name(name) {
             return Err(ParameterError::InvalidName);
         }
@@ -514,9 +574,21 @@ impl ParameterTable {
             return Err(ParameterError::DuplicateName);
         }
         let punit = parse_parameter_unit(unit)?;
+        let bare_unit = match punit {
+            ParameterUnit::Number(u) => Some(u),
+            ParameterUnit::Text => None,
+        };
         let scope = self.scope();
-        let compiled = self.compile(name, punit, expression, &scope)?;
-        let (value, text) = self.evaluate_into(&compiled, punit, &scope)?;
+        let mut compiled = self.compile(name, punit, bare_unit, expression, &scope)?;
+        let (mut value, mut text) = self.evaluate_into(&compiled, punit, &scope)?;
+        if standardize {
+            let standard = compiled.standardized();
+            if standard != expression {
+                compiled = self.compile(name, punit, bare_unit, &standard, &scope)?;
+                (value, text) = self.evaluate_into(&compiled, punit, &scope)?;
+            }
+        }
+        let expression = compiled.source().to_owned();
         let id = self.slots.len() as ParamId;
         let deps = compiled.variables().iter().map(|v| v.id).collect();
         self.slots.push(Some(Parameter {
@@ -524,12 +596,13 @@ impl ParameterTable {
             kind,
             unit_text: unit.to_owned(),
             unit: punit,
-            expression: expression.to_owned(),
+            expression,
             compiled,
             comment: comment.to_owned(),
             favorite: false,
             configured: false,
             deps,
+            bare_unit,
         }));
         self.values.push(value);
         self.texts.push(text);
@@ -601,8 +674,10 @@ impl ParameterTable {
             .ok_or(ParameterError::NotFound)
     }
 
-    /// Applies several edits at once, all or nothing, then recomputes once. Earlier edits are
-    /// visible to later ones' dependency checks (a cycle formed by two edits is refused).
+    /// Applies several edits at once, all or nothing, then recomputes once. Edits apply in
+    /// order: each must succeed in the state the earlier ones leave (so a cycle formed by two
+    /// edits is refused, and an edit replaced by a later edit of the same parameter must still
+    /// be valid).
     ///
     /// # Errors
     /// The first failing edit's error; nothing changes.
@@ -612,41 +687,69 @@ impl ParameterTable {
             self.recompute_all();
             return Ok(());
         }
+        // A parameter edited twice: apply the edits in runs without repeats, in order, on a
+        // copy, and keep the copy only when every run succeeds.
+        let mut seen = vec![false; self.slots.len()];
+        let mut runs: Vec<&[(ParamId, ParameterEdit)]> = Vec::new();
+        let mut start = 0;
+        for (k, (id, _)) in edits.iter().enumerate() {
+            let Some(s) = seen.get_mut(*id as usize) else {
+                return Err(ParameterError::NotFound);
+            };
+            if core::mem::replace(s, true) {
+                runs.push(&edits[start..k]);
+                seen.fill(false);
+                seen[*id as usize] = true;
+                start = k;
+            }
+        }
+        if runs.is_empty() {
+            return self.modify_distinct(edits);
+        }
+        runs.push(&edits[start..]);
+        let mut scratch = self.clone();
+        for run in runs {
+            scratch.modify_distinct(run)?;
+        }
+        *self = scratch;
+        Ok(())
+    }
+
+    /// [`ParameterTable::modify`] for edits of distinct parameters.
+    fn modify_distinct(&mut self, edits: &[(ParamId, ParameterEdit)]) -> Result<(), ParameterError> {
         let n = self.slots.len();
-        // 1. New expression texts. `edit_of[id]` is the index of the parameter's new text in
-        //    `texts`; a later edit of the same parameter replaces an earlier one.
+        // 1. New expression texts and the units their bare numbers are read in. `edit_of[id]`
+        //    is the index of the parameter's edit in `texts`.
         let mut edit_of: Vec<u32> = vec![NO_EDIT; n];
-        let mut texts: Vec<(ParamId, String)> = Vec::with_capacity(edits.len());
+        let mut texts: Vec<(ParamId, String, Option<ComplexUnit>)> =
+            Vec::with_capacity(edits.len());
         for (id, edit) in edits {
             let p = self.get_or(*id)?;
-            let text = match (edit, p.unit) {
-                (ParameterEdit::Expression(s), _) => s.clone(),
+            let (text, bare) = match (edit, p.unit) {
+                (ParameterEdit::Expression(s), unit) => (s.clone(), self.edited_bare_unit(unit)),
                 (ParameterEdit::Value(v), ParameterUnit::Number(u)) => {
                     let mut s = String::new();
                     policy::value_expression(*v, &u, &mut s);
-                    s
+                    (s, Some(u))
                 }
                 (ParameterEdit::Value(_), ParameterUnit::Text) => {
                     return Err(ParameterError::NotNumeric);
                 }
-                (ParameterEdit::TextValue(t), ParameterUnit::Text) => literal_text_to_expression(t),
+                (ParameterEdit::TextValue(t), ParameterUnit::Text) => {
+                    (literal_text_to_expression(t), None)
+                }
                 (ParameterEdit::TextValue(_), ParameterUnit::Number(_)) => {
                     return Err(ParameterError::NotText);
                 }
             };
-            match edit_of[*id as usize] {
-                NO_EDIT => {
-                    edit_of[*id as usize] = texts.len() as u32;
-                    texts.push((*id, text));
-                }
-                k => texts[k as usize].1 = text,
-            }
+            edit_of[*id as usize] = texts.len() as u32;
+            texts.push((*id, text, bare));
         }
         // 2. The references of the new texts, read from their names. Types and units are
         //    checked in step 4 against the new values: a unit can depend on the value of
         //    another parameter edited in the same batch (`(3 cm)^n`).
         let mut new_deps: Vec<Vec<ParamId>> = Vec::with_capacity(texts.len());
-        for (id, text) in &texts {
+        for (id, text, _) in &texts {
             new_deps.push(self.references_in(*id, text)?);
         }
         let deps_of = |i: usize| match edit_of[i] {
@@ -655,77 +758,85 @@ impl ParameterTable {
                 .map_or(&[][..], |p| p.deps.as_slice()),
             k => new_deps[k as usize].as_slice(),
         };
-        // 3. Order with the new references; a parameter left out is on a cycle.
-        let order = topo_order(&self.slots, deps_of).map_err(|cyclic| {
-            let named = texts
-                .iter()
-                .map(|(i, _)| *i)
-                .find(|&i| on_cycle(i, n, deps_of))
-                .or_else(|| cyclic.first().copied())
-                .unwrap_or(0);
-            let name = self.slots[named as usize]
+        // 3. Order with the new references; a parameter left out is on a cycle. When no edit
+        //    changes what its parameter references, the graph and its order are unchanged.
+        let same_graph = texts.iter().zip(&new_deps).all(|((id, _, _), d)| {
+            let old = self.slots[*id as usize]
                 .as_ref()
-                .map_or("", |p| p.name.as_str());
-            ParameterError::Expression(ExprError::named(
-                ErrorKind::CyclicDependentVariable,
-                0,
-                name,
-            ))
-        })?;
+                .map_or(&[][..], |p| p.deps.as_slice());
+            old.len() == d.len() && d.iter().all(|x| old.contains(x))
+        });
+        let new_order = if same_graph {
+            None
+        } else {
+            Some(topo_order(&self.slots, deps_of).map_err(|cyclic| {
+                let named = texts
+                    .iter()
+                    .map(|(i, _, _)| *i)
+                    .find(|&i| on_cycle(i, n, deps_of))
+                    .or_else(|| cyclic.first().copied())
+                    .unwrap_or(0);
+                let name = self.slots[named as usize]
+                    .as_ref()
+                    .map_or("", |p| p.name.as_str());
+                ParameterError::Expression(ExprError::named(
+                    ErrorKind::CyclicDependentVariable,
+                    0,
+                    name,
+                ))
+            })?)
+        };
+        let order = new_order.as_deref().unwrap_or(&self.order);
         // 4. Recompute the edited parameters and everything downstream, on scratch values.
         let mut affected = vec![false; n];
-        for (id, _) in &texts {
+        for (id, _, _) in &texts {
             affected[*id as usize] = true;
         }
-        for &id in &order {
+        for &id in order {
             if !affected[id as usize] && deps_of(id as usize).iter().any(|d| affected[*d as usize])
             {
                 affected[id as usize] = true;
             }
         }
         let mut values = self.values.clone();
-        // Text values are copied only when a text parameter can change.
-        let mut tvals: Option<Vec<Option<String>>> = order
-            .iter()
-            .any(|&id| {
-                affected[id as usize]
-                    && self.slots[id as usize]
-                        .as_ref()
-                        .is_some_and(|p| p.unit == ParameterUnit::Text)
-            })
-            .then(|| self.texts.clone());
+        // Tentative text values of the affected text parameters.
+        let mut text_overrides: Vec<(ParamId, Option<String>)> = Vec::new();
         let mut compiled: Vec<(ParamId, Expression)> = Vec::new();
-        for &id in &order {
+        for &id in order {
             if !affected[id as usize] {
                 continue;
             }
             let p = self.slots[id as usize]
                 .as_ref()
                 .ok_or(ParameterError::NotFound)?;
-            let edited = edit_of[id as usize] != NO_EDIT;
+            let edit = edit_of[id as usize];
             let (v, t, e) = {
                 let scope = Scope {
                     table: self,
                     values: &values,
-                    texts: tvals.as_deref().unwrap_or(&self.texts),
+                    texts: &self.texts,
+                    text_overrides: &text_overrides,
                 };
-                if !edited && !p.compiled.has_value_dependent_unit() {
+                if edit == NO_EDIT && !p.compiled.has_value_dependent_unit() {
                     // Units cannot have changed: re-evaluate the stored program.
                     let (v, t) = self.evaluate_into(&p.compiled, p.unit, &scope)?;
                     (v, t, None)
                 } else {
-                    let text = match edit_of[id as usize] {
-                        NO_EDIT => p.expression.as_str(),
-                        k => texts[k as usize].1.as_str(),
+                    let (text, bare) = match edit {
+                        NO_EDIT => (p.expression.as_str(), p.bare_unit),
+                        k => {
+                            let (_, t, b) = &texts[k as usize];
+                            (t.as_str(), *b)
+                        }
                     };
-                    let e = self.compile(&p.name, p.unit, text, &scope)?;
+                    let e = self.compile(&p.name, p.unit, bare, text, &scope)?;
                     let (v, t) = self.evaluate_into(&e, p.unit, &scope)?;
                     (v, t, Some(e))
                 }
             };
             values[id as usize] = v;
-            if let Some(tv) = tvals.as_mut() {
-                tv[id as usize] = t;
+            if p.unit == ParameterUnit::Text {
+                text_overrides.push((id, t));
             }
             if let Some(e) = e {
                 compiled.push((id, e));
@@ -738,16 +849,20 @@ impl ParameterTable {
                 .as_mut()
                 .ok_or(ParameterError::NotFound)?;
             if k != NO_EDIT {
-                p.expression.clone_from(&texts[k as usize].1);
+                let (_, text, bare) = &mut texts[k as usize];
+                p.expression = core::mem::take(text);
+                p.bare_unit = *bare;
             }
             p.deps = e.variables().iter().map(|v| v.id).collect();
             p.compiled = e;
         }
         self.values = values;
-        if let Some(tv) = tvals {
-            self.texts = tv;
+        for (id, t) in text_overrides {
+            self.texts[id as usize] = t;
         }
-        self.order = order;
+        if let Some(o) = new_order {
+            self.order = o;
+        }
         Ok(())
     }
 
@@ -827,7 +942,7 @@ impl ParameterTable {
             let scope = self.scope();
             for (d, text) in &rewritten {
                 let p = self.get_or(*d)?;
-                match self.compile(&p.name, p.unit, text, &scope) {
+                match self.compile(&p.name, p.unit, p.bare_unit, text, &scope) {
                     Ok(e) => compiled.push(e),
                     Err(e) => {
                         failure = Some(e);
@@ -872,48 +987,55 @@ impl ParameterTable {
     }
 
     /// Re-evaluates every parameter in dependency order with the stored compiled expressions.
-    /// Numeric parameters evaluate without allocation. A parameter that fails keeps its
-    /// previous value; the number of failures is returned (0 normally: a variable exponent
-    /// whose value moved is the only way to fail).
+    /// Numeric parameters evaluate without allocation. An expression whose unit depends on a
+    /// value that moved (`(3 cm)^n` after `n` changed) is compiled again. A parameter that
+    /// fails keeps its previous value; the number of failures is returned (0 normally: only a
+    /// unit that no longer fits the parameter, such as `(3 cm)^n` on an area parameter once `n`
+    /// is 3, fails).
     pub fn recompute_all(&mut self) -> usize {
         let mut failures = 0;
-        for &id in &self.order {
+        for k in 0..self.order.len() {
+            let id = self.order[k];
             let Some(p) = self.slots[id as usize].as_ref() else {
                 continue;
             };
-            match p.unit {
-                ParameterUnit::Number(_) => {
-                    let r = if p.compiled.is_bytecode() {
-                        // Numbers only: no text values needed, no allocation.
-                        p.compiled.evaluate(self.values.as_slice())
-                    } else {
-                        // A number computed from text (`if(label == 'a'; 1; 2)`).
-                        let scope = Scope {
-                            table: self,
-                            values: &self.values,
-                            texts: &self.texts,
-                        };
-                        p.compiled.evaluate(&scope)
-                    };
-                    match r {
-                        Ok(v) => self.values[id as usize] = v,
-                        Err(_) => failures += 1,
+            let scope = Scope {
+                table: self,
+                values: &self.values,
+                texts: &self.texts,
+                text_overrides: &[],
+            };
+            let r = match p.unit {
+                ParameterUnit::Number(_) if p.compiled.is_bytecode() => {
+                    // Numbers only: no text values needed, no allocation.
+                    p.compiled.evaluate(self.values.as_slice()).map(|v| (v, None))
+                }
+                // A number computed from text (`if(label == 'a'; 1; 2)`), or text.
+                _ => self.evaluate_into(&p.compiled, p.unit, &scope),
+            };
+            let (r, recompiled) = match r {
+                Err(e)
+                    if e.kind == ErrorKind::UnitsDontEval
+                        && p.compiled.has_value_dependent_unit() =>
+                {
+                    match self.compile(&p.name, p.unit, p.bare_unit, &p.expression, &scope) {
+                        Ok(c) => (self.evaluate_into(&c, p.unit, &scope), Some(c)),
+                        Err(e) => (Err(e), None),
                     }
                 }
-                ParameterUnit::Text => {
-                    let r = {
-                        let scope = Scope {
-                            table: self,
-                            values: &self.values,
-                            texts: &self.texts,
-                        };
-                        p.compiled.evaluate_text(&scope, &self.settings)
-                    };
-                    match r {
-                        Ok(t) => self.texts[id as usize] = Some(t),
-                        Err(_) => failures += 1,
+                r => (r, None),
+            };
+            match r {
+                Ok((v, t)) => {
+                    self.values[id as usize] = v;
+                    if t.is_some() {
+                        self.texts[id as usize] = t;
+                    }
+                    if let (Some(c), Some(p)) = (recompiled, self.slots[id as usize].as_mut()) {
+                        p.compiled = c;
                     }
                 }
+                Err(_) => failures += 1,
             }
         }
         failures

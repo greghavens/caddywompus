@@ -234,12 +234,16 @@ pub const STANDARD_QUOTE: char = '\'';
 // Parameters
 // ---------------------------------------------------------------------------------------------
 
-/// The unit a bare number in a parameter's expression is read in: the parameter's own unit
-/// (rather than the document default unit of the same type).
-#[inline]
+/// The unit a bare number is read in when a parameter's expression is edited: the document's
+/// default unit of the parameter's unit type (as when an expression is typed into any value
+/// field), falling back to the parameter's own unit when the document has no default unit of
+/// that type. A parameter being created reads bare numbers in its own unit instead.
 #[must_use]
-pub fn parameter_bare_number_unit(parameter_unit: &ComplexUnit, _ctx: &UnitContext) -> ComplexUnit {
-    *parameter_unit
+pub fn edited_bare_number_unit(parameter_unit: &ComplexUnit, ctx: &UnitContext) -> ComplexUnit {
+    let dims = parameter_unit.dimensions();
+    ctx.default_for(&dims)
+        .or_else(|| crate::compile::unit_from_base_defaults(&dims, ctx))
+        .unwrap_or(*parameter_unit)
 }
 
 /// The expression written when a parameter's value is set from an internal value: the value
