@@ -291,23 +291,26 @@ impl SketchConstraintSolver {
         self.system.is_fully_constrained().unwrap_or(false)
     }
 
-    /// `checkFullyConstrainedLight`: the cheap count-only variant.
+    /// `checkFullyConstrainedLight`: the rank-wise status variant. A numerical
+    /// (non-finite) Jacobian cannot certify constraint, so the conservative answer
+    /// is `false`.
     #[must_use]
     pub fn check_fully_constrained_light(&self) -> bool {
         self.system
             .body_constrained_status_analysis(true)
-            .iter()
-            .all(|s| s.constrained)
+            .map(|statuses| statuses.iter().all(|s| s.constrained))
+            .unwrap_or(false)
     }
 
     /// `checkFullyConstrainedLight` with an explicit exclusion set of constraint handle
-    /// ids — the VCS replay accepts one (F7). Excluded constraints contribute no rows.
+    /// ids — the VCS replay accepts one (F7). Excluded constraints are dropped BEFORE
+    /// the Jacobian is formed, so they contribute no rows.
     #[must_use]
     pub fn check_fully_constrained_light_excluding(&self, excluded: &[usize]) -> bool {
         self.system
             .body_constrained_status_analysis_with_exclusions(excluded)
-            .iter()
-            .all(|s| s.constrained)
+            .map(|statuses| statuses.iter().all(|s| s.constrained))
+            .unwrap_or(false)
     }
 
     /// `isConstraintMet`.
@@ -497,9 +500,13 @@ impl VCSInterface {
         self.system.as_ref().map(|s| s.form_rigid_set())
     }
 
-    /// `bodyConstrainedStatusAnalysis`. None when the system is null.
+    /// `bodyConstrainedStatusAnalysis`. None when the system is null; `Err` when the
+    /// rank computation hits a non-finite Jacobian (never a silent status).
     #[must_use]
-    pub fn body_constrained_status_analysis(&self, light: bool) -> Option<Vec<BodyStatus>> {
+    pub fn body_constrained_status_analysis(
+        &self,
+        light: bool,
+    ) -> Option<Result<Vec<BodyStatus>, VcssError>> {
         self.system
             .as_ref()
             .map(|s| s.body_constrained_status_analysis(light))
@@ -645,8 +652,10 @@ mod tests {
             })
             .unwrap();
         assert!(s.check_fully_constrained());
-        // The light (count-only) check agrees on this configuration; it is a proxy and
-        // can diverge from the rank-based check on redundant systems (U-SOL-2).
+        // The light check agrees on this configuration: since P-F7 both checks are
+        // rank-based over the same Jacobian and the same numerical-rank policy
+        // ("every body retains no motion" <=> "full column rank"), so they agree by
+        // construction.
         assert_eq!(
             s.check_fully_constrained_light(),
             s.check_fully_constrained()

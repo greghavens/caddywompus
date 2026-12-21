@@ -133,12 +133,16 @@ fn pin_light_status_analysis_is_count_proxy() {
     let h_mate = s.add_constraint(mate()).unwrap();
     s.add_constraint(angle()).unwrap();
     s.add_constraint(dist(5.0)).unwrap();
-    let full = s.body_constrained_status_analysis(false);
-    let light = s.body_constrained_status_analysis(true);
+    let full = s.body_constrained_status_analysis(false).unwrap();
+    let light = s.body_constrained_status_analysis(true).unwrap();
     assert_eq!(full, light);
     assert!(full.iter().all(|st| st.constrained));
-    // Excluding the mate drops one touching row: 2 remaining rows < 3 DOF.
-    let excluded = s.body_constrained_status_analysis_with_exclusions(&[h_mate.id]);
+    // Excluding the mate leaves angle + distance: two independent rows remove two
+    // of the three DOF (rotation about the grounded body's origin survives), so the
+    // body is not constrained.
+    let excluded = s
+        .body_constrained_status_analysis_with_exclusions(&[h_mate.id])
+        .unwrap();
     assert!(!excluded[1].constrained);
 
     // Under-constrained: the distance alone leaves the free body unconstrained.
@@ -146,7 +150,7 @@ fn pin_light_status_analysis_is_count_proxy() {
     under.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     under.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
     under.add_constraint(dist(5.0)).unwrap();
-    let statuses = under.body_constrained_status_analysis(false);
+    let statuses = under.body_constrained_status_analysis(false).unwrap();
     assert!(!statuses[1].constrained); // 1 row < 3 DOF
 }
 

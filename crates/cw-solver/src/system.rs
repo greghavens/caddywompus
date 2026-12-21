@@ -1241,44 +1241,58 @@ impl VcssSystem {
         out
     }
 
-    /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent constraints.
-    /// `Light` variant skips the rank computation in VCS (cheap count only); this model
-    /// uses the same residual-row count in both variants — the rows touching the body
-    /// (from ACTIVE, non-excluded constraints) must cover its DOF count. The rank-wise
-    /// truth is registered UNCERTAIN U-SOL-2; [`VcssSystem::retained_motion`] is the
-    /// Jacobian-null-space diagnostic behind the proxy.
-    #[must_use]
-    pub fn body_constrained_status_analysis(&self, light: bool) -> Vec<BodyStatus> {
+    /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent
+    /// constraints. Both variants share one rank-wise computation (P-F7): the
+    /// FULL active Jacobian is factored once (exclusions applied BEFORE it is
+    /// formed) and each body's status comes from the projection of the Jacobian
+    /// null space onto the body's DOF columns — redundant rows no longer count
+    /// as independent, and motion coupled through a free partner is not frozen.
+    /// `independent_constraints` is how many of the body's DOF the constraint
+    /// set removes (`dof - motion`); `constrained` means the body retains no
+    /// motion at all. A non-finite Jacobian propagates as
+    /// [`VcssError::Numerical`] rather than answering silently. The rank-wise
+    /// truth is registered UNCERTAIN U-SOL-2; [`VcssSystem::retained_motion`]
+    /// is the per-body diagnostic behind it.
+    pub fn body_constrained_status_analysis(
+        &self,
+        light: bool,
+    ) -> Result<Vec<BodyStatus>, VcssError> {
         let _ = light;
         self.body_constrained_status_analysis_with_exclusions(&[])
     }
 
     /// As [`VcssSystem::body_constrained_status_analysis`], with an explicit exclusion set
-    /// of constraint handle ids (the VCS replay accepts one): excluded constraints
-    /// contribute no rows.
-    #[must_use]
+    /// of constraint handle ids (the VCS replay accepts one): excluded constraints are
+    /// dropped BEFORE the Jacobian is formed, so they contribute no rows.
     pub fn body_constrained_status_analysis_with_exclusions(
         &self,
         excluded: &[usize],
-    ) -> Vec<BodyStatus> {
+    ) -> Result<Vec<BodyStatus>, VcssError> {
+        let cons: Vec<Constraint2D> = self
+            .constraints
+            .iter()
+            .filter(|(h, _)| h.active && !excluded.contains(&h.id))
+            .map(|(_, c)| c.clone())
+            .collect();
+        let vars = self.free_body_vars();
         let mut out = Vec::new();
         for (i, b) in self.bodies.iter().enumerate() {
             let s = b.state();
-            let touching: Vec<&Constraint2D> = self
-                .constraints
-                .iter()
-                .filter(|(h, c)| h.active && !excluded.contains(&h.id) && c.bodies().contains(&i))
-                .map(|(_, c)| c)
-                .collect();
-            let rows: usize = touching.iter().map(|c| Constraint2D::rows(c)).sum();
+            let motion = if b.grounded || b.externally_positioned {
+                0
+            } else {
+                let start = vars.iter().take_while(|&&(bi, _)| bi < i).count();
+                let end = start + vars[start..].iter().take_while(|&&(bi, _)| bi == i).count();
+                self.projected_motion(&cons, &vars, start, end)?
+            };
             out.push(BodyStatus {
                 body: i,
                 dof: s.n_dof,
-                independent_constraints: rows,
-                constrained: rows >= s.n_dof,
+                independent_constraints: s.n_dof.saturating_sub(motion),
+                constrained: motion == 0,
             });
         }
-        out
+        Ok(out)
     }
 
     /// `analyzeInconsistent`: constraints that cannot be satisfied simultaneously — modelled
@@ -1326,7 +1340,7 @@ impl VcssSystem {
     /// Constraint Jacobian (rows × vars) at the current pose, by central differences.
     /// Angular rows have their difference wrapped into [-π, π) (F10), so a branch cut
     /// does not corrupt the slope. Shared by the rank diagnostics
-    /// ([`VcssSystem::jacobian_rank`], [`VcssSystem::retained_motion`]).
+    /// ([`VcssSystem::jacobian_rank`], [`VcssSystem::projected_motion`]).
     fn build_jacobian(&self, cons: &[Constraint2D], vars: &[(usize, Axis)]) -> Vec<f64> {
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
         let n = vars.len();
@@ -1413,13 +1427,52 @@ impl VcssSystem {
         Ok(rank)
     }
 
-    /// Retained motion of one body (F7): the dimension of the null space of the active
-    /// constraint Jacobian restricted to the body's own DOF columns — how many
-    /// independent directions the body can still move while the other bodies are held
-    /// fixed. The rank-wise diagnostic behind the count proxy of the status analysis.
-    /// `Ok(None)` for an unknown body; grounded and externally positioned bodies retain
-    /// none. Shares the numerical-rank policy of [`ls_solve`]; a non-finite Jacobian
-    /// propagates as [`VcssError::Numerical`] rather than answering silently.
+    /// Dimension of the projection of the FULL active Jacobian's null space onto
+    /// the variable columns `start..end` (P-F7): how many independent directions
+    /// the bodies in that span can still move while every active constraint stays
+    /// satisfied. The remaining bodies are NOT frozen — they are free to
+    /// compensate, so coupled motion (two free bodies translating together)
+    /// counts. Exclusions must be applied by the caller BEFORE the Jacobian is
+    /// formed. Shares the numerical-rank policy of [`ls_solve`]; a non-finite
+    /// Jacobian propagates as [`VcssError::Numerical`].
+    fn projected_motion(
+        &self,
+        cons: &[Constraint2D],
+        vars: &[(usize, Axis)],
+        start: usize,
+        end: usize,
+    ) -> Result<usize, VcssError> {
+        if end <= start || vars.is_empty() {
+            return Ok(0);
+        }
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        let jac = self.build_jacobian(cons, vars);
+        let basis = null_space(&jac, rows, vars.len())?;
+        let k = basis[0].len();
+        if k == 0 {
+            return Ok(0);
+        }
+        // The projected directions' dimension: the rank of the basis restricted
+        // to the span's columns.
+        let mut sub = vec![0.0f64; (end - start) * k];
+        for r in start..end {
+            for c in 0..k {
+                sub[(r - start) * k + c] = basis[r][c];
+            }
+        }
+        let (_, rank) = ls_solve(&sub, &vec![0.0; end - start], end - start, k)?;
+        Ok(rank)
+    }
+
+    /// Retained motion of one body (F7/P-F7): the dimension of the projection of
+    /// the FULL active constraint Jacobian's null space onto the body's own DOF
+    /// columns — how many independent directions the body can still move while
+    /// every active constraint stays satisfied. The other bodies are NOT frozen:
+    /// two free bodies joined at their origins translate together, and each
+    /// query reports that coupled translation. `Ok(None)` for an unknown body;
+    /// grounded and externally positioned bodies retain none. Shares the
+    /// numerical-rank policy of [`ls_solve`]; a non-finite Jacobian propagates as
+    /// [`VcssError::Numerical`] rather than answering silently.
     pub fn retained_motion(&self, body: usize) -> Result<Option<usize>, VcssError> {
         let Some(b) = self.bodies.get(body) else {
             return Ok(None);
@@ -1427,34 +1480,26 @@ impl VcssSystem {
         if b.grounded || b.externally_positioned {
             return Ok(Some(0));
         }
-        let s = b.state();
-        let mut vars: Vec<(usize, Axis)> = Vec::new();
-        if s.n_tdof > 0 {
-            vars.push((body, Axis::Tx));
-        }
-        if s.n_tdof > 1 {
-            vars.push((body, Axis::Ty));
-        }
-        if s.n_rdof > 0 {
-            vars.push((body, Axis::Rot));
-        }
-        let n = vars.len();
-        if n == 0 {
+        // The body's variable columns are contiguous in the `free_body_vars`
+        // layout (variables are pushed in body order).
+        let vars = self.free_body_vars();
+        let start = vars.iter().take_while(|&&(bi, _)| bi < body).count();
+        let end = start
+            + vars[start..]
+                .iter()
+                .take_while(|&&(bi, _)| bi == body)
+                .count();
+        if end <= start {
             return Ok(Some(0));
         }
         let cons: Vec<Constraint2D> = self
             .constraints
             .iter()
-            .filter(|(h, c)| h.active && c.bodies().contains(&body))
+            .filter(|(h, _)| h.active)
             .map(|(_, c)| c.clone())
             .collect();
-        if cons.is_empty() {
-            return Ok(Some(n));
-        }
-        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
-        let jac = self.build_jacobian(&cons, &vars);
-        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, n)?;
-        Ok(Some(n - rank))
+        let motion = self.projected_motion(&cons, &vars, start, end)?;
+        Ok(Some(motion))
     }
 
     /// `getChangedGeometries`: bodies whose pose changed in the last solve.
@@ -1847,17 +1892,130 @@ fn ls_solve(
             return Err(VcssError::Numerical);
         }
     }
-    // Numerical-rank scale: the largest matrix entry (the pivot threshold is
-    // relative to it).
+    // The factored R (upper triangle), the reflector-transformed right-hand side
+    // and the column permutation come from the shared COD factorization.
+    let mut qb = b[..rows].to_vec();
+    let cod = cod_factor(a, Some(&mut qb), rows, cols)?;
+    let work = &cod.work;
+    let perm = &cod.perm;
+    let rank = cod.rank;
+    // Particular solution: back-substitute the retained pivots (diagonal |R_ii| >
+    // eps by the pivot check); free positions stay zero.
+    let mut x = vec![0.0f64; cols];
+    for i in (0..rank).rev() {
+        let mut s = qb[i];
+        for j in (i + 1)..rank {
+            s -= work[i * cols + j] * x[j];
+        }
+        x[i] = s / work[i * cols + i];
+    }
+    if rank < cols {
+        // Minimum-norm projection over the free positions: null-space bases n[f]
+        // (one per free position f). Minimise ‖x_p + N y‖²: (NᵀN) y = -Nᵀ x_p
+        // (NᵀN is non-singular: the bases carry an identity block at the free
+        // positions).
+        let k = cols - rank;
+        let bases = cod_null_bases(&cod);
+        let mut gf = vec![0.0f64; k * (k + 1)];
+        for i in 0..k {
+            for j in 0..k {
+                let mut s = 0.0;
+                for basis in bases.iter() {
+                    s += basis[i] * basis[j];
+                }
+                gf[i * (k + 1) + j] = s;
+            }
+            let mut s = 0.0;
+            for (basis, &xr) in bases.iter().zip(x.iter()) {
+                s += basis[i] * xr;
+            }
+            gf[i * (k + 1) + k] = -s;
+        }
+        // Small dense solve with partial pivoting.
+        for col in 0..k {
+            let mut best = col;
+            for r in (col + 1)..k {
+                if gf[r * (k + 1) + col].abs() > gf[best * (k + 1) + col].abs() {
+                    best = r;
+                }
+            }
+            if best != col {
+                for c in 0..(k + 1) {
+                    gf.swap(col * (k + 1) + c, best * (k + 1) + c);
+                }
+            }
+            let piv = gf[col * (k + 1) + col];
+            if !piv.is_finite() || piv == 0.0 {
+                return Err(VcssError::Numerical);
+            }
+            for r in (col + 1)..k {
+                let f = gf[r * (k + 1) + col] / piv;
+                if f != 0.0 {
+                    for c in col..(k + 1) {
+                        gf[r * (k + 1) + c] -= f * gf[col * (k + 1) + c];
+                    }
+                }
+            }
+        }
+        let mut u = vec![0.0f64; k];
+        for i in (0..k).rev() {
+            let mut s = gf[i * (k + 1) + k];
+            for j in (i + 1)..k {
+                s -= gf[i * (k + 1) + j] * u[j];
+            }
+            u[i] = s / gf[i * (k + 1) + i];
+        }
+        for i in 0..k {
+            for r in 0..cols {
+                x[r] += bases[r][i] * u[i];
+            }
+        }
+    }
+    // Scatter through the column permutation and validate the solution: an
+    // overflowed value is a numerical error, never a successful step.
+    let mut out = vec![0.0f64; cols];
+    for i in 0..cols {
+        out[perm[i]] = x[i];
+        if !out[perm[i]].is_finite() {
+            return Err(VcssError::Numerical);
+        }
+    }
+    Ok((out, rank))
+}
+
+/// The result of a column-pivoted Householder COD factorization: the factored
+/// upper triangle, the column permutation and the numerical rank.
+struct Cod {
+    /// Factored upper triangle (upper triangle of R), row-major with stride
+    /// `cols`; rows at and below `rank` are numerically zero.
+    work: Vec<f64>,
+    /// Column permutation: permuted position `i` holds original column `perm[i]`.
+    perm: Vec<usize>,
+    /// Number of pivots retained (numerical rank).
+    rank: usize,
+    /// Column count the factorization was taken over.
+    cols: usize,
+}
+
+/// Column-pivoted Householder COD factorization of `a` (row-major rows × cols).
+/// The numerical rank is the number of pivots whose column norm exceeds
+/// `1e-12 * max|a|` — the explicit policy shared by solving and diagnostics
+/// ([`ls_solve`], [`null_space`]). `qb`, when given, is reflector-transformed
+/// alongside so the caller can back-substitute the factored system. Inputs must
+/// be finite — the pivot-scan maxima would otherwise erase or shuffle
+/// non-finite entries; callers validate.
+fn cod_factor(
+    a: &[f64],
+    mut qb: Option<&mut [f64]>,
+    rows: usize,
+    cols: usize,
+) -> Result<Cod, VcssError> {
     let mut scale = 0.0f64;
     for v in &a[..rows * cols] {
         scale = scale.max(v.abs());
     }
     let eps = 1e-12 * scale;
-    // The factored R (upper triangle) in `work`, the reflector-transformed
-    // right-hand side in `qb`, the column permutation in `perm`.
     let mut work = a[..rows * cols].to_vec();
-    let mut qb = b[..rows].to_vec();
     let mut perm: Vec<usize> = (0..cols).collect();
     let mut rank = 0usize;
     for k in 0..rows.min(cols) {
@@ -1924,114 +2082,73 @@ fn ls_solve(
                     }
                 }
             }
-            let mut dot = 0.0f64;
-            for i in 0..(rows - k) {
-                dot += v[i] * qb[k + i];
-            }
-            let f = beta * dot;
-            if f != 0.0 {
+            if let Some(qb) = qb.as_deref_mut() {
+                let mut dot = 0.0f64;
                 for i in 0..(rows - k) {
-                    qb[k + i] -= f * v[i];
+                    dot += v[i] * qb[k + i];
+                }
+                let f = beta * dot;
+                if f != 0.0 {
+                    for i in 0..(rows - k) {
+                        qb[k + i] -= f * v[i];
+                    }
                 }
             }
         }
         rank += 1;
     }
-    // Particular solution: back-substitute the retained pivots (diagonal |R_ii| >
-    // eps by the pivot check); free positions stay zero.
-    let mut x = vec![0.0f64; cols];
-    for i in (0..rank).rev() {
-        let mut s = qb[i];
-        for j in (i + 1)..rank {
-            s -= work[i * cols + j] * x[j];
-        }
-        x[i] = s / work[i * cols + i];
-    }
-    if rank < cols {
-        // Minimum-norm projection over the free positions: null-space basis vectors
-        // n[f] (one per free position f) with n[f] = 1 and the top part
-        // -R⁻¹·R[:, f]. The rows at and below `rank` are numerically zero for these
-        // columns — that is why the pivot scan stopped — so the truncated basis is
-        // exact to the rank policy. Minimise ‖x_p + N y‖²: (NᵀN) y = -Nᵀ x_p
-        // (NᵀN is non-singular: the bases carry an identity block at the free
-        // positions).
-        let k = cols - rank;
-        let mut bases = vec![vec![0.0f64; k]; cols];
-        for (idx, f) in (rank..cols).enumerate() {
-            bases[f][idx] = 1.0;
-            for i in (0..rank).rev() {
-                let mut s = -work[i * cols + f];
-                for j in (i + 1)..rank {
-                    s -= work[i * cols + j] * bases[j][idx];
-                }
-                bases[i][idx] = s / work[i * cols + i];
+    Ok(Cod {
+        work,
+        perm,
+        rank,
+        cols,
+    })
+}
+
+/// Null-space bases of a COD factorization, in PERMUTED column coordinates:
+/// `bases[i][idx]`, one basis vector per free position `rank + idx`, with an
+/// identity block at the free positions and top part `-R⁻¹·R[:, f]`. Rows at
+/// and below `rank` are numerically zero for these columns — that is why the
+/// pivot scan stopped — so the truncated bases are exact to the rank policy.
+fn cod_null_bases(cod: &Cod) -> Vec<Vec<f64>> {
+    let k = cod.cols.saturating_sub(cod.rank);
+    let mut bases = vec![vec![0.0f64; k]; cod.cols];
+    for (idx, f) in (cod.rank..cod.cols).enumerate() {
+        bases[f][idx] = 1.0;
+        for i in (0..cod.rank).rev() {
+            let mut s = -cod.work[i * cod.cols + f];
+            for j in (i + 1)..cod.rank {
+                s -= cod.work[i * cod.cols + j] * bases[j][idx];
             }
-        }
-        let mut gf = vec![0.0f64; k * (k + 1)];
-        for i in 0..k {
-            for j in 0..k {
-                let mut s = 0.0;
-                for basis in bases.iter() {
-                    s += basis[i] * basis[j];
-                }
-                gf[i * (k + 1) + j] = s;
-            }
-            let mut s = 0.0;
-            for (basis, &xr) in bases.iter().zip(x.iter()) {
-                s += basis[i] * xr;
-            }
-            gf[i * (k + 1) + k] = -s;
-        }
-        // Small dense solve with partial pivoting.
-        for col in 0..k {
-            let mut best = col;
-            for r in (col + 1)..k {
-                if gf[r * (k + 1) + col].abs() > gf[best * (k + 1) + col].abs() {
-                    best = r;
-                }
-            }
-            if best != col {
-                for c in 0..(k + 1) {
-                    gf.swap(col * (k + 1) + c, best * (k + 1) + c);
-                }
-            }
-            let piv = gf[col * (k + 1) + col];
-            if !piv.is_finite() || piv == 0.0 {
-                return Err(VcssError::Numerical);
-            }
-            for r in (col + 1)..k {
-                let f = gf[r * (k + 1) + col] / piv;
-                if f != 0.0 {
-                    for c in col..(k + 1) {
-                        gf[r * (k + 1) + c] -= f * gf[col * (k + 1) + c];
-                    }
-                }
-            }
-        }
-        let mut u = vec![0.0f64; k];
-        for i in (0..k).rev() {
-            let mut s = gf[i * (k + 1) + k];
-            for j in (i + 1)..k {
-                s -= gf[i * (k + 1) + j] * u[j];
-            }
-            u[i] = s / gf[i * (k + 1) + i];
-        }
-        for i in 0..k {
-            for r in 0..cols {
-                x[r] += bases[r][i] * u[i];
-            }
+            bases[i][idx] = s / cod.work[i * cod.cols + i];
         }
     }
-    // Scatter through the column permutation and validate the solution: an
-    // overflowed value is a numerical error, never a successful step.
-    let mut out = vec![0.0f64; cols];
-    for i in 0..cols {
-        out[perm[i]] = x[i];
-        if !out[perm[i]].is_finite() {
+    bases
+}
+
+/// Null-space basis of the COD factorization in ORIGINAL column coordinates:
+/// `basis[col][idx]`, one vector per free column (nullity `cols - rank`).
+/// Shares the numerical-rank policy of [`ls_solve`] (the same `1e-12 * max|a|`
+/// pivot threshold); non-finite inputs are [`VcssError::Numerical`]. Used by the
+/// per-body motion diagnostics: the dimension of the projection of these bases
+/// onto a set of columns is how many independent directions that column set can
+/// move while every row stays satisfied.
+fn null_space(a: &[f64], rows: usize, cols: usize) -> Result<Vec<Vec<f64>>, VcssError> {
+    for v in &a[..rows * cols] {
+        if !v.is_finite() {
             return Err(VcssError::Numerical);
         }
     }
-    Ok((out, rank))
+    let cod = cod_factor(a, None, rows, cols)?;
+    let bases = cod_null_bases(&cod);
+    let k = cod.cols.saturating_sub(cod.rank);
+    let mut out = vec![vec![0.0f64; k]; cols];
+    for (i, &p) in cod.perm.iter().enumerate() {
+        for idx in 0..k {
+            out[p][idx] = bases[i][idx];
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -3059,8 +3176,12 @@ mod tests {
 
     #[test]
     fn status_analysis_uses_active_constraints_and_exclusions() {
-        // F7: the analysis counts rows from ACTIVE, non-excluded constraints only.
+        // F7/P-F7: the analysis counts INDEPENDENT rows from ACTIVE, non-excluded
+        // constraints. Body 0 is grounded so the counts stay body-local; the distance
+        // and the mate address the same point pair, so the distance row is a radial
+        // combination of the mate rows and counts as ONE dependent row, not two.
         let mut s = two_bodies();
+        s.body_mut(0).unwrap().set_grounded(true);
         let h_mate = s
             .add_constraint(Constraint2D::MatePtPt {
                 geom: GeomPair {
@@ -3072,18 +3193,24 @@ mod tests {
             })
             .unwrap();
         let h_dist = s.add_constraint(f7_dist(10.0)).unwrap();
-        let full = s.body_constrained_status_analysis(false);
-        assert_eq!(full[1].independent_constraints, 3); // mate 2 + dist 1 rows
+        let full = s.body_constrained_status_analysis(false).unwrap();
+        // mate rank 2 (the dist row adds nothing) -> 1 DOF of motion retained.
+        assert_eq!(full[1].independent_constraints, 2);
+        assert!(!full[1].constrained);
         // An inactive constraint contributes no rows.
         s.set_handle_active(h_mate.id, false).unwrap();
-        let after = s.body_constrained_status_analysis(true);
+        let after = s.body_constrained_status_analysis(true).unwrap();
         assert_eq!(after[1].independent_constraints, 1);
-        assert!(!after[1].constrained); // 1 row < 3 DOF
+        assert!(!after[1].constrained); // distance alone leaves 2 DOF
         // Exclusions drop the same rows.
         s.set_handle_active(h_mate.id, true).unwrap();
-        let excluded = s.body_constrained_status_analysis_with_exclusions(&[h_mate.id]);
+        let excluded = s
+            .body_constrained_status_analysis_with_exclusions(&[h_mate.id])
+            .unwrap();
         assert_eq!(excluded[1].independent_constraints, 1);
-        let excluded_dist = s.body_constrained_status_analysis_with_exclusions(&[h_dist.id]);
+        let excluded_dist = s
+            .body_constrained_status_analysis_with_exclusions(&[h_dist.id])
+            .unwrap();
         assert_eq!(excluded_dist[1].independent_constraints, 2);
     }
 
@@ -3106,16 +3233,22 @@ mod tests {
     }
 
     #[test]
-    fn retained_motion_is_the_restricted_jacobian_null_space() {
-        // F7: retained motion = DOF - rank of the active Jacobian restricted to the
-        // body's own DOF columns.
+    fn retained_motion_is_the_full_jacobian_null_space_projection() {
+        // F7/P-F7: retained motion = dimension of the projection of the FULL active
+        // Jacobian's null space onto the body's own DOF columns — the other bodies
+        // are free to compensate, so coupled motion counts.
         let mut s = two_bodies();
         assert_eq!(s.retained_motion(1).unwrap(), Some(3)); // no constraints
         assert_eq!(s.retained_motion(9).unwrap(), None); // unknown body
-        // A distance between two free bodies removes one direction.
+        // A distance between two free bodies removes no direction from either body:
+        // the partner translates along, keeping the distance (the old frozen-partner
+        // query reported 2).
         s.add_constraint(f7_dist(10.0)).unwrap();
-        assert_eq!(s.retained_motion(1).unwrap(), Some(2));
-        // A mate removes the two translation directions: rotation is retained.
+        assert_eq!(s.retained_motion(1).unwrap(), Some(3));
+        assert_eq!(s.retained_motion(0).unwrap(), Some(3));
+        // A mate between two free bodies: they translate together and each rotates
+        // about its own origin — 3 directions retained, not just the partner's
+        // frozen rotation (the dispatch vector).
         let mut m = VcssSystem::new();
         m.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         m.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
@@ -3128,13 +3261,96 @@ mod tests {
             local2: Local::pt(0.0, 0.0),
         })
         .unwrap();
-        assert_eq!(m.retained_motion(1).unwrap(), Some(1));
-        // A grounded body retains nothing.
+        assert_eq!(m.retained_motion(1).unwrap(), Some(3));
+        assert_eq!(m.retained_motion(0).unwrap(), Some(3));
+        // With a GROUNDED partner there is nothing to compensate: the mate removes
+        // both translations and only the body's own rotation is retained.
         let mut g = VcssSystem::new();
         let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
         anchored.set_grounded(true);
         g.add_body(anchored);
-        assert_eq!(g.retained_motion(0).unwrap(), Some(0));
+        g.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+        g.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        assert_eq!(g.retained_motion(1).unwrap(), Some(1));
+        // A grounded body retains nothing.
+        let mut h = VcssSystem::new();
+        let mut anchored2 = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored2.set_grounded(true);
+        h.add_body(anchored2);
+        assert_eq!(h.retained_motion(0).unwrap(), Some(0));
+    }
+
+    #[test]
+    fn redundant_rows_do_not_count_as_independent_constraints() {
+        // P-F7: three copies of one satisfied distance mark a free 3-DOF body
+        // constrained under the old row count; rank-wise the three identical rows
+        // are ONE independent constraint and the body keeps 2 DOF.
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        for _ in 0..3 {
+            s.add_constraint(f7_dist(5.0)).unwrap(); // satisfied: distance is 5
+        }
+        let full = s.body_constrained_status_analysis(false).unwrap();
+        let light = s.body_constrained_status_analysis(true).unwrap();
+        assert_eq!(full, light); // both modes share the rank computation
+        assert_eq!(full[1].independent_constraints, 1);
+        assert!(!full[1].constrained);
+        // The same system through retained_motion agrees: 2 DOF retained.
+        assert_eq!(s.retained_motion(1).unwrap(), Some(2));
+    }
+
+    #[test]
+    fn coupled_motion_keeps_both_bodies_of_a_free_pair_constrained_free() {
+        // P-F7: two free bodies joined at their origins translate together; the
+        // status analysis must not freeze the partner — neither body is
+        // constrained, and each retains all 3 of its DOF.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        let statuses = s.body_constrained_status_analysis(false).unwrap();
+        assert!(!statuses[0].constrained);
+        assert!(!statuses[1].constrained);
+        assert_eq!(statuses[0].independent_constraints, 0);
+        assert_eq!(s.retained_motion(0).unwrap(), Some(3));
+        assert_eq!(s.retained_motion(1).unwrap(), Some(3));
+    }
+
+    #[test]
+    fn motion_queries_reject_a_non_finite_jacobian() {
+        // P-F7/N2: a poisoned pose makes the Jacobian non-finite; the rank-wise
+        // queries propagate the numerical error instead of answering silently.
+        let mut s = two_bodies();
+        s.add_constraint(f7_dist(10.0)).unwrap();
+        s.body_mut(1).unwrap().x = f64::NAN;
+        assert_eq!(s.retained_motion(1), Err(VcssError::Numerical));
+        assert_eq!(
+            s.body_constrained_status_analysis(false),
+            Err(VcssError::Numerical)
+        );
+        assert_eq!(
+            s.body_constrained_status_analysis_with_exclusions(&[]),
+            Err(VcssError::Numerical)
+        );
     }
 
     #[test]
