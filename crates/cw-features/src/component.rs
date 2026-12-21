@@ -7,11 +7,21 @@
 //!
 //! ## Timeline-marker model for `add` (U-GEN1 resolved)
 //!
-//! Features are created at the timeline marker; the timeline-marker `add` settles that
-//! **enumeration is in creation order**, not timeline-slot order: two extrudes enumerate
-//! in creation order even after a timeline reorder (the fixture saw indices 3 then 2).
-//! The arena therefore keeps allocation (creation) order, and a timeline reorder only
-//! changes features' `timeline_slot` values, never the enumeration.
+//! The component's timeline is a list of timeline nodes ([`TimelineNode`]): features and
+//! non-feature objects (a sketch, an origin, …) all occupy timeline slots. A parametric
+//! feature is created **at the timeline marker**: `add` inserts its node at the marker's
+//! index, the slots of every node at or after the insertion shift with it, and the
+//! marker keeps its index — so the new node is the node immediately after the marker
+//! and the nodes it passed stay behind it (finding 1). Enumeration is independent of
+//! the timeline order: two extrudes enumerate in creation order even after a timeline
+//! reorder (the fixture saw indices 3 then 2). The arena therefore keeps allocation
+//! (creation) order; a timeline reorder only changes nodes' timeline positions and
+//! the marker, never the enumeration.
+//!
+//! The rollback edit gate (§1.6) passes only the node **immediately after** the marker
+//! ([`RollBackState::RolledBack`]); a node behind the marker is the distinct
+//! [`RollBackState::PastMarker`] and fails the gate until `rollTo` moves the marker to
+//! it.
 
 use std::collections::HashSet;
 
@@ -22,6 +32,20 @@ use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
+
+/// A node of the component's timeline (§1.2): the timeline enumerates timeline objects
+/// in timeline order — independent of the creation-order arena — and features hold
+/// their timeline position into it. Non-feature objects (a sketch, an origin, …)
+/// occupy timeline slots too: an insert at the marker counts every node, and the
+/// positions of the nodes after an inserted one shift with it (finding 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineNode {
+    /// A feature node, by feature id.
+    Feature(FeatureId),
+    /// A non-feature timeline object, by kind. The foundation models no other node
+    /// objects yet; the kind string records what occupies the slot.
+    Other(&'static str),
+}
 
 /// A component: the owning scope of features, extents and parameters (§3.1
 /// `parentComponent`).
@@ -44,9 +68,14 @@ pub struct Component {
     /// Whether this component has a timeline (a parametric design). A direct design has
     /// none: its features carry no timeline object and `isParametric` is false.
     parametric: bool,
-    /// The timeline marker: `Some(m)` means the marker sits before timeline node `m`, so
-    /// features whose `timeline_slot >= m` are rolled back. `None` means no rollback is
-    /// active (the marker is at the end).
+    /// The timeline node list (§1.2), in timeline order: features and non-feature
+    /// objects alike. A feature's `timeline_slot` indexes into this list; the order is
+    /// independent of the creation-order arena. Empty on a direct design.
+    timeline: Vec<TimelineNode>,
+    /// The timeline marker: `Some(m)` means the marker sits before timeline node `m`,
+    /// so node `m` is the node **immediately after** the marker and passes the rollback
+    /// edit gate; nodes after it are behind the marker ([`RollBackState::PastMarker`],
+    /// finding 1). `None` means no rollback is active (the marker is at the end).
     marker: Option<usize>,
     /// Creation-sequence counter (monotonic, per component).
     next_creation_seq: u64,
@@ -76,6 +105,7 @@ impl Component {
             class_counters: [0; FeatureClass::COUNT],
             taken_names: HashSet::new(),
             parametric: true,
+            timeline: Vec::new(),
             marker: None,
             next_creation_seq: 1,
             undo_log: Vec::new(),
@@ -129,9 +159,19 @@ impl Component {
         self.taken_names.insert(name.clone());
 
         let id = FeatureId(self.features.len() as u32);
-        // The timeline slot the feature will get (None for a direct design, §3.1).
+        // The timeline node (§1.2): a parametric feature is created at the timeline
+        // marker — its node is inserted at the marker's index and every position at or
+        // after the insertion shifts with it, so the new node is the node immediately
+        // after the marker and the nodes it passed stay behind it (finding 1); with no
+        // rollback active the node goes at the end. A direct feature gets no timeline
+        // object.
         let timeline_slot = if self.parametric {
-            Some(self.features.len())
+            let at = match self.marker {
+                Some(m) => m.min(self.timeline.len()),
+                None => self.timeline.len(),
+            };
+            self.insert_timeline_node(at, TimelineNode::Feature(id));
+            Some(at)
         } else {
             None
         };
@@ -163,6 +203,59 @@ impl Component {
         }));
         self.next_creation_seq += 1;
         id
+    }
+
+    /// Inserts `node` at timeline index `at` and shifts every feature whose timeline
+    /// position is at or after `at` down one (§1.2: the timeline positions and the
+    /// marker update together — the marker keeps its index and now sits before `node`).
+    fn insert_timeline_node(&mut self, at: usize, node: TimelineNode) {
+        self.timeline.insert(at, node);
+        for f in self.features.iter_mut().flatten() {
+            if let Some(s) = f.timeline_slot
+                && s >= at
+            {
+                f.timeline_slot = Some(s + 1);
+            }
+        }
+    }
+
+    /// Removes the timeline node at `slot` and shifts every feature whose timeline
+    /// position is behind the removed node down one; the marker keeps sitting before
+    /// the node it named: a marker past the removed node shifts down one with it, a
+    /// marker at the removed node stays (it now sits before the node that followed).
+    fn drop_timeline_node(&mut self, slot: usize) {
+        if slot >= self.timeline.len() {
+            return;
+        }
+        self.timeline.remove(slot);
+        for f in self.features.iter_mut().flatten() {
+            if let Some(s) = f.timeline_slot
+                && s > slot
+            {
+                f.timeline_slot = Some(s - 1);
+            }
+        }
+        if let Some(m) = self.marker
+            && m > slot
+        {
+            self.marker = Some(m - 1);
+        }
+    }
+
+    /// Adds a non-feature timeline node (§1.2: the timeline also accommodates sketches
+    /// and other non-feature objects) under the same insertion rule as a feature: at
+    /// the marker while rolled back, at the end otherwise. Returns its timeline slot,
+    /// or `None` on a direct design (no timeline).
+    pub fn add_timeline_node(&mut self, kind: &'static str) -> Option<usize> {
+        if !self.parametric {
+            return None;
+        }
+        let at = match self.marker {
+            Some(m) => m.min(self.timeline.len()),
+            None => self.timeline.len(),
+        };
+        self.insert_timeline_node(at, TimelineNode::Other(kind));
+        Some(at)
     }
 
     /// The features created with `id` in several components (recorded at `add` time by
@@ -383,11 +476,17 @@ impl Component {
         };
         let name = f.name().to_owned();
         let param_ids = f.param_ids.clone();
+        let timeline_slot = f.timeline_slot;
         // The delete request: no request failure is settled, so the model executes it.
         self.features[id.index() as usize] = None;
         self.taken_names.remove(&name);
         for pid in param_ids {
             self.params.remove(pid); // names stay burned (U-GEN4)
+        }
+        // The timeline node goes with it (§1.2): the positions behind the removed node
+        // shift down one and the marker keeps sitting before the node it named.
+        if let Some(slot) = timeline_slot {
+            self.drop_timeline_node(slot);
         }
         // The extrude-family tables lose the feature with it.
         if let Some(slot) = self.extrude_states.get_mut(id.index() as usize) {
@@ -500,8 +599,13 @@ impl Component {
     /// The roll-back state of a feature (§1.6 gate input):
     ///
     /// - no timeline object (direct design) → [`RollBackState::Direct`];
-    /// - timeline object, marker before it, not suppressed → [`RollBackState::RolledBack`];
-    /// - timeline object, marker before it, suppressed → [`RollBackState::RolledBackSuppressed`];
+    /// - timeline object, marker **immediately before** it, not suppressed →
+    ///   [`RollBackState::RolledBack`];
+    /// - timeline object, marker immediately before it, suppressed →
+    ///   [`RollBackState::RolledBackSuppressed`];
+    /// - timeline object behind the marker (earlier nodes sit between them) →
+    ///   [`RollBackState::PastMarker`] (finding 1: distinguished from the node
+    ///   immediately after the marker);
     /// - timeline object, marker elsewhere (or no rollback active) →
     ///   [`RollBackState::NotRolledBack`].
     #[must_use]
@@ -513,22 +617,25 @@ impl Component {
             return RollBackState::Direct;
         };
         match self.marker {
-            // The marker sits before node `m`: features whose slot is at or after the
-            // marker are rolled back (§3.1: "a RolledBack state means the marker is
-            // before the feature").
-            Some(m) if m <= slot => {
+            // The marker sits before node `m`: node `m` is the node immediately after
+            // the marker and passes the edit gate (§1.6: the marker must be immediately
+            // before the feature). Nodes further behind the marker are the distinct
+            // PastMarker state (finding 1).
+            Some(m) if m == slot => {
                 if f.is_suppressed() {
                     RollBackState::RolledBackSuppressed
                 } else {
                     RollBackState::RolledBack
                 }
             }
+            Some(m) if m < slot => RollBackState::PastMarker,
             _ => RollBackState::NotRolledBack,
         }
     }
 
-    /// Reorders the timeline: swaps the timeline slots of two features. Enumeration stays
-    /// in creation order (U-GEN1): only the slots move, never the arena order.
+    /// Reorders the timeline: swaps the timeline nodes of two features. Enumeration
+    /// stays in creation order (U-GEN1): only the timeline positions move, never the
+    /// arena order.
     pub fn swap_timeline_slots(&mut self, a: FeatureId, b: FeatureId) {
         let (ia, ib) = (a.index() as usize, b.index() as usize);
         if ia == ib {
@@ -538,18 +645,23 @@ impl Component {
             .features
             .get(ia)
             .and_then(Option::as_ref)
-            .map(|f| f.timeline_slot);
+            .and_then(|f| f.timeline_slot);
         let sb = self
             .features
             .get(ib)
             .and_then(Option::as_ref)
-            .map(|f| f.timeline_slot);
+            .and_then(|f| f.timeline_slot);
         if let (Some(x), Some(y)) = (sa, sb) {
+            // The timeline nodes swap with the positions (§1.2), so the node list and
+            // the features' timeline positions stay in agreement.
+            if x < self.timeline.len() && y < self.timeline.len() {
+                self.timeline.swap(x, y);
+            }
             if let Some(f) = self.features[ia].as_mut() {
-                f.timeline_slot = y;
+                f.timeline_slot = Some(y);
             }
             if let Some(f) = self.features[ib].as_mut() {
-                f.timeline_slot = x;
+                f.timeline_slot = Some(x);
             }
         }
     }
@@ -872,5 +984,72 @@ mod tests {
         assert_eq!(bindings.start, Some(start));
         assert_eq!(bindings.side_one, Some(one));
         assert_eq!(bindings.side_two, Some(two));
+    }
+
+    #[test]
+    fn add_at_marker_inserts_before_the_rolled_back_node() {
+        // Finding 1: roll to B in [A, B, C] and add D — D is inserted at the marker, so
+        // it becomes the node immediately after the marker and B, C shift behind it.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        let last = c.add_feature(FeatureClass::Extrude);
+        c.roll_to(b).unwrap();
+        let d = c.add_feature(FeatureClass::Extrude);
+        // The new feature takes the marker's index; the positions behind shift together.
+        assert_eq!(c.feature(d).unwrap().timeline_slot, Some(1));
+        assert_eq!(c.feature(a).unwrap().timeline_slot, Some(0));
+        assert_eq!(c.feature(b).unwrap().timeline_slot, Some(2));
+        assert_eq!(c.feature(last).unwrap().timeline_slot, Some(3));
+        // The gate passes only the node immediately after the marker: C — which the
+        // old "at or after" rule let through — is the distinct PastMarker state.
+        assert_eq!(c.rollback_state(d), RollBackState::RolledBack);
+        assert_eq!(c.rollback_state(b), RollBackState::PastMarker);
+        assert_eq!(c.rollback_state(last), RollBackState::PastMarker);
+        assert_eq!(c.rollback_state(a), RollBackState::NotRolledBack);
+        // Creation-order enumeration stays independent of the timeline order (U-GEN1).
+        let order: Vec<FeatureId> = c.iter_creation_order().map(Feature::id).collect();
+        assert_eq!(order, vec![a, b, last, d]);
+    }
+
+    #[test]
+    fn timeline_nodes_include_non_feature_objects() {
+        // Finding 1: the timeline accommodates sketches and other non-feature nodes:
+        // they occupy slots and an insert at the marker counts them.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        // With no rollback active a node goes at the end.
+        assert_eq!(c.add_timeline_node("Sketch").unwrap(), 2);
+        assert_eq!(c.feature(a).unwrap().timeline_slot, Some(0));
+        assert_eq!(c.feature(b).unwrap().timeline_slot, Some(1));
+        // Rolled back to b: a node added now goes at the marker — before b — and b's
+        // position shifts behind it.
+        c.roll_to(b).unwrap();
+        assert_eq!(c.add_timeline_node("Sketch").unwrap(), 1);
+        assert_eq!(c.feature(b).unwrap().timeline_slot, Some(2));
+        assert_eq!(c.rollback_state(b), RollBackState::PastMarker); // the sketch sits between
+        // A direct design has no timeline: no node.
+        let mut d = Component::new_direct();
+        assert_eq!(d.add_timeline_node("Sketch"), None);
+    }
+
+    #[test]
+    fn delete_maintains_the_timeline_positions_and_marker() {
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        let last = c.add_feature(FeatureClass::Extrude);
+        // Roll to b; delete a (before the marker): the marker keeps sitting before b.
+        c.roll_to(b).unwrap();
+        c.delete_me(a).unwrap();
+        assert_eq!(c.feature(b).unwrap().timeline_slot, Some(0));
+        assert_eq!(c.feature(last).unwrap().timeline_slot, Some(1));
+        assert_eq!(c.rollback_state(b), RollBackState::RolledBack);
+        // Delete the node at the marker (b): the marker stays and last becomes the
+        // node immediately after it.
+        c.delete_me(b).unwrap();
+        assert_eq!(c.feature(last).unwrap().timeline_slot, Some(0));
+        assert_eq!(c.rollback_state(last), RollBackState::RolledBack);
     }
 }

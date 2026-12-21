@@ -25,6 +25,13 @@ pub enum RollBackState {
     RolledBack,
     /// The feature has a timeline object but is suppressed.
     RolledBackSuppressed,
+    /// The feature has a timeline object and sits behind the timeline marker, but the
+    /// marker is not immediately before it: earlier nodes sit between the marker and
+    /// this feature (finding 1 — a node behind the marker is distinguished from the
+    /// node immediately after it). The design is rolled back, but not to this feature;
+    /// `rollTo` it first. The gate fails with code 3 ("not rolled back"); suppression
+    /// is not distinguished in this state — the marker position fails first.
+    PastMarker,
     /// The feature has a timeline object but the marker is elsewhere: the design is not
     /// rolled back to this feature. Code 3 ("the feature was not rolled back").
     NotRolledBack,
@@ -40,7 +47,9 @@ impl RollBackState {
         match self {
             Self::RolledBack => Ok(()),
             Self::RolledBackSuppressed => Err(FeatureError::Suppressed),
-            Self::NotRolledBack | Self::Direct => Err(FeatureError::NotRolledBack),
+            Self::PastMarker | Self::NotRolledBack | Self::Direct => {
+                Err(FeatureError::NotRolledBack)
+            }
         }
     }
 }
@@ -66,6 +75,18 @@ mod tests {
         // "If the feature has no timeline object (a direct design) or is not rolled back,
         // the call fails with code 3 (the message says the feature was not rolled back)."
         let err = RollBackState::NotRolledBack.check().unwrap_err();
+        assert_eq!(err, FeatureError::NotRolledBack);
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        assert!(err.message().contains("not rolled back"));
+    }
+
+    #[test]
+    fn a_node_behind_the_marker_fails_the_gate_too() {
+        // Finding 1: the marker must sit immediately before the feature. A node behind
+        // the marker (an earlier rolled-back node sits between them) fails with code 3
+        // "not rolled back" — the same decision, but the timeline records the distinct
+        // state so the two positions stay distinguishable.
+        let err = RollBackState::PastMarker.check().unwrap_err();
         assert_eq!(err, FeatureError::NotRolledBack);
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
         assert!(err.message().contains("not rolled back"));
