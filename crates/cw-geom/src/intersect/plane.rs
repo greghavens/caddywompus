@@ -7,8 +7,8 @@ use cw_math::{Point3, Tolerance, Vector3};
 use cw_nurbs::NurbsCurve3;
 
 use crate::conventions::{
-    CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS,
-    CONE_SECTION_KNOT_RANGE, INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
+    CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS, CONE_SECTION_KNOT_RANGE,
+    INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
 };
 use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, InfiniteLine3D, Line3D};
 use crate::error::GeomError;

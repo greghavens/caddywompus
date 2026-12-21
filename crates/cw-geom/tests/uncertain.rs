@@ -6,11 +6,12 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cw_geom::conventions::{
-    AS_INFINITE_LINE_NORMALIZES, CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS,
-    CONE_SECTION_KNOT_RANGE, CONIC_NURBS_IS_PERIODIC, INTERSECTION_TOLERANCE,
-    IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING,
-    PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE, arc_sweep,
-    cone_half_angle_is_valid, conic_nurbs_knot_range, curve_radius_is_valid,
+    AS_INFINITE_LINE_NORMALIZES, CONE_SECTION_CAP_EXTENT,
+    CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS, CONE_SECTION_KNOT_RANGE, CONIC_NURBS_IS_PERIODIC,
+    INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS,
+    OVERLAP_REPORTS_NOTHING, PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START,
+    TORUS_ALLOWS_SPINDLE, arc_sweep, cone_half_angle_is_valid, conic_nurbs_knot_range,
+    curve_radius_is_valid,
 };
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
@@ -715,7 +716,10 @@ fn cone_section_cap_extent() {
             let vertex = c.point_at((r.start + r.end) * 0.5).unwrap();
             for t in [r.start, r.end] {
                 let e = c.point_at(t).unwrap();
-                assert!(((e.z - vertex.z) - CONE_SECTION_CAP_EXTENT).abs() < 1e-6, "{e:?}");
+                assert!(
+                    ((e.z - vertex.z) - CONE_SECTION_CAP_EXTENT).abs() < 1e-6,
+                    "{e:?}"
+                );
             }
         }
         other => panic!("unexpected {other:?}"),
