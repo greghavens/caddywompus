@@ -54,6 +54,35 @@ pub const PROPERTY_STREAM_VERSION: &str = "3.2";
 /// The AssetLibVersion version (§7.4).
 pub const ASSET_LIB_VERSION: &str = "1.0";
 
+/// Read limits for [`AdskLib::parse_with_limits`]: how much decoded data one member and the
+/// whole container may declare in the central directory. The declared sizes are checked
+/// before any member is decoded, so an archive declaring sizes past the budget is rejected
+/// without inflating anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// Maximum bytes one member may declare.
+    pub max_member_bytes: usize,
+    /// Maximum bytes the whole container may declare across all members together.
+    pub max_total_bytes: usize,
+}
+
+/// Default per-member limit. The largest member of the three observed libraries declares
+/// 71,688 bytes, so the limit leaves roughly a thousandfold margin while still capping how
+/// much one member can force the decoder to retain.
+pub const DEFAULT_MAX_MEMBER_BYTES: usize = 64 * 1024 * 1024;
+/// Default cumulative limit across all members. The largest observed container declares
+/// 301,867 bytes in total.
+pub const DEFAULT_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_member_bytes: DEFAULT_MAX_MEMBER_BYTES,
+            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+        }
+    }
+}
+
 /// One entry of the version file: a stream name and its decimal version, kept as text so a
 /// round trip preserves the original spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,10 +134,44 @@ pub struct AdskLib {
 }
 
 impl AdskLib {
-    /// Parse a whole container. Extra members and opaque data survive verbatim.
+    /// Parse a whole container with the default [`ReadLimits`]. Extra members and opaque
+    /// data survive verbatim.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::parse_with_limits(data, &ReadLimits::default())
+    }
+
+    /// Parse a whole container, enforcing `limits` on the sizes declared in the central
+    /// directory.
+    ///
+    /// The budget check runs before any member is decoded: every member's declared size and
+    /// the running total of all declared sizes must fit the budget. An archive whose central
+    /// directory declares sizes past the budget is rejected without inflating anything, so a
+    /// container cannot force the decoder to retain more than
+    /// `limits.max_total_bytes` bytes.
+    pub fn parse_with_limits(data: &[u8], limits: &ReadLimits) -> Result<Self> {
         let archive = ZipArchive::new(data)
             .map_err(|e| MaterialsError::AdskLib(format!("ZIP parse failed: {e}")))?;
+        // Budget check on the declared sizes, before decoding any member.
+        let mut total: u64 = 0;
+        for entry in archive.entries() {
+            let declared = entry.size();
+            if declared > limits.max_member_bytes as u64 {
+                return Err(MaterialsError::AdskLib(format!(
+                    "member {:?} declares {declared} bytes, over the per-member budget of {}",
+                    entry.name().unwrap_or("<unnamed>"),
+                    limits.max_member_bytes
+                )));
+            }
+            total = total
+                .checked_add(declared)
+                .ok_or_else(|| MaterialsError::AdskLib("declared member sizes overflow".into()))?;
+            if total > limits.max_total_bytes as u64 {
+                return Err(MaterialsError::AdskLib(format!(
+                    "members declare {total} bytes in total, over the container budget of {}",
+                    limits.max_total_bytes
+                )));
+            }
+        }
         let mut members = Vec::with_capacity(archive.len());
         for entry in archive.entries() {
             let name = entry
@@ -407,5 +470,69 @@ mod tests {
     #[test]
     fn parse_rejects_non_zip() {
         assert!(AdskLib::parse(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn parse_enforces_the_declared_size_budgets() {
+        let lib = reference_layout("g", "5.1");
+        let bytes = lib.write().unwrap();
+        // The default budget accepts the reference layout (550 bytes declared in total,
+        // largest member 104 bytes).
+        AdskLib::parse_with_limits(&bytes, &ReadLimits::default()).unwrap();
+        // A per-member cap below the largest member's declared size rejects the container.
+        let tight_member = ReadLimits {
+            max_member_bytes: 64,
+            max_total_bytes: usize::MAX,
+        };
+        let err = AdskLib::parse_with_limits(&bytes, &tight_member).unwrap_err();
+        assert!(err.to_string().contains("per-member budget"), "{err}");
+        // A cumulative cap below the sum of declared sizes rejects the container.
+        let tight_total = ReadLimits {
+            max_member_bytes: usize::MAX,
+            max_total_bytes: 64,
+        };
+        let err = AdskLib::parse_with_limits(&bytes, &tight_total).unwrap_err();
+        assert!(err.to_string().contains("container budget"), "{err}");
+    }
+
+    #[test]
+    fn budget_check_rejects_before_decoding() {
+        let mut lib = reference_layout("g", "5.1");
+        // An incompressible member so its deflate payload is long enough that corrupting
+        // its first bytes stays inside the payload.
+        let mut data = Vec::with_capacity(4096);
+        let mut state = 0x1234_5678u32;
+        for _ in 0..4096 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            data.push((state >> 24) as u8);
+        }
+        lib.members.push(Member {
+            name: "g/AssetData/big.bin".to_string(),
+            data,
+        });
+        let mut bytes = lib.write().unwrap();
+        // Corrupt the deflate stream of the last member (the last local file header), so
+        // decoding it would fail; the central directory still declares the true size, so
+        // only the budget check can reject the archive before the decoder ever runs.
+        let start = bytes
+            .windows(4)
+            .rposition(|w| w == b"PK\x03\x04")
+            .expect("a local file header");
+        let name_len = u16::from_le_bytes([bytes[start + 26], bytes[start + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[start + 28], bytes[start + 29]]) as usize;
+        let payload = start + 30 + name_len + extra_len;
+        bytes[payload..payload + 16].fill(0);
+
+        // Without a tight budget the corrupted member fails at decode time.
+        let err = AdskLib::parse(&bytes).unwrap_err();
+        assert!(err.to_string().contains("unreadable"), "{err}");
+        // With a tight per-member budget the archive is rejected on its declared sizes,
+        // before the decoder runs.
+        let tight = ReadLimits {
+            max_member_bytes: 1024,
+            max_total_bytes: usize::MAX,
+        };
+        let err = AdskLib::parse_with_limits(&bytes, &tight).unwrap_err();
+        assert!(err.to_string().contains("per-member budget"), "{err}");
     }
 }
