@@ -421,7 +421,7 @@ impl TemporaryBRepManager {
     /// 0, turns 0 and turns −1 raise a code-3 validation failure (the
     /// parameter names and the non-finite checks are the crate's mapping; the
     /// edge representation, the taper sign, a negative pitch and the turn
-    /// where the taper reaches the axis are open — `UNCERTAIN.md` item 25).
+    /// where the taper reaches the axis are open — `UNCERTAIN.md` item 15).
     ///
     /// # Errors
     /// A code-3 validation failure for `pitch`, `turns`, `taperAngle`,

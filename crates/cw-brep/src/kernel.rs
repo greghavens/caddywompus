@@ -2209,7 +2209,7 @@ pub fn boolean_union(target: &Topology, tool: &Topology) -> Result<Topology, BRe
 /// Samples per turn of the helix's polyline approximation. The helix edge is a
 /// degree-1 NURBS through these samples: the two ends are exact, the interior
 /// is chordal within the sampling error (the representation is not recorded —
-/// `UNCERTAIN.md` item 25).
+/// `UNCERTAIN.md` item 15).
 const HELIX_SAMPLES_PER_TURN: f64 = 256.0;
 
 /// The wire body of §8 `createHelixWire`: one edge around the axis through
@@ -2217,7 +2217,7 @@ const HELIX_SAMPLES_PER_TURN: f64 = 256.0;
 /// from the axis is the start radius — advancing `turns` turns (fractional turns
 /// included) with `pitch` centimetres of axial rise per turn. The radius tapers
 /// by `tan(taper_angle)` per unit of axial rise measured from the start (the
-/// taper sign convention is not recorded — `UNCERTAIN.md` item 25). Recorded:
+/// taper sign convention is not recorded — `UNCERTAIN.md` item 15). Recorded:
 /// pitch 0, turns 0 and turns −1 raise a code-3 validation failure; the
 /// parameter names and the non-finite checks are the crate's mapping of
 /// "raises 3" onto this layer. A negative pitch runs the formula (descends) and
