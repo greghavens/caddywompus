@@ -1,0 +1,308 @@
+//! Black-box tests over sample design archives saved by Fusion (see `common/mod.rs`).
+
+mod common;
+
+use std::fs;
+use std::io::{Cursor, Read};
+
+use common::{samples, short};
+use cw_zip::format::{
+    DOS_DIRECTORY_ATTRIBUTE, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+};
+use cw_zip::{
+    ArchiveBuilder, Deflater, Inflater, MemberClass, Method, SeekArchive, WriterOptions,
+    ZipArchive, ZipWriter, classify, member_order, method_for_size,
+};
+
+/// The options shared by every entry of `archive`, or a description of the first entry that
+/// disagrees.
+fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
+    let entries = archive.entries();
+    let first = entries.first().ok_or("empty archive")?;
+    let mode_of = |dir: bool| {
+        entries
+            .iter()
+            .find(|e| e.is_dir() == dir)
+            .and_then(|e| e.unix_mode())
+            .unwrap_or(0)
+    };
+    let options = WriterOptions {
+        modified: first.modified(),
+        flags: first.flags(),
+        directory_mode: mode_of(true),
+        file_mode: mode_of(false),
+    };
+    for e in entries {
+        let mode = if e.is_dir() {
+            options.directory_mode
+        } else {
+            options.file_mode
+        };
+        if e.modified() != options.modified
+            || e.flags() != options.flags
+            || e.unix_mode() != Some(mode)
+        {
+            return Err(format!("{:?} differs from the first entry", e.name()));
+        }
+    }
+    Ok(options)
+}
+
+/// Rewrite `archive` entry by entry, recompressing every file.
+fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Vec::with_capacity(archive.data().len()), options);
+    let mut inflater = Inflater::new();
+    let mut data = Vec::new();
+    for e in archive.entries() {
+        let name = e.name().expect("ASCII name");
+        if e.is_dir() {
+            writer.add_directory(name).unwrap();
+        } else {
+            data.clear();
+            archive.read_into(e, &mut inflater, &mut data).unwrap();
+            writer.add_file(name, &data).unwrap();
+        }
+    }
+    writer.finish().unwrap()
+}
+
+/// Where `ours` first differs from `theirs`, located by entry.
+fn first_difference(theirs: &ZipArchive<'_>, ours: &[u8]) -> Option<String> {
+    let original = theirs.data();
+    let offset = original
+        .iter()
+        .zip(ours)
+        .position(|(a, b)| a != b)
+        .or_else(|| (original.len() != ours.len()).then(|| original.len().min(ours.len())))?;
+    let entry = theirs
+        .entries()
+        .iter()
+        .rev()
+        .find(|e| e.local_header_offset() <= offset as u64)
+        .and_then(|e| e.name());
+    Some(format!(
+        "first difference at byte {offset} (in or after entry {entry:?}): original {:?}, rewritten {:?}; lengths {} vs {}",
+        original.get(offset),
+        ours.get(offset),
+        original.len(),
+        ours.len()
+    ))
+}
+
+#[test]
+fn every_sample_rewrites_byte_identically() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut identical = 0;
+    let mut failures = Vec::new();
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        let options = match archive_options(&archive) {
+            Ok(o) => o,
+            Err(why) => {
+                failures.push(format!("{}: {why}", short(&root, path)));
+                continue;
+            }
+        };
+        let ours = rewrite(&archive, options);
+        match first_difference(&archive, &ours) {
+            None => identical += 1,
+            Some(diff) => failures.push(format!("{}: {diff}", short(&root, path))),
+        }
+    }
+    eprintln!(
+        "byte-identical round trips: {identical} / {} samples",
+        paths.len()
+    );
+    for f in &failures {
+        eprintln!("  {f}");
+    }
+    assert!(failures.is_empty(), "{} samples differ", failures.len());
+}
+
+#[test]
+fn builder_restores_fusion_member_order() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut identical = 0;
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        let names: Vec<&str> = archive
+            .entries()
+            .iter()
+            .map(|e| e.name().unwrap())
+            .collect();
+        assert_eq!(
+            member_order(&names),
+            (0..names.len()).collect::<Vec<_>>(),
+            "{}: member order",
+            short(&root, path)
+        );
+
+        // Feed the folders (in their order, which is not rule-based inside a sub-asset), then
+        // the files with the groups reversed: classes last-to-first, sub-assets
+        // last-to-first, top-level files reversed, keeping the order inside each sub-asset.
+        // The builder must restore the original layout.
+        let contents: Vec<Vec<u8>> = archive
+            .entries()
+            .iter()
+            .map(|e| archive.read(e).unwrap().into_owned())
+            .collect();
+        let mut builder = ArchiveBuilder::new();
+        for e in archive.entries().iter().filter(|e| e.is_dir()) {
+            builder.add_folder(e.name().unwrap()).unwrap();
+        }
+        let sub_asset_rank = |name: &str| {
+            let top = &name[..=name.find('/').unwrap_or(name.len() - 1)];
+            names.iter().position(|n| *n == top)
+        };
+        let mut files: Vec<usize> = (0..names.len())
+            .filter(|&i| !archive.entries()[i].is_dir())
+            .collect();
+        files.sort_by_key(|&i| {
+            let class = classify(names[i]);
+            let group = match class {
+                MemberClass::TopLevelFile => usize::MAX - i,
+                _ => usize::MAX - sub_asset_rank(names[i]).unwrap(),
+            };
+            (std::cmp::Reverse(class), group, i)
+        });
+        assert_ne!(files, (files[0]..names.len()).collect::<Vec<_>>());
+        for i in files {
+            builder.add_file(names[i], &contents[i]).unwrap();
+        }
+        assert_eq!(builder.len(), archive.len(), "{}", short(&root, path));
+        let ours = builder.to_vec(archive_options(&archive).unwrap()).unwrap();
+        assert_eq!(
+            first_difference(&archive, &ours),
+            None,
+            "{}",
+            short(&root, path)
+        );
+        identical += 1;
+    }
+    eprintln!(
+        "byte-identical through the builder: {identical} / {} samples",
+        paths.len()
+    );
+}
+
+#[test]
+fn every_deflated_member_matches_zlib_level_6() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let (mut deflated, mut matching) = (0, 0);
+    let mut deflater = Deflater::new();
+    let mut inflater = Inflater::new();
+    let (mut plain, mut packed) = (Vec::new(), Vec::new());
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        for e in archive.entries() {
+            if e.method() != Some(Method::Deflated) {
+                continue;
+            }
+            deflated += 1;
+            plain.clear();
+            packed.clear();
+            archive.read_into(e, &mut inflater, &mut plain).unwrap();
+            deflater.compress_into(&plain, &mut packed).unwrap();
+            if packed == archive.raw_data(e).unwrap() {
+                matching += 1;
+            } else {
+                eprintln!(
+                    "{}: {:?} recompresses differently",
+                    short(&root, path),
+                    e.name()
+                );
+            }
+        }
+    }
+    eprintln!("deflated members identical after recompression: {matching} / {deflated}");
+    assert!(deflated > 0);
+    assert_eq!(matching, deflated);
+}
+
+#[test]
+fn every_sample_has_fusion_header_fields() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut entries = 0;
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        let at = short(&root, path);
+        assert!(archive.comment().is_empty(), "{at}");
+        let mut seen_file = false;
+        for e in archive.entries() {
+            entries += 1;
+            let name = e.name().unwrap();
+            assert_eq!(e.version_made_by(), VERSION_MADE_BY, "{at} {name}");
+            assert!(
+                e.extra().is_empty() && e.comment().is_empty(),
+                "{at} {name}"
+            );
+            assert!(!e.has_data_descriptor() && !e.is_encrypted(), "{at} {name}");
+            assert_eq!(e.internal_attributes(), 0, "{at} {name}");
+            assert!(
+                !name.starts_with('/') && !name.contains('\\'),
+                "{at} {name}"
+            );
+            if e.is_dir() {
+                assert!(!seen_file, "{at}: folder {name} after a file");
+                assert_eq!(e.version_needed(), VERSION_NEEDED_DIRECTORY, "{at} {name}");
+                assert_eq!(e.method(), Some(Method::Stored), "{at} {name}");
+                assert_eq!((e.size(), e.crc32()), (0, 0), "{at} {name}");
+                assert_eq!(e.external_attributes() & 0xff, DOS_DIRECTORY_ATTRIBUTE);
+            } else {
+                seen_file = true;
+                assert_eq!(e.version_needed(), VERSION_NEEDED_FILE, "{at} {name}");
+                assert_eq!(e.method(), Some(method_for_size(e.size())), "{at} {name}");
+                assert_eq!(e.external_attributes() & 0xffff, 0, "{at} {name}");
+            }
+            // Every folder that holds a member has its own entry.
+            let body = name.strip_suffix('/').unwrap_or(name);
+            for (i, _) in body.match_indices('/') {
+                assert!(
+                    archive.by_name(&name[..=i]).is_some(),
+                    "{at}: no entry for parent of {name}"
+                );
+            }
+        }
+    }
+    eprintln!("checked {entries} entries in {} samples", paths.len());
+}
+
+#[test]
+fn seekable_and_in_memory_readers_agree() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut inflater = Inflater::new();
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        let mut seek = SeekArchive::new(fs::File::open(path).unwrap()).unwrap();
+        assert_eq!(seek.len(), archive.len(), "{}", short(&root, path));
+        let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, e) in archive.entries().iter().enumerate() {
+            assert_eq!(seek.entry(i), *e);
+            a.clear();
+            b.clear();
+            c.clear();
+            archive.read_into(e, &mut inflater, &mut a).unwrap();
+            seek.read_into(i, &mut b).unwrap();
+            archive.reader(e).unwrap().read_to_end(&mut c).unwrap();
+            assert!(a == b && a == c, "{} {:?}", short(&root, path), e.name());
+        }
+        // The same through an in-memory cursor.
+        let cursor = SeekArchive::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(cursor.len(), archive.len());
+    }
+}
