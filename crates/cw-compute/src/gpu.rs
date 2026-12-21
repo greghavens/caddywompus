@@ -959,11 +959,12 @@ pub fn pair_distances(
     copy_out(client, oh, dst, "pair_distances")
 }
 
-/// Minimum distance over pairs of 3D points on the device: one kernel writes per-pair squared
-/// distances, then tree-reduction kernels halve the batch until one candidate remains (each
-/// step keeps the smaller value, ties to the smaller index). The final distance is the square
-/// root of the winning squared distance, matching the CPU reference.
 /// Launch the batch minimum-distance reduction on `client`.
+///
+/// One kernel writes per-pair squared distances, then tree-reduction kernels halve the batch
+/// until one candidate remains (each step keeps the smaller value, ties to the smaller index).
+/// The final distance is the square root of the winning squared distance, matching the CPU
+/// reference.
 ///
 /// Mirrors [`crate::cpu::min_distance`]; `client` may be shared across calls.
 pub fn min_distance(client: &Client, a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
