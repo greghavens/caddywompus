@@ -1,0 +1,14 @@
+[package]
+name = "cw-volume"
+description = "Volumetric model (adsk::volume): implicit-field node graph, node library, sampling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

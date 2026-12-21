@@ -1558,6 +1558,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-volume"
+version = "0.1.0"
+dependencies = [
+ "cw-math",
+]
+
+[[package]]
 name = "cw-zip"
 version = "0.1.0"
 dependencies = [
