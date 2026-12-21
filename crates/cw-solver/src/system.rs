@@ -331,15 +331,23 @@ impl VcssSystem {
 
     // ------------------------------------------------------------------- solve
 
-    /// Full solve: Newton iteration over every active constraint's residual rows.
+    /// Full solve: Newton iteration over every active constraint's residual rows. On
+    /// return the active constraint handles carry the outcome as their status (F7):
+    /// satisfied constraints flip to `Met`, the rest to `Conflict`. One-body and
+    /// min-movement solves are partial problems and do not update statuses.
     pub fn solve(&mut self) -> Result<SolveReport, VcssError> {
         self.journal("solve");
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
-        let report = self.newton_solve()?;
-        self.track_changes(&before);
-        Ok(report)
+        let result = self.newton_solve();
+        if result.is_ok() {
+            self.track_changes(&before);
+        }
+        // F7: the solve outcome is observable through the handle statuses. On failure
+        // the bridge's verified abort boundary resets them again afterwards.
+        self.update_handle_statuses();
+        result
     }
 
     /// `solve1Body`: solves only the constraints touching `body`, freezing every other body.
@@ -957,37 +965,80 @@ impl VcssSystem {
 
     // ----------------------------------------------------------------- queries
 
-    /// `isConstraintMet`: every active constraint's residual is within `linTol`.
-    #[must_use]
-    pub fn is_constraint_met(&self) -> bool {
+    /// True when every residual row of `c` is finite and within its per-row tolerance
+    /// (angular rows against `angTol`, the rest against `linTol`) — the same verdict
+    /// the solve applies to its final pose. Non-finite rows (F6 poisoning) count as
+    /// unsatisfied.
+    fn rows_satisfied(&self, c: &Constraint2D, rows: &[f64]) -> bool {
+        (0..c.rows()).all(|row| {
+            let tol = if c.row_is_angular(row) {
+                self.tol.ang_tol()
+            } else {
+                self.tol.lin_tol()
+            };
+            rows[row].is_finite() && rows[row].abs() <= tol
+        })
+    }
+
+    /// Evaluate one active constraint's residual rows at the current pose.
+    fn residual_rows_at_pose(&self, c: &Constraint2D) -> Vec<f64> {
         let pose = pose_fn(&self.bodies, &self.radii);
-        let tol = self.tol.lin_tol();
-        for (h, c) in &self.constraints {
+        let mut rows = vec![0.0f64; c.rows()];
+        c.residuals(0, &pose, &mut rows);
+        rows
+    }
+
+    /// F7: the solve outcome recorded on the handles — every active constraint is
+    /// evaluated at the current pose; satisfied rows flip the handle to `Met`, an
+    /// unsatisfied one to `Conflict`. Inactive handles keep their status.
+    fn update_handle_statuses(&mut self) {
+        let pose = pose_fn(&self.bodies, &self.radii);
+        let lin = self.tol.lin_tol();
+        let ang = self.tol.ang_tol();
+        for (h, c) in self.constraints.iter_mut() {
             if !h.active {
                 continue;
             }
             let mut rows = vec![0.0f64; c.rows()];
             c.residuals(0, &pose, &mut rows);
-            if rows.iter().any(|r| r.abs() > tol) {
+            let satisfied = (0..c.rows()).all(|row| {
+                let tol = if c.row_is_angular(row) { ang } else { lin };
+                rows[row].is_finite() && rows[row].abs() <= tol
+            });
+            h.status = if satisfied {
+                ConStatus::Met
+            } else {
+                ConStatus::Conflict
+            };
+        }
+    }
+
+    /// `isConstraintMet`: every active constraint's residual rows are finite and within
+    /// their per-row tolerance.
+    #[must_use]
+    pub fn is_constraint_met(&self) -> bool {
+        for (h, c) in &self.constraints {
+            if !h.active {
+                continue;
+            }
+            let rows = self.residual_rows_at_pose(c);
+            if !self.rows_satisfied(c, &rows) {
                 return false;
             }
         }
         true
     }
 
-    /// `failedConstraints`: the handles whose residual exceeds tolerance.
+    /// `failedConstraints`: the handles whose residual rows are not satisfied.
     #[must_use]
     pub fn failed_constraints(&self) -> Vec<ConHandle> {
-        let pose = pose_fn(&self.bodies, &self.radii);
-        let tol = self.tol.lin_tol();
         let mut out = Vec::new();
         for (h, c) in &self.constraints {
             if !h.active {
                 continue;
             }
-            let mut rows = vec![0.0f64; c.rows()];
-            c.residuals(0, &pose, &mut rows);
-            if rows.iter().any(|r| r.abs() > tol) {
+            let rows = self.residual_rows_at_pose(c);
+            if !self.rows_satisfied(c, &rows) {
                 out.push(h.clone());
             }
         }
@@ -995,26 +1046,39 @@ impl VcssSystem {
     }
 
     /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent constraints.
-    /// `Light` variant skips the rank computation (cheap count only). The constrained flag
-    /// is a count proxy in both variants — the residual rows touching the body must cover
-    /// its DOF count; the rank-wise truth needs the Jacobian (registered UNCERTAIN U-SOL-2).
+    /// `Light` variant skips the rank computation in VCS (cheap count only); this model
+    /// uses the same residual-row count in both variants — the rows touching the body
+    /// (from ACTIVE, non-excluded constraints) must cover its DOF count. The rank-wise
+    /// truth is registered UNCERTAIN U-SOL-2; [`VcssSystem::retained_motion`] is the
+    /// Jacobian-null-space diagnostic behind the proxy.
     #[must_use]
     pub fn body_constrained_status_analysis(&self, light: bool) -> Vec<BodyStatus> {
         let _ = light;
+        self.body_constrained_status_analysis_with_exclusions(&[])
+    }
+
+    /// As [`VcssSystem::body_constrained_status_analysis`], with an explicit exclusion set
+    /// of constraint handle ids (the VCS replay accepts one): excluded constraints
+    /// contribute no rows.
+    #[must_use]
+    pub fn body_constrained_status_analysis_with_exclusions(
+        &self,
+        excluded: &[usize],
+    ) -> Vec<BodyStatus> {
         let mut out = Vec::new();
         for (i, b) in self.bodies.iter().enumerate() {
             let s = b.state();
             let touching: Vec<&Constraint2D> = self
                 .constraints
                 .iter()
-                .filter(|(_, c)| c.bodies().contains(&i))
+                .filter(|(h, c)| h.active && !excluded.contains(&h.id) && c.bodies().contains(&i))
                 .map(|(_, c)| c)
                 .collect();
             let rows: usize = touching.iter().map(|c| Constraint2D::rows(c)).sum();
             out.push(BodyStatus {
                 body: i,
                 dof: s.n_dof,
-                independent_constraints: touching.len(),
+                independent_constraints: rows,
                 constrained: rows >= s.n_dof,
             });
         }
@@ -1028,12 +1092,19 @@ impl VcssSystem {
         self.failed_constraints()
     }
 
-    /// `oneBodyConstraintConflictAnalysis`: conflicts for a single body.
+    /// `oneBodyConstraintConflictAnalysis`: conflicts for a single body — the active
+    /// constraints touching it whose residual rows are not satisfied at the current
+    /// pose. Satisfied (including redundant) touching constraints are not conflicts
+    /// (F7: the query used to return every touching handle).
     #[must_use]
     pub fn one_body_constraint_conflict_analysis(&self, body: usize) -> Vec<ConHandle> {
         self.constraints
             .iter()
-            .filter(|(_, c)| c.bodies().contains(&body))
+            .filter(|(h, c)| h.active && c.bodies().contains(&body))
+            .filter(|(_, c)| {
+                let rows = self.residual_rows_at_pose(c);
+                !self.rows_satisfied(c, &rows)
+            })
             .map(|(h, _)| h.clone())
             .collect()
     }
@@ -1055,8 +1126,56 @@ impl VcssSystem {
         rank >= n
     }
 
-    /// Jacobian rank at the current pose (Gaussian elimination, no solve).
-    fn jacobian_rank(&self) -> usize {
+    /// Constraint Jacobian (rows × vars) at the current pose, by central differences.
+    /// Angular rows have their difference wrapped into [-π, π) (F10), so a branch cut
+    /// does not corrupt the slope. Shared by the rank diagnostics
+    /// ([`VcssSystem::jacobian_rank`], [`VcssSystem::retained_motion`]).
+    fn build_jacobian(&self, cons: &[Constraint2D], vars: &[(usize, Axis)]) -> Vec<f64> {
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        let n = vars.len();
+        let mut jac = vec![0.0f64; rows * n];
+        if n == 0 || rows == 0 {
+            return jac;
+        }
+        let angular: Vec<bool> = cons
+            .iter()
+            .flat_map(|c| (0..c.rows()).map(|r| c.row_is_angular(r)))
+            .collect();
+        let h = 1e-7;
+        let mut saved = self.clone();
+        for (vi, &(bi, axis)) in vars.iter().enumerate() {
+            let delta = match axis {
+                Axis::Tx => (h, 0.0, 0.0),
+                Axis::Ty => (0.0, h, 0.0),
+                Axis::Rot => (0.0, 0.0, h),
+            };
+            let (x0, y0, a0) = {
+                let b = &saved.bodies[bi];
+                (b.x, b.y, b.angle)
+            };
+            saved.set_body_delta(bi, delta);
+            let mut r_plus = vec![0.0f64; rows];
+            saved.eval_residuals(cons, &mut r_plus);
+            // -h column: from pose + h, step -2h to reach pose - h.
+            saved.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
+            let mut r_minus = vec![0.0f64; rows];
+            saved.eval_residuals(cons, &mut r_minus);
+            for row in 0..rows {
+                let mut d = r_plus[row] - r_minus[row];
+                if angular[row] {
+                    let two_pi = 2.0 * std::f64::consts::PI;
+                    d = (d + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
+                }
+                jac[row * n + vi] = d / (2.0 * h);
+            }
+            saved.restore_body_pose(bi, x0, y0, a0);
+        }
+        jac
+    }
+
+    /// DOF variables of every movable body, in body order — the variable layout the
+    /// solves and the rank diagnostics share.
+    fn free_body_vars(&self) -> Vec<(usize, Axis)> {
         let mut vars: Vec<(usize, Axis)> = Vec::new();
         for (bi, b) in self.bodies.iter().enumerate() {
             if b.grounded || b.externally_positioned {
@@ -1073,63 +1192,68 @@ impl VcssSystem {
                 vars.push((bi, Axis::Rot));
             }
         }
-        let n = vars.len();
-        // Rank query over the ACTIVE rows only — the same selection the solves use, so
-        // the reported DOF and the solve agree.
-        let active: Vec<usize> = self
+        vars
+    }
+
+    /// Jacobian rank at the current pose over the ACTIVE constraints and every movable
+    /// body's DOF (Gaussian elimination, no solve).
+    fn jacobian_rank(&self) -> usize {
+        let vars = self.free_body_vars();
+        let cons: Vec<Constraint2D> = self
             .constraints
             .iter()
-            .enumerate()
-            .filter(|(_, (h, _))| h.active)
-            .map(|(i, _)| i)
+            .filter(|(h, _)| h.active)
+            .map(|(_, c)| c.clone())
             .collect();
-        let rows: usize = active.iter().map(|&i| self.constraints[i].1.rows()).sum();
-        if n == 0 || rows == 0 {
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        if vars.is_empty() || rows == 0 {
             return 0;
         }
-        let mut jac = vec![0.0f64; rows * n];
-        let h = 1e-7;
-        let mut saved = self.clone();
-        for (vi, &(bi, axis)) in vars.iter().enumerate() {
-            let delta = match axis {
-                Axis::Tx => (h, 0.0, 0.0),
-                Axis::Ty => (0.0, h, 0.0),
-                Axis::Rot => (0.0, 0.0, h),
-            };
-            let (x0, y0, a0) = {
-                let b = &saved.bodies[bi];
-                (b.x, b.y, b.angle)
-            };
-            saved.set_body_delta(bi, delta);
-            let mut r_plus = vec![0.0f64; rows];
-            {
-                let pose = pose_fn(&saved.bodies, &saved.radii);
-                let mut off = 0;
-                for &i in &active {
-                    let c = &saved.constraints[i].1;
-                    c.residuals(off, &pose, &mut r_plus);
-                    off += c.rows();
-                }
-            }
-            // -h column: from pose + h, step -2h to reach pose - h.
-            saved.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
-            let mut r_minus = vec![0.0f64; rows];
-            {
-                let pose = pose_fn(&saved.bodies, &saved.radii);
-                let mut off = 0;
-                for &i in &active {
-                    let c = &saved.constraints[i].1;
-                    c.residuals(off, &pose, &mut r_minus);
-                    off += c.rows();
-                }
-            }
-            for row in 0..rows {
-                jac[row * n + vi] = (r_plus[row] - r_minus[row]) / (2.0 * h);
-            }
-            saved.restore_body_pose(bi, x0, y0, a0);
-        }
+        let jac = self.build_jacobian(&cons, &vars);
         // Rank only: the solution is discarded, the pivot count is the answer.
-        ls_solve(&jac, &vec![0.0; rows], rows, n).1
+        ls_solve(&jac, &vec![0.0; rows], rows, vars.len()).1
+    }
+
+    /// Retained motion of one body (F7): the dimension of the null space of the active
+    /// constraint Jacobian restricted to the body's own DOF columns — how many
+    /// independent directions the body can still move while the other bodies are held
+    /// fixed. The rank-wise diagnostic behind the count proxy of the status analysis.
+    /// `None` for an unknown body; grounded and externally positioned bodies retain
+    /// none.
+    #[must_use]
+    pub fn retained_motion(&self, body: usize) -> Option<usize> {
+        let b = self.bodies.get(body)?;
+        if b.grounded || b.externally_positioned {
+            return Some(0);
+        }
+        let s = b.state();
+        let mut vars: Vec<(usize, Axis)> = Vec::new();
+        if s.n_tdof > 0 {
+            vars.push((body, Axis::Tx));
+        }
+        if s.n_tdof > 1 {
+            vars.push((body, Axis::Ty));
+        }
+        if s.n_rdof > 0 {
+            vars.push((body, Axis::Rot));
+        }
+        let n = vars.len();
+        if n == 0 {
+            return Some(0);
+        }
+        let cons: Vec<Constraint2D> = self
+            .constraints
+            .iter()
+            .filter(|(h, c)| h.active && c.bodies().contains(&body))
+            .map(|(_, c)| c.clone())
+            .collect();
+        if cons.is_empty() {
+            return Some(n);
+        }
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        let jac = self.build_jacobian(&cons, &vars);
+        let rank = ls_solve(&jac, &vec![0.0; rows], rows, n).1;
+        Some(n - rank)
     }
 
     /// `getChangedGeometries`: bodies whose pose changed in the last solve.
@@ -1935,7 +2059,7 @@ mod tests {
         anchored.set_grounded(true);
         s.add_body(anchored);
         let value = std::f64::consts::PI - 0.3;
-        let mut free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
+        let free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
         s.add_body(free);
         s.add_constraint(Constraint2D::AngleVecVec {
             geom: GeomPair {
@@ -2407,5 +2531,128 @@ mod tests {
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
         assert!(s.is_constraint_met());
+    }
+
+    // --------------------------------------------------------------------- F7
+
+    fn f7_dist(value: f64) -> Constraint2D {
+        Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn solve_flips_handle_statuses_from_the_outcome() {
+        // F7: a successful solve marks every satisfied active constraint Met.
+        let mut s = two_bodies();
+        let h = s.add_constraint(f7_dist(10.0)).unwrap();
+        assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Unsolved);
+        s.solve().unwrap();
+        assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Met);
+
+        // A failed solve records the unsatisfied constraint as Conflict at the system
+        // level (the bridge's verified abort boundary resets statuses afterwards).
+        let mut bad = two_bodies();
+        let hb = bad.add_constraint(f7_dist(-5.0)).unwrap();
+        assert!(bad.solve().is_err());
+        assert_eq!(bad.handle(hb.id).unwrap().status, ConStatus::Conflict);
+    }
+
+    #[test]
+    fn status_analysis_uses_active_constraints_and_exclusions() {
+        // F7: the analysis counts rows from ACTIVE, non-excluded constraints only.
+        let mut s = two_bodies();
+        let h_mate = s
+            .add_constraint(Constraint2D::MatePtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+            })
+            .unwrap();
+        let h_dist = s.add_constraint(f7_dist(10.0)).unwrap();
+        let full = s.body_constrained_status_analysis(false);
+        assert_eq!(full[1].independent_constraints, 3); // mate 2 + dist 1 rows
+        // An inactive constraint contributes no rows.
+        s.set_handle_active(h_mate.id, false).unwrap();
+        let after = s.body_constrained_status_analysis(true);
+        assert_eq!(after[1].independent_constraints, 1);
+        assert!(!after[1].constrained); // 1 row < 3 DOF
+        // Exclusions drop the same rows.
+        s.set_handle_active(h_mate.id, true).unwrap();
+        let excluded = s.body_constrained_status_analysis_with_exclusions(&[h_mate.id]);
+        assert_eq!(excluded[1].independent_constraints, 1);
+        let excluded_dist = s.body_constrained_status_analysis_with_exclusions(&[h_dist.id]);
+        assert_eq!(excluded_dist[1].independent_constraints, 2);
+    }
+
+    #[test]
+    fn one_body_conflict_query_returns_only_unsatisfied_touching_constraints() {
+        // F7: satisfied (including redundant) touching constraints are not conflicts.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+        s.add_constraint(f7_dist(5.0)).unwrap(); // satisfied: distance is 5
+        let bad = s.add_constraint(f7_dist(-5.0)).unwrap(); // unsatisfiable
+        let conflicts = s.one_body_constraint_conflict_analysis(1);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].id, bad.id);
+        // Deactivating the conflict leaves none for the body.
+        s.set_handle_active(bad.id, false).unwrap();
+        assert!(s.one_body_constraint_conflict_analysis(1).is_empty());
+        // The satisfied constraint is not failed either.
+        assert!(s.failed_constraints().is_empty());
+    }
+
+    #[test]
+    fn retained_motion_is_the_restricted_jacobian_null_space() {
+        // F7: retained motion = DOF - rank of the active Jacobian restricted to the
+        // body's own DOF columns.
+        let mut s = two_bodies();
+        assert_eq!(s.retained_motion(1), Some(3)); // no constraints
+        assert_eq!(s.retained_motion(9), None); // unknown body
+        // A distance between two free bodies removes one direction.
+        s.add_constraint(f7_dist(10.0)).unwrap();
+        assert_eq!(s.retained_motion(1), Some(2));
+        // A mate removes the two translation directions: rotation is retained.
+        let mut m = VcssSystem::new();
+        m.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        m.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+        m.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        })
+        .unwrap();
+        assert_eq!(m.retained_motion(1), Some(1));
+        // A grounded body retains nothing.
+        let mut g = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        g.add_body(anchored);
+        assert_eq!(g.retained_motion(0), Some(0));
+    }
+
+    #[test]
+    fn rows_satisfied_rejects_non_finite_rows() {
+        // F6/F7: poisoned (NaN) rows are unsatisfied, never silently met.
+        let s = two_bodies();
+        let c = f7_dist(10.0);
+        assert!(s.rows_satisfied(&c, &[0.0]));
+        assert!(!s.rows_satisfied(&c, &[f64::NAN]));
+        assert!(!s.rows_satisfied(&c, &[11.0])); // beyond linTol
     }
 }

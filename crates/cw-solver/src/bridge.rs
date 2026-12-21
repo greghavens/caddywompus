@@ -264,6 +264,16 @@ impl SketchConstraintSolver {
             .all(|s| s.constrained)
     }
 
+    /// `checkFullyConstrainedLight` with an explicit exclusion set of constraint handle
+    /// ids — the VCS replay accepts one (F7). Excluded constraints contribute no rows.
+    #[must_use]
+    pub fn check_fully_constrained_light_excluding(&self, excluded: &[usize]) -> bool {
+        self.system
+            .body_constrained_status_analysis_with_exclusions(excluded)
+            .iter()
+            .all(|s| s.constrained)
+    }
+
     /// `isConstraintMet`.
     #[must_use]
     pub fn is_constraint_met(&self) -> bool {
@@ -463,7 +473,7 @@ mod tests {
                 value,
                 signed: false,
                 dir: Local::pt(1.0, 0.0),
-            });
+            }).unwrap();
         }
         s
     }
@@ -546,7 +556,7 @@ mod tests {
                 value: 5.0,
                 signed: false,
                 dir: Local::pt(1.0, 0.0),
-            });
+            }).unwrap();
         }
         // One free body (3 DOF); the distance removes only one of them.
         assert!(!s.check_fully_constrained());
@@ -558,7 +568,7 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        });
+        }).unwrap();
         s.system_mut().add_constraint(Constraint2D::AngleVecVec {
             geom: GeomPair {
                 geom1: Some(0),
@@ -567,7 +577,7 @@ mod tests {
             dir1: Local::pt(1.0, 0.0),
             dir2: Local::pt(1.0, 0.0),
             value: 0.0,
-        });
+        }).unwrap();
         assert!(s.check_fully_constrained());
         // The light (count-only) check agrees on this configuration; it is a proxy and
         // can diverge from the rank-based check on redundant systems (U-SOL-2).
@@ -609,7 +619,7 @@ mod tests {
                 value: -5.0,
                 signed: false,
                 dir: Local::pt(1.0, 0.0),
-            });
+            }).unwrap();
         // Even an unsatisfiable system returns true: the slot does not check status.
         assert!(i.min_movement_solve());
     }
