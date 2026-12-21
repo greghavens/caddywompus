@@ -1520,6 +1520,7 @@ name = "cw-materials"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libz-sys",
 ]
 
 [[package]]

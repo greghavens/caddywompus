@@ -1,0 +1,188 @@
+//! Black-box checks against the two shipped SPD libraries.
+//!
+//! Skipped (early return) when `CW_TEST_SPDC_DIR` is unset; point it at a directory containing
+//! `library.spdc` and `prism_library.spdc`.
+
+mod common;
+
+use cw_materials::spd;
+use std::fs;
+
+use common::{SAMPLE_DIR_VAR, samples, short};
+
+#[test]
+fn shipped_libraries_read_and_checksums_match() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    // §3.1/§3.2: the header checksum of each shipped file is the checksum of its compressed
+    // index; the reader verifies it, so a successful read already pins these values. Record
+    // them here as well so a future format change cannot slip through silently.
+    let header_checksums: &[(&str, u64)] = &[
+        ("library.spdc", 281_603_230_845_615_734),
+        ("prism_library.spdc", 4_164_216_954_690_883_059),
+    ];
+    let mut checked = 0;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap_or_else(|e| panic!("{}: {e}", short(&root, path)));
+        if let Some((_, expected)) = header_checksums.iter().find(|(name, _)| *name == base) {
+            assert_eq!(
+                file.header.index_checksum,
+                *expected,
+                "{}: header index checksum",
+                short(&root, path)
+            );
+        } else {
+            eprintln!("{base}: no fixture values recorded, structure checked only");
+        }
+        // Every segment's stored bytes hash to the recorded value (already enforced by the
+        // reader), and the index lists exactly two segments for the shipped libraries.
+        assert_eq!(
+            file.segments.len(),
+            2,
+            "{}: segment count",
+            short(&root, path)
+        );
+        assert_eq!(file.segments[0].name, "__spd_index__.xml");
+        assert_eq!(file.segments[1].name, "__spd_binaries__.xml");
+        checked += 1;
+    }
+    eprintln!("{SAMPLE_DIR_VAR}: {checked} SPD libraries checked");
+}
+
+#[test]
+fn documented_segment_checksums() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    // §3.2 fixture table: (file, segment index) -> hash.
+    let expected: &[(&str, usize, u64)] = &[
+        ("library.spdc", 0, 15_698_766_504_370_017_844),
+        ("library.spdc", 1, 15_876_672_724_351_550_219),
+        ("prism_library.spdc", 0, 17_397_504_508_794_889_485),
+        ("prism_library.spdc", 1, 468_684_488_857_847_547),
+    ];
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        for &(file_name, idx, hash) in expected {
+            if file_name == base {
+                assert_eq!(
+                    file.segments[idx].hash,
+                    hash,
+                    "{}: segment {idx}",
+                    short(&root, path)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn prism_library_round_trips_semantically() {
+    // Read, re-encode at the default level, read again: names, payloads, recorded sizes and
+    // 16-byte alignment must survive the cycle, and the re-encoded container must parse and
+    // verify on its own terms.
+    //
+    // Byte identity with the shipped file is NOT asserted: it requires the exact zlib that
+    // produced it. Stock zlib 1.3.x at level 6 reproduces all three prism streams
+    // byte-for-byte (verified with the system Python zlib 1.3.1), but this crate's flate2
+    // backend statically links libz-sys's vendored zlib 1.4, whose deflate differs on those
+    // payloads (73424 vs 74013 bytes, first difference in the header index checksum). See
+    // UNCERTAIN.md.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut tested = 0;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        if base != "prism_library.spdc" {
+            continue;
+        }
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        let write_segments: Vec<spd::WriteSegment<'_>> = file
+            .segments
+            .iter()
+            .map(|s| spd::WriteSegment {
+                name: &s.name,
+                payload: &s.payload,
+                dsize: s.dsize,
+            })
+            .collect();
+        let ours = spd::write(&write_segments, &spd::WriterOptions::default());
+        let again = spd::read(&ours)
+            .unwrap_or_else(|e| panic!("{}: re-encoded container: {e}", short(&root, path)));
+        assert_eq!(again.segments.len(), file.segments.len());
+        let where_ = short(&root, path);
+        for (before, after) in file.segments.iter().zip(&again.segments) {
+            assert_eq!(before.name, after.name, "{where_}: segment name");
+            assert_eq!(before.dsize, after.dsize, "{where_}: segment dsize");
+            assert_eq!(before.payload, after.payload, "{where_}: segment payload");
+            // Self-consistency of the re-encoded file: `read` already verified each stored
+            // segment's checksum against the index it parsed, and the index recorded the
+            // inflated length, which the payload comparison above pins.
+            assert_eq!(after.offset % 16, 0, "{where_}: 16-byte segment alignment");
+        }
+        // The index sits after the last segment and the file ends with it.
+        let last = again.segments.last().unwrap();
+        assert!(
+            again.header.index_offset > last.offset,
+            "{where_}: index placement"
+        );
+        assert_eq!(
+            again.header.index_offset + again.header.index_csize,
+            ours.len() as u64,
+            "{}: file ends with the index",
+            short(&root, path)
+        );
+        tested += 1;
+    }
+    if tested == 0 {
+        eprintln!("{SAMPLE_DIR_VAR}: no prism_library.spdc found, round-trip test skipped");
+    }
+}
+
+#[test]
+fn atom_table_counts_match_documented_values() {
+    // §3.3: atom counts per document.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let expected: &[(&str, usize, usize)] = &[
+        ("library.spdc", 0, 13_411),
+        ("library.spdc", 1, 22_359),
+        ("prism_library.spdc", 0, 5_450),
+        ("prism_library.spdc", 1, 1_618),
+    ];
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap();
+        for &(file_name, idx, count) in expected {
+            if file_name != base {
+                continue;
+            }
+            let payload = &file.segments[idx].payload;
+            let start = payload
+                .windows(b"<atom_table>".len())
+                .position(|w| w == b"<atom_table>")
+                .expect("atom_table marker");
+            let end = payload[start..]
+                .windows(b"</atom_table>".len())
+                .position(|w| w == b"</atom_table>")
+                .expect("atom_table close");
+            let table = &payload[start..start + end];
+            let counted = table.windows(3).filter(|w| *w == b"<a>").count();
+            assert_eq!(
+                counted,
+                count,
+                "{}: segment {idx} atom count",
+                short(&root, path)
+            );
+        }
+    }
+}

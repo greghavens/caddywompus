@@ -1,4 +1,23 @@
-//! `cw-materials`: material definitions and appearance (work in progress).
+//! Material and appearance libraries for Fusion design archives: the SPD container format
+//! (`library.spdc`, `prism_library.spdc`), the asset/property data model it carries, and the
+//! behaviors of the small XML side-cars and `MaterialLibraryMigrator`.
+//!
+//! The container is a custom binary format (magic `spd!`), not a ZIP archive: a 48-byte header,
+//! a run of 16-byte-aligned zlib-compressed segments, and a compressed XML index last. See the
+//! [`checksum`] module for the container's lookup3-variant checksum and [`spd`] for the
+//! reader/writer.
+//!
+//! ```
+//! // The checksum of a stored segment, computed with the primary/secondary seeds Fusion uses.
+//! let hash = cw_materials::checksum::checksum(b"some stored segment bytes");
+//! assert_eq!(hash, cw_materials::checksum::checksum(b"some stored segment bytes"));
+//! ```
 
+pub mod atom;
+pub mod checksum;
+pub mod document;
 pub mod error;
-pub mod hash;
+pub mod model;
+pub mod schema;
+pub mod spd;
+pub mod xmlmini;

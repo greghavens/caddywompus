@@ -24,11 +24,13 @@ impl Node {
     /// First attribute value with the given key.
     #[must_use]
     pub fn attr(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Child elements with the given name, in order.
-    #[must_use]
     pub fn children_named(&self, name: &str) -> impl Iterator<Item = &Node> {
         self.children.iter().filter(move |c| c.name == name)
     }
@@ -39,7 +41,10 @@ impl Node {
 pub fn parse_document(data: &[u8]) -> Result<Node> {
     let text = std::str::from_utf8(data)
         .map_err(|e| MaterialsError::XmlCar(format!("document is not UTF-8: {e}")))?;
-    let mut parser = Parser { data: text.as_bytes(), pos: 0 };
+    let mut parser = Parser {
+        data: text.as_bytes(),
+        pos: 0,
+    };
     parser.skip_bom_and_decl();
     let root = parser.parse_element()?;
     // Only whitespace may follow the root.
@@ -47,7 +52,9 @@ pub fn parse_document(data: &[u8]) -> Result<Node> {
         parser.pos += 1;
     }
     if parser.pos != parser.data.len() {
-        return Err(MaterialsError::XmlCar("trailing content after root element".into()));
+        return Err(MaterialsError::XmlCar(
+            "trailing content after root element".into(),
+        ));
     }
     Ok(root)
 }
@@ -81,7 +88,9 @@ impl<'a> Parser<'a> {
 
     fn parse_element(&mut self) -> Result<Node> {
         if self.pos >= self.data.len() || self.data[self.pos] != b'<' {
-            return Err(MaterialsError::XmlCar("expected '<' at element start".into()));
+            return Err(MaterialsError::XmlCar(
+                "expected '<' at element start".into(),
+            ));
         }
         self.pos += 1;
         let name = self.read_name()?;
@@ -89,7 +98,9 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_ws();
             if self.pos >= self.data.len() {
-                return Err(MaterialsError::XmlCar(format!("unterminated element <{name}")));
+                return Err(MaterialsError::XmlCar(format!(
+                    "unterminated element <{name}"
+                )));
             }
             match self.data[self.pos] {
                 b'>' => {
@@ -100,10 +111,17 @@ impl<'a> Parser<'a> {
                     // Self-closing: the caller must have checked for '>' next.
                     self.pos += 1;
                     if self.pos >= self.data.len() || self.data[self.pos] != b'>' {
-                        return Err(MaterialsError::XmlCar(format!("malformed self-closing tag <{name}")));
+                        return Err(MaterialsError::XmlCar(format!(
+                            "malformed self-closing tag <{name}"
+                        )));
                     }
                     self.pos += 1;
-                    return Ok(Node { name, attrs, children: Vec::new(), text: String::new() });
+                    return Ok(Node {
+                        name,
+                        attrs,
+                        children: Vec::new(),
+                        text: String::new(),
+                    });
                 }
                 _ => {
                     let key = self.read_name()?;
@@ -119,7 +137,12 @@ impl<'a> Parser<'a> {
             }
         }
         let (children, text) = self.parse_content(&name)?;
-        Ok(Node { name, attrs, children, text })
+        Ok(Node {
+            name,
+            attrs,
+            children,
+            text,
+        })
     }
 
     /// Parse content up to and including `</name>`; returns children and concatenated text.
@@ -128,7 +151,9 @@ impl<'a> Parser<'a> {
         let mut text = String::new();
         loop {
             if self.pos >= self.data.len() {
-                return Err(MaterialsError::XmlCar(format!("unexpected end of file inside <{name}>")));
+                return Err(MaterialsError::XmlCar(format!(
+                    "unexpected end of file inside <{name}>"
+                )));
             }
             if self.data[self.pos] == b'<' {
                 if self.data[self.pos + 1..].starts_with(b"/") {
@@ -142,7 +167,9 @@ impl<'a> Parser<'a> {
                     }
                     self.skip_ws();
                     if self.pos >= self.data.len() || self.data[self.pos] != b'>' {
-                        return Err(MaterialsError::XmlCar(format!("malformed end tag </{closing}>")));
+                        return Err(MaterialsError::XmlCar(format!(
+                            "malformed end tag </{closing}>"
+                        )));
                     }
                     self.pos += 1;
                     return Ok((children, text));
@@ -160,7 +187,9 @@ impl<'a> Parser<'a> {
                 while self.pos < self.data.len() && self.data[self.pos] != b'<' {
                     self.pos += 1;
                 }
-                text.push_str(&unescape_entities(&String::from_utf8_lossy(&self.data[start..self.pos])));
+                text.push_str(&unescape_entities(&String::from_utf8_lossy(
+                    &self.data[start..self.pos],
+                )));
             }
         }
     }
@@ -183,7 +212,9 @@ impl<'a> Parser<'a> {
 
     fn read_quoted(&mut self) -> Result<String> {
         if self.pos >= self.data.len() {
-            return Err(MaterialsError::XmlCar("expected a quoted attribute value".into()));
+            return Err(MaterialsError::XmlCar(
+                "expected a quoted attribute value".into(),
+            ));
         }
         let quote = self.data[self.pos];
         if quote != b'"' && quote != b'\'' {
@@ -195,7 +226,9 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         if self.pos >= self.data.len() {
-            return Err(MaterialsError::XmlCar("unterminated attribute value".into()));
+            return Err(MaterialsError::XmlCar(
+                "unterminated attribute value".into(),
+            ));
         }
         let value = String::from_utf8_lossy(&self.data[start..self.pos]).into_owned();
         self.pos += 1;

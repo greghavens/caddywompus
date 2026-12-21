@@ -201,37 +201,63 @@ pub const PRISM_UNIFIED_BITMAP_PROPERTIES: &[&str] = &[
 /// `O = realworld_offset + uv_offset` (component-wise), the image is sampled at
 /// `uv' = rotate2d(uv − O, −rotation_angle) / S`.
 #[must_use]
-pub fn sampled_uv(u: f64, v: f64, offset_u: f64, offset_v: f64, scale: f64, uv_scale: f64, angle_degrees: f64) -> (f64, f64) {
-    let s = if uv_scale == 0.0 { f64::INFINITY } else { scale / uv_scale };
+pub fn sampled_uv(
+    u: f64,
+    v: f64,
+    offset_u: f64,
+    offset_v: f64,
+    scale: f64,
+    uv_scale: f64,
+    angle_degrees: f64,
+) -> (f64, f64) {
+    let s = if uv_scale == 0.0 {
+        f64::INFINITY
+    } else {
+        scale / uv_scale
+    };
     let o_u = offset_u;
     let o_v = offset_v;
     let du = u - o_u;
     let dv = v - o_v;
     let radians = -angle_degrees.to_radians();
-    let (cos, sin) = radians.cos_sin();
+    let (cos, sin) = (radians.cos(), radians.sin());
     let ru = du * cos - dv * sin;
     let rv = du * sin + dv * cos;
     (ru / s, rv / s)
 }
 
-/// One entry of a converter choice map (section 6.2): choice identifier to the integer written
-/// into the MaterialX `legacy_*` input. The emitted integer is not in general the position in
-/// the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChoiceEntry {
-    /// Choice identifier string, e.g. `metal_chrome`.
-    pub identifier: &'static str,
-    /// Integer written to the `legacy_*` node input.
-    pub integer: i64,
-}
+/// One entry of a converter choice map (section 6.2): the choice identifier string and the
+/// integer written into the MaterialX `legacy_*` input. The emitted integer is not in general
+/// the position in the list.
+pub type ChoiceEntry = (&'static str, i64);
 
 /// The converter's choice maps (section 6.2), one per property. The converter reads the
 /// property as a choice identifier string and looks it up in the map for the property.
 pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
-    ("ceramic_type", &[("ceramic_ceramic", 0), ("ceramic_porcelain", 1)]),
-    ("ceramic_application", &[("ceramic_high_glossy", 0), ("ceramic_satin", 1), ("ceramic_matte", 2)]),
-    ("ceramic_bump", &[("ceramic_none", 0), ("ceramic_wavy", 0), ("ceramic_custom", 1)]),
-    ("ceramic_pattern", &[("ceramic_none", 0), ("ceramic_custom", 0)]),
+    (
+        "ceramic_type",
+        &[("ceramic_ceramic", 0), ("ceramic_porcelain", 1)],
+    ),
+    (
+        "ceramic_application",
+        &[
+            ("ceramic_high_glossy", 0),
+            ("ceramic_satin", 1),
+            ("ceramic_matte", 2),
+        ],
+    ),
+    (
+        "ceramic_bump",
+        &[
+            ("ceramic_none", 0),
+            ("ceramic_wavy", 0),
+            ("ceramic_custom", 1),
+        ],
+    ),
+    (
+        "ceramic_pattern",
+        &[("ceramic_none", 0), ("ceramic_custom", 0)],
+    ),
     (
         "metal_type",
         &[
@@ -247,7 +273,12 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
     ),
     (
         "metal_finish",
-        &[("metal_polished", 0), ("metal_semi_polished", 1), ("metal_satin", 2), ("metal_brushed", 1)],
+        &[
+            ("metal_polished", 0),
+            ("metal_semi_polished", 1),
+            ("metal_satin", 2),
+            ("metal_brushed", 1),
+        ],
     ),
     (
         "metal_pattern",
@@ -281,14 +312,28 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
             ("metallicpaint_topcoat_custom", 3),
         ],
     ),
-    ("metallicpaint_finish", &[("metallicpaint_finish_smooth", 0), ("metallicpaint_finish_peeling", 1)]),
+    (
+        "metallicpaint_finish",
+        &[
+            ("metallicpaint_finish_smooth", 0),
+            ("metallicpaint_finish_peeling", 1),
+        ],
+    ),
     (
         "plasticvinyl_type",
-        &[("plasticvinyl_plasticsolid", 0), ("plasticvinyl_plastictransparent", 1), ("plasticvinyl_vinyl", 2)],
+        &[
+            ("plasticvinyl_plasticsolid", 0),
+            ("plasticvinyl_plastictransparent", 1),
+            ("plasticvinyl_vinyl", 2),
+        ],
     ),
     (
         "plasticvinyl_application",
-        &[("plasticvinyl_polished", 0), ("plasticvinyl_glossy", 1), ("plasticvinyl_matte", 3)],
+        &[
+            ("plasticvinyl_polished", 0),
+            ("plasticvinyl_glossy", 1),
+            ("plasticvinyl_matte", 3),
+        ],
     ),
     (
         "masonrycmu_type",
@@ -296,7 +341,11 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
     ),
     (
         "masonrycmu_application",
-        &[("masonrycmu_glossy", 0), ("masonrycmu_matte", 1), ("masonrycmu_unfinished", 2)],
+        &[
+            ("masonrycmu_glossy", 0),
+            ("masonrycmu_matte", 1),
+            ("masonrycmu_unfinished", 2),
+        ],
     ),
     (
         "glazing_transmittance_color",
@@ -367,11 +416,20 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
     ),
     (
         "wallpaint_application",
-        &[("wallpaint_roller", 0), ("wallpaint_brush", 1), ("wallpaint_spray", 2)],
+        &[
+            ("wallpaint_roller", 0),
+            ("wallpaint_brush", 1),
+            ("wallpaint_spray", 2),
+        ],
     ),
     (
         "stone_application",
-        &[("stone_polished", 0), ("stone_glossy", 1), ("stone_matte", 3), ("stone_unfinished", 4)],
+        &[
+            ("stone_polished", 0),
+            ("stone_glossy", 1),
+            ("stone_matte", 3),
+            ("stone_unfinished", 4),
+        ],
     ),
     (
         "stone_bump",
@@ -393,15 +451,47 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
             ("concrete_custom", 4),
         ],
     ),
-    ("concrete_sealant", &[("concrete_none", 0), ("concrete_epoxy", 1), ("concrete_acrylic", 2)]),
-    ("concrete_brightmode", &[("concrete_none", 0), ("concrete_automatic", 0), ("concrete_custom", 1)]),
-    ("hardwood_tint_enabled", &[("hardwood_no_color", 0), ("hardwood_color_choice", 0)]),
+    (
+        "concrete_sealant",
+        &[
+            ("concrete_none", 0),
+            ("concrete_epoxy", 1),
+            ("concrete_acrylic", 2),
+        ],
+    ),
+    (
+        "concrete_brightmode",
+        &[
+            ("concrete_none", 0),
+            ("concrete_automatic", 0),
+            ("concrete_custom", 1),
+        ],
+    ),
+    (
+        "hardwood_tint_enabled",
+        &[("hardwood_no_color", 0), ("hardwood_color_choice", 0)],
+    ),
     (
         "hardwood_finish",
-        &[("hardwood_gloss", 0), ("hardwood_semigloss", 1), ("hardwood_satin", 2), ("hardwood_unfinished", 3)],
+        &[
+            ("hardwood_gloss", 0),
+            ("hardwood_semigloss", 1),
+            ("hardwood_satin", 2),
+            ("hardwood_unfinished", 3),
+        ],
     ),
-    ("hardwood_application", &[("hardwood_flooring", 0), ("hardwood_furniture", 1)]),
-    ("hardwood_imperfections", &[("hardwood_none", 0), ("hardwood_automatic", 0), ("hardwood_custom", 1)]),
+    (
+        "hardwood_application",
+        &[("hardwood_flooring", 0), ("hardwood_furniture", 1)],
+    ),
+    (
+        "hardwood_imperfections",
+        &[
+            ("hardwood_none", 0),
+            ("hardwood_automatic", 0),
+            ("hardwood_custom", 1),
+        ],
+    ),
 ];
 
 /// Look up the converter output integer for one property and choice identifier (section 6.2).
@@ -412,7 +502,9 @@ pub const CHOICE_MAPS: &[(&str, &[ChoiceEntry])] = &[
 #[must_use]
 pub fn choice_to_integer(property: &str, identifier: &str) -> Option<i64> {
     let (_, map) = CHOICE_MAPS.iter().find(|(name, _)| *name == property)?;
-    map.iter().find(|entry| entry.identifier == identifier).map(|entry| entry.integer)
+    map.iter()
+        .find(|entry| entry.0 == identifier)
+        .map(|entry| entry.1)
 }
 
 /// Stored integer to choice identifier for `gradient_type`: the declarations use contiguous
@@ -456,11 +548,23 @@ mod tests {
         assert_eq!(choice_to_integer("metal_type", "metal_zinc"), Some(7));
         // The emitted integer is not in general the position in the list.
         assert_eq!(choice_to_integer("metal_finish", "metal_brushed"), Some(1));
-        assert_eq!(choice_to_integer("plasticvinyl_application", "plasticvinyl_matte"), Some(3));
-        assert_eq!(choice_to_integer("stone_application", "stone_matte"), Some(3));
-        assert_eq!(choice_to_integer("masonrycmu_type", "masonrycmu_cmu"), Some(1));
+        assert_eq!(
+            choice_to_integer("plasticvinyl_application", "plasticvinyl_matte"),
+            Some(3)
+        );
+        assert_eq!(
+            choice_to_integer("stone_application", "stone_matte"),
+            Some(3)
+        );
+        assert_eq!(
+            choice_to_integer("masonrycmu_type", "masonrycmu_cmu"),
+            Some(1)
+        );
         // No map for these: identifier comparisons.
-        assert_eq!(choice_to_integer("plasticvinyl_bump", "plasticvinyl_custom"), None);
+        assert_eq!(
+            choice_to_integer("plasticvinyl_bump", "plasticvinyl_custom"),
+            None
+        );
         assert_eq!(choice_to_integer("metal_type", "metal_unknown"), None);
     }
 

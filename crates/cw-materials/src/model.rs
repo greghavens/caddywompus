@@ -51,10 +51,10 @@ impl ValueType {
             "binary" => Self::Binary,
             "integer2" => Self::Integer2,
             other => {
-                if let Some(rest) = other.strip_prefix("string") {
-                    if let Ok(n) = rest.parse::<u8>() {
-                        return Self::StringN(n);
-                    }
+                if let Some(rest) = other.strip_prefix("string")
+                    && let Ok(n) = rest.parse::<u8>()
+                {
+                    return Self::StringN(n);
                 }
                 Self::Other(other.to_string())
             }
@@ -151,7 +151,12 @@ pub struct Property {
 impl Property {
     /// New property.
     #[must_use]
-    pub fn new(id: impl Into<String>, value_type: ValueType, unit: Option<Unit>, value: impl Into<String>) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        value_type: ValueType,
+        unit: Option<Unit>,
+        value: impl Into<String>,
+    ) -> Self {
         let unit_token = unit.map(|u| u.token().to_string());
         Self {
             id: id.into(),
@@ -184,7 +189,11 @@ impl Property {
     pub fn vec4f_channels(&self) -> Option<[Option<f64>; 4]> {
         let mut out = [None; 4];
         for (slot, token) in self.value.split_whitespace().enumerate().take(4) {
-            out[slot] = if token == "None" { None } else { token.parse().ok() };
+            out[slot] = if token == "None" {
+                None
+            } else {
+                token.parse().ok()
+            };
         }
         Some(out)
     }
@@ -193,7 +202,11 @@ impl Property {
     #[must_use]
     pub fn double3_channels(&self) -> Option<[f64; 3]> {
         let mut parts = self.value.split_whitespace();
-        Some([parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?])
+        Some([
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ])
     }
 
     /// Decode a plain decimal value (`float`, `double`, `integer`).
@@ -224,7 +237,11 @@ impl Asset {
     /// New asset.
     #[must_use]
     pub fn new(class: impl Into<String>, name: impl Into<String>) -> Self {
-        Self { class: class.into(), name: name.into(), properties: Vec::new() }
+        Self {
+            class: class.into(),
+            name: name.into(),
+            properties: Vec::new(),
+        }
     }
 
     /// Add a property, keeping document order.
@@ -233,7 +250,6 @@ impl Asset {
     }
 
     /// Find properties by identifier (an identifier may occur twice: plain value + connection).
-    #[must_use]
     pub fn all_of(&self, id: &str) -> impl Iterator<Item = &Property> {
         self.properties.iter().filter(move |p| p.id == id)
     }
@@ -277,7 +293,9 @@ impl Library {
 
     /// Add an asset.
     pub fn push(&mut self, asset: Asset) {
-        self.index.entry(asset.name.clone()).or_insert(self.assets.len());
+        self.index
+            .entry(asset.name.clone())
+            .or_insert(self.assets.len());
         self.assets.push(asset);
     }
 
@@ -311,7 +329,10 @@ impl Library {
             }
             *counts.get_mut(&asset.class).unwrap() += 1;
         }
-        order.into_iter().map(|class| (class, counts[&class])).collect()
+        order
+            .into_iter()
+            .map(|class| (class.clone(), counts[&class]))
+            .collect()
     }
 
     /// All `link` properties, as `(owner asset name, property id, target)`.
@@ -321,7 +342,11 @@ impl Library {
         for asset in &self.assets {
             for property in &asset.properties {
                 if property.value_type == ValueType::Link {
-                    out.push((asset.name.clone(), property.id.clone(), property.value.clone()));
+                    out.push((
+                        asset.name.clone(),
+                        property.id.clone(),
+                        property.value.clone(),
+                    ));
                 }
             }
         }
@@ -344,9 +369,9 @@ mod tests {
     #[test]
     fn unit_centimeters() {
         let v = 12.0;
-        assert_eq!(Unit::Inch.to_centimeters(v), 30.48);
-        assert_eq!(Unit::Ft.to_centimeters(v), 365.76);
-        assert_eq!(Unit::Millimeter.to_centimeters(v), 1.2);
+        assert!((Unit::Inch.to_centimeters(v) - 30.48).abs() < 1e-9);
+        assert!((Unit::Ft.to_centimeters(v) - 365.76).abs() < 1e-9);
+        assert!((Unit::Millimeter.to_centimeters(v) - 1.2).abs() < 1e-12);
         assert_eq!(Unit::Centimeter.to_centimeters(v), 12.0);
         assert!(Unit::from_token("furlong").is_none());
     }
@@ -363,7 +388,12 @@ mod tests {
 
     #[test]
     fn vec4f_tolerates_none_channels() {
-        let p = Property::new("generic_bump_map", ValueType::Vec4f, None, "0.0 None None 1.0");
+        let p = Property::new(
+            "generic_bump_map",
+            ValueType::Vec4f,
+            None,
+            "0.0 None None 1.0",
+        );
         assert_eq!(p.vec4f_channels(), Some([Some(0.0), None, None, Some(1.0)]));
     }
 

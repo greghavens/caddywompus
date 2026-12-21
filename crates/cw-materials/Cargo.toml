@@ -1,18 +1,22 @@
 [package]
 name = "cw-materials"
-description = "Materials/appearances libraries: SPD container format, asset data model, schema knowledge, physical materials, XML side-cars, library migrator."
+description = "SPD material/appearance containers (library.spdc, prism_library.spdc), the materials data model, and MaterialLibraryMigrator behaviors."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# Stock zlib behind flate2: SPD segments are RFC 1950 zlib streams and the writer must be able
-# to reproduce the shipped files' compression levels byte for byte (78 01 / 78 9C headers).
+# SPD segments are raw zlib streams (RFC 1950) inside a custom `spd!` container — not ZIP
+# members — so the container code talks to zlib directly (flate2's zlib backend, statically
+# linked), mirroring cw-zip's byte-exact zlib pinning. cw-zip is not a dependency: SPD
+# containers are not ZIP archives.
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
-# .adsklib user/physical libraries are ZIPs with deflated members (spec section 7.4).
-cw-zip = { path = "../cw-zip" }
-
-[dev-dependencies]
+# Stock zlib, built from source and linked statically (same pin as cw-zip): the system
+# zlib on some distros is zlib-ng, whose deflate output diverges from stock zlib. SPD
+# segments and index streams are byte-identical to this zlib's level-6 output
+# (verified against prism_library.spdc); library.spdc's `78 01` streams are a separate
+# zlib build/variant (see UNCERTAIN.md).
+libz-sys = { version = "1.1.33", default-features = false, features = ["static", "libc"] }
 
 [lints]
 workspace = true

@@ -72,23 +72,50 @@ impl fmt::Display for MaterialsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadMagic => write!(f, "not an SPD file: bad magic"),
-            Self::BadVersion(v) => write!(f, "SPD format version {v:#010x} has nonzero low 16 bits"),
+            Self::BadVersion(v) => {
+                write!(f, "SPD format version {v:#010x} has nonzero low 16 bits")
+            }
             Self::IndexTooLow(off) => write!(f, "SPD index offset {off} below 8"),
             Self::TruncatedHeader => write!(f, "SPD header shorter than 48 bytes"),
-            Self::OutOfBounds { field, offset, length, file_len } => write!(
+            Self::OutOfBounds {
+                field,
+                offset,
+                length,
+                file_len,
+            } => write!(
                 f,
                 "SPD {field} runs past end of file: offset {offset} + length {length} > {file_len}"
             ),
-            Self::ChecksumMismatch { entry, expected, actual } => {
-                write!(f, "checksum mismatch for {entry}: stored {expected}, computed {actual}")
+            Self::ChecksumMismatch {
+                entry,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "checksum mismatch for {entry}: stored {expected}, computed {actual}"
+                )
             }
             Self::Zlib(msg) => write!(f, "zlib error: {msg}"),
-            Self::SizeMismatch { entry, expected, actual } => {
-                write!(f, "inflated size mismatch for {entry}: recorded {expected}, got {actual}")
+            Self::SizeMismatch {
+                entry,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "inflated size mismatch for {entry}: recorded {expected}, got {actual}"
+                )
             }
             Self::IndexXml(msg) => write!(f, "malformed SPD index XML: {msg}"),
-            Self::AtomOutOfRange { reference, table_len } => {
-                write!(f, "atom reference {reference:?} out of range (table holds {table_len})")
+            Self::AtomOutOfRange {
+                reference,
+                table_len,
+            } => {
+                write!(
+                    f,
+                    "atom reference {reference:?} out of range (table holds {table_len})"
+                )
             }
             Self::MalformedDocument(msg) => write!(f, "malformed SPD document: {msg}"),
             Self::UnresolvedLink(link) => write!(f, "unresolved link {link}"),
