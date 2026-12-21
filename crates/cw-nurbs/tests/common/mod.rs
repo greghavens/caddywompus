@@ -65,6 +65,46 @@ pub fn clamped_knots(p: usize, n: usize) -> impl Strategy<Value = Vec<f64>> {
     })
 }
 
+/// A strategy for clamped knot vectors whose interior knots may reach full multiplicity
+/// `p + 1` (a jump).
+pub fn clamped_knots_with_jumps(p: usize, n: usize) -> impl Strategy<Value = Vec<f64>> {
+    let interior = n - p - 1;
+    let pool: Vec<u32> = (1u32..40)
+        .flat_map(|k| std::iter::repeat_n(k, p + 1))
+        .collect();
+    proptest::sample::subsequence(pool, interior).prop_map(move |v| {
+        let mut k = vec![0.0; p + 1];
+        k.extend(v.into_iter().map(|x| f64::from(x) / 40.0));
+        k.extend(std::iter::repeat_n(1.0, p + 1));
+        k
+    })
+}
+
+/// A random 3D curve with possible jumps (full-multiplicity interior knots) and widely
+/// spread weights (0.01 to 100): degree 1 to 5, rational or not.
+pub fn arb_curve_with_jumps() -> impl Strategy<Value = NurbsCurve3> {
+    (1usize..=5, 0usize..8, any::<bool>()).prop_flat_map(|(p, extra, rational)| {
+        let n = p + 1 + extra;
+        (
+            clamped_knots_with_jumps(p, n),
+            proptest::collection::vec((-10.0f64..10.0, -10.0f64..10.0, -10.0f64..10.0), n),
+            proptest::collection::vec(-2.0f64..2.0, n),
+        )
+            .prop_map(move |(knots, pts, lw)| {
+                let pts: Vec<Point3> = pts
+                    .into_iter()
+                    .map(|(x, y, z)| Point3::new(x, y, z))
+                    .collect();
+                let ws: Vec<f64> = lw.into_iter().map(|e| 10f64.powf(e)).collect();
+                if rational {
+                    NurbsCurve3::create_rational(&pts, p, &knots, &ws, false).unwrap()
+                } else {
+                    NurbsCurve3::create_non_rational(&pts, p, &knots, false).unwrap()
+                }
+            })
+    })
+}
+
 /// A random 3D curve: degree 1 to 5, rational or not.
 pub fn arb_curve() -> impl Strategy<Value = NurbsCurve3> {
     (1usize..=5, 0usize..6, any::<bool>()).prop_flat_map(|(p, extra, rational)| {

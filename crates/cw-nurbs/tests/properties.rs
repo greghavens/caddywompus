@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{arb_curve, arb_surface, clamped_knots, dist, reference_point};
+use common::{arb_curve, arb_curve_with_jumps, arb_surface, clamped_knots, dist, reference_point};
 use cw_math::Point2;
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_nurbs::basis::{basis_function_derivatives, basis_functions, find_span};
@@ -130,7 +130,7 @@ proptest! {
         let r = c.parameter_range();
         let p = c.point_at(r.start + f * r.length()).unwrap();
         let t = c.parameter_at_point(p).unwrap();
-        prop_assert!(dist(c.point_at(t).unwrap(), p) < 1e-7);
+        prop_assert!(dist(c.point_at(t).unwrap(), p) < 1e-10);
     }
 
     #[test]
@@ -178,6 +178,102 @@ proptest! {
     fn surface_projection_of_surface_points(s in arb_surface(), u in 0.0f64..=1.0, v in 0.0f64..=1.0) {
         let p = s.point_at(Point2::new(u, v)).unwrap();
         let uv = s.parameter_at_point(p).unwrap();
-        prop_assert!(s.point_at(uv).unwrap().distance_to(p) < 1e-6);
+        prop_assert!(s.point_at(uv).unwrap().distance_to(p) < 1e-10);
     }
+}
+
+/// Sample parameters that avoid the knot grid (so one-sided values at jumps do not matter).
+fn off_grid(c: &NurbsCurve3, n: usize) -> impl Iterator<Item = f64> + '_ {
+    let r = c.parameter_range();
+    (0..n).map(move |i| r.start + r.length() * (i as f64 + 0.371) / n as f64)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 128,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn jumps_and_wide_weights_evaluate_like_cox_de_boor(c in arb_curve_with_jumps()) {
+        for t in samples(&c, 40) {
+            let (a, b) = (c.point_at(t).unwrap(), reference_point(&c, t));
+            prop_assert!(dist(a, b) < 1e-10 * (1.0 + b.distance_to(cw_math::Point3::ORIGIN)));
+        }
+    }
+
+    #[test]
+    fn editing_preserves_curves_with_jumps(c in arb_curve_with_jumps(), f in 0.0f64..1.0, by in 1usize..3) {
+        let r = c.parameter_range();
+        let t = r.start + f * r.length();
+        let mut ins = c.clone();
+        ins.insert_knot(t, 2).unwrap();
+        let mut ele = c.clone();
+        ele.elevate_degree(by).unwrap();
+        let mut rev = c.clone();
+        rev.reverse();
+        for s in samples(&c, 40) {
+            let p = c.point_at(s).unwrap();
+            prop_assert!(dist(p, ins.point_at(s).unwrap()) < 1e-9);
+            prop_assert!(dist(p, ele.point_at(s).unwrap()) < 1e-9);
+        }
+        for s in off_grid(&c, 40) {
+            let p = c.point_at(s).unwrap();
+            prop_assert!(dist(p, rev.point_at(r.start + r.end - s).unwrap()) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn length_is_additive_and_inverts(c in arb_curve_with_jumps(), a in 0.0f64..1.0, b in 0.0f64..1.0) {
+        let r = c.parameter_range();
+        let (a, b) = (r.start + a.min(b) * r.length(), r.start + a.max(b) * r.length());
+        let whole = c.length_between(r.start, r.end).unwrap();
+        let parts = c.length_between(r.start, a).unwrap()
+            + c.length_between(a, b).unwrap()
+            + c.length_between(b, r.end).unwrap();
+        prop_assert!((whole - parts).abs() <= 1e-9 * whole.max(1.0));
+        let l = c.length_between(r.start, a).unwrap();
+        let t = c.parameter_at_length(r.start, l).unwrap();
+        let back = c.length_between(r.start, t).unwrap();
+        prop_assert!((back - l).abs() <= 1e-9 * whole.max(1.0));
+    }
+
+    #[test]
+    fn strokes_stay_within_tolerance(c in arb_curve_with_jumps(), e in -3.0f64..0.0) {
+        let tol = 10f64.powf(e);
+        let r = c.parameter_range();
+        let mut out = Vec::new();
+        c.strokes(r.start, r.end, tol, &mut out).unwrap();
+        prop_assert!(out.len() >= 2);
+        // Every curve sample lies within the tolerance of the polyline.
+        for t in off_grid(&c, 400) {
+            let p = c.point_at(t).unwrap();
+            let d = out
+                .windows(2)
+                .map(|w| segment_distance(p, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min);
+            prop_assert!(d <= tol * (1.0 + 1e-9) + 1e-12, "t {t}: {d} > {tol}");
+        }
+    }
+
+    #[test]
+    fn projection_of_points_on_curves_with_jumps(c in arb_curve_with_jumps(), f in 0.0f64..=1.0) {
+        let r = c.parameter_range();
+        let p = c.point_at(r.start + f * r.length()).unwrap();
+        let t = c.parameter_at_point(p).unwrap();
+        prop_assert!(dist(c.point_at(t).unwrap(), p) < 1e-10 * (1.0 + p.distance_to(cw_math::Point3::ORIGIN)));
+    }
+}
+
+fn segment_distance(p: cw_math::Point3, a: cw_math::Point3, b: cw_math::Point3) -> f64 {
+    let ab = b - a;
+    let ap = p - a;
+    let len2 = ab.length_squared();
+    let t = if len2 > 0.0 {
+        (ap.dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (ap - ab * t).length()
 }

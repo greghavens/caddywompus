@@ -20,11 +20,6 @@ fn samples_per_span(degree: usize) -> usize {
 /// closest-point search.
 const SPAN_CANDIDATES: usize = 4;
 
-/// Relative decrease of the squared distance a doubled-sampling pass must achieve for the
-/// projection to keep refining; a pass that improves less shows the sampling has resolved the
-/// closest basin.
-pub(crate) const PROJECTION_IMPROVEMENT: f64 = 1e-9;
-
 /// Relative distance below which a projection pass counts as having found the point on the
 /// curve (scaled by `1 + |q|`).
 pub(crate) const PROJECTION_HIT_TOLERANCE: f64 = 1e-12;
@@ -271,8 +266,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// of the nearest control point. Otherwise every knot span whose control-point box may
     /// hold a closer point is sampled (`2 · (degree + 1)` samples per span) and the local
     /// minima of each are refined by Newton iteration inside the span. Sampling is doubled
-    /// (up to [`PROJECTION_MAX_LEVELS`] times, within [`PROJECTION_SAMPLE_BUDGET`]) while a
-    /// pass still improves the result and has not found the point on the curve. Ties go to
+    /// (up to [`PROJECTION_MAX_LEVELS`] times, within [`PROJECTION_SAMPLE_BUDGET`]) until a
+    /// pass finds the point on the curve. Ties go to
     /// the smaller parameter. At a jump the returned parameter is the one whose public
     /// evaluation is the closest point. Allocation-free.
     #[must_use]
@@ -293,11 +288,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             }
             m *= 2;
             let next = self.projection_pass(q, m, best);
-            let improved = next.0 < best.0 * (1.0 - PROJECTION_IMPROVEMENT);
             best = next;
-            if !improved {
-                break;
-            }
         }
         self.settle_projection(q, best)
     }

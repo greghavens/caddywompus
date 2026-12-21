@@ -8,8 +8,7 @@ use cw_math::{Interval, Point2, Point3, Vector3};
 use crate::basis::find_span_hinted;
 use crate::candidates::Candidates;
 use crate::curve_eval::{
-    PROJECTION_HIT_TOLERANCE, PROJECTION_IMPROVEMENT, PROJECTION_MAX_LEVELS,
-    PROJECTION_SAMPLE_BUDGET,
+    PROJECTION_HIT_TOLERANCE, PROJECTION_MAX_LEVELS, PROJECTION_SAMPLE_BUDGET,
 };
 use crate::surface::{Direction, NurbsSurface};
 
@@ -21,6 +20,10 @@ fn samples_per_span(degree: usize) -> usize {
 
 /// Number of sampled regions per knot-span patch refined by Newton iteration.
 const PATCH_CANDIDATES: usize = 4;
+
+/// Largest number of samples along V per patch row: the sampling of the highest degree after
+/// every refinement level, plus one.
+const ROW_CAPACITY: usize = (crate::policy::MAX_DEGREE + 2) * (1 << PROJECTION_MAX_LEVELS) + 1;
 
 /// A projection result: `(distance², u, v, U span, V span)`.
 type Projection = (f64, f64, f64, usize, usize);
@@ -187,9 +190,10 @@ impl NurbsSurface {
         (bound, near)
     }
 
-    /// Samples one patch on an `mu × mv` grid, keeps the best sample of each separate region
-    /// (up to [`PATCH_CANDIDATES`]), refines them by Newton iteration inside the patch and
-    /// folds the results into `best`.
+    /// Samples one patch on an `mu × mv` grid, refines the best local minima of the sampled
+    /// distance (up to [`PATCH_CANDIDATES`]; a sample is a local minimum when it is not above
+    /// any of its eight grid neighbours) by Newton iteration inside the patch and folds the
+    /// results into `best`. Three grid rows are kept on the stack at a time.
     #[allow(clippy::too_many_arguments)]
     fn project_on_patch(
         &self,
@@ -200,27 +204,46 @@ impl NurbsSurface {
         mv: usize,
         best: &mut Projection,
     ) {
+        debug_assert!(mv < ROW_CAPACITY);
+        let mv = mv.min(ROW_CAPACITY - 1);
         let (ku, kv) = (self.knots_u(), self.knots_v());
         let (ua, ub) = (ku[si], ku[si + 1]);
         let (va, vb) = (kv[sj], kv[sj + 1]);
-        let (ru, rv) = (1.5 * (ub - ua) / mu as f64, 1.5 * (vb - va) / mv as f64);
-        let mut seeds: Candidates<(f64, f64), PATCH_CANDIDATES> = Candidates::new((0.0, 0.0));
-        for i in 0..=mu {
-            let u = if i == mu {
-                ub
+        let at = |i: usize, m: usize, a: f64, b: f64| {
+            if i == m {
+                b
             } else {
-                ua + (ub - ua) * (i as f64 / mu as f64)
-            };
+                a + (b - a) * (i as f64 / m as f64)
+            }
+        };
+        let mut rows = [[f64::INFINITY; ROW_CAPACITY]; 3];
+        let sample_row = |i: usize, row: &mut [f64; ROW_CAPACITY]| {
+            let u = at(i, mu, ua, ub);
+            for (j, r) in row.iter_mut().enumerate().take(mv + 1) {
+                *r = self.dist2(si, sj, u, at(j, mv, va, vb), q);
+            }
+        };
+        let mut seeds: Candidates<(f64, f64), PATCH_CANDIDATES> = Candidates::new((0.0, 0.0));
+        // rows[(i + 2) % 3] is row i − 1, rows[i % 3] row i, rows[(i + 1) % 3] row i + 1.
+        sample_row(0, &mut rows[0]);
+        for i in 0..=mu {
+            if i < mu {
+                sample_row(i + 1, &mut rows[(i + 1) % 3]);
+            } else {
+                rows[(i + 1) % 3] = [f64::INFINITY; ROW_CAPACITY];
+            }
+            if i == 0 {
+                rows[2] = [f64::INFINITY; ROW_CAPACITY];
+            }
+            let (prev, cur, next) = (&rows[(i + 2) % 3], &rows[i % 3], &rows[(i + 1) % 3]);
             for j in 0..=mv {
-                let v = if j == mv {
-                    vb
-                } else {
-                    va + (vb - va) * (j as f64 / mv as f64)
-                };
-                let d2 = self.dist2(si, sj, u, v, q);
-                seeds.offer(d2, (u, v), |&(ou, ov)| {
-                    (ou - u).abs() <= ru && (ov - v).abs() <= rv
-                });
+                let d = cur[j];
+                let lo = j.saturating_sub(1);
+                let hi = (j + 1).min(mv);
+                let is_min = (lo..=hi).all(|k| d <= prev[k] && d <= next[k] && d <= cur[k]);
+                if is_min {
+                    seeds.offer(d, (at(i, mu, ua, ub), at(j, mv, va, vb)), |_| false);
+                }
             }
         }
         let cell = ((ub - ua) / mu as f64, (vb - va) / mv as f64);
@@ -316,8 +339,8 @@ impl NurbsSurface {
     /// control-point box may hold a closer point is sampled on a small grid (`degree + 2` per
     /// direction) and the best sample of each separate region is refined by projected Newton
     /// iteration inside the patch. Sampling is doubled (up to [`PROJECTION_MAX_LEVELS`]
-    /// times, within [`PROJECTION_SAMPLE_BUDGET`]) while a pass still improves the result and
-    /// has not found the point on the surface. Allocation-free.
+    /// times, within [`PROJECTION_SAMPLE_BUDGET`]) until a pass finds the point on the
+    /// surface. Allocation-free.
     #[must_use]
     pub fn closest_parameters(&self, q: Point3) -> Point2 {
         let q = [q.x, q.y, q.z];
@@ -347,11 +370,7 @@ impl NurbsSurface {
             mu *= 2;
             mv *= 2;
             let next = self.projection_pass(q, mu, mv, best);
-            let improved = next.0 < best.0 * (1.0 - PROJECTION_IMPROVEMENT);
             best = next;
-            if !improved {
-                break;
-            }
         }
         self.settle_projection(q, best)
     }
