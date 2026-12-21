@@ -283,8 +283,10 @@ impl Asset {
 /// A library: assets keyed by name, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Library {
-    /// Assets in document order.
-    pub assets: Vec<Asset>,
+    /// Assets in document order. Private so the name index can only be maintained through
+    /// the mutation methods: an externally removed or reordered asset would make `get`
+    /// panic or return the wrong asset.
+    assets: Vec<Asset>,
     /// Name-to-position index; exact, case-sensitive (section 3.4). Duplicate names keep the
     /// first position (duplicates are reported by the reader but kept — U-AL-28).
     index: BTreeMap<String, usize>,
@@ -297,7 +299,13 @@ impl Library {
         Self::default()
     }
 
-    /// Add an asset.
+    /// The assets in document order, read-only.
+    #[must_use]
+    pub fn assets(&self) -> &[Asset] {
+        &self.assets
+    }
+
+    /// Add an asset, keeping the name index in step.
     pub fn push(&mut self, asset: Asset) {
         self.index
             .entry(asset.name.clone())
@@ -455,5 +463,23 @@ mod tests {
         assert!(lib.get("generic-001").is_none()); // case-sensitive
         assert!(lib.get("Generic-001").is_some());
         assert_eq!(lib.duplicates(), ["Generic-001"]);
+    }
+
+    #[test]
+    fn assets_slice_matches_the_lookup_index() {
+        let mut lib = Library::new();
+        lib.push(Asset::new("Generic", "Generic-001"));
+        lib.push(Asset::new("Appearance", "Appearance-001"));
+        lib.push(Asset::new("Generic", "Generic-001")); // duplicate keeps first position
+        // Document order through the read-only slice.
+        let names: Vec<&str> = lib.assets().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Generic-001", "Appearance-001", "Generic-001"]);
+        // The index agrees with the slice: the lookup finds the same asset at the same
+        // position, duplicates included.
+        for (i, asset) in lib.assets().iter().enumerate() {
+            assert_eq!(lib.get(&asset.name), Some(asset), "{i} matches");
+        }
+        // A duplicate lookup keeps the first position.
+        assert_eq!(lib.get("Generic-001"), Some(&lib.assets()[0]));
     }
 }
