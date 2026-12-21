@@ -10,6 +10,7 @@ use cw_geom::{
 };
 use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
 use cw_math::{Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
 
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -445,4 +446,75 @@ fn strip_singularities() {
     let axis =
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 0.0).unwrap();
     assert!(axis.singularities_u().is_empty());
+}
+
+// ----- enclosed section components (finding 2) -----
+
+/// A degree-(2,2) NURBS patch `S(u, v) = (u, v, (u − c)² + (v − c)²)` on `[0,1]²`, with
+/// `c = 65/128`: the z part is separable, so the control values are `zu[i] + zv[j]` with the
+/// Bernstein coefficients of `(u − c)²` on `[0,1]`.
+fn dipped_paraboloid(c: f64) -> Surface {
+    let zu = [c * c, c * c - c, 1.0 - 2.0 * c + c * c];
+    let mut cps = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            cps.push(p3(i as f64 * 0.5, j as f64 * 0.5, zu[i] + zu[j]));
+        }
+    }
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    Surface::Nurbs(
+        NurbsSurface::create(
+            2,
+            2,
+            3,
+            3,
+            &cps,
+            &knots,
+            &knots,
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn trapped_section_component_is_found() {
+    // The plane z = (1/256)² cuts the circle of radius 1/256 around (65/128, 65/128), which
+    // lies entirely inside one cell of the tracer's 65-point grid: every corner sample of
+    // that cell is positive, so only the enclosed-component probes find it.
+    let c = 65.0 / 128.0;
+    let surface = dipped_paraboloid(c);
+    let h: f64 = (1.0 / 256.0) * (1.0 / 256.0);
+    let plane = Plane::create(p3(0.0, 0.0, h), Vector3::Z).unwrap();
+    let hits = plane.intersect_with_surface(&surface).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let SurfaceIntersection::Curve(Curve3D::Nurbs(curve)) = &hits.as_slice()[0] else {
+        panic!("{:?}", hits.as_slice()[0])
+    };
+    // The section is the circle: check the fitted curve against it densely. The fit's
+    // measured midpoints sit within TRACER_FIT_TOLERANCE, but between-seed deviation on a
+    // circle of this small radius can exceed it (observed ~6e-6); 1e-4 is the regression
+    // bound, four orders of magnitude below the circle's radius.
+    let mut worst: f64 = 0.0;
+    for k in 0..=400 {
+        let t = k as f64 / 400.0;
+        let p = curve.evaluate(t, 0).unwrap().point;
+        let radial = ((p.x - c).powi(2) + (p.y - c).powi(2)).sqrt() - 1.0 / 256.0;
+        worst = worst.max(radial.abs()).max((p.z - h).abs());
+    }
+    assert!(worst < 1e-4, "{worst:e}");
+}
+
+/// The plane `z = 0` touches the patch at the single point `(65/128, 65/128, 0)`: a
+/// stationary zero of the residual with no sign change. Sampling cannot tell an isolated
+/// contact from a near miss, so the section reports nothing (current choice; the façade
+/// supports point results, so Fusion's behaviour here needs differential confirmation).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn point_contact_section_is_empty() {
+    let surface = dipped_paraboloid(65.0 / 128.0);
+    let plane = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    assert!(plane.intersect_with_surface(&surface).unwrap().is_empty());
 }

@@ -39,6 +39,15 @@ const MAX_LOOP_POINTS: usize = 8192;
 /// [`TRACER_FIT_TOLERANCE`]. Current choice: a factor of four.
 const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 
+/// Enclosed-component search: a section component can lie entirely inside one grid cell
+/// (every corner sample shares one sign, so marching squares sees no crossing). Probe the
+/// centre and the four quarter centres of every monosign cell; a cell whose probe flips
+/// sign is refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there. The caps bound
+/// the extra work on pathological surfaces: at most this many cells are refined per trace,
+/// in row-major order.
+const SUBDIV: usize = 8;
+const MAX_REFINED_CELLS: usize = 512;
+
 /// Offset applied to the sample grid in every periodic direction. A section that passes
 /// exactly through a grid point makes the cell topology depend on rounding noise (the same
 /// surface point can carry different signs at seam-equivalent parameters), so the grid is
@@ -379,6 +388,159 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+    // Enclosed components: probe the centre and the four quarter centres of every monosign
+    // cell (all four corner samples share one sign). A probe of the opposite sign means a
+    // component hides inside the cell; refine that cell on a sub-lattice and run the same
+    // edge-crossing logic there. Sub-lattice lines are built from the coarse array, with the
+    // last line exactly the coarse endpoint, so two refined cells sharing a coarse edge bisect
+    // identical arguments and their crossings on it merge by exact coordinate key. A refined
+    // cell can still miss a component that never contains one of its probes or sub-lattice
+    // samples; the cap bounds the extra evaluations on pathological surfaces.
+    // Keyed by the exact bit patterns: two cells sharing a sub-lattice edge bisect
+    // identical arguments, so their crossing coordinates are bitwise equal.
+    let mut fine_ids: HashMap<(bool, u64, u64), usize> = HashMap::new();
+    let mut hidden_cells: Vec<(usize, usize)> = Vec::new();
+    for ci in 0..nu - 1 {
+        for cj in 0..nv - 1 {
+            let f00 = grid[ci * nv + cj];
+            let f10 = grid[(ci + 1) * nv + cj];
+            let f11 = grid[(ci + 1) * nv + cj + 1];
+            let f01 = grid[ci * nv + cj + 1];
+            if sign_of(f00) != sign_of(f10)
+                || sign_of(f10) != sign_of(f11)
+                || sign_of(f11) != sign_of(f01)
+            {
+                continue;
+            }
+            let du = us[ci + 1] - us[ci];
+            let dv = vs[cj + 1] - vs[cj];
+            let probes = [
+                (0.5, 0.5),
+                (0.25, 0.25),
+                (0.75, 0.25),
+                (0.25, 0.75),
+                (0.75, 0.75),
+            ];
+            let hidden = probes.iter().any(|(fu, fv)| {
+                f_at(Point2::new(us[ci] + fu * du, vs[cj] + fv * dv))
+                    .is_some_and(|c| sign_of(c) != sign_of(f00))
+            });
+            if hidden {
+                hidden_cells.push((ci, cj));
+            }
+        }
+    }
+    for &(ci, cj) in hidden_cells.iter().take(MAX_REFINED_CELLS) {
+        let du = us[ci + 1] - us[ci];
+        let dv = vs[cj + 1] - vs[cj];
+        let mut us_f = Vec::with_capacity(SUBDIV + 1);
+        let mut vs_f = Vec::with_capacity(SUBDIV + 1);
+        for k in 0..SUBDIV {
+            let t = k as f64 / SUBDIV as f64;
+            us_f.push(us[ci] + du * t);
+            vs_f.push(vs[cj] + dv * t);
+        }
+        us_f.push(us[ci + 1]);
+        vs_f.push(vs[cj + 1]);
+        let nf = us_f.len();
+        let mut fg = vec![0.0; nf * nf];
+        for i in 0..nf {
+            for j in 0..nf {
+                fg[i * nf + j] = f_at(Point2::new(us_f[i], vs_f[j])).ok_or(
+                    GeomError::InternalValidation("tracer: surface evaluation failed"),
+                )?;
+            }
+        }
+        for i in 0..SUBDIV {
+            for j in 0..SUBDIV {
+                let f00 = fg[i * nf + j];
+                let f10 = fg[(i + 1) * nf + j];
+                let f11 = fg[(i + 1) * nf + j + 1];
+                let f01 = fg[i * nf + j + 1];
+                let mut edges: [Option<usize>; 4] = [None; 4];
+                if sign_of(f00) != sign_of(f10) {
+                    let uv = bisect_edge(&f_at, f00, f10, vs_f[j], true, us_f[i], us_f[i + 1]);
+                    if let Some(uv) = uv {
+                        let id = *fine_ids
+                            .entry((true, vs_f[j].to_bits(), uv.x.to_bits()))
+                            .or_insert_with(|| {
+                                node_uv.push(uv);
+                                adjacency.push(Vec::new());
+                                node_uv.len() - 1
+                            });
+                        node_uv[id] = uv;
+                        edges[0] = Some(id);
+                    }
+                }
+                if sign_of(f10) != sign_of(f11) {
+                    let uv =
+                        bisect_edge(&f_at, f10, f11, us_f[i + 1], false, vs_f[j], vs_f[j + 1]);
+                    if let Some(uv) = uv {
+                        let id = *fine_ids
+                            .entry((false, us_f[i + 1].to_bits(), uv.y.to_bits()))
+                            .or_insert_with(|| {
+                                node_uv.push(uv);
+                                adjacency.push(Vec::new());
+                                node_uv.len() - 1
+                            });
+                        node_uv[id] = uv;
+                        edges[1] = Some(id);
+                    }
+                }
+                if sign_of(f01) != sign_of(f11) {
+                    let uv = bisect_edge(&f_at, f01, f11, vs_f[j + 1], true, us_f[i], us_f[i + 1]);
+                    if let Some(uv) = uv {
+                        let id = *fine_ids
+                            .entry((true, vs_f[j + 1].to_bits(), uv.x.to_bits()))
+                            .or_insert_with(|| {
+                                node_uv.push(uv);
+                                adjacency.push(Vec::new());
+                                node_uv.len() - 1
+                            });
+                        node_uv[id] = uv;
+                        edges[2] = Some(id);
+                    }
+                }
+                if sign_of(f00) != sign_of(f01) {
+                    let uv = bisect_edge(&f_at, f00, f01, us_f[i], false, vs_f[j], vs_f[j + 1]);
+                    if let Some(uv) = uv {
+                        let id = *fine_ids
+                            .entry((false, us_f[i].to_bits(), uv.y.to_bits()))
+                            .or_insert_with(|| {
+                                node_uv.push(uv);
+                                adjacency.push(Vec::new());
+                                node_uv.len() - 1
+                            });
+                        node_uv[id] = uv;
+                        edges[3] = Some(id);
+                    }
+                }
+                // Pair the crossings exactly as the coarse pass does.
+                let present: Vec<usize> = edges.iter().flatten().copied().collect();
+                match present.len() {
+                    2 => links.push((present[0], present[1])),
+                    4 => {
+                        let centre = f_at(Point2::new(
+                            0.5 * (us_f[i] + us_f[i + 1]),
+                            0.5 * (vs_f[j] + vs_f[j + 1]),
+                        ));
+                        match centre {
+                            Some(c) if sign_of(c) == sign_of(f00) => {
+                                links.push((edges[0].unwrap(), edges[1].unwrap()));
+                                links.push((edges[2].unwrap(), edges[3].unwrap()));
+                            }
+                            Some(_) => {
+                                links.push((edges[0].unwrap(), edges[3].unwrap()));
+                                links.push((edges[2].unwrap(), edges[1].unwrap()));
+                            }
+                            None => links.push((present[0], present[1])),
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }

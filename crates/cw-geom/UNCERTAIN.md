@@ -237,6 +237,16 @@ ignored as internal conventions rather than differential-pending items.
     `getStrokes` outputs the exact polyline: both end points and every vertex strictly
     between them. Fusion's `getParameterAtPoint` and `getStrokes` on a polyline are untested.
     Where: `polyline_common`. Test: `polyline_projection_and_strokes`.
+42. **Tracer enclosed components and isolated contacts**: a section component lying entirely
+    inside one grid cell is found by probing the centre and the four quarter centres of every
+    monosign cell and refining the flagged cells on an 8×8 sub-lattice. A component that
+    contains none of those probes is still missed (the probe set is a current choice, not a
+    guarantee). A plane that only touches a surface at one point — a stationary zero of the
+    residual with no sign change, e.g. `z = 0` against `(u, v, (u−65/128)²+(v−65/128)²)` — is
+    not classified as an isolated contact and reports no hits; sampling cannot separate an
+    isolated contact from a near miss, and the façade's point support does not settle whether
+    Fusion reports it. Where: `trace_section`. Tests: `trapped_section_component_is_found`
+    (active), `point_contact_section_is_empty` (ignored pin).
 
 ## Not yet provided
 
