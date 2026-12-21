@@ -440,3 +440,32 @@ string. The model applies the flange/hem convention (first plain `JoinByBend`, n
 **Modeled:** `JoinByBend` first, `JoinByBend{n}` from the second on.
 **Needs:** oracle capture of a created join's timeline name.
 **Pin:** `join_default_naming`.
+
+### SM-42 — fold default naming
+Fold naming was not measured: the timeline name of a created fold has no captured
+string. The model applies the flange/hem convention (first plain `Fold`, nth
+`Fold{n}`).
+**Modeled:** `Fold` first, `Fold{n}` from the second on.
+**Needs:** oracle capture of a created fold's timeline name.
+**Pin:** `fold_default_naming`.
+
+### SM-43 — fold geometry checks and compute failures unmodeled
+The fold's geometric half is unmodeled: the stationary-face setter's body-type and
+planarity checks ("The stationary face must be on a sheet metal body.", `0x71`;
+"The stationary face for a fold must be planar.", `0x75`), the bend-line placement
+requirement (lines must sit on the stationary face or on another sheet-metal face
+joined to it, else compute reports `BEND_LINE_OUTSIDE_FACE_ERROR`), and the
+compute-time geometry failures (`FOLD_LOST_STATIONARY_FACE`,
+`FOLD_INVALID_BEND_LINE`, `FOLD_INSUFFICIENT_REMNANT_ERROR`,
+`FOLD_UNEXPECTED_SPLIT_DETECTED`, `FOLD_RELIEF_BODY_FAILURE`,
+`FOLD_WARNING_SELF_INTERSECTING_BODY`, `CORNER_RELIEF_WIRE_FAILURE`,
+`CORNER_RELIEF_BODY_FAILURE`) all need real bodies. The `bendLine` getter's
+curve-path resolution failure (§1.10) is likewise geometric.
+**Modeled:** arbitrary face/line ids pass the factory, setters and `add`; the
+modelable compute steps (§12.6 steps 4–8: angles with the resabs floor, K factor,
+radius, relief bounds, corner-relief size) are free functions; the verified
+literals are recorded at the factory/setter/add doc sites.
+**Needs:** a measured fold fixture (sheet-metal body, planar stationary face,
+bend lines at known positions, computed bend geometry) and persistent-token
+resolution through recompute (§23 items 5, 18).
+**Pin:** `fold_geometry_checks_unmodeled`.

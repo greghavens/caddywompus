@@ -1119,3 +1119,99 @@ fn join_default_naming() {
     let second = features.add(input).unwrap();
     assert_eq!(second.name(), "JoinByBend2");
 }
+
+/// SM-42: fold naming is modeled by convention — first plain `Fold`, nth
+/// `Fold{n}` — the flange/hem analogy; no fold-name measurement exists.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn fold_default_naming() {
+    use cw_sheetmetal::enums::FoldBendLinePositionTypes;
+    use cw_sheetmetal::fold::{FoldFeatures, FoldSketchLineId};
+    use cw_topology::FaceId;
+
+    let mut features = FoldFeatures::new();
+    let mut input = features
+        .create_fold_feature_input(Some(FaceId::new(1)))
+        .unwrap();
+    input
+        .bend_lines_mut()
+        .add(
+            Some(FoldSketchLineId::new(7)),
+            Some(ValueInput::Real(-std::f64::consts::FRAC_PI_2)),
+            FoldBendLinePositionTypes::Start,
+            true,
+        )
+        .unwrap();
+    let first = features.add(input).unwrap();
+    assert_eq!(first.name(), "Fold");
+    let mut input = features
+        .create_fold_feature_input(Some(FaceId::new(1)))
+        .unwrap();
+    input
+        .bend_lines_mut()
+        .add(
+            Some(FoldSketchLineId::new(7)),
+            Some(ValueInput::Real(-std::f64::consts::FRAC_PI_2)),
+            FoldBendLinePositionTypes::Start,
+            true,
+        )
+        .unwrap();
+    let second = features.add(input).unwrap();
+    assert_eq!(second.name(), "Fold2");
+}
+
+/// SM-43: the fold's geometric half is unmodeled — arbitrary face/line ids pass
+/// the factory, setters and `add`; the modelable §12.6 compute steps (angles with
+/// the resabs floor, K factor, radius, relief bounds, corner-relief size) are the
+/// free functions.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn fold_geometry_checks_unmodeled() {
+    use cw_sheetmetal::enums::{BendReliefShapes, TwoBendReliefShapes};
+    use cw_sheetmetal::fold::{
+        DEFAULT_RESABS, FoldComputeValues, FoldFeatures, FoldSketchLineId, fold_angle_check,
+        fold_compute_version, fold_validate_inputs,
+    };
+    use cw_topology::FaceId;
+
+    // Arbitrary ids pass everywhere (the geometric checks need real bodies).
+    let mut features = FoldFeatures::new();
+    let mut input = features
+        .create_fold_feature_input(Some(FaceId::new(999)))
+        .unwrap();
+    input
+        .bend_lines_mut()
+        .add(
+            Some(FoldSketchLineId::new(4242)),
+            Some(ValueInput::Real(-1.0)),
+            cw_sheetmetal::enums::FoldBendLinePositionTypes::Start,
+            true,
+        )
+        .unwrap();
+    assert!(features.add(input).is_ok());
+    // The stationary-face setter accepts any face id.
+    let mut input = features
+        .create_fold_feature_input(Some(FaceId::new(1)))
+        .unwrap();
+    assert!(input.set_stationary_face(Some(FaceId::new(2))).unwrap());
+
+    // The modelable compute steps behave as modeled.
+    assert_eq!(fold_compute_version(100), 4);
+    assert_eq!(
+        fold_angle_check(-std::f64::consts::FRAC_PI_2, false, DEFAULT_RESABS),
+        None
+    );
+    assert_eq!(
+        fold_angle_check(0.0, false, DEFAULT_RESABS),
+        Some("FOLD_INVALID_ANGLE")
+    );
+    let values = FoldComputeValues {
+        bend_angles: vec![-std::f64::consts::FRAC_PI_2],
+        k_factor: 0.44,
+        bend_radius: 0.25,
+        relief_shape: BendReliefShapes::Tear,
+        two_bend_shape: TwoBendReliefShapes::Tear,
+        ..Default::default()
+    };
+    assert_eq!(fold_validate_inputs(&values), None);
+}
