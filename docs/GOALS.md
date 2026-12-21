@@ -16,6 +16,12 @@ own files on their own PC**.
   generative design, cloud simulation solves and cloud rendering).
 - **Local files.** Where Fusion would save something to its cloud as part of a local workflow,
   caddywompus saves it to local files the user owns.
+- **Native file format: `.c3d`.** caddywompus saves designs as `.c3d` by default: an
+  efficient, enhanced counterpart of Fusion's `.f3d` that holds the same design data without
+  loss, so converting either way loses nothing. A `.c3d` keeps its own version history: each
+  save appends only what changed, earlier versions can be opened or restored from the same file,
+  and old versions can be compacted away on request. caddywompus also opens `.f3d` files and
+  exports `.f3d` that Fusion opens.
 - **Compatibility.** Same inputs give the same outputs as Fusion. This is proven by black-box
   differential testing: the same operations run in caddywompus and in Fusion, and the results
   are compared under defined rules per kind of output (exact bytes, geometric tolerance, G-code,
