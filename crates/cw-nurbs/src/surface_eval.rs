@@ -1,0 +1,270 @@
+//! [`SurfaceEvaluator`] implementation for NURBS surfaces.
+
+use cw_math::eval::{
+    Singularities, SurfaceDerivatives, SurfaceEvaluator, check_batch, check_uv, EvalError,
+};
+use cw_math::{Interval, Point2, Point3, Vector3};
+
+use crate::basis::find_span_hinted;
+use crate::curve::wrap;
+use crate::surface::{Direction, NurbsSurface};
+
+/// Samples per knot span and direction used to seed the closest-point search.
+#[inline]
+fn samples_per_span(degree: usize) -> usize {
+    (degree + 2).max(3)
+}
+
+/// Number of best grid samples refined by Newton iteration.
+const PROJECTION_CANDIDATES: usize = 3;
+
+/// Maximum Newton iterations of the surface projection.
+const PROJECTION_MAX_ITERATIONS: usize = 50;
+
+#[inline]
+fn v3(a: [f64; 3]) -> Vector3 {
+    Vector3::new(a[0], a[1], a[2])
+}
+
+impl NurbsSurface {
+    #[inline]
+    fn dist2(&self, u: f64, v: f64, q: [f64; 3]) -> f64 {
+        let s = self.eval_mapped(u, v, 0)[0][0];
+        (0..3).map(|i| (s[i] - q[i]).powi(2)).sum()
+    }
+
+    #[inline]
+    fn keep_in_range(&self, u: f64, v: f64) -> (f64, f64) {
+        let (ur, vr) = (self.u_range(), self.v_range());
+        let u = if self.is_periodic_u() {
+            wrap(u, ur.start, ur.length())
+        } else {
+            ur.clamp(u)
+        };
+        let v = if self.is_periodic_v() {
+            wrap(v, vr.start, vr.length())
+        } else {
+            vr.clamp(v)
+        };
+        (u, v)
+    }
+
+    /// Newton iteration on the closest-point conditions `(S − q)·Su = 0`, `(S − q)·Sv = 0`,
+    /// with gradient-descent fallback and step halving so the distance never increases.
+    fn refine_projection(&self, q: [f64; 3], u0: f64, v0: f64) -> (f64, f64, f64) {
+        let (mut u, mut v) = (u0, v0);
+        let mut d2 = self.dist2(u, v, q);
+        for _ in 0..PROJECTION_MAX_ITERATIONS {
+            let s = self.eval_mapped(u, v, 2);
+            let r = v3(s[0][0]) - v3(q);
+            let (su, sv) = (v3(s[1][0]), v3(s[0][1]));
+            let (suu, suv, svv) = (v3(s[2][0]), v3(s[1][1]), v3(s[0][2]));
+            let gu = r.dot(su);
+            let gv = r.dot(sv);
+            if gu == 0.0 && gv == 0.0 {
+                break;
+            }
+            let a = su.dot(su) + r.dot(suu);
+            let b = su.dot(sv) + r.dot(suv);
+            let c = sv.dot(sv) + r.dot(svv);
+            let det = a * c - b * b;
+            let (mut du, mut dv) = if a > 0.0 && det > 0.0 {
+                ((-gu * c + gv * b) / det, (-gv * a + gu * b) / det)
+            } else {
+                // Gradient step scaled by the first fundamental form's diagonal.
+                let e = su.dot(su).max(f64::MIN_POSITIVE);
+                let g = sv.dot(sv).max(f64::MIN_POSITIVE);
+                (-gu / e, -gv / g)
+            };
+            let mut moved = false;
+            for _ in 0..30 {
+                let (nu, nv) = self.keep_in_range(u + du, v + dv);
+                let nd2 = self.dist2(nu, nv, q);
+                if nd2 <= d2 {
+                    moved = nu != u || nv != v;
+                    u = nu;
+                    v = nv;
+                    d2 = nd2;
+                    break;
+                }
+                du *= 0.5;
+                dv *= 0.5;
+            }
+            let eps = 4.0 * f64::EPSILON;
+            if !moved || (du.abs() <= eps * u.abs().max(1.0) && dv.abs() <= eps * v.abs().max(1.0))
+            {
+                break;
+            }
+        }
+        (u, v, d2)
+    }
+
+    /// Parameters of the surface point closest to `q`: samples every pair of knot spans on a
+    /// small grid, refines the best candidates by Newton iteration and returns the closest
+    /// (ties: the first found, in U-major sample order). Allocation-free.
+    #[must_use]
+    pub fn closest_parameters(&self, q: Point3) -> Point2 {
+        let q = [q.x, q.y, q.z];
+        let (pu, pv) = (self.degree_u(), self.degree_v());
+        let (ku, kv) = (self.knots_u(), self.knots_v());
+        let (mu, mv) = (samples_per_span(pu), samples_per_span(pv));
+        let mut best = [(f64::INFINITY, 0.0f64, 0.0f64); PROJECTION_CANDIDATES];
+        for si in pu..self.control_point_count_u() {
+            let (ua, ub) = (ku[si], ku[si + 1]);
+            if ua >= ub {
+                continue;
+            }
+            for i in 0..=mu {
+                let u = if i == mu {
+                    ub
+                } else {
+                    ua + (ub - ua) * (i as f64 / mu as f64)
+                };
+                for sj in pv..self.control_point_count_v() {
+                    let (va, vb) = (kv[sj], kv[sj + 1]);
+                    if va >= vb {
+                        continue;
+                    }
+                    for j in 0..=mv {
+                        let v = if j == mv {
+                            vb
+                        } else {
+                            va + (vb - va) * (j as f64 / mv as f64)
+                        };
+                        let d2 = self.dist2(u, v, q);
+                        if d2 < best[PROJECTION_CANDIDATES - 1].0 {
+                            let mut k = PROJECTION_CANDIDATES - 1;
+                            while k > 0 && d2 < best[k - 1].0 {
+                                best[k] = best[k - 1];
+                                k -= 1;
+                            }
+                            best[k] = (d2, u, v);
+                        }
+                    }
+                }
+            }
+        }
+        let mut result = (f64::INFINITY, best[0].1, best[0].2);
+        for &(d2, u, v) in &best {
+            if !d2.is_finite() {
+                continue;
+            }
+            let (ru, rv, rd2) = self.refine_projection(q, u, v);
+            if rd2 < result.0 {
+                result = (rd2, ru, rv);
+            }
+        }
+        Point2::new(result.1, result.2)
+    }
+
+    fn to_derivatives(s: [[[f64; 3]; 4]; 4]) -> SurfaceDerivatives {
+        SurfaceDerivatives {
+            point: Point3::new(s[0][0][0], s[0][0][1], s[0][0][2]),
+            du: v3(s[1][0]),
+            dv: v3(s[0][1]),
+            duu: v3(s[2][0]),
+            duv: v3(s[1][1]),
+            dvv: v3(s[0][2]),
+            duuu: v3(s[3][0]),
+            duuv: v3(s[2][1]),
+            duvv: v3(s[1][2]),
+            dvvv: v3(s[0][3]),
+        }
+    }
+}
+
+impl SurfaceEvaluator for NurbsSurface {
+    #[inline]
+    fn u_range(&self) -> Interval {
+        NurbsSurface::u_range(self)
+    }
+
+    #[inline]
+    fn v_range(&self) -> Interval {
+        NurbsSurface::v_range(self)
+    }
+
+    #[inline]
+    fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+        check_uv(
+            NurbsSurface::u_range(self),
+            NurbsSurface::v_range(self),
+            NurbsSurface::period_u(self),
+            NurbsSurface::period_v(self),
+            uv,
+        )?;
+        let (u, v) = self.map_uv(uv.x, uv.y);
+        Ok(Self::to_derivatives(self.eval_mapped(u, v, order)))
+    }
+
+    fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
+        if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+            return Err(EvalError::NonFinite);
+        }
+        Ok(self.closest_parameters(point))
+    }
+
+    #[inline]
+    fn period_u(&self) -> Option<f64> {
+        NurbsSurface::period_u(self)
+    }
+
+    #[inline]
+    fn period_v(&self) -> Option<f64> {
+        NurbsSurface::period_v(self)
+    }
+
+    fn is_closed_in_u(&self) -> bool {
+        self.is_closed_u()
+    }
+
+    fn is_closed_in_v(&self) -> bool {
+        self.is_closed_v()
+    }
+
+    fn singularities_u(&self) -> Singularities {
+        let (v, n) = self.singular_parameters(Direction::U);
+        if n == 0 {
+            Singularities::NONE
+        } else {
+            Singularities::new(&v[..n])
+        }
+    }
+
+    fn singularities_v(&self) -> Singularities {
+        let (v, n) = self.singular_parameters(Direction::V);
+        if n == 0 {
+            Singularities::NONE
+        } else {
+            Singularities::new(&v[..n])
+        }
+    }
+
+    fn points_at(&self, uvs: &[Point2], out: &mut [Point3]) -> Result<(), EvalError> {
+        check_batch(uvs.len(), out.len())?;
+        let (ur, vr) = (NurbsSurface::u_range(self), NurbsSurface::v_range(self));
+        let (pu, pv) = (NurbsSurface::period_u(self), NurbsSurface::period_v(self));
+        let (mut hu, mut hv) = (self.degree_u(), self.degree_v());
+        for (o, &uv) in out.iter_mut().zip(uvs) {
+            check_uv(ur, vr, pu, pv, uv)?;
+            let (u, v) = self.map_uv(uv.x, uv.y);
+            hu = find_span_hinted(
+                self.degree_u(),
+                self.knots_u(),
+                self.control_point_count_u(),
+                u,
+                hu,
+            );
+            hv = find_span_hinted(
+                self.degree_v(),
+                self.knots_v(),
+                self.control_point_count_v(),
+                v,
+                hv,
+            );
+            let s = self.eval_spans(hu, hv, u, v, 0)[0][0];
+            *o = Point3::new(s[0], s[1], s[2]);
+        }
+        Ok(())
+    }
+}

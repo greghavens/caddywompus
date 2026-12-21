@@ -18,9 +18,12 @@ pub mod point;
 pub mod policy;
 pub mod properties;
 pub(crate) mod spline;
+pub mod surface;
+mod surface_eval;
 
 pub use curve::{NurbsCurve, NurbsCurve2, NurbsCurve3, NurbsCurveData};
 pub use error::NurbsError;
 pub use eval::MAX_DERIVATIVE_ORDER;
 pub use point::{ControlPoint, Homogeneous};
 pub use properties::NurbsSurfaceProperties;
+pub use surface::{Direction, NurbsSurface, NurbsSurfaceData};
