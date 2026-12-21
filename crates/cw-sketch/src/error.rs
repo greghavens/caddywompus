@@ -122,9 +122,13 @@ impl SketchError {
             Self::InvalidName => "invalid argument name",
             Self::BadIndex => "Bad index parameter",
             Self::InvalidArgument(name) => match *name {
+                // Verified verbatim at X14:46541 (circle centre) and :46548 (radius).
+                "centerPoint" => "invalid argument centerPoint",
                 "radius" => "invalid argument radius",
                 "normal" => "invalid argument normal",
                 "angle" => "invalid argument angle",
+                // The empty name is the center/start/sweep arc creator's null-argument
+                // string: the body gives no argument-specific text (X14:42456/:42462).
                 _ => "invalid argument value",
             },
             Self::InvalidGeometry(ctx) => match *ctx {

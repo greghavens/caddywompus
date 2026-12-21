@@ -120,11 +120,19 @@ pub enum MirrorLineArg {
 /// Which error a foreign point input produces, per creator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForeignStyle {
-    /// Code 3, `"<name> is not on this sketch"` (the midpoint-style creators).
+    /// Code 3, `"<name> is not on this sketch"` (the midpoint-style creators:
+    /// addByMidpoint X14:105182/:105209, addByCenterStartEnd :41974/:42002/:42030).
     NotOnSketch,
     /// Code 2, `"InternalValidationError : p<Name>Point->sketch() == mSketch"` (the two-point
-    /// line creator).
+    /// line creator, X14:105731/:105755).
     Internal,
+    /// Code 2, `"InternalValidationError : center->sketch() == sketch"` for the centre and
+    /// `"InternalValidationError : startPt->sketch() == sketch"` for the start (the
+    /// center/start/sweep arc creator, X14:42520/:42548).
+    Sweep,
+    /// Code 2, `"InternalValidationError : center->sketch() == mSketch"` (the center/radius
+    /// circle creator, X14:46601).
+    CircleCenter,
 }
 
 impl ForeignStyle {
@@ -139,6 +147,14 @@ impl ForeignStyle {
                     SketchError::InternalValidation("pEndPoint->sketch() == mSketch")
                 }
             }
+            Self::Sweep => {
+                if name == "centerPoint" {
+                    SketchError::InternalValidation("center->sketch() == sketch")
+                } else {
+                    SketchError::InternalValidation("startPt->sketch() == sketch")
+                }
+            }
+            Self::CircleCenter => SketchError::InternalValidation("center->sketch() == mSketch"),
         }
     }
 }
@@ -351,16 +367,21 @@ impl Sketch {
         GeometricConstraints::new(&self.constraints)
     }
 
-    /// Validate-and-resolve one point-like input, in the order the bodies do it: null check
-    /// first (code 3), then the owning-sketch check for handles (style per creator). Raw
-    /// inputs are used as-is — no placement inverse is applied (§2.2).
-    pub(crate) fn resolve_point(
+    /// Null-check a point input: the required-argument check the bodies do first, in argument
+    /// order, before any ownership check (X14:105114–105127, :105660–105673, :41900–41922).
+    fn require_point(name: &'static str, arg: Option<PointArg>) -> Result<PointArg, SketchError> {
+        arg.ok_or(SketchError::InvalidParameter(name))
+    }
+
+    /// Validate-and-resolve one non-null point-like input: the owning-sketch check for
+    /// handles, in the style verified per creator. Raw inputs are used as-is — no placement
+    /// inverse is applied (§2.2).
+    pub(crate) fn resolve_owned(
         &self,
         name: &'static str,
-        arg: Option<PointArg>,
+        arg: PointArg,
         foreign: ForeignStyle,
     ) -> Result<(Point3, Option<EntityId>), SketchError> {
-        let arg = arg.ok_or(SketchError::InvalidParameter(name))?;
         match arg {
             PointArg::Raw(p) => Ok((p, None)),
             PointArg::Handle(h) => {
@@ -408,10 +429,13 @@ impl Sketch {
     }
 
     /// `SketchLines::addByMidpoint(midPoint, secondPoint)` — verified body. Validation order:
-    /// null midPoint/secondPoint → code 3; foreign SketchPoint handles → code 3 `"<name> is
-    /// not on this sketch"`. The other endpoint is the reflection of `secondPoint` through
-    /// `midPoint`: the endpoints are `(2·mid − second, second)`. There is no coincident-point
-    /// check — identical inputs give a valid zero-length line.
+    /// both required nulls first — null midPoint → code 3 `"Invalid parameter midPoint"`, null
+    /// secondPoint → code 3 `"Invalid parameter secondPoint"` (X14:105114–105127) — then the
+    /// foreign SketchPoint handle checks, code 3 `"midPoint is not on this sketch"` /
+    /// `"secondPoint is not on this sketch"` (:105182/:105209). The other endpoint is the
+    /// reflection of `secondPoint` through `midPoint`: the endpoints are `(2·mid − second,
+    /// second)`. There is no coincident-point check — identical inputs give a valid
+    /// zero-length line.
     ///
     /// The body then submits a midpoint request and a geometric-constraint request for the
     /// pair (a point, the new line) with internal code `0x1000` (the code
@@ -425,9 +449,12 @@ impl Sketch {
         mid_point: Option<PointArg>,
         second_point: Option<PointArg>,
     ) -> Result<EntityId, SketchError> {
-        let (mid, _) = self.resolve_point("midPoint", mid_point, ForeignStyle::NotOnSketch)?;
+        // Nulls first (X14:105114–105127), then the ownership checks (:105182/:105209).
+        let mid_arg = Self::require_point("midPoint", mid_point)?;
+        let second_arg = Self::require_point("secondPoint", second_point)?;
+        let (mid, _) = self.resolve_owned("midPoint", mid_arg, ForeignStyle::NotOnSketch)?;
         let (second, second_shared) =
-            self.resolve_point("secondPoint", second_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("secondPoint", second_arg, ForeignStyle::NotOnSketch)?;
         // Endpoints: (2·mid − second, second). The reflected endpoint is always a fresh
         // point; the second endpoint shares the input point when it was a handle.
         let reflected = Point3::new(
@@ -457,20 +484,22 @@ impl Sketch {
     }
 
     /// `SketchLines::addByTwoPoints(startPoint, endPoint)` — verified body. Null start or end
-    /// → code 3 `Invalid parameter startPoint/endPoint`. A SketchPoint from another sketch
-    /// fails the internal check: code 2 with message
+    /// first → code 3 `Invalid parameter startPoint/endPoint` (X14:105660–105673); a
+    /// SketchPoint from another sketch then fails the internal check: code 2 with message
     /// `InternalValidationError : pStartPoint->sketch() == mSketch` (and the `pEndPoint`
-    /// variant). There is no coincident-point check in the body: identical Point3D inputs
-    /// produce a valid zero-length line.
+    /// variant, :105731/:105755). There is no coincident-point check in the body: identical
+    /// Point3D inputs produce a valid zero-length line.
     pub fn add_line_by_two_points(
         &mut self,
         start_point: Option<PointArg>,
         end_point: Option<PointArg>,
     ) -> Result<EntityId, SketchError> {
+        // Nulls first (X14:105660–105673), then the ownership checks (:105731/:105755).
+        let start_arg = Self::require_point("startPoint", start_point)?;
+        let end_arg = Self::require_point("endPoint", end_point)?;
         let (start, start_shared) =
-            self.resolve_point("startPoint", start_point, ForeignStyle::Internal)?;
-        let (end, end_shared) =
-            self.resolve_point("endPoint", end_point, ForeignStyle::Internal)?;
+            self.resolve_owned("startPoint", start_arg, ForeignStyle::Internal)?;
+        let (end, end_shared) = self.resolve_owned("endPoint", end_arg, ForeignStyle::Internal)?;
         let start_id = self.point_for(start_shared, start);
         let end_id = self.point_for(end_shared, end);
         let line = SketchLine::new(start, end);
@@ -482,20 +511,24 @@ impl Sketch {
     }
 
     /// `SketchCircles::addByCenterRadius(centerPoint, radius)` — verified: the circle is
-    /// parallel to the sketch X-Y (normal +Z); null centre → code 3; radius ≤ 0 → code 3.
-    /// A foreign SketchPoint centre is rejected with code 3
-    /// `"centerPoint is not on this sketch"` (the polygon creators verify code 3 for the same
-    /// input; the circle creator's own body was not individually verified — DT, registered).
+    /// parallel to the sketch X-Y (normal +Z). Validation order: null centre → code 3
+    /// `"invalid argument centerPoint"` (X14:46541); radius ≤ 0 next → code 3
+    /// `"invalid argument radius"` (:46548); a foreign SketchPoint centre then fails with
+    /// code 2 `InternalValidationError : center->sketch() == mSketch` (:46601).
     pub fn add_circle_by_center_radius(
         &mut self,
         center_point: Option<PointArg>,
         radius: f64,
     ) -> Result<EntityId, SketchError> {
-        let (center, center_shared) =
-            self.resolve_point("centerPoint", center_point, ForeignStyle::NotOnSketch)?;
+        // Null centre first (X14:46541), then the radius (:46548), then the foreign centre
+        // (:46601). The crate also rejects a NaN radius here; the body's `radius <= 0`
+        // passes NaN through and the failure surfaces downstream (not individually verified).
+        let center_arg = center_point.ok_or(SketchError::InvalidArgument("centerPoint"))?;
         if radius.is_nan() || radius <= 0.0 {
             return Err(SketchError::InvalidArgument("radius"));
         }
+        let (center, center_shared) =
+            self.resolve_owned("centerPoint", center_arg, ForeignStyle::CircleCenter)?;
         let circle = Circle3D::create_by_center(center, Vector3::Z, radius)
             .map_err(|_| SketchError::InvalidGeometry("circle"))?;
         let center_id = self.point_for(center_shared, center);
@@ -508,21 +541,29 @@ impl Sketch {
 
     /// `SketchArcs::addByCenterStartSweep(centerPoint, startPoint, sweepAngle)` — verified:
     /// radius = |start − centre|; `sweepAngle` in radians, positive = CCW; the arc is parallel
-    /// to the sketch X-Y (stored normal +Z). A negative sweep still gives a CCW arc, from the
-    /// computed end back to the given start — the stored start/end are swapped relative to the
-    /// inputs, so a SketchPoint passed as "start" becomes the arc's endSketchPoint. A zero
-    /// sweep is not rejected by the API body; the request outcome is DT (registered), the
-    /// crate reports a geometry error.
+    /// to the sketch X-Y (stored normal +Z). Validation order: either required null → code 3
+    /// `"invalid argument value"` (X14:42456/:42462 — the body gives no argument-specific
+    /// string here); a foreign SketchPoint handle then fails with code 2
+    /// `InternalValidationError : center->sketch() == sketch` /
+    /// `startPt->sketch() == sketch` (:42520/:42548). A negative sweep still gives a CCW arc,
+    /// from the computed end back to the given start — the stored start/end are swapped
+    /// relative to the inputs, so a SketchPoint passed as "start" becomes the arc's
+    /// endSketchPoint. A zero sweep is not rejected by the API body; the request outcome is DT
+    /// (registered), the crate reports a geometry error.
     pub fn add_arc_by_center_start_sweep(
         &mut self,
         center_point: Option<PointArg>,
         start_point: Option<PointArg>,
         sweep_angle: f64,
     ) -> Result<EntityId, SketchError> {
+        // Nulls first (X14:42456/:42462, both the generic "invalid argument value"), then
+        // the ownership checks (:42520/:42548).
+        let center_arg = center_point.ok_or(SketchError::InvalidArgument(""))?;
+        let start_arg = start_point.ok_or(SketchError::InvalidArgument(""))?;
         let (center, center_shared) =
-            self.resolve_point("centerPoint", center_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("centerPoint", center_arg, ForeignStyle::Sweep)?;
         let (start, start_shared) =
-            self.resolve_point("startPoint", start_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("startPoint", start_arg, ForeignStyle::Sweep)?;
         let radius = start.distance_to(center);
         if radius <= 0.0 {
             // start == centre: no radius. Not individually verified — registered.
@@ -567,6 +608,12 @@ impl Sketch {
     /// input describes a clockwise arc, the stored start and end points are swapped — the
     /// normal is never flipped to −Z.
     ///
+    /// Validation order: all three required nulls first — code 3
+    /// `"Invalid parameter centerPoint/startPoint/endPoint"` (X14:41900–41922) — then the
+    /// foreign SketchPoint handle checks, code 3 `"centerPoint is not on this sketch"` /
+    /// `"startPoint is not on this sketch"` / `"endPoint is not on this sketch"`
+    /// (:41974/:42002/:42030).
+    ///
     /// If endPoint is not on the circle, a new point on the arc is created; where exactly is
     /// U-41 — this crate projects it along the centre→end ray to the radius, and the passed
     /// point is not shared by the arc.
@@ -577,12 +624,16 @@ impl Sketch {
         end_point: Option<PointArg>,
         normal: Option<Vector3>,
     ) -> Result<EntityId, SketchError> {
+        // Nulls first (X14:41900–41922), then the ownership checks (:41974/:42002/:42030).
+        let center_arg = Self::require_point("centerPoint", center_point)?;
+        let start_arg = Self::require_point("startPoint", start_point)?;
+        let end_arg = Self::require_point("endPoint", end_point)?;
         let (center, center_shared) =
-            self.resolve_point("centerPoint", center_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("centerPoint", center_arg, ForeignStyle::NotOnSketch)?;
         let (start, start_shared) =
-            self.resolve_point("startPoint", start_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("startPoint", start_arg, ForeignStyle::NotOnSketch)?;
         let (end, end_shared) =
-            self.resolve_point("endPoint", end_point, ForeignStyle::NotOnSketch)?;
+            self.resolve_owned("endPoint", end_arg, ForeignStyle::NotOnSketch)?;
         let normal = normal.unwrap_or(Vector3::Z);
         let radius = start.distance_to(center);
         if radius <= 0.0 {
@@ -1775,6 +1826,114 @@ mod tests {
             SketchError::InternalValidation("pStartPoint->sketch() == mSketch").code(),
             crate::error::SketchErrorCode::InternalValidationError
         );
+    }
+
+    /// Paired-invalid-input precedence: the bodies check all required nulls first (X14:
+    /// 105114–105127, :105660–105673, :41900–41922), so a null argument beats a foreign
+    /// handle in the same call; the foreign-hand errors follow the verified per-creator
+    /// mapping (codes and messages asserted).
+    #[test]
+    fn creator_paired_invalid_inputs_check_nulls_first() {
+        use crate::error::SketchErrorCode;
+        let mut s = sketch();
+        let other = sketch();
+        let foreign = foreign_handle(other.id());
+
+        // Midpoint: nulls first, then the first foreign check (code 3 NotOnSketch).
+        assert_eq!(
+            s.add_line_by_midpoint(Some(foreign), None).unwrap_err(),
+            SketchError::InvalidParameter("secondPoint")
+        );
+        assert_eq!(
+            s.add_line_by_midpoint(None, Some(foreign)).unwrap_err(),
+            SketchError::InvalidParameter("midPoint")
+        );
+        let err = s
+            .add_line_by_midpoint(Some(foreign), Some(foreign))
+            .unwrap_err();
+        assert_eq!(err, SketchError::NotOnSketch("midPoint"));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "midPoint is not on this sketch");
+
+        // Two-point line: (foreign, null) → the null endPoint; (foreign, foreign) → the
+        // first internal check (code 2).
+        let err = s.add_line_by_two_points(Some(foreign), None).unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("endPoint"));
+        assert_eq!(err.message(), "Invalid parameter endPoint");
+        let err = s
+            .add_line_by_two_points(Some(foreign), Some(foreign))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
+        );
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+
+        // Circle: null centre → "invalid argument centerPoint" (code 3); the radius is
+        // checked before the foreign centre; (foreign, valid radius) → code 2.
+        let err = s.add_circle_by_center_radius(None, 1.0).unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("centerPoint"));
+        assert_eq!(err.message(), "invalid argument centerPoint");
+        let err = s
+            .add_circle_by_center_radius(Some(foreign), -1.0)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument("radius"));
+        assert_eq!(err.message(), "invalid argument radius");
+        let err = s
+            .add_circle_by_center_radius(Some(foreign), 1.0)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InternalValidation("center->sketch() == mSketch")
+        );
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+
+        // Sweep: either null → "invalid argument value" (code 3); (foreign, null) → the
+        // null start wins; foreign handles → code 2 with the sweep conditions.
+        let err = s
+            .add_arc_by_center_start_sweep(None, Some(raw(1.0, 0.0)), 1.0)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument(""));
+        assert_eq!(err.message(), "invalid argument value");
+        let err = s
+            .add_arc_by_center_start_sweep(Some(foreign), None, 1.0)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidArgument(""));
+        let err = s
+            .add_arc_by_center_start_sweep(Some(foreign), Some(raw(1.0, 0.0)), 1.0)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InternalValidation("center->sketch() == sketch")
+        );
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        let err = s
+            .add_arc_by_center_start_sweep(Some(raw(0.0, 0.0)), Some(foreign), 1.0)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InternalValidation("startPt->sketch() == sketch")
+        );
+
+        // CSE: all three nulls come before any ownership check; the foreign checks are code
+        // 3 NotOnSketch in centre/start/end order.
+        let err = s
+            .add_arc_by_center_start_end(Some(foreign), None, None, None)
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidParameter("startPoint"));
+        let err = s
+            .add_arc_by_center_start_end(
+                Some(foreign),
+                Some(raw(1.0, 0.0)),
+                Some(raw(0.0, 1.0)),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::NotOnSketch("centerPoint"));
+        assert_eq!(err.message(), "centerPoint is not on this sketch");
+
+        // Every failure left the sketch untouched.
+        assert_eq!(s.entity_count(), 1);
     }
 
     #[test]
