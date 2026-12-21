@@ -20,8 +20,8 @@
 //! boundary body's axis-aligned bounding box limits rendering, but the sampler takes an
 //! explicit bounding box for sampling, so the model never needs to compute it.
 //!
-//! `createSampler` returns a fresh sampler with no points (rank 0); it is wired when the
-//! sampler module is built.
+//! `createSampler` returns a fresh sampler with no points (rank 0) over this model — see
+//! [`sampler`](crate::sampler) for the point set and the evaluation methods.
 
 use std::sync::Arc;
 
@@ -280,6 +280,14 @@ impl VolFieldModel {
         let before = self.occurrences.len();
         self.occurrences.retain(|e| e.id != occurrence);
         self.occurrences.len() != before
+    }
+
+    /// `createSampler`: a fresh sampler over this model — no points, rank 0. The sampler
+    /// borrows the model, so it can never be created without one (the original's missing-
+    /// model failure, code 2, is unrepresentable in Rust).
+    #[must_use]
+    pub fn create_sampler(&self) -> crate::sampler::VolumetricSampler<'_> {
+        crate::sampler::VolumetricSampler::new(self)
     }
 }
 

@@ -78,4 +78,6 @@ feature map (section 12) where an item exists there.
 16. **Boundary SDF source.** The feature map settles that the level-set formula reads a
     `boundary_sdf` channel but not what fills it when nothing is connected to the BoundarySDF
     output node (the boundary body's own SDF would need the geometry crates). The crate fails
-    such evaluations with code 3; test `uncertain_boundary_sdf_source`.
+    such evaluations with code 3; tests `uncertain_boundary_sdf_source` (the structural half,
+    in `model`) and `uncertain_boundary_sdf_source_evaluation` (the level-set half, in
+    `sampler`).

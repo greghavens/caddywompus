@@ -153,16 +153,18 @@ pub struct GraphNode {
     outputs: Vec<GraphNodePin>,
     properties: NodeProperties,
     output_type: Option<GraphOutputNodeTypes>,
+    graph_type: GraphTypes,
 }
 
 impl GraphNode {
     /// Builds a node from its registry description (or a channel description for the
-    /// built-in output nodes).
+    /// built-in output nodes) of the graph type given.
     fn new(
         id: NodeId,
         name: &str,
         desc: &crate::registry::NodeDescription,
         output_type: Option<GraphOutputNodeTypes>,
+        graph_type: GraphTypes,
     ) -> Self {
         let inputs = desc
             .inputs
@@ -185,7 +187,15 @@ impl GraphNode {
             outputs,
             properties: NodeProperties::new(),
             output_type,
+            graph_type,
         }
+    }
+
+    /// The graph type the node belongs to: the node ids restart at 1 in each graph, so the
+    /// sampler needs this to map a node argument back to its graph.
+    #[must_use]
+    pub fn graph_type(&self) -> GraphTypes {
+        self.graph_type
     }
 
     /// The node's stable id.
@@ -318,7 +328,7 @@ impl Graph {
                 .get(channel_node_type_for(output_type))
                 .expect("the channel node types are in the registry");
             let name = format!("output:{output_type:?}");
-            let node = GraphNode::new(graph.next_id, &name, desc, Some(output_type));
+            let node = GraphNode::new(graph.next_id, &name, desc, Some(output_type), graph_type);
             graph.next_id += 1;
             graph.nodes.push(node);
         }
@@ -466,7 +476,7 @@ impl Graph {
         let desc = registry
             .get(node_type)
             .ok_or_else(|| VolumeError::UnknownNodeType(node_type.to_owned()))?;
-        let node = GraphNode::new(self.next_id, name, desc, None);
+        let node = GraphNode::new(self.next_id, name, desc, None, self.graph_type);
         self.next_id += 1;
         self.nodes.push(node.clone());
         Ok(node)

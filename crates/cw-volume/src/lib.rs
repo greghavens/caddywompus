@@ -24,6 +24,8 @@
 //!   property setters.
 //! - [`eval`]: the node evaluators (the `avkmodel::AVK*` classes): settled maths exact, open
 //!   maths flagged and pinned.
+//! - [`evaluator`]: the graph evaluator — pin resolution at a sample position, dispatching over
+//!   the registry node types.
 //! - [`graph`]: `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`, `GraphConnector` and the
 //!   `canEvaluateGraph` recursive input check.
 //! - [`refstore`]: the `NaVF::AvkRefStore` reference store and the custom SDF callback registry.
@@ -35,6 +37,7 @@
 
 pub mod error;
 pub mod eval;
+pub mod evaluator;
 pub mod formula;
 pub mod graph;
 pub mod model;
@@ -42,6 +45,7 @@ pub mod properties;
 pub mod refstore;
 pub mod registry;
 pub mod requests;
+pub mod sampler;
 pub mod timeline;
 pub mod types;
 
@@ -67,6 +71,7 @@ pub use properties::{
 pub use refstore::{AvkRefStore, BoundingBoxOut, CustomSDFCallbackEventHandler};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
 pub use requests::{GraphRequest, RequestLog};
+pub use sampler::{SampleValue, SamplingPlane, VolumetricSample, VolumetricSampler};
 pub use timeline::{EditContext, FeatureOwner, TimelineMarkerState, check_edit_preconditions};
 pub use types::{
     Color, ControlPointInterpolators, FieldValue, GraphOutputNodeTypes, GraphTypes, NodePinTypes,
