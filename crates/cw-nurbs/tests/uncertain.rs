@@ -1,0 +1,311 @@
+//! Behaviour chosen where Fusion's exact behaviour is not yet confirmed.
+//!
+//! Each test pins what this crate currently does and says what to compare against Fusion.
+//! They are ignored until a differential run confirms or corrects them; see `UNCERTAIN.md`.
+
+mod common;
+
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+
+use common::{p2, p3};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Point2, Point3, Vector2};
+use cw_nurbs::policy::{self, MAX_DEGREE};
+use cw_nurbs::{
+    NurbsCurve2, NurbsCurve3, NurbsError, NurbsSurface, NurbsSurfaceProperties as Props, convert,
+};
+
+const BAD_KNOTS: NurbsError = NurbsError::InvalidArgument("knots");
+
+fn line_pts() -> [Point3; 3] {
+    [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)]
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn knot_count_must_be_exact() {
+    // Fusion: createNonRational with 3 points, degree 2 and 5, 6 and 7 knots.
+    let k7 = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&line_pts(), 2, &k7, false).unwrap_err(),
+        BAD_KNOTS
+    );
+    assert!(NurbsCurve3::create_non_rational(&line_pts(), 2, &k7[..6], false).is_err());
+    assert!(
+        NurbsCurve3::create_non_rational(&line_pts(), 2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], false)
+            .is_ok()
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn knot_multiplicity_limit_is_degree_plus_one() {
+    // Fusion: a degree-1 curve with an interior knot of multiplicity 2 (accepted here) and 3
+    // (rejected), and a decreasing knot vector (rejected).
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0), p3(3.0, 0.0, 0.0)];
+    let ok = [0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
+    assert!(NurbsCurve3::create_non_rational(&pts, 1, &ok, false).is_ok());
+    let pts5 = [pts[0], pts[1], pts[2], pts[3], p3(4.0, 0.0, 0.0)];
+    let bad = [0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0];
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts5, 1, &bad, false).unwrap_err(),
+        BAD_KNOTS
+    );
+    assert_eq!(policy::max_knot_multiplicity(3), 4);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn degree_range() {
+    // Fusion: degree 0, 1 and the largest accepted degree.
+    assert_eq!(policy::MIN_DEGREE, 1);
+    assert_eq!(MAX_DEGREE, 25);
+    let n = 27;
+    let pts: Vec<Point3> = (0..n).map(|i| p3(i as f64, 0.0, 0.0)).collect();
+    let k25 = cw_nurbs::basis::clamped_uniform_knots(25, n);
+    assert!(NurbsCurve3::create_non_rational(&pts, 25, &k25, false).is_ok());
+    let k26 = cw_nurbs::basis::clamped_uniform_knots(26, n);
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts, 26, &k26, false).unwrap_err(),
+        NurbsError::InvalidArgument("degree")
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_positive_weights_are_rejected() {
+    // Fusion: createRational with a zero and a negative weight.
+    let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    for w in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            NurbsCurve3::create_rational(&line_pts(), 2, &k, &[1.0, w, 1.0], false).unwrap_err(),
+            NurbsError::InvalidArgument("weights")
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_finite_control_points_are_rejected() {
+    // Fusion: createNonRational with a NaN coordinate.
+    let pts = [p3(0.0, 0.0, 0.0), p3(f64::INFINITY, 0.0, 0.0)];
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1.0, 1.0], false).unwrap_err(),
+        NurbsError::InvalidArgument("controlPoints")
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_rational_get_data_and_set_weights() {
+    // Fusion: getData on a non-rational curve (weights expected empty); set with
+    // isRational = false and a non-empty weights array (accepted here, weights ignored);
+    // createRational with all weights 1 (reported rational here).
+    let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let mut c = NurbsCurve3::create_non_rational(&line_pts(), 2, &k, false).unwrap();
+    assert!(c.get_data().weights.is_empty());
+    assert!(policy::SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL);
+    c.set(&line_pts(), 2, &k, false, &[2.0, 2.0], false).unwrap();
+    assert!(!c.is_rational());
+    let r = NurbsCurve3::create_rational(&line_pts(), 2, &k, &[1.0; 3], false).unwrap();
+    assert!(policy::RATIONAL_MEANS_HAS_WEIGHTS);
+    assert!(r.is_rational());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn periodic_encoding_is_wrapped() {
+    // Fusion: read back controlPoints/knots of a periodic edge curve (for example a full
+    // circle edge of a body) and create a periodic curve with N + d + 1 knots whose last d
+    // points repeat the first d. Also try a periodic curve that does not wrap (accepted here).
+    let base = [p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0), p2(0.0, -1.0)];
+    let pts: Vec<Point2> = (0..7).map(|i| base[i % 4]).collect();
+    let knots: Vec<f64> = (0..11).map(f64::from).collect();
+    let c = NurbsCurve2::create_non_rational(&pts, 3, &knots, true).unwrap();
+    assert_eq!(c.parameter_extents(), Some((3.0, 7.0)));
+    assert!(c.is_closed());
+    assert!(!policy::PERIODIC_REQUIRES_WRAPPED_POINTS);
+    let open: Vec<Point2> = (0..7).map(|i| p2(i as f64, 0.0)).collect();
+    assert!(NurbsCurve2::create_non_rational(&open, 3, &knots, true).is_ok());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn is_closed_uses_the_global_point_tolerance() {
+    // Fusion: isClosed for a curve whose end points are 0.9e-10 and 1.1e-10 cm apart.
+    let mk = |gap: f64| {
+        NurbsCurve3::create_non_rational(
+            &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(gap, 0.0, 0.0)],
+            1,
+            &[0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+            false,
+        )
+        .unwrap()
+    };
+    assert!(mk(0.9e-10).is_closed());
+    assert!(!mk(1.1e-10).is_closed());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn merge_keeps_gap_and_removes_junction_knots() {
+    // Fusion: merge two lines with a gap of 1 (the result here jumps at the junction: knots
+    // [0, 0, 1, 1, 2, 2], all four points kept); two touching lines at a corner (junction
+    // knot kept once); two collinear touching lines (junction removed completely).
+    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
+    let gap = convert::line_segment(p2(1.0, 1.0), p2(2.0, 1.0));
+    let m = a.merge(&gap).unwrap();
+    assert_eq!(m.knots(), &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]);
+    assert_eq!(m.control_point_count(), 4);
+    let corner = convert::line_segment(p2(1.0, 0.0), p2(1.0, 1.0));
+    assert_eq!(a.merge(&corner).unwrap().knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    let straight = convert::line_segment(p2(1.0, 0.0), p2(2.0, 0.0));
+    assert_eq!(a.merge(&straight).unwrap().knots(), &[0.0, 0.0, 2.0, 2.0]);
+    assert_eq!(policy::merge_max_junction_removals(1), 2);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn extract_rules() {
+    // Fusion: extract(0.8, 0.2) and extract(-0.5, 0.5) on a [0, 1] curve (both fail here);
+    // extract across the seam of a periodic curve (wraps here).
+    let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
+    assert!(policy::EXTRACT_REVERSED_RANGE_FAILS);
+    assert_eq!(
+        c.extract(0.8, 0.2).unwrap_err(),
+        NurbsError::InvalidArgument("endParam")
+    );
+    assert_eq!(
+        c.extract(-0.5, 0.5).unwrap_err(),
+        NurbsError::InvalidArgument("startParam")
+    );
+    let e = c.extract(0.25, 0.75).unwrap();
+    assert_eq!(e.knots(), &[0.25, 0.25, 0.75, 0.75]);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn reverse_keeps_the_parameter_range() {
+    // Fusion: knots of a curve with knots [0, 0, 0, 1, 3, 3, 3] after reverse (here
+    // [0, 0, 0, 2, 3, 3, 3]).
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(2.0, 0.0, 0.0), p3(3.0, 1.0, 0.0)];
+    let mut c =
+        NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 3.0], false)
+            .unwrap();
+    c.reverse();
+    assert_eq!(c.knots(), &[0.0, 0.0, 0.0, 2.0, 3.0, 3.0, 3.0]);
+    assert_eq!(policy::reversed_knot(0.0, 3.0, 1.0), 2.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn interior_knot_of_full_multiplicity_evaluates_from_the_right() {
+    // Fusion: point at the junction parameter of a merged curve with a gap.
+    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
+    let b = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0));
+    let m = a.merge(&b).unwrap();
+    assert_eq!(m.point_at(1.0).unwrap(), p2(5.0, 5.0));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_control_points_are_u_major() {
+    // Fusion: create a 2 × 3 surface and evaluate (u, v) = (0, 1); here it is control point
+    // index 2 (U-major: all V for the first U).
+    let pts: Vec<Point3> = (0..6).map(|k| p3(k as f64, (k * k) as f64, 0.0)).collect();
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        3,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(s.point_at(Point2::new(0.0, 1.0)).unwrap(), pts[2]);
+    assert_eq!(policy::surface_point_index(1, 2, 3), 5);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_properties() {
+    // Fusion: create with propertiesU = 0x20 (unknown bit) and with Open|Closed; read
+    // propertiesU/V of an open, a closed and a periodic surface, rational or not.
+    let pts = [p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let k = [0.0, 0.0, 1.0, 1.0];
+    assert_eq!(
+        NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[], Props::from_bits(0x20), Props::OPEN)
+            .unwrap_err(),
+        NurbsError::InvalidArgument(policy::PROPERTIES_U_ERROR_NAME)
+    );
+    assert_eq!(policy::PROPERTIES_U_ERROR_NAME, "PropertiesV");
+    let s = NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[1.0; 4], Props::NONE, Props::NONE)
+        .unwrap();
+    assert_eq!(s.properties_u(), Props::OPEN | Props::RATIONAL);
+    assert_eq!(
+        policy::output_properties(true, true, false),
+        Props::PERIODIC
+    );
+    assert_eq!(policy::output_properties(false, true, false), Props::CLOSED);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn conic_conversion_layout() {
+    // Fusion: Arc2D(center 0, radius 1, 0 to π).asNurbsCurve: here degree 2, 5 points,
+    // knots [0, 0, 0, 0.5, 0.5, 1, 1, 1], weights [1, √½, 1, √½, 1]; Circle2D: 9 points.
+    assert!(policy::CONIC_KNOTS_NORMALISED);
+    let arc = convert::circular_arc(
+        Point2::ORIGIN,
+        Vector2::X,
+        Vector2::Y,
+        1.0,
+        0.0,
+        std::f64::consts::PI,
+    )
+    .unwrap();
+    assert_eq!(arc.knots(), &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+    let w = arc.weights().unwrap();
+    assert!((w[1] - FRAC_1_SQRT_2).abs() < 1e-16);
+    let circle = convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 0.0, TAU)
+        .unwrap();
+    assert_eq!(circle.control_point_count(), 9);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn polyline_conversion_uses_vertex_index() {
+    // Fusion: Polyline2D with 3 points .asNurbsCurve knots (here [0, 0, 1, 2, 2]).
+    let c = convert::polyline(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
+    assert_eq!(c.knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn off_geometry_projection() {
+    // Fusion: getParameterAtPoint for a point equidistant from two curve points (the centre
+    // of a full circle: here the smaller parameter wins) and for a point far from a surface.
+    let circle = convert::circle(Point3::ORIGIN, cw_math::Vector3::X, cw_math::Vector3::Y, 1.0)
+        .unwrap();
+    let t = circle.parameter_at_point(Point3::ORIGIN).unwrap();
+    assert_eq!(t, 0.0);
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let uv = s.parameter_at_point(p3(5.0, 0.5, 3.0)).unwrap();
+    assert_eq!(uv, Point2::new(1.0, 0.5));
+}
