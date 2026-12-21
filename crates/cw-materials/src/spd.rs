@@ -63,6 +63,15 @@ pub enum SpdError {
     BadIndex(&'static str),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
+    /// A decoded member or the whole container exceeds the configured [`ReadLimits`].
+    ExceedsReadLimit {
+        /// What was being decoded (`index` or a segment name).
+        what: String,
+        /// The limit that fired, in bytes.
+        limit: usize,
+    },
+    /// The writer was given input it cannot encode.
+    InvalidWrite(&'static str),
 }
 
 impl std::fmt::Display for SpdError {
@@ -87,6 +96,10 @@ impl std::fmt::Display for SpdError {
             Self::Corrupt(what) => write!(f, "corrupt SPD data: {what}"),
             Self::BadIndex(what) => write!(f, "bad SPD index: {what}"),
             Self::Inconsistent(what) => write!(f, "inconsistent SPD container: {what}"),
+            Self::ExceedsReadLimit { what, limit } => {
+                write!(f, "{what} exceeds the read limit of {limit} bytes")
+            }
+            Self::InvalidWrite(what) => write!(f, "cannot write SPD container: {what}"),
         }
     }
 }
@@ -186,13 +199,16 @@ pub fn write_header(header: &Header) -> [u8; HEADER_SIZE as usize] {
 }
 
 /// Serialize the index XML exactly as Fusion writes it: indented, tab indentation, `\n`
-/// line ends, no trailing NUL, ending with `</spdindex>` followed by two `\n`.
+/// line ends, no trailing NUL, ending with `</spdindex>` followed by two `\n`. Attribute
+/// values (segment names) are XML-escaped.
 pub fn write_index_xml(segments: &[SegmentRecord]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     out.extend_from_slice(b"<spdindex version=\"0 1\">\n");
     for seg in segments {
-        out.extend_from_slice(format!("\t<spdentry name=\"{}\">\n", seg.name).as_bytes());
+        out.extend_from_slice(b"\t<spdentry name=\"");
+        push_escaped(out, seg.name.as_bytes());
+        out.extend_from_slice(b"\">\n");
         out.extend_from_slice(
             format!("\t\t<off type=\"integer\">{}</off>\n", seg.offset).as_bytes(),
         );
@@ -209,6 +225,20 @@ pub fn write_index_xml(segments: &[SegmentRecord]) -> Vec<u8> {
     }
     out.extend_from_slice(b"</spdindex>\n\n");
     out
+}
+
+/// Append `text` escaped for an XML attribute value (the five predefined entities).
+fn push_escaped(out: &mut Vec<u8>, text: &[u8]) {
+    for &b in text {
+        match b {
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b'"' => out.extend_from_slice(b"&quot;"),
+            b'\'' => out.extend_from_slice(b"&apos;"),
+            _ => out.push(b),
+        }
+    }
 }
 
 /// An index record as the writer takes it (no payload).
@@ -444,12 +474,12 @@ pub fn read(data: &[u8]) -> Result<SpdFile> {
 /// Writer options.
 #[derive(Debug, Clone, Default)]
 pub struct WriterOptions {
-    /// zlib compression level for every segment and the index. The shipped
-    /// `prism_library.spdc` streams are byte-identical to stock zlib 1.3.x at level 6, but
-    /// this crate's flate2 backend statically links libz-sys's vendored zlib 1.4, whose
-    /// deflate differs on those payloads, so a rewrite is semantically rather than byte
-    /// identical. The shipped `library.spdc` streams (header byte `78 01`) are not
-    /// reproducible by stock zlib at any level either — see UNCERTAIN.md.
+    /// zlib compression level for every segment and the index. The default level (6)
+    /// reproduces the shipped `prism_library.spdc` byte-for-byte: a default-level rewrite
+    /// of that file is identical to the original (verified 2026-12-21, both segments;
+    /// only level 6 matches — other levels differ). The shipped `library.spdc` streams
+    /// (header byte `78 01`) are not reproducible by this backend at any level — see
+    /// UNCERTAIN.md U-SP-1.
     pub level: flate2::Compression,
 }
 

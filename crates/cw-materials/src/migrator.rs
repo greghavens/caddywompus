@@ -1,19 +1,22 @@
 //! Material library migrator (§9): command dispatch, history selection, source locating,
 //! the worker invocation, the favourites copy rule and the `migrate` state machine.
 //!
-//! The original is a console executable (Qt, Boost.Log). Everything the analysis pins
-//! is implemented here: the argument protocol (§9.1), the history slot layout (§9.2), the
-//! source-candidate walk (§9.3), the three-argument worker invocation with its 30-minute
-//! wait (§9.4), the log file name and line format (§9.5) and the four-way state decision
-//! with its per-state actions (§9.6). The fixed message wording of the original is not
-//! reproduced (T-MIG-1: take it from a captured log under Wine); the events logged here are
-//! the ones §9.5 lists.
+//! The original is a console executable (Qt, Boost.Log). Everything the binary decoding pins
+//! is implemented here: the argument protocol (§9.1 — commands are matched case-sensitively
+//! by exact length, e.g. `local_120 == 9 && memcmp(..., L"terminate", 9)`), the history slot
+//! layout (§9.2), the source-candidate walk (§9.3), the three-argument worker invocation with
+//! its 30-minute wait (§9.4), the log file name and line format (§9.5) and the four-way state
+//! decision with its per-state actions (§9.6). Two log lines are reproduced verbatim from the
+//! binary (`Faild : GetMaterialLibraryHistory()` and the favourites copy line); every other
+//! log message is this port's own wording (T-MIG-1: capture the original's full wording from
+//! a log under Wine).
 
 use crate::error::{MaterialsError, Result};
 use crate::xmlcars;
 use crate::xmlmini;
 
-/// Log file written next to the executable, in the platform temporary directory (§9.5).
+/// Log file written in the platform temporary directory (§9.5:
+/// `Ns::OS::platformGetTemporaryDirectory()`), **not** next to the executable.
 pub const LOG_FILE_NAME: &str = "MaterialLibraryMigrator.log";
 
 /// Log line template (§9.5): `%TimeStamp%`: `%Message%`, with a severity filter.
@@ -25,13 +28,15 @@ pub const WORKER_WAIT_MS: u64 = 1_800_000;
 /// The history file name (§9.2), loaded from `coreAddInDirectory`.
 pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 
-/// The first of the 20 older identifiers compiled into the program for the favourites
-/// fallback search (§9.4, the compiled-in static initialiser). The other 19 are 40-hex-digit
-/// hashes that were not recorded (UNCERTAIN.md U-MIG-1).
+/// The first of the 21 older identifiers compiled into the program for the favourites
+/// fallback search (§9.4, `FUN_140001010`). The other 20 are 40-hex-digit hashes, all
+/// recorded from the binary's static initialiser.
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
-/// Total number of compiled-in fallback identifiers (§9.4).
-pub const FALLBACK_ID_COUNT: usize = 20;
+/// Total number of compiled-in fallback identifiers. `FUN_140001010` assigns 21
+/// (`15050701` + 20 hashes); the feature map §9.4 says 20 — the discrepancy is pinned
+/// (UNCERTAIN.md U-MIG-1).
+pub const FALLBACK_ID_COUNT: usize = 21;
 
 /// Library file names under a version folder (§9.6).
 pub mod files {
@@ -47,18 +52,40 @@ pub mod files {
     pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial.adsklib";
     /// `ExportedAssetlibrary_base.adsklib` (§9.6).
     pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base.adsklib";
-    /// Texture folder under `assetlibrary_base.fbm`, preferred form (spec writes it with
-    /// forward slashes; the Windows executable builds backslash paths).
-    pub const TEXTURE_PREFERRED: &str = "assetlibrary_base.fbm\\1\\Mats";
-    /// Texture folder fallback form (§9.6).
-    pub const TEXTURE_FALLBACK: &str = "assetlibrary_base.fbm\\Mats";
+    /// Texture folder under `assetlibrary_base.fbm`, preferred form. The binary builds these
+    /// with forward slashes (`L"assetlibrary_base.fbm/1/Mats"`, 28 chars).
+    pub const TEXTURE_PREFERRED: &str = "assetlibrary_base.fbm/1/Mats";
+    /// Texture folder fallback form (§9.6), `L"assetlibrary_base.fbm/Mats"` (26 chars).
+    pub const TEXTURE_FALLBACK: &str = "assetlibrary_base.fbm/Mats";
 }
 
-/// The compiled-in fallback list starts with [`FALLBACK_FIRST_ID`]; the caller supplies the
-/// remaining 19 recorded hashes when known (U-MIG-1).
+/// The compiled-in fallback list of §9.4 (`FUN_140001010`), in binary order: `15050701`
+/// first, then the 20 recorded 40-hex-digit hashes.
 #[must_use]
 pub fn default_fallback_ids() -> Vec<&'static str> {
-    vec![FALLBACK_FIRST_ID]
+    vec![
+        "15050701",
+        "283a936d45100f043cc23fd731cd2f805a284ad8",
+        "7afecb6a8a6872df70a37360f85a4091fff84198",
+        "cb946f2c92ca1bb2c87ee8b1d24a78ed9bfbdf04",
+        "d92e0103edef42a5f11e6d4a06da64461e4d5e57",
+        "85c6070b5797a0b48764b820fc4d20cc1bd7c9c4",
+        "735085a62d8739836f8c096ab6d35340631f41c7",
+        "abf62c3d82fe6c3f373d7cd4ea8e1c5d05a6fb14",
+        "72c89d9ebcc79badffa572eb7335b6140690f72f",
+        "64682be4e186c10f39416daf4f1ac226902c7065",
+        "327fbd98aa65bb230a606413679c2de15d4310d9",
+        "4f3b7b9c1515e07cb468141ee02aeee51b873daf",
+        "250f4528addcf47905729a657b7d76c7199a8d0e",
+        "6ec8fbf38666b2515357461b6bb598eb31a5dd20",
+        "394a8de44e5c271518b3f563b1736d4c9b90db26",
+        "bdc65652418eb7db34318cc5633f37a387f1a65b",
+        "992c40fc5fe2880a685de85dc2f33ab11e2312d2",
+        "4961872364cf305f140f720fb9e96d9d19d73606",
+        "0824d41320c41f8bdb54c050033d496a2ff11a82",
+        "c4221dd6c715ce18a1ea8f2a9c7be6558a82fd17",
+        "f4ffe93bf21d5702e1d5d4a5a762416069d604af",
+    ]
 }
 
 /// Format one log line (§9.5).
@@ -81,14 +108,17 @@ pub struct History {
 }
 
 impl History {
-    /// The legacy tags that were actually stored, newest first.
+    /// The legacy tags that were actually stored, newest first. These are the candidate
+    /// tags the §9.6 state decision walks (`DAT_14005f640`/`DAT_14005f648`, filled from
+    /// the history parse, newest first).
     pub fn tags(&self) -> impl Iterator<Item = &str> {
         self.legacy.iter().filter_map(|slot| slot.as_deref())
     }
 }
 
 /// Parse the history file (§9.2). Failure modes, all of which make `migratelib`/
-/// `migratecache` log a fixed failure line and return 1 (§9.2 step 5):
+/// `migratecache` log the verbatim `"Faild : GetMaterialLibraryHistory()"` line and return
+/// 1 (§9.2 step 5, confirmed at the dispatch site):
 ///
 /// - the root element key is not `MaterialLibraryHistory`;
 /// - a `Legacy` element has no `ID`, a non-numeric `ID`, or `ID ≥ n − 1`;
@@ -145,6 +175,10 @@ pub fn parse_history(data: &[u8]) -> Result<History> {
         legacy,
     })
 }
+
+/// The verbatim failure line the binary logs when the history file cannot be read or parsed
+/// (§9.2 step 5; the typo "Faild" is the binary's own, 35 characters).
+pub const HISTORY_FAILURE_LINE: &str = "Faild : GetMaterialLibraryHistory()";
 
 /// The source choice of one migration (§9.3): the first existing `adexmtsv.cfg` and the
 /// first existing `Favorites.adsklib`, walking legacy tags newest first.
@@ -397,7 +431,9 @@ pub fn resolve_favourites(
     let Some(source) = source else {
         return FavouritesResult::Missing;
     };
-    env.log(&format!("copying favourites {source} to {dest}"));
+    // Verbatim copy-log wording of the binary (lines 14023/14066): `"Favorites Library:
+    // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to".
+    env.log(&format!("Favorites Library: Copy from  {source}to{dest}"));
     match env.copy_favourites_file(&source, &dest) {
         Ok(()) => FavouritesResult::Copied(source),
         Err(e) => {
@@ -414,50 +450,84 @@ pub enum MigrationState {
     Nothing,
     /// 1: the current folder's export pair is ready; copy the filtered definitions.
     CurrentReady,
-    /// 2: a legacy folder's export pair is ready; copy user presets, then act as 3.
+    /// 2: a legacy folder's export pair is ready; copy user presets and finalise, then
+    /// run the shared tail (open the current libraries, copy definitions and favourites).
+    /// State 2 does NOT recurse into state 3.
     LegacyExportReady,
-    /// 3: a legacy folder can create the export; copy presets, run the export copy,
-    /// unload, copy again, then copy favourites if the destination has none.
+    /// 3: a legacy folder can create the export; copy presets, finalise, run the export
+    /// copy and unload the two loaded libraries, then run the shared tail.
     LegacyCreateExport,
 }
 
-/// §9.6 export-pair probe: the folder exists, a texture folder
-/// (`assetlibrary_base.fbm\1\Mats`, falling back to `assetlibrary_base.fbm\Mats`) exists,
-/// and the pair `ExportedPhysicalMaterial.adsklib` / `ExportedAssetlibrary_base.adsklib`
-/// exists there and both open for writing.
-pub fn export_pair_ready(folder: &str, env: &mut dyn Env) -> bool {
-    env.file_exists(folder)
-        && (env.file_exists(&format!("{folder}\\{}", files::TEXTURE_PREFERRED))
-            || env.file_exists(&format!("{folder}\\{}", files::TEXTURE_FALLBACK)))
-        && env.file_exists(&format!("{folder}\\{}", files::EXPORT_PHYSICAL))
-        && env.file_exists(&format!("{folder}\\{}", files::EXPORT_BASE))
-        && env.open_for_writing(&format!("{folder}\\{}", files::EXPORT_PHYSICAL))
-        && env.open_for_writing(&format!("{folder}\\{}", files::EXPORT_BASE))
+/// §9.6 texture/export probe (`FUN_140009670`), fully decoded from lines 7596–8038:
+///
+/// 1. the working folder must stat (fail otherwise);
+/// 2. the preferred texture folder `<working>\assetlibrary_base.fbm/1/Mats` is OPTIONAL: on
+///    a miss the preferred-texture global is cleared and the probe continues;
+/// 3. the fallback texture folder `<working>\assetlibrary_base.fbm/Mats` is REQUIRED: on a
+///    miss the probe fails;
+/// 4. both `ExportedPhysicalMaterial.adsklib` and `ExportedAssetlibrary_base.adsklib` of
+///    the working folder must stat (≥ 2 of 2);
+/// 5. both open for writing; if the second open fails, the first is unloaded, the opened
+///    library global is cleared and the probe fails; when both open the probe succeeds.
+///
+/// The return convention of the original is the low byte of the return value (fail paths
+/// yield 0); this port returns the decoded bool directly.
+pub fn texture_probe(working_folder: &str, env: &mut dyn Env) -> bool {
+    if !env.stat_ok(working_folder) {
+        return false;
+    }
+    let preferred = format!("{working_folder}/{}", files::TEXTURE_PREFERRED);
+    if !env.stat_ok(&preferred) {
+        // Optional: clear the preferred-texture global and continue.
+        env.clear_preferred_textures();
+    }
+    let fallback = format!("{working_folder}/{}", files::TEXTURE_FALLBACK);
+    if !env.stat_ok(&fallback) {
+        // Required: fail.
+        return false;
+    }
+    let physical = format!("{working_folder}\\{}", files::EXPORT_PHYSICAL);
+    let base = format!("{working_folder}\\{}", files::EXPORT_BASE);
+    if !env.stat_ok(&physical) || !env.stat_ok(&base) {
+        return false;
+    }
+    if !env.open_for_writing(&physical) {
+        return false;
+    }
+    if !env.open_for_writing(&base) {
+        // The second open failed: unload the first and clear the opened-library global.
+        env.unload_library(&physical);
+        env.clear_opened_export_library();
+        return false;
+    }
+    true
 }
 
-/// §9.6 export-creation probe: the original `PhysicalMaterial.adsklib` and
-/// `assetlibrary_base.adsklib` of that folder can be loaded and the export pair created.
+/// §9.6 legacy-folder probe (`FUN_140009e50`): the folder can create the export. Kept as a
+/// platform hook — the original's create path lives inside the asset platform, not in this
+/// binary.
 pub fn can_create_export(folder: &str, env: &mut dyn Env) -> bool {
-    env.loadable(&format!("{folder}\\{}", files::PHYSICAL))
-        && env.loadable(&format!("{folder}\\{}", files::BASE))
-        && env.creatable(&format!("{folder}\\{}", files::EXPORT_PHYSICAL))
-        && env.creatable(&format!("{folder}\\{}", files::EXPORT_BASE))
+    env.creatable(folder)
 }
 
-/// The four-way decision (§9.6): probe the current folder first; then, for each legacy tag
-/// in history order (newest first), export-creation success → state 3, otherwise
-/// export-pair success → state 2. `legacy` holds `(can_create_export, export_pair_ready)`
-/// per tag; the first qualifying tag wins.
+/// The four-way decision (§9.6, `FUN_140007a10` lines 5991–6136): point the working folder
+/// at the current tag's folder and run [`texture_probe`]; success → state 1. Otherwise walk
+/// the legacy tags newest first: `FUN_140009e50` (export creation) success → state 3, else
+/// [`texture_probe`] again; success → state 2. No tag qualifies → state 0.
+///
+/// `legacy` holds `(can_create_export, texture_probe)` per tag, in history order (newest
+/// first); the first qualifying tag wins.
 #[must_use]
 pub fn decide_state(current_ready: bool, legacy: &[(bool, bool)]) -> MigrationState {
     if current_ready {
         return MigrationState::CurrentReady;
     }
-    for &(create_ok, ready_ok) in legacy {
+    for &(create_ok, probe_ok) in legacy {
         if create_ok {
             return MigrationState::LegacyCreateExport;
         }
-        if ready_ok {
+        if probe_ok {
             return MigrationState::LegacyExportReady;
         }
     }
@@ -467,21 +537,36 @@ pub fn decide_state(current_ready: bool, legacy: &[(bool, bool)]) -> MigrationSt
 /// A §9.6 platform operation behind the state actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformAction {
-    /// State 1: open the current libraries for writing and copy the filtered definitions
-    /// from the exported libraries.
+    /// State 1 and the state 2/3 tail: open the current libraries for writing
+    /// (`FUN_1400091d0`) and copy the filtered definitions from the exported libraries
+    /// (`FUN_140008930`).
     CopyFilteredDefinitions,
-    /// State 2/3: copy user presets (for every sub-folder
-    /// holding a `Presets` folder, copy every file that does not yet exist in the
-    /// destination).
+    /// State 2/3 prefix (`FUN_1400068c0` + `FUN_140006a80`): for every sub-folder holding
+    /// a `Presets` folder, copy every file that does not yet exist in the destination.
     CopyUserPresets,
-    /// State 3: run the export copy.
+    /// State 3 only: run the export copy (`FUN_140007560`).
     RunExportCopy,
-    /// State 3: unload the two loaded libraries; a failure returns 1.
+    /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls; a failure returns 1.
     UnloadLoadedLibraries,
+    /// State 2/3 tail: copy `Favorites.adsklib` (`FUN_1400065e0`). The source is not pinned
+    /// here; the caller passes it through the favourites step when it runs the state actions
+    /// with a known source.
+    CopyFavourites,
 }
 
-/// Run the state actions of a decided state (§9.6). Returns the process exit code: 0 on
-/// success, 1 on any unload failure (the only failure §9.6 pins as an exit code).
+/// Run the state actions of a decided state (§9.6, `FUN_14000a670` lines 8498–8553).
+///
+/// - State 0: return 0.
+/// - State 1: open the current libraries writable (`CopyFilteredDefinitions`); success →
+///   return 0, open failure → return 1.
+/// - States 2 and 3 share a tail: open the current libraries writable
+///   (`CopyFilteredDefinitions`) plus the favourites copy (`CopyFavourites`); success →
+///   return 0, open failure → return 1. State 2 runs `CopyUserPresets` first; state 3 runs
+///   `CopyUserPresets`, `RunExportCopy` and `UnloadLoadedLibraries` before the shared tail.
+///   State 2 does NOT recurse into state 3.
+///
+/// Returns the process exit code: 0 on success, 1 on any failure (the decoded structure
+/// returns 1 on every action failure, not only unload).
 pub fn apply_state(state: MigrationState, env: &mut dyn Env) -> i32 {
     match state {
         MigrationState::Nothing => 0,
@@ -489,18 +574,18 @@ pub fn apply_state(state: MigrationState, env: &mut dyn Env) -> i32 {
             match env.platform_action(PlatformAction::CopyFilteredDefinitions) {
                 Ok(()) => 0,
                 Err(e) => {
-                    env.log(&format!("state 1 copy failed: {e}"));
+                    env.log(&format!("state 1 open/copy failed: {e}"));
                     1
                 }
             }
         }
         MigrationState::LegacyExportReady => {
-            // State 2: copy user presets, then continue as 3.
+            // State 2: presets first, then the shared tail. No recursion into state 3.
             if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets) {
                 env.log(&format!("presets copy failed: {e}"));
                 return 1;
             }
-            apply_state(MigrationState::LegacyCreateExport, env)
+            shared_tail(env)
         }
         MigrationState::LegacyCreateExport => {
             if let Err(e) = env.platform_action(PlatformAction::CopyUserPresets) {
@@ -515,16 +600,23 @@ pub fn apply_state(state: MigrationState, env: &mut dyn Env) -> i32 {
                 env.log(&format!("library unload failed: {e}"));
                 return 1;
             }
-            if let Err(e) = env.platform_action(PlatformAction::CopyFilteredDefinitions) {
-                env.log(&format!("state 3 copy failed: {e}"));
-                return 1;
-            }
-            // Copy `Favorites.adsklib` if the destination has none.
-            // The source is not pinned here; the caller passes it through the favourites
-            // step when it runs the state actions with a known source.
-            0
+            shared_tail(env)
         }
     }
+}
+
+/// The state 2/3 shared tail: open the current libraries writable, copy the filtered
+/// definitions and copy the favourites.
+fn shared_tail(env: &mut dyn Env) -> i32 {
+    if let Err(e) = env.platform_action(PlatformAction::CopyFilteredDefinitions) {
+        env.log(&format!("tail open/copy failed: {e}"));
+        return 1;
+    }
+    if let Err(e) = env.platform_action(PlatformAction::CopyFavourites) {
+        env.log(&format!("tail favourites copy failed: {e}"));
+        return 1;
+    }
+    0
 }
 
 /// The filter set of asset identifiers (§9.6): read from
@@ -570,12 +662,19 @@ pub trait Env {
     fn terminate_hosts(&mut self);
     /// initialise the asset library manager (the in-process branch, §9.1).
     fn asset_library_manager_init(&mut self) -> bool;
+    /// §9.6 probe primitive: the path stats as an existing file/folder (the texture probe's
+    /// "stat ≥ 2" checks).
+    fn stat_ok(&mut self, path: &str) -> bool;
     /// §9.6 probe primitive: the path opens for writing.
     fn open_for_writing(&mut self, path: &str) -> bool;
-    /// §9.6 probe primitive: the path loads read-only (`LoadLibraryByURI`).
-    fn loadable(&mut self, path: &str) -> bool;
-    /// §9.6 probe primitive: the export pair can be created (`CreateNewAssetLibrary`).
-    fn creatable(&mut self, path: &str) -> bool;
+    /// §9.6 probe primitive: unload a previously opened library.
+    fn unload_library(&mut self, path: &str);
+    /// §9.6 probe primitive: clear the preferred-texture global (`DAT_14005c088`).
+    fn clear_preferred_textures(&mut self);
+    /// §9.6 probe primitive: clear the opened-export-library global (`DAT_14005f678`).
+    fn clear_opened_export_library(&mut self);
+    /// §9.6 probe primitive: the folder can create the export (`FUN_140009e50`).
+    fn creatable(&mut self, folder: &str) -> bool;
     /// Run one §9.6 platform action.
     fn platform_action(&mut self, action: PlatformAction) -> std::io::Result<()>;
 }
@@ -593,7 +692,10 @@ pub struct MigratorPaths<'a> {
 
 /// Dispatch one command line (§9.1). Fewer than three argv entries (command plus one
 /// argument) exit 1 with nothing done. `argv[1]` is compared case-sensitively and by
-/// exact length.
+/// exact length (word-wise compare plus a length check, e.g. `local_120 == 9 && ...
+/// L"terminate",9`). An unknown command still runs the asset-library-manager initialiser
+/// and exits 1 even when that succeeds (the dispatch default `uVar32 = 1` is never
+/// overwritten for unknown commands).
 pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if argv.len() < 3 {
         return 1;
@@ -607,8 +709,8 @@ pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -
     }
 }
 
-/// `terminate` (§9.1): start logging, then end every running `adexmtsv.exe` whose
-/// executable path equals `<dir>\adexmtsv.exe`, then sleep. Exit 0.
+/// `terminate` (§9.1, lines 13248–13253): start logging, then `FUN_14000e4c0` (`wmic` kill
+/// of `adexmtsv.exe` plus a sleep), then exit 0.
 fn terminate(env: &mut dyn Env) -> i32 {
     env.log("Material Library Migrator started");
     env.terminate_hosts();
@@ -617,20 +719,22 @@ fn terminate(env: &mut dyn Env) -> i32 {
     0
 }
 
-/// `migratelib` / `migratecache` (§9.3, §9.4): history-driven migration. Exit 0 on
-/// success; 1 when the history file cannot be read.
+/// `migratelib` / `migratecache` (§9.3, §9.4): history-driven migration. Every branch
+/// starts logging first (§9.5). Exit 0 whenever the history was read; exit 1 with the
+/// verbatim [`HISTORY_FAILURE_LINE`] when it cannot be read or parsed.
 fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
+    env.log("Material Library Migrator started");
     let data = match env.read_file(paths.history_path) {
         Ok(data) => data,
-        Err(e) => {
-            env.log(&format!("history file unreadable: {e}"));
+        Err(_) => {
+            env.log(HISTORY_FAILURE_LINE);
             return 1;
         }
     };
     let history = match parse_history(&data) {
         Ok(history) => history,
-        Err(e) => {
-            env.log(&format!("history file unreadable: {e}"));
+        Err(_) => {
+            env.log(HISTORY_FAILURE_LINE);
             return 1;
         }
     };
@@ -667,18 +771,18 @@ fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) 
     0
 }
 
-/// The in-process branch (§9.1): the asset-library-manager initialiser runs first;
-/// when that succeeds and the command is neither `migrate` nor `export`, nothing further
-/// happens. `migrate` and `export` run through the Fusion asset platform (§9.6).
+/// The in-process branch (§9.1, dispatch lines 14155–14179): the default result is 1;
+/// `FUN_140008de0` (asset-library-manager initialiser) runs first; when it succeeds,
+/// `migrate` → [`run_migrate`], `export` → [`run_export`], any other command stays at 1.
+/// When the initialiser fails the result stays 1.
 fn in_process(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if !env.asset_library_manager_init() {
-        // The exit code of a failed initialisation is not documented (§9.1).
         return 1;
     }
     match command {
         "migrate" => run_migrate(paths, env),
         "export" => run_export(paths, env),
-        _ => 0,
+        _ => 1,
     }
 }
 
@@ -694,14 +798,14 @@ fn run_migrate(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     };
     // Point the working folder at the current tag's folder and probe it.
     let current_folder = format!("{}\\{}", paths.base, history.current);
-    let current_ready = export_pair_ready(&current_folder, env);
+    let current_ready = texture_probe(&current_folder, env);
     let mut legacy: Vec<(bool, bool)> = Vec::new();
     for tag in history.tags() {
         let folder = format!("{}\\{}", paths.base, tag);
         let create_ok = can_create_export(&folder, env);
-        let ready_ok = export_pair_ready(&folder, env);
-        legacy.push((create_ok, ready_ok));
-        if create_ok || ready_ok {
+        let probe_ok = texture_probe(&folder, env);
+        legacy.push((create_ok, probe_ok));
+        if create_ok || probe_ok {
             break;
         }
     }
@@ -710,21 +814,27 @@ fn run_migrate(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     apply_state(state, env)
 }
 
-/// The `export` command (§9.6): open the old libraries read-only, create the export
-/// pair, copy every definition whose identifier is in the filter set, commit both. The
-/// copy operations are Fusion asset-platform hooks; the filter set is settled here.
+/// The `export` command (`FUN_140007420`, lines 5564–5647): build the paths from the
+/// current tag and the base, point the working folder at them, run the `FUN_140009e50`
+/// probe; on success run the export copy (`FUN_140007560`); **always return 0**, whatever
+/// the probe decided. The probe and copy are Fusion asset-platform hooks.
 fn run_export(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
-    // The filter set lives in `ReducedLibraryContent.xml` next to the source content;
-    // when it is missing the filter set is just `PhysMat`.
-    let filter_path = format!("{}\\ReducedLibraryContent.xml", paths.base);
-    match env.read_file(&filter_path) {
-        Ok(data) => match filter_ids(&data) {
-            Ok(ids) => env.log(&format!("filter set has {} identifiers", ids.len())),
-            Err(e) => env.log(&format!("filter set unreadable: {e}")),
-        },
-        Err(_) => {
-            env.log("ReducedLibraryContent.xml is missing");
-        }
+    // The export pair paths come from the current tag of the history file; when the
+    // history cannot be read there is no current tag and the command does nothing but
+    // return 0.
+    let data = match env.read_file(paths.history_path) {
+        Ok(data) => data,
+        Err(_) => return 0,
+    };
+    let history = match parse_history(&data) {
+        Ok(history) => history,
+        Err(_) => return 0,
+    };
+    let folder = format!("{}\\{}", paths.base, history.current);
+    if env.creatable(&folder) {
+        // The copy failure does not change the exit code (§9.4: the child's exit code and
+        // action failures never change the migrator's own exit code on this path).
+        let _ = env.platform_action(PlatformAction::RunExportCopy);
     }
     0
 }
@@ -758,28 +868,36 @@ mod tests {
     /// A test environment: every probe answers from canned sets.
     struct FakeEnv {
         existing: Vec<String>,
+        stat_ok: Vec<String>,
         writable: Vec<String>,
-        loadable: Vec<String>,
         creatable: Vec<String>,
         logs: Vec<String>,
         worker_codes: Vec<Option<i32>>,
         init_ok: bool,
         action_results: Vec<std::io::Result<()>>,
         copies: Vec<(String, String)>,
+        actions: Vec<PlatformAction>,
+        cleared_preferred: usize,
+        cleared_opened: usize,
+        unloaded: Vec<String>,
     }
 
     impl FakeEnv {
         fn new() -> Self {
             Self {
                 existing: Vec::new(),
+                stat_ok: Vec::new(),
                 writable: Vec::new(),
-                loadable: Vec::new(),
                 creatable: Vec::new(),
                 logs: Vec::new(),
                 worker_codes: Vec::new(),
                 init_ok: true,
                 action_results: Vec::new(),
                 copies: Vec::new(),
+                actions: Vec::new(),
+                cleared_preferred: 0,
+                cleared_opened: 0,
+                unloaded: Vec::new(),
             }
         }
     }
@@ -810,16 +928,26 @@ mod tests {
         fn asset_library_manager_init(&mut self) -> bool {
             self.init_ok
         }
+        fn stat_ok(&mut self, path: &str) -> bool {
+            self.stat_ok.iter().any(|p| p == path)
+        }
         fn open_for_writing(&mut self, path: &str) -> bool {
             self.writable.iter().any(|p| p == path)
         }
-        fn loadable(&mut self, path: &str) -> bool {
-            self.loadable.iter().any(|p| p == path)
+        fn unload_library(&mut self, path: &str) {
+            self.unloaded.push(path.to_string());
         }
-        fn creatable(&mut self, path: &str) -> bool {
-            self.creatable.iter().any(|p| p == path)
+        fn clear_preferred_textures(&mut self) {
+            self.cleared_preferred += 1;
         }
-        fn platform_action(&mut self, _action: PlatformAction) -> std::io::Result<()> {
+        fn clear_opened_export_library(&mut self) {
+            self.cleared_opened += 1;
+        }
+        fn creatable(&mut self, folder: &str) -> bool {
+            self.creatable.iter().any(|p| p == folder)
+        }
+        fn platform_action(&mut self, action: PlatformAction) -> std::io::Result<()> {
+            self.actions.push(action);
             if self.action_results.is_empty() {
                 Ok(())
             } else {
@@ -863,10 +991,29 @@ mod tests {
     }
 
     #[test]
-    fn unknown_command_initialises_the_manager_and_stops() {
+    fn unknown_command_initialises_the_manager_and_exits_1() {
+        // Dispatch default `uVar32 = 1`; unknown commands never overwrite it, even after a
+        // successful asset-library-manager init (lines 14155–14179).
         let mut env = FakeEnv::new();
-        assert_eq!(dispatch(&argv("bogus"), &paths(), &mut env), 0);
+        assert_eq!(dispatch(&argv("bogus"), &paths(), &mut env), 1);
         assert!(env.logs.is_empty());
+        // A failed initialisation also exits 1.
+        let mut env = FakeEnv::new();
+        env.init_ok = false;
+        assert_eq!(dispatch(&argv("bogus"), &paths(), &mut env), 1);
+    }
+
+    #[test]
+    fn fallback_ids_are_the_21_binary_entries() {
+        let ids = default_fallback_ids();
+        assert_eq!(ids.len(), FALLBACK_ID_COUNT);
+        assert_eq!(FALLBACK_ID_COUNT, 21);
+        assert_eq!(ids[0], FALLBACK_FIRST_ID);
+        // Every recorded hash is 40 hex digits; the first entry is the short id.
+        for id in &ids[1..] {
+            assert_eq!(id.len(), 40, "{id}");
+            assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        }
     }
 
     #[test]
@@ -971,6 +1118,13 @@ mod tests {
             FavouritesResult::Copied("/base\\15050701\\Favorites.adsklib".into())
         );
         assert_eq!(env.copies.len(), 1);
+        // Verbatim copy-log wording of the binary.
+        assert!(
+            env.logs.iter().any(|l| l
+                == "Favorites Library: Copy from  /base\\15050701\\Favorites.adsklibto/base\\5.0.0\\Favorites.adsklib"),
+            "logs: {:?}",
+            env.logs
+        );
     }
 
     #[test]
@@ -1002,19 +1156,121 @@ mod tests {
     }
 
     #[test]
-    fn state_2_continues_as_state_3() {
+    fn state_2_runs_presets_then_the_shared_tail_not_state_3() {
         let mut env = FakeEnv::new();
-        // State 2 runs presets, then state 3's sequence: presets, export copy, unload, copy.
+        // State 2: presets, then the shared tail (open/copy + favourites). It must NOT run
+        // state 3's export copy or unloads.
         assert_eq!(apply_state(MigrationState::LegacyExportReady, &mut env), 0);
-        assert_eq!(env.action_results.len(), 0);
+        assert_eq!(
+            env.actions,
+            vec![
+                PlatformAction::CopyUserPresets,
+                PlatformAction::CopyFilteredDefinitions,
+                PlatformAction::CopyFavourites,
+            ]
+        );
+    }
+
+    #[test]
+    fn state_3_runs_presets_export_copy_unloads_then_the_shared_tail() {
+        let mut env = FakeEnv::new();
+        assert_eq!(apply_state(MigrationState::LegacyCreateExport, &mut env), 0);
+        assert_eq!(
+            env.actions,
+            vec![
+                PlatformAction::CopyUserPresets,
+                PlatformAction::RunExportCopy,
+                PlatformAction::UnloadLoadedLibraries,
+                PlatformAction::CopyFilteredDefinitions,
+                PlatformAction::CopyFavourites,
+            ]
+        );
+    }
+
+    #[test]
+    fn state_1_open_failure_returns_1() {
+        let mut env = FakeEnv::new();
+        env.action_results = vec![Err(std::io::Error::other("open"))];
+        assert_eq!(apply_state(MigrationState::CurrentReady, &mut env), 1);
     }
 
     #[test]
     fn unload_failure_returns_1() {
         let mut env = FakeEnv::new();
-        // presets, export copy, unload fails.
+        // presets ok, export copy ok, unload fails → 1 before the shared tail.
         env.action_results = vec![Ok(()), Ok(()), Err(std::io::Error::other("unload"))];
         assert_eq!(apply_state(MigrationState::LegacyCreateExport, &mut env), 1);
+    }
+
+    #[test]
+    fn texture_probe_preferred_mats_is_optional_fallback_required() {
+        // Working folder missing → fail immediately, nothing cleared.
+        let mut env = FakeEnv::new();
+        assert!(!texture_probe("/base\\5.0.0", &mut env));
+        assert_eq!(env.cleared_preferred, 0, "folder stat failed first");
+
+        let mut env = FakeEnv::new();
+        env.stat_ok.push("/base\\5.0.0".into()); // working folder
+        assert!(!texture_probe("/base\\5.0.0", &mut env));
+        assert_eq!(
+            env.cleared_preferred, 1,
+            "preferred cleared, fallback missing"
+        );
+
+        // Full success: working folder, fallback mats, both exported files, both opens.
+        let mut env = FakeEnv::new();
+        env.stat_ok.push("/base\\5.0.0".into());
+        env.stat_ok
+            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
+        env.writable
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.writable
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
+        assert!(texture_probe("/base\\5.0.0", &mut env));
+        assert_eq!(env.cleared_preferred, 1);
+
+        // Preferred mats present → no clear.
+        let mut env = FakeEnv::new();
+        env.stat_ok.push("/base\\5.0.0".into());
+        env.stat_ok
+            .push(format!("/base\\5.0.0/{}", files::TEXTURE_PREFERRED));
+        env.stat_ok
+            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
+        env.writable
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.writable
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
+        assert!(texture_probe("/base\\5.0.0", &mut env));
+        assert_eq!(env.cleared_preferred, 0);
+    }
+
+    #[test]
+    fn texture_probe_second_open_failure_unloads_first() {
+        let mut env = FakeEnv::new();
+        env.stat_ok.push("/base\\5.0.0".into());
+        env.stat_ok
+            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.stat_ok
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
+        env.writable
+            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        // Second open fails: unload the first, clear the global, fail.
+        assert!(!texture_probe("/base\\5.0.0", &mut env));
+        assert_eq!(
+            env.unloaded,
+            vec![format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL)]
+        );
+        assert_eq!(env.cleared_opened, 1);
     }
 
     #[test]
@@ -1042,16 +1298,24 @@ mod tests {
             .push("/base\\16021701\\Favorites.adsklib".into());
         env.worker_codes.push(Some(3)); // child exit code must not leak
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 0);
+        // Every branch starts logging (§9.5).
+        assert_eq!(env.logs[0], "Material Library Migrator started");
         assert!(
             env.logs
                 .iter()
                 .any(|l| l.contains("chosen source library /base\\16021701\\adexmtsv.cfg"))
         );
-        assert!(env.logs.iter().any(|l| l.contains("copying favourites")));
+        assert!(
+            env.logs
+                .iter()
+                .any(|l| l.starts_with("Favorites Library: Copy from  ")),
+            "logs: {:?}",
+            env.logs
+        );
     }
 
     #[test]
-    fn migrate_history_unreadable_exits_1() {
+    fn migrate_history_unreadable_logs_verbatim_failure_and_exits_1() {
         struct Unreadable(FakeEnv);
         impl Env for Unreadable {
             fn file_exists(&mut self, path: &str) -> bool {
@@ -1078,14 +1342,23 @@ mod tests {
             fn asset_library_manager_init(&mut self) -> bool {
                 self.0.asset_library_manager_init()
             }
+            fn stat_ok(&mut self, p: &str) -> bool {
+                self.0.stat_ok(p)
+            }
             fn open_for_writing(&mut self, p: &str) -> bool {
                 self.0.open_for_writing(p)
             }
-            fn loadable(&mut self, p: &str) -> bool {
-                self.0.loadable(p)
+            fn unload_library(&mut self, p: &str) {
+                self.0.unload_library(p)
             }
-            fn creatable(&mut self, p: &str) -> bool {
-                self.0.creatable(p)
+            fn clear_preferred_textures(&mut self) {
+                self.0.clear_preferred_textures()
+            }
+            fn clear_opened_export_library(&mut self) {
+                self.0.clear_opened_export_library()
+            }
+            fn creatable(&mut self, f: &str) -> bool {
+                self.0.creatable(f)
             }
             fn platform_action(&mut self, a: PlatformAction) -> std::io::Result<()> {
                 self.0.platform_action(a)
@@ -1093,11 +1366,12 @@ mod tests {
         }
         let mut env = Unreadable(FakeEnv::new());
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 1);
+        // The verbatim line of the binary, including its "Faild" typo.
         assert!(
-            env.0
-                .logs
-                .iter()
-                .any(|l| l.contains("history file unreadable"))
+            env.0.logs.iter().any(|l| l == HISTORY_FAILURE_LINE),
+            "logs: {:?}",
+            env.0.logs
         );
+        assert_eq!(HISTORY_FAILURE_LINE.len(), 35);
     }
 }

@@ -84,15 +84,14 @@ fn documented_segment_checksums() {
 #[test]
 fn prism_library_round_trips_semantically() {
     // Read, re-encode at the default level, read again: names, payloads, recorded sizes and
-    // 16-byte alignment must survive the cycle, and the re-encoded container must parse and
-    // verify on its own terms.
+    // 16-byte alignment must survive the cycle, the re-encoded container must parse and
+    // verify on its own terms, and — the stronger claim verified on 2026-12-21 — the
+    // re-encoded file must be BYTE-IDENTICAL to the shipped one.
     //
-    // Byte identity with the shipped file is NOT asserted: it requires the exact zlib that
-    // produced it. Stock zlib 1.3.x at level 6 reproduces all three prism streams
-    // byte-for-byte (verified with the system Python zlib 1.3.1), but this crate's flate2
-    // backend statically links libz-sys's vendored zlib 1.4, whose deflate differs on those
-    // payloads (73424 vs 74013 bytes, first difference in the header index checksum). See
-    // UNCERTAIN.md.
+    // The statically linked libz-sys zlib reproduces all three prism streams at level 6
+    // (the crate's default `WriterOptions::level`); only level 6 matches, other levels
+    // differ. The `library.spdc` streams (`78 01` CMF) remain unreproducible at every
+    // level (UNCERTAIN.md U-SP-1), so byte identity is asserted for prism only.
     let Some((root, paths)) = samples() else {
         return;
     };
@@ -114,6 +113,13 @@ fn prism_library_round_trips_semantically() {
             })
             .collect();
         let ours = spd::write(&write_segments, &spd::WriterOptions::default());
+        let where_ = short(&root, path);
+        assert_eq!(
+            ours.len(),
+            bytes.len(),
+            "{where_}: byte-identical rewrite, length"
+        );
+        assert_eq!(ours, bytes, "{where_}: byte-identical rewrite");
         let again = spd::read(&ours)
             .unwrap_or_else(|e| panic!("{}: re-encoded container: {e}", short(&root, path)));
         assert_eq!(again.segments.len(), file.segments.len());

@@ -18,16 +18,14 @@ not claimed; the writer recompresses at the configured level (default 6), which 
 stored bytes but not the payloads.
 Pin: `library_spdc_streams_not_reproducible_by_stock_zlib`.
 
-## U-SP-2 — prism_library.spdc byte identity depends on the linked zlib (§3)
+## U-SP-2 — prism_library.spdc byte identity (§3) — RESOLVED
 
-The three streams of `prism_library.spdc` are byte-identical to stock zlib 1.3.x at level 6
-(verified with the system Python zlib 1.3.1). This crate's flate2 backend statically links
-libz-sys's vendored zlib 1.4, whose deflate differs on those payloads: a default-level rewrite
-yields 73424 bytes against the file's 74013, first difference at header offset 16 (the index
-checksum field). The semantic round trip (names, payloads, recorded sizes, 16-byte alignment)
-is pinned in `tests/fixtures.rs`; byte identity depends on which zlib the backend links, so it
-is pinned as an ignored test that holds for either backend.
-Pin: `prism_byte_identity_depends_on_linked_zlib`.
+Resolved 2026-12-21: a whole-file rewrite with the statically linked libz-sys zlib at level
+6 — the crate's default `WriterOptions::level` — is byte-identical to the shipped file
+(74013 == 74013 bytes; only level 6 matches, other levels differ). The earlier claim that the
+vendored zlib's deflate differs on those payloads was wrong. The byte identity is now asserted
+by the real (non-ignored) test `prism_library_round_trips_semantically` in `tests/fixtures.rs`;
+the former ignored pin is removed. `library.spdc` remains unreproducible (U-SP-1).
 
 ## U-SP-3 — schema version gap (§3)
 
@@ -73,12 +71,19 @@ Not observed in any shipped sample; the prism/physical library contents beyond
 
 Not observed anywhere (presumably `PrismWood`); the conversion to the ten shader modes stays
 open until the shader-conversion item is settled.
-## U-MIG-1 — fallback identifiers beyond the first (§9.4)
 
-The favourites fallback search uses a fixed list of 20 older identifiers compiled into the
-program (compiled-in static initialiser). The first is `15050701`; the other 19 are
-40-hex-digit hashes that were not recorded, so `migrator::default_fallback_ids` returns only
-the first and the caller supplies the rest when known.
+## U-MIG-1 — fallback identifier list and its loop bound (§9.4)
+
+The favourites fallback search walks a fixed list of older identifiers compiled into the
+program (`FUN_140001010`). All 21 entries are now recorded verbatim from the binary:
+`15050701` plus 20 forty-hex-digit hashes; `migrator::default_fallback_ids` returns them in
+binary order. Two open points remain:
+
+- the feature map §9.4 says 20 identifiers; the binary assigns 21. The discrepancy is pinned.
+- the loop bound global `DAT_14005c000` has no write site in the decoded functions; the
+  bound value (presumably 21) is unconfirmed.
+
+Pins: `fallback_loop_bound_assumed_to_equal_the_id_count`.
 
 ## U-MIG-2 — terminate `wmic` argument text (§9.1)
 
@@ -87,13 +92,62 @@ The `terminate` command runs the Windows `wmic` tool on the `process` alias, fil
 `QProcess`. The exact argument text is a T-MIG-1 capture (a captured log under Wine);
 `migrator::terminate_wmic_args` is the reconstructed form.
 
-## U-MIG-3 — undocumented migrator exit codes (§9.1, §9.6)
+## U-MIG-3 — migrator exit codes (§9.1, §9.6) — RESOLVED
 
-§9 pins exit 1 for fewer than three argv entries and for an unreadable history file on the
-`migratelib`/`migratecache` path, and exit 1 on any unload failure in the `migrate` state
-actions. Not pinned: the exit code when the asset-library-manager initialisation fails on the
-in-process branch, and the handling of state-action failures other than unload. The port
-returns 1 for the former and logs the latter; both are best guesses.
+Resolved by the full decode of the dispatch (lines 14155–14179) and the state machine
+(lines 8498–8553): fewer than three argv → 1; asset-library-manager initialisation failure
+→ 1; unknown command → 1 even after a successful initialisation (the dispatch default
+`uVar32 = 1` is never overwritten); every state-action failure (open, copy, presets, export
+copy, unload, favourites) → 1; `export` always returns 0 whatever its probe decided;
+`migratelib`/`migratecache` return 0 whenever the history was read. The port implements all
+of it. Command matching is settled too: case-sensitive, exact length (word-wise compare plus
+a length check, e.g. `local_120 == 9 && ... L"terminate",9`).
+
+## U-MIG-4 — texture-probe stat modeling (§9.6)
+
+The texture/export probe (`FUN_140009670`, lines 7596–8038) is fully decoded: the working
+folder must stat; the preferred texture folder `assetlibrary_base.fbm/1/Mats` is OPTIONAL
+(the probe clears the preferred-texture global on a miss and continues); the fallback
+`assetlibrary_base.fbm/Mats` is REQUIRED; both `ExportedPhysicalMaterial.adsklib` and
+`ExportedAssetlibrary_base.adsklib` must stat; both must then open for writing, and a
+second-open failure unloads the first and clears the opened-library global. The port models
+the "stat ≥ 2" checks as a single `Env::stat_ok` bool hook; whether the original distinguishes
+"exists" from "is a directory" at that check is unobserved.
+Pin: `texture_probe_decoded_order_holds`.
+
+## U-MIG-5 — fixed log wording beyond the two captured strings (§9.5, T-MIG-1)
+
+Only two log lines are reproduced verbatim from the binary: the history failure line
+`Faild : GetMaterialLibraryHistory()` (35 characters, typo included) and the favourites copy
+line `"Favorites Library: Copy from  "` + source + `"to"` + dest (two spaces after "from",
+bare "to"). Every other log message is this port's own wording; the original's full wording
+is a T-MIG-1 capture (a captured log under Wine).
+Pin: `only_two_verbatim_log_lines_are_known`.
+
+## U-AL-8 — gradient conversion to the ten shader modes (§6.2, §6)
+
+Stored `gradient_type` choices are settled: codes 0..=7 map to the eight static identifiers
+in declaration order, code 10 is sweep, code 11 is tartan
+(`schema::gradient_type_identifier`). Codes 8 and 9 exist among the twelve codes but their
+identifier spellings are not recorded, and the conversion from stored choices to the ten
+shader modes stays open.
+Pin: `gradient_type_identifiers_codes_8_and_9_unrecorded`.
+
+## U-AL-12 — which process changes `Updated` and `Status` (§8.3)
+
+`LocalMaterialRecords.xml` carries an `Updated` attribute on the root and on every
+`<Material>` record (every shipped record carries `0`). This crate parses `ID`, `UUID` and
+`Updated` only — a `Status` attribute is silently ignored — and no writer exists yet. Which
+process (Fusion itself, the migrator, the worker) changes the two attributes is unconfirmed.
+Pin: `local_material_records_reader_ignores_status`.
+
+## U-AL-14 — worker conflict handling after dispatch (§9.4)
+
+The migrator side is settled: `cmenginebuilder.exe` is started with exactly three arguments,
+waited on for up to 1,800,000 ms, and its exit code never changes the migrator's own exit
+code. What the worker does on divergent schemas (tracing `cmenginebuilder.exe` at
+0x14004d790 / 0x140050640) is unconfirmed.
+Pin: `worker_exit_code_never_changes_migrator_exit`.
 
 ## U-AL-32 — empty-sample member list and fourth stream (§7.4)
 
