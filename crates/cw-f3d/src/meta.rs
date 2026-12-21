@@ -20,6 +20,7 @@
 //! [`HEADER_CONSTANT_A`].
 
 use std::collections::HashMap;
+use std::mem::size_of;
 
 use crate::codec::{
     ModuleVersion, NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64,
@@ -190,6 +191,15 @@ pub struct MetaStream {
     pub trailer: Option<MetaTrailer>,
 }
 
+/// The reservation count for a `Vec` filled from `n` wire entries decoded by
+/// [`Reader::count`]: `Vec::with_capacity` multiplies by `size_of::<T>()` internally, and
+/// the product can overflow (and panic) on 32-bit targets when the wire entries are
+/// smaller than the in-memory ones. The clamp keeps the product in range; counts that
+/// fit are untouched.
+fn capacity_for<T>(n: usize) -> usize {
+    n.min(usize::MAX / size_of::<T>())
+}
+
 fn read_index(r: &mut Reader<'_>) -> Result<Vec<IndexEntry>> {
     let n = r.count(16)?;
     let mut out = Vec::with_capacity(n);
@@ -263,7 +273,7 @@ impl MetaStream {
                 // The word after the segment number counts the UUID list that follows,
                 // before the type table (zero in every known stream).
                 let uuid_count = r.count(4)?;
-                let mut uuids = Vec::with_capacity(uuid_count);
+                let mut uuids = Vec::with_capacity(capacity_for::<WideString>(uuid_count));
                 for _ in 0..uuid_count {
                     uuids.push(r.wide()?);
                 }
@@ -304,7 +314,7 @@ impl MetaStream {
             uuids,
         };
         let n = r.count(20)?;
-        let mut types = Vec::with_capacity(n);
+        let mut types = Vec::with_capacity(capacity_for::<TypeEntry>(n));
         for _ in 0..n {
             let id = r.narrow()?;
             let parent = r.narrow()?;
@@ -336,7 +346,7 @@ impl MetaStream {
         let trailer = if constant_a == HEADER_CONSTANT_A_2707 {
             let leading = r.u32()?;
             let n = r.count(8)?;
-            let mut modules = Vec::with_capacity(n);
+            let mut modules = Vec::with_capacity(capacity_for::<ModuleVersion>(n));
             for _ in 0..n {
                 modules.push(ModuleVersion {
                     module: r.narrow()?,
@@ -809,6 +819,18 @@ mod tests {
             MetaStream::parse(&corrupt),
             Err(F3dError::Truncated { .. })
         ));
+    }
+
+    #[test]
+    fn capacity_for_clamps_before_overflow() {
+        // A count decoded from an 8-byte wire entry is bounded by the stream, but the
+        // in-memory entry is larger, so n * size_of can overflow the reservation on
+        // 32-bit targets; the clamp must keep the product in range.
+        let clamped = capacity_for::<ModuleVersion>(usize::MAX);
+        assert_eq!(clamped, usize::MAX / size_of::<ModuleVersion>());
+        assert!(clamped.checked_mul(size_of::<ModuleVersion>()).is_some());
+        // Counts that fit are untouched.
+        assert_eq!(capacity_for::<u64>(1024), 1024);
     }
 
     #[test]
