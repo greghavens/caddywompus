@@ -17,7 +17,8 @@
 //! extents are capture items (`UNCERTAIN.md`).
 
 use cw_expr::{NoVariables, evaluate_expression};
-use cw_geom::{Curve3D, Line3D, Plane, Point3, Surface, Vector3};
+use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_math::{Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, Topology, VertexId, validity};
 use cw_units::{UnitContext, UnitSystem};
 
@@ -124,7 +125,11 @@ pub(crate) fn compute_extrude(
             match thickness {
                 // Thin: the wall volume from the outer and the inward-offset inner area.
                 Some(t) => {
-                    let inner_points = inward_offset(points, profile.normal, t);
+                    let inner_points = inward_offset(points, profile.normal, t).ok_or(
+                        FeatureError::InternalValidation(
+                            "the thin-extrude inner offset does not settle",
+                        ),
+                    )?;
                     let inner_area = polygon_area(&inner_points, profile.normal);
                     Ok(Computed {
                         volume: (area - inner_area) * height,
@@ -298,13 +303,22 @@ fn cross3(a: Vector3, b: Vector3) -> Vector3 {
     )
 }
 
-/// Offsets a polygon inward by `thickness` (the thin-extrude inner profile): every edge
-/// is offset along its inward normal and the inner polygon is the intersection of the
-/// adjacent offset lines. The winding decides which side is inward.
-fn inward_offset(points: &[Point3], normal: Vector3, thickness: f64) -> Vec<Point3> {
+/// Offsets a polygon inward by `thickness` (the thin-extrude inner profile): the settled
+/// inner region is the intersection of every edge's offset half-plane, computed by
+/// clipping the original polygon with each offset edge line (Sutherland–Hodgman). The
+/// winding decides which side is inward.
+///
+/// Returns `None` when the offset region is empty or degenerate: the offset distance
+/// exceeds the profile's inradius and the offset lines cross over each other (U-EX5: a
+/// thickness of 3 on a 4 × 4 square leaves no inner profile).
+pub(crate) fn inward_offset(
+    points: &[Point3],
+    normal: Vector3,
+    thickness: f64,
+) -> Option<Vec<Point3>> {
     let m = points.len();
     if m < 3 {
-        return points.to_vec();
+        return None;
     }
     // Project onto the plane's basis, relative to the first point.
     let n = normal.normalized();
@@ -329,43 +343,100 @@ fn inward_offset(points: &[Point3], normal: Vector3, thickness: f64) -> Vec<Poin
     }
     let sign = if signed2 < 0.0 { -1.0 } else { 1.0 };
 
-    // Offset each edge line: the edge point shifted inward, the edge direction.
-    let mut lines: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(m);
+    // Clip the polygon with every offset edge half-plane: the half-plane of edge `i`
+    // keeps the points whose signed side distance from the edge line is at least
+    // `thickness` (the offset line sits one thickness inward of the edge).
+    let mut poly = pts2.clone();
     for i in 0..m {
+        if poly.is_empty() {
+            return None;
+        }
         let (ax, ay) = pts2[i];
         let (bx, by) = pts2[(i + 1) % m];
         let (dx, dy) = (bx - ax, by - ay);
         let len = dx.hypot(dy);
         if len < 1e-12 {
-            // A degenerate edge: keep the unoffset line (the intersection still settles).
-            lines.push(((ax, ay), (dx, dy)));
+            // A degenerate edge: its half-plane is the unoffset line.
+            poly = clip_half_plane(&poly, ax, ay, dx, dy, sign, 0.0);
             continue;
         }
-        let (ux, uy) = (dx / len, dy / len);
-        let (nx, ny) = (-uy * sign, ux * sign);
-        lines.push(((ax + nx * thickness, ay + ny * thickness), (ux, uy)));
+        // side(p) = sign * cross(d, p - a); keep side(p) >= thickness * |d|.
+        poly = clip_half_plane(&poly, ax, ay, dx, dy, sign, thickness * len);
     }
+    if poly.len() < 3 {
+        return None;
+    }
+    // Lift back to 3-space.
+    let inner: Vec<Point3> = poly
+        .iter()
+        .map(|(x, y)| Point3::new(
+            o.x + x * u.x + y * v.x,
+            o.y + x * u.y + y * v.y,
+            o.z + x * u.z + y * v.z,
+        ))
+        .collect();
+    Some(inner)
+}
 
-    // Intersect adjacent offset lines.
-    let k = lines.len();
-    let mut inner = Vec::with_capacity(k);
-    for i in 0..k {
-        let (p1, d1) = lines[i];
-        let (p2, d2) = lines[(i + 1) % k];
-        let det = d1.0 * d2.1 - d1.1 * d2.0;
-        let pt = if det.abs() < 1e-12 {
-            p1
-        } else {
-            let t = ((p2.0 - p1.0) * d2.1 - (p2.1 - p1.1) * d2.0) / det;
-            (p1.0 + t * d1.0, p1.1 + t * d1.1)
-        };
-        inner.push(Point3::new(
-            o.x + pt.0 * u.x + pt.1 * v.x,
-            o.y + pt.0 * u.y + pt.1 * v.y,
-            o.z + pt.0 * u.z + pt.1 * v.z,
-        ));
+/// Clips a 2D polygon with the half-plane `sign * cross(d, p - a) >= threshold`
+/// (Sutherland–Hodgman on one line).
+fn clip_half_plane(
+    poly: &[(f64, f64)],
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    sign: f64,
+    threshold: f64,
+) -> Vec<(f64, f64)> {
+    let n = poly.len();
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let (cx, cy) = poly[i];
+        let (nx, ny) = poly[(i + 1) % n];
+        let sc = sign * (dx * (cy - ay) - dy * (cx - ax));
+        let sn = sign * (dx * (ny - ay) - dy * (nx - ax));
+        if sc >= threshold {
+            out.push((cx, cy));
+        }
+        // A crossing between the two endpoints.
+        if (sc >= threshold) != (sn >= threshold) {
+            let t = (sc - threshold) / (sc - sn);
+            out.push((cx + t * (nx - cx), cy + t * (ny - cy)));
+        }
     }
-    inner
+    out
+}
+
+/// The U-EX5 thin-extrude thickness check at `add` time: `None` when the thickness
+/// settles, otherwise the health key the failure reports. Thicknesses zero and negative
+/// report `ASM_API_FAILED`; a thickness that leaves no inner offset (the offset lines
+/// cross over) reports `ASM_LOP_OFF_BAD_OFFSET` (U-EX5: 3 on a 4 × 4 square). The
+/// circular-profile mapping is inferred by analogy (capture item, `UNCERTAIN.md`).
+pub(crate) fn thin_thickness_health(
+    profile: &ProfileGeometry,
+    thickness: f64,
+) -> Option<&'static str> {
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Some("ASM_API_FAILED");
+    }
+    match &profile.shape {
+        ProfileShape::Circle { radius, .. } => {
+            if *radius - thickness <= 0.0 {
+                Some("ASM_LOP_OFF_BAD_OFFSET")
+            } else {
+                None
+            }
+        }
+        ProfileShape::Polygon { points, .. } => {
+            if inward_offset(points, profile.normal, thickness).is_none() {
+                Some("ASM_LOP_OFF_BAD_OFFSET")
+            } else {
+                None
+            }
+        }
+        ProfileShape::Unresolved => None,
+    }
 }
 
 /// Builds the settled prism of a polygonal profile: a body with one lump, one closed
