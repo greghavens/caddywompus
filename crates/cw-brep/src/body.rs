@@ -1,2 +1,334 @@
-//! body (filled in as the crate is built out).
+//! The temporary body: the result of [`BRepBodyDefinition::create_body`](crate::builder::BRepBodyDefinition::create_body)
+//! and the input of the [`TemporaryBRepManager`](crate::manager::TemporaryBRepManager) operations.
+//!
+//! A body owns one [`Topology`] (whose single body slot holds the body itself) plus the
+//! transient flags the manager's entry conditions read: `isTransient` (checked by `transform`)
+//! and `isTemporary` (checked by `booleanOperation`). Bodies built here are always both.
+//!
+//! The assembly-context transform is the occurrence transform `booleanOperation` applies to
+//! the tool copy; it is the identity unless set.
 
+use cw_math::{BoundingBox3, Matrix4};
+use cw_topology::{
+    BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, TopologyError, VertexId,
+};
+
+/// A temporary B-Rep body (§8): topology, transient flags and assembly-context transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BRepBody {
+    topo: Topology,
+    body: BodyId,
+    is_transient: bool,
+    is_temporary: bool,
+    assembly_transform: Matrix4,
+    extent: BoundingBox3,
+}
+
+impl BRepBody {
+    /// An empty body: one empty topology slot, no lumps, identity transform, transient and
+    /// temporary.
+    #[must_use]
+    pub fn new_empty() -> Self {
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        Self {
+            topo,
+            body,
+            is_transient: true,
+            is_temporary: true,
+            assembly_transform: Matrix4::IDENTITY,
+            extent: BoundingBox3::EMPTY,
+        }
+    }
+
+    /// Builds a body from a topology whose slot 0 is the body, with the given extent hint.
+    pub(crate) fn from_topology(topo: Topology, extent: BoundingBox3) -> Self {
+        Self {
+            topo,
+            body: BodyId::new(0),
+            is_transient: true,
+            is_temporary: true,
+            assembly_transform: Matrix4::IDENTITY,
+            extent,
+        }
+    }
+
+    /// The topology (read-only).
+    #[must_use]
+    pub fn topology(&self) -> &Topology {
+        &self.topo
+    }
+
+    /// The topology (mutable).
+    pub fn topology_mut(&mut self) -> &mut Topology {
+        &mut self.topo
+    }
+
+    /// The body slot id (always 0).
+    #[must_use]
+    pub fn body_id(&self) -> BodyId {
+        self.body
+    }
+
+    /// True for a body `transform` accepts (the `isTransient` flag).
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        self.is_transient
+    }
+
+    /// Sets the `isTransient` flag.
+    pub fn set_is_transient(&mut self, value: bool) {
+        self.is_transient = value;
+    }
+
+    /// True for a body `booleanOperation` accepts (the `isTemporary` flag).
+    #[must_use]
+    pub fn is_temporary(&self) -> bool {
+        self.is_temporary
+    }
+
+    /// Sets the `isTemporary` flag.
+    pub fn set_is_temporary(&mut self, value: bool) {
+        self.is_temporary = value;
+    }
+
+    /// The assembly-context transform (the occurrence transform of the body).
+    #[must_use]
+    pub fn assembly_transform(&self) -> Matrix4 {
+        self.assembly_transform
+    }
+
+    /// Sets the assembly-context transform.
+    pub fn set_assembly_transform(&mut self, value: Matrix4) {
+        self.assembly_transform = value;
+    }
+
+    /// The bounding box of the body (cm).
+    ///
+    /// For the primitive bodies the manager builds this is exact; for bodies assembled from
+    /// arbitrary definitions it is sampled from the vertices (curved geometry is not sampled;
+    /// see `UNCERTAIN.md`).
+    #[must_use]
+    pub fn bounding_box(&self) -> BoundingBox3 {
+        self.extent
+    }
+
+    /// Sets the bounding box (used by the construction paths that know the exact extent).
+    pub fn set_bounding_box(&mut self, value: BoundingBox3) {
+        self.extent = value;
+    }
+
+    /// The faces of the body, in kernel order.
+    #[must_use]
+    pub fn faces(&self) -> Vec<FaceId> {
+        self.topo
+            .parts()
+            .shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter())
+            .copied()
+            .collect()
+    }
+
+    /// The face, or `None` when the id dangles.
+    #[must_use]
+    pub fn face(&self, id: FaceId) -> Option<&cw_topology::Face> {
+        self.topo.face(id)
+    }
+
+    /// The edges of the body, in creation order.
+    #[must_use]
+    pub fn edges(&self) -> Vec<EdgeId> {
+        (0..self.topo.parts().edges.len())
+            .map(|i| EdgeId::new(i as u32))
+            .collect()
+    }
+
+    /// The edge, or `None` when the id dangles.
+    #[must_use]
+    pub fn edge(&self, id: EdgeId) -> Option<&cw_topology::Edge> {
+        self.topo.edge(id)
+    }
+
+    /// The loops of the body, in creation order.
+    #[must_use]
+    pub fn loops(&self) -> Vec<LoopId> {
+        (0..self.topo.parts().loops.len())
+            .map(|i| LoopId::new(i as u32))
+            .collect()
+    }
+
+    /// The loop, or `None` when the id dangles.
+    #[must_use]
+    pub fn loop_(&self, id: LoopId) -> Option<&cw_topology::Loop> {
+        self.topo.loop_(id)
+    }
+
+    /// The shells of the body, in kernel order.
+    #[must_use]
+    pub fn shells(&self) -> Vec<ShellId> {
+        (0..self.topo.parts().shells.len())
+            .map(|i| ShellId::new(i as u32))
+            .collect()
+    }
+
+    /// The shell, or `None` when the id dangles.
+    #[must_use]
+    pub fn shell(&self, id: ShellId) -> Option<&cw_topology::Shell> {
+        self.topo.shell(id)
+    }
+
+    /// The vertices of the body, in creation order.
+    #[must_use]
+    pub fn vertices(&self) -> Vec<VertexId> {
+        (0..self.topo.parts().vertices.len())
+            .map(|i| VertexId::new(i as u32))
+            .collect()
+    }
+
+    /// The vertex, or `None` when the id dangles.
+    #[must_use]
+    pub fn vertex(&self, id: VertexId) -> Option<&cw_topology::Vertex> {
+        self.topo.vertex(id)
+    }
+
+    /// The co-edges of the body, in creation order.
+    #[must_use]
+    pub fn coedges(&self) -> Vec<CoEdgeId> {
+        (0..self.topo.parts().coedges.len())
+            .map(|i| CoEdgeId::new(i as u32))
+            .collect()
+    }
+
+    /// The validity problems of the body (the same check the builder's outcome list uses).
+    #[must_use]
+    pub fn validate(&self) -> Vec<TopologyError> {
+        cw_topology::validity::check(&self.topo)
+    }
+
+    /// Removes the listed faces without healing (§8 `deleteFaces`): the faces, their loops
+    /// and their co-edges go; the edges and vertices survive as free entities. The shells
+    /// and lumps survive too (emptied where their faces went) — nothing is healed. Returns
+    /// the new topology; ids of the surviving entities are renumbered.
+    pub fn remove_faces(&mut self, faces: &[FaceId]) -> Topology {
+        use cw_topology::TopologyParts;
+        let old = self.topo.parts();
+        // Vertices and edges survive untouched.
+        let mut parts = TopologyParts {
+            vertices: old.vertices.clone(),
+            edges: old.edges.clone(),
+            ..Default::default()
+        };
+        // Faces: keep the survivors, renumber.
+        let mut face_map = vec![u32::MAX; old.faces.len()];
+        for (index, face) in old.faces.iter().enumerate() {
+            if faces.iter().any(|f| f.index() as usize == index) {
+                continue;
+            }
+            face_map[index] = parts.faces.len() as u32;
+            parts.faces.push(face.clone());
+        }
+        // Loops and co-edges of kept faces.
+        let mut loop_map = vec![u32::MAX; old.loops.len()];
+        for (index, loop_) in old.loops.iter().enumerate() {
+            let new_face = face_map
+                .get(loop_.face.index() as usize)
+                .copied()
+                .filter(|m| *m != u32::MAX);
+            let Some(new_face) = new_face else { continue };
+            loop_map[index] = parts.loops.len() as u32;
+            let mut kept = loop_.clone();
+            kept.face = FaceId::new(new_face);
+            parts.loops.push(kept);
+        }
+        for coedge in &old.coedges {
+            let new_loop = loop_map
+                .get(coedge.in_loop.index() as usize)
+                .copied()
+                .filter(|m| *m != u32::MAX);
+            let Some(new_loop) = new_loop else { continue };
+            let mut kept = coedge.clone();
+            kept.in_loop = LoopId::new(new_loop);
+            parts.coedges.push(kept);
+        }
+        // Shells: keep every shell (even emptied — the body opens up where faces went),
+        // filtering the dead faces out of each.
+        let mut shell_map = vec![u32::MAX; old.shells.len()];
+        for (index, shell) in old.shells.iter().enumerate() {
+            shell_map[index] = parts.shells.len() as u32;
+            let mut kept = shell.clone();
+            kept.faces = shell
+                .faces
+                .iter()
+                .filter_map(|f| {
+                    let m = face_map.get(f.index() as usize).copied()?;
+                    (m != u32::MAX).then(|| FaceId::new(m))
+                })
+                .collect();
+            parts.shells.push(kept);
+        }
+        // Lumps and bodies: kept, filtering the dead children out.
+        let mut lump_map = vec![u32::MAX; old.lumps.len()];
+        for (index, lump) in old.lumps.iter().enumerate() {
+            lump_map[index] = parts.lumps.len() as u32;
+            let mut kept = lump.clone();
+            kept.shells = lump
+                .shells
+                .iter()
+                .filter_map(|s| {
+                    let m = shell_map.get(s.index() as usize).copied()?;
+                    (m != u32::MAX).then(|| ShellId::new(m))
+                })
+                .collect();
+            parts.lumps.push(kept);
+        }
+        for body in &old.bodies {
+            let mut kept = body.clone();
+            kept.lumps = body
+                .lumps
+                .iter()
+                .filter_map(|l| {
+                    let m = lump_map.get(l.index() as usize).copied()?;
+                    (m != u32::MAX).then(|| LumpId::new(m))
+                })
+                .collect();
+            parts.bodies.push(kept);
+        }
+        let topo = Topology::from_parts(parts);
+        self.topo = topo.clone();
+        topo
+    }
+}
+
+/// A reference to one of the four entity kinds `TemporaryBRepManager::copy` accepts (§8).
+#[derive(Debug)]
+pub enum BRepEntity<'a> {
+    /// A whole body.
+    Body(&'a BRepBody),
+    /// One face of a body.
+    Face(&'a BRepBody, FaceId),
+    /// One loop of a body.
+    Loop(&'a BRepBody, LoopId),
+    /// One edge of a body.
+    Edge(&'a BRepBody, EdgeId),
+}
+
+/// The boolean operation kind (`BooleanTypes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BooleanType {
+    /// `Union(target, toolCopy)`.
+    Union,
+    /// `subtract(target, toolCopy)`.
+    Difference,
+    /// `intersect(toolCopy, target)` — the operand order the implementation swaps to (§8).
+    Intersection,
+}
+
+/// A face together with the body that owns it (`deleteFaces` compares owners).
+#[derive(Clone, Copy, Debug)]
+pub struct FaceRef<'a> {
+    /// The owning body.
+    pub body: &'a BRepBody,
+    /// The face id within that body.
+    pub id: FaceId,
+}

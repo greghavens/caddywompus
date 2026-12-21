@@ -10,24 +10,28 @@
 //!
 //! Units: lengths in centimetres, angles in radians everywhere (§2.1).
 
-pub mod body;
 pub mod bbox;
+pub mod body;
 pub mod builder;
-pub mod coordinate_system;
 pub mod conventions;
+pub mod coordinate_system;
 pub mod error;
 pub mod manager;
 
 mod kernel;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
-pub use conventions::{
-    points_equal, vectors_equal, vectors_parallel, vectors_perpendicular, POINT_EQUALITY_TOL,
-    VECTOR_EQUALITY_TOL,
+pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
+pub use builder::{
+    BRepBodyDefinition, BRepCoEdgeDefinition, BRepCoEdgeDefinitions, BRepEdgeDefinition,
+    BRepFaceDefinition, BRepFaceDefinitions, BRepLoopDefinition, BRepLoopDefinitions,
+    BRepLumpDefinition, BRepLumpDefinitions, BRepShellDefinition, BRepShellDefinitions,
+    BRepVertexDefinition, BRepWireDefinition, BRepWireEdgeDefinition, BRepWireEdgeDefinitions,
 };
-pub use error::{BRepError, GenericErrorCode};
-// Re-exports grow with each module:
-// pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
-// pub use builder::{ ... definition tree ... };
+pub use conventions::{
+    POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal, vectors_equal, vectors_parallel,
+    vectors_perpendicular,
+};
 pub use coordinate_system::CoordinateSystem3D;
+pub use error::{BRepError, GenericErrorCode};
 // pub use manager::TemporaryBRepManager;
