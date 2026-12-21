@@ -151,7 +151,10 @@ fn random_is_in_unit_interval() {
     for v in &draws {
         buckets[(v * 10.0) as usize] += 1;
     }
-    assert!(buckets.iter().all(|&n| (800..1200).contains(&n)), "{buckets:?}");
+    assert!(
+        buckets.iter().all(|&n| (800..1200).contains(&n)),
+        "{buckets:?}"
+    );
     let mean = draws.iter().sum::<f64>() / draws.len() as f64;
     assert!((mean - 0.5).abs() < 0.02, "{mean}");
     let mut sorted = draws.clone();

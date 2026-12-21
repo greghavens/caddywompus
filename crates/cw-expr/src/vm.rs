@@ -200,7 +200,8 @@ fn ensure_seeded() {
         return;
     }
     use std::hash::BuildHasher as _;
-    let seed = std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now());
+    let seed =
+        std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now());
     if RANDOM_SEEDED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
         .is_ok()
