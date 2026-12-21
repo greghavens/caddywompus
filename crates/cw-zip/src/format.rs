@@ -57,6 +57,8 @@ pub enum Method {
     Stored,
     /// Method 8: raw deflate.
     Deflated,
+    /// Method 93: Zstandard (APPNOTE 6.3.41), as written by Fusion for many of its members.
+    Zstd,
 }
 
 impl Method {
@@ -66,6 +68,7 @@ impl Method {
         match self {
             Self::Stored => 0,
             Self::Deflated => 8,
+            Self::Zstd => 93,
         }
     }
 
@@ -75,6 +78,7 @@ impl Method {
         match code {
             0 => Some(Self::Stored),
             8 => Some(Self::Deflated),
+            93 => Some(Self::Zstd),
             _ => None,
         }
     }
