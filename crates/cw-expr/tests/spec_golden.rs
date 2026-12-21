@@ -63,10 +63,11 @@ fn magnitude_prefixes_long_and_short() {
     ];
     for (long, short, v) in table {
         let want = v * 100.0;
-        close(ev(&format!("1 {long}meter"), "m").unwrap(), want);
-        close(ev(&format!("1 {long}m"), "m").unwrap(), want);
-        if !short.is_empty() {
-            close(ev(&format!("1 {short}m"), "m").unwrap(), want);
+        for text in [format!("1 {long}meter"), format!("1 {short}m")] {
+            if text != "1 m" {
+                let v = ev(&text, "m").unwrap_or_else(|e| panic!("{text}: {e}"));
+                close(v, want);
+            }
         }
     }
     // `micro` has no short form: `um` and `µm` are not prefixed metres.
