@@ -196,3 +196,11 @@ face topology is modelled.
 **Needs:** confirmation that the API returns those faces for the U-EX9 cases, and a
 decision to model circular face topology or keep the simplification.
 **Pin:** `side_faces_none_for_circular_profiles`.
+
+### CF-23 — undo label text of the hole clearance redefine
+The hole-owned `ClearanceHoleInfo.redefine` re-executes the edit "with its own undo
+label" (§1.6, §6.7), but the label text of that request is not captured. The crate
+models `"redefine hole clearance info"`: the edit leaves one undo-log entry and the
+geometry unchanged.
+**Needs:** capture of the undo label of the clearance-info redefine request.
+**Pin:** `hole_redefine_undo_label`.

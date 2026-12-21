@@ -34,6 +34,7 @@ use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
+use crate::hole::HoleState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
 
@@ -141,6 +142,9 @@ pub struct Component {
     /// The stored extrude state (§5.3), indexed by [`FeatureId`]; `None` for features that
     /// are not extrudes or that have been deleted.
     extrude_states: Vec<Option<ExtrudeState>>,
+    /// The stored hole state (§6.3), indexed by [`FeatureId`]; `None` for features that
+    /// are not holes or that have been deleted.
+    hole_states: Vec<Option<HoleState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -170,6 +174,7 @@ impl Component {
             undo_log: Vec::new(),
             profiles: Vec::new(),
             extrude_states: Vec::new(),
+            hole_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -482,6 +487,43 @@ impl Component {
             self.extrude_states.resize(idx + 1, None);
         }
         self.extrude_states[idx] = Some(state);
+    }
+
+    /// The stored hole state of a live hole feature (§6.3), when it has one. Foreign
+    /// handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn hole_state(&self, id: FeatureId) -> Option<&HoleState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.hole_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored hole state of a live hole feature. Foreign handles
+    /// resolve to nothing here (finding 2).
+    pub fn hole_state_mut(&mut self, id: FeatureId) -> Option<&mut HoleState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.hole_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the hole state of a hole feature (the hole `add` path allocates the state;
+    /// the table is parallel to the feature arena, `None` for non-holes). A foreign
+    /// handle stores nothing here (finding 2).
+    pub fn set_hole_state(&mut self, id: FeatureId, state: HoleState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.hole_states.len() <= idx {
+            self.hole_states.resize(idx + 1, None);
+        }
+        self.hole_states[idx] = Some(state);
     }
 
     /// The settled compute result of a live extrude feature, when the compute layer has
@@ -996,6 +1038,12 @@ impl Component {
     #[must_use]
     pub fn undo_log(&self) -> &[String] {
         &self.undo_log
+    }
+
+    /// Records the undo label of an executed request (§1.6: a re-executed edit carries
+    /// its own undo label).
+    pub(crate) fn record_undo_label(&mut self, label: impl Into<String>) {
+        self.undo_log.push(label.into());
     }
 
     /// Whether this component has a timeline (a parametric design).

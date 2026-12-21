@@ -4,6 +4,8 @@
 //! `#[ignore = "needs differential confirmation"]`. When the oracle confirms or refutes
 //! an item: unpin the test, fix the model if refuted, update `UNCERTAIN.md`.
 
+use cw_features::clearance::ClearanceHoleFits;
+use cw_features::hole::{HoleState, redefine_hole_clearance_info};
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
     FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
@@ -600,4 +602,27 @@ fn side_faces_none_for_circular_profiles() {
     comp.compute_extrude(id).unwrap();
     let view = ExtrudeFeatures::new(&comp).item(0).unwrap();
     assert_eq!(view.side_faces().map(<[cw_topology::FaceId]>::len), Some(4));
+}
+
+/// CF-23: the modeled undo label of the hole-owned clearance redefine; the exact
+/// text is the capture item.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hole_redefine_undo_label() {
+    let mut comp = Component::new();
+    let hole = comp.add_feature(FeatureClass::Hole);
+    comp.set_hole_state(hole, HoleState::new());
+    comp.roll_to(hole).unwrap();
+    redefine_hole_clearance_info(
+        &mut comp,
+        hole,
+        Some("ANSI Unified Screw Threads"),
+        Some("Flat Head Machine Screw (82)"),
+        Some("#4"),
+        ClearanceHoleFits::Normal,
+    )
+    .unwrap();
+    // The modeled label: one undo-log entry for the edit, geometry unchanged.
+    assert_eq!(comp.undo_log().len(), 1);
+    assert_eq!(comp.undo_log()[0], "redefine hole clearance info");
 }

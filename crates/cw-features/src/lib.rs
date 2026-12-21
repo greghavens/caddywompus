@@ -1,7 +1,7 @@
 //! `cw-features`: the feature base model of the caddywompus Fusion reimplementation.
 //!
 //! The crate models the settled parts of the Fusion feature API (the A-L map §§1-4,
-//! 23, 25 and the M-Z map §§1-2, 8, 13, 15):
+//! 6, 23, 25 and the M-Z map §§1-2, 8, 13, 15):
 //!
 //! - [`error`]: the error model (codes 2/3), the last-error sink and the call scope;
 //! - [`rollback`]: the roll-back gate decision (§1.6);
@@ -14,12 +14,17 @@
 //! - [`assembly`]: the assembly-context proxy model (§1.3);
 //! - [`component`]: the aggregate owning the feature arena, the extent arena, the
 //!   parameter registry, the per-class name counters and the timeline marker/slots
-//!   (U-GEN1: enumeration is in creation order).
+//!   (U-GEN1: enumeration is in creation order);
+//! - [`clearance`]: the clearance-hole tables and lookup (§6.5–6.8): the fits enum, the
+//!   fastener-parameter lookup and the `ClearanceHoleInfo` key model;
+//! - [`hole`]: the hole family model (§6): tap types, the per-feature hole state and
+//!   the hole-owned `ClearanceHoleInfo.redefine` path.
 //!
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
 
 pub mod assembly;
+pub mod clearance;
 pub mod collections;
 pub mod component;
 pub mod compute;
@@ -28,6 +33,7 @@ pub mod extent;
 pub mod extrude;
 pub mod extrude_add;
 pub mod feature;
+pub mod hole;
 pub mod parameter;
 pub mod primitives;
 pub mod rollback;
