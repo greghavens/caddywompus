@@ -1,0 +1,221 @@
+# Unconfirmed behavior in cw-mesh
+
+Each item below is the choice the crate makes where the mesh feature map
+(`tspline-mesh-volume`, § numbers) leaves a behaviour open.
+Each has a test in `tests/uncertain.rs` marked
+`#[ignore = "needs differential confirmation"]` that states what to compare
+against Fusion. Register references are to the §12 UNCERTAIN register of that
+feature map; items 25 and 26 are new and are proposed as register rows 89 and
+90.
+
+## Import (§7.1)
+
+1. **Import failure error texts** (register 01). The codes are settled: an
+   unreadable file, an STL that passes neither content test, and any parser
+   failure all fail the import with code 2 (`InternalValidationError`). The
+   Python/JS binding texts and codes for these cases are not recorded. The
+   crate's own texts are used (the read failure names the file). Compare:
+   `getLastError` from the original under Wine for each failing case. Isolated
+   in `readers` (`add_mesh_file`); test `import_failure_error_texts_are_crate_own`.
+2. **Format detection is extension-only** (register 22). §7.1 step 2 decides the
+   reader from the filename extension (lower-cased, exactly four characters
+   including the dot); within STL, step 7 decides text vs binary from content.
+   Open: whether Fusion sniffs content for OBJ or 3MF as well. The crate never
+   looks at content outside the STL test, so a misnamed file fails the chosen
+   reader's test instead of being read as its real format. Compare: renamed
+   files under Wine. Isolated in `body::format_from_extension` /
+   `readers::add_mesh_file`; test `format_is_decided_by_extension_only`.
+3. **3MF build-item order, per-item results and transform composition**
+   (register 83). Settled: build items are walked in document order, component
+   objects expand recursively carrying the accumulated transform, and the unit
+   table applies at each mesh leaf. Open: how the per-item results map to the
+   returned bodies and their order, the composition order of leaf, component
+   and unit transforms, malformed files, and partial failure of a multi-body
+   import. The crate returns one body per mesh leaf in build order and a
+   component reference that names nothing contributes nothing. Compare: the
+   returned bodies and order on a fixture corpus under Wine. Isolated in
+   `readers::tmf`; test `tmf_build_items_and_components_pinned`.
+4. **The 3MF micron entry is 0.1 mm, not 0.001 mm** (register 83, unit table
+   0x1800_e8090). The native table maps micron to ×0.1 mm, so a µm-unit file is
+   imported 100× too large (1000 µm becomes 10 cm, not 0.1 cm). Confirmed from
+   the disassembly [N]; the crate reproduces the quirk. Open: confirmation
+   against a real fixture under Wine. Isolated in `readers::tmf`; test
+   `tmf_micron_unit_is_100x_too_large`.
+5. **OBJ group order and malformed files** (register 83; `atf_obj_producer`
+   decompiled, not analysed). The crate produces one body per `o`/`g` group in
+   file order (an empty group name becomes "MeshBody"), with file-global
+   vertex lists and 1-based/negative face references. Open: the native group
+   order, and the handling of malformed statements and partial failure.
+   Compare: a multi-group fixture and malformed files under Wine. Isolated in
+   `readers::obj`; test `obj_groups_in_file_order`.
+
+## `addByTriangleMeshData` (§7.1)
+
+6. **Malformed index counts and non-finite coordinates** (register 77). The
+   argument checks are settled (each code 3); open: an index count that is not
+   a multiple of 3, and non-finite coordinates, which reach
+   `AMM::MODIFY::make_mesh` in `mmsdk` (no output). The crate checks no
+   multiple-of-3 on the index count and no finiteness on the coordinates: both
+   are accepted and flow into the body. Compare: malformed sweeps under Wine.
+   Isolated in `MeshBodies::add_by_triangle_mesh_data`; test
+   `add_by_triangle_mesh_data_accepts_malformed_inputs`.
+
+## Mesh data (§9)
+
+7. **Calculator default `surfaceTolerance` and the `calculate` faceter**
+   (register 44). The constructor zero-fills its fields, but the mapping of the
+   tolerance slot could not be confirmed, and the faceter settings and the
+   `calculate` faceter live in `NsBody10` (no output — a known gap). The
+   crate leaves the tolerance unset (`None`) on a fresh calculator and fails
+   `calculate` with code 2. Compare: read back a fresh calculator's tolerance
+   and run `calculate` under Wine. Isolated in `TriangleMeshCalculator`; test
+   `calculator_default_tolerance_is_unset`.
+8. **PolygonMesh normals: is `k` always `nodeCount`?** (register 46). Settled:
+   the triangle/quad/polygon index arrays index the node array and the normal
+   array with the same value, so normals are per node. Open: whether the normal
+   array length always equals `nodeCount`, and whether nodes are duplicated at
+   creases (a sharp edge needing two normals). The crate addresses normals per
+   node and expects `k == nodeCount`. Compare: array lengths on a cube import
+   with creases. Isolated in `PolygonMesh`; test
+   `polygon_mesh_normals_are_per_node`.
+9. **`triangleFaceGroupTempIds` for ungrouped triangles** (register 47). The
+   array is `AMM::MESH::get_group_id` per live triangle id in increasing
+   order; the ungrouped value is defined in `mmsdk` (no output). The crate
+   stores the array as given and leaves it empty when nothing was recorded.
+   Compare: import a mesh with no groups. Isolated in `PolygonMesh`; test
+   `ungrouped_temp_ids_stored_as_given`.
+10. **`wallThickness` direction and no-hit value** (register 48). Computed by
+    `AMM::MMI_THICKNESS` with a float argument 1.0 and the body transform; the
+    ray direction (inward normal [I]) and the value when there is no hit are in
+    `mmsdk` (no output). The crate stores the per-node values as given,
+    signs accepted. Compare: an open mesh under Wine. Isolated in
+    `PolygonMesh`; test `wall_thickness_round_trips`.
+11. **`convexHull` vertex and triangle ordering** (register 49). Hull vertices
+    are float-rounded, the hull comes from `AMM::GEOM::create_3d_convex_hull`,
+    and the arrays are in hull-mesh id order; the id order and winding come
+    from `mmsdk` (no output) — a parity target. Settled: no vertices is
+    false (code 2 here) with both caller arrays untouched. The crate reproduces
+    the no-vertices failure and leaves the hull kernel a known gap. Compare:
+    record the original arrays on fixed fixtures. Isolated in `PolygonMesh`;
+    test `convex_hull_empty_fails_and_kernel_is_gap`.
+12. **`TextureImage` provenance** (register 50). The class is hidden (§9.6);
+    the settled record has a single member, `transform`, returning the
+    `core::Matrix2D` placing the texture image in parametric (UV) space — and
+    the workspace has no `Matrix2D` type (cw-math stops at `Matrix3`). Where
+    instances come from is open. The crate exposes `TextureImage` as a
+    documented placeholder rather than a guess. Compare: search other headers;
+    decompile `FusionXInterface10`. Isolated in `TextureImage`; test
+    `texture_image_is_a_placeholder`.
+13. **Texture-coordinate arrays** (register 80). Open: the texture-coordinate
+    arrays of body-level and untextured `TriangleMesh`es, and which node the
+    parsed `vt` references belong to. §9.3 records `(u, v)` per node. The OBJ
+    reader parses and validates `vt`/`vn` references but drops them (the mesh
+    node carries position only), so nothing is stored on the import path.
+    Compare: read lengths from `displayMesh` and calculator results. Isolated
+    in `readers::obj` / `TriangleMesh`; test
+    `obj_texture_coordinates_are_dropped`.
+
+## Feature inputs and existing features (§8)
+
+14. **`ValueInput` out-of-range values at `add`** (register 31). Settled: no
+    range check at set time on any mesh-feature `ValueInput`. Open: whether
+    `add` rejects or clamps out-of-range values (the execute helpers are
+    disassembly-only). The crate's `add` accepts any finite value and stores it
+    unchanged. Compare: sweep the boundaries under Wine. Isolated in the
+    feature inputs' `set_*` methods and `from_input`; test
+    `value_inputs_accept_out_of_range_values`.
+15. **Convert's unset `numberOfFaces`** (register 33). Settled: `numberOfFaces`
+    is unset on a fresh input (the getter returns null without an error). Open:
+    the value `add` uses when it is unset. The crate creates the `ModelParameter`
+    only when the input carried a value; the feature getter returns `None`
+    otherwise. Compare: create the feature without setting it, read the
+    ModelParameter. Isolated in `MeshConvertFeature`; test
+    `convert_number_of_faces_stays_unset`.
+16. **Convert `add` in BaseFeature mode** (register 34). Open: what
+    `MeshConvertFeatures.add` returns when `meshConvertOperationType` is
+    `BaseFeatureMeshConvertOperationType` (the result would go into a base
+    feature instead of a parametric convert feature). The crate returns the
+    parametric feature regardless of the operation type. Compare: differential
+    test under Wine. Isolated in `MeshConvertFeatures::add`; test
+    `convert_base_feature_mode_returns_parametric`.
+17. **`boundaryTolerance` unit** (register 35). Open: the unit of
+    `boundaryTolerance` (cm or relative). The crate stores the raw value in the
+    `ModelParameter` either way. Compare: check the ModelParameter's unit under
+    Wine. Isolated in `MeshGenerateFaceGroupsFeature`; test
+    `boundary_tolerance_stored_raw`.
+18. **Plane Cut trim side when `isFlip=false`** (register 36). Open: which side
+    Plane Cut trims when `isFlip` is false. The crate stores the flag and the
+    cut plane and reproduces no geometry. Compare: differential test under
+    Wine. Isolated in `MeshPlaneCutFeature`; test
+    `plane_cut_is_flip_round_trips`.
+19. **Reduce's unset `proportion` and `facecount`** (register 37). Settled: both
+    are unset on a fresh input (the getters fail, code 2); the header defaults
+    are not even documented. Open: the values `add` uses when they are unset.
+    The crate leaves the feature parameters unset (`None`). Compare: create the
+    feature without setting them, read the ModelParameters. Isolated in
+    `MeshReduceFeature`; test `reduce_unset_parameters_fail_and_stay_unset`.
+20. **Remove in direct modeling** (register 38). Settled: `createInput` has no
+    design-type check; `add` fails with code 2 when its execute helper fails
+    (§8.11). Open: whether the helper fails in direct mode, and the order of
+    the returned features. The crate models the direct-mode helper as producing
+    **no features** (an empty array), and in parametric mode one feature per
+    input body in input order [I]. Compare: differential test under Wine.
+    Isolated in `MeshRemoveFeatures::add`; test
+    `remove_direct_mode_is_empty_array`.
+21. **Shell thickness direction and sign** (register 39). Open: whether the
+    shell grows inward or outward, and whether negative values are accepted.
+    The header default 0.2 has no unit given (cm assumed from the internal-unit
+    rule [I]). The crate stores the value as given — negative accepted, no
+    range check. Compare: differential test under Wine. Isolated in
+    `MeshShellFeature`; test `shell_thickness_stored_as_given`.
+22. **Tessellate's unset Custom `ValueInput`s** (register 40). Settled:
+    `createQuads` defaults to false, refinement to Medium, and the four Custom
+    `ValueInput`s (`surfaceDeviation`, `normalDeviation`, `maximumEdgeLength`,
+    `aspectRatio`) are unset on the input. Open: the values `add` uses when
+    they are unset. The crate leaves the feature parameters unset (`None`).
+    Compare: create a Custom feature without setting them, read the
+    ModelParameters. Isolated in `TessellateFeature`; test
+    `tessellate_custom_inputs_stay_unset`.
+23. **Tessellate preset numerics** (register 41). Open: the numeric values
+    behind the High/Medium/Low tessellate presets. The crate stores only the
+    refinement type; no preset deviation values exist. Compare: read the
+    feature parameters after creation under Wine. Isolated in
+    `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
+24. **The six Repair rebuild styles** (register 03). Settled: all six
+    `MeshRepairRebuildTypes` values (0 to 5) are accepted by the input and
+    feature setters (validator 0x1806_109d0 in `FusionXLayer10`). Open:
+    does each of the six behave distinctly, given that the Rebuild comment
+    mentions four styles? The crate accepts all six and reads each back.
+    Compare: run Rebuild with all 6 values under Wine. Isolated in
+    `MeshRepairFeatureInput::set_rebuild_type`; test
+    `repair_rebuild_types_all_accepted`.
+
+## New items (proposed register rows 89 and 90)
+
+25. **Timeline entry names** (proposed row 89). The native mesh timeline entry
+    names (the browser/timeline labels) are not recorded anywhere in §8. The
+    crate generates sequential per-collection names: `MeshCombine1`,
+    `MeshCombineFaceGroups1`, `MeshConvert1`, `MeshGenerateFaceGroups1`,
+    `MeshPlaneCut1`, `MeshReduce1`, `MeshRemesh1`, `MeshRemove1`..`MeshRemoveN`
+    (one per input body), `MeshRepair1`, `MeshReverseNormal1`, `MeshSeparate1`,
+    `MeshShell1`, `MeshSmooth1` — and `Tessellate1`, which carries no `Mesh`
+    prefix (also unconfirmed). Compare: record the timeline after each `add`
+    under Wine. Isolated in `MeshTimeline` / the collections' `add`; test
+    `timeline_names_are_generated`.
+26. **ModelParameter identifiers outside Reduce** (proposed row 90). Reduce's
+    three parameter names are settled [N] (§8.7): `maxdev`, `proportion`,
+    `facecount`. For every other feature the crate names the `ModelParameter`
+    after the property identifier (`angleThreshold`, `numberOfFaces`,
+    `thickness`, ...) — inferred from the names [I], not confirmed. Compare:
+    read the design's parameter table after feature creation under Wine.
+    Isolated in `ModelParameter` / the features' `from_input`; test
+    `model_parameter_names_assumed_outside_reduce`.
+
+## Resolved rows cited in code (no pin)
+
+Register rows resolved since the last recount are cited in code comments for
+traceability only: 23 (`addByTriangleMeshData` works in both modes with no
+edit bracket), 42 (`setQuality` changes only `surfaceTolerance`), 43 (quality
+levels 8..=15 accepted, others code 3), 45 (`bestMesh` returns the last list
+entry), 79 (the strict per-property marker check of §8.1 item 6, encoded in
+`check_feature_edit` and the gated getters of features.rs).
