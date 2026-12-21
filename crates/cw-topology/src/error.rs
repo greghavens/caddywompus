@@ -154,7 +154,7 @@ pub enum TopologyError {
 impl TopologyError {
     /// The kernel error identifier this problem maps to, when it has one.
     #[must_use]
-    pub fn spec_identifier(self) -> Option<&'static str> {
+    pub fn spec_identifier(&self) -> Option<&'static str> {
         match self {
             Self::InconsistentCoedges { .. } => Some("INCONSISTENT_COEDGES"),
             Self::InconsistentOrientation { .. } => Some("INCONSISTENT_ORIENTATION"),

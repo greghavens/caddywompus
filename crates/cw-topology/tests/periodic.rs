@@ -1,0 +1,156 @@
+//! Periodic faces and degenerate (pole) edges.
+//!
+//! The seam model is "model A" of the construction spec: a face on a periodic
+//! surface carries one loop that runs the seam edge twice in opposite
+//! directions, plus the closed rim circles (see `UNCERTAIN.md`).
+
+mod common;
+
+use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
+use cw_geom::{Circle3D, Curve3D, Surface};
+use cw_topology::{EdgeId, Topology, TopologyError, validity};
+
+/// A cylindrical face with a seam, built through the constructors: the seam
+/// edge (1,0,0)→(1,0,1) on the unit cylinder about z, two closed rim circles
+/// at z = 0 and z = 1, and one loop running the seam twice (forward, rim,
+/// backward, rim). The shell is open: a seam face need not close a shell.
+fn cylinder_with_seam(surface: Surface) -> Topology {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+
+    let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 1.0));
+    let seam = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
+        .unwrap();
+
+    // the rims: full circles sharing the seam's vertices (the circle curves
+    // lie in the z = 0 and z = 1 planes)
+    let rim0 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v0,
+            v0,
+        )
+        .unwrap();
+    let rim1 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v1,
+            v1,
+        )
+        .unwrap();
+
+    let face = topo.add_face(surface, shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    topo.add_coedge(rim1, loop_id, true).unwrap();
+    topo.add_coedge(seam, loop_id, false).unwrap();
+    topo.add_coedge(rim0, loop_id, true).unwrap();
+    topo
+}
+
+#[test]
+fn cylinder_seam_is_valid() {
+    let topo = cylinder_with_seam(unit_cylinder());
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+    // the seam edge is used twice by the same loop
+    let seam = EdgeId::new(0);
+    assert_eq!(topo.edge_coedges(seam).len(), 2);
+}
+
+#[test]
+fn seam_on_non_periodic_surface_is_rejected() {
+    // the same topology on a plane: the seam is inconsistent co-edges
+    let topo = cylinder_with_seam(unit_z_plane());
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::InconsistentCoedges { index: 0 }]
+    );
+}
+
+#[test]
+fn seam_coedges_must_be_opposed() {
+    // two seam co-edges running the same way on a cylinder: inconsistent
+    // orientation even though the surface is periodic
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 1.0));
+    let seam = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
+        .unwrap();
+    let face = topo.add_face(unit_cylinder(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::InconsistentOrientation { index: 0 }),
+        "{problems:?}"
+    );
+}
+
+/// A topology with one degenerate edge (the same vertex at both ends) on a
+/// face with the given surface, with `both_ends` co-edges (opposite
+/// directions when true). Returns the topology and the edge index.
+fn degenerate_edge_topology(surface: Surface, both_ends: bool) -> (Topology, u32) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let pole = topo.add_vertex(p3(0.0, 0.0, 1.0));
+    // a zero-length edge: the same vertex at both ends. The curve is a stand-in
+    // (cw-geom factories reject coincident points, so no real curve exists;
+    // the curve-versus-vertex agreement check, outcome code 37, is deferred).
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)), pole, pole)
+        .unwrap();
+    let face = topo.add_face(surface, shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(edge, loop_id, true).unwrap();
+    if both_ends {
+        topo.add_coedge(edge, loop_id, false).unwrap();
+    }
+    (topo, edge.index())
+}
+
+#[test]
+fn degenerate_pole_on_sphere_is_valid() {
+    let (topo, _) = degenerate_edge_topology(unit_sphere(), false);
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn spur_at_both_ends_is_rejected() {
+    let (topo, edge) = degenerate_edge_topology(unit_sphere(), true);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::SpurAtBothEnds { index: edge }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn degenerate_edge_on_plane_is_rejected() {
+    let (topo, edge) = degenerate_edge_topology(unit_z_plane(), false);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.iter().any(|p| matches!(
+            p,
+            TopologyError::DegenerateEdgeOnRegularSurface { edge: e, .. } if *e == edge
+        )),
+        "{problems:?}"
+    );
+}

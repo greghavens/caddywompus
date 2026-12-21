@@ -1523,6 +1523,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-topology"
+version = "0.1.0"
+dependencies = [
+ "cw-geom",
+ "cw-math",
+ "proptest",
+]
+
+[[package]]
 name = "cw-units"
 version = "0.1.0"
 dependencies = [

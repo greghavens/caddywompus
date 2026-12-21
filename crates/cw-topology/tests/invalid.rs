@@ -1,0 +1,279 @@
+//! Rejection of structurally invalid topologies: dangling references,
+//! non-manifold edges, broken chaining, orientation, closed-shell rules and
+//! the B-Rep body definition outcome codes 33, 41 and 43.
+
+mod common;
+
+use common::{line, p3, unit_circle, unit_z_plane};
+use cw_topology::{
+    CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
+    TopologyError, TopologyParts, VertexId, validity,
+};
+
+#[test]
+fn constructor_rejects_missing_references() {
+    let mut topo = Topology::new();
+    // an edge needs its two vertices to exist
+    assert_eq!(
+        topo.add_edge(
+            line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
+            VertexId::new(0),
+            VertexId::new(0)
+        )
+        .err(),
+        Some(TopologyError::MissingReference {
+            kind: EntityKind::Vertex,
+            index: 0
+        })
+    );
+    let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let e = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
+        .unwrap();
+    // a co-edge needs its loop to exist
+    assert_eq!(
+        topo.add_coedge(e, LoopId::new(0), true).err(),
+        Some(TopologyError::MissingReference {
+            kind: EntityKind::Loop,
+            index: 0
+        })
+    );
+    // a face needs its shell to exist
+    assert_eq!(
+        topo.add_face(unit_z_plane(), ShellId::new(0)).err(),
+        Some(TopologyError::MissingReference {
+            kind: EntityKind::Shell,
+            index: 0
+        })
+    );
+}
+
+#[test]
+fn dangling_references_are_reported() {
+    // from_parts skips validation: a co-edge with a missing edge, a loop with
+    // a missing face and a face with a missing shell all survive into the
+    // topology and are reported by check
+    let parts = TopologyParts {
+        coedges: vec![CoEdge {
+            edge: EdgeId::new(9),
+            in_loop: LoopId::new(0),
+            forward: true,
+        }],
+        loops: vec![Loop {
+            face: FaceId::new(9),
+            coedges: vec![CoEdgeId::new(0)],
+        }],
+        faces: vec![Face {
+            surface: unit_z_plane(),
+            shell: ShellId::new(9),
+            loops: vec![LoopId::new(0)],
+        }],
+        ..TopologyParts::default()
+    };
+    let topo = Topology::from_parts(parts);
+    let problems = validity::check(&topo);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|p| *p == TopologyError::InconsistentCoedges { index: 0 })
+    );
+}
+
+#[test]
+fn non_manifold_edge_is_rejected() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    topo.add_coedge(e, loop_id, true).unwrap();
+    topo.add_coedge(e, loop_id, true).unwrap();
+    topo.add_coedge(e, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::NonManifoldEdge { index: e.index() }),
+        "{problems:?}"
+    );
+    assert!(!topo.is_manifold());
+}
+
+#[test]
+fn broken_loop_chaining_is_rejected() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(5.0, 5.0, 5.0));
+    let v3 = topo.add_vertex(p3(6.0, 5.0, 5.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(5.0, 5.0, 5.0), p3(6.0, 5.0, 5.0)), v2, v3)
+        .unwrap();
+    topo.add_coedge(e0, loop_id, true).unwrap();
+    topo.add_coedge(e1, loop_id, true).unwrap();
+    // the second co-edge starts where the first did not end
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::InconsistentCoedges {
+            index: loop_id.index()
+        }]
+    );
+}
+
+#[test]
+fn same_direction_on_a_closed_shell_is_rejected() {
+    // two faces sharing an edge, both co-edges running the edge forward, in a
+    // closed shell: inconsistent orientation
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    let shared = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e_ab = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)), v1, v2)
+        .unwrap();
+    let e_ba = topo
+        .add_edge(line(p3(0.0, 1.0, 0.0), p3(0.0, 0.0, 0.0)), v2, v0)
+        .unwrap();
+    let e_cb = topo
+        .add_edge(line(p3(0.0, 1.0, 0.0), p3(0.0, 0.0, 0.0)), v2, v0)
+        .unwrap();
+
+    let face_a = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_a = topo.add_loop(face_a).unwrap();
+    topo.add_coedge(shared, loop_a, true).unwrap();
+    topo.add_coedge(e_ab, loop_a, true).unwrap();
+    topo.add_coedge(e_ba, loop_a, true).unwrap();
+
+    let face_b = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_b = topo.add_loop(face_b).unwrap();
+    topo.add_coedge(shared, loop_b, true).unwrap();
+    topo.add_coedge(e_ab, loop_b, true).unwrap();
+    topo.add_coedge(e_cb, loop_b, true).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::InconsistentOrientation {
+            index: shared.index()
+        }),
+        "{problems:?}"
+    );
+    // the two private edges are boundary edges of a closed shell
+    assert!(
+        problems.contains(&TopologyError::SheetNotClosed {
+            index: shell.index()
+        }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn closed_shell_with_boundary_edge_is_rejected() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, true).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo.add_edge(unit_circle(), v, v).unwrap();
+    topo.add_coedge(e, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::SheetNotClosed {
+            index: shell.index()
+        }]
+    );
+}
+
+#[test]
+fn face_without_loops_is_outcome_code_33() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::FaceWithoutLoops {
+            index: face.index()
+        }]
+    );
+    assert!(
+        problems[0]
+            .spec_identifier()
+            .is_some_and(|id| id.contains("33"))
+    );
+}
+
+#[test]
+fn repeated_edge_on_a_face_is_outcome_code_41() {
+    // one face with two loops sharing a single edge
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let inner = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo.add_edge(unit_circle(), v, v).unwrap();
+    topo.add_coedge(e, outer, true).unwrap();
+    topo.add_coedge(e, inner, true).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::RepeatedEdgeOnFace {
+            face: face.index(),
+            edge: e.index()
+        }]
+    );
+    assert!(
+        problems[0]
+            .spec_identifier()
+            .is_some_and(|id| id.contains("41"))
+    );
+}
+
+#[test]
+fn loop_without_edges_is_outcome_code_43() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::LoopWithoutEdges {
+            index: loop_id.index()
+        }]
+    );
+    assert!(
+        problems[0]
+            .spec_identifier()
+            .is_some_and(|id| id.contains("43"))
+    );
+}
