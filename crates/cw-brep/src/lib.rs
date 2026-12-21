@@ -34,4 +34,4 @@ pub use conventions::{
 };
 pub use coordinate_system::CoordinateSystem3D;
 pub use error::{BRepError, GenericErrorCode};
-// pub use manager::TemporaryBRepManager;
+pub use manager::TemporaryBRepManager;

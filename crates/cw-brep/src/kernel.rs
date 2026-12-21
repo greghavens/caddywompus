@@ -1,2 +1,223 @@
-//! kernel (filled in as the crate is built out).
+//! The kernel boundary (§8): the operations `TemporaryBRepManager` delegates to, read
+//! from the decompiled `Ns::ASMInterface` / `SMI_*` call sets. Every function here works
+//! on whole topologies (the kernel's own bodies) and never mutates its inputs: the
+//! manager copies first (`copyBody`) exactly as the implementation does.
+//!
+//! A wire body — the result of copying a loop or an edge, and of the wire-building
+//! operations — is represented as a body whose edges are free entities (no faces, loops
+//! or co-edges reference them); the body exposes them through [`BRepBody::edges`]. The
+//! builder's wire definitions are inert (§7.1), so this is the only wire channel in the
+//! crate's topology model.
 
+use std::collections::HashMap;
+
+use cw_math::{BoundingBox3, Point3};
+use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
+
+use crate::body::BRepBody;
+use crate::error::BRepError;
+
+/// `ASMInterface::copyBody`: the full copy of a body (§8 `copy`). The copy is a new
+/// temporary body; the input is never touched. The transient flags are forced on (a
+/// copied body is temporary whatever the source was), the assembly-context transform
+/// and the extent ride along.
+#[must_use]
+pub fn copy_body(body: &BRepBody) -> BRepBody {
+    let mut copy = body.clone();
+    copy.set_is_transient(true);
+    copy.set_is_temporary(true);
+    copy
+}
+
+/// `copy` of one face: a single-face sheet body (§8). The face keeps its surface and
+/// its loops (with their co-edge directions); the edges and vertices it references are
+/// copied with it. The input body is never touched.
+///
+/// # Errors
+/// A validation failure for `bRepEntity` when the face id does not resolve in the body;
+/// a copy failure (`Body copy failed`) when the face carries a dangling loop or
+/// co-edge (the kernel copy fails on incomplete topology).
+pub fn copy_face(body: &BRepBody, face: FaceId) -> Result<BRepBody, BRepError> {
+    let src = body.topology();
+    let Some(face_rec) = src.face(face) else {
+        return Err(BRepError::validation("bRepEntity"));
+    };
+    let loops = face_rec.loops.clone();
+    let surface = face_rec.surface.clone();
+
+    let mut out = Topology::new();
+    let out_body = out.add_body();
+    let Ok(lump) = out.add_lump(out_body) else {
+        return Err(copy_failed());
+    };
+    let Ok(shell) = out.add_shell(lump, false) else {
+        return Err(copy_failed());
+    };
+    let Ok(out_face) = out.add_face(surface, shell) else {
+        return Err(copy_failed());
+    };
+
+    let mut map = CopyMap::default();
+    if !copy_loop_chain(src, &loops, &mut out, out_face, &mut map) {
+        return Err(copy_failed());
+    }
+    Ok(finish(out))
+}
+
+/// `copy` of one loop: a wire body with one edge per loop edge (§8). The loop's
+/// co-edge order is kept; an edge referenced twice by the loop (a seam) appears once.
+/// The input body is never touched.
+///
+/// # Errors
+/// A validation failure for `bRepEntity` when the loop id does not resolve; a copy
+/// failure (`Body copy failed`) on a dangling loop or co-edge.
+pub fn copy_loop(body: &BRepBody, loop_id: LoopId) -> Result<BRepBody, BRepError> {
+    let src = body.topology();
+    let Some(loop_rec) = src.loop_(loop_id) else {
+        return Err(BRepError::validation("bRepEntity"));
+    };
+    let coedges = loop_rec.coedges.clone();
+
+    let mut out = Topology::new();
+    let out_body = out.add_body();
+    // A wire body has no faces: the co-edges are dropped and their edges copied as
+    // free entities, in loop order.
+    let mut map = CopyMap::default();
+    for coedge in &coedges {
+        let Some(coedge_rec) = src.coedge(*coedge) else {
+            return Err(copy_failed());
+        };
+        copy_one_edge(src, coedge_rec.edge, &mut out, &mut map);
+    }
+    if map.edges.is_empty() {
+        return Err(copy_failed());
+    }
+    let _ = out_body;
+    Ok(finish(out))
+}
+
+/// `copy` of one edge: a wire body with that one edge (§8). The edge's curve and its
+/// two vertices are copied; the input body is never touched.
+///
+/// # Errors
+/// A validation failure for `bRepEntity` when the edge id does not resolve; a copy
+/// failure (`Body copy failed`) on a dangling edge.
+pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepError> {
+    let src = body.topology();
+    let Some(edge_rec) = src.edge(edge) else {
+        return Err(BRepError::validation("bRepEntity"));
+    };
+    let curve = edge_rec.curve.clone();
+    let start = edge_rec.start;
+    let end = edge_rec.end;
+
+    let mut out = Topology::new();
+    let out_body = out.add_body();
+    let mut map = CopyMap::default();
+    let start_vid = copy_vertex(src, start, &mut out, &mut map);
+    let end_vid = copy_vertex(src, end, &mut out, &mut map);
+    if out.add_edge(curve, start_vid, end_vid).is_err() {
+        return Err(copy_failed());
+    }
+    let _ = out_body;
+    Ok(finish(out))
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+
+/// The source→copy maps of one kernel copy: vertices and edges keyed by their source
+/// index, so a vertex or edge referenced twice (a seam) is copied once.
+#[derive(Default)]
+struct CopyMap {
+    vertices: HashMap<usize, VertexId>,
+    edges: HashMap<usize, EdgeId>,
+}
+
+/// The copy-failure message (§15.2, `Body copy failed`). The code the layer raises it
+/// with is not recorded (§17 #1); the crate uses `OperationFailed`.
+fn copy_failed() -> BRepError {
+    BRepError::operation_failed("Body copy failed")
+}
+
+/// Copies the vertex `vertex` into `out` under `map`, returning the new id. A dangling
+/// source vertex copies as the origin (the kernel copy fails later on the chain check).
+fn copy_vertex(
+    src: &Topology,
+    vertex: VertexId,
+    out: &mut Topology,
+    map: &mut CopyMap,
+) -> VertexId {
+    if let Some(&id) = map.vertices.get(&(vertex.index() as usize)) {
+        return id;
+    }
+    let point = src
+        .vertex(vertex)
+        .map(|v| v.point)
+        .unwrap_or(Point3::ORIGIN);
+    let id = out.add_vertex(point);
+    map.vertices.insert(vertex.index() as usize, id);
+    id
+}
+
+/// Copies the edge `edge` (curve + both end vertices, reusing `map`) into `out`. A
+/// dangling source edge copies nothing; the caller decides when that fails.
+fn copy_one_edge(
+    src: &Topology,
+    edge: EdgeId,
+    out: &mut Topology,
+    map: &mut CopyMap,
+) -> Option<EdgeId> {
+    if let Some(&id) = map.edges.get(&(edge.index() as usize)) {
+        return Some(id);
+    }
+    let edge_rec = src.edge(edge)?;
+    let start = copy_vertex(src, edge_rec.start, out, map);
+    let end = copy_vertex(src, edge_rec.end, out, map);
+    let new_edge = out.add_edge(edge_rec.curve.clone(), start, end).ok()?;
+    map.edges.insert(edge.index() as usize, new_edge);
+    Some(new_edge)
+}
+
+/// Copies the co-edge chains of `loops` into `out` under `face`, keeping the co-edge
+/// order and directions. Returns false when any loop or co-edge dangles.
+fn copy_loop_chain(
+    src: &Topology,
+    loops: &[LoopId],
+    out: &mut Topology,
+    face: FaceId,
+    map: &mut CopyMap,
+) -> bool {
+    for loop_id in loops {
+        let Some(loop_rec) = src.loop_(*loop_id) else {
+            return false;
+        };
+        let coedges = loop_rec.coedges.clone();
+        let Ok(new_loop) = out.add_loop(face) else {
+            return false;
+        };
+        for coedge in &coedges {
+            let Some(coedge_rec) = src.coedge(*coedge) else {
+                return false;
+            };
+            let Some(new_edge) = copy_one_edge(src, coedge_rec.edge, out, map) else {
+                return false;
+            };
+            if out
+                .add_coedge(new_edge, new_loop, coedge_rec.forward)
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Wraps a finished topology into a temporary body. The extent follows the crate's
+/// sampling rule (from the vertices; curved geometry is not sampled, `UNCERTAIN.md`).
+fn finish(topo: Topology) -> BRepBody {
+    let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
+    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    BRepBody::from_topology(topo, extent)
+}
