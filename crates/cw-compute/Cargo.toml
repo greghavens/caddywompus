@@ -1,0 +1,30 @@
+[package]
+name = "cw-compute"
+description = "Batch linear algebra and vector kernels on the best available backend (CPU, CUDA, wgpu/Vulkan)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# NVIDIA GPUs through CubeCL's CUDA runtime (driver and NVRTC are loaded at run time).
+cuda = ["dep:cubecl", "cubecl/cuda"]
+# Vulkan (AMD, Intel, NVIDIA) through CubeCL's wgpu runtime with the SPIR-V compiler, which is
+# the wgpu path that supports f64.
+wgpu = ["dep:cubecl", "cubecl/wgpu", "cubecl/vulkan"]
+
+[dependencies]
+rayon = "1.12.0"
+cubecl = { version = "0.11.4", optional = true }
+
+[dev-dependencies]
+criterion = "0.8.2"
+proptest = "1.12.0"
+
+[lints]
+workspace = true
+
+# GPU smoke test: runs one f64 kernel on every CUDA and Vulkan device found.
+[[example]]
+name = "proto"
+required-features = ["cuda", "wgpu"]
