@@ -1,5 +1,6 @@
 //! The error type shared by the reader and the writer.
 
+use std::path::PathBuf;
 use std::{fmt, io};
 
 /// An error from reading, writing or validating a `.c3d` container.
@@ -61,8 +62,8 @@ pub enum Error {
     },
     /// A section id appears twice in one commit.
     DuplicateSection(String),
-    /// A `blob/*` section is not referenced by any `segment/*/records` chunk list (§3 of the
-    /// design: the commit is rejected).
+    /// A `blob/*` section is not referenced by any `segment/*/records` section: the commit is
+    /// rejected (the format's blob-reference policy).
     UnreferencedBlob(String),
     /// The commit ordinal is not in the file's history.
     NoSuchVersion {
@@ -76,6 +77,12 @@ pub enum Error {
         /// How many sections were staged.
         count: usize,
     },
+    /// Another writer holds the path-scoped lock: a `.c3d` file allows one writer handle at
+    /// a time, so a stale handle cannot publish over a newer one.
+    Locked,
+    /// [`Container::create`](crate::Container::create) found an occupied path: existing files
+    /// are never truncated or replaced by creation.
+    AlreadyExists(PathBuf),
     /// The zstd compressor failed (not expected in practice).
     Compress,
 }
@@ -126,6 +133,12 @@ impl fmt::Display for Error {
                     f,
                     "{count} section(s) staged for a commit that never happened"
                 )
+            }
+            Self::Locked => {
+                f.write_str("another writer holds the lock on this .c3d file")
+            }
+            Self::AlreadyExists(path) => {
+                write!(f, "path already exists: {}", path.display())
             }
             Self::Compress => f.write_str("zstd compression failed"),
         }
