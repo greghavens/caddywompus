@@ -134,9 +134,7 @@ impl fmt::Display for Error {
                     "{count} section(s) staged for a commit that never happened"
                 )
             }
-            Self::Locked => {
-                f.write_str("another writer holds the lock on this .c3d file")
-            }
+            Self::Locked => f.write_str("another writer holds the lock on this .c3d file"),
             Self::AlreadyExists(path) => {
                 write!(f, "path already exists: {}", path.display())
             }
