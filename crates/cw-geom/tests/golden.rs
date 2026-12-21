@@ -579,12 +579,27 @@ fn plane_surface_sections() {
         h[0],
         SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))
     ));
+    // Steeper than the generators: one hyperbola branch as a rational quadratic NURBS curve,
+    // capped far beyond the vertex; the sampled points lie on the plane and the cone.
     let steep = Plane::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.2)).unwrap();
     let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
-    assert_eq!(
-        steep.intersect_with_surface(&cone).unwrap_err(),
-        GeomError::RequiresNurbs
-    );
+    let h = steep.intersect_with_surface(&cone).unwrap();
+    assert_eq!(h.len(), 1);
+    match &h[0] {
+        SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+            assert_eq!(c.degree(), 2);
+            assert_eq!(c.control_point_count(), 3);
+            assert!(c.is_rational());
+            let w = c.weights().unwrap()[1];
+            assert!(w > 1.0, "hyperbola weight {w}");
+            for i in 0..=4 {
+                let q = c.point_at(0.25 * i as f64).unwrap();
+                assert!(cone.distance_to(q) < 1e-7, "{}", cone.distance_to(q));
+                assert!(steep.distance_to(q) < 1e-9);
+            }
+        }
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 /// `asNurbsCurve` of every bounded curve type lies on the curve, keeps its ends, direction
