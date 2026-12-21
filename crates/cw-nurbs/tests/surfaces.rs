@@ -720,12 +720,66 @@ fn homogeneous_points_and_span_evaluation() {
     assert!((d[0][0][0] - q.x).abs() < 1e-12);
     assert!((d[0][0][1] - q.y).abs() < 1e-12);
     assert!((d[0][0][2] - q.z).abs() < 1e-12);
-    // The U derivative points along the central difference in U.
+    // Analytic values, independent of every entry point: the bilinear fixture is
+    // S(u, v) = (u, v, u·v), so Su = (1, 0, v) and Sv = (0, 1, u); at (0.3, 0.7) the
+    // position is (0.3, 0.7, 0.21). A shared wrong kernel cannot pass these.
+    assert!((d[0][0][0] - 0.3).abs() < 1e-12);
+    assert!((d[0][0][1] - 0.7).abs() < 1e-12);
+    assert!((d[0][0][2] - 0.21).abs() < 1e-12);
+    assert!((d[1][0][0] - 1.0).abs() < 1e-12);
+    assert!(d[1][0][1].abs() < 1e-12);
+    assert!((d[1][0][2] - 0.7).abs() < 1e-12);
+    assert!(d[0][1][0].abs() < 1e-12);
+    assert!((d[0][1][1] - 1.0).abs() < 1e-12);
+    assert!((d[0][1][2] - 0.3).abs() < 1e-12);
+    // The U derivative points along the central difference in U, with the right magnitude:
+    // Su = (1, 0, 0.7) and a - b = (2h, 0, 1.4h), so the dot product is exactly 2.98h.
+    // A derivative scaled by any factor (say 100) fails this.
     let h = 1e-6;
     let a = s.point_at(Point2::new(0.3 + h, 0.7)).unwrap();
     let b = s.point_at(Point2::new(0.3 - h, 0.7)).unwrap();
     let dot = d[1][0][0] * (a.x - b.x) + d[1][0][1] * (a.y - b.y) + d[1][0][2] * (a.z - b.z);
-    assert!(dot > 0.0);
+    assert!((dot - 2.98e-6).abs() < 1e-9);
+
+    // Boundary case: at an interior knot of multiplicity equal to the degree the two sides
+    // have different one-sided derivatives. The U direction is the degree-1 jump curve
+    // x = [0, 1, 2, 6] on knots [0, 0, 0.5, 0.5, 1, 1]: the left piece has slope 2 and the
+    // right piece slope 8, and the one-sided positions are 1 and 2. V is linear 0 -> 1, so
+    // Sv = (0, 1, 0) on both sides. Each span stays evaluable at the knot itself.
+    let j = NurbsSurface::create(
+        1,
+        1,
+        4,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+            p3(6.0, 0.0, 0.0),
+            p3(6.0, 1.0, 0.0),
+        ],
+        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    // At the knot itself the span lookup selects the right-hand span.
+    assert_eq!(j.spans(0.5, 0.5), (3, 1));
+    let (su_l, sv) = j.spans(0.4, 0.5);
+    let (su_r, _) = j.spans(0.6, 0.5);
+    let dl = j.eval_spans(su_l, sv, 0.5, 0.5, 1).unwrap();
+    let dr = j.eval_spans(su_r, sv, 0.5, 0.5, 1).unwrap();
+    assert_eq!(dl[0][0], [1.0, 0.5, 0.0]);
+    assert_eq!(dr[0][0], [2.0, 0.5, 0.0]);
+    assert_eq!(dl[1][0], [2.0, 0.0, 0.0]);
+    assert_eq!(dr[1][0], [8.0, 0.0, 0.0]);
+    assert_eq!(dl[0][1], [0.0, 1.0, 0.0]);
+    assert_eq!(dr[0][1], [0.0, 1.0, 0.0]);
 
     // Rational surface: the homogeneous points are the control points scaled by the weights.
     let c = cylinder();
