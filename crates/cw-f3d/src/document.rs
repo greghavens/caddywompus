@@ -8,13 +8,17 @@ use std::fmt;
 use std::io::{Read, Write};
 
 use cw_sab::SabFile;
-use cw_zip::{DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order};
+use cw_zip::{
+    DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order, method_for_size,
+};
 
 use crate::blob::{BODY_PREFIX, BlobKind, BlobName, PROTEIN_PREFIX, parse_body};
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
-use crate::manifest::{ACTIVE_SUFFIX, Manifest, SubAssetManifest, asset_folder, segment_folder};
+use crate::manifest::{
+    ACTIVE_SUFFIX, FORMAT_CONSTANT_2707, Manifest, SubAssetManifest, asset_folder, segment_folder,
+};
 use crate::preview::{
     PREVIEWS_FOLDER, Png, PreviewPatterns, PreviewSize, SMALL_PREVIEW, select_preview,
 };
@@ -918,10 +922,10 @@ impl<'a> F3dDocument<'a> {
         }
     }
 
-    /// The compression method Fusion 2707 writes a member of `size` uncompressed bytes with:
-    /// Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for everything
-    /// above. No member of any 2707 sample is Deflated.
-    const fn fusion_method(size: u64) -> Method {
+    /// The compression method the 2707 grammar writes a member of `size` uncompressed bytes
+    /// with: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
+    /// everything above. No member of any 2707 sample is Deflated.
+    const fn method_2707(size: u64) -> Method {
         if size <= cw_zip::STORED_MAX_SIZE {
             Method::Stored
         } else {
@@ -945,6 +949,13 @@ impl<'a> F3dDocument<'a> {
             .into_iter()
             .map(|k| live[k])
             .collect();
+        // The compression method of the members this save compresses follows the document's
+        // grammar: 2707 writes zstd above the stored size, the older grammar deflates. A
+        // document whose manifest cannot be read keeps the older rule.
+        let method_of: fn(u64) -> Method = match self.manifest() {
+            Ok(m) if m.format_constant == FORMAT_CONSTANT_2707 => Self::method_2707,
+            _ => method_for_size,
+        };
         let mut writer = ZipWriter::new(out, opts);
         for i in order {
             let m = &self.members[i];
@@ -953,7 +964,7 @@ impl<'a> F3dDocument<'a> {
                 continue;
             }
             if let Some(bytes) = self.encoded_part(i, options.reencode)? {
-                writer.add_file_with_method(&m.name, &bytes, Self::fusion_method(bytes.len() as u64))?;
+                writer.add_file_with_method(&m.name, &bytes, method_of(bytes.len() as u64))?;
                 continue;
             }
             match (self.entry(m), self.archive.as_ref()) {
@@ -973,7 +984,7 @@ impl<'a> F3dDocument<'a> {
                         Some(d) => Cow::Borrowed(&**d),
                         None => self.read_member(i)?,
                     };
-                    writer.add_file_with_method(&m.name, &data, Self::fusion_method(data.len() as u64))?;
+                    writer.add_file_with_method(&m.name, &data, method_of(data.len() as u64))?;
                 }
             }
         }
