@@ -50,6 +50,7 @@
 //!     sub_type: Default::default(),
 //!     dependencies: Vec::new(),
 //!     counter: 1,
+//!     counter2: None,
 //!     segments: vec![Segment::design()],
 //! });
 //! let types = vec![TypeEntry {

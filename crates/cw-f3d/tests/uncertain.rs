@@ -34,12 +34,13 @@ fn secondary_index_module_lists() {
 }
 
 /// Compare: a document with a second persisted segment (if any segment type besides `Design`
-/// is ever saved) and the folder name Fusion gives it.
+/// is ever saved) and the folder name Fusion gives it. Every 2707 sample stores every segment
+/// in a folder with the constant suffix `1`, whatever its index.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn segment_folder_naming() {
-    assert_eq!(segment_folder("Design", 0), "Design1");
-    assert_eq!(segment_folder("Browser", 1), "Browser2");
+    assert_eq!(segment_folder("Design"), "Design1");
+    assert_eq!(segment_folder("Browser"), "Browser1");
 }
 
 /// Compare: thumbnails of archives whose preview member names differ only in case

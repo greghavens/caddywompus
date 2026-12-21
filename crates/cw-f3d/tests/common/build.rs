@@ -122,6 +122,7 @@ pub fn sub_asset_manifest(modules: ModuleVersions) -> SubAssetManifest {
         sub_type: "".into(),
         dependencies: Vec::new(),
         counter: 13,
+        counter2: None,
         segments: vec![Segment::design()],
     }
 }

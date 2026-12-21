@@ -120,7 +120,7 @@ fn check_finds_manifest_mismatches() {
     assert!(
         doc.check()
             .iter()
-            .any(|i| i.rule == DocumentRule::Segments && i.detail.contains("Browser2"))
+            .any(|i| i.rule == DocumentRule::Segments && i.detail.contains("Browser1"))
     );
 }
 

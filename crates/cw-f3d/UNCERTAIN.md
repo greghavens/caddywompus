@@ -14,8 +14,10 @@ what to compare against Fusion.
    get no entry. Isolated in `schema::APPLICATION_MODULES`, `schema::CORE_MODULES` and
    `schema::base_section_type`; test `secondary_index_module_lists`.
 2. **Segment folder names.** The design segment (index 0, named `Design`) is stored in
-   `Design1`. The folder is taken to be the segment name followed by its index plus one; no
-   other segment occurs, so a separate counter cannot be ruled out. Isolated in
+   `Design1`. In all 221 documents of the 2707 corpus every segment — whatever its index
+   (3 to 26) — is stored in a folder whose suffix is the constant `1`, so the folder is taken
+   to be the segment name followed by that constant; a separate per-sub-asset counter that
+   always happens to be 1 cannot be ruled out. Isolated in
    `manifest::segment_folder`; test `segment_folder_naming`.
 3. **Case in preview member matching.** The thumbnail patterns are matched ignoring letter
    case, as the archive library Fusion uses likely does on Windows. All sample names match

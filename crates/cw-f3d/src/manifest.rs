@@ -19,12 +19,23 @@ pub const DOCUMENT_TYPE_DESCRIPTION: &str = "A Fusion Document";
 /// The constant stored after the build stamp of the document manifest and after the asset
 /// type of every sub-asset manifest (its meaning is not known).
 pub const FORMAT_CONSTANT: u32 = 14;
+/// The format constant of the documents written by Fusion build 2707 and later. The constant
+/// selects the manifest grammar: two words follow it in the document manifest and a second
+/// word follows the sub-asset manifest's counter (see [`Manifest::format_words`] and
+/// [`SubAssetManifest::counter2`]).
+pub const FORMAT_CONSTANT_2707: u32 = 20;
 /// Asset type id of a design sub-asset.
 pub const DESIGN_ASSET_TYPE: &str = "FusionAssetType";
 /// Base asset type stored in every sub-asset manifest.
 pub const BASE_ASSET_TYPE: &str = "Neutron3DAssetType";
 /// Segment type (and name) of the design segment.
 pub const DESIGN_SEGMENT: &str = "Design";
+/// Segment type of the design segment of a 2707 document; its name stays [`DESIGN_SEGMENT`].
+pub const DESIGN_SEGMENT_TYPE: &str = "FusionDesignSegmentType";
+/// Segment type (and name) of the ACT segment of a 2707 document.
+pub const ACT_SEGMENT: &str = "FusionACTSegmentType";
+/// Segment type (and name) of the browser segment of a 2707 document.
+pub const BROWSER_SEGMENT: &str = "FusionBrowserSegmentType";
 /// Suffix of the folder name of the active sub-asset.
 pub const ACTIVE_SUFFIX: &str = "[Active]";
 
@@ -52,8 +63,14 @@ pub struct Manifest {
     pub version_id: WideString,
     /// Build stamp of the saving application; the same value is in every design stream header.
     pub build_stamp: u32,
-    /// [`FORMAT_CONSTANT`].
+    /// [`FORMAT_CONSTANT`] or [`FORMAT_CONSTANT_2707`]; it selects the grammar of the rest of
+    /// the manifest.
     pub format_constant: u32,
+    /// The two words that follow the format constant in the 2707 grammar (`38` and
+    /// `0x2A4C0040` in every known 2707 document; meaning not known). The 2707 grammar always
+    /// stores them (`None` is written as two zeroes); the old grammar never does, and the
+    /// reader produces `None` for it.
+    pub format_words: Option<[u32; 2]>,
     /// Data version per module.
     pub modules: ModuleVersions,
     /// Version GUIDs of the document's history, oldest first.
@@ -68,6 +85,11 @@ pub struct Manifest {
     pub reserved: u32,
     /// The file name under which the document was first written to disk, when it was recorded.
     pub original_file_name: Option<WideString>,
+    /// A trailing wide string that the 2707 grammar stores after the file-name flag region
+    /// (`NA_EXPORT` in every known 2707 document, which were all written by the export path;
+    /// meaning not known). The 2707 grammar always stores it (`None` is written as an empty
+    /// string); the old grammar never does, and the reader produces `None` for it.
+    pub trailing_name: Option<WideString>,
 }
 
 impl Manifest {
@@ -91,6 +113,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant: FORMAT_CONSTANT,
+            format_words: None,
             modules,
             version_history: Vec::new(),
             flag: 0,
@@ -98,6 +121,7 @@ impl Manifest {
             asset_names,
             reserved: 0,
             original_file_name: None,
+            trailing_name: None,
         }
     }
 
@@ -105,8 +129,8 @@ impl Manifest {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (a
-    /// file-name flag other than 0 or 1).
+    /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
+    /// unsupported format constant or a file-name flag other than 0 or 1).
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, TOP);
         let container_version = r.narrow()?;
@@ -124,7 +148,21 @@ impl Manifest {
         let document_id = r.wide()?;
         let version_id = r.wide()?;
         let build_stamp = r.u32()?;
+        let const_at = r.pos();
         let format_constant = r.u32()?;
+        let format_words = match format_constant {
+            FORMAT_CONSTANT => None,
+            FORMAT_CONSTANT_2707 => Some([r.u32()?, r.u32()?]),
+            other => {
+                return Err(F3dError::invalid(
+                    TOP,
+                    Some(const_at),
+                    format!(
+                        "format constant {other} (expected {FORMAT_CONSTANT} or {FORMAT_CONSTANT_2707})"
+                    ),
+                ));
+            }
+        };
         let modules = ModuleVersions::read(&mut r)?;
         let n = r.count(4)?;
         let mut version_history = Vec::with_capacity(n);
@@ -151,6 +189,11 @@ impl Manifest {
                 ));
             }
         };
+        let trailing_name = if format_words.is_some() {
+            Some(r.wide()?)
+        } else {
+            None
+        };
         r.finish()?;
         Ok(Self {
             container_version,
@@ -162,6 +205,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant,
+            format_words,
             modules,
             version_history,
             flag,
@@ -169,6 +213,7 @@ impl Manifest {
             asset_names,
             reserved,
             original_file_name,
+            trailing_name,
         })
     }
 
@@ -187,6 +232,13 @@ impl Manifest {
         put_wide(out, &self.version_id, TOP)?;
         put_u32(out, self.build_stamp);
         put_u32(out, self.format_constant);
+        if self.format_constant == FORMAT_CONSTANT_2707 {
+            // The 2707 grammar always stores the two words; a missing value is stored as
+            // two zeroes (no real document is known without them).
+            let [w0, w1] = self.format_words.unwrap_or([0, 0]);
+            put_u32(out, w0);
+            put_u32(out, w1);
+        }
         self.modules.write(out, TOP)?;
         put_count(out, self.version_history.len(), TOP)?;
         for v in &self.version_history {
@@ -204,6 +256,15 @@ impl Manifest {
             Some(name) => {
                 out.push(0);
                 put_wide(out, name, TOP)?;
+            }
+        }
+        if self.format_constant == FORMAT_CONSTANT_2707 {
+            // The 2707 grammar always stores the trailing name after the flag region; a
+            // missing value is stored as an empty string (no real document is known without
+            // one).
+            match &self.trailing_name {
+                Some(name) => put_wide(out, name, TOP)?,
+                None => put_wide(out, &WideString::default(), TOP)?,
             }
         }
         Ok(())
@@ -279,38 +340,54 @@ pub struct Dependency {
 pub struct Segment {
     /// Segment index (0 for the design segment).
     pub index: u32,
-    /// Segment type ([`DESIGN_SEGMENT`]).
-    pub segment_type: NarrowString,
-    /// Segment name ([`DESIGN_SEGMENT`]).
+    /// Segment name ([`DESIGN_SEGMENT`] for the design segment; the folder name is this
+    /// string with a constant `1` suffix, see [`segment_folder`]).
     pub name: NarrowString,
+    /// Segment type (equal to [`Self::name`] except for the design segment of a 2707
+    /// document, whose type is [`DESIGN_SEGMENT_TYPE`]).
+    pub segment_type: NarrowString,
 }
 
 impl Segment {
-    /// The design segment: index 0, type and name [`DESIGN_SEGMENT`].
+    /// The design segment of an old-format document: index 0, type and name
+    /// [`DESIGN_SEGMENT`].
     #[must_use]
     pub fn design() -> Self {
         Self {
             index: 0,
-            segment_type: DESIGN_SEGMENT.into(),
             name: DESIGN_SEGMENT.into(),
+            segment_type: DESIGN_SEGMENT.into(),
+        }
+    }
+
+    /// The design segment of a 2707 document: index 0, name [`DESIGN_SEGMENT`], type
+    /// [`DESIGN_SEGMENT_TYPE`].
+    #[must_use]
+    pub fn design_2707() -> Self {
+        Self {
+            index: 0,
+            name: DESIGN_SEGMENT.into(),
+            segment_type: DESIGN_SEGMENT_TYPE.into(),
         }
     }
 
     /// Name of the folder that holds this segment's streams (see [`segment_folder`]).
     #[must_use]
     pub fn folder(&self) -> String {
-        segment_folder(&self.name.to_string(), self.index)
+        segment_folder(&self.name.to_string())
     }
 }
 
-/// Name of the folder that holds the streams of segment number `index` called `name`: the
-/// name followed by `index + 1` (`Design1` for the design segment).
+/// Name of the folder that holds the streams of the segment called `name`: the name followed
+/// by the constant suffix `1` (`Design1` for the design segment).
 ///
-/// Only the design segment has been seen; that the number is the index plus one, rather than
-/// a separate counter, is not confirmed.
+/// Every segment of every known 2707 sample is stored in a folder with the suffix `1`,
+/// whatever its index (the ACT segment's index ranges from 3 to 26 over the corpus); whether
+/// the suffix is a constant or a separate per-sub-asset counter is not confirmed (see
+/// `UNCERTAIN.md` item 2).
 #[must_use]
-pub fn segment_folder(name: &str, index: u32) -> String {
-    format!("{name}{}", u64::from(index) + 1)
+pub fn segment_folder(name: &str) -> String {
+    format!("{name}1")
 }
 
 /// A sub-asset manifest: asset identity, type, module versions, dependencies and segments.
@@ -336,8 +413,15 @@ pub struct SubAssetManifest {
     pub sub_type: NarrowString,
     /// Assets this one depends on.
     pub dependencies: Vec<Dependency>,
-    /// A counter (meaning not known).
+    /// A counter (meaning not known): the first of the two words that follow the dependency
+    /// list (`0` in every known 2707 document, where the second word carries the value the
+    /// old format stored here alone).
     pub counter: u32,
+    /// The second word that follows the dependency list in the 2707 grammar (the value the
+    /// old format stored here alone; meaning not known). The 2707 grammar always stores it
+    /// (`None` is written as a zero); the old grammar never does, and the reader produces
+    /// `None` for it.
+    pub counter2: Option<u32>,
     /// The segments, each stored in its own folder (see [`Segment::folder`]).
     pub segments: Vec<Segment>,
 }
@@ -347,14 +431,25 @@ impl SubAssetManifest {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`] or [`F3dError::TrailingData`].
+    /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
+    /// unsupported format constant).
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, SUB);
         let name = r.wide()?;
         let asset_id = r.wide()?;
         let version_id = r.wide()?;
         let asset_type = r.narrow()?;
+        let sub_at = r.pos();
         let format_constant = r.u32()?;
+        if format_constant != FORMAT_CONSTANT && format_constant != FORMAT_CONSTANT_2707 {
+            return Err(F3dError::invalid(
+                SUB,
+                Some(sub_at),
+                format!(
+                    "format constant {format_constant} (expected {FORMAT_CONSTANT} or {FORMAT_CONSTANT_2707})"
+                ),
+            ));
+        }
         let modules = ModuleVersions::read(&mut r)?;
         let base_asset_type = r.narrow()?;
         let flag = r.u8()?;
@@ -371,13 +466,18 @@ impl SubAssetManifest {
             });
         }
         let counter = r.u32()?;
+        let counter2 = if format_constant == FORMAT_CONSTANT_2707 {
+            Some(r.u32()?)
+        } else {
+            None
+        };
         let n = r.count(12)?;
         let mut segments = Vec::with_capacity(n);
         for _ in 0..n {
             segments.push(Segment {
                 index: r.u32()?,
-                segment_type: r.narrow()?,
                 name: r.narrow()?,
+                segment_type: r.narrow()?,
             });
         }
         r.finish()?;
@@ -393,6 +493,7 @@ impl SubAssetManifest {
             sub_type,
             dependencies,
             counter,
+            counter2,
             segments,
         })
     }
@@ -421,11 +522,16 @@ impl SubAssetManifest {
             put_u32(out, d.value);
         }
         put_u32(out, self.counter);
+        if self.format_constant == FORMAT_CONSTANT_2707 {
+            // The 2707 grammar always stores the second word; a missing value is stored as
+            // a zero (no real document is known without one).
+            put_u32(out, self.counter2.unwrap_or(0));
+        }
         put_count(out, self.segments.len(), SUB)?;
         for s in &self.segments {
             put_u32(out, s.index);
-            put_narrow(out, &s.segment_type, SUB)?;
             put_narrow(out, &s.name, SUB)?;
+            put_narrow(out, &s.segment_type, SUB)?;
         }
         Ok(())
     }
@@ -519,11 +625,117 @@ mod tests {
                 value: 3,
             }],
             counter: 3,
+            counter2: None,
             segments: vec![Segment::design()],
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
         assert_eq!(m.segments[0].folder(), "Design1");
         assert!(SubAssetManifest::parse(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn manifest_2707_round_trips() {
+        let mut m = sample_manifest();
+        m.format_constant = FORMAT_CONSTANT_2707;
+        m.format_words = Some([38, 0x2A4C_0040]);
+        m.trailing_name = Some("NA_EXPORT".into());
+        let bytes = m.to_vec().unwrap();
+        // The two words follow the format constant at 0x10C.
+        assert_eq!(&bytes[0x10C..0x110], &FORMAT_CONSTANT_2707.to_le_bytes());
+        assert_eq!(&bytes[0x110..0x114], &38u32.to_le_bytes());
+        assert_eq!(&bytes[0x114..0x118], &0x2A4C_0040u32.to_le_bytes());
+        // The trailing name ends the file even though the file-name flag is 1.
+        let mut want = Vec::new();
+        want.extend_from_slice(&9u32.to_le_bytes());
+        for u in "NA_EXPORT".encode_utf16() {
+            want.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(&bytes[bytes.len() - 22..], want.as_slice());
+        assert_eq!(Manifest::parse(&bytes).unwrap(), m);
+        // The flag byte still precedes the optional original file name.
+        m.original_file_name = Some("FlatHex_saved.f3d".into());
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(Manifest::parse(&bytes).unwrap(), m);
+    }
+
+    #[test]
+    fn sub_manifest_2707_round_trips() {
+        let m = SubAssetManifest {
+            name: "FusionAssetName".into(),
+            asset_id: "e96ae757-a8f2-4ffe-a6d7-221e9b3491dc".into(),
+            version_id: "53dc527a-7205-4c58-aa88-31c6ef34f14d".into(),
+            asset_type: DESIGN_ASSET_TYPE.into(),
+            format_constant: FORMAT_CONSTANT_2707,
+            modules: ModuleVersions::default(),
+            base_asset_type: BASE_ASSET_TYPE.into(),
+            flag: 0,
+            sub_type: NarrowString::default(),
+            dependencies: Vec::new(),
+            counter: 0,
+            counter2: Some(17),
+            segments: vec![
+                Segment::design_2707(),
+                Segment {
+                    index: 13,
+                    name: ACT_SEGMENT.into(),
+                    segment_type: ACT_SEGMENT.into(),
+                },
+                Segment {
+                    index: 14,
+                    name: BROWSER_SEGMENT.into(),
+                    segment_type: BROWSER_SEGMENT.into(),
+                },
+            ],
+        };
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
+        let folders: Vec<String> = m.segments.iter().map(|s| s.folder()).collect();
+        assert_eq!(
+            folders,
+            [
+                "Design1",
+                "FusionACTSegmentType1",
+                "FusionBrowserSegmentType1"
+            ]
+        );
+        // The design segment's name and type differ in the 2707 grammar.
+        assert_eq!(m.segments[0].name.as_str(), Some(DESIGN_SEGMENT));
+        assert_eq!(
+            m.segments[0].segment_type.as_str(),
+            Some(DESIGN_SEGMENT_TYPE)
+        );
+    }
+
+    #[test]
+    fn unknown_format_constants_are_rejected() {
+        let mut m = sample_manifest();
+        m.format_constant = 15;
+        assert!(matches!(
+            Manifest::parse(&m.to_vec().unwrap()),
+            Err(F3dError::Invalid { .. })
+        ));
+        let mut s = SubAssetManifest {
+            name: "a".into(),
+            asset_id: "b".into(),
+            version_id: "c".into(),
+            asset_type: DESIGN_ASSET_TYPE.into(),
+            format_constant: 15,
+            modules: ModuleVersions::default(),
+            base_asset_type: BASE_ASSET_TYPE.into(),
+            flag: 0,
+            sub_type: NarrowString::default(),
+            dependencies: Vec::new(),
+            counter: 1,
+            counter2: None,
+            segments: Vec::new(),
+        };
+        assert!(matches!(
+            SubAssetManifest::parse(&s.to_vec().unwrap()),
+            Err(F3dError::Invalid { .. })
+        ));
+        s.format_constant = FORMAT_CONSTANT_2707;
+        s.counter2 = Some(2);
+        assert!(SubAssetManifest::parse(&s.to_vec().unwrap()).is_ok());
     }
 }

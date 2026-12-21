@@ -1210,7 +1210,7 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     ///
     /// As [`Self::design_in`].
     pub fn design(&self) -> Result<&'d Design<'a>> {
-        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT, 0))
+        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT))
     }
 
     /// The blob parts, in archive order.
