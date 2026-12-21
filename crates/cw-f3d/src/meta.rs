@@ -1,7 +1,7 @@
 //! `MetaStream.dat`: the header, type table, root list, object indexes and next-id trailer of
 //! one design segment.
 //!
-//! Layout:
+//! Old layout:
 //!
 //! 1. header ([`MetaHeader`]);
 //! 2. type table: `u32` count, then per type its id, parent id, schema version, owning module
@@ -12,11 +12,17 @@
 //! 5. secondary index: same form; for some objects, the offset of the embedded base section
 //!    inside their record (see [`crate::schema`]);
 //! 6. trailer: the next object id to allocate.
+//!
+//! The 2707 layout is the same except for the header, whose first constant is 8 instead of 4
+//! and which carries two extra words after it plus a module word, a segment-number word and a
+//! zero word after the segment type, and a trailer table after the next object id
+//! ([`MetaTrailer`]). The header constant selects the grammar; see [`HEADER_CONSTANT_A`].
 
 use std::collections::HashMap;
 
 use crate::codec::{
-    NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64, put_wide,
+    ModuleVersion, NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64,
+    put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -24,9 +30,13 @@ const META: &str = "MetaStream.dat";
 
 /// The nil GUID stored as the segment GUID of every design stream.
 pub const NIL_GUID: &str = "00000000-0000-0000-0000-000000000000";
-/// First header constant (4 in every known stream; meaning not known).
+/// First header constant of the old grammar (4 in every known old stream; meaning not known).
 pub const HEADER_CONSTANT_A: u32 = 4;
-/// Second header constant (1 in every known stream; meaning not known).
+/// First header constant of the 2707 grammar (8 in every known 2707 stream; meaning not
+/// known). It selects the grammar of the rest of the stream.
+pub const HEADER_CONSTANT_A_2707: u32 = 8;
+/// Second header constant (1 in every known old stream; meaning not known). The 2707 grammar
+/// does not store it.
 pub const HEADER_CONSTANT_B: u32 = 1;
 /// Type id of the root of the type hierarchy, the base entity type.
 pub const BASE_ENTITY_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
@@ -34,28 +44,46 @@ pub const BASE_ENTITY_TYPE: &str = "98542EB9-A4F2-4137-A808-DBB5B3CD6159";
 /// The header of `MetaStream.dat`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MetaHeader {
-    /// Segment name (`Design`).
+    /// Segment name (`Design` for the design segment).
     pub segment_name: NarrowString,
-    /// Reserved word after the name (0).
+    /// Reserved word after the name (0 in the old grammar; the segment index in the 2707
+    /// grammar).
     pub reserved_a: u32,
     /// Segment GUID ([`NIL_GUID`] in every known stream).
     pub segment_guid: WideString,
     /// Build stamp of the saving application (same as the document manifest's).
     pub build_stamp: u32,
-    /// [`HEADER_CONSTANT_A`].
+    /// [`HEADER_CONSTANT_A`] (old grammar) or [`HEADER_CONSTANT_A_2707`] (2707 grammar); it
+    /// selects the grammar of the rest of the stream.
     pub constant_a: u32,
-    /// Segment type (`Design`).
+    /// The two words that follow the first constant in the 2707 grammar (`38` and
+    /// `0x2A4C0040` in every known 2707 stream; meaning not known). The 2707 grammar always
+    /// stores them; the old grammar never does, and the reader produces `None` for it.
+    pub format_words: Option<[u32; 2]>,
+    /// Segment type (`Design` in the old grammar; `FusionDesignSegmentType` and the other
+    /// 2707 segment types in the 2707 grammar).
     pub segment_type: NarrowString,
-    /// Reserved word (0).
+    /// The module word that follows the segment type in the 2707 grammar (`Fusion` in every
+    /// known 2707 stream; meaning not known). The 2707 grammar always stores it; the old
+    /// grammar never does, and the reader produces `None` for it.
+    pub module: Option<NarrowString>,
+    /// The word that follows the module in the 2707 grammar (1 for the design segment, 5 for
+    /// the ACT segment, 6 for the browser segment; meaning not known). The 2707 grammar always
+    /// stores it; the old grammar never does, and the reader produces `None` for it.
+    pub segment_number: Option<u32>,
+    /// Reserved word (0). The old grammar stores it after the segment type; the 2707 grammar
+    /// does not, and the reader produces 0 for it.
     pub reserved_b: u32,
-    /// [`HEADER_CONSTANT_B`].
+    /// [`HEADER_CONSTANT_B`]. The old grammar stores it after [`Self::reserved_b`]; the 2707
+    /// grammar does not, and the reader produces 0 for it.
     pub constant_b: u32,
-    /// Reserved word (0).
+    /// Reserved word (0). The old grammar stores it last; the 2707 grammar stores its trailing
+    /// zero word here.
     pub reserved_c: u32,
 }
 
 impl MetaHeader {
-    /// The header of a design segment written with `build_stamp`.
+    /// The header of a design segment written with `build_stamp` in the old grammar.
     #[must_use]
     pub fn design(build_stamp: u32) -> Self {
         Self {
@@ -64,9 +92,33 @@ impl MetaHeader {
             segment_guid: NIL_GUID.into(),
             build_stamp,
             constant_a: HEADER_CONSTANT_A,
+            format_words: None,
             segment_type: crate::manifest::DESIGN_SEGMENT.into(),
+            module: None,
+            segment_number: None,
             reserved_b: 0,
             constant_b: HEADER_CONSTANT_B,
+            reserved_c: 0,
+        }
+    }
+
+    /// The header of a design segment written with `build_stamp` in the 2707 grammar: name
+    /// [`crate::manifest::DESIGN_SEGMENT`], type [`crate::manifest::DESIGN_SEGMENT_TYPE`],
+    /// module `Fusion` and segment number 1, as in the decoded 2707 samples.
+    #[must_use]
+    pub fn design_2707(build_stamp: u32) -> Self {
+        Self {
+            segment_name: crate::manifest::DESIGN_SEGMENT.into(),
+            reserved_a: 0,
+            segment_guid: NIL_GUID.into(),
+            build_stamp,
+            constant_a: HEADER_CONSTANT_A_2707,
+            format_words: Some([38, 0x2A4C_0040]),
+            segment_type: crate::manifest::DESIGN_SEGMENT_TYPE.into(),
+            module: Some("Fusion".into()),
+            segment_number: Some(1),
+            reserved_b: 0,
+            constant_b: 0,
             reserved_c: 0,
         }
     }
@@ -96,6 +148,17 @@ pub struct IndexEntry {
     pub offset: u64,
 }
 
+/// The trailer table the 2707 grammar stores after the next object id. The old grammar ends
+/// the stream at the next object id.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MetaTrailer {
+    /// The leading word (`0` in every known 2707 stream; meaning not known).
+    pub leading: u32,
+    /// The module versions this segment records, in stored order (`Application`, `Server` and
+    /// possibly others; how they relate to the document's module table is not known).
+    pub modules: Vec<ModuleVersion>,
+}
+
 /// A parsed `MetaStream.dat`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MetaStream {
@@ -112,6 +175,10 @@ pub struct MetaStream {
     pub secondary: Vec<IndexEntry>,
     /// The id the writer would allocate next.
     pub next_object_id: u64,
+    /// The trailer table of the 2707 grammar. The 2707 grammar always stores it (a missing
+    /// one is written as an empty table); the old grammar never does, and the reader produces
+    /// `None` for it.
+    pub trailer: Option<MetaTrailer>,
 }
 
 fn read_index(r: &mut Reader<'_>) -> Result<Vec<IndexEntry>> {
@@ -141,19 +208,66 @@ impl MetaStream {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`] or [`F3dError::TrailingData`].
+    /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
+    /// unsupported header constant).
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, META);
+        let segment_name = r.narrow()?;
+        let reserved_a = r.u32()?;
+        let segment_guid = r.wide()?;
+        let build_stamp = r.u32()?;
+        let const_at = r.pos();
+        let constant_a = r.u32()?;
+        // The header constant selects the grammar of the rest of the stream.
+        let (format_words, segment_type, module, segment_number, reserved_b, constant_b, reserved_c) =
+            match constant_a {
+                HEADER_CONSTANT_A => {
+                    let segment_type = r.narrow()?;
+                    let reserved_b = r.u32()?;
+                    let constant_b = r.u32()?;
+                    let reserved_c = r.u32()?;
+                    (None, segment_type, None, None, reserved_b, constant_b, reserved_c)
+                }
+                HEADER_CONSTANT_A_2707 => {
+                    let w0 = r.u32()?;
+                    let w1 = r.u32()?;
+                    let segment_type = r.narrow()?;
+                    let module = r.narrow()?;
+                    let segment_number = r.u32()?;
+                    let reserved_c = r.u32()?;
+                    (
+                        Some([w0, w1]),
+                        segment_type,
+                        Some(module),
+                        Some(segment_number),
+                        0,
+                        0,
+                        reserved_c,
+                    )
+                }
+                other => {
+                    return Err(F3dError::invalid(
+                        META,
+                        Some(const_at),
+                        format!(
+                            "header constant {other} (expected {HEADER_CONSTANT_A} or {HEADER_CONSTANT_A_2707})"
+                        ),
+                    ));
+                }
+            };
         let header = MetaHeader {
-            segment_name: r.narrow()?,
-            reserved_a: r.u32()?,
-            segment_guid: r.wide()?,
-            build_stamp: r.u32()?,
-            constant_a: r.u32()?,
-            segment_type: r.narrow()?,
-            reserved_b: r.u32()?,
-            constant_b: r.u32()?,
-            reserved_c: r.u32()?,
+            segment_name,
+            reserved_a,
+            segment_guid,
+            build_stamp,
+            constant_a,
+            format_words,
+            segment_type,
+            module,
+            segment_number,
+            reserved_b,
+            constant_b,
+            reserved_c,
         };
         let n = r.count(20)?;
         let mut types = Vec::with_capacity(n);
@@ -183,6 +297,22 @@ impl MetaStream {
         let primary = read_index(&mut r)?;
         let secondary = read_index(&mut r)?;
         let next_object_id = r.u64()?;
+        // The 2707 grammar stores a trailer table after the next object id; the old grammar
+        // ends the stream there.
+        let trailer = if constant_a == HEADER_CONSTANT_A_2707 {
+            let leading = r.u32()?;
+            let n = r.count(8)?;
+            let mut modules = Vec::with_capacity(n);
+            for _ in 0..n {
+                modules.push(ModuleVersion {
+                    module: r.narrow()?,
+                    version: r.u32()?,
+                });
+            }
+            Some(MetaTrailer { leading, modules })
+        } else {
+            None
+        };
         r.finish()?;
         Ok(Self {
             header,
@@ -191,6 +321,7 @@ impl MetaStream {
             primary,
             secondary,
             next_object_id,
+            trailer,
         })
     }
 
@@ -201,7 +332,13 @@ impl MetaStream {
         let header = h.segment_name.encoded_len()
             + h.segment_guid.encoded_len()
             + h.segment_type.encoded_len()
-            + 4 * 6;
+            + 4 * 6
+            + match h.constant_a {
+                // The 2707 grammar stores seven words (the extra two after the first constant
+                // and the segment number, less the two old reserved words) plus the module.
+                HEADER_CONSTANT_A_2707 => 4 + h.module.as_ref().map_or(0, |m| m.encoded_len()),
+                _ => 0,
+            };
         let types: usize = self
             .types
             .iter()
@@ -213,6 +350,15 @@ impl MetaStream {
                     + 8 * t.objects.len()
             })
             .sum();
+        let trailer = match &self.trailer {
+            Some(t) if h.constant_a == HEADER_CONSTANT_A_2707 => {
+                8 + t.modules.iter().map(|m| m.module.encoded_len() + 4).sum::<usize>()
+            }
+            // The 2707 grammar always stores the table; a missing one is written as an empty
+            // table.
+            None if h.constant_a == HEADER_CONSTANT_A_2707 => 8,
+            _ => 0,
+        };
         header
             + 4
             + types
@@ -223,6 +369,7 @@ impl MetaStream {
             + 4
             + 16 * self.secondary.len()
             + 8
+            + trailer
     }
 
     /// Append the encoded stream to `out`.
@@ -238,10 +385,26 @@ impl MetaStream {
         put_wide(out, &h.segment_guid, META)?;
         put_u32(out, h.build_stamp);
         put_u32(out, h.constant_a);
-        put_narrow(out, &h.segment_type, META)?;
-        put_u32(out, h.reserved_b);
-        put_u32(out, h.constant_b);
-        put_u32(out, h.reserved_c);
+        if h.constant_a == HEADER_CONSTANT_A_2707 {
+            // The 2707 grammar always stores the two words, the module and the segment
+            // number; missing values are stored as zeroes or an empty string (no real stream
+            // is known without them).
+            let [w0, w1] = h.format_words.unwrap_or([0, 0]);
+            put_u32(out, w0);
+            put_u32(out, w1);
+            put_narrow(out, &h.segment_type, META)?;
+            match &h.module {
+                Some(m) => put_narrow(out, m, META)?,
+                None => put_narrow(out, &NarrowString::default(), META)?,
+            }
+            put_u32(out, h.segment_number.unwrap_or(0));
+            put_u32(out, h.reserved_c);
+        } else {
+            put_narrow(out, &h.segment_type, META)?;
+            put_u32(out, h.reserved_b);
+            put_u32(out, h.constant_b);
+            put_u32(out, h.reserved_c);
+        }
         put_count(out, self.types.len(), META)?;
         for t in &self.types {
             put_narrow(out, &t.id, META)?;
@@ -260,6 +423,24 @@ impl MetaStream {
         write_index(out, &self.primary)?;
         write_index(out, &self.secondary)?;
         put_u64(out, self.next_object_id);
+        if h.constant_a == HEADER_CONSTANT_A_2707 {
+            // The 2707 grammar always stores the trailer table; a missing one is stored as an
+            // empty table (no real stream is known without one).
+            match &self.trailer {
+                Some(t) => {
+                    put_u32(out, t.leading);
+                    put_count(out, t.modules.len(), META)?;
+                    for m in &t.modules {
+                        put_narrow(out, &m.module, META)?;
+                        put_u32(out, m.version);
+                    }
+                }
+                None => {
+                    put_u32(out, 0);
+                    put_count(out, 0, META)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -488,7 +669,72 @@ mod tests {
             ],
             secondary: vec![IndexEntry { id: 0, offset: 20 }],
             next_object_id: 6,
+            trailer: None,
         }
+    }
+
+    fn sample_2707() -> MetaStream {
+        let mut m = sample();
+        m.header = MetaHeader::design_2707(1234);
+        m.trailer = Some(MetaTrailer {
+            leading: 0,
+            modules: vec![
+                ModuleVersion {
+                    module: "Application".into(),
+                    version: 10,
+                },
+                ModuleVersion {
+                    module: "Server".into(),
+                    version: 7,
+                },
+                ModuleVersion {
+                    module: "VolField".into(),
+                    version: 7,
+                },
+            ],
+        });
+        m
+    }
+
+    #[test]
+    fn round_trip_2707_header_and_trailer() {
+        let m = sample_2707();
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(bytes.len(), m.encoded_len());
+        assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
+        // Build stamp at 0x5A, constant 8 at 0x5E, the two words after it; the header ends at
+        // 0x97 (name, word, GUID, stamp, three words, segment type, module, two words).
+        assert_eq!(&bytes[0x5A..0x5E], &1234u32.to_le_bytes());
+        assert_eq!(&bytes[0x5E..0x62], &HEADER_CONSTANT_A_2707.to_le_bytes());
+        assert_eq!(&bytes[0x62..0x66], &38u32.to_le_bytes());
+        assert_eq!(&bytes[0x66..0x6A], &0x2A4C_0040u32.to_le_bytes());
+        assert_eq!(&bytes[0x6A..0x6E], &23u32.to_le_bytes()); // len("FusionDesignSegmentType")
+        assert_eq!(&bytes[0x85..0x89], &6u32.to_le_bytes()); // len("Fusion")
+        assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // segment number
+        // The trailer table follows the next object id and ends the stream: leading word,
+        // entry count, then (module, version) pairs.
+        let t = m.encoded_len() - 57;
+        assert_eq!(&bytes[t..t + 4], &0u32.to_le_bytes());
+        assert_eq!(&bytes[t + 4..t + 8], &3u32.to_le_bytes());
+    }
+
+    #[test]
+    fn unknown_header_constants_are_rejected() {
+        let mut m = sample_2707();
+        m.header.constant_a = 5;
+        assert!(matches!(
+            MetaStream::parse(&m.to_vec().unwrap()),
+            Err(F3dError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn meta_2707_without_trailer_is_rejected() {
+        let mut m = sample_2707();
+        m.trailer = None;
+        let bytes = m.to_vec().unwrap();
+        // The writer stores an empty table; a stream with none is truncated.
+        assert!(MetaStream::parse(&bytes[..bytes.len() - 8]).is_err());
     }
 
     #[test]

@@ -451,6 +451,9 @@ impl<'a> Design<'a> {
             primary,
             secondary,
             next_object_id,
+            // The 2707 grammar stores a trailer table; set it via [`Design::meta_mut`] when
+            // building with a 2707 header.
+            trailer: None,
         };
         Design::from_parts(meta, Cow::Owned(bulk))
     }
@@ -459,6 +462,13 @@ impl<'a> Design<'a> {
     #[must_use]
     pub const fn meta(&self) -> &MetaStream {
         &self.meta
+    }
+
+    /// The parsed `MetaStream.dat`, mutably. Changes to the type table are not reflected in
+    /// [`Self::hierarchy`] until the design is rebuilt.
+    #[must_use]
+    pub const fn meta_mut(&mut self) -> &mut MetaStream {
+        &mut self.meta
     }
 
     /// The `BulkStream.dat` bytes.

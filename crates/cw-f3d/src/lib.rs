@@ -96,6 +96,6 @@ pub use design::{BaseSection, Design, Issue, Record, RecordData, RecordHeader, R
 pub use document::{BlobPart, DocumentIssue, DocumentRule, F3dDocument, SaveOptions, SubAsset};
 pub use error::{F3dError, Result};
 pub use manifest::{Dependency, Manifest, Segment, SubAssetManifest};
-pub use meta::{IndexEntry, MetaHeader, MetaStream, TypeEntry, TypeHierarchy};
+pub use meta::{IndexEntry, MetaHeader, MetaStream, MetaTrailer, TypeEntry, TypeHierarchy};
 pub use preview::{Png, PreviewPatterns, PreviewSize};
 pub use properties::{ComponentReference, ComponentReferenceData, Properties};
