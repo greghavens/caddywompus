@@ -1,0 +1,542 @@
+//! Unit tests of NURBS curves with exact golden values.
+
+mod common;
+
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+use common::{dist, p2, p3, reference_point};
+use cw_math::eval::{CurveEvaluator, EvalError};
+use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_nurbs::{NurbsCurve2, NurbsCurve3, NurbsError, convert};
+
+fn bezier2() -> NurbsCurve2 {
+    NurbsCurve2::create_non_rational(
+        &[p2(0.0, 0.0), p2(1.0, 2.0), p2(2.0, 0.0)],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        false,
+    )
+    .unwrap()
+}
+
+fn quarter_circle() -> NurbsCurve2 {
+    NurbsCurve2::create_rational(
+        &[p2(1.0, 0.0), p2(1.0, 1.0), p2(0.0, 1.0)],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[1.0, FRAC_1_SQRT_2, 1.0],
+        false,
+    )
+    .unwrap()
+}
+
+/// Piegl & Tiller's example curve: degree 2, knots {0,0,0,1,2,3,4,4,5,5,5}.
+fn example_curve() -> NurbsCurve3 {
+    let pts: Vec<Point3> = (0..8)
+        .map(|i| p3(i as f64, ((i * 7) % 5) as f64, (i % 3) as f64))
+        .collect();
+    NurbsCurve3::create_non_rational(
+        &pts,
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 5.0, 5.0, 5.0],
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn bezier_golden_values() {
+    let c = bezier2();
+    let d = c.evaluate(0.5, 3).unwrap();
+    assert_eq!(d.point, p2(1.0, 1.0));
+    assert_eq!(d.d1, Vector2::new(2.0, 0.0));
+    assert_eq!(d.d2, Vector2::new(0.0, -8.0));
+    assert_eq!(d.d3, Vector2::ZERO);
+    assert_eq!(c.point_at(0.0).unwrap(), p2(0.0, 0.0));
+    assert_eq!(c.point_at(1.0).unwrap(), p2(2.0, 0.0));
+    assert_eq!(c.first_derivative(0.0).unwrap(), Vector2::new(2.0, 4.0));
+    assert_eq!(c.parameter_extents(), Some((0.0, 1.0)));
+}
+
+#[test]
+fn rational_quarter_circle() {
+    let c = quarter_circle();
+    let p = c.point_at(0.5).unwrap();
+    assert!((p.x - FRAC_1_SQRT_2).abs() < 1e-15 && (p.y - FRAC_1_SQRT_2).abs() < 1e-15);
+    // C'(0) = 2 (w1 / w0) (P1 − P0).
+    let d = c.first_derivative(0.0).unwrap();
+    assert!((d.x).abs() < 1e-15 && (d.y - 2.0 * FRAC_1_SQRT_2).abs() < 1e-15);
+    for i in 0..=20 {
+        let t = i as f64 / 20.0;
+        let p = c.point_at(t).unwrap();
+        assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-15);
+        let (_, k) = c.curvature(t).unwrap();
+        assert!((k - 1.0).abs() < 1e-12, "curvature {k}");
+    }
+    let len = c.length_between(0.0, 1.0).unwrap();
+    assert!((len - PI / 2.0).abs() < 1e-12, "{len}");
+}
+
+#[test]
+fn rational_derivatives_match_finite_differences() {
+    let c = convert::elliptical_arc(
+        p3(1.0, 2.0, 3.0),
+        Vector3::X,
+        Vector3::Y,
+        3.0,
+        1.5,
+        0.2,
+        5.0,
+    )
+    .unwrap();
+    let h = 1e-5;
+    for i in 1..20 {
+        let t = i as f64 / 20.0;
+        let d = c.evaluate(t, 3).unwrap();
+        let a = c.evaluate(t - h, 2).unwrap();
+        let b = c.evaluate(t + h, 2).unwrap();
+        let fd1 = (b.point - a.point) / (2.0 * h);
+        let fd2 = (b.d1 - a.d1) / (2.0 * h);
+        let fd3 = (b.d2 - a.d2) / (2.0 * h);
+        assert!((d.d1 - fd1).length() < 1e-6 * d.d1.length().max(1.0));
+        assert!((d.d2 - fd2).length() < 1e-5 * d.d2.length().max(1.0));
+        assert!((d.d3 - fd3).length() < 1e-4 * d.d3.length().max(1.0));
+    }
+}
+
+#[test]
+fn evaluation_matches_reference() {
+    let c = example_curve();
+    for i in 0..=50 {
+        let t = 5.0 * i as f64 / 50.0;
+        assert!(dist(c.point_at(t).unwrap(), reference_point(&c, t)) < 1e-12);
+    }
+}
+
+#[test]
+fn validation_errors() {
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)];
+    let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let e = |r: Result<NurbsCurve3, NurbsError>| r.unwrap_err();
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts[..1], 1, &[0.0, 0.0, 1.0], false)),
+        NurbsError::InvalidArgument("controlPoints")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&[p3(f64::NAN, 0.0, 0.0), pts[1]], 1, &[0.0, 0.0, 1.0, 1.0], false)),
+        NurbsError::InvalidArgument("controlPoints")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts, 0, &k, false)),
+        NurbsError::InvalidArgument("degree")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts, 3, &k, false)),
+        NurbsError::InvalidArgument("degree")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts, 26, &k, false)),
+        NurbsError::InvalidArgument("degree")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts, 2, &k[..5], false)),
+        NurbsError::InvalidArgument("knots")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 0.0, 0.0, 1.0, 0.5, 1.0], false)),
+        NurbsError::InvalidArgument("knots")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, 1.0], false)),
+        NurbsError::InvalidArgument("weights")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, 0.0, 1.0], false)),
+        NurbsError::InvalidArgument("weights")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, -1.0, 1.0], false)),
+        NurbsError::InvalidArgument("weights")
+    );
+    // Check order: control points before degree before knots before weights.
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts[..1], 0, &[], &[], false)),
+        NurbsError::InvalidArgument("controlPoints")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts, 0, &[], &[], false)),
+        NurbsError::InvalidArgument("degree")
+    );
+    assert_eq!(
+        e(NurbsCurve3::create_rational(&pts, 2, &[], &[], false)),
+        NurbsError::InvalidArgument("knots")
+    );
+}
+
+#[test]
+fn data_round_trip_and_set() {
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.1, 0.0), p3(2.0, 1.0, 0.3)];
+    let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let mut c = NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, 0.5, 2.0], false).unwrap();
+    let d = c.get_data();
+    assert_eq!(d.control_points, pts);
+    assert_eq!(d.degree, 2);
+    assert_eq!(d.knots, k);
+    assert!(d.is_rational);
+    assert_eq!(d.weights, vec![1.0, 0.5, 2.0]);
+    assert!(!d.is_periodic);
+    assert_eq!(c.control_point_count(), 3);
+    assert_eq!(c.knot_count(), 6);
+
+    // A failed set leaves the curve unchanged.
+    let before = c.clone();
+    assert!(c.set(&pts, 5, &k, false, &[], false).is_err());
+    assert_eq!(c, before);
+    c.set(&pts, 2, &k, false, &[9.0], false).unwrap();
+    assert!(!c.is_rational());
+    assert!(c.get_data().weights.is_empty());
+    assert_eq!(c.weights(), None);
+}
+
+#[test]
+fn out_of_range_and_non_finite_parameters() {
+    let c = bezier2();
+    assert!(matches!(
+        c.point_at(1.1),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
+    assert_eq!(c.point_at(f64::NAN), Err(EvalError::NonFinite));
+    // Within the slack the end is used.
+    assert_eq!(c.point_at(1.0 + 1e-12).unwrap(), p2(2.0, 0.0));
+}
+
+#[test]
+fn closed_and_periodic() {
+    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 2.0).unwrap();
+    assert!(circle.is_closed());
+    assert!(!circle.is_periodic());
+    assert!(!bezier2().is_closed());
+
+    // A periodic uniform cubic: 6 control points, the last 3 repeating the first 3.
+    let base = [p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0), p2(0.0, -1.0)];
+    let pts: Vec<Point2> = (0..7).map(|i| base[i % 4]).collect();
+    let knots: Vec<f64> = (0..11).map(f64::from).collect();
+    let c = NurbsCurve2::create_non_rational(&pts, 3, &knots, true).unwrap();
+    assert!(c.is_periodic());
+    assert!(c.is_closed());
+    assert_eq!(c.period(), Some(4.0));
+    assert_eq!(c.parameter_range().start, 3.0);
+    assert_eq!(c.parameter_range().end, 7.0);
+    // Wrapping: any finite parameter is accepted and repeats with the period.
+    let a = c.point_at(3.7).unwrap();
+    let b = c.point_at(3.7 + 4.0 * 5.0).unwrap();
+    let m = c.point_at(3.7 - 8.0).unwrap();
+    assert!(a.distance_to(b) < 1e-12 && a.distance_to(m) < 1e-12);
+    // Smooth across the seam.
+    let d0 = c.evaluate(3.0, 2).unwrap();
+    let d1 = c.evaluate(7.0 - 1e-13, 2).unwrap();
+    assert!(d0.point.distance_to(d1.point) < 1e-9);
+    assert!((d0.d1 - d1.d1).length() < 1e-9);
+    // Arc length over two periods is twice one period.
+    let one = c.length_between(3.0, 7.0).unwrap();
+    let two = c.length_between(3.0, 11.0).unwrap();
+    assert!((two - 2.0 * one).abs() < 1e-10);
+    // Extract across the seam.
+    let e = c.extract(6.0, 4.0).unwrap();
+    assert!(!e.is_periodic());
+    assert_eq!(e.parameter_range().start, 6.0);
+    assert_eq!(e.parameter_range().end, 8.0);
+    for i in 0..=10 {
+        let t = 6.0 + 0.2 * i as f64;
+        assert!(e.point_at(t).unwrap().distance_to(c.point_at(t).unwrap()) < 1e-12);
+    }
+    // Equal parameters give one full period.
+    let full = c.extract(4.5, 4.5).unwrap();
+    assert_eq!(full.parameter_range().end - full.parameter_range().start, 4.0);
+}
+
+#[test]
+fn knot_insertion() {
+    let c = example_curve();
+    let mut d = c.clone();
+    assert_eq!(d.insert_knot(2.5, 1).unwrap(), 1);
+    assert_eq!(d.control_point_count(), 9);
+    assert_eq!(
+        d.knots(),
+        &[0.0, 0.0, 0.0, 1.0, 2.0, 2.5, 3.0, 4.0, 4.0, 5.0, 5.0, 5.0]
+    );
+    // Multiplicity is capped at the degree.
+    assert_eq!(d.insert_knot(4.0, 5).unwrap(), 0);
+    assert_eq!(d.insert_knot(1.0, 5).unwrap(), 1);
+    for i in 0..=50 {
+        let t = 5.0 * i as f64 / 50.0;
+        assert!(dist(c.point_at(t).unwrap(), d.point_at(t).unwrap()) < 1e-12);
+    }
+    assert_eq!(
+        d.insert_knot(7.0, 1),
+        Err(NurbsError::InvalidArgument("parameter"))
+    );
+    // Refinement.
+    let mut r = c.clone();
+    assert_eq!(r.refine_knots(&[0.5, 1.5, 1.5, 3.25]).unwrap(), 4);
+    for i in 0..=50 {
+        let t = 5.0 * i as f64 / 50.0;
+        assert!(dist(c.point_at(t).unwrap(), r.point_at(t).unwrap()) < 1e-12);
+    }
+}
+
+#[test]
+fn knot_removal_undoes_insertion() {
+    let c = example_curve();
+    let mut d = c.clone();
+    d.insert_knot(2.5, 2).unwrap();
+    assert_eq!(d.remove_knot(2.5, 2, 1e-9), 2);
+    assert_eq!(d.knots(), c.knots());
+    for (a, b) in d.control_points().iter().zip(c.control_points()) {
+        assert!(a.distance_to(*b) < 1e-12);
+    }
+    // A knot that changes the shape cannot be removed within a small tolerance.
+    let mut e = c.clone();
+    assert_eq!(e.remove_knot(2.0, 1, 1e-9), 0);
+}
+
+#[test]
+fn degree_elevation() {
+    let c = example_curve();
+    let mut d = c.clone();
+    d.elevate_degree(2).unwrap();
+    assert_eq!(d.degree(), 4);
+    // Interior knots gain the elevation; the ends stay clamped.
+    assert_eq!(
+        d.knots(),
+        &[
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0,
+            4.0, 5.0, 5.0, 5.0, 5.0, 5.0
+        ]
+    );
+    assert_eq!(d.control_point_count(), d.knot_count() - 5);
+    for i in 0..=50 {
+        let t = 5.0 * i as f64 / 50.0;
+        assert!(dist(c.point_at(t).unwrap(), d.point_at(t).unwrap()) < 1e-12);
+    }
+    let mut q = quarter_circle();
+    q.elevate_degree(1).unwrap();
+    for i in 0..=10 {
+        let p = q.point_at(i as f64 / 10.0).unwrap();
+        assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-14);
+    }
+    assert_eq!(
+        q.elevate_degree(30),
+        Err(NurbsError::InvalidArgument("degree"))
+    );
+}
+
+#[test]
+fn extract_and_split() {
+    let c = example_curve();
+    let e = c.extract(0.5, 3.5).unwrap();
+    assert_eq!(e.parameter_range().start, 0.5);
+    assert_eq!(e.parameter_range().end, 3.5);
+    assert_eq!(&e.knots()[..3], &[0.5, 0.5, 0.5]);
+    assert_eq!(&e.knots()[3..6], &[1.0, 2.0, 3.0]);
+    for i in 0..=30 {
+        let t = 0.5 + 3.0 * i as f64 / 30.0;
+        assert!(dist(c.point_at(t).unwrap(), e.point_at(t).unwrap()) < 1e-12);
+    }
+    assert_eq!(
+        c.extract(3.0, 1.0).unwrap_err(),
+        NurbsError::InvalidArgument("endParam")
+    );
+    assert_eq!(
+        c.extract(-1.0, 1.0).unwrap_err(),
+        NurbsError::InvalidArgument("startParam")
+    );
+    assert_eq!(
+        c.extract(1.0, 6.0).unwrap_err(),
+        NurbsError::InvalidArgument("endParam")
+    );
+    let (a, b) = c.split_at(2.2).unwrap();
+    assert_eq!(a.parameter_range().end, 2.2);
+    assert_eq!(b.parameter_range().start, 2.2);
+    assert!(dist(a.point_at(2.2).unwrap(), b.point_at(2.2).unwrap()) < 1e-12);
+    assert!(c.split_at(0.0).is_err());
+}
+
+#[test]
+fn reverse_keeps_shape_and_range() {
+    let c = example_curve();
+    let mut r = c.clone();
+    r.reverse();
+    assert_eq!(r.parameter_range(), c.parameter_range());
+    assert_eq!(
+        r.knots(),
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0]
+    );
+    for i in 0..=50 {
+        let t = 5.0 * i as f64 / 50.0;
+        assert!(dist(c.point_at(t).unwrap(), r.point_at(5.0 - t).unwrap()) < 1e-12);
+    }
+    r.reverse();
+    assert_eq!(r, c);
+}
+
+#[test]
+fn merge_joins_curves() {
+    // Two touching curves of different degrees: the line is elevated and the corner kept.
+    let a = bezier2();
+    let line = convert::line_segment(p2(2.0, 0.0), p2(3.0, 1.0));
+    let m = a.merge(&line).unwrap();
+    assert_eq!(m.degree(), 2);
+    assert_eq!(m.parameter_range().start, 0.0);
+    assert_eq!(m.parameter_range().end, 2.0);
+    // The coincident junction control points were merged: multiplicity 2 at the junction.
+    assert_eq!(m.knots(), &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+    assert_eq!(m.control_point_count(), 5);
+    for i in 0..=10 {
+        let t = i as f64 / 10.0;
+        assert!(m.point_at(t).unwrap().distance_to(a.point_at(t).unwrap()) < 1e-12);
+        assert!(
+            m.point_at(1.0 + t)
+                .unwrap()
+                .distance_to(line.point_at(t).unwrap())
+                < 1e-12
+        );
+    }
+    // Curves that are apart: all control points kept, junction multiplicity degree + 1.
+    let far = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0));
+    let g = a.merge(&far).unwrap();
+    assert_eq!(g.control_point_count(), 6);
+    assert_eq!(g.knot_multiplicity(1.0), 3);
+    assert_eq!(g.point_at(2.0).unwrap(), p2(6.0, 5.0));
+    // A smooth join is reduced further.
+    let (l, r) = example_curve().split_at(2.5).unwrap();
+    let j = l.merge(&r).unwrap();
+    assert_eq!(j.knot_multiplicity(2.5), 0);
+    assert_eq!(j.control_point_count(), 8);
+}
+
+#[test]
+fn closest_point_projection() {
+    let c = example_curve();
+    for i in 0..=40 {
+        let t = 5.0 * i as f64 / 40.0;
+        let p = c.point_at(t).unwrap();
+        let s = c.parameter_at_point(p).unwrap();
+        assert!(c.point_at(s).unwrap().distance_to(p) < 1e-9, "t {t} s {s}");
+    }
+    let circle = convert::circle(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0).unwrap();
+    // A point off the circle projects radially.
+    let q = p3(3.0 * 0.6, 3.0 * 0.8, 1.0);
+    let t = circle.parameter_at_point(q).unwrap();
+    let p = circle.point_at(t).unwrap();
+    assert!((p.x - 0.6).abs() < 1e-10 && (p.y - 0.8).abs() < 1e-10);
+    let mut out = [0.0; 2];
+    circle
+        .parameters_at_points(&[q, p3(0.0, -2.0, 0.0)], &mut out)
+        .unwrap();
+    assert!((circle.point_at(out[1]).unwrap().y + 1.0).abs() < 1e-10);
+}
+
+#[test]
+fn arc_length_of_circle_and_line() {
+    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 2.0).unwrap();
+    let len = circle.length_between(0.0, 1.0).unwrap();
+    assert!((len - 2.0 * TAU).abs() < 1e-11, "{len}");
+    assert_eq!(
+        circle.length_between(1.0, 0.0).unwrap(),
+        circle.length_between(0.0, 1.0).unwrap()
+    );
+    let line = convert::line_segment(p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 0.0));
+    assert!((line.length_between(0.0, 1.0).unwrap() - 5.0).abs() < 1e-14);
+    let t = line.parameter_at_length(0.0, 2.5).unwrap();
+    assert!((t - 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn batch_evaluation_matches_single() {
+    let c = example_curve();
+    let params: Vec<f64> = (0..100).map(|i| 5.0 * i as f64 / 99.0).collect();
+    let mut pts = vec![Point3::ORIGIN; 100];
+    let mut d1 = vec![Vector3::ZERO; 100];
+    let mut d2 = vec![Vector3::ZERO; 100];
+    let mut d3 = vec![Vector3::ZERO; 100];
+    let mut tan = vec![Vector3::ZERO; 100];
+    c.points_at(&params, &mut pts).unwrap();
+    c.first_derivatives(&params, &mut d1).unwrap();
+    c.second_derivatives(&params, &mut d2).unwrap();
+    c.third_derivatives(&params, &mut d3).unwrap();
+    c.tangents(&params, &mut tan).unwrap();
+    for (i, &t) in params.iter().enumerate() {
+        let d = c.evaluate(t, 3).unwrap();
+        assert_eq!(pts[i], d.point);
+        assert_eq!(d1[i], d.d1);
+        assert_eq!(d2[i], d.d2);
+        assert_eq!(d3[i], d.d3);
+        assert_eq!(tan[i], c.tangent(t).unwrap());
+    }
+    assert!(matches!(
+        c.points_at(&params, &mut pts[..3]),
+        Err(EvalError::LengthMismatch { .. })
+    ));
+    assert!(c.points_at(&[1.0, 9.0], &mut pts[..2]).is_err());
+}
+
+#[test]
+fn conversions() {
+    let arc = convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 0.0, PI).unwrap();
+    assert_eq!(arc.degree(), 2);
+    assert_eq!(arc.control_point_count(), 5);
+    assert_eq!(arc.knots(), &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+    let w = arc.weights().unwrap();
+    assert_eq!(w[0], 1.0);
+    assert!((w[1] - FRAC_1_SQRT_2).abs() < 1e-16);
+    for i in 0..=20 {
+        let p = arc.point_at(i as f64 / 20.0).unwrap();
+        assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-15);
+        assert!(p.y >= -1e-15);
+    }
+    let circle = convert::circle(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0).unwrap();
+    assert_eq!(circle.control_point_count(), 9);
+    let ell = convert::elliptical_arc(
+        Point2::ORIGIN,
+        Vector2::X,
+        Vector2::Y,
+        3.0,
+        2.0,
+        0.0,
+        TAU,
+    )
+    .unwrap();
+    for i in 0..=40 {
+        let p = ell.point_at(i as f64 / 40.0).unwrap();
+        assert!(((p.x / 3.0).powi(2) + (p.y / 2.0).powi(2) - 1.0).abs() < 1e-14);
+    }
+    assert!(convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 0.0, 0.0, 1.0).is_err());
+    assert!(convert::circular_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0, 1.0, 1.0).is_err());
+    let poly = convert::polyline(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0)]).unwrap();
+    assert_eq!(poly.knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    assert_eq!(poly.point_at(1.5).unwrap(), p2(1.0, 0.5));
+}
+
+#[test]
+fn transform_moves_curve() {
+    let mut c = example_curve();
+    let before = c.point_at(1.3).unwrap();
+    c.transform_by(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)));
+    let after = c.point_at(1.3).unwrap();
+    assert!((after - before - Vector3::new(1.0, 2.0, 3.0)).length() < 1e-14);
+}
+
+#[test]
+fn high_degree_uses_large_buffers() {
+    let n = 14;
+    let pts: Vec<Point3> = (0..n).map(|i| p3(i as f64, (i as f64).sin(), 0.0)).collect();
+    let knots = cw_nurbs::basis::clamped_uniform_knots(12, n);
+    let c = NurbsCurve3::create_non_rational(&pts, 12, &knots, false).unwrap();
+    for i in 0..=20 {
+        let t = i as f64 / 20.0;
+        assert!(dist(c.point_at(t).unwrap(), reference_point(&c, t)) < 1e-12);
+    }
+    let d = c.evaluate(0.3, 3).unwrap();
+    assert!(d.d3.length() > 0.0);
+}
