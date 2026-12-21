@@ -6,7 +6,8 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cw_geom::conventions::{
-    AS_INFINITE_LINE_NORMALIZES, CONIC_NURBS_IS_PERIODIC, INTERSECTION_TOLERANCE,
+    AS_INFINITE_LINE_NORMALIZES, CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS,
+    CONE_SECTION_KNOT_RANGE, CONIC_NURBS_IS_PERIODIC, INTERSECTION_TOLERANCE,
     IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING,
     PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE, arc_sweep,
     cone_half_angle_is_valid, conic_nurbs_knot_range, curve_radius_is_valid,
@@ -696,4 +697,76 @@ fn as_nurbs_curve_layout() {
     assert_eq!(n.parameter_range(), a.parameter_range());
     // Clockwise from 0 to π/2 sweeps 3π/2: three segments.
     assert_eq!(n.knots().len(), 10);
+}
+
+/// Item 32.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_section_cap_extent() {
+    assert_eq!(CONE_SECTION_CAP_EXTENT, 1e4);
+    // The cap bounds the branch: in the steep hyperbola case the two ends sit
+    // `CONE_SECTION_CAP_EXTENT` beyond the branch vertex along the cone axis.
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    let plane = Plane::create(p3(0.5, 0.0, 0.0), Vector3::X).unwrap();
+    let h = plane.intersect_with_surface(&cone).unwrap();
+    match &h[0] {
+        SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+            let r = c.parameter_range();
+            let vertex = c.point_at((r.start + r.end) * 0.5).unwrap();
+            for t in [r.start, r.end] {
+                let e = c.point_at(t).unwrap();
+                assert!(((e.z - vertex.z) - CONE_SECTION_CAP_EXTENT).abs() < 1e-6, "{e:?}");
+            }
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Item 33.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_section_knot_range() {
+    assert_eq!(CONE_SECTION_KNOT_RANGE, (0.0, 1.0));
+    // Both the hyperbola and the parabola section run over `[0, 1]`.
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    let planes = [
+        Plane::create(p3(0.5, 0.0, 0.0), Vector3::X).unwrap(),
+        Plane::create(Point3::ORIGIN, v3(1.0, 0.0, -1.0)).unwrap(),
+    ];
+    for plane in planes {
+        let h = plane.intersect_with_surface(&cone).unwrap();
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                let r = c.parameter_range();
+                assert!(r.start.abs() < 1e-15 && (r.end - 1.0).abs() < 1e-15);
+                let knots = c.knots();
+                assert_eq!(knots.len(), 6);
+                assert!(knots.iter().all(|k| *k == 0.0 || *k == 1.0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Item 34.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_section_direction() {
+    assert!(CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS);
+    // Steep hyperbola, either normal direction: the travel chord from start to end has a
+    // non-negative dot with `n_plane × N_cone`.
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    for normal in [Vector3::X, -Vector3::X] {
+        let plane = Plane::create(p3(0.5, 0.0, 0.0), normal).unwrap();
+        let h = plane.intersect_with_surface(&cone).unwrap();
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                let r = c.parameter_range();
+                let chord = c.point_at(r.end).unwrap() - c.point_at(r.start).unwrap();
+                let n_cross_axis = plane.unit_normal().cross(Vector3::Z);
+                assert!(chord.dot(n_cross_axis) >= 0.0, "{chord:?}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

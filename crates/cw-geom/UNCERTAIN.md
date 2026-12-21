@@ -139,10 +139,23 @@ needed and remove the `#[ignore]`.
     crate (one segment per started quarter turn). Where: `conic_nurbs_knot_range`,
     `CONIC_NURBS_IS_PERIODIC`. Test: `as_nurbs_curve_layout`.
 
+## Cone sections
+
+32. **Cone-section cap extent**: a parabolic or hyperbolic cone section is cut off by a plane
+    perpendicular to the cone axis, `CONE_SECTION_CAP_EXTENT` (1e4 cm) beyond the branch vertex
+    on the side the branch opens towards. Where: `CONE_SECTION_CAP_EXTENT`. Test:
+    `cone_section_cap_extent`.
+33. **Cone-section knot range**: the rational quadratic NURBS of a parabolic or hyperbolic cone
+    section runs over `[0, 1]`. Where: `CONE_SECTION_KNOT_RANGE`. Test:
+    `cone_section_knot_range`.
+34. **Cone-section direction**: the travel chord from the start point to the end point of a
+    parabolic or hyperbolic cone section has a non-negative dot with `n_plane × N_cone` (the
+    plane normal cross the cone axis); the two ends are swapped when it is negative. Where:
+    `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`. Test: `cone_section_direction`.
+
 ## Not yet provided
 
 - Intersections with NURBS geometry: a line or plane with a NURBS curve and a line with a
   NURBS surface give no points; a plane with a NURBS surface fails with `RequiresNurbs`.
-- Parabolic and hyperbolic cone sections and general torus sections fail with
-  `RequiresNurbs`.
+- General torus sections fail with `RequiresNurbs`.
 - Polylines.
