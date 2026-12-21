@@ -1,0 +1,21 @@
+[package]
+name = "cw-c3d"
+description = "Chunked flat-file .c3d container: append-only chunk arena, zstd chunks, BLAKE3 hashes, content dedup and in-file version history."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# BLAKE3: the chunk content hash (dedup key and integrity check) and the commit record hash.
+blake3 = "1"
+# Per-chunk zstd at the format's own level; the same binding family cw-zip uses (the versions
+# are pinned in Cargo.lock, so one libzstd is built for the tree).
+zstd = "0.14.4"
+
+[dev-dependencies]
+cw-f3d = { path = "../cw-f3d" }
+memmap2 = "0.9"
+proptest = "1.12.0"
+
+[lints]
+workspace = true
