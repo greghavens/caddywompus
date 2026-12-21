@@ -108,22 +108,28 @@ fn facet_number_value(value: ValueInput) -> ValueInput {
 }
 
 /// The profiles-setter checks (§7.2), in the verified order: null array → wrong count →
-/// null elements. The matching-pair check needs profile geometry and lives in
-/// [`lofted_pair_check`].
+/// null elements. A null array or a wrong count is rejected before anything changes;
+/// otherwise the stored list is cleared and refilled entry by entry, so a null entry
+/// leaves the already-refilled prefix stored (§1.10, `1807353a0`). The
+/// matching-pair check needs profile geometry and lives in [`lofted_pair_check`].
 fn profiles_set_check(
+    target: &mut Vec<ProfileId>,
     profiles: &Option<Vec<Option<ProfileId>>>,
-) -> Result<Vec<ProfileId>, SheetMetalError> {
+) -> Result<(), SheetMetalError> {
     let Some(profiles) = profiles else {
         return Err(SheetMetalError::BadApi(PROFILES_NULL_MSG));
     };
     if profiles.len() != 2 {
         return Err(SheetMetalError::BadApi(PROFILES_COUNT_MSG));
     }
-    if profiles.iter().any(Option::is_none) {
-        return Err(SheetMetalError::BadApi(PROFILES_NULL_ENTRY_MSG));
+    target.clear();
+    for entry in profiles {
+        match entry {
+            Some(id) => target.push(*id),
+            None => return Err(SheetMetalError::BadApi(PROFILES_NULL_ENTRY_MSG)),
+        }
     }
-    // After the null check every entry is present.
-    Ok(profiles.iter().flatten().copied().collect())
+    Ok(())
 }
 
 /// §7.3 `facetControlParameter`: the parameter a lofted-flange feature exposes for its
@@ -209,14 +215,16 @@ impl LoftedFlangeFeatureInput {
     }
 
     /// `setProfiles` (§7.2): the null array, the wrong count and the null entries are
-    /// rejected with the verified literals, in that order; the matching-pair check
-    /// needs profile geometry and is [`lofted_pair_check`]. A null array, a one-entry
-    /// array and an array with a null element all fail with code 3.
+    /// rejected with the verified literals, in that order; a null array or a wrong
+    /// count leaves the stored list unchanged, a null entry leaves the refilled
+    /// prefix stored (§1.10). The matching-pair check needs profile geometry and is
+    /// [`lofted_pair_check`]. A null array, a one-entry array and an array with a
+    /// null element all fail with code 3.
     pub fn set_profiles(
         &mut self,
         profiles: Option<Vec<Option<ProfileId>>>,
     ) -> Result<bool, SheetMetalError> {
-        self.profiles = profiles_set_check(&profiles)?;
+        profiles_set_check(&mut self.profiles, &profiles)?;
         Ok(true)
     }
 
@@ -375,12 +383,13 @@ impl LoftedFlangeFeature {
     }
 
     /// `setProfiles` (§7.3): the same up-front checks as the input's setter (§7.2):
-    /// null array, wrong count, null entries, in that order.
+    /// null array, wrong count, null entries, in that order; a null entry leaves the
+    /// refilled prefix stored (§1.10).
     pub fn set_profiles(
         &mut self,
         profiles: Option<Vec<Option<ProfileId>>>,
     ) -> Result<bool, SheetMetalError> {
-        self.profiles = profiles_set_check(&profiles)?;
+        profiles_set_check(&mut self.profiles, &profiles)?;
         Ok(true)
     }
 
@@ -719,26 +728,34 @@ mod tests {
 
     #[test]
     fn profiles_setter_check_order() {
-        // §7.2: null array → wrong count → null entries, verified literals.
-        let mut input = ready_input();
+        // §7.2/§1.10: null array → wrong count → null entries, verified literals.
+        // A null array or a wrong count is rejected before anything changes; the
+        // stored list is otherwise cleared and refilled entry by entry, so a null
+        // entry leaves the refilled prefix stored.
+        let (a, b) = two_profiles();
+        let mut input = LoftedFlangeFeatures::new().create_input(a, b);
+
         let err = input.set_profiles(None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "Invalid profiles argument");
+        assert_eq!(input.profiles(), &[a, b][..]);
 
-        let (start, _end) = two_profiles();
-        let err = input.set_profiles(Some(vec![Some(start)])).unwrap_err();
+        let err = input.set_profiles(Some(vec![Some(a)])).unwrap_err();
         assert_eq!(err.message(), "Lofted flange requires exactly two profiles");
+        assert_eq!(input.profiles(), &[a, b][..]);
 
         let err = input.set_profiles(Some(vec![None, None])).unwrap_err();
         assert_eq!(err.message(), "Profiles array contains null entries");
+        assert!(input.profiles().is_empty());
 
-        let (start, end) = two_profiles();
-        assert!(
-            input
-                .set_profiles(Some(vec![Some(start), Some(end)]))
-                .unwrap()
-        );
-        assert_eq!(input.profiles(), &[start, end][..]);
+        // A null second entry leaves only the first profile stored (§1.10).
+        let err = input.set_profiles(Some(vec![Some(a), None])).unwrap_err();
+        assert_eq!(err.message(), "Profiles array contains null entries");
+        assert_eq!(input.profiles(), &[a][..]);
+
+        // A successful set replaces the list.
+        assert!(input.set_profiles(Some(vec![Some(a), Some(b)])).unwrap());
+        assert_eq!(input.profiles(), &[a, b][..]);
     }
 
     #[test]
