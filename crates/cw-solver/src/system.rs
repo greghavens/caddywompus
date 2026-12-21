@@ -25,6 +25,11 @@ pub enum VcssError {
     NullSystem,
     /// A constraint or body handle does not exist.
     InvalidHandle,
+    /// A non-finite value (NaN/inf) reached the numerical core — an input, a residual,
+    /// a matrix entry, a drag target or a candidate state. Distinct from a legitimate
+    /// rank-deficient result: an all-zero matrix with rank 0 is a valid answer, a
+    /// non-finite value is never one.
+    Numerical,
 }
 
 impl std::fmt::Display for VcssError {
@@ -36,6 +41,7 @@ impl std::fmt::Display for VcssError {
             }
             Self::NullSystem => write!(f, "vcs null system"),
             Self::InvalidHandle => write!(f, "vcs invalid handle"),
+            Self::Numerical => write!(f, "vcs numerical error (non-finite value)"),
         }
     }
 }
@@ -839,8 +845,10 @@ impl VcssSystem {
                 }
             }
             let neg: Vec<f64> = residual.iter().map(|r| -*r).collect();
-            let (dx, _rank) = ls_solve(&jac_w, &neg, rows, n);
-            let dx = dx.ok_or(VcssError::SingularSystem)?;
+            // A non-finite Jacobian entry or an overflowed step is a numerical error,
+            // distinct from a legitimately rank-deficient system (whose minimum-norm
+            // step is still computed).
+            let (dx, _rank) = ls_solve(&jac_w, &neg, rows, n)?;
             let mut moved = false;
             for vi in 0..n {
                 let step = dx[vi] / weight[vi];
@@ -955,6 +963,12 @@ impl VcssSystem {
         self.journal("drag");
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
+        }
+        // Validate the target before it is written: a non-finite target would pin the
+        // body at NaN — and with no active rows the empty-problem path never evaluates
+        // the pose, so the old code wrote the NaN and returned success.
+        if !target.0.is_finite() || !target.1.is_finite() || !target.2.is_finite() {
+            return Err(VcssError::Numerical);
         }
         self.solve_count += 1;
         // Snapshot BEFORE applying the target: the dragged body's own movement is part
@@ -1253,9 +1267,10 @@ impl VcssSystem {
     }
 
     /// Fully constrained check: the system is fully constrained when the constraint Jacobian
-    /// has full column rank (every DOF is removed by some independent constraint).
-    #[must_use]
-    pub fn is_fully_constrained(&self) -> bool {
+    /// has full column rank (every DOF is removed by some independent constraint). A
+    /// non-finite Jacobian cannot certify the check: it propagates as
+    /// [`VcssError::Numerical`] rather than answering silently.
+    pub fn is_fully_constrained(&self) -> Result<bool, VcssError> {
         let n: usize = self
             .bodies
             .iter()
@@ -1263,10 +1278,10 @@ impl VcssSystem {
             .map(|b| b.state().n_dof)
             .sum();
         if n == 0 {
-            return true;
+            return Ok(true);
         }
-        let rank = self.jacobian_rank();
-        rank >= n
+        let rank = self.jacobian_rank()?;
+        Ok(rank >= n)
     }
 
     /// Constraint Jacobian (rows × vars) at the current pose, by central differences.
@@ -1339,8 +1354,9 @@ impl VcssSystem {
     }
 
     /// Jacobian rank at the current pose over the ACTIVE constraints and every movable
-    /// body's DOF (Gaussian elimination, no solve).
-    fn jacobian_rank(&self) -> usize {
+    /// body's DOF (Gaussian elimination, no solve). Shares the numerical-rank policy of
+    /// [`ls_solve`]; a non-finite Jacobian propagates as [`VcssError::Numerical`].
+    fn jacobian_rank(&self) -> Result<usize, VcssError> {
         let vars = self.free_body_vars();
         let cons: Vec<Constraint2D> = self
             .constraints
@@ -1350,24 +1366,27 @@ impl VcssSystem {
             .collect();
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
         if vars.is_empty() || rows == 0 {
-            return 0;
+            return Ok(0);
         }
         let jac = self.build_jacobian(&cons, &vars);
         // Rank only: the solution is discarded, the pivot count is the answer.
-        ls_solve(&jac, &vec![0.0; rows], rows, vars.len()).1
+        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, vars.len())?;
+        Ok(rank)
     }
 
     /// Retained motion of one body (F7): the dimension of the null space of the active
     /// constraint Jacobian restricted to the body's own DOF columns — how many
     /// independent directions the body can still move while the other bodies are held
     /// fixed. The rank-wise diagnostic behind the count proxy of the status analysis.
-    /// `None` for an unknown body; grounded and externally positioned bodies retain
-    /// none.
-    #[must_use]
-    pub fn retained_motion(&self, body: usize) -> Option<usize> {
-        let b = self.bodies.get(body)?;
+    /// `Ok(None)` for an unknown body; grounded and externally positioned bodies retain
+    /// none. Shares the numerical-rank policy of [`ls_solve`]; a non-finite Jacobian
+    /// propagates as [`VcssError::Numerical`] rather than answering silently.
+    pub fn retained_motion(&self, body: usize) -> Result<Option<usize>, VcssError> {
+        let Some(b) = self.bodies.get(body) else {
+            return Ok(None);
+        };
         if b.grounded || b.externally_positioned {
-            return Some(0);
+            return Ok(Some(0));
         }
         let s = b.state();
         let mut vars: Vec<(usize, Axis)> = Vec::new();
@@ -1382,7 +1401,7 @@ impl VcssSystem {
         }
         let n = vars.len();
         if n == 0 {
-            return Some(0);
+            return Ok(Some(0));
         }
         let cons: Vec<Constraint2D> = self
             .constraints
@@ -1391,12 +1410,12 @@ impl VcssSystem {
             .map(|(_, c)| c.clone())
             .collect();
         if cons.is_empty() {
-            return Some(n);
+            return Ok(Some(n));
         }
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
         let jac = self.build_jacobian(&cons, &vars);
-        let rank = ls_solve(&jac, &vec![0.0; rows], rows, n).1;
-        Some(n - rank)
+        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, n)?;
+        Ok(Some(n - rank))
     }
 
     /// `getChangedGeometries`: bodies whose pose changed in the last solve.
@@ -1702,13 +1721,19 @@ fn fmt_id_list(ids: &[usize]) -> String {
     }
 }
 
-/// Largest absolute residual, NaN-propagating: `f64::max` skips NaN, so a plain fold
-/// would silently drop a non-finite residual and report success.
+/// Largest absolute residual, non-finite-propagating. `f64::max` returns the non-NaN
+/// operand, so a plain fold erases a NaN as soon as a later finite row arrives
+/// (`NaN.max(0.0)` yields `0.0`) and reports a finite residual for a poisoned pose.
+/// Here a NaN is terminal (the result stays NaN whatever follows) and an infinity
+/// dominates every finite maximum, so the satisfaction checks reject the pose instead.
 fn max_abs_residual(residual: &[f64]) -> f64 {
-    residual.iter().fold(
-        0.0f64,
-        |a, r| if r.is_nan() { f64::NAN } else { a.max(r.abs()) },
-    )
+    residual.iter().fold(0.0f64, |a, r| {
+        if r.is_nan() || a.is_nan() {
+            f64::NAN
+        } else {
+            a.max(r.abs())
+        }
+    })
 }
 
 /// Every residual row within its tolerance.
@@ -1719,175 +1744,247 @@ fn rows_met(residual: &[f64], row_tols: &[f64]) -> bool {
         .all(|(r, tol)| r.abs() <= *tol)
 }
 
-/// Shared rank-revealing least-squares solver for `A x ≈ b`. Solves the normal equations
-/// `AᵀA x = Aᵀb` — always consistent — with Gauss–Jordan elimination and full column
-/// pivoting over all remaining rows: the rank is the pivot count, and the free columns
-/// are chosen to minimise `‖x‖` over the whole solution set, so redundant or inconsistent
-/// rows spread the correction instead of discarding it. Both the Newton step and the DOF
-/// rank come from this one routine, so pivoting cannot corrupt one path and leave the
-/// other. `None` only when an input entry is non-finite.
-fn ls_solve(a: &[f64], b: &[f64], rows: usize, cols: usize) -> (Option<Vec<f64>>, usize) {
+/// 2-norm of column `col` of the row-major matrix `work` over rows `from..rows`,
+/// computed with the max-entry factored out so the sum of squares cannot overflow.
+/// Inputs are validated finite by the caller; the result is non-finite only for
+/// entries near the double range, which the callers reject.
+fn column_norm(work: &[f64], rows: usize, cols: usize, col: usize, from: usize) -> f64 {
+    let mut mx = 0.0f64;
+    for r in from..rows {
+        mx = mx.max(work[r * cols + col].abs());
+    }
+    if mx == 0.0 {
+        return 0.0;
+    }
+    let mut s = 0.0f64;
+    for r in from..rows {
+        let t = work[r * cols + col] / mx;
+        s += t * t;
+    }
+    mx * s.sqrt()
+}
+
+/// Shared rank-revealing least-squares solver for `A x ≈ b`, via a column-pivoted
+/// Householder QR (complete orthogonal decomposition) on `A` itself. The numerical
+/// rank is the number of pivots whose column norm exceeds `1e-12 * max |A|` — the
+/// policy is explicit and shared by solving and diagnostics. Eliminating on `A`
+/// directly (not on the normal equations `AᵀA`) keeps the condition number
+/// unsquared, so a direction weaker than the square root of the old cutoff still
+/// pivots (`A = diag(1, 1e-7)` has rank 2). Pivoting covers whole columns; the
+/// retained pivots give the particular solution by back-substitution, and the free
+/// columns are projected out to minimise `‖x‖` over the whole solution set, so
+/// redundant or inconsistent rows spread the correction instead of discarding it.
+/// Both the Newton step and the DOF rank come from this one routine, so pivoting
+/// cannot corrupt one path and leave the other.
+///
+/// Non-finite inputs or a non-finite solution are [`VcssError::Numerical`]; a
+/// legitimate rank-deficient result (including rank zero) is `Ok`.
+fn ls_solve(
+    a: &[f64],
+    b: &[f64],
+    rows: usize,
+    cols: usize,
+) -> Result<(Vec<f64>, usize), VcssError> {
     if rows == 0 || cols == 0 {
-        return (Some(vec![0.0; cols]), 0);
+        return Ok((vec![0.0; cols], 0));
     }
-    // G = AᵀA (symmetric) and h = Aᵀb.
-    let mut g = vec![0.0f64; cols * cols];
-    let mut h = vec![0.0f64; cols];
-    for r in 0..rows {
-        for i in 0..cols {
-            let ai = a[r * cols + i];
-            for j in i..cols {
-                let v = ai * a[r * cols + j];
-                g[i * cols + j] += v;
-                if i != j {
-                    g[j * cols + i] += v;
-                }
-            }
-        }
-        let br = b[r];
-        for i in 0..cols {
-            h[i] += a[r * cols + i] * br;
+    // Validate every input entry before any arithmetic: a NaN or infinity would
+    // otherwise be erased or shuffled by the scan maxima below.
+    for v in &a[..rows * cols] {
+        if !v.is_finite() {
+            return Err(VcssError::Numerical);
         }
     }
-    // Scale for the pivot threshold: the largest diagonal entry of G (the diagonal of a
-    // symmetric PSD matrix bounds the off-diagonal ones). NaN-propagating: `f64::max`
-    // would hide a non-finite entry behind the finite ones.
+    for v in &b[..rows] {
+        if !v.is_finite() {
+            return Err(VcssError::Numerical);
+        }
+    }
+    // Numerical-rank scale: the largest matrix entry (the pivot threshold is
+    // relative to it).
     let mut scale = 0.0f64;
-    for i in 0..cols {
-        let v = g[i * cols + i].abs();
-        scale = if v.is_nan() { f64::NAN } else { scale.max(v) };
-        if h[i].is_nan() {
-            scale = f64::NAN;
-        }
+    for v in &a[..rows * cols] {
+        scale = scale.max(v.abs());
     }
-    if !scale.is_finite() {
-        return (None, 0);
-    }
-    // Augmented [G | h] in row-major order.
-    let w = cols + 1;
-    let mut m = vec![0.0f64; cols * w];
-    for i in 0..cols {
-        for j in 0..cols {
-            m[i * w + j] = g[i * cols + j];
-        }
-        m[i * w + cols] = h[i];
-    }
-    // Pivot threshold: relative to the largest matrix entry.
     let eps = 1e-12 * scale;
-    let mut pivots: Vec<usize> = Vec::with_capacity(cols.min(rows));
+    // The factored R (upper triangle) in `work`, the reflector-transformed
+    // right-hand side in `qb`, the column permutation in `perm`.
+    let mut work = a[..rows * cols].to_vec();
+    let mut qb = b[..rows].to_vec();
+    let mut perm: Vec<usize> = (0..cols).collect();
     let mut rank = 0usize;
-    for col in 0..cols {
-        // Find the largest entry in this column among the remaining rows (full column
-        // pivoting — the pivot row may lie anywhere, including below the diagonal).
-        let mut best = rank;
-        let mut best_abs = m[rank * w + col].abs();
-        for r in (rank + 1)..cols {
-            let v = m[r * w + col].abs();
-            if v > best_abs {
-                best_abs = v;
-                best = r;
+    for k in 0..rows.min(cols) {
+        // Column pivot: the largest column norm among columns k..cols over the
+        // remaining rows k..rows.
+        let mut best = k;
+        let mut best_norm = column_norm(&work, rows, cols, k, k);
+        if !best_norm.is_finite() {
+            return Err(VcssError::Numerical);
+        }
+        for j in (k + 1)..cols {
+            let nrm = column_norm(&work, rows, cols, j, k);
+            if !nrm.is_finite() {
+                return Err(VcssError::Numerical);
+            }
+            if nrm > best_norm {
+                best_norm = nrm;
+                best = j;
             }
         }
-        if !best_abs.is_finite() || best_abs <= eps {
-            // Free column: no pivot here.
-            continue;
+        if best_norm <= eps {
+            // Every remaining column is numerically zero over the remaining rows.
+            break;
         }
-        if best != rank {
-            for c in 0..w {
-                m.swap(rank * w + c, best * w + c);
+        if best != k {
+            // The whole column moves: the rows above `k` hold the already-factored
+            // upper triangle of R, and those entries belong to the same original
+            // columns — leaving them behind would splice two different columns
+            // together and break the factorisation.
+            for r in 0..rows {
+                work.swap(r * cols + k, r * cols + best);
             }
+            perm.swap(k, best);
         }
-        let piv = m[rank * w + col];
-        for c in 0..w {
-            m[rank * w + c] /= piv;
+        // Householder reflection zeroing work[k+1..rows, k]: v = x - alpha·e1 with
+        // alpha = -sign(x0)·‖x‖ (‖x‖ is `best_norm` after the swap). A zero v means
+        // the column already lies on the axis; nothing to apply.
+        let x0 = work[k * cols + k];
+        let alpha = if x0 >= 0.0 { -best_norm } else { best_norm };
+        let mut v = vec![0.0f64; rows - k];
+        v[0] = x0 - alpha;
+        for r in (k + 1)..rows {
+            v[r - k] = work[r * cols + k];
         }
-        for r in 0..cols {
-            if r == rank {
-                continue;
+        let mut vv = 0.0f64;
+        for &vi in &v {
+            vv += vi * vi;
+        }
+        if !vv.is_finite() {
+            return Err(VcssError::Numerical);
+        }
+        if vv > 0.0 {
+            let beta = 2.0 / vv;
+            // Apply the reflection to the remaining columns and the right-hand side.
+            for j in k..cols {
+                let mut dot = 0.0f64;
+                for i in 0..(rows - k) {
+                    dot += v[i] * work[(k + i) * cols + j];
+                }
+                let f = beta * dot;
+                if f != 0.0 {
+                    for i in 0..(rows - k) {
+                        work[(k + i) * cols + j] -= f * v[i];
+                    }
+                }
             }
-            let f = m[r * w + col];
+            let mut dot = 0.0f64;
+            for i in 0..(rows - k) {
+                dot += v[i] * qb[k + i];
+            }
+            let f = beta * dot;
             if f != 0.0 {
-                for c in 0..w {
-                    m[r * w + c] -= f * m[rank * w + c];
+                for i in 0..(rows - k) {
+                    qb[k + i] -= f * v[i];
                 }
             }
         }
-        pivots.push(col);
         rank += 1;
     }
-    // Rows 0..rank are now in RREF: pivot column `pivots[i]` sits in row i, giving
-    // x_pivot = d - R_f · x_free for the free columns.
-    let free: Vec<usize> = (0..cols).filter(|c| !pivots.contains(c)).collect();
+    // Particular solution: back-substitute the retained pivots (diagonal |R_ii| >
+    // eps by the pivot check); free positions stay zero.
     let mut x = vec![0.0f64; cols];
-    if free.is_empty() {
-        for (i, &col) in pivots.iter().enumerate() {
-            x[col] = m[i * w + cols];
+    for i in (0..rank).rev() {
+        let mut s = qb[i];
+        for j in (i + 1)..rank {
+            s -= work[i * cols + j] * x[j];
         }
-        return (Some(x), rank);
+        x[i] = s / work[i * cols + i];
     }
-    // Minimum norm over the free columns: minimise ‖x‖² over x_free via the normal
-    // equations (R_fᵀ R_f + I) x_free = R_fᵀ d (non-singular: the matrix is ⪰ I).
-    let k = free.len();
-    let mut gf = vec![0.0f64; k * (k + 1)];
-    for (i, &fi) in free.iter().enumerate() {
-        for (j, &fj) in free.iter().enumerate() {
+    if rank < cols {
+        // Minimum-norm projection over the free positions: null-space basis vectors
+        // n[f] (one per free position f) with n[f] = 1 and the top part
+        // -R⁻¹·R[:, f]. The rows at and below `rank` are numerically zero for these
+        // columns — that is why the pivot scan stopped — so the truncated basis is
+        // exact to the rank policy. Minimise ‖x_p + N y‖²: (NᵀN) y = -Nᵀ x_p
+        // (NᵀN is non-singular: the bases carry an identity block at the free
+        // positions).
+        let k = cols - rank;
+        let mut bases = vec![vec![0.0f64; k]; cols];
+        for (idx, f) in (rank..cols).enumerate() {
+            bases[f][idx] = 1.0;
+            for i in (0..rank).rev() {
+                let mut s = -work[i * cols + f];
+                for j in (i + 1)..rank {
+                    s -= work[i * cols + j] * bases[j][idx];
+                }
+                bases[i][idx] = s / work[i * cols + i];
+            }
+        }
+        let mut gf = vec![0.0f64; k * (k + 1)];
+        for i in 0..k {
+            for j in 0..k {
+                let mut s = 0.0;
+                for basis in bases.iter() {
+                    s += basis[i] * basis[j];
+                }
+                gf[i * (k + 1) + j] = s;
+            }
             let mut s = 0.0;
-            for r in 0..rank {
-                s += m[r * w + fi] * m[r * w + fj];
+            for (basis, &xr) in bases.iter().zip(x.iter()) {
+                s += basis[i] * xr;
             }
-            gf[i * (k + 1) + j] = if i == j { s + 1.0 } else { s };
+            gf[i * (k + 1) + k] = -s;
         }
-        let mut s = 0.0;
-        for r in 0..rank {
-            s += m[r * w + fi] * m[r * w + cols];
-        }
-        gf[i * (k + 1) + k] = s;
-    }
-    // Small dense solve with partial pivoting.
-    for col in 0..k {
-        let mut best = col;
-        for r in (col + 1)..k {
-            if gf[r * (k + 1) + col].abs() > gf[best * (k + 1) + col].abs() {
-                best = r;
+        // Small dense solve with partial pivoting.
+        for col in 0..k {
+            let mut best = col;
+            for r in (col + 1)..k {
+                if gf[r * (k + 1) + col].abs() > gf[best * (k + 1) + col].abs() {
+                    best = r;
+                }
             }
-        }
-        if best != col {
-            for c in 0..(k + 1) {
-                gf.swap(col * (k + 1) + c, best * (k + 1) + c);
+            if best != col {
+                for c in 0..(k + 1) {
+                    gf.swap(col * (k + 1) + c, best * (k + 1) + c);
+                }
             }
-        }
-        let piv = gf[col * (k + 1) + col];
-        if !piv.is_finite() || piv == 0.0 {
-            return (None, rank);
-        }
-        for r in (col + 1)..k {
-            let f = gf[r * (k + 1) + col] / piv;
-            if f != 0.0 {
-                for c in col..(k + 1) {
-                    gf[r * (k + 1) + c] -= f * gf[col * (k + 1) + c];
+            let piv = gf[col * (k + 1) + col];
+            if !piv.is_finite() || piv == 0.0 {
+                return Err(VcssError::Numerical);
+            }
+            for r in (col + 1)..k {
+                let f = gf[r * (k + 1) + col] / piv;
+                if f != 0.0 {
+                    for c in col..(k + 1) {
+                        gf[r * (k + 1) + c] -= f * gf[col * (k + 1) + c];
+                    }
                 }
             }
         }
-    }
-    let mut u = vec![0.0f64; k];
-    for i in (0..k).rev() {
-        let mut s = gf[i * (k + 1) + k];
-        for j in (i + 1)..k {
-            s -= gf[i * (k + 1) + j] * u[j];
+        let mut u = vec![0.0f64; k];
+        for i in (0..k).rev() {
+            let mut s = gf[i * (k + 1) + k];
+            for j in (i + 1)..k {
+                s -= gf[i * (k + 1) + j] * u[j];
+            }
+            u[i] = s / gf[i * (k + 1) + i];
         }
-        u[i] = s / gf[i * (k + 1) + i];
-    }
-    for (i, &fi) in free.iter().enumerate() {
-        x[fi] = u[i];
-    }
-    for (i, &col) in pivots.iter().enumerate() {
-        let mut s = m[i * w + cols];
-        for (j, &fj) in free.iter().enumerate() {
-            s -= m[i * w + fj] * u[j];
+        for i in 0..k {
+            for r in 0..cols {
+                x[r] += bases[r][i] * u[i];
+            }
         }
-        x[col] = s;
     }
-    (Some(x), rank)
+    // Scatter through the column permutation and validate the solution: an
+    // overflowed value is a numerical error, never a successful step.
+    let mut out = vec![0.0f64; cols];
+    for i in 0..cols {
+        out[perm[i]] = x[i];
+        if !out[perm[i]].is_finite() {
+            return Err(VcssError::Numerical);
+        }
+    }
+    Ok((out, rank))
 }
 
 #[cfg(test)]
@@ -2204,7 +2301,7 @@ mod tests {
             local2: Local::pt(0.0, 0.0),
         })
         .unwrap();
-        assert!(!s.is_fully_constrained());
+        assert!(!s.is_fully_constrained().unwrap());
         s.add_constraint(Constraint2D::AngleVecVec {
             geom: GeomPair {
                 geom1: Some(0),
@@ -2215,7 +2312,7 @@ mod tests {
             value: 0.0,
         })
         .unwrap();
-        assert!(s.is_fully_constrained());
+        assert!(s.is_fully_constrained().unwrap());
     }
 
     #[test]
@@ -2598,7 +2695,7 @@ mod tests {
         assert_eq!(now, before, "a disabled constraint moved the geometry");
         // Diagnostics ignore the inactive row, and the rank query excludes it too.
         assert!(s.is_constraint_met());
-        assert!(!s.is_fully_constrained());
+        assert!(!s.is_fully_constrained().unwrap());
         // Re-enabling restores the solve.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
@@ -2668,8 +2765,7 @@ mod tests {
     fn ls_solve_pivots_later_columns() {
         // Column 0's pivot lies in the second row: [[0, 5], [1, 2]] x = [1, 2]. The
         // old elimination swapped the wrong cells for columns after the first.
-        let (x, rank) = ls_solve(&[0.0, 5.0, 1.0, 2.0], &[1.0, 2.0], 2, 2);
-        let x = x.unwrap();
+        let (x, rank) = ls_solve(&[0.0, 5.0, 1.0, 2.0], &[1.0, 2.0], 2, 2).unwrap();
         assert_eq!(rank, 2);
         assert!((x[0] - 1.6).abs() < 1e-12, "x0 {}", x[0]);
         assert!((x[1] - 0.2).abs() < 1e-12, "x1 {}", x[1]);
@@ -2679,8 +2775,7 @@ mod tests {
     fn ls_solve_splits_duplicate_rows() {
         // Duplicate rows: the minimum-norm solution splits the correction over both
         // variables instead of concentrating it on one pivot column.
-        let (x, rank) = ls_solve(&[1.0, 1.0, 1.0, 1.0], &[2.0, 2.0], 2, 2);
-        let x = x.unwrap();
+        let (x, rank) = ls_solve(&[1.0, 1.0, 1.0, 1.0], &[2.0, 2.0], 2, 2).unwrap();
         assert_eq!(rank, 1);
         assert!((x[0] - 1.0).abs() < 1e-12, "x0 {}", x[0]);
         assert!((x[1] - 1.0).abs() < 1e-12, "x1 {}", x[1]);
@@ -2690,11 +2785,100 @@ mod tests {
     fn ls_solve_spreads_an_inconsistent_pair() {
         // Inconsistent duplicate rows: the least-squares solution splits the violation
         // evenly (0.5 per row) instead of discarding one row.
-        let (x, rank) = ls_solve(&[1.0, 0.0, 1.0, 0.0], &[2.0, 3.0], 2, 2);
-        let x = x.unwrap();
+        let (x, rank) = ls_solve(&[1.0, 0.0, 1.0, 0.0], &[2.0, 3.0], 2, 2).unwrap();
         assert_eq!(rank, 1);
         assert!((x[0] - 2.5).abs() < 1e-12, "x0 {}", x[0]);
         assert!(x[1].abs() < 1e-12, "x1 {}", x[1]);
+    }
+
+    #[test]
+    fn ls_solve_keeps_a_weak_but_independent_direction() {
+        // N1: A = diag(1, 1e-7), b = [0, 1e-7] — the second direction is ten million
+        // times weaker than the first but perfectly independent. The normal-equations
+        // path squared the condition number (G = diag(1, 1e-14)) and the 1e-12 cutoff
+        // dropped it: rank 1, x = [0, 0] — a silent wrong answer. Eliminating on A
+        // directly keeps the condition number unsquared: rank 2, x = [0, 1].
+        let (x, rank) = ls_solve(&[1.0, 0.0, 0.0, 1e-7], &[0.0, 1e-7], 2, 2).unwrap();
+        assert_eq!(rank, 2);
+        assert!(x[0].abs() < 1e-12, "x0 {}", x[0]);
+        assert!((x[1] - 1.0).abs() < 1e-12, "x1 {}", x[1]);
+    }
+
+    #[test]
+    fn ls_solve_pivots_beyond_the_first_column() {
+        // N6: forces the pivot to land beyond column 0 (the strongest column, 2, is
+        // pivoted first; the old fixture only ever swapped at column zero).
+        // A = [[1,0,0],[0,0,5],[0,1,2]], b = [1,1,2] → rank 3, exact x = [1, 1.6, 0.2].
+        let (x, rank) = ls_solve(
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 1.0, 2.0],
+            &[1.0, 1.0, 2.0],
+            3,
+            3,
+        )
+        .unwrap();
+        assert_eq!(rank, 3);
+        assert!((x[0] - 1.0).abs() < 1e-12, "x0 {}", x[0]);
+        assert!((x[1] - 1.6).abs() < 1e-12, "x1 {}", x[1]);
+        assert!((x[2] - 0.2).abs() < 1e-12, "x2 {}", x[2]);
+    }
+
+    #[test]
+    fn ls_solve_rejects_non_finite_inputs() {
+        // N2: a non-finite entry is a numerical error, never a result. The old path
+        // erased a NaN matrix entry behind a scan maximum and returned Some([0, 0])
+        // with rank 0 — silent success on a poisoned system.
+        assert_eq!(
+            ls_solve(&[f64::NAN, 1.0], &[1.0], 1, 2),
+            Err(VcssError::Numerical)
+        );
+        assert_eq!(
+            ls_solve(&[f64::INFINITY, 1.0], &[1.0], 1, 2),
+            Err(VcssError::Numerical)
+        );
+        assert_eq!(
+            ls_solve(&[1.0, 1.0], &[f64::NAN], 1, 2),
+            Err(VcssError::Numerical)
+        );
+        // A legitimate rank-deficient system is still Ok (rank 0, zero solution) —
+        // numerically distinct from a non-finite input.
+        let (x, rank) = ls_solve(&[0.0, 0.0], &[0.0], 1, 2).unwrap();
+        assert_eq!(rank, 0);
+        assert_eq!(x, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn max_abs_residual_is_nan_terminal() {
+        // N2: `f64::max` returns the non-NaN operand, so the old fold erased a NaN as
+        // soon as a later finite row arrived (max_abs_residual([NaN, 0]) == 0.0) and
+        // reported a finite residual for a poisoned pose. A NaN is now terminal; an
+        // infinity dominates every finite maximum.
+        assert!(max_abs_residual(&[f64::NAN, 0.0]).is_nan());
+        assert!(max_abs_residual(&[0.0, f64::NAN, 3.0]).is_nan());
+        assert_eq!(max_abs_residual(&[1.0, 2.0, 3.0]), 3.0);
+        assert_eq!(max_abs_residual(&[f64::INFINITY, 1.0]), f64::INFINITY);
+    }
+
+    #[test]
+    fn drag_rejects_a_non_finite_target() {
+        // N2: with no active rows the empty-problem path never evaluates the pose, so
+        // the old code wrote the NaN target and returned success. The target must be
+        // validated before it is written; the rejected drag leaves the pose untouched.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        let b1 = s.body(1).unwrap();
+        let before = (b1.x, b1.y, b1.angle);
+        assert_eq!(s.drag(1, (f64::NAN, 0.0, 0.0)), Err(VcssError::Numerical));
+        assert_eq!(
+            s.drag(1, (1.0, f64::INFINITY, 0.0)),
+            Err(VcssError::Numerical)
+        );
+        let b1 = s.body(1).unwrap();
+        assert_eq!(
+            (b1.x, b1.y, b1.angle),
+            before,
+            "a rejected drag moved the body"
+        );
     }
 
     #[test]
@@ -2806,11 +2990,11 @@ mod tests {
         // F7: retained motion = DOF - rank of the active Jacobian restricted to the
         // body's own DOF columns.
         let mut s = two_bodies();
-        assert_eq!(s.retained_motion(1), Some(3)); // no constraints
-        assert_eq!(s.retained_motion(9), None); // unknown body
+        assert_eq!(s.retained_motion(1).unwrap(), Some(3)); // no constraints
+        assert_eq!(s.retained_motion(9).unwrap(), None); // unknown body
         // A distance between two free bodies removes one direction.
         s.add_constraint(f7_dist(10.0)).unwrap();
-        assert_eq!(s.retained_motion(1), Some(2));
+        assert_eq!(s.retained_motion(1).unwrap(), Some(2));
         // A mate removes the two translation directions: rotation is retained.
         let mut m = VcssSystem::new();
         m.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
@@ -2824,13 +3008,13 @@ mod tests {
             local2: Local::pt(0.0, 0.0),
         })
         .unwrap();
-        assert_eq!(m.retained_motion(1), Some(1));
+        assert_eq!(m.retained_motion(1).unwrap(), Some(1));
         // A grounded body retains nothing.
         let mut g = VcssSystem::new();
         let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
         anchored.set_grounded(true);
         g.add_body(anchored);
-        assert_eq!(g.retained_motion(0), Some(0));
+        assert_eq!(g.retained_motion(0).unwrap(), Some(0));
     }
 
     #[test]

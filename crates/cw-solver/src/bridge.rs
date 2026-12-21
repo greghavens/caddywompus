@@ -81,6 +81,9 @@ pub enum SolveErrorCode {
     NullSystem,
     /// A constraint or body handle does not exist.
     InvalidHandle,
+    /// A non-finite value reached the numerical core (N2: kept distinct from
+    /// NonConvergent and from a legitimate rank-deficient result).
+    Numerical,
 }
 
 impl SolveErrorCode {
@@ -93,6 +96,7 @@ impl SolveErrorCode {
             Self::SingularSystem => 2,
             Self::NullSystem => 3,
             Self::InvalidHandle => 4,
+            Self::Numerical => 5,
         }
     }
 
@@ -107,6 +111,7 @@ impl SolveErrorCode {
             Self::SingularSystem => "SingularSystem",
             Self::NullSystem => "NullSystem",
             Self::InvalidHandle => "InvalidHandle",
+            Self::Numerical => "Numerical",
         }
     }
 
@@ -116,6 +121,7 @@ impl SolveErrorCode {
             VcssError::SingularSystem => Self::SingularSystem,
             VcssError::NullSystem => Self::NullSystem,
             VcssError::InvalidHandle => Self::InvalidHandle,
+            VcssError::Numerical => Self::Numerical,
         }
     }
 }
@@ -278,10 +284,11 @@ impl SketchConstraintSolver {
         self.error_code.as_str()
     }
 
-    /// `checkFullyConstrained`.
+    /// `checkFullyConstrained`. A numerical (non-finite) Jacobian cannot certify full
+    /// constraint, so the conservative answer is `false`.
     #[must_use]
     pub fn check_fully_constrained(&self) -> bool {
-        self.system.is_fully_constrained()
+        self.system.is_fully_constrained().unwrap_or(false)
     }
 
     /// `checkFullyConstrainedLight`: the cheap count-only variant.
