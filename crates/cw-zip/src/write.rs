@@ -79,6 +79,8 @@ struct Header {
 ///
 /// Wrap unbuffered destinations in a [`std::io::BufWriter`]: headers are written in small
 /// pieces.
+///
+/// After an error the archive written so far is incomplete; discard the writer.
 #[derive(Debug)]
 pub struct ZipWriter<W: Write> {
     out: W,
@@ -215,7 +217,9 @@ impl<W: Write> ZipWriter<W> {
 
     fn write_entry(&mut self, name: &str, h: &Header, data: &[u8]) -> Result<()> {
         if self.entries == u16::MAX {
-            return Err(ZipError::TooLarge("more than 65535 entries"));
+            return Err(ZipError::TooLarge(
+                "65535 or more entries (0xFFFF marks ZIP64)",
+            ));
         }
         let local_offset = to_u32(self.offset, "local header offset")?;
         let name_len = name.len() as u16;
