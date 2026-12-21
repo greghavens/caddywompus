@@ -151,7 +151,9 @@ impl VolumeError {
             Self::UnknownNodeType(name) => format!("Unknown node type {name}"),
             Self::OutputNodeNotDeletable => "Output nodes cannot be deleted".to_owned(),
             Self::SamePinDirection => "One input pin and one output pin are required".to_owned(),
-            Self::DifferentGraphs => "The pins belong to different models or graph types".to_owned(),
+            Self::DifferentGraphs => {
+                "The pins belong to different models or graph types".to_owned()
+            }
             Self::NotAVolumePin => "The argument is not a pin of this implementation".to_owned(),
             Self::PinTypeMismatch => "The pin value types differ".to_owned(),
             Self::CycleBlocked => "The connection would close a cycle".to_owned(),
@@ -167,7 +169,9 @@ impl VolumeError {
             Self::UnsupportedPinType => "Unsupported pin type".to_owned(),
             Self::NoModel => "The sampler has no model".to_owned(),
             Self::Internal(step) => format!("InternalValidationError : {step}"),
-            Self::UnresolvableGeometryContext => "The geometry context cannot be resolved".to_owned(),
+            Self::UnresolvableGeometryContext => {
+                "The geometry context cannot be resolved".to_owned()
+            }
             Self::InvalidGeometryKind => "The geometry entity kind is not accepted".to_owned(),
             Self::NoResolvableGeometry => {
                 "None of the geometry references resolves to a live object".to_owned()

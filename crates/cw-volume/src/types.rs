@@ -324,8 +324,14 @@ mod tests {
 
     #[test]
     fn interpolator_ordinals() {
-        assert_eq!(ControlPointInterpolators::from_ord(0), Some(ControlPointInterpolators::Linear));
-        assert_eq!(ControlPointInterpolators::from_ord(3), Some(ControlPointInterpolators::Smooth));
+        assert_eq!(
+            ControlPointInterpolators::from_ord(0),
+            Some(ControlPointInterpolators::Linear)
+        );
+        assert_eq!(
+            ControlPointInterpolators::from_ord(3),
+            Some(ControlPointInterpolators::Smooth)
+        );
         assert_eq!(ControlPointInterpolators::from_ord(4), None);
     }
 
@@ -340,8 +346,14 @@ mod tests {
 
     #[test]
     fn registry_value_type_mapping() {
-        assert_eq!(PinValueType::to_node_pin_type(1), Some(NodePinTypes::Scalar));
-        assert_eq!(PinValueType::to_node_pin_type(3), Some(NodePinTypes::Vector));
+        assert_eq!(
+            PinValueType::to_node_pin_type(1),
+            Some(NodePinTypes::Scalar)
+        );
+        assert_eq!(
+            PinValueType::to_node_pin_type(3),
+            Some(NodePinTypes::Vector)
+        );
         assert_eq!(PinValueType::to_node_pin_type(4), Some(NodePinTypes::Color));
         assert_eq!(PinValueType::to_node_pin_type(0), None);
         assert_eq!(PinValueType::to_node_pin_type(2), None);

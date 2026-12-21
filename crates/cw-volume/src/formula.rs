@@ -192,9 +192,13 @@ impl Function {
             Self::Atan2 | Self::Pow | Self::Mod => 2,
             Self::Clamp => 3,
             Self::Select => 4,
-            Self::Min | Self::Max | Self::Sum | Self::Product | Self::Norm | Self::Norm2 | Self::Rnd => {
-                return None
-            }
+            Self::Min
+            | Self::Max
+            | Self::Sum
+            | Self::Product
+            | Self::Norm
+            | Self::Norm2
+            | Self::Rnd => return None,
         })
     }
 }
@@ -213,7 +217,10 @@ pub struct FormulaEnv {
 impl FormulaEnv {
     /// An empty environment.
     pub fn new() -> Self {
-        Self { variables: Vec::new(), rnd_state: system_random_seed() }
+        Self {
+            variables: Vec::new(),
+            rnd_state: system_random_seed(),
+        }
     }
 
     /// Binds a variable name to a value.
@@ -234,14 +241,21 @@ impl FormulaEnv {
     }
 
     fn lookup(&self, name: &str) -> Option<f64> {
-        self.variables.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| *v)
+        self.variables
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
     }
 
     /// Draws the next uniform value from the `rnd` stream (a 64-bit LCG step, mapped into
     /// [0, 1)).
     fn next_rnd(&mut self) -> f64 {
         // Numerical Recipes LCG constants.
-        self.rnd_state = self.rnd_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.rnd_state = self
+            .rnd_state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let bits = self.rnd_state >> 11; // 53 bits of precision, like a double mantissa.
         (bits as f64) / ((1u64 << 53) as f64)
     }
@@ -252,7 +266,10 @@ impl FormulaEnv {
 /// Rust build can.
 fn system_random_seed() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let pid = std::process::id() as u128;
     let mixed = nanos
         .wrapping_mul(0x9E37_79B9_7F4A_7C15_u128)
@@ -297,7 +314,10 @@ impl std::error::Error for FormulaError {}
 /// list is a comma-separated call; the feature map does not settle the separator text and it
 /// is pinned with the rest of UNCERTAIN-59).
 pub fn parse(input: &str) -> Result<Formula, FormulaError> {
-    let mut p = Parser { bytes: input.as_bytes(), pos: 0 };
+    let mut p = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+    };
     p.skip_ws();
     let f = p.parse_additive()?;
     p.skip_ws();
@@ -421,7 +441,10 @@ impl<'a> Parser<'a> {
             }
             Some(c) if c.is_ascii_digit() || c == b'.' => self.parse_number(),
             Some(c) if c.is_ascii_alphabetic() || c == b'_' => self.parse_name(),
-            _ => Err(FormulaError::new(format!("unexpected end of expression at {}", self.pos))),
+            _ => Err(FormulaError::new(format!(
+                "unexpected end of expression at {}",
+                self.pos
+            ))),
         }
     }
 
@@ -446,8 +469,7 @@ impl<'a> Parser<'a> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("0");
-        text
-            .parse::<f64>()
+        text.parse::<f64>()
             .map(Formula::Literal)
             .map_err(|_| FormulaError::new(format!("invalid number '{text}'")))
     }
@@ -692,7 +714,13 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
             }
         }
         // Unreachable: handled above.
-        Function::Min | Function::Max | Function::Sum | Function::Product | Function::Norm | Function::Norm2 | Function::Rnd => 0.0,
+        Function::Min
+        | Function::Max
+        | Function::Sum
+        | Function::Product
+        | Function::Norm
+        | Function::Norm2
+        | Function::Rnd => 0.0,
     })
 }
 
@@ -721,7 +749,13 @@ pub fn evaluate(input: &str, env: &mut FormulaEnv) -> Result<f64, FormulaError> 
 
 /// Evaluates a formula to a colour (four formulas, one per channel; used by the
 /// `FunctionVectorToColor` node family where each component has its own expression).
-pub fn evaluate_color(r: &str, g: &str, b: &str, a: &str, env: &mut FormulaEnv) -> Result<Color, FormulaError> {
+pub fn evaluate_color(
+    r: &str,
+    g: &str,
+    b: &str,
+    a: &str,
+    env: &mut FormulaEnv,
+) -> Result<Color, FormulaError> {
     Ok(Color::new(
         evaluate(r, env)?,
         evaluate(g, env)?,
@@ -796,12 +830,15 @@ mod tests {
         let mut e = env();
         assert_eq!(evaluate("select(1, 2, 10, 20)", &mut e).unwrap(), 10.0);
         assert_eq!(evaluate("select(2, 2, 10, 20)", &mut e).unwrap(), 20.0); // equality → q.
-        assert_eq!(evaluate("select(nan_v, 2, 10, 20)", &mut {
-            let mut e2 = env();
-            e2.bind("nan_v", f64::NAN);
-            e2
-        })
-        .unwrap(), 20.0);
+        assert_eq!(
+            evaluate("select(nan_v, 2, 10, 20)", &mut {
+                let mut e2 = env();
+                e2.bind("nan_v", f64::NAN);
+                e2
+            })
+            .unwrap(),
+            20.0
+        );
     }
 
     #[test]

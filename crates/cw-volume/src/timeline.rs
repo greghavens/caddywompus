@@ -53,9 +53,10 @@ pub fn check_edit_preconditions(
     marker: TimelineMarkerState,
 ) -> Result<(), VolumeError> {
     match (owner, marker) {
-        (FeatureOwner::VolumetricCustomFeature, TimelineMarkerState::ImmediatelyAfterCustomFeature) => {
-            Ok(())
-        }
+        (
+            FeatureOwner::VolumetricCustomFeature,
+            TimelineMarkerState::ImmediatelyAfterCustomFeature,
+        ) => Ok(()),
         _ => Err(VolumeError::EditPrecondition),
     }
 }
@@ -168,7 +169,10 @@ mod tests {
 
     #[test]
     fn helper_predicates_agree_with_the_gate() {
-        for owner in [FeatureOwner::VolumetricCustomFeature, FeatureOwner::VolumetricModelFeature] {
+        for owner in [
+            FeatureOwner::VolumetricCustomFeature,
+            FeatureOwner::VolumetricModelFeature,
+        ] {
             for marker in [
                 TimelineMarkerState::ImmediatelyAfterCustomFeature,
                 TimelineMarkerState::Elsewhere,

@@ -64,9 +64,7 @@ pub trait CpValue: Clone + PartialEq {
         let s3 = s2 * s;
         let c2 = dy.scale(3.0).sub(&m0.scale(2.0)).sub(m1);
         let c3 = m0.add(m1).sub(&dy.scale(2.0));
-        self.add(&m0.scale(s))
-            .add(&c2.scale(s2))
-            .add(&c3.scale(s3))
+        self.add(&m0.scale(s)).add(&c2.scale(s2)).add(&c3.scale(s3))
     }
 }
 
@@ -171,15 +169,26 @@ impl<V: CpValue> ControlPointMap<V> {
         ctx.check()?;
         // Binary search: the insertion point is the first index whose parameter is not less.
         let at = self.points.partition_point(|p| p.parameter < parameter);
-        if self.points.get(at).is_some_and(|p| p.parameter == parameter) {
+        if self
+            .points
+            .get(at)
+            .is_some_and(|p| p.parameter == parameter)
+        {
             return Err(VolumeError::DuplicateControlPointParameter);
         }
-        let interp =
-            ControlPointInterpolators::from_ord(interpolator).ok_or(VolumeError::InvalidInterpolator)?;
+        let interp = ControlPointInterpolators::from_ord(interpolator)
+            .ok_or(VolumeError::InvalidInterpolator)?;
         let id = self.next_id;
         self.next_id += 1;
-        self.points
-            .insert(at, ControlPoint { parameter, value, interpolator: interp, id });
+        self.points.insert(
+            at,
+            ControlPoint {
+                parameter,
+                value,
+                interpolator: interp,
+                id,
+            },
+        );
         Ok(true)
     }
 
@@ -225,7 +234,10 @@ impl<V: CpValue> Default for ControlPointMap<V> {
 /// one's true tangent rule, are pinned by `uncertain_interpolator_maths`.
 fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
     let dt = points[i + 1].parameter - points[i - 1].parameter;
-    points[i + 1].value.sub(&points[i - 1].value).scale(1.0 / dt)
+    points[i + 1]
+        .value
+        .sub(&points[i - 1].value)
+        .scale(1.0 / dt)
 }
 
 /// The settled control-point-map evaluation (section 10.9):
@@ -405,7 +417,10 @@ impl GeometryProperty {
             if !e.context_resolves {
                 return Err(VolumeError::UnresolvableGeometryContext);
             }
-            paths.push(StoredPath { kind, object_path: e.object_path.clone() });
+            paths.push(StoredPath {
+                kind,
+                object_path: e.object_path.clone(),
+            });
         }
         self.slot = GeometrySlot::GeometryGroup { paths };
         Ok(())
@@ -510,7 +525,11 @@ impl BeamNetwork {
     /// Builds a network from its three arrays.
     #[must_use]
     pub fn new(vertices: Vec<Point3D>, beams: Vec<usize>, radii: Vec<f64>) -> Self {
-        Self { vertices, beams, radii }
+        Self {
+            vertices,
+            beams,
+            radii,
+        }
     }
 
     /// The beam segments as index pairs, read left to right. An odd `beams` length is not
@@ -719,7 +738,10 @@ mod tests {
         let mut m = scalar_map();
         let err = m.add_point(2.0, 9.0, 0, &ctx()).unwrap_err();
         assert_eq!(err, VolumeError::DuplicateControlPointParameter);
-        assert_eq!(err.code(), crate::error::VolumeErrorCode::InternalValidationError);
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
         assert_eq!(m.count(), 2);
         assert_eq!(m.item(1).unwrap().value, 4.0);
     }
@@ -729,7 +751,10 @@ mod tests {
         let mut m = ControlPointMap::new();
         let err = m.add_point(0.0, 0.0, 4, &ctx()).unwrap_err();
         assert_eq!(err, VolumeError::InvalidInterpolator);
-        assert_eq!(err.code(), crate::error::VolumeErrorCode::InternalValidationError);
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
         assert_eq!(m.count(), 0);
         // Ordinals 0..=3 are accepted.
         for ord in 0..=3 {
@@ -825,8 +850,10 @@ mod tests {
     fn colour_map_interpolates_all_four_channels() {
         let mut m = ControlPointMap::<Color>::new();
         assert_eq!(m.evaluate(0.5), Color::ZERO);
-        m.add_point(0.0, Color::new(0.0, 0.0, 0.0, 0.0), 0, &ctx()).unwrap();
-        m.add_point(1.0, Color::new(1.0, 2.0, 3.0, 4.0), 0, &ctx()).unwrap();
+        m.add_point(0.0, Color::new(0.0, 0.0, 0.0, 0.0), 0, &ctx())
+            .unwrap();
+        m.add_point(1.0, Color::new(1.0, 2.0, 3.0, 4.0), 0, &ctx())
+            .unwrap();
         assert_eq!(m.evaluate(0.5), Color::new(0.5, 1.0, 1.5, 2.0));
     }
 
@@ -843,7 +870,9 @@ mod tests {
 
     fn net(vertices: usize, beams: Vec<usize>, radii: Vec<f64>) -> BeamNetwork {
         BeamNetwork::new(
-            (0..vertices).map(|i| Point3D::new(i as f64, 0.0, 0.0)).collect(),
+            (0..vertices)
+                .map(|i| Point3D::new(i as f64, 0.0, 0.0))
+                .collect(),
             beams,
             radii,
         )
@@ -879,7 +908,11 @@ mod tests {
     }
 
     fn entity(kind: u8, path: &str, ctx_ok: bool) -> GeometryEntity {
-        GeometryEntity { kind, object_path: path.to_owned(), context_resolves: ctx_ok }
+        GeometryEntity {
+            kind,
+            object_path: path.to_owned(),
+            context_resolves: ctx_ok,
+        }
     }
 
     #[test]
@@ -897,9 +930,10 @@ mod tests {
             g.set_value(&[entity(0, "p", false)], &ctx()).unwrap_err(),
             VolumeError::UnresolvableGeometryContext
         );
-        assert!(g
-            .set_value(&[entity(0, "a", true), entity(6, "b", true)], &ctx())
-            .is_ok());
+        assert!(
+            g.set_value(&[entity(0, "a", true), entity(6, "b", true)], &ctx())
+                .is_ok()
+        );
         // All seven kinds are accepted.
         for kind in 0..=6 {
             assert!(g.set_value(&[entity(kind, "p", true)], &ctx()).is_ok());
@@ -913,7 +947,8 @@ mod tests {
         assert!(matches!(g.slot(), GeometrySlot::GeometryGroup { .. }));
         g.set_custom_sdf_callback_id(Some("cb-1"), &ctx()).unwrap();
         assert!(matches!(g.slot(), GeometrySlot::CustomCallback { .. }));
-        g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &ctx()).unwrap();
+        g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &ctx())
+            .unwrap();
         assert!(matches!(g.slot(), GeometrySlot::Beam(_)));
     }
 
@@ -929,7 +964,8 @@ mod tests {
         g.set_custom_sdf_callback_id(Some("cb-1"), &ctx()).unwrap();
         assert_eq!(g.get_custom_sdf_callback_id().unwrap(), "cb-1");
         // Beam getter only on a beam reference; re-setting the slot flips both getters.
-        g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &ctx()).unwrap();
+        g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &ctx())
+            .unwrap();
         assert_eq!(g.get_custom_sdf_callback_id().unwrap_err().code() as i32, 2);
         assert_eq!(g.get_beam_network().unwrap().beams, vec![0, 1]);
     }
@@ -938,7 +974,11 @@ mod tests {
     fn geometry_value_getter_drop_and_none_resolve() {
         let mut g = GeometryProperty::new();
         g.set_value(
-            &[entity(0, "a", true), entity(0, "", true), entity(0, "b", true)],
+            &[
+                entity(0, "a", true),
+                entity(0, "", true),
+                entity(0, "b", true),
+            ],
             &ctx(),
         )
         .unwrap();
@@ -960,8 +1000,14 @@ mod tests {
     fn geometry_setters_obey_edit_preconditions() {
         let mut g = GeometryProperty::new();
         assert!(g.set_value(&[entity(0, "a", true)], &blocked()).is_err());
-        assert!(g.set_custom_sdf_callback_id(Some("cb"), &blocked()).is_err());
-        assert!(g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &blocked()).is_err());
+        assert!(
+            g.set_custom_sdf_callback_id(Some("cb"), &blocked())
+                .is_err()
+        );
+        assert!(
+            g.set_beam_network(Some(&net(2, vec![0, 1], vec![1.0, 1.0])), &blocked())
+                .is_err()
+        );
         assert!(matches!(g.slot(), GeometrySlot::Empty));
         // Null callback id is code 3.
         assert_eq!(
@@ -993,18 +1039,35 @@ mod tests {
         assert_eq!(props.count(), 1);
         assert!(props.item(1).is_none());
         assert!(props.item_by_name("nope").is_none());
-        assert_eq!(props.item_by_name("radius").unwrap().value, NodePropertyValue::Scalar(1.0));
+        assert_eq!(
+            props.item_by_name("radius").unwrap().value,
+            NodePropertyValue::Scalar(1.0)
+        );
         // Gated setter: blocked context leaves the value unchanged, code 3.
-        assert!(props
-            .set_value("radius", NodePropertyValue::Scalar(2.0), &blocked())
-            .is_err());
-        assert_eq!(props.item_by_name("radius").unwrap().value, NodePropertyValue::Scalar(1.0));
-        assert!(props
-            .set_value("radius", NodePropertyValue::Scalar(2.0), &ctx())
-            .is_ok());
-        assert_eq!(props.item_by_name("radius").unwrap().value, NodePropertyValue::Scalar(2.0));
+        assert!(
+            props
+                .set_value("radius", NodePropertyValue::Scalar(2.0), &blocked())
+                .is_err()
+        );
+        assert_eq!(
+            props.item_by_name("radius").unwrap().value,
+            NodePropertyValue::Scalar(1.0)
+        );
+        assert!(
+            props
+                .set_value("radius", NodePropertyValue::Scalar(2.0), &ctx())
+                .is_ok()
+        );
+        assert_eq!(
+            props.item_by_name("radius").unwrap().value,
+            NodePropertyValue::Scalar(2.0)
+        );
         // Unknown name: no error, nothing stored.
-        assert!(props.set_value("nope", NodePropertyValue::Bool(true), &ctx()).is_ok());
+        assert!(
+            props
+                .set_value("nope", NodePropertyValue::Bool(true), &ctx())
+                .is_ok()
+        );
         assert_eq!(props.count(), 1);
     }
 

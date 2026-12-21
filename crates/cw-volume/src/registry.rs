@@ -82,8 +82,7 @@ pub struct NodeDescription {
     /// The input pins, in registry order.
     pub inputs: &'static [PinDecl],
     /// The output pins, in registry order.
-    pub outputs: &'static [PinDecl]
-    ,
+    pub outputs: &'static [PinDecl],
     /// The property declarations, in registry order.
     pub properties: &'static [PropertyDecl],
     /// Whether the name is one of the nine hidden ids filtered out of
@@ -92,65 +91,121 @@ pub struct NodeDescription {
 }
 
 /// The position input pin (`xyz`, vector, kind 2), shared by every node that takes a position.
-const XYZ: PinDecl = PinDecl { name: "xyz", value_type: PinValueType::Vector, kind: PinKind::Position };
+const XYZ: PinDecl = PinDecl {
+    name: "xyz",
+    value_type: PinValueType::Vector,
+    kind: PinKind::Position,
+};
 
 /// A scalar output pin named `sdf`.
-const SDF_OUT: PinDecl = PinDecl { name: "sdf", value_type: PinValueType::Scalar, kind: PinKind::Output };
+const SDF_OUT: PinDecl = PinDecl {
+    name: "sdf",
+    value_type: PinValueType::Scalar,
+    kind: PinKind::Output,
+};
 
 /// A vector output pin named `xyz`.
-const XYZ_OUT: PinDecl = PinDecl { name: "xyz", value_type: PinValueType::Vector, kind: PinKind::Output };
+const XYZ_OUT: PinDecl = PinDecl {
+    name: "xyz",
+    value_type: PinValueType::Vector,
+    kind: PinKind::Output,
+};
 
 /// A colour output pin named `color`/`rgba`.
-const COLOR_OUT: PinDecl = PinDecl { name: "color", value_type: PinValueType::Color, kind: PinKind::Output };
+const COLOR_OUT: PinDecl = PinDecl {
+    name: "color",
+    value_type: PinValueType::Color,
+    kind: PinKind::Output,
+};
 
 /// The required scalar input named `sdf` (the `ShellSDF` boundary input).
-const SDF_IN_REQ: PinDecl = PinDecl { name: "sdf", value_type: PinValueType::Scalar, kind: PinKind::Required };
+const SDF_IN_REQ: PinDecl = PinDecl {
+    name: "sdf",
+    value_type: PinValueType::Scalar,
+    kind: PinKind::Required,
+};
 
 /// An optional scalar input.
 const fn opt_scalar(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Scalar, kind: PinKind::Optional }
+    PinDecl {
+        name,
+        value_type: PinValueType::Scalar,
+        kind: PinKind::Optional,
+    }
 }
 
 /// A required scalar input.
 const fn req_scalar(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Scalar, kind: PinKind::Required }
+    PinDecl {
+        name,
+        value_type: PinValueType::Scalar,
+        kind: PinKind::Required,
+    }
 }
 
 /// A required vector input.
 const fn req_vector(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Vector, kind: PinKind::Required }
+    PinDecl {
+        name,
+        value_type: PinValueType::Vector,
+        kind: PinKind::Required,
+    }
 }
 
 /// An optional vector input.
 const fn opt_vector(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Vector, kind: PinKind::Optional }
+    PinDecl {
+        name,
+        value_type: PinValueType::Vector,
+        kind: PinKind::Optional,
+    }
 }
 
 /// An optional colour input.
 const fn opt_color(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Color, kind: PinKind::Optional }
+    PinDecl {
+        name,
+        value_type: PinValueType::Color,
+        kind: PinKind::Optional,
+    }
 }
 
 /// A required colour input.
 const fn req_color(name: &'static str) -> PinDecl {
-    PinDecl { name, value_type: PinValueType::Color, kind: PinKind::Required }
+    PinDecl {
+        name,
+        value_type: PinValueType::Color,
+        kind: PinKind::Required,
+    }
 }
 
 /// A scalar output pin named `value` (the constant nodes).
-const VALUE_OUT: PinDecl =
-    PinDecl { name: "value", value_type: PinValueType::Scalar, kind: PinKind::Output };
+const VALUE_OUT: PinDecl = PinDecl {
+    name: "value",
+    value_type: PinValueType::Scalar,
+    kind: PinKind::Output,
+};
 
 /// A vector output pin named `value` (the constant nodes).
-const VALUE_OUT_VEC: PinDecl =
-    PinDecl { name: "value", value_type: PinValueType::Vector, kind: PinKind::Output };
+const VALUE_OUT_VEC: PinDecl = PinDecl {
+    name: "value",
+    value_type: PinValueType::Vector,
+    kind: PinKind::Output,
+};
 
 /// A colour output pin named `value` (the constant nodes).
-const VALUE_OUT_COL: PinDecl =
-    PinDecl { name: "value", value_type: PinValueType::Color, kind: PinKind::Output };
+const VALUE_OUT_COL: PinDecl = PinDecl {
+    name: "value",
+    value_type: PinValueType::Color,
+    kind: PinKind::Output,
+};
 
 macro_rules! prop {
     ($name:literal, $kind:ident) => {
-        PropertyDecl { name: $name, kind: PropertyKind::$kind }
+        PropertyDecl {
+            name: $name,
+            kind: PropertyKind::$kind,
+        }
     };
 }
 
@@ -203,7 +258,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("TorusSDF"),
         inputs: &[XYZ],
         outputs: &[SDF_OUT],
-        properties: &[prop!("center", Vector), prop!("ring radius", Scalar), prop!("tube radius", Scalar)],
+        properties: &[
+            prop!("center", Vector),
+            prop!("ring radius", Scalar),
+            prop!("tube radius", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
@@ -217,17 +276,33 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
     NodeDescription {
         name: "ShellSDF",
         uuid: uuid_of("ShellSDF"),
-        inputs: &[SDF_IN_REQ, opt_scalar("offset_factor"), opt_scalar("thickness_factor")],
+        inputs: &[
+            SDF_IN_REQ,
+            opt_scalar("offset_factor"),
+            opt_scalar("thickness_factor"),
+        ],
         outputs: &[SDF_OUT],
-        properties: &[prop!("offset", Scalar), prop!("inner thickness", Scalar), prop!("outer thickness", Scalar)],
+        properties: &[
+            prop!("offset", Scalar),
+            prop!("inner thickness", Scalar),
+            prop!("outer thickness", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
         name: "SmoothMinimum",
         uuid: uuid_of("SmoothMinimum"),
         inputs: &[req_scalar("sdf_a"), req_scalar("sdf_b")],
-        outputs: &[PinDecl { name: "sdf_smoothed", value_type: PinValueType::Scalar, kind: PinKind::Output }],
-        properties: &[prop!("type", Int), prop!("tolerance", Scalar), prop!("maximum", Scalar)],
+        outputs: &[PinDecl {
+            name: "sdf_smoothed",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("type", Int),
+            prop!("tolerance", Scalar),
+            prop!("maximum", Scalar),
+        ],
         hidden: false,
     },
     // --- Noise -------------------------------------------------------------------
@@ -299,7 +374,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("SphereUVW"),
         inputs: &[XYZ],
         outputs: &[XYZ_OUT],
-        properties: &[prop!("radius", Scalar), prop!("center", Vector), prop!("inverse", Bool)],
+        properties: &[
+            prop!("radius", Scalar),
+            prop!("center", Vector),
+            prop!("inverse", Bool),
+        ],
         hidden: false,
     },
     NodeDescription {
@@ -307,7 +386,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("TorusUVW"),
         inputs: &[XYZ],
         outputs: &[XYZ_OUT],
-        properties: &[prop!("center", Vector), prop!("ring radius", Scalar), prop!("tube radius", Scalar)],
+        properties: &[
+            prop!("center", Vector),
+            prop!("ring radius", Scalar),
+            prop!("tube radius", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
@@ -341,7 +424,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "FunctionScalarToScalar",
         uuid: uuid_of("FunctionScalarToScalar"),
         inputs: &[req_scalar("x")],
-        outputs: &[PinDecl { name: "f(x)", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "f(x)",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[prop!("function", String)],
         hidden: false,
     },
@@ -349,7 +436,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "FunctionBinaryScalar",
         uuid: uuid_of("FunctionBinaryScalar"),
         inputs: &[req_scalar("x"), req_scalar("y")],
-        outputs: &[PinDecl { name: "f(x, y)", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "f(x, y)",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[prop!("function", String)],
         hidden: false,
     },
@@ -357,7 +448,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "FunctionVectorToScalar",
         uuid: uuid_of("FunctionVectorToScalar"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "f(xyz)", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "f(xyz)",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[prop!("function", String)],
         hidden: false,
     },
@@ -366,14 +461,22 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("FunctionVectorToVector"),
         inputs: &[XYZ],
         outputs: &[XYZ_OUT],
-        properties: &[prop!("x function", String), prop!("y function", String), prop!("z function", String)],
+        properties: &[
+            prop!("x function", String),
+            prop!("y function", String),
+            prop!("z function", String),
+        ],
         hidden: false,
     },
     NodeDescription {
         name: "FunctionVectorToColor",
         uuid: uuid_of("FunctionVectorToColor"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "rgba", value_type: PinValueType::Color, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "rgba",
+            value_type: PinValueType::Color,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("r function", String),
             prop!("g function", String),
@@ -386,8 +489,16 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "FunctionBinaryVectorScalar",
         uuid: uuid_of("FunctionBinaryVectorScalar"),
         inputs: &[XYZ, req_scalar("t")],
-        outputs: &[PinDecl { name: "f(xyz, t)", value_type: PinValueType::Vector, kind: PinKind::Output }],
-        properties: &[prop!("x function", String), prop!("y function", String), prop!("z function", String)],
+        outputs: &[PinDecl {
+            name: "f(xyz, t)",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("x function", String),
+            prop!("y function", String),
+            prop!("z function", String),
+        ],
         hidden: false,
     },
     // --- Operators -------------------------------------------------------------------
@@ -395,31 +506,59 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "BinaryOperatorScalar",
         uuid: uuid_of("BinaryOperatorScalar"),
         inputs: &[req_scalar("a"), req_scalar("b")],
-        outputs: &[PinDecl { name: "Op(a, b)", value_type: PinValueType::Scalar, kind: PinKind::Output }],
-        properties: &[prop!("op", String), prop!("strengthA", Scalar), prop!("strengthB", Scalar)],
+        outputs: &[PinDecl {
+            name: "Op(a, b)",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("op", String),
+            prop!("strengthA", Scalar),
+            prop!("strengthB", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
         name: "BinaryOperatorVector",
         uuid: uuid_of("BinaryOperatorVector"),
         inputs: &[opt_vector("a"), opt_vector("b")],
-        outputs: &[PinDecl { name: "Op(a, b)", value_type: PinValueType::Vector, kind: PinKind::Output }],
-        properties: &[prop!("op", String), prop!("strengthA", Scalar), prop!("strengthB", Scalar)],
+        outputs: &[PinDecl {
+            name: "Op(a, b)",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("op", String),
+            prop!("strengthA", Scalar),
+            prop!("strengthB", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
         name: "BinaryOperatorColor",
         uuid: uuid_of("BinaryOperatorColor"),
         inputs: &[opt_color("a"), opt_color("b")],
-        outputs: &[PinDecl { name: "Op(a, b)", value_type: PinValueType::Color, kind: PinKind::Output }],
-        properties: &[prop!("op", String), prop!("strengthA", Scalar), prop!("strengthB", Scalar)],
+        outputs: &[PinDecl {
+            name: "Op(a, b)",
+            value_type: PinValueType::Color,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("op", String),
+            prop!("strengthA", Scalar),
+            prop!("strengthB", Scalar),
+        ],
         hidden: false,
     },
     NodeDescription {
         name: "MultiplyScalar",
         uuid: uuid_of("MultiplyScalar"),
         inputs: &[req_scalar("a"), req_scalar("b")],
-        outputs: &[PinDecl { name: "a * b", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "a * b",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[],
         hidden: false,
     },
@@ -427,7 +566,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "MultiplyVector",
         uuid: uuid_of("MultiplyVector"),
         inputs: &[opt_vector("a"), opt_vector("b")],
-        outputs: &[PinDecl { name: "a * b", value_type: PinValueType::Vector, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "a * b",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
         properties: &[],
         hidden: false,
     },
@@ -435,7 +578,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "MultiplyColor",
         uuid: uuid_of("MultiplyColor"),
         inputs: &[opt_color("a"), opt_color("b")],
-        outputs: &[PinDecl { name: "a * b", value_type: PinValueType::Color, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "a * b",
+            value_type: PinValueType::Color,
+            kind: PinKind::Output,
+        }],
         properties: &[],
         hidden: false,
     },
@@ -469,14 +616,23 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "CombineScalarsToVector",
         uuid: uuid_of("CombineScalarsToVector"),
         inputs: &[req_scalar("x"), req_scalar("y"), req_scalar("z")],
-        outputs: &[PinDecl { name: "uvw", value_type: PinValueType::Vector, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "uvw",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
         properties: &[],
         hidden: false,
     },
     NodeDescription {
         name: "CombineScalarsToColor",
         uuid: uuid_of("CombineScalarsToColor"),
-        inputs: &[req_scalar("r"), req_scalar("g"), req_scalar("b"), req_scalar("a")],
+        inputs: &[
+            req_scalar("r"),
+            req_scalar("g"),
+            req_scalar("b"),
+            req_scalar("a"),
+        ],
         outputs: &[COLOR_OUT],
         properties: &[],
         hidden: false,
@@ -486,9 +642,21 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("SplitVectorToScalars"),
         inputs: &[req_vector("xyz")],
         outputs: &[
-            PinDecl { name: "x", value_type: PinValueType::Scalar, kind: PinKind::Output },
-            PinDecl { name: "y", value_type: PinValueType::Scalar, kind: PinKind::Output },
-            PinDecl { name: "z", value_type: PinValueType::Scalar, kind: PinKind::Output },
+            PinDecl {
+                name: "x",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "y",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "z",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
         ],
         properties: &[],
         hidden: false,
@@ -498,10 +666,26 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("SplitColorToScalars"),
         inputs: &[req_color("color")],
         outputs: &[
-            PinDecl { name: "r", value_type: PinValueType::Scalar, kind: PinKind::Output },
-            PinDecl { name: "g", value_type: PinValueType::Scalar, kind: PinKind::Output },
-            PinDecl { name: "b", value_type: PinValueType::Scalar, kind: PinKind::Output },
-            PinDecl { name: "a", value_type: PinValueType::Scalar, kind: PinKind::Output },
+            PinDecl {
+                name: "r",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "g",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "b",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "a",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
         ],
         properties: &[],
         hidden: false,
@@ -511,7 +695,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "ControlPointMapScalarToScalar",
         uuid: uuid_of("ControlPointMapScalarToScalar"),
         inputs: &[req_scalar("in")],
-        outputs: &[PinDecl { name: "out", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "out",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[prop!("control point map", ControlPointMap)],
         hidden: false,
     },
@@ -527,7 +715,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "FalloffMapping",
         uuid: uuid_of("FalloffMapping"),
         inputs: &[req_scalar("in")],
-        outputs: &[PinDecl { name: "out", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "out",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("range", Scalar),
             prop!("offset", Scalar),
@@ -542,7 +734,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "SineWaveVectorScalar",
         uuid: uuid_of("SineWaveVectorScalar"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "out", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "out",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("direction", Vector),
             prop!("amplitude", Scalar),
@@ -571,7 +767,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "ReferencedCurveLength",
         uuid: uuid_of("ReferencedCurveLength"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "len", value_type: PinValueType::Scalar, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "len",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("source tfm ref", TransformRef),
             prop!("target tfm ref", TransformRef),
@@ -585,7 +785,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "ReferencedCurveUVW",
         uuid: uuid_of("ReferencedCurveUVW"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "uvw", value_type: PinValueType::Vector, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "uvw",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("source tfm ref", TransformRef),
             prop!("target tfm ref", TransformRef),
@@ -598,7 +802,11 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "ReferencedSurfaceUVW",
         uuid: uuid_of("ReferencedSurfaceUVW"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "uvw", value_type: PinValueType::Vector, kind: PinKind::Output }],
+        outputs: &[PinDecl {
+            name: "uvw",
+            value_type: PinValueType::Vector,
+            kind: PinKind::Output,
+        }],
         properties: &[
             prop!("source tfm ref", TransformRef),
             prop!("target tfm ref", TransformRef),
@@ -613,8 +821,16 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("ReferencedBoundedSurfaceUVW"),
         inputs: &[XYZ],
         outputs: &[
-            PinDecl { name: "uvw", value_type: PinValueType::Vector, kind: PinKind::Output },
-            PinDecl { name: "in_dist", value_type: PinValueType::Scalar, kind: PinKind::Output },
+            PinDecl {
+                name: "uvw",
+                value_type: PinValueType::Vector,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "in_dist",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
         ],
         properties: &[
             prop!("source tfm ref", TransformRef),
@@ -630,8 +846,16 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("ReferencedAxialDistance"),
         inputs: &[XYZ],
         outputs: &[
-            PinDecl { name: "closest_pt", value_type: PinValueType::Vector, kind: PinKind::Output },
-            PinDecl { name: "signed_dist", value_type: PinValueType::Scalar, kind: PinKind::Output },
+            PinDecl {
+                name: "closest_pt",
+                value_type: PinValueType::Vector,
+                kind: PinKind::Output,
+            },
+            PinDecl {
+                name: "signed_dist",
+                value_type: PinValueType::Scalar,
+                kind: PinKind::Output,
+            },
         ],
         properties: &[
             prop!("source tfm ref", TransformRef),
@@ -648,8 +872,17 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         name: "Texture2dScalar",
         uuid: uuid_of("Texture2dScalar"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "out", value_type: PinValueType::Scalar, kind: PinKind::Output }],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        outputs: &[PinDecl {
+            name: "out",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     NodeDescription {
@@ -657,7 +890,12 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("Texture2dVector"),
         inputs: &[XYZ],
         outputs: &[XYZ_OUT],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     NodeDescription {
@@ -665,15 +903,29 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("Texture2dColor"),
         inputs: &[XYZ],
         outputs: &[COLOR_OUT],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     NodeDescription {
         name: "Texture3dScalar",
         uuid: uuid_of("Texture3dScalar"),
         inputs: &[XYZ],
-        outputs: &[PinDecl { name: "out", value_type: PinValueType::Scalar, kind: PinKind::Output }],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        outputs: &[PinDecl {
+            name: "out",
+            value_type: PinValueType::Scalar,
+            kind: PinKind::Output,
+        }],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     NodeDescription {
@@ -681,7 +933,12 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("Texture3dVector"),
         inputs: &[XYZ],
         outputs: &[XYZ_OUT],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     NodeDescription {
@@ -689,7 +946,12 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
         uuid: uuid_of("Texture3dColor"),
         inputs: &[XYZ],
         outputs: &[COLOR_OUT],
-        properties: &[prop!("texture", String), prop!("wrap", Bool), prop!("center", Vector), prop!("dimensions", Vector)],
+        properties: &[
+            prop!("texture", String),
+            prop!("wrap", Bool),
+            prop!("center", Vector),
+            prop!("dimensions", Vector),
+        ],
         hidden: true,
     },
     // --- Channel nodes (hidden) -----------------------------------------------------------------
@@ -791,7 +1053,10 @@ impl NodeRegistry {
         for d in &descriptions {
             by_name.insert(fnv1a(d.name), d.name);
         }
-        Self { descriptions, by_name }
+        Self {
+            descriptions,
+            by_name,
+        }
     }
 
     /// All descriptions, in registration order.
@@ -810,7 +1075,11 @@ impl NodeRegistry {
     /// The names offered for `GraphNodes.add` / `all_possible_node_types`: the registry names
     /// in registration order, minus the nine hidden ids (44 names).
     pub fn all_possible_node_types(&self) -> Vec<&'static str> {
-        self.descriptions.iter().map(|d| d.name).filter(|n| !HIDDEN_IDS.contains(n)).collect()
+        self.descriptions
+            .iter()
+            .map(|d| d.name)
+            .filter(|n| !HIDDEN_IDS.contains(n))
+            .collect()
     }
 
     /// Whether a type name is a registered node type (the 21 header ids that are not registry
@@ -881,7 +1150,16 @@ mod tests {
         let r = NodeRegistry::standard();
         // ShellSDF, SmoothMinimum, the operators, scalar functions, constants, Combine,
         // control-point maps, FalloffMapping take no position pin.
-        for name in ["ShellSDF", "SmoothMinimum", "BinaryOperatorScalar", "MultiplyScalar", "ConstantScalar", "CombineScalarsToVector", "ControlPointMapScalarToScalar", "FalloffMapping"] {
+        for name in [
+            "ShellSDF",
+            "SmoothMinimum",
+            "BinaryOperatorScalar",
+            "MultiplyScalar",
+            "ConstantScalar",
+            "CombineScalarsToVector",
+            "ControlPointMapScalarToScalar",
+            "FalloffMapping",
+        ] {
             let d = r.get(name).unwrap();
             assert!(
                 !d.inputs.iter().any(|p| p.kind == PinKind::Position),
