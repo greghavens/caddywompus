@@ -447,3 +447,143 @@ fn unrepresentable_factory_literals() {
         assert!(base.set_orientation(orientation));
     }
 }
+
+/// SM-25: the lofted-flange pair check — the collection cannot inspect `ProfileId`
+/// geometry, so the both-open/both-closed check is modeled as a pure helper and the
+/// setter itself accepts any non-null pair (the kernel rejects a mixed pair at set time
+/// with the verified literal).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn lofted_pair_check_deferred_to_geometry() {
+    use cw_sheetmetal::lofted::{LoftedFlangeFeatures, lofted_pair_check};
+    let mut component = Component::new();
+    let closed = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let open = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::ORIGIN,
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+            ],
+            closed: false,
+        },
+    });
+    // The helper rejects the mixed pair with the verified literal.
+    assert_eq!(
+        lofted_pair_check(true, false),
+        Some("All profiles must be of the same type: either both open or both closed")
+    );
+    // The setter cannot resolve closedness: it accepts the mixed pair.
+    let mut features = LoftedFlangeFeatures::new();
+    let mut input = features.create_input(closed, closed);
+    assert!(
+        input
+            .set_profiles(Some(vec![Some(closed), Some(open)]))
+            .unwrap()
+    );
+    // And add succeeds with the mixed pair (geometry is never inspected at add).
+    input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+    assert!(features.add(input).is_ok());
+}
+
+/// SM-26: the input-side facet setters' null path returns false and stores nothing
+/// (no visible literal was captured for their throw site); a facet-number expression is
+/// stored untruncated — whether the kernel truncates after evaluating it is unverified.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn lofted_input_facet_null_and_expression() {
+    use cw_sheetmetal::lofted::LoftedFlangeFeatures;
+    let mut component = Component::new();
+    let start = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let end = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let mut features = LoftedFlangeFeatures::new();
+    let mut input = features.create_input(start, end);
+    assert!(input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0))));
+    // Null → false, the previous value survives (the logged literal is unverified).
+    assert!(!input.set_facet_control_by_facet_number(None));
+    assert_eq!(input.facet_value(), Some(&ValueInput::Real(8.0)));
+    // An expression is stored as-is; add's gate checks presence only.
+    let expression = ValueInput::Expression("2 * 3".to_owned());
+    assert!(input.set_facet_control_by_facet_number(Some(expression.clone())));
+    assert_eq!(input.facet_value(), Some(&expression));
+    assert!(features.add(input).is_ok());
+}
+
+/// SM-27: the `facetControlParameter` ModelParameter integration and the U-69 residue —
+/// modeled as a lightweight value+units struct (null for DieForm and for expression
+/// values); the feature-side facet setters accept DieForm unconditionally (the
+/// edit-request/roll-back semantics of a live feature are not modeled).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn lofted_facet_parameter_modeling() {
+    use cw_sheetmetal::enums::{LoftedFlangeFacetControlTypes, LoftedFlangeFormingTypes};
+    use cw_sheetmetal::lofted::LoftedFlangeFeatures;
+    let mut component = Component::new();
+    let start = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let end = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let mut features = LoftedFlangeFeatures::new();
+    let mut input = features.create_input(start, end);
+    input.set_facet_control_by_facet_number(Some(ValueInput::Real(8.0)));
+    let mut feature = features.add(input).unwrap();
+    // A real value reads back as value + role units; the real ModelParameter's `d<N>`
+    // name and registry ownership are not modeled.
+    let parameter = feature.facet_control_parameter().unwrap();
+    assert_eq!(parameter.value(), 8.0);
+    assert_eq!(parameter.units(), "");
+    // DieForm → null (§7.3).
+    feature.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+    assert!(feature.facet_control_parameter().is_none());
+    // U-69 residue: the facet setters on a DieForm feature are accepted unconditionally
+    // (no verified gate); the stored type reads back unchanged.
+    assert!(
+        feature
+            .set_facet_control_by_chord_tolerance(Some(ValueInput::Real(0.1)))
+            .unwrap()
+    );
+    assert_eq!(
+        feature.facet_control(),
+        LoftedFlangeFacetControlTypes::ChordTolerance
+    );
+    // An expression facet value has no standalone value here → null.
+    feature.set_forming_type(LoftedFlangeFormingTypes::BrakeForm);
+    let _ =
+        feature.set_facet_control_by_facet_number(Some(ValueInput::Expression("2 * 4".to_owned())));
+    assert!(feature.facet_control_parameter().is_none());
+}

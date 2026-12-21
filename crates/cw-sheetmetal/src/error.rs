@@ -136,6 +136,93 @@ pub mod failure {
     pub const SM_FILLET_BEND_INTERFERENCE: &str = "SM_FILLET_BEND_INTERFERENCE";
     /// Sheet-metal chamfer: too close to a bend (§15).
     pub const SM_CHAMFER_BEND_INTERFERENCE: &str = "SM_CHAMFER_BEND_INTERFERENCE";
+    /// Lofted flange (§7.1): the wire body could not be built from the two profiles.
+    pub const LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY: &str = "LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY";
+    /// Lofted flange (§7.1, U-33): the compute received fewer than two profile bodies.
+    pub const LOFT_MIN_PROFILES_NOT_MEET: &str = "LOFT_MIN_PROFILES_NOT_MEET";
+    /// Lofted flange (§7.1): the profile selection is invalid.
+    pub const LOFTED_FLANGE_INVALID_SELECTION: &str = "LoftedFlangeInvalidSelection";
+    /// Lofted flange (§7.1): the two sketch profiles could not be merged.
+    pub const LOFTED_FLANGE_UNABLE_TO_MERGE_SKETCH_PROFILES: &str =
+        "LoftedFlangeUnableToMergeSketchProfiles";
+    /// Hem (§8.4, toolkit code 126): the flat-hem inputs failed the compute validation.
+    pub const SM_HEM_FLAT_INVALID_INPUTS: &str = "SM_HEM_FLAT_INVALID_INPUTS";
+    /// Hem (§8.4, toolkit code 127): the open-hem inputs failed the compute validation.
+    pub const SM_HEM_OPEN_INVALID_INPUTS: &str = "SM_HEM_OPEN_INVALID_INPUTS";
+    /// Hem (§8.4, toolkit code 131): the rolled-hem inputs failed the compute validation.
+    pub const SM_HEM_ROLLED_INVALID_INPUTS: &str = "SM_HEM_ROLLED_INVALID_INPUTS";
+    /// Hem (§8.4, toolkit code 129): the rope-hem inputs failed the compute validation.
+    pub const SM_HEM_ROPE_INVALID_INPUTS: &str = "SM_HEM_ROPE_INVALID_INPUTS";
+    /// Hem (§8.4, toolkit code 128): the teardrop-hem inputs failed the compute validation.
+    pub const SM_HEM_TEARDROP_INVALID_INPUTS: &str = "SM_HEM_TEARDROP_INVALID_INPUTS";
+    /// Hem (§8.4, toolkit code 130): the double-hem inputs failed the compute validation.
+    pub const SM_HEM_DOUBLE_INVALID_INPUTS: &str = "SM_HEM_DOUBLE_INVALID_INPUTS";
+    /// Rip (§9.4): a reference resolved to more than one entity (e.g. after an upstream split).
+    pub const RIP_AMBIGUOUS_INPUTS: &str = "RIP_AMBIGUOUS_INPUTS";
+    /// Rip (§9.4): a stored reference resolved to nothing.
+    pub const RIP_MISSING_INPUTS: &str = "RIP_MISSING_INPUTS";
+    /// Rip (§9.4): the component has no sheet-metal data.
+    pub const RIP_NO_SHEET_METAL_DATA: &str = "RIP_NO_SHEET_METAL_DATA";
+    /// Rip (§9.4): the rip has no target component.
+    pub const RIP_NO_TARGET_COMPONENT: &str = "RIP_NO_TARGET_COMPONENT";
+    /// Rip (§9.4): the rip tool body path could not be created.
+    pub const RIP_UNABLE_TO_CREATE_PATH: &str = "RIP_UNABLE_TO_CREATE_PATH";
+    /// Rip (§9.2): the rip edge is not tangent-continuous.
+    pub const RIP_NOT_TANGENT_CONTINUOUS: &str = "RIP_NOT_TANGENT_CONTINUOUS";
+    /// Rip (§9.2): the two between-points entities do not lie on the same sheet-metal face.
+    pub const RIP_BETWEEN_POINTS_NO_SHARED_FACE: &str = "RipBetweenPointsNoSharedFace";
+    /// Corner closure (§10.4 step 1): an edge reference is empty.
+    pub const CORNER_INVALID_EDGE_SELECTION: &str = "CORNER_INVALID_EDGE_SELECTION";
+    /// Corner closure (§10.4 step 2): the overlap fraction is outside [0, 1].
+    pub const CORNER_INVALID_OVERLAP: &str = "CORNER_INVALID_OVERLAP";
+    /// Corner closure (§10.4 step 3): the miter gap is below 1e-5 cm (both alignments).
+    pub const CORNER_INVALID_MITER_GAP: &str = "CORNER_INVALID_MITER_GAP";
+    /// Corner closure (§10.4 step 4): the determined corner type is neither two- nor
+    /// three-bend.
+    pub const CORNER_INVALID_BEND_TYPE: &str = "CORNER_INVALID_BEND_TYPE";
+    /// Corner closure (§10.4 step 5): a Square two-bend shape uses the Tangent placement.
+    pub const CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT: &str =
+        "CORNER_INVALID_TWO_BEND_RELIEF_PLACEMENT";
+    /// Corner closure (§10.4 step 5): a Round or Square two-bend relief size is below
+    /// 1e-5 cm.
+    pub const CORNER_INVALID_TWO_BEND_RELIEF_SIZE: &str = "CORNER_INVALID_TWO_BEND_RELIEF_SIZE";
+    /// Corner closure (§10.4 step 6): a RoundWithRadius three-bend relief radius is below
+    /// 1e-5 cm.
+    pub const CORNER_INVALID_THREE_BEND_RELIEF_RADIUS: &str =
+        "CORNER_INVALID_THREE_BEND_RELIEF_RADIUS";
+    /// Corner closure (§10.3): a stored edge reference no longer resolves.
+    pub const CORNER_EDGE_REFERENCE_LOST: &str = "CORNER_EDGE_REFERENCE_LOST";
+    /// Corner closure (§10.3, U-71): the recomputed bend type differs from the stored one.
+    pub const CORNER_BEND_TYPE_CHANGED: &str = "CORNER_BEND_TYPE_CHANGED";
+    /// Corner closure (§10.3): the component has no sheet-metal data.
+    pub const CORNER_NO_SHEET_METAL_DATA: &str = "CORNER_NO_SHEET_METAL_DATA";
+    /// Corner closure (§10.3): the bend type is unknown.
+    pub const CORNER_UNKNOWN_BEND_TYPE: &str = "CORNER_UNKNOWN_BEND_TYPE";
+    /// Corner closure (§10.3): the bend type could not be determined.
+    pub const CORNER_DETERMINE_BEND_TYPE_FAILED: &str = "CORNER_DETERMINE_BEND_TYPE_FAILED";
+    /// Corner closure (§10.3): the corner initialization failed.
+    pub const CORNER_INITIALIZATION_FAILED: &str = "CORNER_INITIALIZATION_FAILED";
+    /// Corner closure (§10.3): the corner compute context is invalid.
+    pub const CORNER_INVALID_CONTEXT: &str = "CORNER_INVALID_CONTEXT";
+    /// Corner closure (§10.3): the two flange edges do not meet.
+    pub const SM_CORNER_EDGES_DONT_MEET: &str = "SM_CORNER_EDGES_DONT_MEET";
+    /// Corner closure (§10.3): the corner flat-length computation failed.
+    pub const SM_CORNER_FLAT_LENGTH_ERROR: &str = "SM_CORNER_FLAT_LENGTH_ERROR";
+    /// Join by bend (§11): both edges lie on the same body.
+    pub const SM_BEND_SAME_BODY: &str = "SM_BEND_SAME_BODY";
+    /// Join by bend (§11): the bend geometry eliminates one of the plates.
+    pub const SM_BEND_GEOMETRY_ELIMINATES_PLATE: &str = "SM_BEND_GEOMETRY_ELIMINATES_PLATE";
+    /// Join by bend (§11): the junction body union failed.
+    pub const SM_BEND_JUNCTION_INTERSECTION_FAILED: &str = "SM_BEND_JUNCTION_INTERSECTION_FAILED";
+    /// Join by bend (§11): the request split the body collection.
+    pub const JOIN_BY_BEND_BODY_SPLIT: &str = "JOIN_BY_BEND_BODY_SPLIT";
+    /// Join by bend (§11): a stored edge reference no longer resolves.
+    pub const JOIN_BY_BEND_EDGE_REFERENCE_LOST: &str = "JOIN_BY_BEND_EDGE_REFERENCE_LOST";
+    /// Join by bend (§11): the effective bend radius is below 0.001 cm or not finite; the
+    /// message is looked up under this key with a built-in English fallback.
+    pub const JOIN_BY_BEND_INVALID_BEND_RADIUS: &str = "JoinByBendComputeUtil.InvalidBendRadius";
+    /// Join by bend (§11): the compute has no valid context (localized message).
+    pub const JOIN_BY_BEND_INVALID_CONTEXT: &str = "JoinByBendComputeUtil.InvalidContext";
 
     /// The feature-layer code a compute failure identifier surfaces with. Compute failures are
     /// status IDs, not thrown codes; when one reaches the API layer it is logged as

@@ -242,3 +242,36 @@ definitions are not modeled as separate feature-context objects yet).
 documented at their members.
 **Needs:** oracle confirmation that each path exists only for the unrepresentable inputs.
 **Pin:** `unrepresentable_factory_literals`.
+
+### SM-25 — lofted-flange pair check deferred to profile geometry
+The §7.2 profiles-setter pair check ("All profiles must be of the same type: either both
+open or both closed") needs each profile's closedness, which the collection cannot
+resolve from an opaque `ProfileId` (no component reference). **Modeled:** the setter runs
+the null-array/count/null-entry checks with their verified literals; the pair check is the
+pure helper `lofted_pair_check(start_closed, end_closed)` the caller runs with resolved
+closedness, and `add` never inspects geometry (a mixed pair passes both).
+**Needs:** oracle confirmation that the setter rejects a mixed pair at set time (the
+literal's throw site suggests yes) and that `add` re-runs the check.
+**Pin:** `lofted_pair_check_deferred_to_geometry`.
+
+### SM-26 — input-side facet null path and facet-number expressions
+The input-side `setFacetControlBy*` setters check only for null and carry no visible
+literal (§7.2, U-35). **Modeled:** null returns `false` and stores nothing (the raw return
+is false either way; only the logged string differs); a facet-number `Expression` is
+stored untruncated — the kernel truncates reals before the request (`LoftedFlangeRequest::setFacetNumber`),
+but whether it truncates after evaluating a string is unverified ("test a fractional
+string separately").
+**Needs:** oracle capture of the input-side null log text and a fractional-string facet
+number.
+**Pin:** `lofted_input_facet_null_and_expression`.
+
+### SM-27 — facetControlParameter ModelParameter integration and U-69 residue
+§7.3 `facetControlParameter` is a `ModelParameter` — a named (`d<N>`), registry-owned
+object; this crate has no ModelParameters (SM-21 covers the parameter fate). **Modeled:**
+a lightweight `LoftedFacetParameter { value, units }` — null for DieForm and for
+expression values; the feature-side facet setters accept DieForm unconditionally (no
+verified gate; the edit-request/roll-back behavior of a live feature is not modeled, and
+what the kernel does with the stored facet control when DieForm is the U-69 residue).
+**Needs:** oracle confirmation of the `d<N>` name/role of the facet parameter, the
+DieForm facet-setter outcome on a live feature, and the expression-value parameter text.
+**Pin:** `lofted_facet_parameter_modeling`.
