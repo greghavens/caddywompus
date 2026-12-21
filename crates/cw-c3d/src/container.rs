@@ -525,7 +525,10 @@ impl Container {
             self.resync_after_failed_publish()?;
             return Err(e);
         }
-        // Disk publication succeeded: publish the in-memory state.
+        // Disk publication succeeded: publish the in-memory state. The header moves too:
+        // `bytes()` must stay equal to the file on disk, and the next save's torn-tail
+        // truncation reads the header back out of this image.
+        self.bytes[..HEADER_SIZE].copy_from_slice(&header_bytes);
         self.bytes.extend_from_slice(&addition);
         for (hash, loc) in index_delta {
             self.index.insert(hash, loc);
@@ -580,6 +583,17 @@ impl Container {
                 }
             }
             None => {
+                // A chunk appended earlier in this same save is not in the index yet: two
+                // staged sections with identical content must still share one location.
+                if let Some((_, loc)) = index_delta.iter().find(|(h, _)| *h == hash) {
+                    return Ok(ChunkRef {
+                        hash,
+                        offset: loc.offset,
+                        comp_len: loc.comp_len,
+                        uncomp_len: loc.uncomp_len,
+                        flags: loc.flags,
+                    });
+                }
                 let (comp, chunk_flags) = chunk::compress_chunk_with(piece, force_stored)?;
                 let offset = base + addition.len() as u64;
                 addition.extend_from_slice(&comp);
@@ -791,6 +805,7 @@ impl Container {
             self.resync_after_failed_publish()?;
             return Err(e);
         }
+        self.bytes[..HEADER_SIZE].copy_from_slice(&header_bytes);
         self.bytes.extend_from_slice(&addition);
         self.commit_offsets.push(commit.offset);
         self.head = Some(commit.clone());
