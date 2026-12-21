@@ -10,7 +10,7 @@
 //! is false, `transform` refuses a body whose `isTransient` is false, and `deleteFaces`
 //! has no such guard at this layer.
 
-use cw_geom::Curve3D;
+use cw_geom::{Curve3D, Plane};
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
 
@@ -378,6 +378,23 @@ impl TemporaryBRepManager {
             turns,
             taper_angle,
         )
+    }
+
+    /// `planeIntersection(body, plane)` (§8): the wire body holding the section
+    /// curves of `body` with `plane` — free edges only, no faces. A plane
+    /// separated from the body's extent raises code 2; the separation boundary
+    /// (strictly below the crate's point equality tolerance) comes from the
+    /// unit-box records.
+    ///
+    /// # Errors
+    /// Code 2 when the plane is separated from the body; code 3 for `plane`
+    /// when its normal has zero length.
+    pub fn plane_intersection(
+        &self,
+        body: &BRepBody,
+        plane: &Plane,
+    ) -> Result<BRepBody, BRepError> {
+        kernel::plane_intersection(body, plane)
     }
 }
 
@@ -1737,5 +1754,96 @@ mod tests {
                 &format!("a validation failure for `{param}`")
             );
         }
+    }
+
+    #[test]
+    fn plane_intersection_sections_a_box() {
+        // The unit box from zero to (1,1,1) (§16.1a), sectioned at x = 0.5:
+        // the four side faces are cut along the plane-plane lines (the two
+        // faces parallel to the section plane give none), each face's two
+        // edge crossings pair into one segment — four free edges, no faces.
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.5, 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.0,
+            1.0,
+            1.0,
+        )
+        .expect("valid oriented box");
+        let box_body = TemporaryBRepManager::get()
+            .create_box(&obb)
+            .expect("the box builds");
+        let plane = Plane::create(Point3::new(0.5, 0.0, 0.0), Vector3::X).expect("valid plane");
+        let section = TemporaryBRepManager::get()
+            .plane_intersection(&box_body, &plane)
+            .expect("the section builds");
+        assert_eq!(section.edges().len(), 4);
+        assert!(section.faces().is_empty());
+        assert!(section.loops().is_empty());
+        assert!(section.shells().is_empty());
+        assert!(section.validate().is_empty());
+        // The section lies in the plane x = 0.5 and spans the box in y and z.
+        let bb = section.bounding_box();
+        assert!((bb.min.x - 0.5).abs() < 1e-9 && (bb.max.x - 0.5).abs() < 1e-9);
+        assert!(bb.min.y.abs() < 1e-9 && (bb.max.y - 1.0).abs() < 1e-9);
+        assert!(bb.min.z.abs() < 1e-9 && (bb.max.z - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn plane_intersection_separation_boundary() {
+        // §16.1a: for the unit box from zero to (1,1,1), planes x = 0 and
+        // x = −9e−11 section successfully; x = −1e−10 and x = −1.1e−10 fail
+        // (the boundary is strictly below the point equality tolerance); a
+        // separated plane (x = 10) raises code 2.
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.5, 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.0,
+            1.0,
+            1.0,
+        )
+        .expect("valid oriented box");
+        let box_body = TemporaryBRepManager::get()
+            .create_box(&obb)
+            .expect("the box builds");
+        let mgr = TemporaryBRepManager::get();
+        for x in [0.0, -9e-11] {
+            let plane = Plane::create(Point3::new(x, 0.0, 0.0), Vector3::X).expect("valid plane");
+            mgr.plane_intersection(&box_body, &plane)
+                .unwrap_or_else(|e| panic!("x = {x} sections (got {e})"));
+        }
+        for x in [-1e-10, -1.1e-10, 10.0] {
+            let plane = Plane::create(Point3::new(x, 0.0, 0.0), Vector3::X).expect("valid plane");
+            let err = mgr
+                .plane_intersection(&box_body, &plane)
+                .expect_err(&format!("x = {x} is separated"));
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError
+            );
+        }
+    }
+
+    #[test]
+    fn plane_intersection_sections_a_sphere() {
+        // A non-planar face keeps the geometry library's section curve: the
+        // sphere sectioned at z = 0.5 gives one closed circular edge (the
+        // crate's extent rule samples vertices only, so a closed curve's
+        // extent is its vertex — the pinned sampling rule, not a section
+        // property).
+        let sphere = TemporaryBRepManager::get()
+            .create_sphere(Point3::ORIGIN, 1.0)
+            .expect("the sphere builds");
+        let plane = Plane::create(Point3::new(0.0, 0.0, 0.5), Vector3::Z).expect("valid plane");
+        let section = TemporaryBRepManager::get()
+            .plane_intersection(&sphere, &plane)
+            .expect("the section builds");
+        assert_eq!(section.edges().len(), 1);
+        assert_eq!(section.vertices().len(), 1);
+        let edge = section.edge(section.edges()[0]).expect("the edge resolves");
+        assert!(matches!(edge.curve, Curve3D::Circle(_)));
+        assert!(edge.is_closed());
     }
 }

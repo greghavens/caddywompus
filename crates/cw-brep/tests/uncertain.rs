@@ -324,3 +324,56 @@ fn helix_taper_limits() {
         cw_brep::error::GenericErrorCode::BadApiCallError
     );
 }
+
+/// `planeIntersection` disk sizing (UNCERTAIN.md item 10): Fusion's section is
+/// inferred to be made by a planar disk sized from the body's bounding box
+/// (`getEntityBox` + `sheetFromFaces`). The crate instead intersects each face
+/// directly with the infinite plane: a planar face is cut along the plane-plane
+/// line (its loop edges' crossings, projected onto the line, sorted,
+/// deduplicated and paired into consecutive segments), a non-planar face keeps
+/// the geometry library's surface-intersection curves. The result is a wire
+/// body — free edges only, no faces, no disk. Open: the disk sizing rule,
+/// tangent contact, and the order/orientation of the section edges. The crate's
+/// order is the body's face order, segments within a face in section-line
+/// parameter order. Compare: section curves of a sphere/cylinder by an offset
+/// plane.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn plane_intersection_disk_sizing() {
+    use cw_geom::{Curve3D, Plane};
+    let mgr = TemporaryBRepManager::get();
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(0.5, 0.5, 0.5),
+        Vector3::X,
+        Vector3::Y,
+        1.0,
+        1.0,
+        1.0,
+    )
+    .expect("valid oriented box");
+    let box_body = mgr.create_box(&obb).expect("the box builds");
+    let plane = Plane::create(Point3::new(0.5, 0.0, 0.0), Vector3::X).expect("valid plane");
+    let section = mgr
+        .plane_intersection(&box_body, &plane)
+        .expect("the section builds");
+    // The crate's choice: free edges only, no faces, no disk.
+    assert_eq!(section.edges().len(), 4);
+    assert!(section.faces().is_empty());
+    // The crate's order: the body's face order; within a face, segments in
+    // section-line parameter order. Every section edge here is a line.
+    for id in section.edges() {
+        let edge = section.edge(id).expect("the edge resolves");
+        assert!(matches!(edge.curve, Curve3D::Line(_)));
+    }
+    // A non-planar face keeps the geometry library's curve untrimmed: the
+    // sphere sectioned at z = 0.5 is one closed circle.
+    let sphere = mgr
+        .create_sphere(Point3::ORIGIN, 1.0)
+        .expect("the sphere builds");
+    let plane = Plane::create(Point3::new(0.0, 0.0, 0.5), Vector3::Z).expect("valid plane");
+    let section = mgr
+        .plane_intersection(&sphere, &plane)
+        .expect("the section builds");
+    assert_eq!(section.edges().len(), 1);
+    assert!(section.faces().is_empty());
+}
