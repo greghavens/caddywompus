@@ -104,9 +104,14 @@ pub(crate) fn range_slack(a: f64, b: f64) -> f64 {
 }
 
 /// `t` wrapped into `[a, a + period)`.
+///
+/// The offset is taken modulo the period on both sides before the difference, so `t - a`
+/// cannot overflow to infinity (and turn the wrap into `NaN`) for parameters far outside a
+/// range whose ends are large: each side is reduced into `[0, period)` first, where the
+/// difference and the final addition stay in the finite range.
 #[inline]
 pub(crate) fn wrap(t: f64, a: f64, period: f64) -> f64 {
-    let w = a + (t - a).rem_euclid(period);
+    let w = a + ((t.rem_euclid(period) - a.rem_euclid(period)).rem_euclid(period));
     if w >= a + period { a } else { w }
 }
 

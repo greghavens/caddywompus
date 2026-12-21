@@ -1074,3 +1074,39 @@ fn reverse_rejects_a_collapsed_active_span() {
         ]
     );
 }
+
+#[test]
+fn periodic_surface_mapping_survives_far_outside_parameters() {
+    // Re-review finding 5 (surface path): `map_uv` shares the curve `wrap`, so the same
+    // overflow of `t - start` turned the U mapping of a huge periodic domain into NaN.
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+        ],
+        &[-1e308, -1e308, -9e307, -9e307],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::PERIODIC,
+        Props::OPEN,
+    )
+    .unwrap();
+    let r = s.u_range();
+    let period = s.period_u().unwrap();
+    let (u, v) = s.map_uv(1e308, 0.5);
+    assert!(u.is_finite() && v.is_finite());
+    assert!(
+        (r.start..r.start + period).contains(&u),
+        "map_uv u = {u} outside [{}, {})",
+        r.start,
+        r.start + period
+    );
+    let p = s.point_at(Point2::new(1e308, 0.5)).unwrap();
+    assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+}

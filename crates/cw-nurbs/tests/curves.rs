@@ -155,6 +155,39 @@ fn all_subnormal_weights_and_coordinates_are_accepted() {
 }
 
 #[test]
+fn periodic_mapping_survives_far_outside_parameters() {
+    // Re-review finding 5: on the periodic domain [-1e308, -9e307] the modular offset
+    // `t - start` overflowed to infinity for parameters of the opposite sign, and the wrap
+    // passed NaN to the checked evaluator. The offset is now reduced modulo the period on
+    // both sides before the difference (curve.rs `wrap`), so the documented mapping
+    // sequence stays finite.
+    let c = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[-1e308, -1e308, -9e307, -9e307],
+        true,
+    )
+    .unwrap();
+    let r = c.parameter_range();
+    let period = c.period().unwrap();
+    for t in [1e308, 9e307, 1.7e308, f64::MAX] {
+        let m = c.map_parameter(t);
+        assert!(m.is_finite(), "map_parameter({t:e}) = {m}");
+        assert!(
+            (r.start..r.start + period).contains(&m),
+            "map_parameter({t:e}) = {m} outside [{}, {})",
+            r.start,
+            r.start + period
+        );
+        let p = c.point_at(t).unwrap();
+        assert!(
+            p.x.is_finite() && p.y.is_finite() && p.z.is_finite(),
+            "point_at({t:e}) = {p:?}"
+        );
+    }
+}
+
+#[test]
 fn evaluation_matches_reference() {
     let c = example_curve();
     for i in 0..=50 {
@@ -338,6 +371,43 @@ fn closed_and_periodic() {
     assert_eq!(
         full.parameter_range().end - full.parameter_range().start,
         4.0
+    );
+}
+
+#[test]
+fn periodic_mapping_survives_far_parameters() {
+    // Re-review finding 5: periodic line, domain [-1e308, -9e307]. The wrap computed
+    // `t - start` before reducing modulo the period; for t = 1e308 that subtraction
+    // overflowed to infinity and the mapped parameter turned into NaN, which the checked
+    // evaluator then refused. Both sides are reduced modulo the period first now, so the
+    // documented mapping sequence stays finite on this range.
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    let c =
+        NurbsCurve3::create_non_rational(&pts, 1, &[-1e308, -1e308, -9e307, -9e307], true).unwrap();
+    let range = c.parameter_range();
+    for t in [1e308, 9e307, 1.7e308, f64::MAX] {
+        let m = c.map_parameter(t);
+        assert!(m.is_finite(), "map_parameter({t:e}) = {m}");
+        assert!(
+            (range.start..=range.end).contains(&m),
+            "map_parameter({t:e}) = {m} outside {range:?}"
+        );
+    }
+    // The documented call sequence: the mapped parameter feeds span_of and evaluation.
+    let m = c.map_parameter(1e308);
+    let p = c.point_at(1e308).unwrap();
+    assert!(p.distance_to(c.point_at(m).unwrap()) < 1e-12);
+    // The same overflow on a domain whose start is more negative.
+    let c2 =
+        NurbsCurve3::create_non_rational(&pts, 1, &[-1.7e308, -1.7e308, -1.6e308, -1.6e308], true)
+            .unwrap();
+    let m2 = c2.map_parameter(1e308);
+    assert!(m2.is_finite(), "map_parameter(1e308) = {m2}");
+    assert!(
+        c2.point_at(1e308)
+            .unwrap()
+            .distance_to(c2.point_at(m2).unwrap())
+            < 1e-12
     );
 }
 
