@@ -9,7 +9,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use common::{p2, p3};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
-use cw_math::{Point2, Point3, Vector2};
+use cw_math::{Matrix4, Point2, Point3, Vector2};
 use cw_nurbs::policy::{self, MAX_DEGREE};
 use cw_nurbs::{
     NurbsCurve2, NurbsCurve3, NurbsError, NurbsSurface, NurbsSurfaceProperties as Props, convert,
@@ -494,5 +494,112 @@ fn bezier_decomposition_convention() {
             .iter()
             .zip(&segs[1][0])
             .all(|(a, b)| (a - b).abs() < 1e-12)
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn homogeneous_cache_is_authoritative() {
+    // Fusion: after a projective transformBy, does getData report the dehomogenised stored
+    // tuples (which can leave the finite range) while evaluation keeps using the finite
+    // homogeneous values? Does a finite dehomogenise/rehomogenise round trip drift?
+    //
+    // Review fixture: bilinear surface, first U row x = 1e308, second row x = 0, weights 1;
+    // projective diag(1, 1, 1, 0.5). The stored tuples stay finite; the Cartesian getter
+    // overflows. (The review's companion drift claim — X = 0.1, w = 5 rebuilding as
+    // 0.10000000000000002 — is exact on every path of the current code; the drift it
+    // describes is reproduced below with w = 9.)
+    let mut s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(1e308, 0.0, 0.0),
+            p3(1e308, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[1.0, 1.0, 1.0, 1.0],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let m = Matrix4::from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 0.5],
+    ]);
+    s.transform_by(&m).unwrap();
+    // The stored homogeneous tuples are finite and authoritative ...
+    assert_eq!(s.homogeneous_points()[0], [1e308, 0.0, 0.0, 0.5]);
+    // ... the Cartesian getters return the stored tuples as they are, even when the
+    // projection leaves the finite range ...
+    assert!(s.control_points()[0].x.is_infinite());
+    // ... and evaluation stays finite (the routed batch path is bit-identical; see
+    // batch_routing.rs).
+    let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
+    assert_eq!(p.x, 1e308);
+    // Rebuilding from the getters is rejected (non-finite Cartesian points).
+    let d = s.get_data();
+    assert!(matches!(
+        NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &d.control_points,
+            &d.knots_u,
+            &d.knots_v,
+            &d.weights,
+            Props::OPEN,
+            Props::OPEN,
+        ),
+        Err(NurbsError::InvalidArgument("controlPoints"))
+    ));
+    // A finite round trip can still drift by 1 ulp: dehomogenise multiplies by 1/w. The
+    // geometry value is 0.2; the getter returns one ulp below, and rebuilding from it
+    // changes the cache (0.8999999999999999 instead of the stored 0.9).
+    let mut t = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(0.1, 0.0, 0.0),
+            p3(0.1, 0.0, 0.0),
+            p3(0.1, 0.0, 0.0),
+            p3(0.1, 0.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[9.0, 9.0, 9.0, 9.0],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    t.transform_by(&m).unwrap();
+    assert_eq!(t.homogeneous_points()[0], [0.9, 0.0, 0.0, 4.5]);
+    assert_eq!(t.control_points()[0].x, 0.19999999999999998);
+    let d = t.get_data();
+    let rebuilt = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &d.control_points,
+        &d.knots_u,
+        &d.knots_v,
+        &d.weights,
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_ne!(
+        rebuilt.homogeneous_points()[0][0],
+        t.homogeneous_points()[0][0]
     );
 }

@@ -130,3 +130,17 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     spans carry no polygon, so the polygons join at the distinct knots. Fusion's own conversion
     to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`. Test:
     `bezier_decomposition_convention`.
+
+## Homogeneous representation
+
+23. **The homogeneous control points are the authoritative evaluation data, and the Cartesian
+    getters return the stored tuples as they are.** A projective `transformBy` and the spline
+    edits keep the given rational tuples (`from_homogeneous`); when their dehomogenisation
+    leaves the finite range the Cartesian getters report the projected values (`Inf`) even
+    though evaluation stays finite, and rebuilding from the getters is rejected with
+    `invalid argument controlPoints`. `dehomogenize` multiplies by `1/w`, so even a finite
+    round trip can drift by 1 ulp and change a cache rebuilt from the getters. Fusion: does
+    `getData` report the dehomogenised stored tuples on a projectively transformed surface,
+    and does evaluation keep using the homogeneous values? Where:
+    `NurbsSurface::homogeneous_points`, `from_homogeneous`, `dehomogenize`. Test:
+    `homogeneous_cache_is_authoritative`.
