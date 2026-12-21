@@ -15,8 +15,10 @@
 
 use std::collections::HashSet;
 
+use crate::compute::Computed;
 use crate::error::FeatureError;
 use crate::extent::{ExtentDefinition, ExtentId};
+use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
@@ -52,6 +54,15 @@ pub struct Component {
     /// the form "rename old to new", §3.1). The compute layer consumes them; the harness
     /// reads them.
     undo_log: Vec<String>,
+    /// The profile geometries of the extrude family (§5), indexed by [`ProfileId`]:
+    /// `createInput` resolves its profile reference through this table.
+    profiles: Vec<ProfileGeometry>,
+    /// The stored extrude state (§5.3), indexed by [`FeatureId`]; `None` for features that
+    /// are not extrudes or that have been deleted.
+    extrude_states: Vec<Option<ExtrudeState>>,
+    /// The settled compute results of the extrude family, indexed by [`FeatureId`];
+    /// `None` until the compute layer has run for that feature.
+    computed: Vec<Option<Computed>>,
 }
 
 impl Component {
@@ -68,6 +79,9 @@ impl Component {
             marker: None,
             next_creation_seq: 1,
             undo_log: Vec::new(),
+            profiles: Vec::new(),
+            extrude_states: Vec::new(),
+            computed: Vec::new(),
         }
     }
 
@@ -95,6 +109,18 @@ impl Component {
     /// (U-NM2); the display strings of the other classes are provisional
     /// (`UNCERTAIN.md`).
     pub fn add_feature(&mut self, class: FeatureClass) -> FeatureId {
+        self.add_feature_with_roles(class, class.initial_parameter_roles())
+    }
+
+    /// Adds a feature of `class` with an explicit parameter-role list (§24.6 source
+    /// order). The extrude family allocates its roles per the settled shape: a thin
+    /// extrude gets `Side1WallThickness`, `AlongDistance`, `TaperAngle` (U-EX5), the
+    /// generic path the class's initial roles.
+    pub fn add_feature_with_roles(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+    ) -> FeatureId {
         // The default name: display value + the per-class running number.
         let counter = &mut self.class_counters[class.index()];
         *counter += 1;
@@ -112,7 +138,7 @@ impl Component {
         };
         // The class's initial parameters, in the §24.6 source order.
         let mut param_ids = Vec::new();
-        for role in class.initial_parameter_roles() {
+        for role in roles {
             let pid = self.params.allocate(role, "0");
             param_ids.push(pid);
         }
@@ -161,6 +187,78 @@ impl Component {
         self.features
             .get_mut(id.index() as usize)
             .and_then(Option::as_mut)
+    }
+
+    // ---------------------------------------------------------------------
+    // Extrude family (§5): profiles, stored extrude state, compute results
+    // ---------------------------------------------------------------------
+
+    /// Adds a profile geometry to the component's profile table (§5.1: `createInput`
+    /// resolves its profile reference through this table) and returns its id.
+    pub fn add_profile(&mut self, geometry: ProfileGeometry) -> ProfileId {
+        let id = ProfileId(self.profiles.len() as u32);
+        self.profiles.push(geometry);
+        id
+    }
+
+    /// The profile geometry with this id.
+    #[must_use]
+    pub fn profile(&self, id: ProfileId) -> Option<&ProfileGeometry> {
+        self.profiles.get(id.index() as usize)
+    }
+
+    /// The stored extrude state of a live extrude feature (§5.3), when it has one.
+    #[must_use]
+    pub fn extrude_state(&self, id: FeatureId) -> Option<&ExtrudeState> {
+        self.extrude_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored extrude state of a live extrude feature.
+    pub fn extrude_state_mut(&mut self, id: FeatureId) -> Option<&mut ExtrudeState> {
+        self.extrude_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the extrude state of a feature (the `add` path allocates the state; the
+    /// table is parallel to the feature arena, `None` for non-extrudes).
+    pub fn set_extrude_state(&mut self, id: FeatureId, state: ExtrudeState) {
+        let idx = id.index() as usize;
+        if self.extrude_states.len() <= idx {
+            self.extrude_states.resize(idx + 1, None);
+        }
+        self.extrude_states[idx] = Some(state);
+    }
+
+    /// The settled compute result of a live extrude feature, when the compute layer has
+    /// run for it.
+    #[must_use]
+    pub fn computed(&self, id: FeatureId) -> Option<&Computed> {
+        self.computed
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Runs the extrude compute layer for a feature (§5 dispatch: the settled volume,
+    /// radii and face grouping): reads the feature's stored extrude state, settles the
+    /// shape and stores the result. Fails with code 2 when the feature has no stored
+    /// extrude state, and with the compute layer's own error when the settled shape
+    /// cannot be built.
+    pub fn compute_extrude(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        let Some(state) = self.extrude_state(id).cloned() else {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without extrude state",
+            ));
+        };
+        let result = crate::compute::compute_extrude(self, &state)?;
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result.clone());
+        Ok(result)
     }
 
     /// Whether a feature id is live.
@@ -292,6 +390,13 @@ impl Component {
         for pid in param_ids {
             self.params.remove(pid); // names stay burned (U-GEN4)
         }
+        // The extrude-family tables lose the feature with it.
+        if let Some(slot) = self.extrude_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        if let Some(slot) = self.computed.get_mut(id.index() as usize) {
+            *slot = None;
+        }
         Ok(true)
     }
 
@@ -319,6 +424,13 @@ impl Component {
         self.taken_names.remove(&name);
         for pid in param_ids {
             self.params.remove(pid);
+        }
+        // The extrude-family tables lose the feature with it.
+        if let Some(slot) = self.extrude_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        if let Some(slot) = self.computed.get_mut(id.index() as usize) {
+            *slot = None;
         }
         Ok(true)
     }

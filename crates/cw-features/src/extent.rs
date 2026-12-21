@@ -37,9 +37,10 @@ impl ExtentId {
 
 /// `ExtentDirections` (§2): the through-all direction relative to the sketch or face
 /// normal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum ExtentDirection {
+    #[default]
     Positive = 0,
     Negative = 1,
     Symmetric = 2,
