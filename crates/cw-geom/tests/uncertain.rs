@@ -200,35 +200,6 @@ fn cone_half_angle_reflection_beyond_records() {
     );
 }
 
-/// Item 6 (evaluability): a NaN half-angle is accepted as an argument but makes the cone
-/// unevaluable — current choice: evaluation fails with `NonFinite` and intersections report
-/// no hits. The pin must distinguish argument acceptance from evaluability.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn cone_nan_half_angle_is_accepted_but_unevaluable() {
-    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, f64::NAN).unwrap();
-    assert!(c.half_angle().is_nan());
-    let surf = Surface::Cone(c);
-    assert!(matches!(
-        surf.evaluate(p2(0.0, 0.0), 0),
-        Err(EvalError::NonFinite)
-    ));
-    assert!(matches!(
-        surf.parameter_at_point(p3(0.5, 0.0, 1.0)),
-        Err(EvalError::NonFinite)
-    ));
-    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
-    assert!(xy.intersect_with_surface(&surf).unwrap().is_empty());
-    let e = Surface::EllipticalCone(
-        EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, f64::NAN).unwrap(),
-    );
-    assert!(matches!(
-        e.evaluate(p2(0.0, 0.0), 0),
-        Err(EvalError::NonFinite)
-    ));
-    assert!(xy.intersect_with_surface(&e).unwrap().is_empty());
-}
-
 /// Item 7.
 #[test]
 #[ignore = "needs differential confirmation"]

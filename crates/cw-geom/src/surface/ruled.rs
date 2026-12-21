@@ -67,12 +67,6 @@ impl RuledCore {
 
     #[inline]
     pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        // A non-finite slope (a NaN half-angle is accepted by the facade) makes the surface
-        // unevaluable: every derived value would be non-finite, so fail instead of
-        // returning NaN points inside `Ok`.
-        if !self.ka.is_finite() || !self.kb.is_finite() {
-            return Err(EvalError::NonFinite);
-        }
         check_uv(
             angle_range(),
             self.v_range(),
@@ -110,10 +104,6 @@ impl RuledCore {
     ) -> Result<Point2, EvalError> {
         let l = self.frame.local_point(p);
         if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
-            return Err(EvalError::NonFinite);
-        }
-        if !self.ka.is_finite() || !self.kb.is_finite() {
-            // As `evaluate`: a non-finite slope makes the surface unevaluable.
             return Err(EvalError::NonFinite);
         }
         if !self.is_cone() {

@@ -241,7 +241,13 @@ pub fn cone_half_angle_reflect(half_angle: f64) -> f64 {
     if !half_angle.is_finite() {
         return half_angle;
     }
+    // Reduce far-out inputs by whole periods first so the reflection loop stays short for
+    // any finite argument; small inputs (the recorded ones) skip this and keep their exact
+    // value.
     let mut x = half_angle;
+    if x.abs() > TAU {
+        x = x.rem_euclid(TAU);
+    }
     while x > FRAC_PI_2 {
         x = PI - x;
     }
