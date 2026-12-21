@@ -4,13 +4,19 @@
 //! needs the constraint kinds its own operations are verified to submit: the midpoint
 //! constraint `addByMidpoint` submits (internal code `0x1000`, the code
 //! `GeometricConstraints.addMidPoint` uses), the symmetry constraints `mirror` submits
-//! between each original and its mirror, and the coincident constraint split/trim submit
-//! at the new boundary (kind settled by U-32 — registered in `UNCERTAIN.md`).
+//! between each original and its mirror, the coincident constraint split/trim submit
+//! at the new boundary (kind settled by U-32 — registered in `UNCERTAIN.md`), the tangent
+//! constraint the fillet creator submits (two per fillet, one per trimmed pair) and the
+//! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3).
 
 use crate::entity::EntityId;
 
 /// A geometric constraint between entities of one sketch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// The polygon variant holds a variable-length entity list, so the enum cannot be `Copy`
+/// (a forced rewrite of the reviewed enum — the other variants' shapes and semantics are
+/// unchanged).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GeometricConstraint {
     /// A midpoint constraint on a line: the point lies at the line's middle. `addByMidpoint`
     /// submits one of these (verified: the request pair is (a point, the new line) with
@@ -25,16 +31,35 @@ pub enum GeometricConstraint {
     /// `split`/`trim` submit these when `createConstraints` is true; which constraint kinds
     /// they are (coincident, tangent or smooth) is U-32.
     Coincident { first: EntityId, second: EntityId },
+    /// A tangent constraint between two curves touching at one point. The fillet creator
+    /// submits exactly two of these per fillet (one per trimmed input pair); the tangent
+    /// point itself is not stored in the record (the request carries it; the verified
+    /// request shape is registered in `UNCERTAIN.md`).
+    Tangent { first: EntityId, second: EntityId },
+    /// A polygon constraint over a chain of lines with its centre point (§11.3, internal
+    /// code `0x2000`). The polygon creators submit one of these on the chain's lines;
+    /// a duplicate identical constraint makes the request fail (`SketchConstraintHasSameConstraint`).
+    Polygon {
+        /// The constrained lines, in chain order.
+        vertices: Vec<EntityId>,
+        /// The polygon's centre point.
+        center: EntityId,
+    },
 }
 
 impl GeometricConstraint {
     /// The entities this constraint references.
     #[must_use]
-    pub fn entities(&self) -> [EntityId; 2] {
+    pub fn entities(&self) -> Vec<EntityId> {
         match self {
-            Self::MidPoint { line, point } => [*line, *point],
-            Self::Symmetry { first, second } | Self::Coincident { first, second } => {
-                [*first, *second]
+            Self::MidPoint { line, point } => vec![*line, *point],
+            Self::Symmetry { first, second }
+            | Self::Coincident { first, second }
+            | Self::Tangent { first, second } => vec![*first, *second],
+            Self::Polygon { vertices, center } => {
+                let mut out = vertices.clone();
+                out.push(*center);
+                out
             }
         }
     }
@@ -47,11 +72,25 @@ mod tests {
     #[test]
     fn constraint_entities_are_reported() {
         let c = GeometricConstraint::MidPoint { line: 1, point: 2 };
-        assert_eq!(c.entities(), [1, 2]);
+        assert_eq!(c.entities(), vec![1, 2]);
         let s = GeometricConstraint::Symmetry {
             first: 3,
             second: 4,
         };
-        assert_eq!(s.entities(), [3, 4]);
+        assert_eq!(s.entities(), vec![3, 4]);
+    }
+
+    #[test]
+    fn tangent_and_polygon_constraints_report_their_entities() {
+        let t = GeometricConstraint::Tangent {
+            first: 7,
+            second: 8,
+        };
+        assert_eq!(t.entities(), vec![7, 8]);
+        let p = GeometricConstraint::Polygon {
+            vertices: vec![10, 11, 12],
+            center: 13,
+        };
+        assert_eq!(p.entities(), vec![10, 11, 12, 13]);
     }
 }

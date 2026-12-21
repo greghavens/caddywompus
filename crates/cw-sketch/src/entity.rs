@@ -259,10 +259,15 @@ pub enum CurveGeometry {
         degree: u32,
         fit_points: Vec<Point3>,
     },
+    /// A fixed spline stores its NURBS definition verbatim so `replaceGeometry` semantics
+    /// (swap in a new NURBS) and `geometry` can be reproduced exactly: a rational input keeps
+    /// its weights, a non-rational one carries `None`. `fit_points` is empty for fixed splines
+    /// (no fit-point editing — §8.10); it is kept for the shared spline-point accessors.
     FixedSpline {
         degree: u32,
         control_points: Vec<Point3>,
         knots: Vec<f64>,
+        weights: Option<Vec<f64>>,
         fit_points: Vec<Point3>,
     },
 }
@@ -665,6 +670,7 @@ mod tests {
                     degree: 2,
                     control_points: controls.to_vec(),
                     knots: vec![0.0, 1.0, 2.0],
+                    weights: None,
                     fit_points: fits.to_vec(),
                 },
             )

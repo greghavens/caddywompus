@@ -1619,12 +1619,16 @@ fn mirror_entity(
                     degree,
                     control_points,
                     knots,
+                    weights,
                     fit_points,
                 } => (
                     CurveGeometry::FixedSpline {
                         degree: *degree,
                         control_points: control_points.iter().map(|p| reflect(*p)).collect(),
                         knots: knots.clone(),
+                        // Weights are scalars per control point; mirroring moves the points,
+                        // the weights themselves are unchanged.
+                        weights: weights.clone(),
                         fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
                     },
                     Vec::new(),
