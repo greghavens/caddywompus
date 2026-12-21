@@ -476,8 +476,7 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                     }
                 }
                 if sign_of(f10) != sign_of(f11) {
-                    let uv =
-                        bisect_edge(&f_at, f10, f11, us_f[i + 1], false, vs_f[j], vs_f[j + 1]);
+                    let uv = bisect_edge(&f_at, f10, f11, us_f[i + 1], false, vs_f[j], vs_f[j + 1]);
                     if let Some(uv) = uv {
                         let id = *fine_ids
                             .entry((false, us_f[i + 1].to_bits(), uv.y.to_bits()))
@@ -731,12 +730,9 @@ fn validate_fit(
             let t0 = acc;
             acc += chord / total;
             let tm = k0 + (k1 - k0) * 0.5 * (t0 + acc);
-            let p = curve
-                .evaluate(tm, 0)
-                .map(|d| d.point)
-                .map_err(|_| {
-                    GeomError::InternalValidation("tracer: fitted curve evaluation failed")
-                })?;
+            let p = curve.evaluate(tm, 0).map(|d| d.point).map_err(|_| {
+                GeomError::InternalValidation("tracer: fitted curve evaluation failed")
+            })?;
             worst = worst.max(normal.dot(p - origin).abs().max(distance(p)));
         }
     }
@@ -776,7 +772,14 @@ mod tests {
         let uvs = vec![Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)];
         let loops = vec![(uvs, pts, false)];
         let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0))];
-        validate_fit(Point3::ORIGIN, Vector3::Z, &cylinder_distance, &loops, &curves).unwrap();
+        validate_fit(
+            Point3::ORIGIN,
+            Vector3::Z,
+            &cylinder_distance,
+            &loops,
+            &curves,
+        )
+        .unwrap();
     }
 
     /// A fit whose span midpoints sit away from the section is reported as an error rather
@@ -790,7 +793,13 @@ mod tests {
         // 0.5 away from the cylinder surface.
         let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 2.0, 0.0))];
         assert!(matches!(
-            validate_fit(Point3::ORIGIN, Vector3::Z, &cylinder_distance, &loops, &curves),
+            validate_fit(
+                Point3::ORIGIN,
+                Vector3::Z,
+                &cylinder_distance,
+                &loops,
+                &curves
+            ),
             Err(GeomError::InternalValidation(_))
         ));
     }
