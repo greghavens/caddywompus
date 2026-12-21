@@ -10,7 +10,11 @@
 //! ```
 //! // The checksum of a stored segment, computed with the primary/secondary seeds Fusion uses.
 //! let hash = cw_materials::checksum::checksum(b"some stored segment bytes");
-//! assert_eq!(hash, cw_materials::checksum::checksum(b"some stored segment bytes"));
+//! // An independent vector from the verified model: the empty input finalizes to this
+//! // constant (seeds 0xdeadbeef/0 plus length 0).
+//! assert_eq!(cw_materials::checksum::checksum(b""), 0xdeadbf10deadbf10);
+//! // The checksum is input-sensitive: flipping one byte changes the result.
+//! assert_ne!(hash, cw_materials::checksum::checksum(b"some stored segment beyts"));
 //! ```
 
 pub mod adsklib;

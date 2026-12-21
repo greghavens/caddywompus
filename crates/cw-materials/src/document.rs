@@ -504,8 +504,9 @@ mod tests {
         String::from_utf8(atom::encode(v)).unwrap()
     }
 
-    /// The 8-atom table used by the tests below.
-    const ATOMS: [&str; 8] = [
+    /// The 8-atom table used by the tests below. Index 8 exists only for the order test's
+    /// second, distinct asset.
+    const ATOMS: [&str; 9] = [
         "name",
         "unit",
         "type",
@@ -514,6 +515,7 @@ mod tests {
         "generic_diffuse",
         "vec4f",
         "0. 0. 0. 1.0",
+        "Generic-01",
     ];
 
     /// `<spd>` section bytes for `<Generic name="0. 0. 0. 1.0"><generic_diffuse
@@ -569,12 +571,25 @@ mod tests {
         assert!(prop.children.is_empty());
     }
 
+    /// `<spd>` section bytes for `<Generic-01 name="0. 0. 0. 1.0"/>` — a second asset with a
+    /// distinct name (atom index 8), self-closing so it is trivially different from the
+    /// first.
+    fn encoded_asset_second() -> String {
+        format!("<{} {}=\"{}\"/>", enc(8), enc(0), enc(7))
+    }
+
     #[test]
     fn multiple_assets_keep_order() {
-        let two = format!("{}{}", encoded_asset(), encoded_asset());
+        // Two distinct assets: swapping them changes the parsed names, so the order
+        // assertions below catch a reversed or lost record.
+        let two = format!("{}{}", encoded_asset(), encoded_asset_second());
         let parsed = parse(&document(&two, None)).expect("parse");
         assert_eq!(parsed.spd.len(), 2);
-        assert_eq!(parsed.spd[0].name, parsed.spd[1].name);
+        assert_eq!(parsed.spd[0].name, "Generic");
+        assert_eq!(parsed.spd[1].name, "Generic-01");
+        // The first asset keeps its child property; the second has none.
+        assert_eq!(parsed.spd[0].children.len(), 1);
+        assert!(parsed.spd[1].children.is_empty());
     }
 
     #[test]
