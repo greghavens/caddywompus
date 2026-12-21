@@ -1,0 +1,526 @@
+//! Black-box tests over sample design documents saved by Fusion (see `common/mod.rs`).
+//!
+//! Every sample is opened, every part is parsed, every invariant of the format is checked, and
+//! the document is saved twice (copying unchanged members, and re-encoding everything) and
+//! compared with the original byte for byte.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use common::{samples, short};
+use cw_f3d::blob::{BlobKind, open_protein};
+use cw_f3d::manifest::{
+    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION, FORMAT_CONSTANT,
+};
+use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_B, NIL_GUID};
+use cw_f3d::preview::{PreviewPatterns, PreviewSize};
+use cw_f3d::schema::{TAG_BASE, base_section_type};
+use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
+use cw_zip::{Method, ZipArchive};
+
+/// Root names and the type each root object has.
+const ROOTS: [(&str, &str); 13] = [
+    ("AssetSettings", "23FD63FB-4EBE-4c85-A42B-5D9809AA3499"),
+    (
+        "ProteinAssetManager",
+        "2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D",
+    ),
+    ("ComponentsRoot", "BC84911E-A581-4E51-ABE4-B0F681CFED06"),
+    (
+        "ComponentInstancesRoot",
+        "D50DCC35-42CC-4E7D-9B81-4EB8252712D0",
+    ),
+    ("UnitSystems", "A1675506-5D2D-47a5-8AD2-8FD5CE946DA0"),
+    (
+        "NamedTrackedEntitySet",
+        "778FECF0-46E7-4EB8-A8D0-52C950CCEAAE",
+    ),
+    ("rootInstance", "CE2913AA-CFE0-4F04-9102-24424ED3BCFA"),
+    ("BodiesRoot", "A2EDAFD4-B122-49CC-AF09-96BE5C57A89D"),
+    ("VisualAnalyses", "0FAF9824-8ECA-45ED-B199-589022ED5F6D"),
+    ("SketchesRoot", "3A7E4411-2E8A-4FA8-96A3-9902E1ACAF2F"),
+    (
+        "WorkingModelPlaceholderRoot",
+        "C170F594-38B1-4C2A-B649-7FE0164C44E3",
+    ),
+    ("SheetMetalDataRoot", "4B904883-0C56-4CB6-B7E1-5F1551D3D154"),
+    ("publisherAssetRoot", "D7BC02D0-BCF2-4721-9729-0D93C46F3238"),
+];
+
+/// Type of the records that reference `.smb` parts.
+const BODY_OWNER: &str = "40DCC3F41D-E94F-B3B1-3E95-9B6ABE572C";
+/// Type of the records that reference `.smbh` parts.
+const BODY_HISTORY_OWNER: &str = "74CA4562-59F8-4C97-8AD1-F8297C21F9AA";
+
+/// Where `ours` first differs from `original`, located by archive entry.
+fn first_difference(original: &[u8], ours: &[u8]) -> Option<String> {
+    let offset = original
+        .iter()
+        .zip(ours)
+        .position(|(a, b)| a != b)
+        .or_else(|| (original.len() != ours.len()).then(|| original.len().min(ours.len())))?;
+    let archive = ZipArchive::new(original).ok()?;
+    let entry = archive
+        .entries()
+        .iter()
+        .filter(|e| e.local_header_offset() <= offset as u64)
+        .max_by_key(|e| e.local_header_offset())
+        .and_then(|e| e.name());
+    Some(format!(
+        "first difference at byte {offset} (in or after entry {entry:?}): original {:?}, saved {:?}; lengths {} vs {}",
+        original.get(offset),
+        ours.get(offset),
+        original.len(),
+        ours.len()
+    ))
+}
+
+/// Totals over the corpus, printed at the end.
+#[derive(Default, Debug)]
+struct Totals {
+    documents: usize,
+    sub_assets: usize,
+    designs: usize,
+    types: usize,
+    records: usize,
+    sections: usize,
+    roots: usize,
+    blob_references: usize,
+    bodies: usize,
+    proteins: usize,
+    previews: usize,
+    leading_body_bytes: BTreeMap<u8, usize>,
+}
+
+/// Check everything about one design segment; returns an error description.
+fn check_design(design: &Design<'_>, meta_bytes: &[u8], totals: &mut Totals) -> Result<(), String> {
+    let issues = design.check();
+    if !issues.is_empty() {
+        return Err(format!("design issues: {issues:?}"));
+    }
+    let meta = design.meta();
+    // The header.
+    let h = &meta.header;
+    if h.segment_name != DESIGN_SEGMENT
+        || h.segment_type != DESIGN_SEGMENT
+        || h.segment_guid != NIL_GUID
+        || h.constant_a != HEADER_CONSTANT_A
+        || h.constant_b != HEADER_CONSTANT_B
+        || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
+    {
+        return Err(format!("unexpected stream header {h:?}"));
+    }
+    // The base entity type is listed, with no parent and no module.
+    let base = meta
+        .type_index(BASE_ENTITY_TYPE.as_bytes())
+        .ok_or("base entity type missing")?;
+    if !meta.types[base].parent.is_empty() || !meta.types[base].module.is_empty() {
+        return Err("base entity type has a parent or module".into());
+    }
+    // The table is closed under "parent of" (checked by `Design::check`).
+    let hierarchy = design.hierarchy();
+    // Primary index: first record is object 0 at offset 0; offsets strictly increase.
+    if meta.primary.first().map(|e| (e.id, e.offset)) != Some((0, 0)) {
+        return Err("first record is not object 0 at offset 0".into());
+    }
+    if meta.primary.windows(2).any(|w| w[0].offset >= w[1].offset) {
+        return Err("record offsets do not increase with id".into());
+    }
+    // Roots: the first root is the smallest id; root names and types are the known ones.
+    if meta.roots.first() != meta.primary.first().map(|e| &e.id) {
+        return Err("first root is not the smallest object id".into());
+    }
+    for r in design.roots() {
+        let name = String::from_utf8_lossy(r.root_name());
+        let ty = design.type_of(r.id()).ok_or("root without type")?;
+        match ROOTS.iter().find(|(n, _)| *n == name) {
+            Some((_, id)) if ty.id == *id => {}
+            Some((_, id)) => return Err(format!("root {name} has type {}, expected {id}", ty.id)),
+            None => return Err(format!("unknown root name {name}")),
+        }
+    }
+    // Records: tag rule, sections per the module rule, leading body byte.
+    for r in design.records() {
+        let ty = r.type_index().ok_or("tag below the base")? as usize;
+        let expected_tag = TAG_BASE as usize + ty;
+        if r.header.tag as usize != expected_tag {
+            return Err(format!("object {}: tag {}", r.id(), r.header.tag));
+        }
+        if !meta.types[ty].objects.contains(&r.id()) {
+            return Err(format!(
+                "object {} is not listed under its tag's type",
+                r.id()
+            ));
+        }
+        let want = base_section_type(&meta.types, hierarchy, ty);
+        match (want, &r.section) {
+            (None, None) => {}
+            (Some(core), Some(s)) => {
+                if s.header.type_index() != Some(core as u32) || s.header.id != r.id() {
+                    return Err(format!("object {}: wrong section header", r.id()));
+                }
+                if !hierarchy.is_ancestor(core, ty) {
+                    return Err(format!(
+                        "object {}: section type is not an ancestor",
+                        r.id()
+                    ));
+                }
+                if s.offset <= r.offset || s.offset >= r.offset + r.bytes.len() as u64 {
+                    return Err(format!("object {}: section outside the record", r.id()));
+                }
+                totals.sections += 1;
+            }
+            _ => {
+                return Err(format!(
+                    "object {}: secondary membership rule broken",
+                    r.id()
+                ));
+            }
+        }
+        let first = *r
+            .body
+            .first()
+            .ok_or(format!("object {}: empty body", r.id()))?;
+        *totals.leading_body_bytes.entry(first).or_default() += 1;
+    }
+    if meta.secondary.len() != design.records().filter(|r| r.section.is_some()).count() {
+        return Err("secondary index size differs from the section count".into());
+    }
+    // Trailer above every id.
+    if meta.next_object_id <= meta.primary.last().map_or(0, |e| e.id) {
+        return Err("next object id is not above every id".into());
+    }
+    // Typed writers reproduce both streams exactly.
+    if design.meta_bytes().map_err(|e| e.to_string())? != meta_bytes {
+        return Err("MetaStream.dat does not re-encode identically".into());
+    }
+    let records = design.to_records().map_err(|e| e.to_string())?;
+    let rebuilt = Design::build(
+        meta.header.clone(),
+        meta.types.clone(),
+        &records,
+        meta.next_object_id,
+    )
+    .map_err(|e| format!("rebuild: {e}"))?;
+    if rebuilt.meta() != meta {
+        return Err("rebuilt MetaStream.dat differs".into());
+    }
+    if rebuilt.bulk() != design.bulk() {
+        return Err("rebuilt BulkStream.dat differs".into());
+    }
+    totals.designs += 1;
+    totals.types += meta.types.len();
+    totals.records += design.len();
+    totals.roots += meta.roots.len();
+    Ok(())
+}
+
+/// Check one document; returns an error description.
+fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), String> {
+    let s = |e: cw_f3d::F3dError| e.to_string();
+    doc.parse_all().map_err(s)?;
+    let issues = doc.check();
+    if !issues.is_empty() {
+        return Err(format!("document issues: {issues:?}"));
+    }
+    // Document manifest.
+    let m = doc.manifest().map_err(s)?;
+    if m.to_vec().map_err(s)? != doc.member_data("Manifest.dat").map_err(s)? {
+        return Err("Manifest.dat does not re-encode identically".into());
+    }
+    if m.container_version != CONTAINER_VERSION
+        || m.document_type != DOCUMENT_TYPE
+        || m.extension != EXTENSION
+        || m.format_constant != FORMAT_CONSTANT
+        || m.flag != 0
+        || m.reserved != 0
+    {
+        return Err(format!("unexpected manifest constants {m:?}"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !m.version_history.iter().all(|v| seen.insert(v)) {
+        return Err("version history has duplicates".into());
+    }
+    let active = doc.active_sub_asset().ok_or("no active sub-asset")?;
+    if doc.sub_assets().iter().filter(|a| a.is_active()).count() != 1 {
+        return Err("not exactly one active sub-asset".into());
+    }
+    if m.active_asset_name().map(ToString::to_string).as_deref() != Some(active.name()) {
+        return Err("first asset name is not the active sub-asset".into());
+    }
+    let active_manifest = active.manifest().map_err(s)?;
+    if m.version_history.contains(&active_manifest.version_id) {
+        return Err("active sub-asset version id is in the version history".into());
+    }
+    // Properties and component references.
+    let props = doc.properties().map_err(s)?;
+    let raw = doc.member_data("Properties.dat").map_err(s)?;
+    if props.to_vec().map_err(s)? != raw {
+        return Err("Properties.dat does not re-encode identically".into());
+    }
+    if !(props.is_absent() || props.json == b"{}") {
+        return Err(format!("unexpected properties {:?}", props.as_str()));
+    }
+    let method = doc.member_method("Properties.dat");
+    let expected = if raw.len() <= 4 {
+        Method::Stored
+    } else {
+        Method::Deflated
+    };
+    if method != Some(expected) {
+        return Err(format!(
+            "Properties.dat of {} bytes is {method:?}",
+            raw.len()
+        ));
+    }
+    if let Some(refs) = doc.component_reference_data().map_err(s)? {
+        if refs.json != b"{}" || !refs.references().map_err(s)?.is_empty() {
+            return Err("unexpected component references".into());
+        }
+        if doc.member_method("ComponentReferenceData.json") != Some(Method::Stored) {
+            return Err("ComponentReferenceData.json is not Stored".into());
+        }
+    }
+    // Sub-assets.
+    for sub in doc.sub_assets() {
+        totals.sub_assets += 1;
+        let sm = sub.manifest().map_err(s)?;
+        let path = format!("{}/Manifest.dat", sub.folder());
+        if sm.to_vec().map_err(s)? != doc.member_data(&path).map_err(s)? {
+            return Err(format!("{path} does not re-encode identically"));
+        }
+        if sm.format_constant != FORMAT_CONSTANT
+            || sm.base_asset_type != BASE_ASSET_TYPE
+            || sm.flag != 0
+            || sm.segments != [Segment::design()]
+            || sm.version_id == m.version_id
+        {
+            return Err(format!("unexpected sub-asset manifest {sm:?}"));
+        }
+        if sm
+            .dependencies
+            .iter()
+            .any(|d| d.kind != 0 || d.flag != 1 || d.asset_id != m.active_asset_id)
+        {
+            return Err(format!("unexpected dependency in {path}"));
+        }
+        if sub.segment_folders() != ["Design1"] {
+            return Err(format!("segment folders {:?}", sub.segment_folders()));
+        }
+        let design = sub.design().map_err(s)?;
+        let meta_bytes = doc
+            .member_data(&format!("{}/Design1/MetaStream.dat", sub.folder()))
+            .map_err(s)?;
+        check_design(design, meta_bytes, totals).map_err(|e| format!("{}: {e}", sub.folder()))?;
+        // Blob parts and their references.
+        let refs = design.blob_references();
+        totals.blob_references += refs.len();
+        let blobs = sub.blobs();
+        let mut proteins = 0;
+        for b in &blobs {
+            let r = refs
+                .iter()
+                .find(|r| r.name == b.file_name)
+                .ok_or(format!("{} is not referenced", b.path))?;
+            let owner = design
+                .record_by_id(r.record_id.ok_or("reference outside records")?)
+                .ok_or("no owner record")?;
+            let owner_type = &design.types()[owner.type_index().unwrap() as usize].id;
+            let data = sub.blob_data(b).map_err(s)?;
+            match b.kind {
+                BlobKind::Body | BlobKind::BodyHistory => {
+                    let want = if b.kind == BlobKind::Body {
+                        BODY_OWNER
+                    } else {
+                        BODY_HISTORY_OWNER
+                    };
+                    if *owner_type != want {
+                        return Err(format!("{} referenced by type {owner_type}", b.path));
+                    }
+                    let name = cw_f3d::BlobName::parse(b.file_name).ok_or("bad body name")?;
+                    if name.prefix != "BREP" || name.guid != name.guid.to_ascii_lowercase() {
+                        return Err(format!("unexpected body part name {}", b.file_name));
+                    }
+                    let sab = sub.body(b).map_err(s)?;
+                    if sab.header().has_history() != (b.kind == BlobKind::BodyHistory) {
+                        return Err(format!("{}: history flag does not match", b.path));
+                    }
+                    if sab.to_vec().map_err(|e| e.to_string())? != data {
+                        return Err(format!("{}: body does not re-encode identically", b.path));
+                    }
+                    totals.bodies += 1;
+                }
+                BlobKind::Protein => {
+                    if owner.root_name() != b"ProteinAssetManager" {
+                        return Err(format!("{} not referenced by the material root", b.path));
+                    }
+                    let package = open_protein(data).map_err(s)?;
+                    for e in package.entries() {
+                        package.read(e).map_err(|e| e.to_string())?;
+                    }
+                    proteins += 1;
+                    totals.proteins += 1;
+                }
+                BlobKind::Image | BlobKind::Other => {
+                    return Err(format!("unexpected blob part {}", b.path));
+                }
+            }
+        }
+        if proteins != 1 {
+            return Err(format!("{}: {proteins} material packages", sub.folder()));
+        }
+        // Preview.
+        if let Some(png) = sub.preview().map_err(s)? {
+            let parsed = Png::parse(png).map_err(s)?;
+            if !parsed.preview_layout_issues().is_empty() {
+                return Err(format!("preview: {:?}", parsed.preview_layout_issues()));
+            }
+            if parsed.to_preview_layout() != png {
+                return Err("preview does not re-chunk identically".into());
+            }
+            let pixels = parsed.decode_rgba8().map_err(s)?;
+            if pixels.len() != 256 * 256 * 4 {
+                return Err("preview pixel count".into());
+            }
+            totals.previews += 1;
+        }
+    }
+    // Preview selection: both rules pick the active sub-asset's small preview.
+    let want = active.preview_member();
+    for set in [PreviewPatterns::Shell, PreviewPatterns::InApp] {
+        if doc.preview_member(set, PreviewSize::Small) != want {
+            return Err(format!(
+                "{set:?} rule picks {:?}",
+                doc.preview_member(set, PreviewSize::Small)
+            ));
+        }
+        if doc.preview_member(set, PreviewSize::Big).is_some() {
+            return Err("a big preview was found".into());
+        }
+    }
+    totals.documents += 1;
+    Ok(())
+}
+
+fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
+    let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
+    let saved = doc
+        .save(&SaveOptions {
+            reencode,
+            ..SaveOptions::default()
+        })
+        .map_err(|e| e.to_string())?;
+    match first_difference(bytes, &saved) {
+        None => Ok(()),
+        Some(diff) => Err(diff),
+    }
+}
+
+fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> Option<usize> {
+    let (root, paths) = samples()?;
+    let mut failures = Vec::new();
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let name = short(&root, path);
+        if let Err(e) = f(path, &name, &bytes) {
+            failures.push(format!("{name}: {e}"));
+        }
+    }
+    for f in &failures {
+        eprintln!("  {f}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} samples failed",
+        failures.len(),
+        paths.len()
+    );
+    Some(paths.len())
+}
+
+#[test]
+fn every_sample_satisfies_every_invariant() {
+    let mut totals = Totals::default();
+    let Some(n) = for_each_sample(|_, _, bytes| {
+        let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
+        check_document(&doc, &mut totals)
+    }) else {
+        return;
+    };
+    eprintln!("checked {n} samples: {totals:#?}");
+    // Every body starts with a flag byte 0 or 1.
+    assert!(totals.leading_body_bytes.keys().all(|&b| b <= 1));
+}
+
+#[test]
+fn every_sample_saves_byte_identically() {
+    let mut identical = 0;
+    let Some(n) = for_each_sample(|_, _, bytes| {
+        round_trip(bytes, false)?;
+        identical += 1;
+        Ok(())
+    }) else {
+        return;
+    };
+    eprintln!("saved byte-identically (unchanged members copied): {identical} / {n}");
+}
+
+#[test]
+fn every_sample_reencodes_byte_identically() {
+    let mut identical = 0;
+    let Some(n) = for_each_sample(|_, _, bytes| {
+        round_trip(bytes, true)?;
+        identical += 1;
+        Ok(())
+    }) else {
+        return;
+    };
+    eprintln!("saved byte-identically (every part re-encoded and recompressed): {identical} / {n}");
+}
+
+#[test]
+fn edits_persist_and_leave_other_members_unchanged() {
+    for_each_sample(|_, _, bytes| {
+        let s = |e: cw_f3d::F3dError| e.to_string();
+        let mut doc = F3dDocument::open(bytes).map_err(s)?;
+        let folder = doc
+            .active_sub_asset()
+            .ok_or("no active")?
+            .folder()
+            .to_owned();
+        doc.manifest_mut().map_err(s)?.original_file_name = Some("Edited.f3d".into());
+        let next = doc
+            .design_mut(&folder, "Design1")
+            .map_err(s)?
+            .allocate_object_id();
+        let saved = doc.save(&SaveOptions::default()).map_err(s)?;
+        let again = F3dDocument::open(&saved).map_err(s)?;
+        if again.manifest().map_err(s)?.original_file_name != Some("Edited.f3d".into()) {
+            return Err("manifest edit lost".into());
+        }
+        let design = again.active_sub_asset().unwrap().design().map_err(s)?;
+        if design.next_object_id() != next + 1 {
+            return Err("allocator state lost".into());
+        }
+        if !again.check().is_empty() {
+            return Err(format!("edited document issues: {:?}", again.check()));
+        }
+        let original = ZipArchive::new(bytes).map_err(|e| e.to_string())?;
+        let changed = [
+            "Manifest.dat".to_owned(),
+            format!("{folder}/Design1/MetaStream.dat"),
+        ];
+        for e in original.entries() {
+            let name = e.name().unwrap();
+            let theirs = original.read(e).map_err(|e| e.to_string())?;
+            let ours = again.member_data(name).map_err(s)?;
+            if (*theirs == *ours) == changed.iter().any(|c| c == name) {
+                return Err(format!("{name}: unexpected change state"));
+            }
+        }
+        Ok(())
+    });
+}
