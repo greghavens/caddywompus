@@ -202,6 +202,53 @@ fn options_change_the_frame() {
 }
 
 #[test]
+fn the_writer_refuses_a_window_its_own_reader_would_reject() {
+    // A frame declaring a window above the cap compresses fine but the inflater rejects it,
+    // so the writer would emit members its own reader cannot read. Refuse at the option.
+    let oversized = ZstdOptions {
+        window_log: Some(ZSTD_WINDOW_LOG_MAX + 1),
+        ..ZstdOptions::default()
+    };
+    let mut deflater = ZstdDeflater::with_options(oversized);
+    let mut out = Vec::new();
+    let err = deflater.compress_into(b"abc", &mut out).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ZipError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput
+        ),
+        "{err:?}"
+    );
+    assert!(out.is_empty());
+
+    let mut w = ZipWriter::new(Vec::new(), options());
+    w.set_zstd_options(oversized);
+    let err = w
+        .add_file_with_method("m", b"abc", Method::Zstd)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ZipError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput
+        ),
+        "{err:?}"
+    );
+
+    // The cap itself is accepted, and its frame reads back.
+    let mut deflater = ZstdDeflater::with_options(ZstdOptions {
+        window_log: Some(ZSTD_WINDOW_LOG_MAX),
+        ..ZstdOptions::default()
+    });
+    let mut out = Vec::new();
+    deflater.compress_into(b"abc", &mut out).unwrap();
+    let mut back = Vec::new();
+    ZstdInflater::new()
+        .inflate_into(&out, 3, &mut back)
+        .unwrap();
+    assert_eq!(back, b"abc");
+}
+
+#[test]
 fn inflate_bound_is_provable() {
     assert_eq!(zstd_inflate_bound(108), 3_539_968);
     assert_eq!(zstd_inflate_bound(0), 1_024);

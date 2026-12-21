@@ -205,9 +205,23 @@ impl ZstdDeflater {
     ///
     /// # Errors
     ///
-    /// [`ZipError::Corrupt`] if the compressor reports an internal error (not expected in
-    /// practice) or the options are invalid for the linked library.
+    /// [`ZipError::Io`] with kind [`io::ErrorKind::InvalidInput`] if `options.window_log` is
+    /// above [`ZSTD_WINDOW_LOG_MAX`], the largest window the inflater accepts: emitting such a
+    /// frame would produce a member this crate's own reader rejects. [`ZipError::Corrupt`] if
+    /// the compressor reports an internal error (not expected in practice) or the options are
+    /// invalid for the linked library.
     pub fn compress_into(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        if let Some(window_log) = self.options.window_log
+            && window_log > ZSTD_WINDOW_LOG_MAX
+        {
+            return Err(ZipError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "zstd window_log {window_log} exceeds the {}-bit window the reader accepts",
+                    ZSTD_WINDOW_LOG_MAX
+                ),
+            )));
+        }
         let corrupt = |_: zstd::zstd_safe::ErrorCode| ZipError::Corrupt("zstd compression failed");
         self.cctx
             .init(self.options.level)
