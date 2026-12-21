@@ -399,22 +399,26 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
 
 /// Encode a commit record, closing it with the BLAKE3 hash of its own bytes.
 ///
-/// The caller must keep the field lengths within the format's bounds (section ids and tool
-/// stamps are length-prefixed with u16/u8; this crate's writer always is).
+/// Length prefixes that cannot hold a field are truncated consistently with their bytes, so a
+/// misconfigured caller still produces a well-aligned (if lossy) record; this crate's writer
+/// keeps every field within the format's bounds.
 pub fn encode_commit(commit: &Commit) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&commit.parent.to_le_bytes());
     out.extend_from_slice(&commit.seq.to_le_bytes());
     out.extend_from_slice(&commit.wall_ms.to_le_bytes());
-    out.push(commit.tool.len().min(u8::MAX as usize) as u8);
-    out.extend_from_slice(commit.tool.as_bytes());
-    out.extend_from_slice(&(commit.message.len() as u32).to_le_bytes());
-    out.extend_from_slice(commit.message.as_bytes());
+    let tool_len = commit.tool.len().min(u8::MAX as usize);
+    out.push(tool_len as u8);
+    out.extend_from_slice(&commit.tool.as_bytes()[..tool_len]);
+    let msg_len = commit.message.len().min(u32::MAX as usize);
+    out.extend_from_slice(&(msg_len as u32).to_le_bytes());
+    out.extend_from_slice(&commit.message.as_bytes()[..msg_len]);
     out.extend_from_slice(&commit.flags.to_le_bytes());
     out.extend_from_slice(&(commit.sections.len() as u32).to_le_bytes());
     for (id, section) in &commit.sections {
-        out.extend_from_slice(&(id.len() as u16).to_le_bytes());
-        out.extend_from_slice(id.as_bytes());
+        let id_len = id.len().min(u16::MAX as usize);
+        out.extend_from_slice(&(id_len as u16).to_le_bytes());
+        out.extend_from_slice(&id.as_bytes()[..id_len]);
         out.extend_from_slice(&(section.refs.len() as u32).to_le_bytes());
         for r in &section.refs {
             write_chunk_ref(&mut out, r);
@@ -422,8 +426,9 @@ pub fn encode_commit(commit: &Commit) -> Vec<u8> {
     }
     out.extend_from_slice(&(commit.blob_refs.len() as u32).to_le_bytes());
     for id in &commit.blob_refs {
-        out.extend_from_slice(&(id.len() as u16).to_le_bytes());
-        out.extend_from_slice(id.as_bytes());
+        let id_len = id.len().min(u16::MAX as usize);
+        out.extend_from_slice(&(id_len as u16).to_le_bytes());
+        out.extend_from_slice(&id.as_bytes()[..id_len]);
     }
     out.extend_from_slice(blake3::hash(&out).as_bytes());
     out

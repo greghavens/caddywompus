@@ -1446,7 +1446,7 @@ name = "cw-c3d"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "cw-f3d",
+ "cw-zip",
  "memmap2",
  "proptest",
  "zstd",

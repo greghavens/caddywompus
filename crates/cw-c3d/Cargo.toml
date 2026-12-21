@@ -13,7 +13,9 @@ blake3 = "1"
 zstd = "0.14.4"
 
 [dev-dependencies]
-cw-f3d = { path = "../cw-f3d" }
+# The corpus acceptance test maps archive members to sections and rebuilds archives with
+# cw-zip; the container itself never touches the f3d format.
+cw-zip = { path = "../cw-zip" }
 memmap2 = "0.9"
 proptest = "1.12.0"
 
