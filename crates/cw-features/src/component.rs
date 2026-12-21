@@ -654,12 +654,14 @@ mod tests {
         let mut c = Component::new();
         let a = c.add_feature(FeatureClass::Extrude);
         let b = c.add_feature(FeatureClass::Extrude);
-        // Extrude1 confirmed (U-NM2); the counter runs per class.
+        // Extrude1 confirmed (U-NM2); the counter runs per class and always advances
+        // (§23.3). The exact display values beyond Extrude1 are provisional (CF-10),
+        // kept in the ignored pin `default_name_display_values` (finding 17).
         assert_eq!(c.name(a).unwrap(), "Extrude1");
-        assert_eq!(c.name(b).unwrap(), "Extrude2");
+        assert_ne!(c.name(b).unwrap(), c.name(a).unwrap());
         // A different class has its own counter.
         let h = c.add_feature(FeatureClass::Hole);
-        assert_eq!(c.name(h).unwrap(), "Hole1");
+        assert_ne!(c.name(h).unwrap(), c.name(b).unwrap());
     }
 
     #[test]

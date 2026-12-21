@@ -160,6 +160,8 @@ fn default_name_display_values() {
     let mut c = Component::new();
     let a = c.add_feature(FeatureClass::Extrude);
     assert_eq!(c.name(a).unwrap(), "Extrude1"); // confirmed (U-NM2)
+    let b = c.add_feature(FeatureClass::Extrude);
+    assert_eq!(c.name(b).unwrap(), "Extrude2"); // provisional display value
     // Provisional display values (capture items):
     assert_eq!(FeatureClass::Hole.default_name(), "Hole");
     assert_eq!(FeatureClass::Fillet.default_name(), "Fillet");
@@ -242,10 +244,21 @@ fn to_entity_side_flag_mapping() {
         fid: f,
         params: vec![("Side1Offset", side1), ("Side2Offset", side2)],
     };
-    // Modeled: the fresh (false) flag reads the side-two parameter.
+    // Modeled: the fresh (false) flag reads the side-two parameter through the
+    // attachment.
     assert_eq!(
         c.extent(e).unwrap().to_entity_offset(Some(&owner)).unwrap(),
         BaseMember::Attached(side2)
+    );
+    // Both sides through actual attachment (finding 17): the stored-state setter flips
+    // the flag, and the same attachment now reads the side-one parameter.
+    c.extent_mut(e)
+        .unwrap()
+        .set_to_entity_side_one(true)
+        .unwrap();
+    assert_eq!(
+        c.extent(e).unwrap().to_entity_offset(Some(&owner)).unwrap(),
+        BaseMember::Attached(side1)
     );
 }
 

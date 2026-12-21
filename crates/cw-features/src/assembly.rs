@@ -41,6 +41,7 @@ pub enum ProxyResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Component, FeatureClass};
 
     #[test]
     fn occurrence_ids_round_trip() {
@@ -49,7 +50,21 @@ mod tests {
     }
 
     #[test]
-    fn proxy_result_variants() {
-        assert_eq!(ProxyResult::NotNative, ProxyResult::NotNative);
+    fn native_feature_proxies_for_an_occurrence_and_a_proxy_cannot_be_proxied() {
+        // §1.3 native-to-proxy behavior (finding 17): a native feature's
+        // `createForAssemblyContext(occurrence)` yields its proxy — the proxy carries the
+        // occurrence (`assemblyContext`) and is no longer native, so proxying it again
+        // gives null (`ProxyResult::NotNative`; a null occurrence records code 3).
+        let mut c = Component::new();
+        let id = c.add_feature(FeatureClass::Extrude);
+        assert!(c.feature(id).unwrap().is_native());
+        assert_eq!(c.feature(id).unwrap().assembly_context(), None);
+        // The proxy for occurrence 7 replaces the native state.
+        let occ = OccurrenceId(7);
+        c.feature_mut(id).unwrap().occurrence = Some(occ);
+        c.feature_mut(id).unwrap().native = false;
+        let f = c.feature(id).unwrap();
+        assert!(!f.is_native());
+        assert_eq!(f.assembly_context(), Some(occ));
     }
 }

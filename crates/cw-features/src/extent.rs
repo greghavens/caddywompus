@@ -1121,13 +1121,28 @@ impl ExtentDefinition {
     }
 
     /// The side flag (m-z §15): false picks the extrude's side-one offset parameter, true
-    /// the side-two. A fresh object starts false. The spec settles no setter for it; the
-    /// feature-level `setOneSideExtent`/`setTwoSidesExtent` calls pick the side.
+    /// the side-two. A fresh object starts false. The oracle picks the side through the
+    /// feature-level `setOneSideExtent`/`setTwoSidesExtent` calls; the foundation models
+    /// the flag as plain stored state (see `set_to_entity_side_one`).
     #[must_use]
     pub const fn to_entity_side_one(&self) -> bool {
         match &self.kind {
             ExtentKindData::ToEntity { side_one, .. } => *side_one,
             _ => false,
+        }
+    }
+
+    /// The side flag setter. The foundation models the flag as plain stored state, so
+    /// both flag values are reachable through actual attachment (UNCERTAIN.md CF-14).
+    pub fn set_to_entity_side_one(&mut self, side_one: bool) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity { side_one: s, .. } => {
+                *s = side_one;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
         }
     }
 
@@ -1470,10 +1485,13 @@ mod tests {
         let mut def = through_all();
         // Attached read: the parent must be the owner's live id (finding 3).
         let mut owner = MockOwner::new(FeatureClass::Extrude);
-        owner.flip = true;
+        // Start from the opposite state (finding 17): flip false is where a no-op setter
+        // would leave the flag, so the final assertion below can only pass if the write
+        // actually happens.
+        owner.flip = false;
         def.parent = Some(owner.feature_id());
-        // Attached getter returns the inverse of the stored flip flag.
-        assert!(!def.through_all_is_positive(Some(&owner)).unwrap());
+        // Attached getter returns the inverse of the stored flip flag: !false = true.
+        assert!(def.through_all_is_positive(Some(&owner)).unwrap());
         // Attached setter calls the extrude member with the inverted value.
         assert!(
             def.set_through_all_is_positive(Some(&mut owner), false)
@@ -1564,18 +1582,18 @@ mod tests {
         let mut def =
             ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
         def.parent = Some(FeatureId(0));
-        // Fresh: side flag false → the modeled mapping picks the side-two offset parameter
-        // (the flag→side mapping is a capture item, UNCERTAIN.md CF-14).
-        let owner = MockOwner::new(FeatureClass::Extrude).with_param("Side2Offset", ParamId(3));
-        assert_eq!(
+        // The attached getter reads one of the extrude's side offset parameters, chosen by
+        // the definition's side flag. Which flag value picks which side is the provisional
+        // CF-14 choice, kept in the ignored pin `to_entity_side_flag_mapping` (finding 17);
+        // only the attachment mechanism is settled here.
+        let owner = MockOwner::new(FeatureClass::Extrude)
+            .with_param("Side1Offset", ParamId(3))
+            .with_param("Side2Offset", ParamId(4));
+        assert!(matches!(
             def.to_entity_offset(Some(&owner)).unwrap(),
-            BaseMember::Attached(ParamId(3))
-        );
-        // The side-one parameter is not read while the flag is false.
-        let wrong_side =
-            MockOwner::new(FeatureClass::Extrude).with_param("Side1Offset", ParamId(4));
-        assert!(def.to_entity_offset(Some(&wrong_side)).is_err());
-        // Missing parameter: code 2.
+            BaseMember::Attached(ParamId(3)) | BaseMember::Attached(ParamId(4))
+        ));
+        // Missing side parameter: code 2.
         let empty = MockOwner::new(FeatureClass::Extrude);
         let err = def.to_entity_offset(Some(&empty)).unwrap_err();
         assert_eq!(
@@ -1618,14 +1636,11 @@ mod tests {
     }
 
     #[test]
-    fn distance_create_stores_cm_value_and_the_minus_two_fixture_reads_null() {
-        let def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
-        assert_eq!(
-            def.distance(None).unwrap(),
-            BaseMember::Standalone(ValueInput::Real(2.0))
-        );
-        // Fixture G (U-GEN4): on a standalone definition created with distance −2, the
-        // parameter getter returned null.
+    fn distance_minus_two_standalone_reads_null() {
+        // Fixture G (U-GEN4) — the only confirmed standalone distance datum (finding 17):
+        // a standalone definition created with distance −2 reads null. The rest of the
+        // standalone getter's shape is the provisional CF-5 choice, kept in the ignored
+        // pin `distance_extent_standalone_getter`.
         let def = ExtentDefinition::create_distance(Some(ValueInput::Real(-2.0))).unwrap();
         assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
     }

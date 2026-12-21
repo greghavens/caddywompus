@@ -108,6 +108,8 @@ m-z §15 settles that the attached `offset` getter returns "the extrude's side-o
 side-two offset parameter ... chosen by the definition's side flag", but not which flag
 value selects which side. A fresh definition has the side flag false. The crate models the
 natural reading of a flag named `side_one`: true → `Side1Offset`, false → `Side2Offset`.
+The foundation exposes the flag as plain stored state (`set_to_entity_side_one`), so the
+pin exercises both flag values through actual attachment in one component.
 **Needs:** oracle read of the attached offset parameter per side-flag value.
 **Pin:** `to_entity_side_flag_mapping`.
 
