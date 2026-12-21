@@ -36,10 +36,12 @@
 pub mod error;
 pub mod formula;
 pub mod registry;
+pub mod timeline;
 pub mod types;
 
 pub use error::{VolumeError, VolumeErrorCode};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
+pub use timeline::{check_edit_preconditions, FeatureOwner, TimelineMarkerState};
 pub use types::{
     Color, ControlPointInterpolators, FieldValue, GraphOutputNodeTypes, GraphTypes, NodePinTypes,
     PinKind, PinValueType,
