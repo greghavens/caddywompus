@@ -93,14 +93,24 @@ fn incomplete_expression() {
     assert_eq!(kind("* 2", "mm"), ErrorKind::IncompleteExpression);
     assert_eq!(kind("1 + * 2", "mm"), ErrorKind::IncompleteExpression);
     assert_eq!(kind("1 and", "mm"), ErrorKind::IncompleteExpression);
+    // An operator right before a closing delimiter still lacks its operand.
+    let e = ev("(1 +)", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 4));
+    let e = ev("max(1 +; 2)", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 7));
+    let e = ev("1 + )", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 4));
+    // Without an operator before it, a delimiter where an operand belongs is a syntax error.
+    let e = ev("()", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 1));
+    let e = ev("max(;2)", "mm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
 }
 
 #[test]
 fn failed_to_parse_positions() {
     let e = ev("1 2", "mm").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 2));
-    let e = ev("1 + )", "mm").unwrap_err();
-    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
     let e = ev("(1))", "mm").unwrap_err();
     assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 3));
     let e = ev("1 # 2", "mm").unwrap_err();

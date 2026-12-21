@@ -106,25 +106,18 @@ impl Parser<'_> {
         }
     }
 
-    /// The error for a missing operand.
+    /// The error for a missing operand: an operator without its operand is an incomplete
+    /// expression, also when a closing delimiter follows the operator (`(1 +)`, `max(1 +; 2)`).
     fn missing_operand(&self) -> ExprError {
+        let after_operator = self.i > 0 && is_operator(&self.toks[self.i - 1].tok);
         match self.peek() {
             Tok::End if self.open > 0 => self.err_here(ErrorKind::AbruptTermination),
-            Tok::End
-            | Tok::Plus
-            | Tok::Minus
-            | Tok::Star
-            | Tok::Slash
-            | Tok::Modulo
-            | Tok::Caret
-            | Tok::Gt
-            | Tok::Lt
-            | Tok::Ge
-            | Tok::Le
-            | Tok::EqEq
-            | Tok::Ne
-            | Tok::And
-            | Tok::Or => self.err_here(ErrorKind::IncompleteExpression),
+            t if *t == Tok::End || is_operator(t) => {
+                self.err_here(ErrorKind::IncompleteExpression)
+            }
+            Tok::RParen | Tok::Semi | Tok::Comma | Tok::RBrace if after_operator => {
+                self.err_here(ErrorKind::IncompleteExpression)
+            }
             _ => self.err_here(ErrorKind::FailedToParse),
         }
     }
@@ -510,6 +503,27 @@ impl Parser<'_> {
         }
         Some((if neg { -v } else { v }, end))
     }
+}
+
+/// Whether a token is a unary or binary operator.
+fn is_operator(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Plus
+            | Tok::Minus
+            | Tok::Star
+            | Tok::Slash
+            | Tok::Modulo
+            | Tok::Caret
+            | Tok::Gt
+            | Tok::Lt
+            | Tok::Ge
+            | Tok::Le
+            | Tok::EqEq
+            | Tok::Ne
+            | Tok::And
+            | Tok::Or
+    )
 }
 
 fn numeric_details(text: &str) -> NumericDetails {
