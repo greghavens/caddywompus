@@ -8,7 +8,9 @@ use std::fmt;
 use std::io::Write;
 
 use cw_sab::SabFile;
-use cw_zip::{DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order};
+use cw_zip::{
+    DosDateTime, Entry, Method, WRITABLE_FLAGS, WriterOptions, ZipArchive, ZipWriter, member_order,
+};
 
 use crate::blob::{BlobKind, parse_body};
 use crate::design::{Design, Issue};
@@ -170,7 +172,8 @@ impl Default for F3dDocument<'_> {
 }
 
 /// The settings shared by the entries of `archive`, taken from its first directory and file
-/// entries.
+/// entries. Of the general-purpose flags only those the writer honours are kept: a flag such
+/// as "data descriptor follows" describes how the input was written, not the output.
 fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
     let entries = archive.entries();
     let defaults = WriterOptions::default();
@@ -183,7 +186,9 @@ fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
     };
     WriterOptions {
         modified: entries.first().map_or(defaults.modified, Entry::modified),
-        flags: entries.first().map_or(defaults.flags, Entry::flags),
+        flags: entries
+            .first()
+            .map_or(defaults.flags, |e| e.flags() & WRITABLE_FLAGS),
         directory_mode: mode(true, defaults.directory_mode),
         file_mode: mode(false, defaults.file_mode),
     }
