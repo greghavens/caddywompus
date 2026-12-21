@@ -215,6 +215,17 @@ pub enum TopologyError {
         /// The disagreement, e.g. `"face 3 names shell 1"`.
         reference: String,
     },
+    /// An arena grew past the capacity of `u32` entity ids: ids are `u32`
+    /// indices into the arena collections, so a collection can hold at most
+    /// `u32::MAX + 1` entries. A fallible entry point reports this instead of
+    /// wrapping the index onto an existing entity (2³² onto 0) or panicking
+    /// through the slot conversion.
+    ArenaCapacityExceeded {
+        /// The kind of entity whose collection overflowed.
+        kind: EntityKind,
+        /// The first collection slot that does not fit a `u32` entity id.
+        slot: usize,
+    },
 }
 
 impl TopologyError {
@@ -243,7 +254,8 @@ impl TopologyError {
             | Self::HierarchyMismatch { .. }
             | Self::NonManifoldVertex { .. }
             | Self::SelfIntersectingLoop { .. }
-            | Self::HolesIntersecting { .. } => None,
+            | Self::HolesIntersecting { .. }
+            | Self::ArenaCapacityExceeded { .. } => None,
         }
     }
 }
@@ -319,6 +331,13 @@ impl fmt::Display for TopologyError {
             }
             Self::HierarchyMismatch { entity, reference } => {
                 write!(f, "{entity}: {reference}")
+            }
+            Self::ArenaCapacityExceeded { kind, slot } => {
+                write!(
+                    f,
+                    "the {kind} collection cannot hold slot {slot}: entity ids are u32 indices (max {} entries)",
+                    u32::MAX as usize + 1
+                )
             }
         }
     }

@@ -130,7 +130,13 @@ impl FanIndex {
         }
         let mut face_links: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertex_count];
         for (loop_index, loop_) in parts.loops.iter().enumerate() {
-            let id = crate::ids::LoopId::new(loop_index as u32);
+            // A loop past the u32 id capacity cannot be named by any co-edge
+            // (in_loop is a u32 id); skipping it keeps a wrapped id from
+            // matching an unrelated loop.
+            let Ok(loop_slot) = u32::try_from(loop_index) else {
+                continue;
+            };
+            let id = crate::ids::LoopId::new(loop_slot);
             let n = loop_.coedges.len();
             if n == 0 {
                 continue;
@@ -461,10 +467,17 @@ fn check_level<I: Copy>(
             }
         }
     }
-    // Reverse: a single pass over the child arena. A child whose declared
-    // parent does not exist is dangling; one that names an existing parent
-    // must be listed under it.
-    for ci in 0..child_count as u32 {
+    // Reverse: a single pass over the child arena, iterating the length as
+    // usize so an arena at the u32 capacity boundary is still scanned (the
+    // `child_count as u32` cast would wrap 2^32 onto 0 and skip every child).
+    // A child whose declared parent does not exist is dangling; one that
+    // names an existing parent must be listed under it. Slots past u32::MAX
+    // cannot be named by any entity id, so no parent can reference them;
+    // the arena capacity validation reports such an arena.
+    for ci in 0..child_count {
+        let Some(ci) = u32::try_from(ci).ok() else {
+            break;
+        };
         if let Some(named) = named_parent(ci) {
             if (named as usize) >= parent_count {
                 problems.push(TopologyError::DanglingReference {

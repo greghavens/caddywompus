@@ -37,7 +37,10 @@ impl Topology {
 
     /// Builds a topology from stored parts, rebuilding the derived
     /// back-references. References are not validated; dangling ones survive
-    /// and [`validity::check`](crate::validity::check) reports them.
+    /// and [`validity::check`](crate::validity::check) reports them. Every
+    /// arena capacity is validated during the rebuild: a stored arena past
+    /// the `u32` entity-id capacity is rejected (see
+    /// [`Topology::rebuild_index`]).
     #[must_use]
     pub fn from_parts(parts: TopologyParts) -> Self {
         let mut topo = Self {
@@ -69,8 +72,30 @@ impl Topology {
 
     /// Rebuilds the derived edge-to-co-edge index from the stored parts:
     /// the checked reconstruction path for bulk edits made through
-    /// [`Topology::parts_mut`].
+    /// [`Topology::parts_mut`]. Every arena capacity is validated before
+    /// reconstruction: an oversized stored arena (more than `u32::MAX + 1`
+    /// entries in any collection) cannot be represented by `u32` entity ids,
+    /// and this infallible entry point rejects it with a capacity panic
+    /// instead of rebuilding on a wrapping index. Fallible entry points
+    /// report [`TopologyError::ArenaCapacityExceeded`] instead.
     pub fn rebuild_index(&mut self) {
+        for (kind, len) in [
+            (EntityKind::Vertex, self.parts.vertices.len()),
+            (EntityKind::Edge, self.parts.edges.len()),
+            (EntityKind::CoEdge, self.parts.coedges.len()),
+            (EntityKind::Loop, self.parts.loops.len()),
+            (EntityKind::Face, self.parts.faces.len()),
+            (EntityKind::Shell, self.parts.shells.len()),
+            (EntityKind::Lump, self.parts.lumps.len()),
+            (EntityKind::Body, self.parts.bodies.len()),
+        ] {
+            if !arena_fits(len) {
+                panic!(
+                    "the {kind} collection holds {len} entries; entity ids are u32 indices (max {} entries)",
+                    u32::MAX as usize + 1
+                );
+            }
+        }
         let mut edge_coedges = vec![Vec::new(); self.parts.edges.len()];
         for (index, coedge) in self.parts.coedges.iter().enumerate() {
             if let Some(slot) = edge_coedges.get_mut(coedge.edge.index() as usize) {
@@ -89,7 +114,9 @@ impl Topology {
 
     // ----- construction -----
 
-    /// Adds a vertex; infallible.
+    /// Adds a vertex; infallible. The vertex arena must stay below the `u32`
+    /// entity-id capacity: past it the slot conversion rejects the new slot
+    /// instead of wrapping it onto an existing entity.
     pub fn add_vertex(&mut self, point: Point3) -> VertexId {
         let id = VertexId::new(arena_slot(self.parts.vertices.len()));
         self.parts.vertices.push(Vertex { point });
@@ -112,28 +139,45 @@ impl Topology {
                 });
             }
         }
-        let id = EdgeId::new(arena_slot(self.parts.edges.len()));
+        let len = self.parts.edges.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Edge,
+                slot: len,
+            });
+        };
+        let id = EdgeId::new(new_slot);
         self.parts.edges.push(Edge { curve, start, end });
         self.edge_coedges.push(Vec::new());
         Ok(id)
     }
 
-    /// Adds a body; infallible.
+    /// Adds a body; infallible. The body arena must stay below the `u32`
+    /// entity-id capacity: past it the slot conversion rejects the new slot
+    /// instead of wrapping it onto an existing entity.
     pub fn add_body(&mut self) -> BodyId {
         let id = BodyId::new(arena_slot(self.parts.bodies.len()));
         self.parts.bodies.push(Body { lumps: Vec::new() });
         id
     }
 
-    /// Adds a lump to a body. Fails when the body is missing.
+    /// Adds a lump to a body. Fails when the body is missing, or when the
+    /// lump arena is past the `u32` entity-id capacity.
     pub fn add_lump(&mut self, body: BodyId) -> Result<LumpId, TopologyError> {
+        let len = self.parts.lumps.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Lump,
+                slot: len,
+            });
+        };
         let slot = self.parts.bodies.get_mut(body.index() as usize).ok_or(
             TopologyError::MissingReference {
                 kind: EntityKind::Body,
                 index: body.index(),
             },
         )?;
-        let id = LumpId::new(arena_slot(self.parts.lumps.len()));
+        let id = LumpId::new(new_slot);
         slot.lumps.push(id);
         self.parts.lumps.push(Lump {
             shells: Vec::new(),
@@ -142,15 +186,23 @@ impl Topology {
         Ok(id)
     }
 
-    /// Adds a shell to a lump. Fails when the lump is missing.
+    /// Adds a shell to a lump. Fails when the lump is missing, or when the
+    /// shell arena is past the `u32` entity-id capacity.
     pub fn add_shell(&mut self, lump: LumpId, closed: bool) -> Result<ShellId, TopologyError> {
+        let len = self.parts.shells.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Shell,
+                slot: len,
+            });
+        };
         let slot = self.parts.lumps.get_mut(lump.index() as usize).ok_or(
             TopologyError::MissingReference {
                 kind: EntityKind::Lump,
                 index: lump.index(),
             },
         )?;
-        let id = ShellId::new(arena_slot(self.parts.shells.len()));
+        let id = ShellId::new(new_slot);
         slot.shells.push(id);
         self.parts.shells.push(Shell {
             faces: Vec::new(),
@@ -162,20 +214,27 @@ impl Topology {
     }
 
     /// Adds a face to a shell with the given surface. Fails when the shell is
-    /// missing. The face starts without loops; [`Topology::add_loop`] adds
-    /// them.
+    /// missing, or when the face arena is past the `u32` entity-id capacity.
+    /// The face starts without loops; [`Topology::add_loop`] adds them.
     pub fn add_face(
         &mut self,
         surface: cw_geom::Surface,
         shell: ShellId,
     ) -> Result<FaceId, TopologyError> {
+        let len = self.parts.faces.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Face,
+                slot: len,
+            });
+        };
         let slot = self.parts.shells.get_mut(shell.index() as usize).ok_or(
             TopologyError::MissingReference {
                 kind: EntityKind::Shell,
                 index: shell.index(),
             },
         )?;
-        let id = FaceId::new(arena_slot(self.parts.faces.len()));
+        let id = FaceId::new(new_slot);
         slot.faces.push(id);
         self.parts.faces.push(Face {
             surface,
@@ -185,15 +244,23 @@ impl Topology {
         Ok(id)
     }
 
-    /// Adds an empty loop to a face. Fails when the face is missing.
+    /// Adds an empty loop to a face. Fails when the face is missing, or when
+    /// the loop arena is past the `u32` entity-id capacity.
     pub fn add_loop(&mut self, face: FaceId) -> Result<LoopId, TopologyError> {
+        let len = self.parts.loops.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::Loop,
+                slot: len,
+            });
+        };
         let slot = self.parts.faces.get_mut(face.index() as usize).ok_or(
             TopologyError::MissingReference {
                 kind: EntityKind::Face,
                 index: face.index(),
             },
         )?;
-        let id = LoopId::new(arena_slot(self.parts.loops.len()));
+        let id = LoopId::new(new_slot);
         slot.loops.push(id);
         self.parts.loops.push(Loop {
             face,
@@ -203,8 +270,9 @@ impl Topology {
     }
 
     /// Adds a co-edge using an edge in a loop, and appends it to the loop's
-    /// co-edge list and the edge's back-reference list. Fails when the edge or
-    /// the loop is missing.
+    /// co-edge list and the edge's back-reference list. Fails when the edge
+    /// or the loop is missing, or when the co-edge arena is past the `u32`
+    /// entity-id capacity.
     pub fn add_coedge(
         &mut self,
         edge: EdgeId,
@@ -217,13 +285,20 @@ impl Topology {
                 index: edge.index(),
             });
         }
+        let len = self.parts.coedges.len();
+        let Some(new_slot) = try_arena_slot(len) else {
+            return Err(TopologyError::ArenaCapacityExceeded {
+                kind: EntityKind::CoEdge,
+                slot: len,
+            });
+        };
         let loop_slot = self.parts.loops.get_mut(in_loop.index() as usize).ok_or(
             TopologyError::MissingReference {
                 kind: EntityKind::Loop,
                 index: in_loop.index(),
             },
         )?;
-        let id = CoEdgeId::new(arena_slot(self.parts.coedges.len()));
+        let id = CoEdgeId::new(new_slot);
         loop_slot.coedges.push(id);
         self.parts.coedges.push(CoEdge {
             edge,
@@ -452,9 +527,24 @@ fn arena_slot(slot: usize) -> u32 {
     })
 }
 
+/// The `u32` slot of a collection index, or `None` when the index does not
+/// fit a `u32` entity id. Fallible entry points use this to report
+/// [`TopologyError::ArenaCapacityExceeded`] instead of rejecting the slot
+/// with a panic through [`arena_slot`].
+fn try_arena_slot(slot: usize) -> Option<u32> {
+    u32::try_from(slot).ok()
+}
+
+/// Whether a collection of this length can hold every one of its slots
+/// (`0..len - 1`) as a `u32` entity id: the largest slot `len - 1` must fit
+/// `u32`, so the capacity is `u32::MAX + 1` entries.
+fn arena_fits(len: usize) -> bool {
+    len == 0 || u32::try_from(len - 1).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::arena_slot;
+    use super::{arena_fits, arena_slot, try_arena_slot};
 
     #[test]
     fn oversized_slots_are_rejected_instead_of_wrapping() {
@@ -462,5 +552,17 @@ mod tests {
         // rejected instead of wrapping onto entity zero.
         assert_eq!(arena_slot(u32::MAX as usize), u32::MAX);
         assert!(std::panic::catch_unwind(|| arena_slot(u32::MAX as usize + 1)).is_err());
+    }
+
+    #[test]
+    fn capacity_helpers_bound_the_arena_at_the_u32_limit() {
+        // Slot boundary: u32::MAX fits, the next slot does not.
+        assert_eq!(try_arena_slot(u32::MAX as usize), Some(u32::MAX));
+        assert_eq!(try_arena_slot(u32::MAX as usize + 1), None);
+        // Arena-length boundary: u32::MAX + 1 entries (slots 0..=u32::MAX)
+        // all fit a u32 id; one entry more does not.
+        assert!(arena_fits(0));
+        assert!(arena_fits(u32::MAX as usize + 1));
+        assert!(!arena_fits(u32::MAX as usize + 2));
     }
 }
