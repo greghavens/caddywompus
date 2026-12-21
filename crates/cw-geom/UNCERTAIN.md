@@ -254,7 +254,10 @@ ignored pending differential confirmation of that path.
     inside one grid cell is found by probing the centre and the four quarter centres of every
     monosign cell and refining the flagged cells on an 8×8 sub-lattice. A component that
     contains none of those probes is still missed (the probe set is a current choice, not a
-    guarantee). A plane that only touches a surface at one point — a stationary zero of the
+    guarantee): `z = 0.001²` cuts `(u, v, (u−0.504)²+(v−0.507)²)` in a radius-0.001 circle
+    around (0.504, 0.507), which sits inside one coarse cell and contains none of the five
+    probes, so the trace reports no components. A plane that only touches a surface at one
+    point — a stationary zero of the
     residual with no sign change, e.g. `z = 0` against `(u, v, (u−65/128)²+(v−65/128)²)` — is
     not classified as an isolated contact and reports no hits; sampling cannot separate an
     isolated contact from a near miss, and the façade's point support does not settle whether
@@ -290,6 +293,17 @@ ignored pending differential confirmation of that path.
     `line_nurbs_surface` (`SURFACE_MAX_LEAVES`). Tests:
     `unseeded_transverse_hits_are_reported` (active, N3),
     `leaf_cap_exhaustion_reports_a_subset` (ignored pin).
+45. **A line meeting a patch at a corner is found in one line direction only**: the boundary
+    sweep seeds Newton from sampled sign changes of the two selected residual components. On
+    the patch `S(u, v) = (u, v, −u−v)` on `[0, 1]²` (degree `(1, 1)`, corner control values),
+    an X-directed line through the origin meets the patch transversely at its corner
+    `(0, 0, 0)` (the direction lies outside the corner's tangent plane). In the `+X` line
+    direction the solver reports the hit; in the `−X` direction both selected residual
+    components are nonnegative everywhere, so neither the leaves nor the boundary sweep
+    produce a seed and the same geometric crossing goes unreported. Whether Fusion reports a
+    transverse corner contact, and in which directions, is untested. Where:
+    `line_nurbs_surface` (boundary sweep). Tests:
+    `corner_contact_hit_is_direction_dependent` (ignored pin).
 
 ## Not yet provided
 

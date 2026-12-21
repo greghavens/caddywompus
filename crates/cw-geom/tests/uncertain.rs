@@ -1237,3 +1237,49 @@ fn leaf_cap_exhaustion_reports_a_subset() {
     let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
     assert_eq!(hits.len(), 41, "{hits:?}");
 }
+
+/// Item 45.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_contact_hit_is_direction_dependent() {
+    // Patch S(u, v) = (u, v, -u - v) on [0, 1]^2: degree (1, 1) with the corner values as
+    // control points. An X-directed line through the origin meets the patch transversely at
+    // its corner (0, 0, 0) — the direction (1, 0, 0) is not in the corner's tangent plane,
+    // spanned by (1, 0, -1) and (0, 1, -1). The +X direction reports the hit; in the -X
+    // direction both selected residual components are nonnegative everywhere, so neither the
+    // leaves nor the boundary sweep seed Newton and the same crossing goes unreported.
+    // Fusion's treatment of corner contacts is untested.
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, -1.0),
+        p3(1.0, 0.0, -1.0),
+        p3(1.0, 1.0, -2.0),
+    ];
+    let knots = [0.0, 0.0, 1.0, 1.0];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let forward = InfiniteLine3D::create(p3(-1.0, 0.0, 0.0), Vector3::X).unwrap();
+    let hits = forward.intersect_with_surface(&Surface::Nurbs(surf.clone()));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12,
+        "{hits:?}"
+    );
+    let backward = InfiniteLine3D::create(p3(1.0, 0.0, 0.0), Vector3::new(-1.0, 0.0, 0.0)).unwrap();
+    assert!(
+        backward
+            .intersect_with_surface(&Surface::Nurbs(surf))
+            .is_empty()
+    );
+}
