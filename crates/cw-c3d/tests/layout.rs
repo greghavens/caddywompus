@@ -3,7 +3,8 @@
 
 use cw_c3d::layout::{self, ChunkRef, Commit, Header, Section};
 use cw_c3d::{
-    ARENA_START, COMMIT_FLAG_RESTORED, COMMIT_MAGIC, Error, FLAG_STORED, HEADER_SIZE, inflate_bound,
+    ARENA_START, COMMIT_FLAG_RESTORED, COMMIT_MAGIC, Error, FLAG_STORED, HEADER_SIZE,
+    MAX_BLOB_REFS, MAX_COMMIT_DEPTH, MAX_REFS_PER_SECTION, MAX_SECTIONS, inflate_bound,
 };
 
 fn header() -> Header {
@@ -226,6 +227,144 @@ fn commit_bad_flags_and_counts() {
     let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&record]);
     assert!(layout::parse_commit(&data, ARENA_START).is_ok());
+}
+
+/// Encode `c` and patch one u32 field at `at`: the record stays otherwise valid, so the
+/// patched field is the first thing its check sees.
+fn patched_record(c: &Commit, at: usize, value: u32) -> Vec<u8> {
+    let mut record = layout::encode_commit(c).unwrap().0;
+    record[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    record
+}
+
+/// Counts are bounded twice: by the format's absolute bound and by what the record's
+/// remaining bytes can hold, so a forged count never reserves a vector larger than the
+/// record itself can justify.
+#[test]
+fn commit_counts_bounded_twice() {
+    let c = commit(
+        vec![("index/main", vec![chunk_ref(0xAA, ARENA_START, 10, 10, 0)])],
+        vec![],
+        0,
+    );
+    // magic(8) parent(8) seq(8) wall(8) tool_len(1) tool msg_len(4) msg, then flags(4)
+    // section_count(4), then per section: id_len(2) id ref_count(4) refs.
+    let flags_at = 8 + 8 + 8 + 8 + 1 + c.tool.len() + 4 + c.message.len();
+    let section_count_at = flags_at + 4;
+    let ref_count_at = section_count_at + 4 + 2 + "index/main".len();
+    // Absolute bounds: the format's maximum, plus one.
+    let record = patched_record(&c, section_count_at, MAX_SECTIONS + 1);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "sections",
+            found,
+            max
+        }) if found == u64::from(MAX_SECTIONS) + 1 && max == u64::from(MAX_SECTIONS)
+    ));
+    let record = patched_record(&c, ref_count_at, MAX_REFS_PER_SECTION + 1);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "chunk references",
+            found,
+            max
+        }) if found == u64::from(MAX_REFS_PER_SECTION) + 1
+            && max == u64::from(MAX_REFS_PER_SECTION)
+    ));
+    // Room bounds: a count the remaining bytes cannot hold is rejected before the vector
+    // is reserved (the record holds one section and no blob references).
+    let record = patched_record(&c, section_count_at, 1000);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "sections",
+            found: 1000,
+            max
+        }) if max < 1000
+    ));
+    let record = patched_record(&c, ref_count_at, 100_000);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "chunk references",
+            found: 100_000,
+            max
+        }) if max < 100_000
+    ));
+    // Blob-reference counts, bounded the same way: no sections, one blob reference.
+    let c = commit(vec![], vec!["blob/body"], 0);
+    let blob_ref_count_at = flags_at + 8;
+    let record = patched_record(&c, blob_ref_count_at, MAX_BLOB_REFS + 1);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "blob references",
+            found,
+            max
+        }) if found == u64::from(MAX_BLOB_REFS) + 1 && max == u64::from(MAX_BLOB_REFS)
+    ));
+    let record = patched_record(&c, blob_ref_count_at, 1000);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::TooMany {
+            what: "blob references",
+            found: 1000,
+            max
+        }) if max < 1000
+    ));
+}
+
+/// A chain deeper than [`crate::MAX_COMMIT_DEPTH`] is rejected instead of walked without
+/// bound; one record shallower is accepted.
+#[test]
+fn chain_depth_capped() {
+    let mut data = vec![0u8; HEADER_SIZE];
+    layout::encode_header(&header(), &mut data);
+    // Minimal records: magic, parent, seq, wall, empty tool and message, no flags, no
+    // sections, no blob references, then the hash (81 bytes each).
+    let mut offsets: Vec<u64> = Vec::with_capacity(MAX_COMMIT_DEPTH + 1);
+    for seq in 1..=MAX_COMMIT_DEPTH as u64 + 1 {
+        let parent = if seq == 1 {
+            0
+        } else {
+            offsets[seq as usize - 2]
+        };
+        let mut rec = Vec::with_capacity(81);
+        rec.extend_from_slice(&COMMIT_MAGIC);
+        rec.extend_from_slice(&parent.to_le_bytes());
+        rec.extend_from_slice(&seq.to_le_bytes());
+        rec.extend_from_slice(&0u64.to_le_bytes());
+        rec.push(0);
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        let digest = *blake3::hash(&rec).as_bytes();
+        rec.extend_from_slice(&digest);
+        offsets.push(data.len() as u64);
+        data.extend_from_slice(&rec);
+    }
+    let head = *offsets.last().unwrap();
+    assert!(matches!(
+        layout::chain(&data, head),
+        Err(Error::TooMany {
+            what: "commit depth",
+            ..
+        })
+    ));
+    // Drop the head: exactly MAX_COMMIT_DEPTH commits is within the bound.
+    data.truncate(data.len() - 81);
+    assert!(matches!(
+        layout::chain(&data, offsets[MAX_COMMIT_DEPTH - 1]),
+        Ok(commits) if commits.len() == MAX_COMMIT_DEPTH
+    ));
 }
 
 /// A zero save counter is rejected by the encoder and by the reader.
