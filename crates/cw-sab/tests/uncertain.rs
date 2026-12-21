@@ -12,7 +12,7 @@ use cw_sab::{Endian, Format, Magic, StrForm};
 #[test]
 #[ignore = "needs differential confirmation"]
 fn accepted_magic_variants() {
-    for digit in [b'4', b'5', b'8', b'9'] {
+    for digit in *b"4589" {
         let mut magic = *b"ASM BinaryFile0";
         magic[14] = digit;
         assert_eq!(Magic::parse(&magic), Some(Magic::Asm(digit)));
