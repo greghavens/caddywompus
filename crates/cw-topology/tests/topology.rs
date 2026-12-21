@@ -127,3 +127,61 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
         vec![FaceId::new(0), FaceId::new(1), FaceId::new(2)]
     );
 }
+
+#[test]
+fn body_faces_requires_reciprocal_ownership_and_resolution() {
+    // Malformed parts: the body lists a lump owned by another body, the lump
+    // lists a shell owned by another lump, and the shell lists a dangling
+    // face id. A borrowed entity must not contribute faces, and a dangling
+    // face id must not be emitted: only the face that reciprocally belongs
+    // to this body's own chain appears.
+    let parts = TopologyParts {
+        bodies: vec![
+            Body {
+                lumps: vec![LumpId::new(1), LumpId::new(0)],
+            },
+            Body {
+                lumps: vec![LumpId::new(1)],
+            },
+        ],
+        lumps: vec![
+            Lump {
+                shells: vec![ShellId::new(1), ShellId::new(0)],
+                body: BodyId::new(0),
+            },
+            Lump {
+                shells: Vec::new(),
+                body: BodyId::new(1),
+            },
+        ],
+        shells: vec![
+            Shell {
+                faces: vec![FaceId::new(0), FaceId::new(9)],
+                lump: LumpId::new(0),
+                closed: false,
+                void: false,
+            },
+            Shell {
+                faces: vec![FaceId::new(1)],
+                lump: LumpId::new(1),
+                closed: false,
+                void: false,
+            },
+        ],
+        faces: vec![
+            Face {
+                surface: unit_z_plane(),
+                shell: ShellId::new(0),
+                loops: Vec::new(),
+            },
+            Face {
+                surface: unit_z_plane(),
+                shell: ShellId::new(1),
+                loops: Vec::new(),
+            },
+        ],
+        ..TopologyParts::default()
+    };
+    let topo = Topology::from_parts(parts);
+    assert_eq!(topo.body_faces(BodyId::new(0)), vec![FaceId::new(0)]);
+}

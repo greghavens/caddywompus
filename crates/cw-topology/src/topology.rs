@@ -486,7 +486,11 @@ impl Topology {
     ///
     /// Repeated lump or shell ids in malformed parts would emit the same
     /// faces many times (cubic output on adversarial input); the first
-    /// occurrence of each is kept. Faces are emitted as stored.
+    /// occurrence of each is kept. A lump, shell or face counts only when it
+    /// reciprocally belongs to its parent (the lump names this body, the
+    /// shell names this lump, the face names this shell), so a borrowed
+    /// entity cannot contribute faces; and a face must resolve — dangling
+    /// face ids stored in a shell are not emitted.
     #[must_use]
     pub fn body_faces(&self, body: BodyId) -> Vec<FaceId> {
         let mut faces = Vec::new();
@@ -497,13 +501,25 @@ impl Topology {
                 if !seen_lumps.insert(lump) {
                     continue;
                 }
-                if let Some(lump) = self.lump(lump) {
-                    for &shell in &lump.shells {
+                if let Some(entry) = self.lump(lump) {
+                    if entry.body != body {
+                        continue; // borrowed lump: owned by another body
+                    }
+                    for &shell in &entry.shells {
                         if !seen_shells.insert(shell) {
                             continue;
                         }
-                        if let Some(shell) = self.shell(shell) {
-                            faces.extend_from_slice(&shell.faces);
+                        if let Some(owner) = self.shell(shell) {
+                            if owner.lump != lump {
+                                continue; // borrowed shell: owned by another lump
+                            }
+                            for &face in &owner.faces {
+                                // The face must resolve and name this
+                                // shell back to count towards the body.
+                                if self.face(face).is_some_and(|f| f.shell == shell) {
+                                    faces.push(face);
+                                }
+                            }
                         }
                     }
                 }
