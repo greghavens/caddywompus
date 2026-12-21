@@ -8,7 +8,8 @@ what to compare against Fusion.
 1. **Which modules take part in the secondary index.** An object gets an embedded base section
    (and a secondary-index entry pointing at it) exactly when its type belongs to an application
    module (`Fusion`, `MSketch`, `Animation`) and has an ancestor in a core module
-   (`CommonData`, `Geometry`, `Dimension`, `EntityTracking`, `Component`, `Body`, `Scene`).
+   (`CommonData`, `Geometry`, `Dimension`, `EntityTracking`, `Component`, `Body`, `Scene`,
+   `DataModel`).
    This holds for every object of every sample. Modules that appear in neither list (none in
    the samples, but other add-ins persist data too) are treated as neither, so their objects
    get no entry. Isolated in `schema::APPLICATION_MODULES`, `schema::CORE_MODULES` and
