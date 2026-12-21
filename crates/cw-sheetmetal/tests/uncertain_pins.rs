@@ -1490,3 +1490,39 @@ fn flat_pattern_geometry_unmodeled() {
     assert_eq!(convert_to_k_factor(1, c, r, t, 1e-11), 0.44);
     assert_eq!(convert_to_k_factor(1, c, r, 1e-11, PI / 4.0), 0.44);
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sheet_metal_tol_window_values() {
+    // SM-7: the SMTK SheetMetalTol window (1800bb110 ctor / 1800bb170 dtor):
+    // the constructor saves the current global pair, then sets BOTH fields to
+    // a fresh resabs read (one ASM::get_resabs call per field); the dtor
+    // writes the saved pair back. cw-math has no runtime store for the global
+    // (Tolerance::GLOBAL is a compile-time constant), so the guard models the
+    // window as a value pair. The member-initializer constants the ctor stores
+    // first (0x3ddb7cdfd9d7bdbb = 1e-10, 0x3d719799812dea11 = 1e-12) match the
+    // global pair's values and are unobservable through the constructor.
+    use cw_math::tolerance::{Tolerance, kernel};
+    use cw_sheetmetal::tolerance::SheetMetalTol;
+
+    let guard = SheetMetalTol::new();
+    // Installed window: point = vector = the current resabs.
+    let r = kernel::resabs();
+    assert_eq!(guard.installed(), Tolerance::new(r, r));
+    // Saved restore pair: the compile-time global (1e-10 point, 1e-12 vector).
+    assert_eq!(guard.saved(), Tolerance::GLOBAL);
+    assert_eq!(guard.saved().equal_point, 1e-10);
+    assert_eq!(guard.saved().equal_vector, 1e-12);
+
+    // operator= (1800b6dd0) is a plain copy of the saved pair: Clone keeps
+    // both the window and the restore pair.
+    let copy = guard;
+    assert_eq!(copy.installed(), guard.installed());
+    assert_eq!(copy.saved(), guard.saved());
+
+    // The window follows the thread's resabs at construction.
+    let _g = kernel::ResabsGuard::new(1e-4);
+    let guard2 = SheetMetalTol::new();
+    assert_eq!(guard2.installed(), Tolerance::new(1e-4, 1e-4));
+    assert_eq!(guard2.saved(), Tolerance::GLOBAL);
+}
