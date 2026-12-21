@@ -1,0 +1,557 @@
+//! CPU reference kernels checked against `cw-math` semantics (always run, no device needed).
+//!
+//! Every kernel is compared with the `cw-math` function that defines the same semantics; the
+//! formulas match operation-for-operation, so differences beyond the global tolerance indicate
+//! a real divergence.
+
+use cw_compute::ComputeError;
+use cw_compute::cpu;
+use cw_math::{
+    MathError,
+    matrix3::Matrix3,
+    matrix4::{Matrix4, is_singular_determinant, matrix_cells_equal},
+    point::Point3,
+    tolerance::Tolerance,
+    vector::Vector3,
+};
+use proptest::prelude::*;
+
+/// Cell-wise comparison tolerance used for kernel-vs-`cw-math` checks.
+const TOL: Tolerance = Tolerance::GLOBAL;
+
+/// Finite cells in a moderate range (keeps determinants well away from overflow).
+fn cells(n: usize) -> impl Strategy<Value = Vec<f64>> {
+    prop::collection::vec(-1.0e6f64..1.0e6f64, n)
+        .prop_filter("finite cells", |v| v.iter().all(|x| x.is_finite()))
+}
+
+fn matrix4_cells() -> impl Strategy<Value = [f64; 16]> {
+    cells(16).prop_map(|v| {
+        let mut m = [0.0f64; 16];
+        m.copy_from_slice(&v);
+        m
+    })
+}
+
+fn to_matrix4(c: &[f64; 16]) -> Matrix4 {
+    Matrix4 {
+        m: [
+            [c[0], c[1], c[2], c[3]],
+            [c[4], c[5], c[6], c[7]],
+            [c[8], c[9], c[10], c[11]],
+            [c[12], c[13], c[14], c[15]],
+        ],
+    }
+}
+
+fn to_matrix3(c: &[f64; 9]) -> Matrix3 {
+    Matrix3 {
+        m: [[c[0], c[1], c[2]], [c[3], c[4], c[5]], [c[6], c[7], c[8]]],
+    }
+}
+
+fn points(c: &[f64]) -> Vec<Point3> {
+    c.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|g| Point3 {
+            x: g[0],
+            y: g[1],
+            z: g[2],
+        })
+        .collect()
+}
+
+fn vector3(c: &[f64]) -> Vector3 {
+    Vector3 {
+        x: c[0],
+        y: c[1],
+        z: c[2],
+    }
+}
+
+proptest! {
+    /// `cpu::transform_points` matches `Matrix4::transform_points` (divide when `w != 1`).
+    #[test]
+    fn transform_points_matches_cw_math(
+        mc in matrix4_cells(),
+        src in cells(3 * 6),
+    ) {
+        let n = src.len() / 3;
+        let m = to_matrix4(&mc);
+        let mut expect = vec![Point3::default(); n];
+        m.transform_points(&points(&src), &mut expect);
+        let mut got = vec![0.0f64; src.len()];
+        cpu::transform_points(&mc, &src, &mut got);
+        for (i, p) in expect.iter().enumerate() {
+            prop_assert_eq!(got[3 * i], p.x);
+            prop_assert_eq!(got[3 * i + 1], p.y);
+            prop_assert_eq!(got[3 * i + 2], p.z);
+        }
+    }
+
+    /// `cpu::transform_vectors` matches `Matrix4::transform_vector` (linear part only).
+    #[test]
+    fn transform_vectors_matches_cw_math(
+        mc in matrix4_cells(),
+        src in cells(3 * 6),
+    ) {
+        let n = src.len() / 3;
+        let m = to_matrix4(&mc);
+        let mut expect = vec![Vector3::default(); n];
+        for (i, v) in points(&src).iter().enumerate() {
+            expect[i] = m.transform_vector(Vector3 { x: v.x, y: v.y, z: v.z });
+        }
+        let mut got = vec![0.0f64; src.len()];
+        cpu::transform_vectors(&mc, &src, &mut got);
+        for (i, v) in expect.iter().enumerate() {
+            prop_assert_eq!(got[3 * i], v.x);
+            prop_assert_eq!(got[3 * i + 1], v.y);
+            prop_assert_eq!(got[3 * i + 2], v.z);
+        }
+    }
+
+    /// `cpu::transform_points_multi` matches one `Matrix4` per point.
+    #[test]
+    fn transform_points_multi_matches_cw_math(
+        mats in cells(16 * 4),
+        src in cells(3 * 4),
+    ) {
+        let n = src.len() / 3;
+        prop_assume!(n <= mats.len() / 16);
+        let mut expect = vec![0.0f64; src.len()];
+        for i in 0..n {
+            let mut mc = [0.0f64; 16];
+            mc.copy_from_slice(&mats[16 * i..16 * i + 16]);
+            let m = to_matrix4(&mc);
+            let p = m.transform_point(points(&src)[i]);
+            expect[3 * i] = p.x;
+            expect[3 * i + 1] = p.y;
+            expect[3 * i + 2] = p.z;
+        }
+        let mut got = vec![0.0f64; src.len()];
+        cpu::transform_points_multi(&mats, &src, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(a, b)| a == b));
+    }
+
+    /// `cpu::transform_vectors_multi` matches one `Matrix4` linear part per vector.
+    #[test]
+    fn transform_vectors_multi_matches_cw_math(
+        mats in cells(16 * 4),
+        src in cells(3 * 4),
+    ) {
+        let n = src.len() / 3;
+        prop_assume!(n <= mats.len() / 16);
+        let mut got = vec![0.0f64; src.len()];
+        cpu::transform_vectors_multi(&mats, &src, &mut got);
+        for i in 0..n {
+            let mut mc = [0.0f64; 16];
+            mc.copy_from_slice(&mats[16 * i..16 * i + 16]);
+            let m = to_matrix4(&mc);
+            let v = points(&src)[i];
+            let r = m.transform_vector(Vector3 { x: v.x, y: v.y, z: v.z });
+            prop_assert_eq!(got[3 * i], r.x);
+            prop_assert_eq!(got[3 * i + 1], r.y);
+            prop_assert_eq!(got[3 * i + 2], r.z);
+        }
+    }
+
+    /// `cpu::dot` matches `Vector3::dot`.
+    #[test]
+    fn dot_matches_cw_math(a in cells(3 * 5), b in cells(3 * 5)) {
+        let mut expect = vec![0.0f64; a.len() / 3];
+        let mut got = vec![0.0f64; a.len() / 3];
+        for i in 0..a.len() / 3 {
+            expect[i] = vector3(&a[3 * i..]).dot(vector3(&b[3 * i..]));
+        }
+        cpu::dot(&a, &b, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::cross` matches `Vector3::cross`.
+    #[test]
+    fn cross_matches_cw_math(a in cells(3 * 5), b in cells(3 * 5)) {
+        let mut expect = vec![0.0f64; a.len()];
+        let mut got = vec![0.0f64; a.len()];
+        for i in 0..a.len() / 3 {
+            let r = vector3(&a[3 * i..]).cross(vector3(&b[3 * i..]));
+            expect[3 * i] = r.x;
+            expect[3 * i + 1] = r.y;
+            expect[3 * i + 2] = r.z;
+        }
+        cpu::cross(&a, &b, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::normalize` matches `Vector3::normalize` (scaled by `1 / len` only when
+    /// `len > 1e-12`, otherwise unchanged).
+    #[test]
+    fn normalize_matches_cw_math(src in cells(3 * 5)) {
+        let mut expect = vec![0.0f64; src.len()];
+        let mut got = vec![0.0f64; src.len()];
+        for i in 0..src.len() / 3 {
+            let mut v = vector3(&src[3 * i..]);
+            v.normalize();
+            expect[3 * i] = v.x;
+            expect[3 * i + 1] = v.y;
+            expect[3 * i + 2] = v.z;
+        }
+        cpu::normalize(&src, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::lengths` matches `Vector3::length`.
+    #[test]
+    fn lengths_matches_cw_math(src in cells(3 * 5)) {
+        let mut expect = vec![0.0f64; src.len() / 3];
+        let mut got = vec![0.0f64; src.len() / 3];
+        for i in 0..src.len() / 3 {
+            expect[i] = vector3(&src[3 * i..]).length();
+        }
+        cpu::lengths(&src, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::matmul3` matches `Matrix3::transform_by` (`b.transform_by(&a)` is `a · b`).
+    #[test]
+    fn matmul3_matches_cw_math(a in cells(9), b in cells(9)) {
+        let mut ma = [0.0f64; 9];
+        let mut mb = [0.0f64; 9];
+        ma.copy_from_slice(&a);
+        mb.copy_from_slice(&b);
+        let mut expect = to_matrix3(&mb);
+        expect.transform_by(&to_matrix3(&ma));
+        let mut got = vec![0.0f64; 9];
+        cpu::matmul3(&a, &b, &mut got);
+        let cells = expect.as_array();
+        prop_assert!(got.iter().zip(cells).all(|(x, y)| (x - y).abs() <= TOL.equal_vector));
+    }
+
+    /// `cpu::matmul4` matches `Matrix4::transform_by` (`b.transform_by(&a)` is `a · b`).
+    #[test]
+    fn matmul4_matches_cw_math(a in cells(16), b in cells(16)) {
+        let mut ma = [0.0f64; 16];
+        let mut mb = [0.0f64; 16];
+        ma.copy_from_slice(&a);
+        mb.copy_from_slice(&b);
+        let mut expect = to_matrix4(&mb);
+        expect.transform_by(&to_matrix4(&ma));
+        let mut got = vec![0.0f64; 16];
+        cpu::matmul4(&a, &b, &mut got);
+        let c = expect.as_array();
+        prop_assert!(matrix_cells_equal(&got, &c, TOL));
+    }
+
+    /// `cpu::determinant3` matches `Matrix3::determinant`.
+    #[test]
+    fn determinant3_matches_cw_math(mats in cells(9 * 4)) {
+        let mut expect = vec![0.0f64; mats.len() / 9];
+        let mut got = vec![0.0f64; mats.len() / 9];
+        for i in 0..mats.len() / 9 {
+            let mut c = [0.0f64; 9];
+            c.copy_from_slice(&mats[9 * i..9 * i + 9]);
+            expect[i] = to_matrix3(&c).determinant();
+        }
+        cpu::determinant3(&mats, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::determinant4` matches `Matrix4::determinant` (2×2 sub-determinant expansion).
+    #[test]
+    fn determinant4_matches_cw_math(mats in cells(16 * 4)) {
+        let mut expect = vec![0.0f64; mats.len() / 16];
+        let mut got = vec![0.0f64; mats.len() / 16];
+        for i in 0..mats.len() / 16 {
+            let mut c = [0.0f64; 16];
+            c.copy_from_slice(&mats[16 * i..16 * i + 16]);
+            expect[i] = to_matrix4(&c).determinant();
+        }
+        cpu::determinant4(&mats, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+    }
+
+    /// `cpu::inverse3` matches `Matrix3::inverse`: invertible matrices compare cell-wise,
+    /// singular ones are reported and left untouched.
+    #[test]
+    fn inverse3_matches_cw_math(mats in cells(9 * 4)) {
+        let n = mats.len() / 9;
+        let mut expect = vec![0.0f64; mats.len()];
+        let mut expect_singular = Vec::new();
+        for i in 0..n {
+            let mut c = [0.0f64; 9];
+            c.copy_from_slice(&mats[9 * i..9 * i + 9]);
+            match to_matrix3(&c).inverse() {
+                Ok(inv) => expect[9 * i..9 * i + 9].copy_from_slice(&inv.as_array()),
+                Err(MathError::SingularMatrix) => expect_singular.push(i),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        let mut got = vec![f64::NAN; mats.len()];
+        let singular = cpu::inverse3(&mats, &mut got);
+        prop_assert_eq!(&singular, &expect_singular);
+        for i in 0..n {
+            if expect_singular.contains(&i) {
+                // Singular cells are left untouched (NaN sentinel preserved).
+                prop_assert!(got[9 * i..9 * i + 9].iter().all(|x| x.is_nan()));
+            } else {
+                prop_assert!(matrix_cells_equal(
+                    &got[9 * i..9 * i + 9],
+                    &expect[9 * i..9 * i + 9],
+                    TOL
+                ));
+            }
+        }
+    }
+
+    /// `cpu::inverse4` matches `Matrix4::inverse` (same contract as `inverse3`).
+    #[test]
+    fn inverse4_matches_cw_math(mats in cells(16 * 3)) {
+        let n = mats.len() / 16;
+        let mut expect = vec![0.0f64; mats.len()];
+        let mut expect_singular = Vec::new();
+        for i in 0..n {
+            let mut c = [0.0f64; 16];
+            c.copy_from_slice(&mats[16 * i..16 * i + 16]);
+            match to_matrix4(&c).inverse() {
+                Ok(inv) => expect[16 * i..16 * i + 16].copy_from_slice(&inv.as_array()),
+                Err(MathError::SingularMatrix) => expect_singular.push(i),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        let mut got = vec![f64::NAN; mats.len()];
+        let singular = cpu::inverse4(&mats, &mut got);
+        prop_assert_eq!(&singular, &expect_singular);
+        for i in 0..n {
+            if expect_singular.contains(&i) {
+                prop_assert!(got[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
+            } else {
+                prop_assert!(matrix_cells_equal(
+                    &got[16 * i..16 * i + 16],
+                    &expect[16 * i..16 * i + 16],
+                    TOL
+                ));
+            }
+        }
+    }
+
+    /// `cpu::pair_distances` matches `Vector3` distance, and `cpu::min_distance` picks the
+    /// smallest distance with the smallest index winning ties.
+    #[test]
+    fn pair_and_min_distance_match_cw_math(a in cells(3 * 6), b in cells(3 * 6)) {
+        let n = a.len() / 3;
+        let pa = points(&a);
+        let pb = points(&b);
+        let mut expect = vec![0.0f64; n];
+        let mut best = (f64::MAX, 0usize);
+        for i in 0..n {
+            let d = pa[i].distance_to(pb[i]);
+            expect[i] = d;
+            if d < best.0 {
+                best = (d, i);
+            }
+        }
+        let mut got = vec![0.0f64; n];
+        cpu::pair_distances(&a, &b, &mut got);
+        prop_assert!(got.iter().zip(&expect).all(|(x, y)| x == y));
+        let min = cpu::min_distance(&a, &b).expect("non-empty batch");
+        prop_assert_eq!(min.index, best.1);
+        prop_assert_eq!(min.distance, best.0);
+    }
+}
+
+/// Singular determinants (zero, tiny, or non-finite) are reported by `inverse3`/`inverse4`
+/// exactly when `cw-math` refuses the inverse.
+#[test]
+fn singular_matrices_reported_and_left_untouched() {
+    // 3×3 batch: zero matrix (det 0), rank-1 diagonal (det 0), identity with a[8] = 1e-12
+    // (det exactly at the tolerance boundary → singular, |det| <= 1e-12).
+    let mut mats3 = vec![0.0f64; 9];
+    mats3[4] = 1.0;
+    mats3[8] = 1.0;
+    let rank1 = vec![1.0f64; 9]; // identical rows → det 0
+    let mut boundary = vec![0.0f64; 9];
+    boundary[0] = 1.0;
+    boundary[4] = 1.0;
+    boundary[8] = 1e-12;
+    let mats3 = [mats3, rank1, boundary].concat();
+    let mut dst3 = vec![f64::NAN; mats3.len()];
+    let s3 = cpu::inverse3(&mats3, &mut dst3);
+    assert_eq!(s3, vec![0, 1, 2]);
+    assert!(dst3.iter().all(|x| x.is_nan()));
+
+    // The same three cases as 4×4 diagonal batches: det = diag product.
+    let mut m4 = vec![0.0f64; 3 * 16];
+    for i in 0..3 {
+        m4[16 * i] = 1.0;
+        m4[16 * i + 5] = 1.0;
+        m4[16 * i + 10] = 1.0;
+        m4[16 * i + 15] = if i == 2 { 1e-12 } else { 0.5 };
+    }
+    // i = 0, 1: det 0.5, invertible; i = 2: det 1e-12, singular.
+    let mut dst4 = vec![f64::NAN; m4.len()];
+    let s4 = cpu::inverse4(&m4, &mut dst4);
+    assert_eq!(s4, vec![2]);
+    assert!(dst4[0..16].iter().all(|x| x.is_finite()));
+    assert!(dst4[16..32].iter().all(|x| x.is_finite()));
+    assert!(dst4[32..48].iter().all(|x| x.is_nan()));
+    for i in [0usize, 1] {
+        let det = cpu_determinant4_one(&m4[16 * i..16 * i + 16]);
+        assert!(!is_singular_determinant(det));
+    }
+}
+
+fn cpu_determinant4_one(cells: &[f64]) -> f64 {
+    let mut dst = [0.0f64; 1];
+    cpu::determinant4(cells, &mut dst);
+    dst[0]
+}
+
+/// `min_distance` tie-break: equal distances resolve to the smaller index.
+#[test]
+fn min_distance_tie_breaks_to_smallest_index() {
+    let a = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let b = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!(m.index, 0);
+    assert_eq!(m.distance, 1.0);
+    // Reversed order: index 1 wins only if it were smaller; index 0 still wins.
+    let a2 = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let b2 = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let m2 = cpu::min_distance(&a2, &b2).unwrap();
+    assert_eq!(m2.index, 0);
+}
+
+/// `min_distance` rejects an empty batch.
+#[test]
+fn min_distance_empty_batch_is_invalid_input() {
+    let err = cpu::min_distance(&[], &[]).unwrap_err();
+    assert!(matches!(err, ComputeError::InvalidInput(_)), "got {err:?}");
+}
+
+/// The rayon path (`n >= SERIAL_MAX`) agrees with the serial path on a large batch.
+#[test]
+fn large_batches_agree_with_small_batches() {
+    const N: usize = 5000; // above the 4096 serial cutoff
+    let mut mats = Vec::with_capacity(16 * N);
+    let mut src = Vec::with_capacity(3 * N);
+    let mut rng = 0x1234_5678_u64;
+    let mut next = move || {
+        // xorshift64* for deterministic pseudo-random cells in [-100, 100]
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        let u = rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (u as f64 / u32::MAX as f64) * 200.0 - 100.0
+    };
+    for _ in 0..N {
+        for _ in 0..16 {
+            mats.push(next());
+        }
+        for _ in 0..3 {
+            src.push(next());
+        }
+    }
+    let mut dst = vec![0.0f64; 3 * N];
+    cpu::transform_points_multi(&mats, &src, &mut dst);
+    // Compare the first matrix against the single-matrix kernel.
+    let mut one = [0.0f64; 3];
+    cpu::transform_points(&mats[..16].try_into().unwrap(), &src[..3], &mut one);
+    assert_eq!(dst[..3], one[..]);
+    // Compare a middle matrix.
+    let mid = N / 2;
+    let mut m2 = [0.0f64; 3];
+    cpu::transform_points(
+        &mats[16 * mid..16 * mid + 16].try_into().unwrap(),
+        &src[3 * mid..3 * mid + 3],
+        &mut m2,
+    );
+    assert_eq!(dst[3 * mid..3 * mid + 3], m2[..]);
+
+    // inverse4 over the same batch size: every reported singular index must match the
+    // per-matrix cw-math verdict.
+    let mut dst_inv = vec![f64::NAN; 16 * N];
+    let singular = cpu::inverse4(&mats, &mut dst_inv);
+    for &i in &singular {
+        let mut c = [0.0f64; 16];
+        c.copy_from_slice(&mats[16 * i..16 * i + 16]);
+        assert!(
+            is_singular_determinant(to_matrix4(&c).determinant()),
+            "matrix {i} reported singular but cw-math says invertible"
+        );
+        assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
+    }
+    for i in 0..N {
+        let mut c = [0.0f64; 16];
+        c.copy_from_slice(&mats[16 * i..16 * i + 16]);
+        let m = to_matrix4(&c);
+        if m.inverse().is_ok() {
+            assert!(
+                !singular.contains(&i),
+                "matrix {i} is invertible but reported singular"
+            );
+            assert!(dst_inv[16 * i..16 * i + 16].iter().all(|x| x.is_finite()));
+        }
+    }
+}
+
+/// `gemm` matches a naive triple loop, including above the serial cutoff.
+#[test]
+fn gemm_matches_naive_loop() {
+    const M: usize = 4200; // above the 4096 serial cutoff
+    const N: usize = 5;
+    const K: usize = 5;
+    let mut a = vec![0.0f64; M * K];
+    let mut b = vec![0.0f64; K * N];
+    let mut rng = 0xFEED_BEEF_u64;
+    let mut next = move || {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        let u = rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (u as f64 / u32::MAX as f64) * 2.0 - 1.0
+    };
+    for x in a.iter_mut() {
+        *x = next();
+    }
+    for x in b.iter_mut() {
+        *x = next();
+    }
+    let mut dst = vec![0.0f64; M * N];
+    cpu::gemm(&a, &b, &mut dst, M, N, K);
+    for i in 0..M {
+        for j in 0..N {
+            let mut expect = 0.0;
+            for p in 0..K {
+                expect += a[i * K + p] * b[p * N + j];
+            }
+            assert!(
+                (dst[i * N + j] - expect).abs() <= 1e-12,
+                "cell ({i},{j}): {} vs {expect}",
+                dst[i * N + j]
+            );
+        }
+    }
+}
+
+/// `gemm` of two 4×4 matrices matches `Matrix4` multiplication.
+#[test]
+fn gemm_4x4_matches_matrix4_product() {
+    let a = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+    ];
+    let b = [
+        16.0, 15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0,
+    ];
+    let mut dst = vec![0.0f64; 16];
+    cpu::gemm(&a, &b, &mut dst, 4, 4, 4);
+    let mut expect = to_matrix4(&b);
+    expect.transform_by(&to_matrix4(&a));
+    assert!(matrix_cells_equal(&dst, &expect.as_array(), TOL));
+}
+
+/// `Point3` default is used by the transform tests; make sure it exists as expected.
+#[test]
+fn point3_default_is_origin() {
+    let p = Point3::default();
+    assert_eq!((p.x, p.y, p.z), (0.0, 0.0, 0.0));
+}

@@ -8,7 +8,9 @@ rust-version.workspace = true
 [features]
 default = []
 # NVIDIA GPUs through CubeCL's CUDA runtime (driver and NVRTC are loaded at run time).
-cuda = ["dep:cubecl", "cubecl/cuda"]
+# `libloading` preloads libraries from CW_CUDA_LIB_DIR with RTLD_GLOBAL before the runtime
+# loads libcuda itself.
+cuda = ["dep:cubecl", "cubecl/cuda", "dep:libloading"]
 # Vulkan (AMD, Intel, NVIDIA) through CubeCL's wgpu runtime with the SPIR-V compiler, which is
 # the wgpu path that supports f64.
 wgpu = ["dep:cubecl", "cubecl/wgpu", "cubecl/vulkan"]
@@ -16,10 +18,12 @@ wgpu = ["dep:cubecl", "cubecl/wgpu", "cubecl/vulkan"]
 [dependencies]
 rayon = "1.12.0"
 cubecl = { version = "0.11.4", optional = true }
+libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
 criterion = "0.8.2"
 proptest = "1.12.0"
+cw-math = { path = "../cw-math" }
 
 [lints]
 workspace = true

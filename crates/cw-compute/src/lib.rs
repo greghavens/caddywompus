@@ -1,9 +1,519 @@
 //! Batch linear algebra and vector kernels on the best available backend.
 //!
-//! Work in progress. So far this crate holds only a CubeCL prototype kernel (a 4x4 affine
-//! transform of f64 points) behind the `cuda` and `wgpu` features, used to check that CubeCL
-//! runs f64 kernels on CUDA and on Vulkan (SPIR-V). The CPU reference, routing and the batch
-//! API are still to come.
+//! # Layout
+//!
+//! - [`cpu`]: the reference implementation (rayon + autovectorized loops). Every other backend
+//!   must mirror it; expression order matches `cw-math` cell for cell.
+//! - [`gpu`]: CubeCL kernels (CUDA and wgpu/Vulkan) mirroring [`cpu`], behind the `cuda` and
+//!   `wgpu` cargo features.
+//! - [`backend`]: device probing ([`probe`]) and selection ([`select`], [`Target`],
+//!   [`DeviceInfo`]), with the `CW_COMPUTE_BACKEND` environment override.
+//! - [`Compute`]: the routing facade. Each method takes a [`Target`], picks the backend and
+//!   runs the kernel.
+//!
+//! # Conventions
+//!
+//! Points and vectors are packed `[x, y, z]` triples (`3n` f64s for `n` of them); 4×4 matrices
+//! are row-major (`m[row * 4 + col]`), column-vector convention, translation in the last
+//! column; 3×3 matrices are 2D homogeneous, row-major. A point transform divides by the
+//! homogeneous coordinate `w` when `w != 1`; a vector transform uses the linear part only.
+//! Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
+//! determinant is not finite (see [`cpu::SINGULAR_DETERMINANT_TOLERANCE`]).
+//!
+//! # Environment
+//!
+//! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`): force the backend for [`Target::Auto`].
+//! - `CW_COMPUTE_DEVICE_INDEX`: which device (within the chosen backend) to open.
+//! - `CW_CUDA_LIB_DIR` (with the `cuda` feature): a directory of CUDA driver libraries
+//!   (`libcuda*`, `libnvrtc*`, `libcudart*`) to `dlopen` with `RTLD_GLOBAL` before CubeCL
+//!   loads the driver itself, for driver libraries outside the default linker search path.
+//!
+//! All kernels are f64. A device without f64 support is rejected by selection.
+
+pub mod backend;
+pub mod cpu;
+mod error;
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
+pub mod gpu;
+
+pub use backend::{Backend, DeviceInfo, Selected, Target};
+pub use cpu::MinPair;
+pub use error::ComputeError;
+
+/// Re-export of the device probe so callers do not need the module path.
+pub fn probe() -> Vec<DeviceInfo> {
+    backend::probe()
+}
+
+/// Re-export of the device selection so callers do not need the module path.
+pub fn select(target: Target) -> Result<Selected, ComputeError> {
+    backend::select(target)
+}
+
+/// The routing facade: one entry point per kernel, choosing the backend from a [`Target`].
+///
+/// The CPU reference validates input shapes and panics on a mismatch (see each `cpu` function);
+/// GPU backends additionally report device failures as [`ComputeError`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Compute;
+
+impl Compute {
+    /// Name of the environment variable that picks the device index within a backend.
+    pub const DEVICE_INDEX_ENV: &str = "CW_COMPUTE_DEVICE_INDEX";
+
+    /// Transform `src` points by one 4×4 matrix into `dst`.
+    pub fn transform_points(
+        target: Target,
+        m: &[f64; 16],
+        src: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::transform_points(m, src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::transform_points(&client, m, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Transform each point of `src` by its own matrix (`16n` cells) into `dst`.
+    pub fn transform_points_multi(
+        target: Target,
+        mats: &[f64],
+        src: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::transform_points_multi(mats, src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::transform_points_multi(&client, mats, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Transform `src` vectors by one 4×4 matrix (linear part only) into `dst`.
+    pub fn transform_vectors(
+        target: Target,
+        m: &[f64; 16],
+        src: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::transform_vectors(m, src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::transform_vectors(&client, m, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Transform each vector of `src` by its own matrix (`16n` cells), linear part only.
+    pub fn transform_vectors_multi(
+        target: Target,
+        mats: &[f64],
+        src: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::transform_vectors_multi(mats, src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::transform_vectors_multi(&client, mats, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Dot product of `n` pairs of 3D vectors into `n` scalars.
+    pub fn dot(target: Target, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::dot(a, b, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::dot(&client, a, b, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Cross product of `n` pairs of 3D vectors into `3n` cells.
+    pub fn cross(
+        target: Target,
+        a: &[f64],
+        b: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::cross(a, b, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::cross(&client, a, b, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Normalize `src` vectors into `dst` (zero-length vectors pass through unchanged).
+    pub fn normalize(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::normalize(src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::normalize(&client, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Euclidean length of `n` 3D vectors into `n` scalars.
+    pub fn lengths(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::lengths(src, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::lengths(&client, src, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Batch 3×3 matrix multiply into `dst`.
+    pub fn matmul3(
+        target: Target,
+        a: &[f64],
+        b: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::matmul3(a, b, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::matmul3(&client, a, b, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Batch 4×4 matrix multiply into `dst`.
+    pub fn matmul4(
+        target: Target,
+        a: &[f64],
+        b: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::matmul4(a, b, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::matmul4(&client, a, b, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// General matrix multiply `C = A · B` (row-major, `A` is `m × k`, `B` is `k × n`).
+    pub fn gemm(
+        target: Target,
+        a: &[f64],
+        b: &[f64],
+        dst: &mut [f64],
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::gemm(a, b, dst, m, n, k);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::gemm(&client, a, b, dst, m, n, k)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Determinant of `n` 3×3 matrices into `n` scalars.
+    pub fn determinant3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::determinant3(mats, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::determinant3(&client, mats, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Determinant of `n` 4×4 matrices into `n` scalars.
+    pub fn determinant4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::determinant4(mats, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::determinant4(&client, mats, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Cofactor inverse of `n` 3×3 matrices into `dst`; returns the indices of the singular
+    /// matrices (their `dst` cells are left untouched).
+    pub fn inverse3(
+        target: Target,
+        mats: &[f64],
+        dst: &mut [f64],
+    ) -> Result<Vec<usize>, ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => Ok(cpu::inverse3(mats, dst)),
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::inverse3(&client, mats, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Cofactor inverse of `n` 4×4 matrices into `dst`; returns the indices of the singular
+    /// matrices (their `dst` cells are left untouched).
+    pub fn inverse4(
+        target: Target,
+        mats: &[f64],
+        dst: &mut [f64],
+    ) -> Result<Vec<usize>, ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => Ok(cpu::inverse4(mats, dst)),
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::inverse4(&client, mats, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Euclidean distance of `n` pairs of 3D points into `n` scalars.
+    pub fn pair_distances(
+        target: Target,
+        a: &[f64],
+        b: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::pair_distances(a, b, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::pair_distances(&client, a, b, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Minimum Euclidean distance over pairs of 3D points, with the index of the winning pair
+    /// (smallest index wins ties).
+    pub fn min_distance(target: Target, a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => cpu::min_distance(a, b),
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::min_distance(&client, a, b)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+}
+
+/// The client a GPU selection carries, or an error when it does not (which cannot happen for a
+/// GPU backend).
+#[cfg(any(feature = "cuda", feature = "wgpu"))]
+fn client_of(selected: &Selected) -> Result<cubecl::client::Client, ComputeError> {
+    selected.client.clone().ok_or(ComputeError::Device(
+        "selection carries no client".to_owned(),
+    ))
+}
+
+/// GPU smoke test: runs one f64 kernel on every CUDA and Vulkan device found, printing the
+/// device name and f64 support. Requires the `cuda` and/or `wgpu` features.
 #[cfg(any(feature = "cuda", feature = "wgpu"))]
 #[allow(missing_docs, clippy::missing_panics_doc)]
 pub mod proto {
