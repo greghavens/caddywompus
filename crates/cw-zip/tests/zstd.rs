@@ -7,8 +7,8 @@
 use std::io::{Cursor, Read};
 
 use cw_zip::{
-    DosDateTime, Inflater, Method, WriterOptions, ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX, ZstdDeflater,
-    ZstdInflater, ZstdOptions, ZipArchive, ZipError, ZipWriter, SeekArchive, zstd_inflate_bound,
+    DosDateTime, Inflater, Method, SeekArchive, WriterOptions, ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX,
+    ZipArchive, ZipError, ZipWriter, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,
 };
 
 /// A physmat member of a Fusion save: the frame bytes, then the content they decode to.
@@ -54,7 +54,9 @@ fn options() -> WriterOptions {
 /// The frame of a member compressing `plain` with the default options, for header surgery.
 fn frame_of(plain: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    ZstdDeflater::default().compress_into(plain, &mut out).unwrap();
+    ZstdDeflater::default()
+        .compress_into(plain, &mut out)
+        .unwrap();
     out
 }
 
@@ -98,12 +100,16 @@ fn golden_frame_decodes_and_recompresses() {
     let frame = golden_frame();
     let expected = golden_output();
     let mut out = Vec::new();
-    ZstdInflater::new().inflate_into(&frame, expected.len(), &mut out).unwrap();
+    ZstdInflater::new()
+        .inflate_into(&frame, expected.len(), &mut out)
+        .unwrap();
     assert_eq!(out, expected);
 
     // The deflater reproduces the frame byte for byte: the writer's output is Fusion's output.
     let mut recompressed = Vec::new();
-    ZstdDeflater::default().compress_into(&expected, &mut recompressed).unwrap();
+    ZstdDeflater::default()
+        .compress_into(&expected, &mut recompressed)
+        .unwrap();
     assert_eq!(recompressed, frame);
 }
 
@@ -122,7 +128,9 @@ fn round_trips() {
     ];
     for (name, input) in cases {
         let mut packed = Vec::new();
-        ZstdDeflater::default().compress_into(&input, &mut packed).unwrap();
+        ZstdDeflater::default()
+            .compress_into(&input, &mut packed)
+            .unwrap();
         let mut back = Vec::new();
         ZstdInflater::new()
             .inflate_into(&packed, input.len(), &mut back)
@@ -222,8 +230,13 @@ fn forged_window_sizes() {
     // windowLog 31: rejected while the header is read, before any window is allocated.
     frame[5] = 0xA8; // 10 + (0xA8 >> 3) = 31
     let mut out = Vec::new();
-    let err = ZstdInflater::new().inflate_into(&frame, 203, &mut out).unwrap_err();
-    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    let err = ZstdInflater::new()
+        .inflate_into(&frame, 203, &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
     assert!(
         out.capacity() < 4096,
         "no huge reservation: capacity {}",
@@ -234,7 +247,9 @@ fn forged_window_sizes() {
     let mut frame = golden_frame();
     frame[5] = ((27 - 10) << 3) as u8;
     let mut out = Vec::new();
-    ZstdInflater::new().inflate_into(&frame, 203, &mut out).unwrap();
+    ZstdInflater::new()
+        .inflate_into(&frame, 203, &mut out)
+        .unwrap();
     assert_eq!(out.len(), 203);
 }
 
@@ -262,7 +277,10 @@ fn forged_content_sizes() {
     let err = ZstdInflater::new()
         .inflate_into(&splice(&5000u16.to_le_bytes()), 5000, &mut out)
         .unwrap_err();
-    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
 
     // A single-segment frame claiming 2 GiB is rejected at the header: the reservation stays
     // at the provable bound of the input, never near the declared size.
@@ -270,8 +288,13 @@ fn forged_content_sizes() {
     single.extend_from_slice(&(1u32 << 31).to_le_bytes());
     single.extend_from_slice(&real[6..]);
     let mut out = Vec::new();
-    let err = ZstdInflater::new().inflate_into(&single, 2 << 30, &mut out).unwrap_err();
-    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    let err = ZstdInflater::new()
+        .inflate_into(&single, 2 << 30, &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
     assert!(out.capacity() <= zstd_inflate_bound(single.len()) + 1);
 }
 
@@ -284,13 +307,20 @@ fn checksum_and_body_corruption() {
     let mut bad = frame.clone();
     let last = bad.len() - 1;
     bad[last] ^= 0x01;
-    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
-    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    let err = ZstdInflater::new()
+        .inflate_into(&bad, 203, &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
 
     // A flip in the first block header stops the stream early.
     let mut bad = frame.clone();
     bad[8] ^= 0x01;
-    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
+    let err = ZstdInflater::new()
+        .inflate_into(&bad, 203, &mut out)
+        .unwrap_err();
     assert!(
         matches!(err, ZipError::Corrupt("zstd stream ends early")),
         "{err:?}"
@@ -299,9 +329,14 @@ fn checksum_and_body_corruption() {
     // Data after the end of the frame is rejected.
     let mut bad = frame.clone();
     bad.extend_from_slice(b"junk");
-    let err = ZstdInflater::new().inflate_into(&bad, 203, &mut out).unwrap_err();
+    let err = ZstdInflater::new()
+        .inflate_into(&bad, 203, &mut out)
+        .unwrap_err();
     assert!(
-        matches!(err, ZipError::Corrupt("data after the end of the zstd frame")),
+        matches!(
+            err,
+            ZipError::Corrupt("data after the end of the zstd frame")
+        ),
         "{err:?}"
     );
 }
@@ -311,14 +346,30 @@ fn recorded_size_mismatch() {
     let frame = golden_frame();
     let mut out = Vec::new();
     // The frame decodes to 203 bytes; both wrong recordings are caught.
-    let err = ZstdInflater::new().inflate_into(&frame, 202, &mut out).unwrap_err();
+    let err = ZstdInflater::new()
+        .inflate_into(&frame, 202, &mut out)
+        .unwrap_err();
     assert!(
-        matches!(err, ZipError::SizeMismatch { expected: 202, actual: 203 }),
+        matches!(
+            err,
+            ZipError::SizeMismatch {
+                expected: 202,
+                actual: 203
+            }
+        ),
         "{err:?}"
     );
-    let err = ZstdInflater::new().inflate_into(&frame, 204, &mut out).unwrap_err();
+    let err = ZstdInflater::new()
+        .inflate_into(&frame, 204, &mut out)
+        .unwrap_err();
     assert!(
-        matches!(err, ZipError::SizeMismatch { expected: 204, actual: 203 }),
+        matches!(
+            err,
+            ZipError::SizeMismatch {
+                expected: 204,
+                actual: 203
+            }
+        ),
         "{err:?}"
     );
 }
@@ -336,7 +387,9 @@ fn writer_emits_a_zstd_member() {
     assert_eq!(e.version_needed(), 20);
     // The writer's frame is the deflater's frame.
     let mut raw = Vec::new();
-    ZstdDeflater::default().compress_into(&data, &mut raw).unwrap();
+    ZstdDeflater::default()
+        .compress_into(&data, &mut raw)
+        .unwrap();
     assert_eq!(raw.len(), e.compressed_size() as usize);
 
     // Both read paths return the member.
@@ -372,8 +425,14 @@ fn archive_with_a_truncated_frame() {
         let bytes = cw.finish().unwrap();
         ZipArchive::new(&bytes).unwrap().entries()[0].crc32()
     };
-    w.add_raw_file("m", Method::Zstd, crc, data.len() as u64, &frame[..frame.len() - 6])
-        .unwrap();
+    w.add_raw_file(
+        "m",
+        Method::Zstd,
+        crc,
+        data.len() as u64,
+        &frame[..frame.len() - 6],
+    )
+    .unwrap();
     let bytes = w.finish().unwrap();
 
     let archive = ZipArchive::new(&bytes).unwrap();
@@ -391,10 +450,7 @@ fn archive_with_a_truncated_frame() {
         .read_to_end(&mut Vec::new())
         .unwrap_err();
     let converted = ZipError::from(err);
-    assert!(
-        matches!(converted, ZipError::Io(_)),
-        "{converted:?}"
-    );
+    assert!(matches!(converted, ZipError::Io(_)), "{converted:?}");
 }
 
 #[test]
@@ -429,5 +485,8 @@ fn archive_with_a_forged_size_and_window() {
     bytes[30 + 1 + 5] = 0xA8; // windowLog 31 (data starts at 30 + name len, name "m")
     let archive = ZipArchive::new(&bytes).unwrap();
     let err = archive.read(&archive.entries()[0]).unwrap_err();
-    assert!(matches!(err, ZipError::Corrupt("invalid zstd data")), "{err:?}");
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
 }

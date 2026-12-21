@@ -26,7 +26,9 @@ pub fn samples() -> Option<(PathBuf, Vec<PathBuf>)> {
     let root = if root.exists() {
         root
     } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(root)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(root)
     };
     let mut found = Vec::new();
     collect(&root, &mut found);

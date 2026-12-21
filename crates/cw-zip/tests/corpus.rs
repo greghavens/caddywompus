@@ -292,9 +292,7 @@ fn every_zstd_member_recompresses_byte_identically() {
             }
         }
     }
-    eprintln!(
-        "zstd members identical after recompression: {matching} / {zstd_members}"
-    );
+    eprintln!("zstd members identical after recompression: {matching} / {zstd_members}");
     assert!(zstd_members > 0);
     assert_eq!(matching, zstd_members);
 }
@@ -338,11 +336,7 @@ fn every_sample_has_fusion_header_fields() {
                     // Zstd members are covered by their own recompression test; here only the
                     // automatic Stored/Deflated choice is checked.
                     Some(Method::Zstd) => {}
-                    _ => assert_eq!(
-                        e.method(),
-                        Some(method_for_size(e.size())),
-                        "{at} {name}"
-                    ),
+                    _ => assert_eq!(e.method(), Some(method_for_size(e.size())), "{at} {name}"),
                 }
                 assert_eq!(e.external_attributes() & 0xffff, 0, "{at} {name}");
             }

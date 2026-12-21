@@ -6,7 +6,7 @@ use std::io::{Cursor, Read};
 use cw_zip::format::{FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8};
 use cw_zip::{
     ArchiveBuilder, Deflater, DosDateTime, Inflater, MAX_ENTRIES, Method, SeekArchive,
-    WriterOptions, ZstdDeflater, ZipArchive, ZipError, ZipWriter,
+    WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater,
 };
 
 fn options() -> WriterOptions {
@@ -315,7 +315,9 @@ fn a_real_data_descriptor_is_read_through_the_central_directory() {
 fn a_zstd_member_with_a_data_descriptor_is_read_through_the_central_directory() {
     let data = b"zstd-described member".repeat(3);
     let mut frame = Vec::new();
-    ZstdDeflater::default().compress_into(&data, &mut frame).unwrap();
+    ZstdDeflater::default()
+        .compress_into(&data, &mut frame)
+        .unwrap();
     let crc = crc32(&data);
     let size = data.len() as u32;
     let csize = frame.len() as u32;

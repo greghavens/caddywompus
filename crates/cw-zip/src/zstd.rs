@@ -182,7 +182,8 @@ impl ZstdDeflater {
         // Fusion frames are unaffected.)
         let mut raw = zstd::stream::raw::Encoder::with_context(&mut self.cctx);
         if options.content_size {
-            raw.set_pledged_src_size(Some(input.len() as u64)).map_err(io_of)?;
+            raw.set_pledged_src_size(Some(input.len() as u64))
+                .map_err(io_of)?;
         }
         let mut encoder = Encoder::with_encoder(out, raw);
         encoder.write_all(input).map_err(io_of)?;
