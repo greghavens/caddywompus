@@ -6,7 +6,7 @@ use std::io::{Cursor, Read};
 use cw_zip::format::{FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8};
 use cw_zip::{
     ArchiveBuilder, Deflater, DosDateTime, Inflater, MAX_ENTRIES, Method, SeekArchive,
-    WriterOptions, ZipArchive, ZipError, ZipWriter,
+    WriterOptions, ZstdDeflater, ZipArchive, ZipError, ZipWriter,
 };
 
 fn options() -> WriterOptions {
@@ -309,6 +309,64 @@ fn a_real_data_descriptor_is_read_through_the_central_directory() {
     assert_eq!(seeked.unwrap(), data);
     let archive = ZipArchive::new(&bytes).unwrap();
     assert!(archive.entries()[0].has_data_descriptor());
+}
+
+#[test]
+fn a_zstd_member_with_a_data_descriptor_is_read_through_the_central_directory() {
+    let data = b"zstd-described member".repeat(3);
+    let mut frame = Vec::new();
+    ZstdDeflater::default().compress_into(&data, &mut frame).unwrap();
+    let crc = crc32(&data);
+    let size = data.len() as u32;
+    let csize = frame.len() as u32;
+    // Version 20 (zstd needs it), method 93, sizes and CRC deferred to the descriptor.
+    let common = |crc: u32, csize: u32, size: u32| {
+        [
+            &le16(20)[..],
+            &le16(FLAG_DATA_DESCRIPTOR),
+            &le16(93),
+            &le16(0x93c0),
+            &le16(0x5d94),
+            &le32(crc),
+            &le32(csize),
+            &le32(size),
+            &le16(1),
+            &le16(0),
+        ]
+        .concat()
+    };
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"PK\x03\x04");
+    bytes.extend_from_slice(&common(0, 0, 0));
+    bytes.push(b'm');
+    bytes.extend_from_slice(&frame);
+    bytes.extend_from_slice(b"PK\x07\x08");
+    bytes.extend_from_slice(&le32(crc));
+    bytes.extend_from_slice(&le32(csize));
+    bytes.extend_from_slice(&le32(size));
+    let cd_start = bytes.len() as u32;
+    bytes.extend_from_slice(b"PK\x01\x02");
+    bytes.extend_from_slice(&le16(0x0314));
+    bytes.extend_from_slice(&common(crc, csize, size));
+    bytes.extend_from_slice(&[0; 6]);
+    bytes.extend_from_slice(&le32(0));
+    bytes.extend_from_slice(&le32(0));
+    bytes.push(b'm');
+    let cd_size = bytes.len() as u32 - cd_start;
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    bytes.extend_from_slice(&le16(1));
+    bytes.extend_from_slice(&le16(1));
+    bytes.extend_from_slice(&le32(cd_size));
+    bytes.extend_from_slice(&le32(cd_start));
+    bytes.extend_from_slice(&le16(0));
+
+    let (in_memory, seeked) = read_both(&bytes);
+    assert_eq!(in_memory.unwrap(), data);
+    assert_eq!(seeked.unwrap(), data);
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let entry = &archive.entries()[0];
+    assert!(entry.has_data_descriptor());
+    assert_eq!(entry.method(), Some(Method::Zstd));
 }
 
 #[test]
