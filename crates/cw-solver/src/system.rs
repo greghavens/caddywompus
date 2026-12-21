@@ -197,6 +197,13 @@ impl VcssSystem {
     /// F6: handle geometry metadata is rebuilt from the remapped constraint (never left
     /// pointing at the deleted body), and the cached body-index collections (`groups`) are
     /// remapped in the same operation; a group left empty is dropped with it.
+    ///
+    /// N4: every other body-indexed collection follows the renumbering in the same
+    /// operation — the armed light-solve change set, the reported changed geometries and
+    /// the prioritized-drag solve order drop the deleted body and shift the survivors, so
+    /// a pending light solve or change report cannot address the wrong body; a stored
+    /// parametric dependency pointing at the deleted body is invalidated (a dependency on
+    /// a body that no longer exists cannot be remapped to anything).
     pub fn delete_rbody(&mut self, body: usize) -> Result<(), VcssError> {
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
@@ -223,6 +230,31 @@ impl VcssSystem {
                 .for_each(|i| *i -= 1);
         }
         self.groups.retain(|g| !g.is_empty());
+        // N4: the remaining body-indexed state shifts with the renumbering.
+        self.changed_since_init.retain(|&i| i != body);
+        self.changed_since_init
+            .iter_mut()
+            .filter(|&&mut i| i > body)
+            .for_each(|i| *i -= 1);
+        self.last_changed_geometries.retain(|&i| i != body);
+        self.last_changed_geometries
+            .iter_mut()
+            .filter(|&&mut i| i > body)
+            .for_each(|i| *i -= 1);
+        self.solve_order.retain(|&i| i != body);
+        self.solve_order
+            .iter_mut()
+            .filter(|&&mut i| i > body)
+            .for_each(|i| *i -= 1);
+        for b in &mut self.bodies {
+            for dep in [&mut b.parametric_dependency1, &mut b.parametric_dependency2] {
+                match *dep {
+                    Some(d) if d == body => *dep = None,
+                    Some(d) if d > body => *dep = Some(d - 1),
+                    _ => {}
+                }
+            }
+        }
         // F8: mutations are journaled.
         self.journal(format!("delete_rbody(body={body})"));
         Ok(())
@@ -976,6 +1008,9 @@ impl VcssSystem {
         // successful drag never reported the dragged body as changed).
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        // N3/P-F4: save the prior flag — the caller may have pinned the body before
+        // the drag, and an unconditional clear on exit would make it movable.
+        let prior = self.bodies[body].externally_positioned;
         {
             let b = &mut self.bodies[body];
             b.externally_positioned = true;
@@ -987,9 +1022,9 @@ impl VcssSystem {
         // `externally_positioned` flag; the rest of the system follows.
         let cons = self.active_constraints();
         let report = self.newton_solve_with(&cons, None, priority);
-        // The temporary flag is restored on every return path — including the failure
-        // path, where the old code left the body pinned as externally positioned.
-        self.bodies[body].externally_positioned = false;
+        // The flag is restored to its PRIOR value on every return path — including the
+        // failure path, where the old code left the body pinned as externally positioned.
+        self.bodies[body].externally_positioned = prior;
         self.track_changes(&before);
         report
     }
@@ -2197,6 +2232,50 @@ mod tests {
         .unwrap();
         assert!(s.drag(1, (7.0, 7.0, 0.0)).is_err());
         assert!(!s.body(1).unwrap().externally_positioned);
+    }
+
+    #[test]
+    fn drag_restores_a_preexisting_external_flag() {
+        // N3/P-F4: the external-positioning flag belongs to the drag only for the
+        // duration of the solve — a body the caller had already pinned must come back
+        // pinned. Both starting values on both outcomes (the failed-drag test above
+        // covers false+failure; the three remaining quadrants here).
+        let unsatisfiable = |s: &mut VcssSystem| {
+            s.body_mut(0).unwrap().set_grounded(true);
+            s.body_mut(1).unwrap().set_grounded(true);
+            s.add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 10.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
+        };
+        // Pre-pinned + success: stays pinned.
+        let mut s = two_bodies();
+        s.body_mut(1).unwrap().externally_positioned = true;
+        assert!(s.drag(1, (7.0, 7.0, 0.0)).is_ok());
+        assert!(s.body(1).unwrap().externally_positioned);
+        // Pre-pinned + failure: stays pinned.
+        let mut f = two_bodies();
+        unsatisfiable(&mut f);
+        f.body_mut(1).unwrap().externally_positioned = true;
+        assert!(f.drag(1, (7.0, 7.0, 0.0)).is_err());
+        assert!(f.body(1).unwrap().externally_positioned);
+        // Free + success: cleared.
+        let mut g = two_bodies();
+        assert!(g.drag(1, (5.0, 5.0, 0.0)).is_ok());
+        assert!(!g.body(1).unwrap().externally_positioned);
+        // Free + failure: cleared.
+        let mut h = two_bodies();
+        unsatisfiable(&mut h);
+        assert!(h.drag(1, (7.0, 7.0, 0.0)).is_err());
+        assert!(!h.body(1).unwrap().externally_positioned);
     }
 
     #[test]
