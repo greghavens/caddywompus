@@ -208,7 +208,8 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn is_coplanar_to(&self, plane: &Plane) -> bool {
-        self.is_parallel_to_plane(plane) && self.distance_to(plane.origin) <= Tolerance::GLOBAL.equal_point
+        self.is_parallel_to_plane(plane)
+            && self.distance_to(plane.origin) <= Tolerance::GLOBAL.equal_point
     }
 
     /// Unsigned distance from `p` to the plane.
@@ -322,7 +323,10 @@ impl SurfaceEvaluator for Plane {
             return Err(EvalError::Degenerate);
         }
         let (a, b) = (w.dot(u), w.dot(v));
-        Ok(Point2::new((vv * a - uv * b) / det, (uu * b - uv * a) / det))
+        Ok(Point2::new(
+            (vv * a - uv * b) / det,
+            (uu * b - uv * a) / det,
+        ))
     }
 
     #[inline]
@@ -386,8 +390,9 @@ mod tests {
             GeomError::ZeroLengthVector
         );
         // Tiny accepted inputs read back unnormalised.
-        let t = Plane::create_using_directions(Point3::ORIGIN, Vector3::X * 1e-8, Vector3::Y * 1e-8)
-            .unwrap();
+        let t =
+            Plane::create_using_directions(Point3::ORIGIN, Vector3::X * 1e-8, Vector3::Y * 1e-8)
+                .unwrap();
         assert_eq!(t.normal(), Vector3::new(0.0, 0.0, 1e-8 * 1e-8));
         assert_eq!(t.u_direction(), Vector3::X);
     }
@@ -440,12 +445,18 @@ mod tests {
     #[test]
     fn evaluator() {
         let p = Plane::create(Point3::new(0.0, 0.0, 2.0), Vector3::Z).unwrap();
-        assert_eq!(p.point_at(Point2::new(1.0, 2.0)).unwrap(), Point3::new(1.0, 2.0, 2.0));
+        assert_eq!(
+            p.point_at(Point2::new(1.0, 2.0)).unwrap(),
+            Point3::new(1.0, 2.0, 2.0)
+        );
         assert_eq!(
             p.parameter_at_point(Point3::new(3.0, -1.0, 7.0)).unwrap(),
             Point2::new(3.0, -1.0)
         );
-        assert_eq!(p.normal_at_parameter(Point2::new(5.0, 5.0)).unwrap(), Vector3::Z);
+        assert_eq!(
+            p.normal_at_parameter(Point2::new(5.0, 5.0)).unwrap(),
+            Vector3::Z
+        );
         let r = p.parametric_range();
         assert_eq!((r.min, r.max), (Point2::ORIGIN, Point2::ORIGIN));
         assert!(p.param_anomaly().unbounded_u);
