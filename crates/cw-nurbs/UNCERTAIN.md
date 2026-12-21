@@ -158,7 +158,11 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     common power of two — halved while a `weight · coordinate` product overflows, enlarged
     while a nonzero coordinate flushes to zero — and refuse when not every product can then
     be kept finite and nonzero (possible when the coordinate and weight magnitudes span more
-    than the finite range). Evaluation divides component-wise when `1/w` overflows, so stored
-    subnormal weights project to finite points. Where: `point::homogeneous_points`,
-    `cache_is_exact`, `divide_by_weight`. Test:
-    `unrepresentable_weight_coordinate_scales_are_refused`.
+    than the finite range). The scale is tracked as an integer exponent (round-2 finding 4),
+    so factors beyond the largest finite `f64` are tried too — e.g. the `2^1074` that stores
+    every weight and coordinate at the smallest subnormal, which an f64-typed search could
+    not represent and refused. Evaluation divides component-wise when `1/w` overflows, so
+    stored subnormal weights project to finite points. Where: `point::homogeneous_points`,
+    `pow2_mul`, `cache_is_exact`, `divide_by_weight`. Test:
+    `unrepresentable_weight_coordinate_scales_are_refused`,
+    `all_subnormal_weights_and_coordinates_are_accepted`.

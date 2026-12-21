@@ -134,6 +134,27 @@ fn rescued_cache_keeps_the_derivative_finite() {
 }
 
 #[test]
+fn all_subnormal_weights_and_coordinates_are_accepted() {
+    // Re-review finding 4: every weight and every X coord is the smallest positive
+    // subnormal. Scaling the weights to 1 keeps every coordinate exactly, but the required
+    // factor 2^1074 does not fit an f64 scale — the search tracks the factor as an integer
+    // exponent (applied through exact powers of two), so the representable cache is found
+    // and the input is accepted instead of refused.
+    let sub = f64::from_bits(1);
+    let pts = [p3(sub, 0.0, 0.0), p3(sub, 0.0, 0.0)];
+    let ws = [sub, sub];
+    let c = NurbsCurve3::create_rational(&pts, 1, &[0.0, 0.0, 1.0, 1.0], &ws, false).unwrap();
+    // The rescue scales both weights to 1; each product is the subnormal coordinate itself.
+    assert_eq!(
+        c.homogeneous_points(),
+        [[sub, 0.0, 0.0, 1.0], [sub, 0.0, 0.0, 1.0]]
+    );
+    // The geometry is unchanged: the corner is control point 0 exactly.
+    assert_eq!(c.control_points(), &[pts[0], pts[1]]);
+    assert_eq!(c.point_at(0.0).unwrap().distance_to(pts[0]), 0.0);
+}
+
+#[test]
 fn evaluation_matches_reference() {
     let c = example_curve();
     for i in 0..=50 {
@@ -1461,9 +1482,8 @@ fn reverse_rejects_a_collapsed_active_span() {
     // polynomial piece it carried (the active span count drops 2 → 1). The reversal is
     // refused with `invalid argument knots` before any mutation, and the curve is unchanged.
     let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)];
-    let mut c =
-        NurbsCurve3::create_non_rational(&pts, 1, &[-65536.0, 0.0, 1.0, 1e20, 2e20], false)
-            .unwrap();
+    let mut c = NurbsCurve3::create_non_rational(&pts, 1, &[-65536.0, 0.0, 1.0, 1e20, 2e20], false)
+        .unwrap();
     // Two active spans before: the interior knot 1 separates them.
     assert_eq!(c.span_of(0.5), 1);
     assert_eq!(c.span_of(1e19), 2);

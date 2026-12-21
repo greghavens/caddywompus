@@ -187,10 +187,15 @@ pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {
     [s * a[0], s * a[1], s * a[2], s * a[3]]
 }
 
-/// Exact power of two `2^j` for small `j` (the exponent stays in the normal range).
+/// Exact power of two `2^j`, down to the smallest subnormal (the subnormal encodings are
+/// the mantissa integers `2^(j + 1074)`).
 #[inline(always)]
 pub(crate) fn pow2(j: i32) -> f64 {
-    f64::from_bits(((1023 + j) as u64) << 52)
+    if j >= -1022 {
+        f64::from_bits(((1023 + j) as u64) << 52)
+    } else {
+        f64::from_bits(1u64 << (j + 1074))
+    }
 }
 
 /// Most halvings the evaluation headroom retry tries (see [`with_eval_headroom`]). Each
@@ -262,31 +267,40 @@ pub(crate) fn norm4(a: Homogeneous) -> f64 {
 /// then overflow or flush to zero, a further common power of two is chosen from the weight
 /// and coordinate magnitudes: the scale is halved until every product is finite and every
 /// scaled weight stays positive, and enlarged while that removes products flushed to zero.
-/// Homogeneous tuples are scale invariant, so the geometry is unchanged. Inputs whose
-/// coordinate magnitudes span more than the finite range have no single representable
-/// scale; [`cache_is_exact`] detects the flushed products left behind so the constructors
-/// can refuse them.
+/// The scale is tracked as an integer exponent and applied through [`pow2_mul`], so the
+/// search is not limited to scales representable as `f64` (an all-subnormal cache needs
+/// factors of `2^1074` and more). Homogeneous tuples are scale invariant, so the geometry
+/// is unchanged. Inputs whose coordinate magnitudes span more than the finite range have no
+/// single representable scale; [`cache_is_exact`] detects the flushed products left behind so
+/// the constructors can refuse them.
 pub(crate) fn homogeneous_points<P: ControlPoint>(
     points: &[P],
     weights: Option<&[f64]>,
 ) -> Vec<Homogeneous> {
     match weights {
         Some(w) => {
-            let mut s = weight_scale(w.iter().fold(0.0f64, |m, &x| m.max(x)));
-            let mut hw = scale_points(points, w, s);
+            let max_w = w.iter().fold(0.0f64, |m, &x| m.max(x));
+            // `weight_scale` returns an exact power of two, so its exponent is read off
+            // the bits and the whole search can run on integer exponents.
+            let mut k = (weight_scale(max_w).to_bits() >> 52) as i32 - 1023;
+            let mut hw = scale_points(points, w, k);
             // Overflow rescue: halve the common scale until every product is finite and
-            // every scaled weight is positive.
-            while !cache_is_usable(&hw) && s != 0.0 {
-                s *= 0.5;
-                hw = scale_points(points, w, s);
+            // every scaled weight is positive. `2^-1074` is the smallest subnormal; one
+            // further halving would flush the weights to zero.
+            while !cache_is_usable(&hw) && k > -1074 {
+                k -= 1;
+                hw = scale_points(points, w, k);
             }
             // Underflow rescue: enlarge the scale while that keeps the cache usable and
-            // removes more tuples whose nonzero coordinate flushed to zero.
+            // removes more tuples whose nonzero coordinate flushed to zero. The search
+            // runs past the largest finite `f64` scale — [`pow2_mul`] keeps the weight
+            // scale exact — and stops at the first scale whose cache is unusable (the
+            // weights themselves overflow there).
             if cache_is_usable(&hw) {
                 let mut flushed = flushed_count(points, &hw);
-                let mut s2 = s * 2.0;
-                while s2.is_finite() && flushed > 0 {
-                    let cand = scale_points(points, w, s2);
+                let mut k2 = k + 1;
+                while flushed > 0 {
+                    let cand = scale_points(points, w, k2);
                     if !cache_is_usable(&cand) {
                         break;
                     }
@@ -295,7 +309,7 @@ pub(crate) fn homogeneous_points<P: ControlPoint>(
                         flushed = f;
                         hw = cand;
                     }
-                    s2 *= 2.0;
+                    k2 += 1;
                 }
             }
             hw
@@ -304,13 +318,31 @@ pub(crate) fn homogeneous_points<P: ControlPoint>(
     }
 }
 
-/// The homogeneous tuples of `points` with each weight of `w` scaled by `s`.
-fn scale_points<P: ControlPoint>(points: &[P], w: &[f64], s: f64) -> Vec<Homogeneous> {
+/// The homogeneous tuples of `points` with each weight scaled by the exact power
+/// `2^k` (`pow2_mul` keeps the scale exact for exponents beyond the `f64` range).
+fn scale_points<P: ControlPoint>(points: &[P], w: &[f64], k: i32) -> Vec<Homogeneous> {
     points
         .iter()
         .zip(w)
-        .map(|(p, &wi)| p.to_homogeneous(wi * s))
+        .map(|(p, &wi)| p.to_homogeneous(pow2_mul(wi, k)))
         .collect()
+}
+
+/// `w · 2^k`, exact for every exponent the search uses: for `k ≤ 1023` a single
+/// multiplication by the exact [`pow2`]; past it, one factor of `2^1023` at a time
+/// (each multiplication only shifts the exponent, so no intermediate rounds while
+/// the weights are positive and the total shift stays exact).
+fn pow2_mul(w: f64, k: i32) -> f64 {
+    if k <= 1023 {
+        return w * pow2(k);
+    }
+    let mut w = w;
+    let mut rem = k;
+    while rem > 1023 {
+        w *= f64::from_bits(2046u64 << 52); // 2^1023
+        rem -= 1023;
+    }
+    w * pow2(rem)
 }
 
 /// Whether a homogeneous cache is usable: every stored component is finite and every
