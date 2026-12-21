@@ -185,13 +185,6 @@ impl Spline {
         }
     }
 
-    /// Makes the spline clamped at both ends of its parameter range (end knots of multiplicity
-    /// `degree + 1`) without changing the geometry over that range.
-    pub fn clamp(&mut self) {
-        let (a, b) = self.domain();
-        *self = self.sub_spline(a, b);
-    }
-
     /// True when both ends are clamped (end knots of multiplicity `degree + 1`).
     pub fn is_clamped(&self) -> bool {
         let p = self.degree;
