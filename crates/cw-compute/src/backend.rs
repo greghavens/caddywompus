@@ -128,6 +128,10 @@ fn query_device(backend: Backend, fallback_name: String, device: cubecl::Device)
 
 #[cfg(feature = "cuda")]
 fn probe_cuda() -> Vec<DeviceInfo> {
+    // Preload before enumerating: `Device::cuda` dlopens the driver itself, and a driver
+    // outside the default loader search path would be rejected before `CW_CUDA_LIB_DIR`
+    // takes effect.
+    crate::gpu::preload_cuda_libs();
     let mut out = Vec::new();
     for i in 0..MAX_PROBE_INDEX {
         let Ok(device) = cubecl::Device::cuda(i) else {
@@ -256,6 +260,9 @@ fn select_gpu(backend: Backend, index: usize) -> Result<Selected, ComputeError> 
     }
     #[cfg(feature = "cuda")]
     if backend == Backend::Cuda {
+        // Preload before opening: `Device::cuda` dlopens the driver itself, and a driver
+        // outside the default loader search path would be rejected before `CW_CUDA_LIB_DIR`
+        // takes effect.
         crate::gpu::preload_cuda_libs();
     }
     let device = open_device(backend, index)?;
