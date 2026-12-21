@@ -603,7 +603,12 @@ pub fn shell_is_connected(topo: &Topology, shell_index: usize) -> bool {
     let Some(shell) = parts.shells.get(shell_index) else {
         return true;
     };
-    let Some(seed) = shell.faces.iter().copied().find(|f| topo.face(*f).is_some()) else {
+    let Some(seed) = shell
+        .faces
+        .iter()
+        .copied()
+        .find(|f| topo.face(*f).is_some())
+    else {
         return true;
     };
     // Faces adjacent across each edge of the shell.
