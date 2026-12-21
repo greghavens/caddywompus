@@ -1445,12 +1445,9 @@ dependencies = [
 name = "cw-brep"
 version = "0.1.0"
 dependencies = [
- "cw-expr",
  "cw-geom",
  "cw-math",
- "cw-nurbs",
  "cw-topology",
- "cw-units",
 ]
 
 [[package]]
