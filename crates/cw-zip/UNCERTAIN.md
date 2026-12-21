@@ -41,3 +41,19 @@ function, and each has a test in `tests/uncertain.rs` marked
    UTF-8 flag for such names, on those entries or on all, or transliterates them, is not
    known. Isolated in `write::check_name` and `WriterOptions::flags`; test
    `names_outside_ascii`.
+7. **Version needed for zstd entries.** Every zstd member of every sample records version
+   needed 20, but APPNOTE — which added method 93 to the ZIP format — asks for version 6.3.
+   The writer matches the observed 20 (`format::VERSION_NEEDED_FILE`, used for every file
+   whatever the method); test `zstd_version_needed`.
+8. **Stored versus zstd cut-off.** The samples store members of up to 4 bytes and zstd-
+   compress members of 60 bytes and up; no member is between 5 and 59 bytes, so the cut-off
+   could be anywhere in that interval. 117 zstd members expand when compressed, so the
+   decision is a pure size cut-off, not a ratio check. The writer has no auto-zstd path
+   (`write::method_for_size` returns only Stored or Deflated), so no constant is baked in;
+   test `zstd_stored_cutoff`.
+9. **OGS member order.** Members strictly inside an `OGS.BlobFolder` (the geometry cache) are
+   written last in their class, after every other sub-asset's members; the folder entry itself
+   sorts normally. Every one of the 221 sample archives shows this, but why Fusion writes them
+   last is not known, and a depth-based alternative (deeper paths last) is not tested against
+   the samples, which contain no deep non-OGS entries. Isolated in
+   `layout::inside_ogs_blob_folder` and `layout::member_order`; test `ogs_member_order_rule`.

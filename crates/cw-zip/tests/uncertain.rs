@@ -92,3 +92,49 @@ fn names_outside_ascii() {
         assert!(e.name().unwrap().starts_with("Bücher[Active]/"));
     }
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn zstd_version_needed() {
+    // Save a design with the current build and read the version needed of its zstd members:
+    // expected 20 as in every sample entry, though APPNOTE asks for 6.3 for method 93.
+    let mut w = cw_zip::ZipWriter::new(Vec::new(), cw_zip::WriterOptions::default());
+    w.add_file_with_method("m", b"data", Method::Zstd).unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
+    assert_eq!(archive.entries()[0].version_needed(), 20);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn zstd_stored_cutoff() {
+    // Save designs whose small members are 0 to 64 bytes and record which sizes come out
+    // Stored and which zstd-compressed: the samples only bound the cut-off to (4, 60]. The
+    // crate has no auto-zstd path, so method_for_size returns only Stored or Deflated.
+    let stored: Vec<u64> = (0..=8)
+        .filter(|&n| method_for_size(n) == Method::Stored)
+        .collect();
+    assert_eq!(stored, [0, 1, 2, 3, 4]);
+    assert_ne!(method_for_size(60), Method::Zstd);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ogs_member_order_rule() {
+    // Save a design with an OGS.BlobFolder cache and compare the member order: expected the
+    // OGS members last in their class, after every other sub-asset's members, as in all 221
+    // sample archives. Why Fusion writes them last is not known.
+    let mut b = ArchiveBuilder::new();
+    b.add_file("A/OGS.BlobFolder/g.b", b"g").unwrap();
+    b.add_file("B/data.b", b"d").unwrap();
+    assert_eq!(
+        b.ordered_names(),
+        [
+            "A/",
+            "B/",
+            "A/OGS.BlobFolder/",
+            "B/data.b",
+            "A/OGS.BlobFolder/g.b",
+        ]
+    );
+}
