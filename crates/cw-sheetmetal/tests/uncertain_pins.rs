@@ -950,3 +950,98 @@ fn rip_geometry_checks_unmodeled() {
     let mut features = RipFeatures::new();
     assert!(features.add(input).is_ok());
 }
+
+/// SM-36: corner closure naming is modeled by convention — first plain
+/// `Corner`, nth `Corner{n}` — the flange/hem analogy; no corner-name
+/// measurement exists.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_default_naming() {
+    use cw_sheetmetal::corner::CornerClosureFeatures;
+    use cw_sheetmetal::enums::CornerClosureTypes;
+    use cw_topology::EdgeId;
+
+    let mut features = CornerClosureFeatures::new();
+    let input = features
+        .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    let mut input = input;
+    input.set_closure_type(CornerClosureTypes::TwoBend);
+    let first = features.add(input).unwrap();
+    assert_eq!(first.name(), "Corner");
+
+    let mut input = features
+        .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    input.set_closure_type(CornerClosureTypes::TwoBend);
+    let second = features.add(input).unwrap();
+    assert_eq!(second.name(), "Corner2");
+}
+
+/// SM-37: the corner geometry checks and the kind recompute are unmodeled —
+/// the edge-path resolution at `add` and the feature-side re-execute trace
+/// (`1810e8c10`) need real geometry, so arbitrary edge ids pass and the
+/// edge setters leave the stored closure kind untouched.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_geometry_checks_unmodeled() {
+    use cw_sheetmetal::corner::{CornerClosureFeature, CornerClosureFeatures};
+    use cw_sheetmetal::enums::CornerClosureTypes;
+    use cw_topology::EdgeId;
+
+    // add succeeds with arbitrary, unrelated edge ids (no path resolution).
+    let features = CornerClosureFeatures::new();
+    let mut input = features
+        .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    input.set_closure_type(CornerClosureTypes::TwoBend);
+    let mut feature: CornerClosureFeature = CornerClosureFeatures::new().add(input).unwrap();
+    assert_eq!(feature.closure_type(), CornerClosureTypes::TwoBend);
+
+    // The edge setters apply immediately but leave the stored kind untouched
+    // (the recompute's classification is geometric and unmodeled).
+    assert!(feature.set_dominant_edge(Some(EdgeId::new(9))).unwrap());
+    assert!(feature.set_submissive_edge(Some(EdgeId::new(8))).unwrap());
+    assert_eq!(feature.closure_type(), CornerClosureTypes::TwoBend);
+}
+
+/// SM-38: the alignment switchers run unconditionally — no state consultation
+/// (§10.3 expects one); the factory-default SymmetricGap input switches to
+/// Overlap with the given overlap stored as-is, and the feature-side
+/// switchers apply immediately.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_alignment_state_machine() {
+    use cw_features::ValueInput;
+    use cw_sheetmetal::corner::CornerClosureFeatures;
+    use cw_sheetmetal::enums::{CornerClosureAlignmentTypes, CornerClosureTypes};
+    use cw_topology::EdgeId;
+
+    let features = CornerClosureFeatures::new();
+    let mut input = features
+        .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+        .unwrap();
+    assert_eq!(
+        input.alignment_type(),
+        CornerClosureAlignmentTypes::SymmetricGap
+    );
+    // A stale overlap stored under SymmetricGap survives; the switcher does
+    // not consult the prior state.
+    assert!(input.set_overlap(Some(ValueInput::Real(0.75))));
+    input.set_closure_type(CornerClosureTypes::TwoBend);
+    assert!(
+        input
+            .set_to_overlap_alignment_type(Some(ValueInput::Real(0.25)), false)
+            .unwrap()
+    );
+    assert_eq!(input.alignment_type(), CornerClosureAlignmentTypes::Overlap);
+    assert_eq!(input.overlap(), Some(&ValueInput::Real(0.25)));
+
+    // The feature-side switcher applies the same way (immediate, unconditional).
+    let mut feature = CornerClosureFeatures::new().add(input).unwrap();
+    assert!(feature.set_to_symmetric_gap_alignment_type().unwrap());
+    assert_eq!(
+        feature.alignment_type(),
+        CornerClosureAlignmentTypes::SymmetricGap
+    );
+}

@@ -363,3 +363,38 @@ target body") need real geometry and are not evaluable standalone.
 edges); the verified literals are recorded at the setter/add doc sites.
 **Needs:** measured fixtures (§23 item 5) with real bodies.
 **Pin:** `rip_geometry_checks_unmodeled`.
+
+### SM-36 — corner closure default naming
+Corner closure naming was not measured: the timeline name of a created corner closure (and
+of the second one) has no captured string. The model applies the flange/hem convention
+(first plain `Corner`, nth `Corner{n}`).
+**Modeled:** `Corner` first, `Corner{n}` from the second on.
+**Needs:** oracle capture of a created corner closure's timeline name.
+**Pin:** `corner_default_naming`.
+
+### SM-37 — corner geometry checks and kind recompute unmodeled
+The edge-path resolution at `add` (the two edges must meet, the closure kind is derived
+from the edge geometry) and the feature-side re-execute trace
+("Update Corner Closure dominant/submissive edge", `1810e8c10`: the toolkit
+classification maps two/three-bend results to the kinds, a kind mismatch raises
+CORNER_BEND_TYPE_CHANGED, a 0 result writes Undefined and raises
+CORNER_INVALID_BEND_TYPE) are geometric and not evaluable standalone. The §10.4
+validation runs on the stored record, which is what the model checks.
+**Modeled:** arbitrary edge ids pass the resolution and the recompute leaves the stored
+kind untouched; the verified validation literals and conditions are recorded at the
+`add`/setter doc sites.
+**Needs:** measured fixtures with real bodies (§23 items 5, 18) and an oracle capture of
+the edge-switch recompute.
+**Pin:** `corner_geometry_checks_unmodeled`.
+
+### SM-38 — alignment setter state machine expectation
+§10.3 expects the alignment switchers (`setToOverlapAlignmentType`/
+`setToSymmetricGapAlignmentType`) to consult the current state (the overlap parameter is
+only meaningful under Overlap), but the traced switchers run unconditionally: the
+support gate always passes, a null overlap is rejected with "Invalid overlap argument"
+(code 3) and the input delegation applies whatever value it is given.
+**Modeled:** the unconditional path (null overlap rejected, value stored, trace
+recorded); the state-machine expectation is not enforced.
+**Needs:** oracle measurement of a symmetric-gap input switched to Overlap with a stale
+overlap value, and of the feature-side switchers' state checks.
+**Pin:** `corner_alignment_state_machine`.
