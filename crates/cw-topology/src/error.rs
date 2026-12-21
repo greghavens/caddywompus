@@ -1,0 +1,225 @@
+//! The error type: construction-time reference failures and every structural
+//! problem [`validity::check`](crate::validity::check) can report.
+//!
+//! Each structural problem carries the kernel error identifier it maps to,
+//! where the spec has one: the topology-tool identifiers (`INCONSISTENT_-
+//! COEDGES`, `INCONSISTENT_ORIENTATION`, `NONMANIFOLD_EDGE`, `SHEET_NOT_-
+//! CLOSED`, `NO_OUTSIDE_SHELL`), the Euler-operator identifier
+//! (`SPUR_AT_BOTH_ENDS`), or the B-Rep body definition outcome codes
+//! (33: a face without loops, 41: repeated edges on a face, 43: a loop without
+//! edges). [`TopologyError::spec_identifier`] gives the identifier as text.
+
+use std::fmt;
+
+/// Which kind of entity an index refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntityKind {
+    /// A vertex.
+    Vertex,
+    /// An edge.
+    Edge,
+    /// A co-edge.
+    CoEdge,
+    /// A loop.
+    Loop,
+    /// A face.
+    Face,
+    /// A shell.
+    Shell,
+    /// A lump.
+    Lump,
+    /// A body.
+    Body,
+}
+
+impl EntityKind {
+    /// The lowercase name used in messages ("vertex", "edge", ...).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Vertex => "vertex",
+            Self::Edge => "edge",
+            Self::CoEdge => "co-edge",
+            Self::Loop => "loop",
+            Self::Face => "face",
+            Self::Shell => "shell",
+            Self::Lump => "lump",
+            Self::Body => "body",
+        }
+    }
+}
+
+impl fmt::Display for EntityKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Anything wrong with a topology, at construction or at validation.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TopologyError {
+    /// A construction reference points at an entity that does not exist.
+    /// Mirrors the "invalid argument startVertex/endVertex/..." messages.
+    MissingReference {
+        /// The kind of the missing entity.
+        kind: EntityKind,
+        /// Its raw index.
+        index: u32,
+    },
+    /// Co-edge structure the kernel cannot represent: a dangling reference,
+    /// an unused-edge situation, or a seam on a non-periodic surface. Kernel
+    /// identifier `INCONSISTENT_COEDGES`. The index is the offending
+    /// co-edge, edge or loop.
+    InconsistentCoedges {
+        /// Raw index of the offending entity.
+        index: u32,
+    },
+    /// Faces oriented inconsistently: two co-edges of a manifold edge inside a
+    /// closed shell run the same way, a seam's co-edges are not opposed, or a
+    /// planar face's inner loop winds the same way as its outer loop. Kernel
+    /// identifier `INCONSISTENT_ORIENTATION`. The index is the offending edge,
+    /// co-edge or loop.
+    InconsistentOrientation {
+        /// Raw index of the offending entity.
+        index: u32,
+    },
+    /// An edge used by more than two co-edges. Kernel identifier
+    /// `NONMANIFOLD_EDGE`; the aggregate query result the kernel calls
+    /// `IS_NONMANIFOLD` is [`Topology::is_manifold`](crate::Topology::is_manifold).
+    NonManifoldEdge {
+        /// Raw index of the edge.
+        index: u32,
+    },
+    /// A shell marked closed has a boundary edge (an edge with a single
+    /// co-edge reachable from its faces). Kernel identifier `SHEET_NOT_CLOSED`.
+    SheetNotClosed {
+        /// Raw index of the shell.
+        index: u32,
+    },
+    /// A body claimed solid has no closed shell. Kernel identifier
+    /// `NO_OUTSIDE_SHELL`.
+    NoOutsideShell {
+        /// Raw index of the body.
+        index: u32,
+    },
+    /// A degenerate (zero-length) edge used from both sides: its co-edges run
+    /// in both directions. Euler-operator identifier `SPUR_AT_BOTH_ENDS`.
+    SpurAtBothEnds {
+        /// Raw index of the edge.
+        index: u32,
+    },
+    /// A face without loops (B-Rep body definition outcome code 33).
+    FaceWithoutLoops {
+        /// Raw index of the face.
+        index: u32,
+    },
+    /// A loop without edges (B-Rep body definition outcome code 43).
+    LoopWithoutEdges {
+        /// Raw index of the loop.
+        index: u32,
+    },
+    /// An edge repeated on one face through different loops (B-Rep body
+    /// definition outcome code 41).
+    RepeatedEdgeOnFace {
+        /// Raw index of the face.
+        face: u32,
+        /// Raw index of the edge.
+        edge: u32,
+    },
+    /// A degenerate edge on a surface without singularities: zero-length edges
+    /// only occur at surface poles (sphere or cone).
+    DegenerateEdgeOnRegularSurface {
+        /// Raw index of the edge.
+        edge: u32,
+        /// Raw index of the owning face.
+        face: u32,
+    },
+    /// An inner loop of a planar face that is not strictly inside the outer
+    /// loop (a vertex outside it, or a crossing or touching segment). The
+    /// nearest kernel identifier is `UNZIP_OUTSIDE_FACE`.
+    InnerLoopOutsideOuter {
+        /// Raw index of the inner loop.
+        inner: u32,
+        /// Raw index of the outer loop.
+        outer: u32,
+    },
+    /// A query on a body without geometry ("Body has no geometry").
+    BodyHasNoGeometry {
+        /// Raw index of the body.
+        index: u32,
+    },
+}
+
+impl TopologyError {
+    /// The kernel error identifier this problem maps to, when it has one.
+    #[must_use]
+    pub fn spec_identifier(self) -> Option<&'static str> {
+        match self {
+            Self::InconsistentCoedges { .. } => Some("INCONSISTENT_COEDGES"),
+            Self::InconsistentOrientation { .. } => Some("INCONSISTENT_ORIENTATION"),
+            Self::NonManifoldEdge { .. } => Some("NONMANIFOLD_EDGE"),
+            Self::SheetNotClosed { .. } => Some("SHEET_NOT_CLOSED"),
+            Self::NoOutsideShell { .. } => Some("NO_OUTSIDE_SHELL"),
+            Self::SpurAtBothEnds { .. } => Some("SPUR_AT_BOTH_ENDS"),
+            Self::InnerLoopOutsideOuter { .. } => Some("UNZIP_OUTSIDE_FACE"),
+            Self::FaceWithoutLoops { .. } => Some("outcome code 33: a face without loops"),
+            Self::LoopWithoutEdges { .. } => Some("outcome code 43: a loop without edges"),
+            Self::RepeatedEdgeOnFace { .. } => Some("outcome code 41: repeated edges on a face"),
+            Self::MissingReference { .. }
+            | Self::DegenerateEdgeOnRegularSurface { .. }
+            | Self::BodyHasNoGeometry { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for TopologyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingReference { kind, index } => {
+                write!(f, "missing {kind} {index}")
+            }
+            Self::InconsistentCoedges { index } => {
+                write!(f, "inconsistent co-edges at entity {index}")
+            }
+            Self::InconsistentOrientation { index } => {
+                write!(f, "inconsistent orientation at entity {index}")
+            }
+            Self::NonManifoldEdge { index } => {
+                write!(f, "non-manifold edge {index}")
+            }
+            Self::SheetNotClosed { index } => {
+                write!(f, "shell {index} is marked closed but has a boundary edge")
+            }
+            Self::NoOutsideShell { index } => {
+                write!(f, "body {index} has no closed shell")
+            }
+            Self::SpurAtBothEnds { index } => {
+                write!(f, "degenerate edge {index} used from both sides")
+            }
+            Self::FaceWithoutLoops { index } => {
+                write!(f, "face {index} has no loops")
+            }
+            Self::LoopWithoutEdges { index } => {
+                write!(f, "loop {index} has no edges")
+            }
+            Self::RepeatedEdgeOnFace { face, edge } => {
+                write!(f, "edge {edge} repeated on face {face}")
+            }
+            Self::DegenerateEdgeOnRegularSurface { edge, face } => {
+                write!(
+                    f,
+                    "degenerate edge {edge} on the regular surface of face {face}"
+                )
+            }
+            Self::InnerLoopOutsideOuter { inner, outer } => {
+                write!(f, "inner loop {inner} is not inside outer loop {outer}")
+            }
+            Self::BodyHasNoGeometry { index } => {
+                write!(f, "body {index} has no geometry")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TopologyError {}

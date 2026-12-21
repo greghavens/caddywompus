@@ -1,0 +1,102 @@
+//! Planar helpers for the loop checks: projection onto a face plane, signed
+//! area, point-in-polygon and segment intersection.
+//!
+//! The inner/outer loop rules work in the face plane's 2D coordinates: a point
+//! projects along the plane's U and V directions, loop winding is the sign of
+//! the shoelace area, containment is a ray-cast point-in-polygon (boundary
+//! counts as outside: touching loops are rejected), and crossing is a standard
+//! segment intersection test including collinear overlap.
+
+use cw_geom::Plane;
+use cw_math::Point3;
+
+/// A 2D point in plane coordinates.
+pub type Pt = (f64, f64);
+
+/// Projects a 3D point onto the plane's (U, V) coordinates.
+#[must_use]
+pub fn project(plane: &Plane, p: Point3) -> Pt {
+    let d = p - plane.origin();
+    (d.dot(plane.u_direction()), d.dot(plane.v_direction()))
+}
+
+/// The signed shoelace area of a polygon (positive counter-clockwise in the
+/// (U, V) frame, which is right-handed with the plane normal).
+#[must_use]
+pub fn signed_area(points: &[Pt]) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..points.len() {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % points.len()];
+        sum += x0 * y1 - x1 * y0;
+    }
+    sum / 2.0
+}
+
+/// True when the point lies on one of the polygon's edges (within `eps` of the
+/// segment, and collinear with it).
+fn on_segment(p: Pt, a: Pt, b: Pt, eps: f64) -> bool {
+    let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    if cross.abs() > eps {
+        return false;
+    }
+    let dot = (p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1);
+    if dot < -eps {
+        return false;
+    }
+    let len2 = (b.0 - a.0).powi(2) + (b.1 - a.1).powi(2);
+    dot <= len2 + eps
+}
+
+/// True when the point is strictly inside the polygon (ray casting; a point on
+/// an edge or at a vertex is outside).
+#[must_use]
+pub fn point_in_polygon(p: Pt, polygon: &[Pt]) -> bool {
+    if polygon.len() < 3 {
+        return false;
+    }
+    let eps = 1e-12;
+    for i in 0..polygon.len() {
+        if on_segment(p, polygon[i], polygon[(i + 1) % polygon.len()], eps) {
+            return false;
+        }
+    }
+    let mut inside = false;
+    let mut j = polygon.len() - 1;
+    for i in 0..polygon.len() {
+        let (xi, yi) = polygon[i];
+        let (xj, yj) = polygon[j];
+        if (yi > p.1) != (yj > p.1) {
+            let x_cross = (xj - xi) * (p.1 - yi) / (yj - yi) + xi;
+            if p.0 < x_cross {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// True when segments `ab` and `cd` intersect, including touching and
+/// collinear overlap.
+#[must_use]
+pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    fn orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
+        let v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        v.signum() as i32
+    }
+    fn between(a: f64, b: f64, c: f64) -> bool {
+        a.min(b) <= c && c <= a.max(b)
+    }
+    let o1 = orient(a.0, a.1, b.0, b.1, c.0, c.1);
+    let o2 = orient(a.0, a.1, b.0, b.1, d.0, d.1);
+    let o3 = orient(c.0, c.1, d.0, d.1, a.0, a.1);
+    let o4 = orient(c.0, c.1, d.0, d.1, b.0, b.1);
+    if o1 != o2 && o3 != o4 {
+        return true;
+    }
+    (o1 == 0 && between(a.0, b.0, c.0) && between(a.1, b.1, c.1))
+        || (o2 == 0 && between(a.0, b.0, d.0) && between(a.1, b.1, d.1))
+        || (o3 == 0 && between(c.0, d.0, a.0) && between(c.1, d.1, a.1))
+        || (o4 == 0 && between(c.0, d.0, b.0) && between(c.1, d.1, b.1))
+}

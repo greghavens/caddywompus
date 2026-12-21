@@ -1,0 +1,403 @@
+//! The structural validity checks.
+//!
+//! [`check`] runs every check and collects all problems. The rules and their
+//! spec grounding:
+//!
+//! - **References**: every co-edge, loop and face reference must resolve
+//!   (a dangling one is `INCONSISTENT_COEDGES`).
+//! - **Edges**: more than two co-edges is `NONMANIFOLD_EDGE`. Two co-edges in
+//!   the same loop are a seam: they must be opposed and the loop's face surface
+//!   must be periodic in U (`INCONSISTENT_COEDGES` / `INCONSISTENT_-
+//!   ORIENTATION` otherwise). Two co-edges in different loops of a closed
+//!   shell must run in opposite directions (`INCONSISTENT_ORIENTATION`); an
+//!   open shell is two-sided, so the rule does not apply there. An edge
+//!   repeated on one face through different loops is outcome code 41.
+//! - **Degenerate edges** (zero-length, poles): co-edges in both directions
+//!   are `SPUR_AT_BOTH_ENDS`; a degenerate edge is only allowed on a surface
+//!   with singularities (sphere, cone).
+//! - **Loops**: an empty loop is outcome code 43; consecutive co-edges must
+//!   chain vertex-to-vertex under the global point tolerance, cyclically
+//!   (`INCONSISTENT_COEDGES`).
+//! - **Faces**: a face without loops is outcome code 33. On a planar face,
+//!   every inner loop must lie strictly inside the outer loop and must not
+//!   cross or touch it, and inner and outer loops must wind in opposite
+//!   directions (`INCONSISTENT_ORIENTATION`); the containment rules need
+//!   p-curves on non-planar faces and are skipped there (deferred to the
+//!   construction round).
+//! - **Shells**: a shell marked closed must have no boundary edge (an edge
+//!   with a single co-edge reachable from its faces), `SHEET_NOT_CLOSED`.
+
+use cw_geom::Surface;
+use cw_math::eval::SurfaceEvaluator;
+
+use crate::error::TopologyError;
+use crate::ids::{CoEdgeId, EdgeId, LoopId};
+use crate::planar;
+use crate::topology::Topology;
+
+/// Below this projected area (cm²) a loop is too degenerate to wind-check.
+const AREA_EPS: f64 = 1e-12;
+
+/// Runs every structural check and collects all problems, in entity order.
+#[must_use]
+pub fn check(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    problems.extend(check_references(topo));
+    problems.extend(check_edges(topo));
+    problems.extend(check_loops(topo));
+    problems.extend(check_faces(topo));
+    problems.extend(check_shells(topo));
+    problems
+}
+
+/// Every reference inside the topology resolves.
+fn check_references(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    let parts = topo.parts();
+    for (index, coedge) in parts.coedges.iter().enumerate() {
+        let edge_ok = parts.edges.get(coedge.edge.index() as usize).is_some();
+        let loop_ok = parts.loops.get(coedge.in_loop.index() as usize).is_some();
+        if !edge_ok || !loop_ok {
+            problems.push(TopologyError::InconsistentCoedges {
+                index: index as u32,
+            });
+        }
+    }
+    for (index, loop_) in parts.loops.iter().enumerate() {
+        if parts.faces.get(loop_.face.index() as usize).is_none() {
+            problems.push(TopologyError::InconsistentCoedges {
+                index: index as u32,
+            });
+        }
+    }
+    for (index, face) in parts.faces.iter().enumerate() {
+        if parts.shells.get(face.shell.index() as usize).is_none() {
+            problems.push(TopologyError::InconsistentCoedges {
+                index: index as u32,
+            });
+        }
+    }
+    problems
+}
+
+/// Edge usage: manifoldness, seams, repeated edges on a face, degenerate edges.
+fn check_edges(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    let parts = topo.parts();
+    for (edge_index, edge) in parts.edges.iter().enumerate() {
+        let coedges = topo.edge_coedges(EdgeId::new(edge_index as u32));
+        if coedges.len() > 2 {
+            problems.push(TopologyError::NonManifoldEdge {
+                index: edge_index as u32,
+            });
+            continue;
+        }
+        if coedges.len() == 2 {
+            check_edge_pair(topo, edge_index as u32, coedges, &mut problems);
+        }
+        if edge.is_degenerate() {
+            check_degenerate(topo, edge_index as u32, coedges, &mut problems);
+        }
+    }
+    problems
+}
+
+/// The two co-edges of a manifold edge: seam rules when they share a loop,
+/// opposite directions when they do not and the shell is closed.
+fn check_edge_pair(
+    topo: &Topology,
+    edge_index: u32,
+    coedges: &[CoEdgeId],
+    problems: &mut Vec<TopologyError>,
+) {
+    let Some(first) = topo.coedge(coedges[0]) else {
+        return; // dangling; reported by check_references
+    };
+    let Some(second) = topo.coedge(coedges[1]) else {
+        return;
+    };
+    if first.in_loop == second.in_loop {
+        // A seam: the two co-edges must be opposed, and the surface periodic.
+        if first.forward == second.forward {
+            problems.push(TopologyError::InconsistentOrientation { index: edge_index });
+        }
+        let periodic = topo
+            .loop_(first.in_loop)
+            .and_then(|l| topo.face(l.face))
+            .is_some_and(|face| face.surface.period_u().is_some());
+        if !periodic {
+            problems.push(TopologyError::InconsistentCoedges { index: edge_index });
+        }
+    } else if closed_shell(topo, first.in_loop) && closed_shell(topo, second.in_loop) {
+        // Two faces of a closed shell cross this edge in opposite directions.
+        if first.forward == second.forward {
+            problems.push(TopologyError::InconsistentOrientation { index: edge_index });
+        }
+    }
+}
+
+/// True when the loop's face belongs to a closed shell.
+fn closed_shell(topo: &Topology, in_loop: crate::ids::LoopId) -> bool {
+    topo.loop_(in_loop)
+        .and_then(|l| topo.face(l.face))
+        .and_then(|face| topo.shell(face.shell))
+        .is_some_and(|shell| shell.closed)
+}
+
+/// Degenerate (zero-length) edges: one-sided use only, singular surfaces only.
+fn check_degenerate(
+    topo: &Topology,
+    edge_index: u32,
+    coedges: &[CoEdgeId],
+    problems: &mut Vec<TopologyError>,
+) {
+    let mut forward = None;
+    let mut owner = None;
+    for &coedge in coedges {
+        let Some(c) = topo.coedge(coedge) else {
+            continue;
+        };
+        match forward {
+            None => forward = Some(c.forward),
+            Some(f) if f != c.forward => {
+                problems.push(TopologyError::SpurAtBothEnds { index: edge_index });
+                return;
+            }
+            Some(_) => {}
+        }
+        if owner.is_none() {
+            owner = topo.loop_(c.in_loop).map(|l| l.face);
+        }
+    }
+    // The surface of the owning face must be able to carry singularities.
+    if let Some(face_id) = owner {
+        let has_singularities = topo.face(face_id).is_some_and(|face| {
+            !face.surface.singularities_u().as_slice().is_empty()
+                || !face.surface.singularities_v().as_slice().is_empty()
+        });
+        if !has_singularities {
+            problems.push(TopologyError::DegenerateEdgeOnRegularSurface {
+                edge: edge_index,
+                face: face_id.index(),
+            });
+        }
+    }
+}
+
+/// Loops: non-empty, and chained vertex-to-vertex under the point tolerance.
+fn check_loops(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    for (loop_index, loop_) in topo.parts().loops.iter().enumerate() {
+        if loop_.coedges.is_empty() {
+            problems.push(TopologyError::LoopWithoutEdges {
+                index: loop_index as u32,
+            });
+            continue;
+        }
+        let n = loop_.coedges.len();
+        for i in 0..n {
+            let Some(current) = topo.coedge(loop_.coedges[i]) else {
+                continue; // dangling; reported by check_references
+            };
+            let Some(next) = topo.coedge(loop_.coedges[(i + 1) % n]) else {
+                continue;
+            };
+            let Some(current_edge) = topo.edge(current.edge) else {
+                continue;
+            };
+            let Some(next_edge) = topo.edge(next.edge) else {
+                continue;
+            };
+            let end = vertex_point(
+                topo,
+                if current.forward {
+                    current_edge.end
+                } else {
+                    current_edge.start
+                },
+            );
+            let start = vertex_point(
+                topo,
+                if next.forward {
+                    next_edge.start
+                } else {
+                    next_edge.end
+                },
+            );
+            if let (Some(end), Some(start)) = (end, start)
+                && !end.is_equal_to(start)
+            {
+                problems.push(TopologyError::InconsistentCoedges {
+                    index: loop_index as u32,
+                });
+                break;
+            }
+        }
+    }
+    problems
+}
+
+/// The point of a vertex, when it resolves.
+fn vertex_point(topo: &Topology, id: crate::ids::VertexId) -> Option<cw_math::Point3> {
+    topo.vertex(id).map(|v| v.point)
+}
+
+/// Faces: loops exist, no edge repeated across different loops, planar
+/// inner/outer containment and winding.
+fn check_faces(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    for (face_index, face) in topo.parts().faces.iter().enumerate() {
+        if face.loops.is_empty() {
+            problems.push(TopologyError::FaceWithoutLoops {
+                index: face_index as u32,
+            });
+            continue;
+        }
+        check_repeated_edges(topo, face_index as u32, &face.loops, &mut problems);
+        if let Surface::Plane(plane) = &face.surface {
+            check_planar_loops(topo, plane, &face.loops, &mut problems);
+        }
+    }
+    problems
+}
+
+/// An edge used by co-edges in two different loops of the same face is
+/// outcome code 41 (a seam, same loop, is handled by the edge checks).
+fn check_repeated_edges(
+    topo: &Topology,
+    face_index: u32,
+    loops: &[LoopId],
+    problems: &mut Vec<TopologyError>,
+) {
+    for (i, &first) in loops.iter().enumerate() {
+        for &second in &loops[i + 1..] {
+            let mut seen = Vec::new();
+            for &coedge in topo.loop_coedges(first) {
+                if let Some(c) = topo.coedge(coedge) {
+                    seen.push(c.edge);
+                }
+            }
+            for &coedge in topo.loop_coedges(second) {
+                let Some(c) = topo.coedge(coedge) else {
+                    continue;
+                };
+                if seen.contains(&c.edge) {
+                    problems.push(TopologyError::RepeatedEdgeOnFace {
+                        face: face_index,
+                        edge: c.edge.index(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Planar containment and winding of a face's loops.
+fn check_planar_loops(
+    topo: &Topology,
+    plane: &cw_geom::Plane,
+    loops: &[LoopId],
+    problems: &mut Vec<TopologyError>,
+) {
+    let Some(&outer) = loops.first() else {
+        return;
+    };
+    let outer_points = loop_points(topo, outer, plane);
+    let outer_area = planar::signed_area(&outer_points);
+    if outer_area.abs() < AREA_EPS {
+        return; // degenerate projection; nothing to check
+    }
+    for &inner in &loops[1..] {
+        let inner_points = loop_points(topo, inner, plane);
+        let inner_area = planar::signed_area(&inner_points);
+        if inner_area.abs() >= AREA_EPS && inner_area.signum() == outer_area.signum() {
+            problems.push(TopologyError::InconsistentOrientation {
+                index: inner.index(),
+            });
+        }
+        if !loop_inside_outer(&outer_points, &inner_points) {
+            problems.push(TopologyError::InnerLoopOutsideOuter {
+                inner: inner.index(),
+                outer: outer.index(),
+            });
+        }
+    }
+}
+
+/// True when every inner-loop vertex is strictly inside the outer polygon and
+/// no inner-loop segment crosses or touches an outer-loop segment.
+fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
+    if inner.len() < 3 || outer.len() < 3 {
+        return false;
+    }
+    for &p in inner {
+        if !planar::point_in_polygon(p, outer) {
+            return false;
+        }
+    }
+    for i in 0..inner.len() {
+        let (a, b) = (inner[i], inner[(i + 1) % inner.len()]);
+        for j in 0..outer.len() {
+            let (c, d) = (outer[j], outer[(j + 1) % outer.len()]);
+            if planar::segments_intersect(a, b, c, d) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The loop's junction points projected onto the plane: the start point of
+/// every co-edge, in loop order.
+fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<planar::Pt> {
+    let mut points = Vec::new();
+    if let Some(loop_) = topo.loop_(id) {
+        for &coedge in &loop_.coedges {
+            let Some(c) = topo.coedge(coedge) else {
+                continue;
+            };
+            let Some(edge) = topo.edge(c.edge) else {
+                continue;
+            };
+            let vertex = if c.forward { edge.start } else { edge.end };
+            if let Some(v) = topo.vertex(vertex) {
+                points.push(planar::project(plane, v.point));
+            }
+        }
+    }
+    points
+}
+
+/// Shells marked closed must have no boundary edge reachable from their faces.
+fn check_shells(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    for (shell_index, shell) in topo.parts().shells.iter().enumerate() {
+        if !shell.closed {
+            continue;
+        }
+        let mut checked = Vec::new();
+        for &face in &shell.faces {
+            let Some(face) = topo.face(face) else {
+                continue;
+            };
+            for &loop_id in &face.loops {
+                for &coedge in topo.loop_coedges(loop_id) {
+                    let Some(c) = topo.coedge(coedge) else {
+                        continue;
+                    };
+                    if checked.contains(&c.edge) {
+                        continue;
+                    }
+                    checked.push(c.edge);
+                    if topo.edge_coedges(c.edge).len() != 2 {
+                        problems.push(TopologyError::SheetNotClosed {
+                            index: shell_index as u32,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    problems
+}

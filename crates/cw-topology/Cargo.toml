@@ -1,0 +1,16 @@
+[package]
+name = "cw-topology"
+description = "B-rep topology entities, adjacency queries, traversal and validity rules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[lints]
+workspace = true
