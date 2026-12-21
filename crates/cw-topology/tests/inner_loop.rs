@@ -1,4 +1,7 @@
-//! Inner (hole) loops of a planar face: winding direction and containment.
+//! Inner (hole) loops of a planar face: containment and simplicity. The
+//! winding direction is not a rule — the kernel derives a hole's orientation
+//! from the face and validates containment alone — so a hole wound like its
+//! outer loop is valid.
 
 mod common;
 
@@ -6,8 +9,8 @@ use common::{p3, plate_with_hole};
 use cw_math::Point3;
 use cw_topology::{TopologyError, validity};
 
-/// A hole wound the same way as the outer loop (counter-clockwise): the
-/// inner and outer loops must wind in opposite directions.
+/// A hole wound the same way as the outer loop (counter-clockwise): valid,
+/// because winding is not part of the containment rule.
 fn same_winding() -> Vec<[Point3; 2]> {
     vec![
         [p3(1.0, 1.0, 0.0), p3(2.0, 1.0, 0.0)],
@@ -54,15 +57,34 @@ fn hole_inside_with_opposite_winding_is_valid() {
 }
 
 #[test]
-fn same_winding_hole_is_rejected() {
+fn same_winding_hole_is_valid() {
+    // A counter-clockwise hole inside the counter-clockwise outer square:
+    // winding is not a rule, containment is.
     let (topo, _, inner) = plate_with_hole(&same_winding());
     let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(inner.index(), 1);
+}
+
+/// A circular hole approximated by chord segments (the draft's M8 fixture):
+/// four chords of a unit circle centred in the plate, wound counter-
+/// clockwise like the outer loop. The old chord-based check leaked outside
+/// and the winding rule rejected it; both must stay silent.
+#[test]
+fn chord_circle_hole_stays_inside_face() {
+    let hole = vec![
+        [p3(3.0, 2.0, 0.0), p3(2.0, 3.0, 0.0)],
+        [p3(2.0, 3.0, 0.0), p3(1.0, 2.0, 0.0)],
+        [p3(1.0, 2.0, 0.0), p3(2.0, 1.0, 0.0)],
+        [p3(2.0, 1.0, 0.0), p3(3.0, 2.0, 0.0)],
+    ];
+    let (topo, _, inner) = plate_with_hole(&hole);
+    let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::InconsistentOrientation {
-            index: inner.index()
-        }),
-        "{problems:?}"
+        problems.is_empty(),
+        "planar face with a chord-approximated circular hole must be valid: {problems:?}"
     );
+    assert_eq!(inner.index(), 1);
 }
 
 #[test]

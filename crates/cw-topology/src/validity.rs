@@ -22,9 +22,11 @@
 //! - **Faces**: a face without loops is outcome code 33. On a planar face,
 //!   every loop must be simple (no two non-adjacent boundary segments
 //!   crossing or touching), every inner loop must lie strictly inside the
-//!   outer loop and must not cross or touch it, inner and outer loops must
-//!   wind in opposite directions (`INCONSISTENT_ORIENTATION`), and holes must
-//!   be disjoint from each other. Boundaries are sampled from the edge curves
+//!   outer loop and must not cross or touch it, and holes must be disjoint
+//!   from each other. The winding direction of an inner loop is not a rule:
+//!   the kernel derives a hole's orientation from the face and validates
+//!   containment alone, so a hole wound like its outer loop is valid.
+//!   Boundaries are sampled from the edge curves
 //!   (a fixed-resolution tessellation for curved edges); the containment
 //!   rules need p-curves on non-planar faces and are skipped there (deferred
 //!   to the construction round).
@@ -621,7 +623,7 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
 }
 
 /// Faces: loops exist, no edge repeated across different loops, planar
-/// inner/outer containment and winding.
+/// inner/outer containment and simplicity.
 fn check_faces(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     for (face_index, face) in topo.parts().faces.iter().enumerate() {
@@ -690,11 +692,12 @@ fn check_repeated_edges(
     }
 }
 
-/// Planar containment and winding of a face's loops, plus boundary
+/// Planar containment and simplicity of a face's loops, plus boundary
 /// self-intersection and hole-hole intersection. Every loop (outer and
 /// inner) is checked against itself; every pair of inner loops against each
-/// other. The winding and containment checks need a non-degenerate outer
-/// projection; the self-intersection checks do not.
+/// other. The containment checks need a non-degenerate outer projection;
+/// the self-intersection checks do not. The winding direction of an inner
+/// loop is not checked: containment alone is the rule.
 fn check_planar_loops(
     topo: &Topology,
     plane: &cw_geom::Plane,
@@ -719,12 +722,6 @@ fn check_planar_loops(
         let inner_points = loop_points(topo, inner, plane);
         if planar::polygon_self_intersects(&inner_points) {
             problems.push(TopologyError::SelfIntersectingLoop {
-                index: inner.index(),
-            });
-        }
-        let inner_area = planar::signed_area(&inner_points);
-        if inner_area.abs() >= AREA_EPS && inner_area.signum() == outer_area.signum() {
-            problems.push(TopologyError::InconsistentOrientation {
                 index: inner.index(),
             });
         }

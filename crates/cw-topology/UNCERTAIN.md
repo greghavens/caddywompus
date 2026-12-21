@@ -13,9 +13,12 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    section 6.7 leaves `isOuter` unconfirmed for a face on a closed periodic surface that
    has two loops and no inner loop. Where: the `Face.loops` model (`entities::Face`),
    `tests/periodic.rs`. Test: `periodic_faces_use_one_seam_loop`.
-2. **Inner-loop containment and winding are checked on planar faces only**: the loop
-   points are projected onto the face plane (signed area, point-in-polygon, segment
-   crossing). Non-planar faces skip the check because it needs p-curves, which are
+2. **Inner-loop containment is checked on planar faces only**: the loop
+   points are projected onto the face plane (point-in-polygon, segment
+   crossing; a signed-area guard skips degenerate projections). The winding
+   direction of an inner loop is not a rule — the kernel derives a hole's
+   orientation from the face and validates containment alone. Non-planar
+   faces skip the check because it needs p-curves, which are
    deferred to the construction round. Where: `validity::check_faces`,
    `validity::check_planar_loops`. Test: `non_planar_containment_is_skipped`.
 3. **A loop touching the outer loop counts as not inside**: a point on an outer-loop

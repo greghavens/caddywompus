@@ -76,10 +76,9 @@ pub enum TopologyError {
         index: u32,
     },
     /// Faces oriented inconsistently: two co-edges of a manifold edge inside a
-    /// closed shell run the same way, a seam's co-edges are not opposed, or a
-    /// planar face's inner loop winds the same way as its outer loop. Kernel
-    /// identifier `INCONSISTENT_ORIENTATION`. The index is the offending edge,
-    /// co-edge or loop.
+    /// closed shell run the same way, or a seam's co-edges are not opposed.
+    /// Kernel identifier `INCONSISTENT_ORIENTATION`. The index is the
+    /// offending edge or co-edge.
     InconsistentOrientation {
         /// Raw index of the offending entity.
         index: u32,
