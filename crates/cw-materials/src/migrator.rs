@@ -604,7 +604,9 @@ pub fn can_create_export(folder: &Path, env: &mut dyn Env) -> bool {
 /// [`texture_probe`] again; success → state 2. No tag qualifies → state 0.
 ///
 /// `legacy` holds `(can_create_export, texture_probe)` per tag, in history order (newest
-/// first); the first qualifying tag wins.
+/// first); the first qualifying tag wins. The caller is responsible for the §9.6
+/// short-circuits ([`run_migrate`]: no legacy probe at all once the current pair qualifies,
+/// and no texture probe once the creation probe succeeded).
 #[must_use]
 pub fn decide_state(current_ready: bool, legacy: &[(bool, bool)]) -> MigrationState {
     if current_ready {
@@ -895,14 +897,24 @@ fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32
     // Point the working folder at the current tag's folder and probe it.
     let current_folder = base.join(&history.current);
     let current_ready = texture_probe(&current_folder, env);
+    // §9.6 short-circuits both probe orders: when the current export pair qualifies, no
+    // legacy folder is probed at all; and for a legacy folder the creation probe wins —
+    // when it succeeds, the texture probe never runs (the probes can create files or
+    // acquire handles, so the extra calls would change the installation).
     let mut legacy: Vec<(bool, bool)> = Vec::new();
-    for tag in history.tags() {
-        let folder = base.join(tag);
-        let create_ok = can_create_export(&folder, env);
-        let probe_ok = texture_probe(&folder, env);
-        legacy.push((create_ok, probe_ok));
-        if create_ok || probe_ok {
-            break;
+    if !current_ready {
+        for tag in history.tags() {
+            let folder = base.join(tag);
+            let create_ok = can_create_export(&folder, env);
+            let probe_ok = if create_ok {
+                false
+            } else {
+                texture_probe(&folder, env)
+            };
+            legacy.push((create_ok, probe_ok));
+            if create_ok || probe_ok {
+                break;
+            }
         }
     }
     let state = decide_state(current_ready, &legacy);
@@ -976,6 +988,8 @@ mod tests {
         cleared_preferred: usize,
         cleared_opened: usize,
         unloaded: Vec<PathBuf>,
+        /// Every path the texture probe's stat checks saw, in call order.
+        probes: Vec<PathBuf>,
     }
 
     impl FakeEnv {
@@ -994,6 +1008,7 @@ mod tests {
                 cleared_preferred: 0,
                 cleared_opened: 0,
                 unloaded: Vec::new(),
+                probes: Vec::new(),
             }
         }
     }
@@ -1025,6 +1040,7 @@ mod tests {
             self.init_ok
         }
         fn stat_ok(&mut self, path: &Path) -> bool {
+            self.probes.push(path.to_path_buf());
             self.stat_ok.iter().any(|p| p == path)
         }
         fn open_for_writing(&mut self, path: &Path) -> bool {
@@ -1419,6 +1435,59 @@ mod tests {
             env.logs
                 .iter()
                 .any(|l| l.starts_with("Favorites Library: Copy from  ")),
+            "logs: {:?}",
+            env.logs
+        );
+    }
+
+    #[test]
+    fn run_migrate_skips_legacy_probes_when_current_pair_qualifies() {
+        let mut env = FakeEnv::new();
+        // The current export pair fully qualifies: working folder, preferred mats,
+        // fallback mats, both export files, both opens.
+        let working = Path::new("/base").join("5.0.0");
+        env.stat_ok.push(working.clone());
+        env.stat_ok.push(working.join(files::TEXTURE_PREFERRED));
+        env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
+        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
+        env.stat_ok.push(working.join(files::EXPORT_BASE));
+        env.writable.push(working.join(files::EXPORT_PHYSICAL));
+        env.writable.push(working.join(files::EXPORT_BASE));
+        // State 1; the state action succeeds → exit 0.
+        assert_eq!(dispatch(&argv("migrate"), &paths(), &mut env), 0);
+        // §9.6: no legacy folder is probed once the current pair qualifies.
+        assert!(
+            env.probes.iter().all(|p| p.starts_with("/base/5.0.0")),
+            "probes: {:?}",
+            env.probes
+        );
+        assert!(
+            env.logs.iter().any(|l| l == "migration state 1"),
+            "logs: {:?}",
+            env.logs
+        );
+    }
+
+    #[test]
+    fn run_migrate_creation_probe_short_circuits_the_texture_probe() {
+        let mut env = FakeEnv::new();
+        // The current pair does not qualify (nothing stats), but the first legacy tag's
+        // folder can create the export.
+        env.creatable.push(Path::new("/base").join("16021701"));
+        // State 3; the state actions succeed → exit 0.
+        assert_eq!(dispatch(&argv("migrate"), &paths(), &mut env), 0);
+        // §9.6: the creation probe wins — the texture probe never runs for the folder
+        // that could create the export (the earlier tags legitimately fail both probes
+        // and keep the walk going).
+        assert!(
+            !env.probes
+                .iter()
+                .any(|p| p.to_string_lossy().contains("16021701")),
+            "probes: {:?}",
+            env.probes
+        );
+        assert!(
+            env.logs.iter().any(|l| l == "migration state 3"),
             "logs: {:?}",
             env.logs
         );
