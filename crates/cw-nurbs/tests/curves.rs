@@ -571,3 +571,57 @@ fn high_degree_uses_large_buffers() {
     let d = c.evaluate(0.3, 3).unwrap();
     assert!(d.d3.length() > 0.0);
 }
+
+#[test]
+fn unclamped_and_periodic_editing() {
+    // A uniform unclamped cubic: 6 control points, knots 0..=9, range [3, 6].
+    let pts: Vec<Point3> = (0..6)
+        .map(|i| p3(i as f64, ((i * 5) % 3) as f64, (i % 2) as f64))
+        .collect();
+    let knots: Vec<f64> = (0..10).map(f64::from).collect();
+    let c = NurbsCurve3::create_non_rational(&pts, 3, &knots, false).unwrap();
+    assert_eq!(c.parameter_extents(), Some((3.0, 6.0)));
+    let clamped = c.to_clamped();
+    assert_eq!(&clamped.knots()[..4], &[3.0; 4]);
+    assert_eq!(&clamped.knots()[clamped.knot_count() - 4..], &[6.0; 4]);
+    let mut elevated = c.clone();
+    elevated.elevate_degree(1).unwrap();
+    let mut inserted = c.clone();
+    inserted.insert_knot(6.0, 3).unwrap();
+    let (a, b) = c.split_at(4.5).unwrap();
+    for i in 0..=30 {
+        let t = 3.0 + 0.1 * i as f64;
+        let p = c.point_at(t).unwrap();
+        assert!(dist(p, clamped.point_at(t).unwrap()) < 1e-12);
+        assert!(dist(p, elevated.point_at(t).unwrap()) < 1e-12);
+        assert!(dist(p, inserted.point_at(t).unwrap()) < 1e-12);
+        let piece = if t <= 4.5 { &a } else { &b };
+        assert!(dist(p, piece.point_at(t).unwrap()) < 1e-12);
+    }
+
+    // A periodic curve: elevation gives a closed non-periodic curve with the same shape.
+    let base = [p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.5), p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, -0.5)];
+    let pp: Vec<Point3> = (0..7).map(|i| base[i % 4]).collect();
+    let pk: Vec<f64> = (0..11).map(f64::from).collect();
+    let periodic = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
+    let mut e = periodic.clone();
+    e.elevate_degree(2).unwrap();
+    assert!(!e.is_periodic());
+    assert!(e.is_closed());
+    let mut rev = periodic.clone();
+    rev.reverse();
+    assert!(rev.is_periodic());
+    for i in 0..=40 {
+        let t = 3.0 + 0.1 * i as f64;
+        let p = periodic.point_at(t).unwrap();
+        assert!(dist(p, e.point_at(t).unwrap()) < 1e-12);
+        assert!(dist(p, rev.point_at(10.0 - t).unwrap()) < 1e-12);
+        let s = periodic.parameter_at_point(p).unwrap();
+        assert!(dist(periodic.point_at(s).unwrap(), p) < 1e-9);
+    }
+    // Merging a periodic curve with a line starts from its clamped form.
+    let line = convert::line_segment(e.end_points().1, p3(3.0, 3.0, 3.0));
+    let m = periodic.merge(&line).unwrap();
+    assert_eq!(m.parameter_range().end, 8.0);
+    assert!(dist(m.point_at(8.0).unwrap(), p3(3.0, 3.0, 3.0)) < 1e-12);
+}
