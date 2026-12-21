@@ -8,7 +8,9 @@
 //! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose midpoint is further
 //! than [`TRACER_FIT_TOLERANCE`] from the true section are refined by projecting their
 //! midpoint onto the section (Newton on the plane constraint and the closest-point
-//! condition) and re-fitting, until the fit error is within tolerance.
+//! condition) and re-fitting, until the fit error is within tolerance. A final validation
+//! re-measures every span midpoint of the fitted curves and reports the section as an error
+//! rather than a loose fit when the worst deviation is over [`TRACER_FIT_TOLERANCE`].
 
 use std::collections::HashMap;
 
@@ -241,7 +243,8 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
-/// needs a finite box) or a surface evaluation fails; [`GeomError::Nurbs`] when a fit
+/// needs a finite box), a surface evaluation fails, or the final fit sits further than
+/// [`TRACER_FIT_TOLERANCE`] from the true section; [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
 pub(crate) fn trace_section<E: SurfaceEvaluator>(
     surface: &E,
@@ -528,5 +531,105 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?;
         }
     }
+    // The loop can end on its target, on stagnating insertions or on the round cap; only
+    // this final check enforces the documented fit tolerance, so a fit that never
+    // converged is an error instead of a silently loose section.
+    validate_fit(origin, normal, &distance, &loops, &curves)?;
     Ok(curves)
+}
+
+/// Re-measures every span midpoint of every fitted curve against the true section — the
+/// plane residual and the distance to the surface — and requires the worst deviation to
+/// sit within [`TRACER_FIT_TOLERANCE`]. The refinement loop stops on its (tighter) target,
+/// on stagnating insertions or on the round cap, and its last re-fit is never measured
+/// inside the loop; this is the single enforcement of the fit tolerance.
+fn validate_fit(
+    origin: Point3,
+    normal: Vector3,
+    distance: &dyn Fn(Point3) -> f64,
+    loops: &[(Vec<Point2>, Vec<Point3>, bool)],
+    curves: &[NurbsCurve3],
+) -> Result<(), GeomError> {
+    let (k0, k1) = TRACER_SECTION_KNOT_RANGE;
+    let mut worst: f64 = 0.0;
+    for (li, curve) in curves.iter().enumerate() {
+        let (_, pts, closed) = &loops[li];
+        let n = pts.len();
+        let segs = if *closed { n } else { n - 1 };
+        let mut chords = vec![0.0; segs];
+        for i in 0..segs {
+            chords[i] = (pts[(i + 1) % n] - pts[i]).length();
+        }
+        let total: f64 = chords.iter().sum();
+        if total <= 0.0 {
+            continue;
+        }
+        let mut acc = 0.0;
+        for &chord in &chords {
+            let t0 = acc;
+            acc += chord / total;
+            let tm = k0 + (k1 - k0) * 0.5 * (t0 + acc);
+            let p = curve
+                .evaluate(tm, 0)
+                .map(|d| d.point)
+                .map_err(|_| {
+                    GeomError::InternalValidation("tracer: fitted curve evaluation failed")
+                })?;
+            worst = worst.max(normal.dot(p - origin).abs().max(distance(p)));
+        }
+    }
+    if worst > TRACER_FIT_TOLERANCE {
+        return Err(GeomError::InternalValidation(
+            "tracer: section fit outside tolerance",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64, z: f64) -> Point3 {
+        Point3::new(x, y, z)
+    }
+
+    /// A degree-1 NURBS line on the tracer's knot range `[0, 1]`.
+    fn line(a: Point3, b: Point3) -> NurbsCurve3 {
+        NurbsCurve3::create_non_rational(&[a, b], 1, &[0.0, 0.0, 1.0, 1.0], false).unwrap()
+    }
+
+    /// Distance from a point to the radius-1 cylindrical surface about the x-axis
+    /// (`y² + z² = 1`), the surface the fits below are measured against.
+    fn cylinder_distance(pt: Point3) -> f64 {
+        ((pt.y * pt.y + pt.z * pt.z).sqrt() - 1.0).abs()
+    }
+
+    /// The final validation accepts a fit that sits on the section: the plane `z = 0`
+    /// through the cylinder axis cuts the generator `y = 1, z = 0`, and the fitted line
+    /// below is exactly that generator.
+    #[test]
+    fn validate_fit_accepts_a_curve_on_the_section() {
+        let pts = vec![p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0)];
+        let uvs = vec![Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)];
+        let loops = vec![(uvs, pts, false)];
+        let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0))];
+        validate_fit(Point3::ORIGIN, Vector3::Z, &cylinder_distance, &loops, &curves).unwrap();
+    }
+
+    /// A fit whose span midpoints sit away from the section is reported as an error rather
+    /// than returned as `Ok` (the refine loop's round cap used to hide exactly this case).
+    #[test]
+    fn validate_fit_rejects_a_curve_off_the_section() {
+        let pts = vec![p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0)];
+        let uvs = vec![Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)];
+        let loops = vec![(uvs, pts, false)];
+        // The fitted line drifts to y = 2 at the far end: its midpoint (0.5, 1.5, 0) is
+        // 0.5 away from the cylinder surface.
+        let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 2.0, 0.0))];
+        assert!(matches!(
+            validate_fit(Point3::ORIGIN, Vector3::Z, &cylinder_distance, &loops, &curves),
+            Err(GeomError::InternalValidation(_))
+        ));
+    }
 }
