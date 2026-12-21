@@ -398,6 +398,14 @@ pub fn transform_points(
     src: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
+    // Mirror the CPU contract so backend selection cannot change observable behaviour and the
+    // declared `from_raw_parts` length never exceeds the uploaded buffer.
+    assert_eq!(
+        src.len() % 3,
+        0,
+        "transform_points: src not a multiple of 3"
+    );
+    assert_eq!(dst.len(), src.len(), "transform_points: dst length differs");
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -428,6 +436,26 @@ pub fn transform_points_multi(
     src: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
+    assert_eq!(
+        src.len() % 3,
+        0,
+        "transform_points_multi: src not a multiple of 3"
+    );
+    assert_eq!(
+        mats.len() % 16,
+        0,
+        "transform_points_multi: mats not a multiple of 16"
+    );
+    assert_eq!(
+        src.len() / 3,
+        mats.len() / 16,
+        "transform_points_multi: matrix and point counts differ"
+    );
+    assert_eq!(
+        dst.len(),
+        src.len(),
+        "transform_points_multi: dst length differs"
+    );
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -458,6 +486,12 @@ pub fn transform_vectors(
     src: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
+    assert_eq!(
+        src.len() % 3,
+        0,
+        "transform_vectors: src not a multiple of 3"
+    );
+    assert_eq!(dst.len(), src.len(), "transform_vectors: dst length differs");
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -488,6 +522,26 @@ pub fn transform_vectors_multi(
     src: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
+    assert_eq!(
+        src.len() % 3,
+        0,
+        "transform_vectors_multi: src not a multiple of 3"
+    );
+    assert_eq!(
+        mats.len() % 16,
+        0,
+        "transform_vectors_multi: mats not a multiple of 16"
+    );
+    assert_eq!(
+        src.len() / 3,
+        mats.len() / 16,
+        "transform_vectors_multi: matrix and vector counts differ"
+    );
+    assert_eq!(
+        dst.len(),
+        src.len(),
+        "transform_vectors_multi: dst length differs"
+    );
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -513,6 +567,13 @@ pub fn transform_vectors_multi(
 ///
 /// Mirrors [`crate::cpu::dot`]; `client` may be shared across calls.
 pub fn dot(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(a.len() % 3, 0, "dot: a not a multiple of 3");
+    assert_eq!(a.len(), b.len(), "dot: a and b lengths differ");
+    assert_eq!(
+        dst.len(),
+        a.len() / 3,
+        "dot: dst must hold one scalar per pair"
+    );
     let n = a.len() / 3;
     if n == 0 {
         return Ok(());
@@ -538,6 +599,9 @@ pub fn dot(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(),
 ///
 /// Mirrors [`crate::cpu::cross`]; `client` may be shared across calls.
 pub fn cross(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(a.len() % 3, 0, "cross: a not a multiple of 3");
+    assert_eq!(a.len(), b.len(), "cross: a and b lengths differ");
+    assert_eq!(dst.len(), a.len(), "cross: dst length differs");
     let n = a.len() / 3;
     if n == 0 {
         return Ok(());
@@ -563,6 +627,8 @@ pub fn cross(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(
 ///
 /// Mirrors [`crate::cpu::normalize`]; `client` may be shared across calls.
 pub fn normalize(client: &Client, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(src.len() % 3, 0, "normalize: src not a multiple of 3");
+    assert_eq!(dst.len(), src.len(), "normalize: dst length differs");
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -586,6 +652,12 @@ pub fn normalize(client: &Client, src: &[f64], dst: &mut [f64]) -> Result<(), Co
 ///
 /// Mirrors [`crate::cpu::lengths`]; `client` may be shared across calls.
 pub fn lengths(client: &Client, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(src.len() % 3, 0, "lengths: src not a multiple of 3");
+    assert_eq!(
+        dst.len(),
+        src.len() / 3,
+        "lengths: dst must hold one scalar per vector"
+    );
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -609,6 +681,9 @@ pub fn lengths(client: &Client, src: &[f64], dst: &mut [f64]) -> Result<(), Comp
 ///
 /// Mirrors [`crate::cpu::matmul3`]; `client` may be shared across calls.
 pub fn matmul3(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(a.len() % 9, 0, "matmul3: a not a multiple of 9");
+    assert_eq!(a.len(), b.len(), "matmul3: a and b lengths differ");
+    assert_eq!(dst.len(), a.len(), "matmul3: dst length differs");
     let n = a.len() / 9;
     if n == 0 {
         return Ok(());
@@ -634,6 +709,9 @@ pub fn matmul3(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result
 ///
 /// Mirrors [`crate::cpu::matmul4`]; `client` may be shared across calls.
 pub fn matmul4(client: &Client, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(a.len() % 16, 0, "matmul4: a not a multiple of 16");
+    assert_eq!(a.len(), b.len(), "matmul4: a and b lengths differ");
+    assert_eq!(dst.len(), a.len(), "matmul4: dst length differs");
     let n = a.len() / 16;
     if n == 0 {
         return Ok(());
@@ -667,7 +745,16 @@ pub fn gemm(
     n: usize,
     k: usize,
 ) -> Result<(), ComputeError> {
-    if m * n == 0 {
+    // Mirror the CPU contract: checked dimension products, then exact length assertions, so a
+    // wrapped product cannot pass validation by coincidence and the declared buffer lengths
+    // match the uploaded slices.
+    let mk = m.checked_mul(k).expect("gemm: dimensions overflow");
+    let kn = k.checked_mul(n).expect("gemm: dimensions overflow");
+    let mn = m.checked_mul(n).expect("gemm: dimensions overflow");
+    assert_eq!(a.len(), mk, "gemm: a length must be m * k");
+    assert_eq!(b.len(), kn, "gemm: b length must be k * n");
+    assert_eq!(dst.len(), mn, "gemm: dst length must be m * n");
+    if mn == 0 {
         return Ok(());
     }
     let ah = client.create_from_slice(f64::as_bytes(a));
@@ -693,6 +780,12 @@ pub fn gemm(
 ///
 /// Mirrors [`crate::cpu::determinant3`]; `client` may be shared across calls.
 pub fn determinant3(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(mats.len() % 9, 0, "determinant3: mats not a multiple of 9");
+    assert_eq!(
+        dst.len(),
+        mats.len() / 9,
+        "determinant3: dst must hold one scalar per matrix"
+    );
     let n = mats.len() / 9;
     if n == 0 {
         return Ok(());
@@ -716,6 +809,16 @@ pub fn determinant3(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<()
 ///
 /// Mirrors [`crate::cpu::determinant4`]; `client` may be shared across calls.
 pub fn determinant4(client: &Client, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
+    assert_eq!(
+        mats.len() % 16,
+        0,
+        "determinant4: mats not a multiple of 16"
+    );
+    assert_eq!(
+        dst.len(),
+        mats.len() / 16,
+        "determinant4: dst must hold one scalar per matrix"
+    );
     let n = mats.len() / 16;
     if n == 0 {
         return Ok(());
@@ -801,6 +904,8 @@ pub fn inverse3(
     mats: &[f64],
     dst: &mut [f64],
 ) -> Result<Vec<usize>, ComputeError> {
+    assert_eq!(mats.len() % 9, 0, "inverse3: mats not a multiple of 9");
+    assert_eq!(dst.len(), mats.len(), "inverse3: dst length differs");
     inverse_batch(client, mats, dst, 9, true)
 }
 
@@ -812,6 +917,8 @@ pub fn inverse4(
     mats: &[f64],
     dst: &mut [f64],
 ) -> Result<Vec<usize>, ComputeError> {
+    assert_eq!(mats.len() % 16, 0, "inverse4: mats not a multiple of 16");
+    assert_eq!(dst.len(), mats.len(), "inverse4: dst length differs");
     inverse_batch(client, mats, dst, 16, false)
 }
 
@@ -824,6 +931,13 @@ pub fn pair_distances(
     b: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
+    assert_eq!(a.len() % 3, 0, "pair_distances: a not a multiple of 3");
+    assert_eq!(a.len(), b.len(), "pair_distances: a and b lengths differ");
+    assert_eq!(
+        dst.len(),
+        a.len() / 3,
+        "pair_distances: dst must hold one scalar per pair"
+    );
     let n = a.len() / 3;
     if n == 0 {
         return Ok(());
@@ -853,6 +967,8 @@ pub fn pair_distances(
 ///
 /// Mirrors [`crate::cpu::min_distance`]; `client` may be shared across calls.
 pub fn min_distance(client: &Client, a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
+    assert_eq!(a.len() % 3, 0, "min_distance: a not a multiple of 3");
+    assert_eq!(a.len(), b.len(), "min_distance: a and b lengths differ");
     let n = a.len() / 3;
     if n == 0 {
         return Err(ComputeError::InvalidInput("min_distance: empty batch"));
