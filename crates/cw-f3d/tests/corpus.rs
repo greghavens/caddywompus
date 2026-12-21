@@ -21,7 +21,10 @@ use cw_f3d::manifest::{
     FORMAT_CONSTANT_2707, SubAssetManifest,
 };
 use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A_2707, NIL_GUID};
-use cw_f3d::preview::{BIG_PREVIEW, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize};
+use cw_f3d::preview::{
+    BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
+    PREVIEWS_FOLDER, PREVIEW_SIZE, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
+};
 use cw_f3d::schema::{TAG_BASE, base_section_type};
 use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
 use cw_zip::{Method, ZipArchive};
@@ -504,19 +507,40 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if proteins != 1 {
             return Err(format!("{}: {proteins} material packages", sub.folder()));
         }
-        // Preview.
-        if let Some(png) = sub.preview().map_err(s)? {
-            let parsed = Png::parse(png).map_err(s)?;
-            if !parsed.preview_layout_issues().is_empty() {
-                return Err(format!("preview: {:?}", parsed.preview_layout_issues()));
+        // Previews: a sub-asset either stores none or the full pair, the small (256 x 256)
+        // and the big (1024 x 1024) preview, both in the 2707 layout (see `check_preview`).
+        // The active sub-asset always carries the pair; the corpus has one sub-asset without
+        // any (the Animation of `GenericModel_saved.f3d`).
+        let prefix = format!("{}/{PREVIEWS_FOLDER}/", sub.folder());
+        let mut previews = Vec::new();
+        for name in doc.member_names() {
+            if let Some(file) = name.strip_prefix(&prefix) {
+                if !file.is_empty() && !file.contains('/') {
+                    previews.push((file, doc.member_data(name).map_err(s)?));
+                }
             }
-            if parsed.to_preview_layout() != png {
-                return Err("preview does not re-chunk identically".into());
+        }
+        if previews.is_empty() {
+            if sub.is_active() {
+                return Err(format!(
+                    "{}: the active sub-asset has no previews",
+                    sub.folder()
+                ));
             }
-            let pixels = parsed.decode_rgba8().map_err(s)?;
-            if pixels.len() != 256 * 256 * 4 {
-                return Err("preview pixel count".into());
+            continue;
+        }
+        for want in [SMALL_PREVIEW, BIG_PREVIEW] {
+            if !previews.iter().any(|(f, _)| *f == want) {
+                return Err(format!("{}: no {want} preview", sub.folder()));
             }
+        }
+        for (file, png) in &previews {
+            let size = match *file {
+                SMALL_PREVIEW => PREVIEW_SIZE,
+                BIG_PREVIEW => BIG_PREVIEW_SIZE,
+                other => return Err(format!("unexpected preview member {other}")),
+            };
+            check_preview(png, size).map_err(|e| format!("{}: {e}", sub.folder()))?;
             totals.previews += 1;
         }
     }
@@ -546,6 +570,54 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         }
     }
     totals.documents += 1;
+    Ok(())
+}
+
+/// The layout every preview of the 2707 corpus follows: `IHDR` of an 8-bit RGBA
+/// non-interlaced `size` x `size` image, the constant `eXIf` and `oFFs` chunks, `IDAT`
+/// chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), `IEND`. Unlike
+/// [`Png::preview_layout_issues`], which accepts previews without the pair, the corpus
+/// requires it: every preview of every sample carries it.
+fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
+    let parsed = Png::parse(png).map_err(|e| e.to_string())?;
+    let header = parsed.header();
+    if header != ImageHeader::rgba8(size, size) {
+        return Err(format!(
+            "header {header:?} is not {size} x {size} 8-bit RGBA, non-interlaced"
+        ));
+    }
+    let chunks = parsed.chunks();
+    let kinds: Vec<[u8; 4]> = chunks.iter().map(|c| c.kind).collect();
+    // Between the IHDR and the IEND: the pair, then IDAT chunks and nothing else.
+    let body = &kinds[1..kinds.len() - 1];
+    if body.len() < 2 || body[0] != *b"eXIf" || body[1] != *b"oFFs" {
+        return Err(format!(
+            "chunk sequence {kinds:?} does not follow IHDR, eXIf, oFFs, IDAT x n, IEND"
+        ));
+    }
+    if body[2..].iter().any(|k| *k != *b"IDAT") {
+        return Err(format!(
+            "chunk sequence {kinds:?} carries a chunk other than IDAT after oFFs"
+        ));
+    }
+    if chunks[1].data != PREVIEW_EXIF {
+        return Err("eXIf payload is not the constant one".into());
+    }
+    if chunks[2].data != PREVIEW_OFFSETS {
+        return Err("oFFs payload is not the constant one".into());
+    }
+    let sizes = parsed.idat_sizes();
+    let (last, rest) = sizes.split_last().ok_or("no IDAT chunk")?;
+    if rest.iter().any(|&s| s != IDAT_CHUNK_SIZE) || *last == 0 || *last > IDAT_CHUNK_SIZE {
+        return Err(format!("IDAT split {sizes:?} is not by {IDAT_CHUNK_SIZE} bytes"));
+    }
+    if parsed.to_preview_layout() != png {
+        return Err("preview does not re-chunk identically".into());
+    }
+    let pixels = parsed.decode_rgba8().map_err(|e| e.to_string())?;
+    if pixels.len() != size as usize * size as usize * 4 {
+        return Err(format!("{} x {size} pixel count", size));
+    }
     Ok(())
 }
 

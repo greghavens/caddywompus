@@ -20,6 +20,8 @@ pub const SMALL_PREVIEW: &str = "small.png";
 pub const BIG_PREVIEW: &str = "big.png";
 /// Width and height of the stored small preview.
 pub const PREVIEW_SIZE: u32 = 256;
+/// Width and height of the stored big preview (every 2707 document).
+pub const BIG_PREVIEW_SIZE: u32 = 1024;
 /// Data bytes per `IDAT` chunk (all but the last chunk have exactly this many).
 pub const IDAT_CHUNK_SIZE: usize = 8192;
 /// The `eXIf` chunk payload every preview of the 2707 corpus carries: a big-endian TIFF
