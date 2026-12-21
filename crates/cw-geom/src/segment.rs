@@ -1,0 +1,195 @@
+//! Members shared by [`Line2D`](crate::Line2D) and [`Line3D`](crate::Line3D).
+
+/// Implements the constructor, accessors and the curve evaluator of a line segment type with
+/// fields `start` and `end`, parameterised as `start + t·(end − start)` over `[0, 1]`.
+macro_rules! segment_common {
+    ($T:ident, $P:ident, $V:ident, $M:ident, $affine:path, $curve_type:expr, $CT:ty) => {
+        impl $T {
+            /// Creates the segment from `start_point` (parameter 0) to `end_point`
+            /// (parameter 1).
+            ///
+            /// # Errors
+            /// `invalid argument endPoint` when the points coincide under the global point
+            /// tolerance or a coordinate is not finite (see
+            /// [`line_points_are_valid`](crate::conventions::line_points_are_valid)).
+            #[inline]
+            pub fn create(start_point: $P, end_point: $P) -> Result<Self, GeomError> {
+                if !line_points_are_valid(start_point, end_point) {
+                    return invalid("invalid argument endPoint");
+                }
+                Ok(Self {
+                    start: start_point,
+                    end: end_point,
+                })
+            }
+
+            /// The curve type.
+            #[inline]
+            #[must_use]
+            pub fn curve_type(&self) -> $CT {
+                $curve_type
+            }
+
+            /// Start point (parameter 0).
+            #[inline]
+            #[must_use]
+            pub fn start_point(&self) -> $P {
+                self.start
+            }
+
+            /// End point (parameter 1).
+            #[inline]
+            #[must_use]
+            pub fn end_point(&self) -> $P {
+                self.end
+            }
+
+            /// Replaces the start point.
+            ///
+            /// # Errors
+            /// `invalid argument value` when the new start coincides with the end point or is
+            /// not finite; the segment is unchanged.
+            pub fn set_start_point(&mut self, value: $P) -> Result<(), GeomError> {
+                if !line_points_are_valid(value, self.end) {
+                    return invalid("invalid argument value");
+                }
+                self.start = value;
+                Ok(())
+            }
+
+            /// Replaces the end point.
+            ///
+            /// # Errors
+            /// `invalid argument value` when the new end coincides with the start point or is
+            /// not finite; the segment is unchanged.
+            pub fn set_end_point(&mut self, value: $P) -> Result<(), GeomError> {
+                if !line_points_are_valid(self.start, value) {
+                    return invalid("invalid argument value");
+                }
+                self.end = value;
+                Ok(())
+            }
+
+            /// `(startPoint, endPoint)`.
+            #[inline]
+            #[must_use]
+            pub fn get_data(&self) -> ($P, $P) {
+                (self.start, self.end)
+            }
+
+            /// Replaces the whole definition (same rules as [`create`](Self::create)).
+            ///
+            /// # Errors
+            /// As [`create`](Self::create); the segment is unchanged on error.
+            pub fn set(&mut self, start_point: $P, end_point: $P) -> Result<(), GeomError> {
+                *self = Self::create(start_point, end_point)?;
+                Ok(())
+            }
+
+            /// `end − start`, the first derivative.
+            #[inline]
+            #[must_use]
+            pub fn direction(&self) -> $V {
+                self.end - self.start
+            }
+
+            /// Segment length.
+            #[inline]
+            #[must_use]
+            pub fn length(&self) -> f64 {
+                self.direction().length()
+            }
+
+            /// Applies an affine transform to both end points.
+            ///
+            /// # Errors
+            /// `invalid argument matrix` when the matrix is not affine or not finite, or maps
+            /// the end points onto each other; the segment is unchanged.
+            pub fn transform_by(&mut self, matrix: &$M) -> Result<(), GeomError> {
+                $affine(matrix)?;
+                let s = matrix.transform_point(self.start);
+                let e = matrix.transform_point(self.end);
+                if !line_points_are_valid(s, e) {
+                    return invalid(crate::util::MATRIX_MESSAGE);
+                }
+                self.start = s;
+                self.end = e;
+                Ok(())
+            }
+        }
+
+        impl CurveEvaluator for $T {
+            type Point = $P;
+            type Vector = $V;
+
+            #[inline]
+            fn parameter_range(&self) -> Interval {
+                Interval::new(0.0, 1.0)
+            }
+
+            #[inline]
+            fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<$P, $V>, EvalError> {
+                check_parameter(Interval::new(0.0, 1.0), None, t)?;
+                let d = self.end - self.start;
+                let mut out = CurveDerivatives::at(self.start + d * t);
+                if order >= 1 {
+                    out.d1 = d;
+                }
+                Ok(out)
+            }
+
+            /// Parameter of the closest point of the segment (the projection, clamped to
+            /// `[0, 1]`).
+            #[inline]
+            fn parameter_at_point(&self, point: $P) -> Result<f64, EvalError> {
+                let d = self.end - self.start;
+                let t = (point - self.start).dot(d) / d.length_squared();
+                if t.is_nan() {
+                    return Err(EvalError::NonFinite);
+                }
+                Ok(t.clamp(0.0, 1.0))
+            }
+
+            #[inline]
+            fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+                let r = Interval::new(0.0, 1.0);
+                check_parameter(r, None, from)?;
+                check_parameter(r, None, to)?;
+                Ok((to - from).abs() * self.length())
+            }
+
+            fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+                if !length.is_finite() {
+                    return Err(EvalError::NonFinite);
+                }
+                let r = Interval::new(0.0, 1.0);
+                check_parameter(r, None, from)?;
+                let t = from + length / self.length();
+                check_parameter(r, None, t)?;
+                Ok(t.clamp(0.0, 1.0))
+            }
+
+            fn strokes(
+                &self,
+                from: f64,
+                to: f64,
+                tolerance: f64,
+                out: &mut Vec<$P>,
+            ) -> Result<(), EvalError> {
+                if tolerance.is_nan() || tolerance <= 0.0 {
+                    return Err(EvalError::InvalidTolerance);
+                }
+                let a = self.point_at(from)?;
+                let b = self.point_at(to)?;
+                out.clear();
+                out.push(a);
+                if from != to {
+                    out.push(b);
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+pub(crate) use segment_common;

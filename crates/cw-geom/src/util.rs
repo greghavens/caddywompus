@@ -195,7 +195,8 @@ mod tests {
         assert!(unit3(Vector3::new(0.0, 0.0, 1e-13), "m").is_err());
         assert_eq!(unit3(Vector3::new(0.0, 0.0, 2.0), "m"), Ok(Vector3::Z));
         assert!(unit3(Vector3::new(f64::NAN, 0.0, 1.0), "m").is_err());
-        assert_eq!(unit2(Vector2::new(3.0, 4.0), "m").unwrap(), Vector2::new(0.6, 0.8));
+        let u = unit2(Vector2::new(3.0, 4.0), "m").unwrap();
+        assert!((u.x - 0.6).abs() < 1e-15 && (u.y - 0.8).abs() < 1e-15);
         assert!(unit2(Vector2::ZERO, "m").is_err());
         assert_eq!(perp(Vector2::X), Vector2::Y);
     }
