@@ -98,3 +98,38 @@ that state what to compare against Fusion.
     in `sketch.rs` (the public API has no spline creator). The related active test
     `trim_new_kinds_deletes_original_and_returns_empty` covers the ellipse, elliptical-arc and
     conic targets; the arc-target divergence is registered separately (item 8).
+14. **Polygon duplicate-constraint error text.** The §22.1 fixture "two calls with the same
+    inscribed constraint leave one polygon and the request status reports
+    `SketchConstraintHasSameConstraint`" is verified: the duplicate is detected (the second
+    constraint is not added) and the request carries that status. The API-level code and
+    condition string are not verified — a constraint-add failure is an internal validation
+    path in the layer pattern. The crate raises code 2 on duplicate polygon constraints.
+
+15. **Fitted-spline degree validation and the <degree+1-point failure code.** §8.8 says the
+    fitted-spline body does not validate degree (any degree passes); the kernel fit with fewer
+    than degree+1 points would be attempted, and the crate's NURBS layer cannot run that fit —
+    the failure (if any) would be an internal error (code 2). The crate stores the degree as
+    given and attempts the fit only when at least degree+1 points exist; below that the
+    spline is created with the requested degree and a clamped-knot placeholder (no failure
+    observable without the kernel). §22.1 says both degrees 3 and 5 work from two points,
+    which contradicts the "kernel needs degree+1" reading — registered as a divergence in the
+    module doc.
+
+16. **Conic rho message text.** §8.7 says rho <= 0 or rho >= 1 fails with code 3; the message
+    string is not verified in the decompiled body. The crate uses
+    InvalidParameter("rhoValue") → code 3 "Invalid parameter rhoValue".
+
+17. **Fillet constraint set and trim details.** §22.1 verifies the fillet trims inputs to the
+    tangent points and adds two tangent constraints; the §22.1 AB,BD hint shows trims at
+    (4.8,1) and (5,1.2) — the crate computes the same trims for that case. The exact
+    constraint set is U-42 (open): the crate adds two Tangent constraints per the feature
+    map; whether the layer also adds construction geometry or a radius dimension is not
+    verified (the map says the API never adds a radius dimension). Spline-involved fillets
+    (line+spline etc.) are modelled arc-only: the blend geometry for splines is not verified.
+
+18. **Blend-curve geometry, trims, and G2 constraint type.** §22.1 verifies the default blend
+    at a spline adds two tangency constraints; the geometry (a tangent arc? a spline?) is not
+    verified — the crate models a tangent arc for supported planar pairs and does NOT trim the
+    inputs (the feature map never says blend trims; fillet does). The layer's Smooth
+    constraint code is 0x200 (verified); the crate's G2 blend adds Smooth constraints, but
+    whether the real G2 blend produces a G2-constrained curve is unverified.

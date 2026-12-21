@@ -6,8 +6,9 @@
 //! `GeometricConstraints.addMidPoint` uses), the symmetry constraints `mirror` submits
 //! between each original and its mirror, the coincident constraint split/trim submit
 //! at the new boundary (kind settled by U-32 — registered in `UNCERTAIN.md`), the tangent
-//! constraint the fillet creator submits (two per fillet, one per trimmed pair) and the
-//! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3).
+//! constraint the fillet creator submits (two per fillet, one per trimmed pair), the
+//! polygon constraint the polygon creators submit (internal code `0x2000`, §11.3) and
+//! the smooth constraint the G2 blend creator submits (internal code `0x200`).
 
 use crate::entity::EntityId;
 
@@ -45,6 +46,10 @@ pub enum GeometricConstraint {
         /// The polygon's centre point.
         center: EntityId,
     },
+    /// A smooth (G2) constraint between two curves matching in curvature at a shared
+    /// boundary point. The G2 blend creator submits two of these (one per input pair);
+    /// internal code `0x200`, verified from the producer list.
+    Smooth { first: EntityId, second: EntityId },
 }
 
 impl GeometricConstraint {
@@ -55,7 +60,8 @@ impl GeometricConstraint {
             Self::MidPoint { line, point } => vec![*line, *point],
             Self::Symmetry { first, second }
             | Self::Coincident { first, second }
-            | Self::Tangent { first, second } => vec![*first, *second],
+            | Self::Tangent { first, second }
+            | Self::Smooth { first, second } => vec![*first, *second],
             Self::Polygon { vertices, center } => {
                 let mut out = vertices.clone();
                 out.push(*center);
