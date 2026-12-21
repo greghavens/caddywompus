@@ -95,6 +95,8 @@ fn constant_e_versus_exa_prefix() {
 }
 
 #[test]
+// The literals are the exact documented values, compared bit for bit.
+#[allow(clippy::approx_constant)]
 fn constants_exact_values_and_units() {
     assert_eq!(ev("PI", "").unwrap(), 3.141592653589793);
     assert_eq!(ev("E", "").unwrap(), 2.718281828459045);
