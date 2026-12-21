@@ -225,8 +225,18 @@ impl PhysicalMaterialExtensionData {
     }
 
     /// The nlohmann-shape JSON document for the record (ascending key order).
-    #[must_use]
-    pub fn to_json(&self) -> String {
+    ///
+    /// Rejects non-finite property values (NaN, ±∞) — including values that overflowed
+    /// during a unit conversion — because their Rust spelling (`NaN`, `inf`) is not valid
+    /// JSON and the native serialization fails on them.
+    pub fn to_json(&self) -> Result<String> {
+        for (ty, p) in &self.properties {
+            if !p.value.is_finite() {
+                return Err(json_err(&format!(
+                    "property {ty} has a non-finite value, cannot serialize"
+                )));
+            }
+        }
         let mut out = String::from("{\"m_name\":");
         json::push_string(&mut out, &self.name);
         out.push_str(",\"m_physicalMaterialProperties2\":[");
@@ -241,7 +251,7 @@ impl PhysicalMaterialExtensionData {
             out.push_str("}]");
         }
         out.push_str("]}");
-        out
+        Ok(out)
     }
 
     /// Parses the JSON document form (the inverse of [`Self::to_json`], tolerant of
@@ -268,10 +278,22 @@ impl PhysicalMaterialExtensionData {
             if pair.len() != 2 {
                 return Err(json_err("property entry does not have two elements"));
             }
-            let ty = pair[0]
+            let key = pair[0]
                 .as_f64()
-                .ok_or_else(|| json_err("property key is not a number"))?
-                as i32;
+                .ok_or_else(|| json_err("property key is not a number"))?;
+            // The key must be an exact in-range integer: a fractional key truncated through
+            // `as i32` and an out-of-range key saturated through it would both assign the
+            // value to a different property.
+            if !key.is_finite()
+                || key.fract() != 0.0
+                || key < i32::MIN as f64
+                || key > i32::MAX as f64
+            {
+                return Err(json_err(
+                    "property key is not an exact in-range i32 integer",
+                ));
+            }
+            let ty = key as i32;
             let body = &pair[1];
             if body.as_object().is_none() {
                 return Err(json_err("property value is not an object"));
@@ -280,6 +302,11 @@ impl PhysicalMaterialExtensionData {
                 .get("physicalMaterialValue")
                 .and_then(json::Json::as_f64)
                 .ok_or_else(|| json_err("missing physicalMaterialValue"))?;
+            // A number too large for f64 parses to infinity; reject it rather than carry a
+            // value the serializer would have to reject anyway.
+            if !value.is_finite() {
+                return Err(json_err("physicalMaterialValue is not finite"));
+            }
             let unit = body
                 .get("physicalMaterialUnit")
                 .and_then(json::Json::as_str)
@@ -633,7 +660,7 @@ mod tests {
     #[test]
     fn json_round_trip_preserves_every_field() {
         let data = sample();
-        let text = data.to_json();
+        let text = data.to_json().unwrap();
         let back = PhysicalMaterialExtensionData::from_json(&text).unwrap();
         assert_eq!(back, data);
     }
@@ -651,7 +678,7 @@ mod tests {
                 },
             );
         }
-        let text = data.to_json();
+        let text = data.to_json().unwrap();
         let positions: Vec<usize> = [0, 1, 3, 5, 7]
             .iter()
             .map(|&ty| text.find(&format!("[{ty},")).unwrap())
@@ -801,6 +828,48 @@ mod tests {
     #[test]
     fn content_type_id_is_the_settled_guid() {
         assert_eq!(CONTENT_TYPE_ID, "66A95D96-E267-4B3C-940D-EFC0B536759F");
+    }
+
+    #[test]
+    fn serialization_rejects_non_finite_values() {
+        let mut data = PhysicalMaterialExtensionData::new("Steel");
+        data.set_material_property(
+            prop::DENSITY,
+            PhysicalMaterialProperty {
+                value: f64::NAN,
+                unit: "kg/m^3".into(),
+            },
+        );
+        assert!(data.to_json().is_err(), "NaN is not valid JSON");
+        data.set_material_property(
+            prop::YOUNGS_MODULUS,
+            PhysicalMaterialProperty {
+                value: f64::INFINITY,
+                unit: "N/m^2".into(),
+            },
+        );
+        assert!(data.to_json().is_err(), "infinity is not valid JSON");
+    }
+
+    #[test]
+    fn import_rejects_lossy_keys_and_non_finite_values() {
+        // A fractional key truncated through `as i32` would assign the value to a
+        // different property (1.5 → 1).
+        let text = r#"{"m_name":"S","m_physicalMaterialProperties2":[[1.5,{"physicalMaterialValue":1,"physicalMaterialUnit":""}]]}"#;
+        assert!(PhysicalMaterialExtensionData::from_json(text).is_err());
+        // Out-of-range keys saturated through `as i32` would collide with the boundary.
+        let text = r#"{"m_name":"S","m_physicalMaterialProperties2":[[2147483648,{"physicalMaterialValue":1,"physicalMaterialUnit":""}]]}"#;
+        assert!(PhysicalMaterialExtensionData::from_json(text).is_err());
+        let text = r#"{"m_name":"S","m_physicalMaterialProperties2":[[-2147483649,{"physicalMaterialValue":1,"physicalMaterialUnit":""}]]}"#;
+        assert!(PhysicalMaterialExtensionData::from_json(text).is_err());
+        // A value too large for f64 parses to infinity; reject it on import.
+        let text = r#"{"m_name":"S","m_physicalMaterialProperties2":[[0,{"physicalMaterialValue":1e400,"physicalMaterialUnit":""}]]}"#;
+        assert!(PhysicalMaterialExtensionData::from_json(text).is_err());
+        // Boundary keys are exact in-range integers and survive.
+        let text = r#"{"m_name":"S","m_physicalMaterialProperties2":[[2147483647,{"physicalMaterialValue":1,"physicalMaterialUnit":""}],[-2147483648,{"physicalMaterialValue":1,"physicalMaterialUnit":""}]]}"#;
+        let data = PhysicalMaterialExtensionData::from_json(text).unwrap();
+        assert_eq!(data.material_property(i32::MAX), Some((1.0, String::new())));
+        assert_eq!(data.material_property(i32::MIN), Some((1.0, String::new())));
     }
 
     #[test]
