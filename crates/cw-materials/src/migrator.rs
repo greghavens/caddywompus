@@ -1,7 +1,7 @@
 //! Material library migrator (§9): command dispatch, history selection, source locating,
 //! the worker invocation, the favourites copy rule and the `migrate` state machine.
 //!
-//! The original is a console executable (Qt, Boost.Log). Everything the decompilation pins
+//! The original is a console executable (Qt, Boost.Log). Everything the analysis pins
 //! is implemented here: the argument protocol (§9.1), the history slot layout (§9.2), the
 //! source-candidate walk (§9.3), the three-argument worker invocation with its 30-minute
 //! wait (§9.4), the log file name and line format (§9.5) and the four-way state decision

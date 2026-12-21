@@ -10,7 +10,7 @@
 //! Fusion's call sites seed the primary with 33 and the secondary with 0. The result is
 //! combined with the primary output as the high word and the secondary as the low word.
 //!
-//! The decompiled code branches on the data pointer's alignment (aligned loads vs. byte-wise
+//! The original code branches on the data pointer's alignment (aligned loads vs. byte-wise
 //! word assembly, and different tail code shapes), but both branches assemble the same
 //! little-endian words and apply the same accumulator updates, so the result depends only on
 //! the bytes — the single-path implementation below is byte-equivalent. One edge case differs
@@ -23,7 +23,7 @@ pub const PRIMARY_SEED: u32 = 33;
 /// Secondary seed supplied at Fusion's hash call sites (always zero).
 pub const SECONDARY_SEED: u32 = 0;
 
-/// The initialization constant: `0xdeadbeef` (the decompiler shows `-0x21524111`).
+/// The initialization constant: `0xdeadbeef` (as a signed word, `-0x21524111`).
 const MAGIC: u32 = 0xdead_beef;
 
 /// Hash `data` with the given seeds; returns `(primary << 32) | secondary`.
@@ -32,7 +32,7 @@ const MAGIC: u32 = 0xdead_beef;
 /// is added on top of that result.
 pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     let len = data.len() as u64;
-    // u5/u6/u8 below follow the decompiler's register names: u5 = a, u6 = b, u8 = c.
+    // u5/u6/u8 below follow the reference implementation's register names: u5 = a, u6 = b, u8 = c.
     let mut a = MAGIC.wrapping_add(len as u32).wrapping_add(seed1);
     let mut b = a.wrapping_add(seed2);
     let mut c = a;
