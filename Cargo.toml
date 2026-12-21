@@ -24,7 +24,6 @@ debug = "line-tables-only"
 
 [profile.bench]
 inherits = "release"
-panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 2
