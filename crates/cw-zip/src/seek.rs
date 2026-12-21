@@ -1,10 +1,13 @@
 //! Reading archives from a seekable source (for example a file) without loading the member data.
 
+use std::collections::HashMap;
 use std::io::{BufReader, Read, Seek, SeekFrom, Take};
+use std::sync::OnceLock;
 
+use crate::deflate::inflate_bound;
 use crate::error::{Result, ZipError};
-use crate::format::{END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN};
-use crate::read::{Entry, EntryReader, find_end_record, walk_central_directory};
+use crate::format::{END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method};
+use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
 
 /// A ZIP archive read from a seekable source. Opening reads the tail and the central directory
 /// only; each member is streamed from the source when it is read.
@@ -14,6 +17,7 @@ pub struct SeekArchive<R> {
     central_directory: Vec<u8>,
     cd_offset: u64,
     record_offsets: Vec<u32>,
+    names: OnceLock<HashMap<Box<[u8]>, usize>>,
 }
 
 impl<R: Read + Seek> SeekArchive<R> {
@@ -56,6 +60,7 @@ impl<R: Read + Seek> SeekArchive<R> {
             central_directory,
             cd_offset,
             record_offsets,
+            names: OnceLock::new(),
         })
     }
 
@@ -92,10 +97,14 @@ impl<R: Read + Seek> SeekArchive<R> {
     }
 
     /// Index of the first entry whose name is exactly `name`.
+    ///
+    /// The first call builds a name index, so repeated lookups take constant time.
     #[must_use]
     pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.entries()
-            .position(|e| e.name_bytes() == name.as_bytes())
+        let names = self
+            .names
+            .get_or_init(|| name_index(self.entries().map(|e| Box::from(e.name_bytes()))));
+        names.get(name.as_bytes()).copied()
     }
 
     /// A streaming reader of the uncompressed data of the entry at `index`, reading from the
@@ -104,8 +113,9 @@ impl<R: Read + Seek> SeekArchive<R> {
     ///
     /// # Errors
     ///
-    /// [`ZipError::Io`], a damaged local header, or [`ZipError::Unsupported`] for encrypted
-    /// entries and unknown methods.
+    /// [`ZipError::Io`], a damaged local header or one that disagrees with the central
+    /// directory ([`ZipError::Inconsistent`]), data that would run into the central directory,
+    /// or [`ZipError::Unsupported`] for encrypted entries and unknown methods.
     ///
     /// # Panics
     ///
@@ -116,15 +126,19 @@ impl<R: Read + Seek> SeekArchive<R> {
         let method = entry.extractable_method()?;
         self.source
             .seek(SeekFrom::Start(entry.local_header_offset()))?;
-        let mut header = [0u8; LOCAL_HEADER_LEN];
-        self.source.read_exact(&mut header).map_err(|e| {
+        let truncated = |e: std::io::Error| {
             if e.kind() == std::io::ErrorKind::UnexpectedEof {
                 ZipError::Truncated("local header")
             } else {
                 ZipError::Io(e)
             }
-        })?;
-        let data_offset = entry.data_offset(&header)?;
+        };
+        let mut header = [0u8; LOCAL_HEADER_LEN];
+        self.source.read_exact(&mut header).map_err(truncated)?;
+        // The central name has the same length (checked), so this is at most 65,535 bytes.
+        let mut local_name = vec![0; entry.check_local_header(&header)?];
+        self.source.read_exact(&mut local_name).map_err(truncated)?;
+        let (data_offset, _) = entry.data_range(&header, &local_name, self.cd_offset)?;
         self.source.seek(SeekFrom::Start(data_offset))?;
         let raw = BufReader::new(&mut self.source).take(entry.compressed_size());
         Ok(EntryReader::new(raw, method, &entry))
@@ -141,8 +155,18 @@ impl<R: Read + Seek> SeekArchive<R> {
     ///
     /// If `index >= self.len()`.
     pub fn read_into(&mut self, index: usize, out: &mut Vec<u8>) -> Result<()> {
+        // The recorded size is untrusted: reserve no more than the stored data can produce.
+        let entry = self.entry(index);
+        let stored = usize::try_from(entry.compressed_size()).unwrap_or(usize::MAX);
+        let bound = match entry.method() {
+            Some(Method::Stored) => stored,
+            _ => inflate_bound(stored),
+        };
+        let reserve = usize::try_from(entry.size())
+            .unwrap_or(usize::MAX)
+            .min(bound);
         let mut reader = self.reader(index)?;
-        out.reserve(usize::try_from(reader.size()).unwrap_or(0));
+        out.reserve(reserve);
         let start = out.len();
         if let Err(e) = reader.read_to_end(out) {
             out.truncate(start);

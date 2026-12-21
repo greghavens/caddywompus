@@ -38,6 +38,17 @@ pub const fn deflate_bound(len: usize) -> usize {
     len + (len >> 12) + (len >> 14) + (len >> 25) + 7
 }
 
+/// Upper bound of the size `len` bytes of raw deflate data can expand to.
+///
+/// The densest deflate code spends two bits on a 258-byte match, so no stream expands by more
+/// than 1032 times (plus a few bytes for the block headers). Sizes recorded in an archive are
+/// untrusted; buffers are reserved up to this bound only, never beyond what the input can
+/// produce.
+#[must_use]
+pub const fn inflate_bound(len: usize) -> usize {
+    len.saturating_mul(1032).saturating_add(1024)
+}
+
 /// A reusable raw deflate compressor with Fusion's parameters.
 ///
 /// Reusing one value across members avoids reallocating zlib's state for each member.
@@ -110,12 +121,16 @@ impl Inflater {
     }
 
     /// Inflate the raw deflate stream `input`, which must expand to exactly `expected_len`
-    /// bytes, and append the result to `out`. On error `out` is left as it was.
+    /// bytes and end exactly at the end of `input`, and append the result to `out`. On error
+    /// `out` is left as it was.
+    ///
+    /// `expected_len` may come from an untrusted header: at most [`inflate_bound`] of the
+    /// input's length is reserved up front, and the output never grows past `expected_len + 1`.
     ///
     /// # Errors
     ///
-    /// [`ZipError::Corrupt`] for malformed or truncated data, [`ZipError::SizeMismatch`] when
-    /// the stream expands to a different length.
+    /// [`ZipError::Corrupt`] for malformed or truncated data or data after the end of the
+    /// stream, [`ZipError::SizeMismatch`] when the stream expands to a different length.
     pub fn inflate_into(
         &mut self,
         input: &[u8],
@@ -139,7 +154,11 @@ impl Inflater {
     ) -> Result<()> {
         self.inner.reset(false);
         // One spare byte so that a stream longer than recorded is detected, not truncated.
-        out.reserve(expected_len.saturating_add(1));
+        out.reserve(
+            expected_len
+                .min(inflate_bound(input.len()))
+                .saturating_add(1),
+        );
         loop {
             let (before_in, before_out) = (self.inner.total_in(), self.inner.total_out());
             let consumed = usize::try_from(before_in).unwrap_or(usize::MAX);
@@ -161,10 +180,17 @@ impl Inflater {
                         actual: produced as u64,
                     });
                 }
+                if self.inner.total_in() != input.len() as u64 {
+                    return Err(ZipError::Corrupt(
+                        "data after the end of the deflate stream",
+                    ));
+                }
                 return Ok(());
             }
             if out.len() == out.capacity() {
-                out.reserve(64);
+                // Grow geometrically, but never past one byte more than the recorded size.
+                let room = (expected_len + 1).saturating_sub(produced);
+                out.reserve(room.min(out.capacity().max(64)));
             } else if self.inner.total_in() == before_in && self.inner.total_out() == before_out {
                 return Err(ZipError::Corrupt("deflate stream ends early"));
             }

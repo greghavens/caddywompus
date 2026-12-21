@@ -1,7 +1,9 @@
 //! Reading archives held in memory (for example a whole file or a memory map), without copying.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::{self, BufRead, Read};
+use std::sync::OnceLock;
 
 use flate2::bufread::DeflateDecoder;
 
@@ -233,19 +235,52 @@ impl<'a> Entry<'a> {
         ))
     }
 
-    /// Offset of the data, given the bytes of the entry's local header (at least its fixed part).
-    pub(crate) fn data_offset(&self, local_header: &[u8]) -> Result<u64> {
-        if local_header.len() < LOCAL_HEADER_LEN {
+    /// Check the fixed part of the entry's local header and return the length of its name.
+    pub(crate) fn check_local_header(&self, fixed: &[u8]) -> Result<usize> {
+        if fixed.len() < LOCAL_HEADER_LEN {
             return Err(ZipError::Truncated("local header"));
         }
-        if u32_at(local_header, 0) != LOCAL_HEADER_SIGNATURE {
+        if u32_at(fixed, 0) != LOCAL_HEADER_SIGNATURE {
             return Err(ZipError::BadSignature {
                 what: "local header",
                 offset: self.local_header_offset(),
             });
         }
-        let variable = u64::from(u16_at(local_header, 26)) + u64::from(u16_at(local_header, 28));
-        Ok(self.local_header_offset() + LOCAL_HEADER_LEN as u64 + variable)
+        if u16_at(fixed, 8) != self.method {
+            return Err(ZipError::Inconsistent(
+                "local header and central directory record different methods",
+            ));
+        }
+        let name_len = usize::from(u16_at(fixed, 26));
+        if name_len != self.name.len() {
+            return Err(ZipError::Inconsistent(
+                "local header and central directory record different names",
+            ));
+        }
+        Ok(name_len)
+    }
+
+    /// Check the local name against the central one and return the offset of the data and of
+    /// its end, given the local header's fixed part and name. The data must end at or before
+    /// `limit`, the start of the central directory.
+    pub(crate) fn data_range(
+        &self,
+        fixed: &[u8],
+        local_name: &[u8],
+        limit: u64,
+    ) -> Result<(u64, u64)> {
+        if local_name != self.name {
+            return Err(ZipError::Inconsistent(
+                "local header and central directory record different names",
+            ));
+        }
+        let variable = u64::from(u16_at(fixed, 26)) + u64::from(u16_at(fixed, 28));
+        let start = self.local_header_offset() + LOCAL_HEADER_LEN as u64 + variable;
+        let end = start + self.compressed_size();
+        if end > limit {
+            return Err(ZipError::Truncated("entry data"));
+        }
+        Ok((start, end))
     }
 }
 
@@ -309,6 +344,16 @@ fn parse_end_record(tail: &[u8], pos: usize, tail_start: u64) -> Result<EndRecor
     if u64::from(record.cd_offset) + u64::from(record.cd_size) > record.position {
         return Err(ZipError::Truncated("central directory"));
     }
+    // Each record is 46 bytes plus at most three 65,535-byte variable fields: reject a size
+    // that cannot hold the stated number of records before anything is allocated for it.
+    let entries = u64::from(record.entries);
+    let cd_size = u64::from(record.cd_size);
+    let max_record = (CENTRAL_HEADER_LEN + 3 * usize::from(u16::MAX)) as u64;
+    if cd_size < entries * CENTRAL_HEADER_LEN as u64 || cd_size > entries * max_record {
+        return Err(ZipError::Corrupt(
+            "central directory size disagrees with its entries",
+        ));
+    }
     Ok(record)
 }
 
@@ -341,6 +386,8 @@ pub struct ZipArchive<'a> {
     data: &'a [u8],
     entries: Vec<Entry<'a>>,
     comment: &'a [u8],
+    cd_offset: u64,
+    names: OnceLock<HashMap<&'a [u8], usize>>,
 }
 
 impl<'a> ZipArchive<'a> {
@@ -365,6 +412,8 @@ impl<'a> ZipArchive<'a> {
             data,
             entries,
             comment: &data[comment_start..comment_start + usize::from(end.comment_len)],
+            cd_offset: u64::from(end.cd_offset),
+            names: OnceLock::new(),
         })
     }
 
@@ -399,9 +448,14 @@ impl<'a> ZipArchive<'a> {
     }
 
     /// The first entry whose name is exactly `name` (byte comparison, case-sensitive).
+    ///
+    /// The first call builds a name index, so repeated lookups take constant time.
     #[must_use]
     pub fn by_name(&self, name: &str) -> Option<&Entry<'a>> {
-        self.entries.iter().find(|e| e.name == name.as_bytes())
+        let names = self
+            .names
+            .get_or_init(|| name_index(self.entries.iter().map(|e| e.name)));
+        names.get(name.as_bytes()).map(|&i| &self.entries[i])
     }
 
     /// The entry's stored bytes (compressed when the method is Deflate), borrowed from the
@@ -409,20 +463,21 @@ impl<'a> ZipArchive<'a> {
     ///
     /// # Errors
     ///
-    /// [`ZipError::BadSignature`] or [`ZipError::Truncated`] for a damaged local header or data.
+    /// [`ZipError::BadSignature`] or [`ZipError::Truncated`] for a damaged local header or data
+    /// (the data must end before the central directory), [`ZipError::Inconsistent`] when the
+    /// local header names another member or method than the central directory.
     pub fn raw_data(&self, entry: &Entry<'_>) -> Result<&'a [u8]> {
-        let header_start = usize::try_from(entry.local_header_offset())
-            .map_err(|_| ZipError::Truncated("local header"))?;
-        let header = self
-            .data
-            .get(header_start..)
-            .ok_or(ZipError::Truncated("local header"))?;
-        let start = usize::try_from(entry.data_offset(header)?)
-            .map_err(|_| ZipError::Truncated("entry data"))?;
-        let end = start.saturating_add(entry.compressed_size as usize);
-        self.data
-            .get(start..end)
-            .ok_or(ZipError::Truncated("entry data"))
+        let truncated = || ZipError::Truncated("local header");
+        let header_start = usize::try_from(entry.local_header_offset()).map_err(|_| truncated())?;
+        let header = self.data.get(header_start..).ok_or_else(truncated)?;
+        let name_len = entry.check_local_header(header)?;
+        let name_end = LOCAL_HEADER_LEN + name_len;
+        let local_name = header
+            .get(LOCAL_HEADER_LEN..name_end)
+            .ok_or_else(truncated)?;
+        let (start, end) = entry.data_range(header, local_name, self.cd_offset)?;
+        // Both bounds are below the central directory offset, which is inside `data`.
+        Ok(&self.data[start as usize..end as usize])
     }
 
     /// A streaming reader of the entry's uncompressed data. It checks the size and CRC-32 when
@@ -500,6 +555,17 @@ impl<'a> ZipArchive<'a> {
     }
 }
 
+/// Index of the first entry of each name.
+pub(crate) fn name_index<K: Eq + std::hash::Hash>(
+    names: impl Iterator<Item = K>,
+) -> HashMap<K, usize> {
+    let mut index = HashMap::new();
+    for (i, name) in names.enumerate() {
+        index.entry(name).or_insert(i);
+    }
+    index
+}
+
 fn check_crc(entry: &Entry<'_>, data: &[u8]) -> Result<()> {
     let actual = crc32fast::hash(data);
     if actual == entry.crc32() {
@@ -529,6 +595,7 @@ pub struct EntryReader<R: BufRead> {
     hasher: crc32fast::Hasher,
     expected_crc: u32,
     expected_size: u64,
+    compressed_size: u64,
     produced: u64,
     verified: bool,
 }
@@ -544,6 +611,7 @@ impl<R: BufRead> EntryReader<R> {
             hasher: crc32fast::Hasher::new(),
             expected_crc: entry.crc32(),
             expected_size: entry.size(),
+            compressed_size: entry.compressed_size(),
             produced: 0,
             verified: false,
         }
@@ -565,6 +633,13 @@ impl<R: BufRead> EntryReader<R> {
                 actual: self.produced,
             }
             .into());
+        }
+        if let Source::Deflated(r) = &self.source
+            && r.total_in() != self.compressed_size
+        {
+            // The stream ended before the recorded compressed size, or the recorded size
+            // runs past the end of the data.
+            return Err(ZipError::Corrupt("deflate stream does not fill the member").into());
         }
         let actual = self.hasher.clone().finalize();
         if actual != self.expected_crc {

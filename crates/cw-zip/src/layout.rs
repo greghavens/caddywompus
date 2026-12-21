@@ -179,11 +179,15 @@ impl<'d> ArchiveBuilder<'d> {
 
     fn add_parents(&mut self, name: &'d str) {
         let body = name.strip_suffix('/').unwrap_or(name);
-        for (i, _) in body.match_indices('/') {
-            let parent = &name[..=i];
-            if !self.names.contains(parent) {
-                self.push(Cow::Borrowed(parent), None);
-            }
+        // Every folder present already has all its parents, so only the missing tail of the
+        // chain (deepest first, until a present folder) needs adding, shallowest first.
+        let missing: Vec<usize> = body
+            .rmatch_indices('/')
+            .map(|(i, _)| i)
+            .take_while(|&i| !self.names.contains(&name[..=i]))
+            .collect();
+        for &i in missing.iter().rev() {
+            self.push(Cow::Borrowed(&name[..=i]), None);
         }
     }
 
@@ -227,8 +231,8 @@ impl<'d> ArchiveBuilder<'d> {
             .members
             .iter()
             .map(|m| 76 + 2 * m.name.len() + m.data.map_or(0, <[u8]>::len))
-            .sum::<usize>()
-            + 22;
+            .fold(22, usize::saturating_add)
+            .min(u32::MAX as usize);
         self.write(Vec::with_capacity(capacity), options)
     }
 }

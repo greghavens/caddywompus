@@ -15,8 +15,8 @@ use crate::error::{Result, ZipError};
 use crate::format::{
     CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE,
     DOS_DIRECTORY_ATTRIBUTE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
-    END_OF_CENTRAL_DIRECTORY_SIGNATURE, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, Method,
-    VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+    END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_UTF8, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE,
+    Method, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
 };
 
 /// Largest member size that is Stored rather than Deflated.
@@ -28,6 +28,15 @@ pub const STORED_MAX_SIZE: u64 = 4;
 /// General-purpose flags written by default: 0 (no UTF-8 flag), as in the newer saves.
 /// Not yet confirmed against the current build, which might set the UTF-8 flag (0x0800).
 pub const DEFAULT_FLAGS: u16 = 0;
+
+/// General-purpose flag bits the writer can honour: only the UTF-8 name flag. Every other bit
+/// announces something the writer does not do (encryption, a data descriptor, deflate options,
+/// ...), so options that set one are rejected.
+pub const WRITABLE_FLAGS: u16 = FLAG_UTF8;
+
+/// Most entries one archive can hold: an entry count of 65,535 in the end record marks a ZIP64
+/// archive, which this crate neither writes nor reads.
+pub const MAX_ENTRIES: usize = u16::MAX as usize - 1;
 
 /// The compression method Fusion chooses for a file member of `size` bytes.
 #[must_use]
@@ -44,7 +53,8 @@ pub const fn method_for_size(size: u64) -> Method {
 pub struct WriterOptions {
     /// Save time, written on every entry.
     pub modified: DosDateTime,
-    /// General-purpose flags, written on every entry.
+    /// General-purpose flags, written on every entry. Only bits in [`WRITABLE_FLAGS`] are
+    /// accepted.
     pub flags: u16,
     /// Unix mode of directory entries, including the file-type bits (for example `0o040775`).
     pub directory_mode: u32,
@@ -134,8 +144,11 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// # Errors
     ///
-    /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] or [`ZipError::Io`].
+    /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] (sizes, offsets, or more than
+    /// [`MAX_ENTRIES`] entries), [`ZipError::Unsupported`] for flags outside
+    /// [`WRITABLE_FLAGS`], or [`ZipError::Io`].
     pub fn add_directory(&mut self, name: &str) -> Result<()> {
+        self.check_room()?;
         check_name(name, true)?;
         let header = Header {
             version_needed: VERSION_NEEDED_DIRECTORY,
@@ -152,7 +165,7 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// # Errors
     ///
-    /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] or [`ZipError::Io`].
+    /// As [`Self::add_directory`].
     pub fn add_file(&mut self, name: &str, data: &[u8]) -> Result<()> {
         self.add_file_with_method(name, data, method_for_size(data.len() as u64))
     }
@@ -163,6 +176,7 @@ impl<W: Write> ZipWriter<W> {
     ///
     /// As [`Self::add_file`].
     pub fn add_file_with_method(&mut self, name: &str, data: &[u8], method: Method) -> Result<()> {
+        self.check_room()?;
         check_name(name, false)?;
         let size = to_u32(data.len() as u64, "member size")?;
         let crc32 = crc32fast::hash(data);
@@ -203,6 +217,7 @@ impl<W: Write> ZipWriter<W> {
         size: u64,
         raw: &[u8],
     ) -> Result<()> {
+        self.check_room()?;
         check_name(name, false)?;
         let header = Header {
             version_needed: VERSION_NEEDED_FILE,
@@ -215,12 +230,23 @@ impl<W: Write> ZipWriter<W> {
         self.write_entry(name, &header, raw)
     }
 
-    fn write_entry(&mut self, name: &str, h: &Header, data: &[u8]) -> Result<()> {
-        if self.entries == u16::MAX {
-            return Err(ZipError::TooLarge(
-                "65535 or more entries (0xFFFF marks ZIP64)",
+    /// Check, before anything is compressed or written, that the options are writable and
+    /// that one more entry fits.
+    fn check_room(&self) -> Result<()> {
+        if self.options.flags & !WRITABLE_FLAGS != 0 {
+            return Err(ZipError::Unsupported(
+                "general-purpose flags other than the UTF-8 flag",
             ));
         }
+        if usize::from(self.entries) >= MAX_ENTRIES {
+            return Err(ZipError::TooLarge(
+                "more than 65,534 entries (65,535 marks ZIP64)",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_entry(&mut self, name: &str, h: &Header, data: &[u8]) -> Result<()> {
         let local_offset = to_u32(self.offset, "local header offset")?;
         let name_len = name.len() as u16;
         let opts = &self.options;

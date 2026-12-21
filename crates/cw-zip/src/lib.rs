@@ -46,4 +46,7 @@ pub use format::{DosDateTime, Method};
 pub use layout::{ArchiveBuilder, MemberClass, classify, member_order};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
-pub use write::{DEFAULT_FLAGS, STORED_MAX_SIZE, WriterOptions, ZipWriter, method_for_size};
+pub use write::{
+    DEFAULT_FLAGS, MAX_ENTRIES, STORED_MAX_SIZE, WRITABLE_FLAGS, WriterOptions, ZipWriter,
+    method_for_size,
+};

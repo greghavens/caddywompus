@@ -38,6 +38,8 @@ pub enum ZipError {
         /// Size actually produced (a lower bound when the data was longer than recorded).
         actual: u64,
     },
+    /// A local header disagrees with the entry's central directory record (name or method).
+    Inconsistent(&'static str),
     /// A member name given to the writer is not acceptable.
     InvalidName(String),
     /// A size, offset or entry count does not fit the classic (non-ZIP64) format.
@@ -66,6 +68,7 @@ impl fmt::Display for ZipError {
             Self::SizeMismatch { expected, actual } => {
                 write!(f, "size mismatch: recorded {expected}, extracted {actual}")
             }
+            Self::Inconsistent(what) => write!(f, "inconsistent archive: {what}"),
             Self::InvalidName(why) => write!(f, "invalid member name: {why}"),
             Self::TooLarge(what) => write!(f, "too large for a non-ZIP64 archive: {what}"),
             Self::InvalidDateTime => f.write_str("date or time not representable in MS-DOS format"),
