@@ -50,6 +50,7 @@
 //!     sub_type: Default::default(),
 //!     dependencies: Vec::new(),
 //!     counter: 1,
+//!     extended: None,
 //!     counter2: None,
 //!     segments: vec![Segment::design()],
 //! });
@@ -95,7 +96,7 @@ pub use codec::{ModuleVersion, ModuleVersions, NarrowString, WideString};
 pub use design::{BaseSection, Design, Issue, Record, RecordData, RecordHeader, Rule, SectionData};
 pub use document::{BlobPart, DocumentIssue, DocumentRule, F3dDocument, SaveOptions, SubAsset};
 pub use error::{F3dError, Result};
-pub use manifest::{Dependency, Manifest, Segment, SubAssetManifest};
+pub use manifest::{Dependency, Manifest, Segment, SubAssetExtended, SubAssetManifest};
 pub use meta::{
     IndexEntry, MetaHeader, MetaStream, MetaTrailer, TrailerBlock, TypeEntry, TypeHierarchy,
 };

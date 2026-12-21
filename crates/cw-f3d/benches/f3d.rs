@@ -110,6 +110,7 @@ fn synthetic() -> Vec<u8> {
             sub_type: "".into(),
             dependencies: Vec::new(),
             counter: 1,
+            extended: None,
             counter2: None,
             segments: vec![Segment::design()],
         },

@@ -7,8 +7,8 @@ use cw_f3d::preview::{IDAT_CHUNK_SIZE, ImageHeader, Pattern, write_png};
 use cw_f3d::schema::base_section_type;
 use cw_f3d::{
     Dependency, Design, Manifest, MetaHeader, MetaStream, ModuleVersion, ModuleVersions,
-    NarrowString, Png, Properties, RecordData, SectionData, Segment, SubAssetManifest, TypeEntry,
-    TypeHierarchy, WideString,
+    NarrowString, Png, Properties, RecordData, SectionData, Segment, SubAssetExtended,
+    SubAssetManifest, TypeEntry, TypeHierarchy, WideString,
 };
 use proptest::prelude::*;
 
@@ -94,9 +94,11 @@ prop_compose! {
         flag in any::<u8>(),
         deps in proptest::collection::vec((any::<u32>(), wide(), wide(), any::<u32>(), any::<u32>()), 0..3),
         counter in any::<u32>(),
+        ext in (any::<u32>(), wide(), wide(), any::<u32>(), any::<u32>(), wide()),
         counter2 in proptest::option::of(any::<u32>()),
         segments in proptest::collection::vec((any::<u32>(), narrow(), narrow()), 0..3),
     ) -> SubAssetManifest {
+        let (zero, guid_a, guid_b, ext_flag, count, zero_guid) = ext;
         // The 2707 grammar always stores the second counter word; the reader produces
         // `None` for it in the old grammar.
         let is_2707 = format_constant == cw_f3d::manifest::FORMAT_CONSTANT_2707;
@@ -121,6 +123,20 @@ prop_compose! {
                 })
                 .collect(),
             counter,
+            // The reader produces the extended block exactly for a counter of `1` in the
+            // 2707 grammar, so the strategy must store one there and nowhere else.
+            extended: if is_2707 && counter == 1 {
+                Some(SubAssetExtended {
+                    zero,
+                    guid_a,
+                    guid_b,
+                    flag: ext_flag,
+                    count,
+                    zero_guid,
+                })
+            } else {
+                None
+            },
             counter2: if is_2707 {
                 Some(counter2.unwrap_or(0))
             } else {

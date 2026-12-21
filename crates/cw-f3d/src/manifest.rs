@@ -390,6 +390,28 @@ pub fn segment_folder(name: &str) -> String {
     format!("{name}1")
 }
 
+/// The extended block some 2707 sub-asset manifests store between the counter and the second
+/// counter word. The block is stored when, and only when, the counter is `1` in the 2707
+/// grammar. Its meaning is not known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SubAssetExtended {
+    /// A word that is `0` in every known document (meaning not known).
+    pub zero: u32,
+    /// The first GUID (meaning not known; the active sub-asset's asset id in every known
+    /// document).
+    pub guid_a: WideString,
+    /// The second GUID (meaning not known; an identity of the document or of another
+    /// sub-asset in every known document).
+    pub guid_b: WideString,
+    /// A word that is `1` in every known document (meaning not known).
+    pub flag: u32,
+    /// A count (meaning not known; one more than the segment count in both known documents
+    /// that store the block).
+    pub count: u32,
+    /// A GUID of 36 `0` characters in every known document (meaning not known).
+    pub zero_guid: WideString,
+}
+
 /// A sub-asset manifest: asset identity, type, module versions, dependencies and segments.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SubAssetManifest {
@@ -414,13 +436,16 @@ pub struct SubAssetManifest {
     /// Assets this one depends on.
     pub dependencies: Vec<Dependency>,
     /// A counter (meaning not known): the first of the two words that follow the dependency
-    /// list (`0` in every known 2707 document, where the second word carries the value the
-    /// old format stored here alone).
+    /// list. It is `0` or `1` in every known 2707 document; `1` selects the extended block
+    /// ([`Self::extended`]).
     pub counter: u32,
-    /// The second word that follows the dependency list in the 2707 grammar (the value the
-    /// old format stored here alone; meaning not known). The 2707 grammar always stores it
-    /// (`None` is written as a zero); the old grammar never does, and the reader produces
-    /// `None` for it.
+    /// The extended block, `Some` when the counter is `1` in the 2707 grammar (the block is
+    /// never stored in the old grammar). The writer stores it for any `Some` value.
+    pub extended: Option<SubAssetExtended>,
+    /// The second word that follows the counter (and the extended block) in the 2707 grammar
+    /// (the value the old format stored here alone; meaning not known). The 2707 grammar
+    /// always stores it (`None` is written as a zero); the old grammar never does, and the
+    /// reader produces `None` for it.
     pub counter2: Option<u32>,
     /// The segments, each stored in its own folder (see [`Segment::folder`]).
     pub segments: Vec<Segment>,
@@ -466,6 +491,26 @@ impl SubAssetManifest {
             });
         }
         let counter = r.u32()?;
+        // The 2707 grammar stores an extended block between the counter and the second word
+        // when, and only when, the counter is `1`.
+        let extended = if format_constant == FORMAT_CONSTANT_2707 && counter == 1 {
+            let zero = r.u32()?;
+            let guid_a = r.wide()?;
+            let guid_b = r.wide()?;
+            let flag = r.u32()?;
+            let count = r.u32()?;
+            let zero_guid = r.wide()?;
+            Some(SubAssetExtended {
+                zero,
+                guid_a,
+                guid_b,
+                flag,
+                count,
+                zero_guid,
+            })
+        } else {
+            None
+        };
         let counter2 = if format_constant == FORMAT_CONSTANT_2707 {
             Some(r.u32()?)
         } else {
@@ -493,6 +538,7 @@ impl SubAssetManifest {
             sub_type,
             dependencies,
             counter,
+            extended,
             counter2,
             segments,
         })
@@ -522,6 +568,14 @@ impl SubAssetManifest {
             put_u32(out, d.value);
         }
         put_u32(out, self.counter);
+        if let Some(e) = &self.extended {
+            put_u32(out, e.zero);
+            put_wide(out, &e.guid_a, SUB)?;
+            put_wide(out, &e.guid_b, SUB)?;
+            put_u32(out, e.flag);
+            put_u32(out, e.count);
+            put_wide(out, &e.zero_guid, SUB)?;
+        }
         if self.format_constant == FORMAT_CONSTANT_2707 {
             // The 2707 grammar always stores the second word; a missing value is stored as
             // a zero (no real document is known without one).
@@ -625,6 +679,7 @@ mod tests {
                 value: 3,
             }],
             counter: 3,
+            extended: None,
             counter2: None,
             segments: vec![Segment::design()],
         };
@@ -673,6 +728,7 @@ mod tests {
             sub_type: NarrowString::default(),
             dependencies: Vec::new(),
             counter: 0,
+            extended: None,
             counter2: Some(17),
             segments: vec![
                 Segment::design_2707(),
@@ -708,6 +764,66 @@ mod tests {
     }
 
     #[test]
+    fn sub_manifest_extended_block_round_trips() {
+        // The shape of the block in the two 2707 documents that store it (FlatPattern and
+        // Animation sub-asset manifests of GenericModel_saved.f3d).
+        let m = SubAssetManifest {
+            name: "Animation".into(),
+            asset_id: "035d3711-4b0e-4bc2-a8bc-950b4da0ea06".into(),
+            version_id: "cdeb6f57-b76e-441f-b188-0bc84bcdb2b0".into(),
+            asset_type: "AnimationAssetType".into(),
+            format_constant: FORMAT_CONSTANT_2707,
+            modules: ModuleVersions::default(),
+            base_asset_type: BASE_ASSET_TYPE.into(),
+            flag: 0,
+            sub_type: NarrowString::default(),
+            dependencies: Vec::new(),
+            counter: 1,
+            extended: Some(SubAssetExtended {
+                zero: 0,
+                guid_a: "035d3711-4b0e-4bc2-a8bc-950b4da0ea06".into(),
+                guid_b: "cdeb6f57-b76e-441f-b188-0bc84bcdb2b0".into(),
+                flag: 1,
+                count: 3,
+                zero_guid: "00000000-0000-0000-0000-000000000000".into(),
+            }),
+            counter2: Some(7),
+            segments: vec![
+                Segment::design_2707(),
+                Segment {
+                    index: 3,
+                    name: ACT_SEGMENT.into(),
+                    segment_type: "AnimationACTSegmentType".into(),
+                },
+            ],
+        };
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
+        // The block follows the counter word: counter `1`, the zero word, then the first
+        // GUID's length prefix (`36`).
+        let mut marker = Vec::new();
+        put_u32(&mut marker, 1);
+        put_u32(&mut marker, 0);
+        put_u32(&mut marker, 36);
+        assert_eq!(
+            bytes
+                .windows(12)
+                .filter(|w| *w == marker.as_slice())
+                .count(),
+            1
+        );
+        // The old grammar never stores the block, so a document in it carries none.
+        let mut old = m.clone();
+        old.format_constant = FORMAT_CONSTANT;
+        old.extended = None;
+        old.counter2 = None;
+        assert_eq!(
+            SubAssetManifest::parse(&old.to_vec().unwrap()).unwrap(),
+            old
+        );
+    }
+
+    #[test]
     fn unknown_format_constants_are_rejected() {
         let mut m = sample_manifest();
         m.format_constant = 15;
@@ -727,6 +843,7 @@ mod tests {
             sub_type: NarrowString::default(),
             dependencies: Vec::new(),
             counter: 1,
+            extended: None,
             counter2: None,
             segments: Vec::new(),
         };
@@ -735,6 +852,9 @@ mod tests {
             Err(F3dError::Invalid { .. })
         ));
         s.format_constant = FORMAT_CONSTANT_2707;
+        // A counter of `1` in the 2707 grammar selects the extended block, so the counter
+        // moves off it here.
+        s.counter = 0;
         s.counter2 = Some(2);
         assert!(SubAssetManifest::parse(&s.to_vec().unwrap()).is_ok());
     }
