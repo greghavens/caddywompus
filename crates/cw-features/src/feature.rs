@@ -333,7 +333,15 @@ pub struct Feature {
     pub(crate) timeline_slot: Option<usize>,
     pub(crate) visible: bool,
     pub(crate) suppressed: bool,
-    pub(crate) health: FeatureHealthState,
+    /// The compute health (finding 6): what the compute layer reports — Healthy, Warning
+    /// or Error. Suppression and rollback never overwrite it; the effective health state
+    /// ([`Feature::health_state`]) derives from it plus the suppression and rollback
+    /// flags, so a transition can never leave health stuck.
+    pub(crate) compute_health: FeatureHealthState,
+    /// Set by the owning component when the timeline marker hides this feature: the
+    /// marker sits at or before this feature's timeline node (§1.6). Maintained by
+    /// every transition that moves the marker or the timeline positions (finding 6).
+    pub(crate) rolled_back: bool,
     pub(crate) error_or_warning_message: String,
     pub(crate) entity_token: String,
     /// The feature's extent bindings: the start extent and the two side extents, stored
@@ -401,16 +409,29 @@ impl Feature {
         self.suppressed
     }
 
-    /// The compute health state.
+    /// The effective health state (finding 6): derived from the suppression and rollback
+    /// state plus the compute health. A suppressed feature reports
+    /// [`FeatureHealthState::SuppressedFeatureHealthState`]; a feature the timeline
+    /// marker hides reports [`FeatureHealthState::RolledBackFeatureHealthState`];
+    /// otherwise the compute layer's health. Suppressing and unsuppressing, and moving
+    /// and clearing the marker, all derive back — health never sticks.
     #[must_use]
     pub const fn health_state(&self) -> FeatureHealthState {
-        self.health
+        if self.suppressed {
+            FeatureHealthState::SuppressedFeatureHealthState
+        } else if self.rolled_back {
+            FeatureHealthState::RolledBackFeatureHealthState
+        } else {
+            self.compute_health
+        }
     }
 
     /// The message text when health is Warning or Error; otherwise the empty string.
+    /// The derived effective health decides (finding 6): a suppressed or rolled-back
+    /// feature carries no message even when its compute health was Warning or Error.
     #[must_use]
     pub fn error_or_warning_message(&self) -> &str {
-        if self.health.carries_message() {
+        if self.health_state().carries_message() {
             &self.error_or_warning_message
         } else {
             ""

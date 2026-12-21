@@ -230,7 +230,8 @@ impl Component {
             timeline_slot,
             visible: true,
             suppressed: false,
-            health: crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            compute_health: crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            rolled_back: false,
             error_or_warning_message: String::new(),
             // The token names this component's entity uniquely process-wide (finding
             // 2: a bare creation-sequence token collides across components).
@@ -245,6 +246,9 @@ impl Component {
             recompute_pending: false,
         }));
         self.next_creation_seq += 1;
+        // The new node sits at the marker while rolled back (finding 1), so the derived
+        // health region follows the insertion (finding 6).
+        self.refresh_rolled_back();
         id
     }
 
@@ -260,6 +264,7 @@ impl Component {
                 f.timeline_slot = Some(s + 1);
             }
         }
+        self.refresh_rolled_back();
     }
 
     /// Removes the timeline node at `slot` and shifts every feature whose timeline
@@ -283,6 +288,7 @@ impl Component {
         {
             self.marker = Some(m - 1);
         }
+        self.refresh_rolled_back();
     }
 
     /// Adds a non-feature timeline node (§1.2: the timeline also accommodates sketches
@@ -628,9 +634,12 @@ impl Component {
     }
 
     /// `Feature.isSuppressed` setter (§3.1): parametric only. Suppressing excludes the
-    /// feature from compute; the health state becomes `SuppressedFeatureHealthState` (3).
-    /// A failed request fails with code 3 (§24.7). The rollback gating of suppression is
-    /// not settled (`UNCERTAIN.md`); the model does not gate it.
+    /// feature from compute; the effective health state derives to
+    /// `SuppressedFeatureHealthState` (3) while suppressed and derives back to the
+    /// compute health when unsuppressed (finding 6: health never sticks — the flag is
+    /// the only state the transition writes). A failed request fails with code 3 (§24.7).
+    /// The rollback gating of suppression is not settled (`UNCERTAIN.md`); the model
+    /// does not gate it.
     pub fn set_suppressed(&mut self, id: FeatureId, suppressed: bool) -> Result<(), FeatureError> {
         let Some(f) = self.feature(id) else {
             return Err(FeatureError::InternalValidation(
@@ -645,9 +654,6 @@ impl Component {
         }
         if let Some(f) = self.feature_mut(id) {
             f.suppressed = suppressed;
-            if suppressed {
-                f.health = crate::feature::FeatureHealthState::SuppressedFeatureHealthState;
-            }
         }
         Ok(())
     }
@@ -660,6 +666,21 @@ impl Component {
     /// rollback: the marker is at the end).
     pub fn set_timeline_marker(&mut self, slot: Option<usize>) {
         self.marker = slot;
+        self.refresh_rolled_back();
+    }
+
+    /// Re-derives every feature's `rolled_back` flag from the current marker (finding
+    /// 6: the effective health state follows the marker). A feature whose timeline node
+    /// sits at or after the marker is in the rolled-back region; a direct feature (no
+    /// timeline node) never is. Called by every transition that moves the marker or the
+    /// timeline positions.
+    fn refresh_rolled_back(&mut self) {
+        for f in self.features.iter_mut().flatten() {
+            f.rolled_back = match (f.timeline_slot, self.marker) {
+                (Some(slot), Some(m)) => slot >= m,
+                _ => false,
+            };
+        }
     }
 
     /// `rollTo` for a feature: moves the marker so the feature is rolled back.
@@ -672,6 +693,7 @@ impl Component {
         match f.timeline_slot {
             Some(slot) => {
                 self.marker = Some(slot);
+                self.refresh_rolled_back();
                 Ok(())
             }
             None => Err(FeatureError::NotRolledBack),
@@ -748,6 +770,9 @@ impl Component {
             if let Some(f) = self.features[ib].as_mut() {
                 f.timeline_slot = Some(x);
             }
+            // The swap moves nodes across the marker, so the rolled-back region and the
+            // derived health follow (finding 6).
+            self.refresh_rolled_back();
         }
     }
 
@@ -1004,6 +1029,93 @@ mod tests {
             c.feature(f).unwrap().health_state(),
             crate::feature::FeatureHealthState::SuppressedFeatureHealthState
         );
+    }
+
+    #[test]
+    fn unsuppressing_restores_the_compute_health() {
+        // Finding 6: suppressing then unsuppressing a healthy feature leaves it healthy
+        // again — the old code stuck the suppressed health on the record.
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        c.set_suppressed(f, true).unwrap();
+        c.set_suppressed(f, false).unwrap();
+        assert!(!c.is_suppressed(f).unwrap());
+        assert_eq!(
+            c.feature(f).unwrap().health_state(),
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn moving_the_marker_produces_rolled_back_health() {
+        // Finding 6: the marker hides the nodes at and after it; those features report
+        // the rolled-back health and derive back when the marker moves or clears.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        let d = c.add_feature(FeatureClass::Extrude);
+        assert_eq!(
+            c.feature(a).unwrap().health_state(),
+            crate::feature::FeatureHealthState::HealthyFeatureHealthState
+        );
+        c.roll_to(b).unwrap();
+        use crate::feature::FeatureHealthState;
+        assert_eq!(
+            c.feature(a).unwrap().health_state(),
+            FeatureHealthState::HealthyFeatureHealthState
+        );
+        assert_eq!(
+            c.feature(b).unwrap().health_state(),
+            FeatureHealthState::RolledBackFeatureHealthState
+        );
+        assert_eq!(
+            c.feature(d).unwrap().health_state(),
+            FeatureHealthState::RolledBackFeatureHealthState
+        );
+        // Clearing the rollback derives every feature back to its compute health.
+        c.set_timeline_marker(None);
+        assert_eq!(
+            c.feature(b).unwrap().health_state(),
+            FeatureHealthState::HealthyFeatureHealthState
+        );
+        assert_eq!(
+            c.feature(d).unwrap().health_state(),
+            FeatureHealthState::HealthyFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn health_derivation_gates_the_message_and_the_marker_insertion() {
+        // Finding 6: the message follows the derived health — a Warning feature's
+        // message reports while live and goes away while suppressed or rolled back.
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        let g = c.add_feature(FeatureClass::Extrude);
+        {
+            let wf = c.feature_mut(f).unwrap();
+            wf.compute_health = crate::feature::FeatureHealthState::WarningFeatureHealthState;
+            wf.error_or_warning_message = "thin wall".to_owned();
+        }
+        assert_eq!(
+            c.feature(f).unwrap().error_or_warning_message(),
+            "thin wall"
+        );
+        c.set_suppressed(f, true).unwrap();
+        assert_eq!(c.feature(f).unwrap().error_or_warning_message(), "");
+        c.set_suppressed(f, false).unwrap();
+        assert_eq!(
+            c.feature(f).unwrap().error_or_warning_message(),
+            "thin wall"
+        );
+        // A feature created while the marker is active sits at the marker and reports
+        // the rolled-back health immediately (finding 1 insertion + finding 6 health).
+        c.roll_to(g).unwrap();
+        let h = c.add_feature(FeatureClass::Extrude);
+        assert_eq!(
+            c.feature(h).unwrap().health_state(),
+            crate::feature::FeatureHealthState::RolledBackFeatureHealthState
+        );
+        assert_eq!(c.feature(h).unwrap().error_or_warning_message(), "");
     }
 
     #[test]
