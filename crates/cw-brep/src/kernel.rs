@@ -2805,6 +2805,137 @@ fn vertex_at(verts: &mut Vec<(Point3, VertexId)>, topo: &mut Topology, p: Point3
     vid
 }
 
+/// §8 `createRuledSurface(sectionOne, sectionTwo)`: the ruled sheet between
+/// two wire bodies. The edges of the two wires are matched by index — pairs
+/// up to the smaller count, the surplus edges dropped (the matching rule is
+/// not recorded; pinned in `UNCERTAIN.md`) — and each matched pair becomes
+/// one bilinear face: the NURBS surface with the two section segments as
+/// control-point rows and the two rulings as the V-direction. The sheet is
+/// one open shell in one lump; the sections and the rulings are its boundary
+/// edges (merged across faces, like the boolean engine's rebuild).
+///
+/// The M1 engine takes straight section edges; any other curve type is an
+/// internal error (code 2), as are zero-length sections (pinned).
+pub fn ruled_surface(
+    section_one: &BRepBody,
+    section_two: &BRepBody,
+) -> Result<BRepBody, BRepError> {
+    let edges_one: Vec<Curve3D> = section_one
+        .edges()
+        .iter()
+        .filter_map(|&id| section_one.edge(id).map(|edge| edge.curve.clone()))
+        .collect();
+    let edges_two: Vec<Curve3D> = section_two
+        .edges()
+        .iter()
+        .filter_map(|&id| section_two.edge(id).map(|edge| edge.curve.clone()))
+        .collect();
+    if edges_one.is_empty() {
+        return Err(BRepError::validation("sectionOne"));
+    }
+    if edges_two.is_empty() {
+        return Err(BRepError::validation("sectionTwo"));
+    }
+    let pairs = edges_one.len().min(edges_two.len());
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo
+        .add_lump(body)
+        .map_err(|_| BRepError::internal("ruled lump"))?;
+    // A sheet is an open shell (§7.2).
+    let shell = topo
+        .add_shell(lump, false)
+        .map_err(|_| BRepError::internal("ruled shell"))?;
+    let mut verts: Vec<(Point3, VertexId)> = Vec::new();
+    // Identical segments across faces become one edge (the engine's merge).
+    let mut edge_map: HashMap<(u32, u32), EdgeId> = HashMap::new();
+    for i in 0..pairs {
+        let Curve3D::Line(one) = &edges_one[i] else {
+            return Err(BRepError::internal(
+                "ruled engine: the M1 section edges must be straight",
+            ));
+        };
+        let Curve3D::Line(two) = &edges_two[i] else {
+            return Err(BRepError::internal(
+                "ruled engine: the M1 section edges must be straight",
+            ));
+        };
+        let (a_start, a_end) =
+            curve_endpoints(&Curve3D::Line(*one)).map_err(|_| BRepError::internal("ruled ends"))?;
+        let (b_start, b_end) =
+            curve_endpoints(&Curve3D::Line(*two)).map_err(|_| BRepError::internal("ruled ends"))?;
+        if points_equal(a_start, a_end) || points_equal(b_start, b_end) {
+            return Err(BRepError::internal(
+                "ruled engine: the section edges must not be degenerate",
+            ));
+        }
+        // The bilinear patch: U runs along the first section, V along the
+        // ruling. U-major control points: [a_start, b_start, a_end, b_end].
+        let points = [a_start, b_start, a_end, b_end];
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let surface = cw_nurbs::NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &points,
+            &knots,
+            &knots,
+            &[],
+            cw_nurbs::NurbsSurfaceProperties::OPEN,
+            cw_nurbs::NurbsSurfaceProperties::OPEN,
+        )
+        .map_err(|_| BRepError::internal("ruled surface"))?;
+        let face = topo
+            .add_face(Surface::Nurbs(surface), shell)
+            .map_err(|_| BRepError::internal("ruled face"))?;
+        let loop_id = topo
+            .add_loop(face)
+            .map_err(|_| BRepError::internal("ruled loop"))?;
+        // The boundary walk: along the first section, across the end ruling,
+        // back along the second section, across the start ruling.
+        for (from, to) in [
+            (a_start, a_end),
+            (a_end, b_end),
+            (b_end, b_start),
+            (b_start, a_start),
+        ] {
+            let va = vertex_at(&mut verts, &mut topo, from);
+            let vb = vertex_at(&mut verts, &mut topo, to);
+            if va == vb {
+                // A zero-length step (coincident sections): the loop repeats
+                // the vertex, as in the engine's rebuild.
+                continue;
+            }
+            let (lo, hi) = (va.index().min(vb.index()), va.index().max(vb.index()));
+            match edge_map.get(&(lo, hi)) {
+                Some(&edge) => {
+                    let start = topo.edge(edge).expect("the edge exists").start;
+                    topo.add_coedge(edge, loop_id, start == va)
+                        .map_err(|_| BRepError::internal("ruled coedge"))?;
+                }
+                None => {
+                    let pa = topo.parts().vertices[va.index() as usize].point;
+                    let pb = topo.parts().vertices[vb.index() as usize].point;
+                    let curve = Curve3D::Line(
+                        Line3D::create(pa, pb)
+                            .map_err(|_| BRepError::internal("ruled engine: zero-length edge"))?,
+                    );
+                    let edge = topo
+                        .add_edge(curve, va, vb)
+                        .map_err(|_| BRepError::internal("ruled edge"))?;
+                    edge_map.insert((lo, hi), edge);
+                    topo.add_coedge(edge, loop_id, true)
+                        .map_err(|_| BRepError::internal("ruled coedge"))?;
+                }
+            }
+        }
+    }
+    let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
+    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 

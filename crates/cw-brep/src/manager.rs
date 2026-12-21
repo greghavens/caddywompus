@@ -524,6 +524,27 @@ impl TemporaryBRepManager {
         kernel::projected_body_outline(body, projection_plane, tolerance)
     }
 
+    /// `createRuledSurface(sectionOne, sectionTwo)` (§8): the ruled sheet
+    /// between two wire bodies. The wires' edges are matched by index — pairs
+    /// up to the smaller count, the surplus edges dropped (the matching rule
+    /// is not recorded; pinned in `UNCERTAIN.md`) — and each matched pair
+    /// becomes one bilinear face with the two sections and the two rulings as
+    /// its boundary. The sheet is one open shell.
+    ///
+    /// # Errors
+    /// A validation failure for `sectionOne`/"sectionTwo" (code 3) when a
+    /// section carries no edges. The M1 engine's rejections — a non-straight
+    /// section edge, a zero-length section — are internal errors (code 2);
+    /// the recorded behaviour for those operand classes is not known
+    /// (`UNCERTAIN.md`).
+    pub fn create_ruled_surface(
+        &self,
+        section_one: &BRepBody,
+        section_two: &BRepBody,
+    ) -> Result<BRepBody, BRepError> {
+        kernel::ruled_surface(section_one, section_two)
+    }
+
     /// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input
     /// wire bodies hold closed planar wires; nested wires alternate filled
     /// regions and holes, and a filled island inside a hole becomes another
@@ -2640,5 +2661,151 @@ mod tests {
         assert!(!approximation);
         assert!(outline.faces().is_empty());
         assert!(outline.edges().is_empty());
+    }
+
+    /// The §8 entry conditions of `createRuledSurface`: a section without
+    /// edges raises the code-3 validation failure for the matching parameter
+    /// (the crate's mapping of Fusion's null-wire check).
+    #[test]
+    fn create_ruled_surface_entry_conditions() {
+        let mgr = TemporaryBRepManager::get();
+        let seg =
+            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let one = mgr
+            .create_wire_from_curves(&[seg(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)
+            .expect("the wire builds")
+            .0;
+        let err = mgr
+            .create_ruled_surface(&BRepBody::new_empty(), &one)
+            .expect_err("an empty section raises 3");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `sectionOne`");
+        let err = mgr
+            .create_ruled_surface(&one, &BRepBody::new_empty())
+            .expect_err("an empty section raises 3");
+        assert_eq!(err.message(), "a validation failure for `sectionTwo`");
+    }
+
+    /// Two parallel segments give one bilinear face bounded by the two
+    /// sections and the two rulings: 1 face, 4 edges, 4 vertices.
+    #[test]
+    fn create_ruled_surface_parallel_segments() {
+        let mgr = TemporaryBRepManager::get();
+        let seg =
+            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let one = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let two = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let sheet = mgr
+            .create_ruled_surface(&one, &two)
+            .expect("the sheet builds");
+        assert_eq!(sheet.faces().len(), 1);
+        assert_eq!(sheet.edges().len(), 4);
+        assert_eq!(sheet.vertices().len(), 4);
+        let face = sheet.face(sheet.faces()[0]).expect("the face resolves");
+        assert!(matches!(face.surface, Surface::Nurbs(_)));
+        assert!(sheet.validate().is_empty());
+    }
+
+    /// A twisted pair (the second section raised in Z) keeps the same
+    /// topology: the bilinear patch is a hyperbolic paraboloid, still one
+    /// face.
+    #[test]
+    fn create_ruled_surface_twisted_segments() {
+        let mgr = TemporaryBRepManager::get();
+        let seg =
+            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let one = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let two = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let sheet = mgr
+            .create_ruled_surface(&one, &two)
+            .expect("the sheet builds");
+        assert_eq!(sheet.faces().len(), 1);
+        assert_eq!(sheet.edges().len(), 4);
+        assert_eq!(sheet.vertices().len(), 4);
+        assert!(sheet.validate().is_empty());
+    }
+
+    /// The matching rule for wires with different edge counts is not recorded
+    /// (§8): the crate matches by index up to the smaller count and drops
+    /// the surplus edges (`UNCERTAIN.md` entry 27).
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn create_ruled_surface_surplus_edges_are_dropped() {
+        let mgr = TemporaryBRepManager::get();
+        let seg =
+            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let one = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let two = mgr
+            .create_wire_from_curves(
+                &[
+                    seg(Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
+                    seg(Point3::new(2.0, 1.0, 0.0), Point3::new(3.0, 1.0, 0.0)),
+                ],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let sheet = mgr
+            .create_ruled_surface(&one, &two)
+            .expect("the sheet builds");
+        assert_eq!(sheet.faces().len(), 1);
+        assert!(sheet.validate().is_empty());
+    }
+
+    /// The M1 engine takes straight section edges: a curved section is an
+    /// internal error, code 2 (§8 records no behaviour for the operand class;
+    /// `UNCERTAIN.md` entry 27).
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn create_ruled_surface_rejects_curved_sections() {
+        let mgr = TemporaryBRepManager::get();
+        let seg =
+            |a: Point3, b: Point3| Curve3D::Line(Line3D::create(a, b).expect("a valid segment"));
+        let curved = circle_wire(1.0, Point3::ORIGIN);
+        let straight = mgr
+            .create_wire_from_curves(
+                &[seg(Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0))],
+                false,
+            )
+            .expect("the wire builds")
+            .0;
+        let err = mgr
+            .create_ruled_surface(&curved, &straight)
+            .expect_err("the curved section is refused");
+        assert_eq!(
+            err.code(),
+            crate::error::GenericErrorCode::InternalValidationError
+        );
+        assert!(err.message().contains("straight"), "got: {}", err.message());
     }
 }

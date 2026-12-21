@@ -188,6 +188,19 @@ Section references are to the B-Rep construction feature map (§ numbers).
      tests `boolean_engine_rejects_multiloop_faces` and
      `boolean_engine_rejects_coplanar_overlaps`.
 
+27. **`createRuledSurface` section matching and operand classes.** §8
+     records only the validation failures for `sectionOne`/`sectionTwo`;
+     the matching rule between wires with different edge counts is UNCERTAIN
+     there as well. The crate matches edges by index up to the smaller count
+     and drops the surplus edges; the M1 engine takes straight section edges
+     and refuses a curved section or a zero-length section with code-2
+     internal errors (`ruled engine: ...`). Each matched pair becomes one
+     bilinear NURBS face (the sections and the rulings as its boundary).
+     Compare: the fused sheet for a circle pair, a three-vs-two edge pair and
+     a degenerate section. Isolated in the kernel's ruled section; tests
+     `create_ruled_surface_surplus_edges_are_dropped` and
+     `create_ruled_surface_rejects_curved_sections`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;
