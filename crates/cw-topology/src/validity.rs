@@ -32,8 +32,8 @@
 //!   with a single co-edge reachable from its faces), `SHEET_NOT_CLOSED`.
 
 use cw_geom::{Curve3D, Surface};
-use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::Tolerance;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 
 use crate::entities::TopologyParts;
 use crate::error::{EntityKind, TopologyError};
@@ -657,31 +657,34 @@ fn check_faces(topo: &Topology) -> Vec<TopologyError> {
 }
 
 /// An edge used by co-edges in two different loops of the same face is
-/// outcome code 41 (a seam, same loop, is handled by the edge checks).
+/// outcome code 41 (a seam, same loop, is handled by the edge checks). One
+/// hashed pass per face: each edge is registered against the first loop that
+/// uses it, and a later loop using it again reports the repetition — no
+/// pairwise loop comparison (the review's amplification concern).
 fn check_repeated_edges(
     topo: &Topology,
     face_index: u32,
     loops: &[LoopId],
     problems: &mut Vec<TopologyError>,
 ) {
-    for (i, &first) in loops.iter().enumerate() {
-        for &second in &loops[i + 1..] {
-            let mut seen = Vec::new();
-            for &coedge in topo.loop_coedges(first) {
-                if let Some(c) = topo.coedge(coedge) {
-                    seen.push(c.edge);
+    use std::collections::HashMap;
+    let mut first_loop_of: HashMap<crate::ids::EdgeId, usize> = HashMap::new();
+    for (loop_position, &loop_id) in loops.iter().enumerate() {
+        for &coedge in topo.loop_coedges(loop_id) {
+            let Some(c) = topo.coedge(coedge) else {
+                continue; // dangling; reported by check_references
+            };
+            match first_loop_of.get(&c.edge) {
+                None => {
+                    first_loop_of.insert(c.edge, loop_position);
                 }
-            }
-            for &coedge in topo.loop_coedges(second) {
-                let Some(c) = topo.coedge(coedge) else {
-                    continue;
-                };
-                if seen.contains(&c.edge) {
+                Some(&first) if first != loop_position => {
                     problems.push(TopologyError::RepeatedEdgeOnFace {
                         face: face_index,
                         edge: c.edge.index(),
-                    });
+                    })
                 }
+                Some(_) => {} // the same loop uses it twice: a seam, not a repeat
             }
         }
     }
@@ -904,34 +907,29 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
 /// in another shell does not count towards the closure.
 #[must_use]
 pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
+    use std::collections::HashMap;
     let coedges = shell_coedges(topo, shell_index);
     if coedges.is_empty() {
         return false;
     }
-    let mut checked_edges: Vec<crate::ids::EdgeId> = Vec::new();
+    // One hashed incidence pass: count the co-edges of every edge inside the
+    // shell (the review's linear-search-per-edge concern), then require each
+    // to be used exactly twice. A partner living in another shell was already
+    // excluded by shell_coedges.
+    let mut uses: HashMap<crate::ids::EdgeId, usize> = HashMap::new();
     for &coedge in &coedges {
         let Some(c) = topo.coedge(coedge) else {
             continue;
         };
-        if checked_edges.contains(&c.edge) {
-            continue;
-        }
-        checked_edges.push(c.edge);
         // A collapsed trim (a degenerate pole edge) does not leave an open
         // boundary segment, so the shell can be closed without a second use
         // of the edge: degenerate edges are exempt from the two-use rule.
         if topo.edge(c.edge).is_some_and(|e| e.is_degenerate()) {
             continue;
         }
-        let inside = coedges
-            .iter()
-            .filter(|&&other| topo.coedge(other).is_some_and(|o| o.edge == c.edge))
-            .count();
-        if inside != 2 {
-            return false;
-        }
+        *uses.entry(c.edge).or_insert(0) += 1;
     }
-    true
+    uses.values().all(|&count| count == 2)
 }
 
 /// Whether the faces of the shell form one connected sheet: every face is

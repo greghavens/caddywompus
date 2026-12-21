@@ -637,7 +637,9 @@ fn overlapping_holes_are_reported() {
         edge_ids.push(e);
         prev = next;
     }
-    let closing = topo.add_edge(line(corners[3], corners[0]), prev, first).unwrap();
+    let closing = topo
+        .add_edge(line(corners[3], corners[0]), prev, first)
+        .unwrap();
     edge_ids.push(closing);
     for e in edge_ids {
         topo.add_coedge(e, outer, true).unwrap();
@@ -678,9 +680,7 @@ fn infinite_line_edge_is_rejected() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::EdgeGeometryMismatch {
-            index: e.index()
-        }]
+        vec![TopologyError::EdgeGeometryMismatch { index: e.index() }]
     );
     assert!(
         problems[0]
@@ -702,9 +702,7 @@ fn edge_endpoints_must_match_vertices() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::EdgeGeometryMismatch {
-            index: e.index()
-        }]
+        vec![TopologyError::EdgeGeometryMismatch { index: e.index() }]
     );
 }
 
@@ -748,5 +746,39 @@ fn open_edge_claiming_closure_is_rejected() {
             TopologyError::DegenerateEdgeOnRegularSurface { edge, .. } if *edge == e.index()
         )),
         "open edge with coincident vertices must be rejected: {problems:?}"
+    );
+}
+
+#[test]
+fn repeated_hierarchy_ids_do_not_amplify_face_reports() {
+    // review finding 15: traversal and validation must not amplify malformed
+    // hierarchy. A duplicated lump under the body (set through parts_mut) is
+    // a hierarchy problem, but the face-level checks run over the entity
+    // arena, so the shared-edge repetition of the face is reported exactly
+    // once — never once per path through the hierarchy.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let inner = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo.add_edge(unit_circle(), v, v).unwrap();
+    topo.add_coedge(e, outer, true).unwrap();
+    topo.add_coedge(e, inner, true).unwrap();
+    // duplicate the lump under the body
+    let parts = topo.parts_mut();
+    let body_idx = body.index() as usize;
+    parts.bodies[body_idx].lumps.push(lump);
+    drop(parts);
+    let problems = validity::check(&topo);
+    let repeated = problems
+        .iter()
+        .filter(|p| matches!(p, TopologyError::RepeatedEdgeOnFace { .. }))
+        .count();
+    assert_eq!(
+        repeated, 1,
+        "repeated hierarchy ids amplified the face report: {problems:?}"
     );
 }
