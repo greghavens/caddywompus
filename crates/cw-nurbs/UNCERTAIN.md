@@ -1,0 +1,92 @@
+# cw-nurbs: behaviour not yet confirmed against Fusion
+
+Each item below is a choice this crate made where Fusion's exact behaviour is not yet
+confirmed. Every choice lives in one named constant or function in `src/policy.rs` (or the
+place named), and each has a matching ignored test in `tests/uncertain.rs` that pins the
+current behaviour and says what to compare against Fusion. To confirm an item, run the
+described script in Fusion, update the code if needed and remove the `#[ignore]`.
+
+## Validation
+
+1. **Knot count must be exactly `N + degree + 1`.** Fusion documents "at least" that many;
+   more or fewer knots are rejected with `invalid argument knots`. Where:
+   `knot_count_accepted`. Test: `knot_count_must_be_exact`.
+2. **Knot multiplicity is at most `degree + 1`** (interior and ends); knots must never
+   decrease and the parameter range `[knots[degree], knots[N]]` must not be empty. Where:
+   `max_knot_multiplicity`, `basis::knot_vector_is_valid`. Test:
+   `knot_multiplicity_limit_is_degree_plus_one`.
+3. **Degree range 1 to 25**, and the degree must be below the control-point count
+   (`invalid argument degree`). Where: `MIN_DEGREE`, `MAX_DEGREE`. Test: `degree_range`.
+4. **Weights must be finite and strictly positive** (`invalid argument weights`). Where:
+   `weight_is_valid`. Test: `non_positive_weights_are_rejected`.
+5. **Non-finite control-point coordinates are rejected** (`invalid argument controlPoints`),
+   as are fewer than two control points. Test: `non_finite_control_points_are_rejected`.
+6. **Non-rational data**: `getData` returns empty weights for a non-rational curve; `set`
+   with `isRational = false` ignores the weights argument; a curve created with weights is
+   rational even when all weights are equal. Where:
+   `SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL`, `RATIONAL_MEANS_HAS_WEIGHTS`. Test:
+   `non_rational_get_data_and_set_weights`.
+
+## Periodic curves and surfaces
+
+7. **Periodic encoding is "wrapped"**: `N + degree + 1` knots, the last `degree` control
+   points repeat the first `degree`, the range is `[knots[degree], knots[N]]` and parameters
+   outside it wrap. Periodic input that does not wrap is accepted (the flag is kept). The
+   alternative Fusion might use is the unwrapped form with `N + 1` knots. Where:
+   `PERIODIC_REQUIRES_WRAPPED_POINTS` and the curve/surface documentation. Test:
+   `periodic_encoding_is_wrapped`.
+8. **Knot insertion, refinement, removal and degree elevation on a periodic curve or
+   direction give a non-periodic (closed) result** with the same range and shape.
+
+## Closure and properties
+
+9. **`isClosed` compares the end points with the global point tolerance** (`1e-10` cm), and a
+   periodic curve is always closed. The surface Closed property compares the boundary iso
+   curves at `2 · count + 1` samples with the same tolerance. Where: `closure_tolerance`.
+   Test: `is_closed_uses_the_global_point_tolerance`.
+10. **Surface properties**: on input only the four defined bits are allowed and Open and
+    Closed may not both be set; Periodic makes the direction periodic, the other flags are
+    descriptive. On output exactly one of Open, Closed, Periodic is reported, plus Rational
+    when the surface has weights. An invalid `propertiesU` is reported as
+    `invalid argument PropertiesV` (Fusion's message catalogue has no `PropertiesU`). Where:
+    `properties_input_valid`, `output_properties`, `PROPERTIES_U_ERROR_NAME`. Test:
+    `surface_properties`.
+11. **Surface control points are U-major** (`i * countV + j`: all V for the first U, then the
+    next U). Where: `surface_point_index`. Test: `surface_control_points_are_u_major`.
+
+## Editing
+
+12. **`merge`**: both curves are clamped and brought to the higher degree; the second
+    curve's knots are shifted so its first knot is the first curve's last knot; all control
+    points are kept, giving a junction knot of multiplicity `degree + 1`, which is then
+    removed as many times as possible (up to `degree + 1`) within `1e-10` cm. Ends that are
+    apart are not moved, so the result jumps at the junction. Where:
+    `merge_removal_tolerance`, `merge_max_junction_removals`. Test:
+    `merge_keeps_gap_and_removes_junction_knots`.
+13. **Evaluation at an interior knot of multiplicity `degree + 1`** (a jump) uses the piece to
+    the right. Where: `basis::find_span`. Test:
+    `interior_knot_of_full_multiplicity_evaluates_from_the_right`.
+14. **`extract`**: a reversed or empty range on a non-periodic curve fails with
+    `invalid argument endParam`; parameters outside the range (beyond the evaluator slack)
+    fail with `startParam` / `endParam`; on a periodic curve both wrap and an end at or before
+    the start runs through the seam. The result is clamped and keeps the original parameter
+    values. Where: `EXTRACT_REVERSED_RANGE_FAILS`. Test: `extract_rules`.
+15. **`reverse` keeps the parameter range**: knot `k` becomes `start + end − k`. Where:
+    `reversed_knot`. Test: `reverse_keeps_the_parameter_range`.
+
+## Conversions
+
+16. **Arcs, circles and ellipses** convert to rational quadratics with one segment per started
+    quarter turn, interior knots of multiplicity 2 over `[0, 1]`, and middle weights
+    `cos(Δθ / 2)`. Where: `CONIC_KNOTS_NORMALISED`, `convert::elliptical_arc`. Test:
+    `conic_conversion_layout`.
+17. **Polylines** convert to degree-1 curves parameterised by vertex index. Where:
+    `polyline_knot`. Test: `polyline_conversion_uses_vertex_index`.
+
+## Projection
+
+18. **Points off the curve or surface** get the parameter of the closest point found by a
+    sampled search refined by Newton iteration; at exact ties (for example the centre of a
+    circle) any of the equally close points may be returned. Where:
+    `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
+    `off_geometry_projection`.
