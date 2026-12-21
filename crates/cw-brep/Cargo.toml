@@ -1,0 +1,15 @@
+[package]
+name = "cw-brep"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cw-math = { path = "../cw-math" }
+cw-geom = { path = "../cw-geom" }
+cw-nurbs = { path = "../cw-nurbs" }
+cw-topology = { path = "../cw-topology" }
+cw-units = { path = "../cw-units" }
+cw-expr = { path = "../cw-expr" }
+
+[lints]
+workspace = true
