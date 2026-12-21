@@ -92,7 +92,7 @@ fn self_reference_and_cycles() {
         other => panic!("{other:?}"),
     }
     // Nothing changed.
-    assert_eq!(t.get(a).unwrap().expression(), "10");
+    assert_eq!(t.get(a).unwrap().expression(), "10 mm");
     close(t.value(b).unwrap(), 1.1);
     // In a batch, the error names the parameter on the cycle, not one downstream of it.
     let d = t.add("d", "1", "mm", "").unwrap();
@@ -268,8 +268,19 @@ fn recompute_all_matches_incremental() {
 #[test]
 fn add_from_internal_value() {
     let mut t = table();
+    // The value is written in the unit with 7 decimals, trailing zeros hidden, whatever the
+    // display precision: 5 cm is 1.9685039 in (so the stored value is rounded).
     let a = t.add_value("a", 5.0, "in", "").unwrap();
-    close(t.value(a).unwrap(), 5.0);
+    assert_eq!(t.get(a).unwrap().expression(), "1.9685039 in");
+    close(t.value(a).unwrap(), 1.9685039 * 2.54);
+    let b = t.add_value("b", 2.54, "in", "").unwrap();
+    assert_eq!(t.get(b).unwrap().expression(), "1 in");
+    // A unitless value is written with 17 significant digits.
+    let n = t.add_value("n", 0.1, "", "").unwrap();
+    assert_eq!(t.get(n).unwrap().expression(), "0.10000000000000001");
+    assert_eq!(t.value(n).unwrap(), 0.1);
+    let r = t.add_value("r", 2.5, "1/s", "").unwrap();
+    assert_eq!(t.get(r).unwrap().expression(), "2.5 / s");
     let d = t
         .add_value("ang", core::f64::consts::PI, "deg", "")
         .unwrap();
