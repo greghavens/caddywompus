@@ -10,13 +10,17 @@
 #![warn(missing_docs)]
 
 pub mod basis;
+pub mod curve;
+mod curve_eval;
+pub mod eval;
 pub mod error;
 pub mod point;
 pub mod policy;
 pub mod properties;
-#[allow(dead_code)]
 pub(crate) mod spline;
 
+pub use curve::{NurbsCurve, NurbsCurve2, NurbsCurve3, NurbsCurveData};
 pub use error::NurbsError;
+pub use eval::MAX_DERIVATIVE_ORDER;
 pub use point::{ControlPoint, Homogeneous};
 pub use properties::NurbsSurfaceProperties;
