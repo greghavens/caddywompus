@@ -32,6 +32,7 @@
 
 use cw_geom::{Curve3D, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::Tolerance;
 
 use crate::entities::TopologyParts;
 use crate::error::{EntityKind, TopologyError};
@@ -383,9 +384,54 @@ fn check_edges(topo: &Topology) -> Vec<TopologyError> {
         }
         if edge.is_degenerate() {
             check_degenerate(topo, edge_index as u32, coedges, &mut problems);
+        } else {
+            check_edge_curve(topo, edge_index as u32, edge, &mut problems);
         }
     }
     problems
+}
+
+/// The edge's curve must be valid bounded edge geometry — arc, circle,
+/// ellipse, elliptical arc, line or NURBS, not an infinite line or a polyline
+/// — and its parameter-range ends must agree with the end vertices' points
+/// under the global point tolerance (outcome code 37, checked at
+/// body-definition time). A closed curve must carry the same vertex at both
+/// ends; that follows from the agreement check, since a closed curve's range
+/// ends coincide. Degenerate (pole) edges are exempt and handled by
+/// [`check_degenerate`]: their curve is a stand-in with no trimmed geometry.
+fn check_edge_curve(
+    topo: &Topology,
+    index: u32,
+    edge: &crate::entities::Edge,
+    problems: &mut Vec<TopologyError>,
+) {
+    if matches!(edge.curve, Curve3D::InfiniteLine(_) | Curve3D::Polyline(_)) {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+        return;
+    }
+    let Some(start_v) = topo.vertex(edge.start) else {
+        return; // dangling vertex; reported by check_references
+    };
+    let Some(end_v) = topo.vertex(edge.end) else {
+        return;
+    };
+    let range = edge.curve.parameter_range();
+    if !range.is_bounded() {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+        return;
+    }
+    let Ok(low) = edge.curve.point_at(range.start) else {
+        return; // unevaluable curve; structural checks cannot judge it
+    };
+    let Ok(high) = edge.curve.point_at(range.end) else {
+        return;
+    };
+    let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
+    if low.distance_squared_to(start_v.point) > tol_sq
+        || high.distance_squared_to(end_v.point) > tol_sq
+    {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+    }
 }
 
 /// The two co-edges of a manifold edge: seam rules when they share a loop,

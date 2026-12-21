@@ -150,6 +150,19 @@ pub enum TopologyError {
         /// Raw index of the owning face.
         face: u32,
     },
+    /// An edge whose curve is not valid bounded edge geometry, or whose curve
+    /// ends disagree with the end vertices. Valid curve types are arc,
+    /// circle, ellipse, elliptical arc, line and NURBS — not an infinite line
+    /// or a polyline; a closed curve must carry the same vertex at both ends;
+    /// and the curve's parameter-range ends must agree with the vertex points
+    /// under the global point tolerance. Checked at body-definition time,
+    /// outcome code 37. Degenerate (pole) edges are exempt: their curve is a
+    /// stand-in with no trimmed geometry (pole validity is governed by the
+    /// surface singularity rules).
+    EdgeGeometryMismatch {
+        /// Raw index of the edge.
+        index: u32,
+    },
     /// An inner loop of a planar face that is not strictly inside the outer
     /// loop (a vertex outside it, or a crossing or touching segment). The
     /// nearest kernel identifier is `UNZIP_OUTSIDE_FACE`.
@@ -218,6 +231,9 @@ impl TopologyError {
             Self::FaceWithoutLoops { .. } => Some("outcome code 33: a face without loops"),
             Self::LoopWithoutEdges { .. } => Some("outcome code 43: a loop without edges"),
             Self::RepeatedEdgeOnFace { .. } => Some("outcome code 41: repeated edges on a face"),
+            Self::EdgeGeometryMismatch { .. } => {
+                Some("outcome code 37: edge curve disagrees with its vertices")
+            }
             Self::MissingReference { .. }
             | Self::DegenerateEdgeOnRegularSurface { .. }
             | Self::BodyHasNoGeometry { .. }
@@ -277,6 +293,9 @@ impl fmt::Display for TopologyError {
                     f,
                     "degenerate edge {edge} on the regular surface of face {face}"
                 )
+            }
+            Self::EdgeGeometryMismatch { index } => {
+                write!(f, "edge {index}: curve geometry disagrees with its end vertices")
             }
             Self::InnerLoopOutsideOuter { inner, outer } => {
                 write!(f, "inner loop {inner} is not inside outer loop {outer}")

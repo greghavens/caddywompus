@@ -8,6 +8,7 @@
 //! a body carries its lumps (`BRepBody`).
 
 use cw_geom::{Curve3D, Surface};
+use cw_math::eval::CurveEvaluator;
 use cw_math::Point3;
 
 use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId};
@@ -36,14 +37,21 @@ pub struct Edge {
 }
 
 impl Edge {
-    /// True for a closed edge (a full circle or ellipse): the same vertex at
-    /// both ends and a full-circle or full-ellipse curve.
+    /// True for a closed edge: the same vertex at both ends and a closed
+    /// bounded curve — periodic (a full circle, ellipse or closed spline) or
+    /// with parameter-range ends agreeing under the global point tolerance.
+    /// Closure is determined from the curve itself, so a closed NURBS edge
+    /// with one shared endpoint is closed, not a collapsed pole.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.start == self.end && matches!(self.curve, Curve3D::Circle(_) | Curve3D::Ellipse(_))
+        self.start == self.end && self.curve.is_closed()
     }
 
-    /// True for a zero-length edge (a pole, e.g. the apex "edge" of a cone).
+    /// True for a zero-length edge (a pole, e.g. the apex "edge" of a cone):
+    /// the same vertex at both ends and a curve that is not closed. The
+    /// curve is a stand-in — the geometry factories reject coincident points
+    /// — and pole validity is governed by the surface singularity rules, not
+    /// by curve-versus-vertex agreement (outcome code 37 skips poles).
     #[must_use]
     pub fn is_degenerate(&self) -> bool {
         self.start == self.end && !self.is_closed()

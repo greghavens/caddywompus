@@ -5,7 +5,7 @@
 mod common;
 
 use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
-use cw_geom::{Circle3D, Curve3D};
+use cw_geom::{Circle3D, Curve3D, InfiniteLine3D};
 use cw_topology::{
     CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
     TopologyError, TopologyParts, VertexId, validity,
@@ -660,5 +660,93 @@ fn overlapping_holes_are_reported() {
             first: hole_a.index(),
             second: hole_b.index(),
         }]
+    );
+}
+
+#[test]
+fn infinite_line_edge_is_rejected() {
+    // an infinite line is unbounded curve geometry: valid edge curves are
+    // arc, circle, ellipse, elliptical arc, line and NURBS (the body
+    // definition rejects InfiniteLine3D), so the edge fails agreement
+    let mut topo = Topology::new();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let infinite = Curve3D::InfiniteLine(
+        InfiniteLine3D::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)).unwrap(),
+    );
+    let e = topo.add_edge(infinite, v0, v1).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::EdgeGeometryMismatch {
+            index: e.index()
+        }]
+    );
+    assert!(
+        problems[0]
+            .spec_identifier()
+            .is_some_and(|id| id.contains("37"))
+    );
+}
+
+#[test]
+fn edge_endpoints_must_match_vertices() {
+    // the curve runs from (0,0,0) to (2,0,0): the high end disagrees with v1,
+    // so the edge fails the curve-versus-vertex agreement check (outcome 37)
+    let mut topo = Topology::new();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::EdgeGeometryMismatch {
+            index: e.index()
+        }]
+    );
+}
+
+#[test]
+fn closed_circle_edge_is_accepted() {
+    // a full circle carries the same vertex at both ends: a closed edge, not
+    // a collapsed pole, and the curve agrees with the vertex
+    let mut topo = Topology::new();
+    let hv = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    topo.add_edge(unit_circle(), hv, hv).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| matches!(p, TopologyError::EdgeGeometryMismatch { .. })),
+        "closed circle edge must be accepted: {problems:?}"
+    );
+}
+
+#[test]
+fn open_edge_claiming_closure_is_rejected() {
+    // start == end with an open curve: a collapsed-pole claim. The agreement
+    // check skips degenerate edges (their curve is a stand-in), so the
+    // rejection comes from the singularity rule — a plane carries no
+    // singularity, so the edge is degenerate on a regular surface.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let w0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let e = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), w0, w0)
+        .unwrap();
+    topo.add_coedge(e, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.iter().any(|p| matches!(
+            p,
+            TopologyError::DegenerateEdgeOnRegularSurface { edge, .. } if *edge == e.index()
+        )),
+        "open edge with coincident vertices must be rejected: {problems:?}"
     );
 }
