@@ -69,7 +69,7 @@ pub fn weld_vertices(topo: &Topology, tolerance: f64) -> Topology {
     for (index, vertex) in parts.vertices.iter().enumerate() {
         let mut group = index as u32;
         for (earlier, &keep) in group_of.iter().enumerate() {
-            if parts.vertices[earlier as usize]
+            if parts.vertices[earlier]
                 .point
                 .is_equal_to_by_tolerance(vertex.point, tolerance)
             {

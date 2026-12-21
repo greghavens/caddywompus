@@ -302,6 +302,7 @@ fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
 /// existence, single occurrence and agreement with its reverse reference;
 /// every existing child at this level must also name an existing parent that
 /// lists it (the orphan direction).
+#[allow(clippy::too_many_arguments)] // one call site per hierarchy level
 fn check_level<I: Copy>(
     problems: &mut Vec<TopologyError>,
     parent_kind: EntityKind,
