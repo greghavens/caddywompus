@@ -12,6 +12,7 @@
 //! does not model yet.
 
 use crate::rigid::RigidBody;
+use crate::system::VcssError;
 
 /// Which bodies a constraint touches (the `geom1`/`geom2` of a `VCSConHandle`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +221,12 @@ impl Constraint2D {
 
     /// Evaluate the residual rows given a pose function. `pose(body)` returns `(x, y, angle,
     /// radius)`.
+    ///
+    /// Unchecked fast path: `row_offset` must not overflow `rows()` and the pose closure
+    /// must answer every body index in [`Self::bodies`] (the contract insertion validation
+    /// and deletion remapping enforce). Public callers that cannot guarantee that should
+    /// use [`Self::try_residuals`], which reports violations as [`VcssError::InvalidHandle`]
+    /// instead of panicking.
     pub fn residuals<F>(&self, row_offset: usize, pose: F, out: &mut Vec<f64>)
     where
         F: Fn(usize) -> (f64, f64, f64, f64),
@@ -392,6 +399,39 @@ impl Constraint2D {
             }
         }
     }
+
+    /// P1: the safe public evaluator — the same rows as [`Self::residuals`], but an
+    /// invalid operand index (the pose closure answers `None`) or a `row_offset` whose
+    /// end overflows is reported as [`VcssError::InvalidHandle`] instead of panicking
+    /// on slice indexing / resize. Valid input produces exactly the unchecked rows.
+    pub fn try_residuals<F>(
+        &self,
+        row_offset: usize,
+        pose: F,
+        out: &mut Vec<f64>,
+    ) -> Result<(), VcssError>
+    where
+        F: Fn(usize) -> Option<(f64, f64, f64, f64)>,
+    {
+        // Reject an offset that cannot address this constraint's rows before resizing.
+        row_offset
+            .checked_add(self.rows())
+            .ok_or(VcssError::InvalidHandle)?;
+        // Pre-validate every body index the evaluation will pass to the pose closure:
+        // `bodies()` covers the geom pair plus the per-variant body fields, which is
+        // exactly the set `residuals` dereferences.
+        for &b in &self.bodies() {
+            if pose(b).is_none() {
+                return Err(VcssError::InvalidHandle);
+            }
+        }
+        // The wrap is total: the indices it will be called with are the pre-validated
+        // ones; the NaN sentinel only keeps a future variant that grows a new body
+        // reference off the silent-wrong-number path (NaN poisons the residual scan).
+        let pose_total = |i: usize| pose(i).unwrap_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
+        self.residuals(row_offset, pose_total, out);
+        Ok(())
+    }
 }
 
 /// Convenience: build the pose closure over a body slice with radii.
@@ -399,6 +439,19 @@ pub fn pose_fn(bodies: &[RigidBody], radii: &[f64]) -> impl Fn(usize) -> (f64, f
     move |i: usize| {
         let b = &bodies[i];
         (b.x, b.y, b.angle, radii.get(i).copied().unwrap_or(0.0))
+    }
+}
+
+/// P1: the safe companion to [`pose_fn`] — the closure answers `None` for an index
+/// outside `bodies` instead of panicking on slice indexing. Feed it to
+/// [`Constraint2D::try_residuals`].
+pub fn pose_fn_checked(
+    bodies: &[RigidBody],
+    radii: &[f64],
+) -> impl Fn(usize) -> Option<(f64, f64, f64, f64)> {
+    move |i: usize| {
+        let b = bodies.get(i)?;
+        Some((b.x, b.y, b.angle, radii.get(i).copied().unwrap_or(0.0)))
     }
 }
 
@@ -614,5 +667,149 @@ mod tests {
         let mut out = Vec::new();
         m.residuals(0, pose_fn(&bs, &radii()), &mut out);
         assert!(out.iter().all(|r| r.is_nan()));
+    }
+
+    // P1: the safe public evaluator reports invalid indices/offsets instead of panicking.
+
+    #[test]
+    fn try_residuals_rejects_out_of_range_operand() {
+        let bs = bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(5),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut out = vec![7.0];
+        let err = c
+            .try_residuals(0, pose_fn_checked(&bs, &radii()), &mut out)
+            .unwrap_err();
+        assert_eq!(err, VcssError::InvalidHandle);
+        // The failed evaluation leaves `out` untouched.
+        assert_eq!(out, vec![7.0]);
+    }
+
+    #[test]
+    fn try_residuals_rejects_out_of_range_explicit_body() {
+        // DistPtLn carries its body indices in explicit fields, not the geom pair.
+        let bs = bodies();
+        let c = Constraint2D::DistPtLn {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            point: Local::pt(0.0, 0.0),
+            point_body: 7,
+            line1: Local::pt(0.0, 0.0),
+            line1_body: 0,
+            line2: Local::pt(1.0, 0.0),
+            line2_body: 1,
+            value: 1.0,
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            c.try_residuals(0, pose_fn_checked(&bs, &radii()), &mut out)
+                .unwrap_err(),
+            VcssError::InvalidHandle
+        );
+    }
+
+    #[test]
+    fn try_residuals_rejects_overflowing_row_offset() {
+        let bs = bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut out = Vec::new();
+        // usize::MAX with one row, and one below it with two rows, both overflow.
+        assert_eq!(
+            c.try_residuals(usize::MAX, pose_fn_checked(&bs, &radii()), &mut out)
+                .unwrap_err(),
+            VcssError::InvalidHandle
+        );
+        let m = Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        };
+        assert_eq!(
+            m.try_residuals(usize::MAX - 1, pose_fn_checked(&bs, &radii()), &mut out)
+                .unwrap_err(),
+            VcssError::InvalidHandle
+        );
+    }
+
+    #[test]
+    fn try_residuals_matches_unchecked_on_valid_input() {
+        let bs = bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut unchecked = vec![9.0, 9.0, 9.0];
+        c.residuals(1, pose_fn(&bs, &radii()), &mut unchecked);
+        let mut checked = vec![9.0, 9.0, 9.0];
+        c.try_residuals(1, pose_fn_checked(&bs, &radii()), &mut checked)
+            .unwrap();
+        assert_eq!(checked, unchecked);
+        // (0,0) to (3,4) is exactly the constraint value: the residual row is 0.
+        assert_eq!(checked[1], 0.0);
+    }
+
+    #[test]
+    fn try_residuals_missing_operand_still_poisons_rows() {
+        // The F6 NaN path survives the safe evaluator: a missing operand is a valid
+        // (poisoned) evaluation, not an invalid index.
+        let bs = bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: None,
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let mut out = Vec::new();
+        c.try_residuals(0, pose_fn_checked(&bs, &radii()), &mut out)
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is_nan());
+    }
+
+    #[test]
+    fn pose_fn_checked_bounds_the_index() {
+        let bs = bodies();
+        let rs = radii();
+        let pose = pose_fn_checked(&bs, &rs);
+        assert!(pose(0).is_some());
+        assert!(pose(1).is_some());
+        assert!(pose(2).is_none());
+        assert_eq!(pose(1).unwrap(), (3.0, 4.0, 0.0, 2.0));
     }
 }
