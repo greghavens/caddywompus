@@ -1,0 +1,169 @@
+//! Active numerical regressions for the NURBS intersection paths (Sol re-review findings 1, 3
+//! and 6): the confirmed misses must stay found.
+
+use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_math::{Point3, Vector3};
+use cw_nurbs::{NurbsCurve3, NurbsSurface, NurbsSurfaceProperties};
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// The planar patch `S(u, v) = (u, v, 0)` with parameter domain `[0, size]²` and degree-(1,1)
+/// control points scaled so the geometry is the square `[0, size]²`.
+fn planar_patch(size: f64) -> Surface {
+    let s = size;
+    // U-major: (0,0), (0,s), then (s,0), (s,s).
+    let cps = [p3(0.0, 0.0, 0.0), p3(0.0, s, 0.0), p3(s, 0.0, 0.0), p3(s, s, 0.0)];
+    let knots = [0.0, 0.0, size, size];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    Surface::Nurbs(surf)
+}
+
+/// Finding 1: a vertical line through `(0, 0.5, 0)` meets the unit patch at its `u = 0`
+/// boundary. One cross-product residual is `−u` (a sign change at the boundary), the reversed
+/// line direction turns it into `u` (every sample nonnegative). Both directions must report
+/// the boundary hit.
+#[test]
+fn vertical_line_boundary_hit_both_directions() {
+    let surf = planar_patch(1.0);
+    for (start, end) in [
+        (p3(0.0, 0.5, -1.0), p3(0.0, 0.5, 1.0)),
+        (p3(0.0, 0.5, 1.0), p3(0.0, 0.5, -1.0)),
+    ] {
+        let line = Line3D::create(start, end).unwrap();
+        let hits = line.intersect_with_surface(&surf);
+        assert_eq!(hits.len(), 1, "dir {start:?}->{end:?}: {hits:?}");
+        assert!(hits.as_slice()[0].distance_to(p3(0.0, 0.5, 0.0)) < 1e-12, "{hits:?}");
+    }
+}
+
+/// Finding 1: `S(u, v) = (u, v, (u − 0.51)(u − 0.52))` cut by the X-directed line at
+/// `y = 0.5, z = 0`. Both roots lie between the adjacent grid samples `0.5` and `0.53125`,
+/// where the residual dips to `−2.5e-5` and back without a sampled sign change.
+#[test]
+fn dipped_patch_two_interior_hits() {
+    // Degree-2 Bernstein z values: z(0) = 0.2652, z(0.5) = 0.0002, z(1) = 0.2352.
+    let z = [0.2652_f64, -0.2498, 0.2352];
+    let mut cps = Vec::new();
+    for (i, &u) in [0.0_f64, 0.5, 1.0].iter().enumerate() {
+        for &v in [0.0_f64, 1.0].iter() {
+            cps.push(p3(u, v, z[i]));
+        }
+    }
+    let knots_u = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let knots_v = [0.0, 0.0, 1.0, 1.0];
+    let surf = NurbsSurface::create(
+        2,
+        1,
+        3,
+        2,
+        &cps,
+        &knots_u,
+        &knots_v,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(-0.1, 0.5, 0.0), p3(1.1, 0.5, 0.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let mut xs: Vec<f64> = hits.as_slice().iter().map(|p| p.x).collect();
+    xs.sort_by(f64::total_cmp);
+    assert!((xs[0] - 0.51).abs() < 1e-9, "{hits:?}");
+    assert!((xs[1] - 0.52).abs() < 1e-9, "{hits:?}");
+    for p in hits.as_slice() {
+        assert!((p.y - 0.5).abs() < 1e-9 && p.z.abs() < 1e-9, "{p:?}");
+    }
+}
+
+/// Finding 3: a segment from the origin to `(1e-5, 0, 0)` crosses the degree-one curve from
+/// `(5e-6, −1e-6, 0)` to `(5e-6, 1e-6, 0)`. The homogeneous cross-product coefficients have
+/// magnitude `1e-11`, but the curve is `1e-6` cm off the line, not on it: one crossing.
+#[test]
+fn short_segment_crosses_small_curve() {
+    let curve = NurbsCurve3::create_non_rational(
+        &[p3(5e-6, -1e-6, 0.0), p3(5e-6, 1e-6, 0.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.0, 0.0, 0.0), p3(1e-5, 0.0, 0.0)).unwrap();
+    let hits = line.intersect_with_curve(&Curve3D::Nurbs(curve));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits.as_slice()[0].distance_to(p3(5e-6, 0.0, 0.0)) < 1e-12, "{hits:?}");
+}
+
+/// Finding 3: the degree-one curve from `z = −1` to `z = 1` with both weights `1e-12` is the
+/// same line segment as with weights `1`; the plane `z = 0` crosses it once. The homogeneous
+/// residual scales with the weight, the Cartesian distance does not.
+#[test]
+fn tiny_weight_curve_meets_plane() {
+    let plane = Plane::create(p3(0.0, 0.0, 0.0), Vector3::Z).unwrap();
+    for weights in [&[1e-12_f64, 1e-12][..], &[1.0, 1.0][..]] {
+        let curve = NurbsCurve3::create_rational(
+            &[p3(0.0, 0.0, -1.0), p3(0.0, 0.0, 1.0)],
+            1,
+            &[0.0, 0.0, 1.0, 1.0],
+            weights,
+            false,
+        )
+        .unwrap();
+        let hits = plane.intersect_with_curve(&Curve3D::Nurbs(curve));
+        assert_eq!(hits.len(), 1, "weights {weights:?}: {hits:?}");
+        assert!(hits.as_slice()[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12, "{hits:?}");
+    }
+}
+
+/// Finding 6: the unit patch reparameterised over `[0, 1e-8]²` (same geometry, knot span
+/// scaled) gives contour segments whose cross products are around `1e-19`, below an absolute
+/// `1e-15` segment cutoff. An ordinary interior hit must survive.
+#[test]
+fn tiny_parameter_patch_interior_hit() {
+    // Same control points as the unit patch; the knot span carries the reparameterisation.
+    let cps = [p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let knots = [0.0, 0.0, 1e-8, 1e-8];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12, "{hits:?}");
+}
+
+/// Finding 6 guard: a distant line origin must not lose a true hit. The acceptance residual
+/// is a subtraction of squared lengths at `1e12` scale, where rounding can swamp a real
+/// miss; the unit-direction cross product must keep accepting exact hits.
+#[test]
+fn distant_origin_line_hit() {
+    let surf = planar_patch(1.0);
+    let line = Line3D::create(p3(0.5, 0.5, 1e6), p3(0.5, 0.5, -1e6)).unwrap();
+    let hits = line.intersect_with_surface(&surf);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9, "{hits:?}");
+}

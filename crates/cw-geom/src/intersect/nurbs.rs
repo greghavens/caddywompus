@@ -11,12 +11,17 @@
 //! points ([`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING)).
 //!
 //! A line and a NURBS surface are intersected by contouring the two independent components of
-//! `(S − o) × d` on a grid over the parameter range: marching squares gives the zero contour
+//! `(S − o) × d` over the parameter domain: adaptive knot-span subdivision bounds each
+//! component by the hull of its residual coefficients (the residual is a convex combination of
+//! them, so the hull contains it), marching squares on the quiet leaves gives the zero contour
 //! of each component, their crossings seed a 2×2 Newton iteration on the cross-product system,
-//! and a converged point is accepted when it lies on the line. A contained line makes the
-//! Jacobian singular everywhere along it, so every seed is rejected and nothing is reported,
-//! matching [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a
-//! tangency is singular at its contact point and is not reported (UNCERTAIN item 41).
+//! and the four parameter-domain boundary edges are scanned with the unit line direction, so a
+//! boundary root is found in either line orientation. A converged point is accepted when its
+//! perpendicular residual with the unit direction is within [`INTERSECTION_TOLERANCE`]. A
+//! contained line makes the Jacobian singular everywhere along it, so every seed is rejected
+//! and nothing is reported, matching
+//! [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a tangency is
+//! singular at its contact point and is not reported (UNCERTAIN items 23 and 24).
 
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Interval, Point2, Point3, Vector3};
@@ -105,12 +110,14 @@ fn bernstein_derivative(v: &[f64]) -> Vec<f64> {
 pub(crate) fn line_nurbs_curve(line: &LineRef, c: &NurbsCurve3, cands: &mut Cands) {
     let (o, d) = (line.origin, line.dir);
     let dd = d.length_squared();
+    // The unit direction turns the cross-product residual into the Cartesian distance to the
+    // line, which is independent of the segment length and of the weight scale.
+    let dhat = d / dd.sqrt();
     for (_, _, poly) in bezier_pieces(c) {
         // Bernstein coefficients of each component of (C − o) × d, weights included: a linear
         // functional of the homogeneous polygon, so the coefficients are the functional
-        // applied to the control points.
+        // applied to the control points. These drive the root isolation below.
         let mut comps: Vec<Vec<f64>> = Vec::with_capacity(3);
-        let mut on_line = true;
         for comp in 0..3 {
             let v: Vec<f64> = poly
                 .iter()
@@ -123,10 +130,24 @@ pub(crate) fn line_nurbs_curve(line: &LineRef, c: &NurbsCurve3, cands: &mut Cand
                     }
                 })
                 .collect();
-            if v.iter().any(|&x| x.abs() > TOL) {
-                on_line = false;
-            }
             comps.push(v);
+        }
+        // Overlap is classified in Cartesian distance: the weights are positive, so the piece
+        // lies in the convex hull of its dehomogenised control points, and the distance to the
+        // line is a convex combination of the control-point distances. A weight that is not
+        // positive and finite gives no such hull, so the piece is not an overlap.
+        let mut on_line = true;
+        for h in poly.iter() {
+            let w = h[3];
+            if !(w > 0.0) || !w.is_finite() {
+                on_line = false;
+                break;
+            }
+            let p = Point3::new(h[0] / w, h[1] / w, h[2] / w);
+            if (p - o).cross(dhat).length() > TOL {
+                on_line = false;
+                break;
+            }
         }
         // A piece on the line is an overlap and contributes no candidates of its own (its
         // roots would be degenerate anyway).
@@ -167,13 +188,32 @@ pub(crate) fn plane_nurbs_curve(plane: &Plane, c: &NurbsCurve3) -> PointHits {
     for (lo, hi, poly) in bezier_pieces(c) {
         // The plane residual times the weight: `n·(C − o)·W` is a polynomial of the piece
         // whose Bernstein coefficients are the functional applied to the control points.
+        // These drive the root isolation below.
         let v: Vec<f64> = poly
             .iter()
             .map(|h| {
                 n.x * (h[0] - o.x * h[3]) + n.y * (h[1] - o.y * h[3]) + n.z * (h[2] - o.z * h[3])
             })
             .collect();
-        if v.iter().all(|&x| x.abs() <= TOL) {
+        // Overlap is classified in Cartesian distance: the weights are positive, so the piece
+        // lies in the convex hull of its dehomogenised control points, and the plane residual
+        // (the unit normal dotted with the offset) is a convex combination of the
+        // control-point residuals. A weight that is not positive and finite gives no such
+        // hull, so the piece is not an overlap.
+        let mut on_plane = true;
+        for h in poly.iter() {
+            let w = h[3];
+            if !(w > 0.0) || !w.is_finite() {
+                on_plane = false;
+                break;
+            }
+            let p = Point3::new(h[0] / w, h[1] / w, h[2] / w);
+            if (n.dot(p - o)).abs() > TOL {
+                on_plane = false;
+                break;
+            }
+        }
+        if on_plane {
             // The piece lies in the plane: an overlap reports nothing.
             continue;
         }
@@ -277,11 +317,15 @@ fn contour_segments(grid: &[f64], us: &[f64], vs: &[f64]) -> Vec<(Point2, Point2
 }
 
 /// The crossing of the segments `a0a1` and `b0b1` (endpoints included), if any.
+///
+/// The parallelism test is relative to the segment scales: the denominator is the area of the
+/// parallelogram spanned by the two directions, so comparing it with the product of the
+/// directions' lengths keeps a crossing visible however the parameter domain is rescaled.
 fn seg_intersect(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> Option<Point2> {
     let r = a1 - a0;
     let s = b1 - b0;
     let den = r.cross(s);
-    if den.abs() < 1e-15 {
+    if den.abs() <= 1e-15 * r.length() * s.length() {
         return None;
     }
     let q = b0 - a0;
@@ -334,10 +378,13 @@ fn newton_on_line(
         uv = next;
     }
     let dd = surface.evaluate(uv, 1).ok()?;
+    // The perpendicular residual is computed directly with the unit line direction: subtracting
+    // the squared projection from the squared length can round a nonzero residual to zero (or a
+    // zero residual away) when the line origin is far from the surface.
+    let dhat = d / d.length();
     let w = dd.point - o;
-    let along = w.dot(d);
-    let off2 = w.length_squared() - along * along / d.length_squared();
-    if off2 <= TOL * TOL {
+    let perp = w - dhat * w.dot(dhat);
+    if perp.length() <= TOL {
         Some(dd.point)
     } else {
         None
