@@ -13,7 +13,8 @@
 //!   case-sensitive match in collection order. An unknown or empty name returns `None`
 //!   **without** an error; a broken entry met before a match returns code 2.
 //! - `copyTo(target)` takes the header-only template, loops `i < count()` **re-reading
-//!   `count()` each pass** (the target's list may grow during the loop).
+//!   `count()` each pass** (the target's list may grow during the loop) and forwards the
+//!   indexed lookup's actual result — an item failure propagates (finding 8).
 //!
 //! Signed-int collections (LoftSections, LoftCenterLineOrRails) pass negative indices
 //! through: a negative index is out of range → code 3, like any other miss.
@@ -165,17 +166,19 @@ impl<'a> TypedCollection<'a> {
 
 /// The `copyTo` loop (§1.2): `copyTo(target)` takes the header-only template and loops
 /// `i < count()` **re-reading `count()` each pass**, because copying a feature may append
-/// to the target (linked features), which the loop must keep up with. `push` appends one
-/// live feature id to the target; it returns `false` when the target refused the append.
-/// The loop fabricates the source feature ids as `FeatureId(owner, i)` — `owner` is the
-/// source component whose arena the indices name (finding 2: handles are owner-qualified).
-pub fn copy_to<F>(
-    owner: crate::component::ComponentId,
+/// to the target (linked features), which the loop must keep up with. `item` is the
+/// collection's indexed lookup — the loop forwards its actual result to `push` (finding
+/// 8: a collection holding feature ID 7 copies ID 7, never an index-fabricated id), and
+/// an item failure propagates instead of being swallowed. `push` appends one feature id
+/// to the target; it returns `false` when the target refused the append.
+pub fn copy_to<F, G>(
     count: F,
+    mut item: G,
     mut push: impl FnMut(FeatureId) -> bool,
-) -> usize
+) -> Result<usize, FeatureError>
 where
     F: Fn() -> usize,
+    G: FnMut(usize) -> Result<FeatureId, FeatureError>,
 {
     let mut copied = 0;
     let mut i = 0;
@@ -184,13 +187,14 @@ where
         if i >= n {
             break;
         }
-        if !push(crate::feature::FeatureId(owner, i as u32)) {
+        let id = item(i)?;
+        if !push(id) {
             break;
         }
         i += 1;
         copied += 1;
     }
-    copied
+    Ok(copied)
 }
 
 #[cfg(test)]
@@ -293,8 +297,8 @@ mod tests {
         let pushed = Cell::new(0);
         let n = Cell::new(2);
         let copied = copy_to(
-            ComponentId::NULL,
             || n.get(),
+            |i| Ok(FeatureId(ComponentId::NULL, i as u32)),
             |_id| {
                 pushed.set(pushed.get() + 1);
                 if pushed.get() == 2 {
@@ -302,8 +306,57 @@ mod tests {
                 }
                 true
             },
-        );
+        )
+        .unwrap();
         assert_eq!(copied, 5);
         assert_eq!(pushed.get(), 5);
+    }
+
+    #[test]
+    fn copy_to_forwards_actual_ids_not_indices() {
+        // Finding 8: a one-element collection holding feature ID 7 forwards ID 7 — the
+        // old helper fabricated ID 0 from the collection index. The destination sees the
+        // actual id.
+        let slots = [None, Some(FeatureId(ComponentId::NULL, 7))];
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
+        let mut received = Vec::new();
+        let copied = copy_to(
+            || coll.count(),
+            |i| {
+                coll.item(i)
+                    .and_then(|id| id.ok_or(FeatureError::EmptySlot))
+            },
+            |id| {
+                received.push(id);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(received, vec![FeatureId(ComponentId::NULL, 7)]);
+    }
+
+    #[test]
+    fn copy_to_propagates_the_item_failure() {
+        // Finding 8: the loop forwards item()'s failure instead of swallowing it — the
+        // entries before the failure were pushed, then the loop stops with the error.
+        let mut received = Vec::new();
+        let err = copy_to(
+            || 3,
+            |i| match i {
+                2 => Err(FeatureError::EmptySlot),
+                i => Ok(FeatureId(ComponentId::NULL, i as u32)),
+            },
+            |id| {
+                received.push(id);
+                true
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(received.len(), 2);
     }
 }
