@@ -237,6 +237,21 @@ pub const INTERSECTION_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// return points. Current choice: nothing is reported for the overlapping part.
 pub const OVERLAP_REPORTS_NOTHING: bool = true;
 
+/// Axial extent (cm) of the cap plane that bounds a parabolic or hyperbolic cone section: the
+/// cap sits this far from the section's vertex, along the cone axis on the side the branch
+/// opens towards. Current choice: 1e4 cm (100 m).
+pub const CONE_SECTION_CAP_EXTENT: f64 = 1e4;
+
+/// Knot range of the rational quadratic NURBS form of a parabolic or hyperbolic cone section.
+/// Current choice: `[0, 1]`.
+pub const CONE_SECTION_KNOT_RANGE: (f64, f64) = (0.0, 1.0);
+
+/// Start-to-end direction of a parabolic or hyperbolic cone section: the travel chord from
+/// the start point to the end point has a non-negative dot with `n_plane × N_cone` (the
+/// plane normal cross the cone axis); the two ends are swapped when it is negative.
+/// Current choice: yes.
+pub const CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS: bool = true;
+
 // ----- point helper trait -----
 
 /// Minimal point operations the validation helpers need, for both dimensions.

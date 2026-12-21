@@ -4,8 +4,12 @@ use std::f64::consts::{PI, TAU};
 
 use cw_math::eval::CurveEvaluator;
 use cw_math::{Point3, Tolerance, Vector3};
+use cw_nurbs::NurbsCurve3;
 
-use crate::conventions::{INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE};
+use crate::conventions::{
+    CONE_SECTION_CAP_EXTENT, CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS,
+    CONE_SECTION_KNOT_RANGE, INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
+};
 use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, InfiniteLine3D, Line3D};
 use crate::error::GeomError;
 use crate::intersect::hits::{PointHits, SurfaceHits, SurfaceIntersection};
@@ -234,8 +238,64 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
         return Ok(out);
     }
     if gamma.abs() <= r + rel {
-        // Parabola or hyperbola: not an analytic curve of this crate.
-        return Err(GeomError::RequiresNurbs);
+        // Parabola or hyperbola: one branch of the section, an exact rational quadratic. The
+        // cone is unbounded from its apex, so the branch is capped by a plane perpendicular
+        // to the axis, `CONE_SECTION_CAP_EXTENT` beyond the branch vertex on the side the
+        // branch opens towards.
+        if gamma.abs() >= r && d * gamma < 0.0 {
+            // A parabola on the missing nappe.
+            return Ok(out);
+        }
+        let u_v = if d > 0.0 { phi } else { phi + PI };
+        let mu_at = |u: f64| d / (r * (u - phi).cos() + gamma);
+        let shoulder = apex + gen_at(u_v) * mu_at(u_v);
+        let mu_cut = mu_at(u_v) + CONE_SECTION_CAP_EXTENT;
+        let psi = ((d / mu_cut - gamma) / r).clamp(-1.0, 1.0).acos();
+        let point_at = |u: f64| apex + gen_at(u) * mu_at(u);
+        // The start point follows the direction convention: the chord from start to end has
+        // a non-negative dot with `nm × axis` (see `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`;
+        // the sign survives the map to world space, which has a positive determinant).
+        let (u0, u1) = {
+            let (a, b) = (point_at(u_v - psi), point_at(u_v + psi));
+            let follows = (b - a).dot(nm.cross(Vector3::Z)) >= 0.0;
+            if follows == CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS {
+                (u_v - psi, u_v + psi)
+            } else {
+                (u_v + psi, u_v - psi)
+            }
+        };
+        let (p0, p2) = (point_at(u0), point_at(u1));
+        // The end tangents meet at the middle control point: T(u) = mu'(u)·g(u) + mu(u)·g'(u)
+        // with mu'(u) = mu(u)^2·r·sin(u − phi)/d.
+        let tangent_at = |u: f64| {
+            let mu = mu_at(u);
+            let (s, c) = u.sin_cos();
+            mu * mu * r * (u - phi).sin() / d * gen_at(u) + mu * tau * Vector3::new(-s, c, 0.0)
+        };
+        let (t0, t1) = (tangent_at(u0), tangent_at(u1));
+        let mid = (p0 + p2) * 0.5;
+        let den = t0.cross(t1).dot(nm);
+        let p1 = if den.abs() > CONE_RELATIVE_TOLERANCE * t0.length() * t1.length() {
+            p0 + t0 * ((p2 - p0).cross(t1).dot(nm) / den)
+        } else {
+            // Numerically parallel end tangents (degenerate only): the parabolic placement,
+            // which gives the weight one.
+            shoulder * 2.0 - mid
+        };
+        // The shoulder point (the section vertex, by symmetry) pins the middle weight:
+        // w = |S − M| / |P1 − S|.
+        let w = (shoulder - mid).length() / (p1 - shoulder).length();
+        let (k0, k1) = CONE_SECTION_KNOT_RANGE;
+        let to_world = |p: Vector3| f.world_point(unmap(p));
+        let curve = NurbsCurve3::create_rational(
+            &[to_world(p0), to_world(p1), to_world(p2)],
+            2,
+            &[k0, k0, k0, k1, k1, k1],
+            &[1.0, w, 1.0],
+            false,
+        )?;
+        out.push(SurfaceIntersection::Curve(Curve3D::Nurbs(curve)));
+        return Ok(out);
     }
     if (gamma > 0.0) != (d > 0.0) {
         // The closed section lies on the missing nappe.
@@ -339,9 +399,11 @@ impl Plane {
     /// - Cylinders: a circle or ellipse, or for a plane parallel to the axis zero, one
     ///   (tangent) or two lines along the axis.
     /// - Cones: a circle or ellipse for a closed section on the cone's nappe (nothing when the
-    ///   section lies beyond the apex), and the apex point or one or two lines along the
-    ///   generators for a plane through the apex. Parabolic and hyperbolic sections fail with
-    ///   [`GeomError::RequiresNurbs`].
+    ///   section lies beyond the apex), one branch of a rational quadratic NURBS curve for a
+    ///   parabolic or hyperbolic section (capped
+    ///   [`CONE_SECTION_CAP_EXTENT`](crate::conventions::CONE_SECTION_CAP_EXTENT) beyond the
+    ///   branch vertex), and the apex point or one or two lines along the generators for a
+    ///   plane through the apex.
     /// - Torus: up to two circles for a plane perpendicular to the axis or containing it
     ///   (outer or `+` side first); other sections fail with [`GeomError::RequiresNurbs`].
     ///
