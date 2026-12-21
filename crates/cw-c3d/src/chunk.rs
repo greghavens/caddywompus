@@ -16,6 +16,33 @@ use crate::{
     inflate_bound,
 };
 
+/// The chunk size a section splits into under its id's rule.
+///
+/// `blob/*` sections split into [`crate::BLOB_SUBCHUNK`] pieces, `segment/*/records` into
+/// [`crate::RECORD_GROUP`] pieces, and every other section is one chunk (no split).
+#[must_use]
+pub fn split_step(id: &str) -> usize {
+    if id.starts_with("blob/") {
+        BLOB_SUBCHUNK
+    } else if id.starts_with("segment/") && id.ends_with("/records") {
+        RECORD_GROUP
+    } else {
+        usize::MAX
+    }
+}
+
+/// Per-chunk codec choice for caller-supplied chunks
+/// (see [`crate::Container::set_section_chunks`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChunkCodec {
+    /// Default policy: stored below [`crate::STORED_MAX`] bytes, zstd at
+    /// [`crate::ZSTD_LEVEL`] above.
+    #[default]
+    Default,
+    /// Force the chunk to be stored uncompressed regardless of size.
+    Stored,
+}
+
 /// The chunk pieces `data` splits into under the rule for section `id`.
 ///
 /// Empty content yields no chunks; a section with no chunks has empty content.
@@ -24,14 +51,7 @@ pub fn split_section<'a>(id: &str, data: &'a [u8]) -> Vec<&'a [u8]> {
     if data.is_empty() {
         return Vec::new();
     }
-    let step = if id.starts_with("blob/") {
-        BLOB_SUBCHUNK
-    } else if id.starts_with("segment/") && id.ends_with("/records") {
-        RECORD_GROUP
-    } else {
-        usize::MAX
-    };
-    data.chunks(step).collect()
+    data.chunks(split_step(id)).collect()
 }
 
 /// Compress one chunk with the default policy: stored when smaller than
