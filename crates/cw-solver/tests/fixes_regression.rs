@@ -10,7 +10,7 @@
 use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
 use cw_solver::rigid::{DofMode, RigidBody};
 use cw_solver::tol::VcsMathTol;
-use cw_solver::{ConStatus, SketchConstraintSolver, SolvePhase, VcssSystem};
+use cw_solver::{ConStatus, SketchConstraintSolver, SolvePhase, VCSInterface, VcssSystem};
 
 fn dist(value: f64) -> Constraint2D {
     Constraint2D::DistPtPt {
@@ -394,6 +394,41 @@ fn f9_min_movement_begin_record_carries_the_six_inputs() {
         "excludedBodies=1",
         "checkRedundancy=true",
         "disturbedConH=none",
+        "disturbTol=0.0002",
+        "needRestore=false",
+    ] {
+        assert!(t[0].contains(key), "missing {key} in {}", t[0]);
+    }
+}
+
+/// F9/P-F9: the assembly bridge forwards the equal-constraint variant too (it used
+/// to forward only the ordinary variant, so the "both entries" coverage exercised
+/// one). The six inputs carry through to the equal entry's begin record, with a
+/// nonempty disturbed-constraint handle and restore=false — the shape the ordinary
+/// test never exercised.
+#[test]
+fn f9_bridge_forwards_the_equal_variant_with_the_six_inputs() {
+    let mut bridge = VCSInterface::make();
+    {
+        let sys = bridge.vcs_system_mut().unwrap();
+        sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        sys.add_constraint(dist(5.0)).unwrap();
+        sys.activate_transcripting(true);
+    }
+    assert!(bridge.min_movement_solve_for_equal_cons_with(&[0], &[1], true, &[0], 0.0002, false));
+    let t = bridge.vcs_system().unwrap().transcript();
+    assert_eq!(t.len(), 1);
+    assert!(
+        t[0].starts_with("minMovementSolveForEqualCons("),
+        "{}",
+        t[0]
+    );
+    for key in [
+        "newConH=0",
+        "excludedBodies=1",
+        "checkRedundancy=true",
+        "disturbedConH=0",
         "disturbTol=0.0002",
         "needRestore=false",
     ] {

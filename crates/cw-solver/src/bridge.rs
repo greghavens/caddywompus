@@ -182,10 +182,19 @@ impl SketchConstraintSolver {
         &self.transitions
     }
 
-    /// `errorCode`: 0 on success, non-zero after a failed solve.
+    /// `errorCode`: 0 on success, non-zero after a failed solve. The numeric protocol
+    /// view; the typed class is [`SketchConstraintSolver::error`].
     #[must_use]
     pub fn error_code(&self) -> i32 {
         self.error_code.as_i32()
+    }
+
+    /// The typed failure class of the last recorded error (P-F8: the bridge exposed
+    /// only the numeric view; the crate's error classes are observable through this
+    /// accessor — the numeric code stays the protocol-facing one).
+    #[must_use]
+    pub fn error(&self) -> SolveErrorCode {
+        self.error_code
     }
 
     /// `errorMessage`: the failure text (empty on success).
@@ -482,6 +491,33 @@ impl VCSInterface {
         match self.system.as_mut() {
             None => false,
             Some(s) => s.min_movement_solve_with(
+                new_cons,
+                excluded_bodies,
+                check_redundancy,
+                disturbed_cons,
+                disturbance_tolerance,
+                restore,
+            ),
+        }
+    }
+
+    /// `minMovementSolveForEqualCons`: the equal-constraint replay entry, forwarding
+    /// the verified inputs (P-F9: the bridge used to forward only the ordinary variant,
+    /// so the test claiming both entries exercised one). The slot's own return is true
+    /// without checking solve status; false only when the system is null.
+    #[allow(clippy::too_many_arguments)]
+    pub fn min_movement_solve_for_equal_cons_with(
+        &mut self,
+        new_cons: &[usize],
+        excluded_bodies: &[usize],
+        check_redundancy: bool,
+        disturbed_cons: &[usize],
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> bool {
+        match self.system.as_mut() {
+            None => false,
+            Some(s) => s.min_movement_solve_for_equal_cons_with(
                 new_cons,
                 excluded_bodies,
                 check_redundancy,
