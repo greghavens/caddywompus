@@ -542,12 +542,12 @@ fn check_faces(topo: &Topology) -> Vec<TopologyError> {
                 )
             });
             // A seam loop (one edge used twice in the loop, the periodic-surface
-            // seam model) is never a simple planar polygon, so the simplicity,
-            // containment and winding rules do not apply to it. A seam on a
-            // planar face is already reported by the edge checks (a plane is
-            // not periodic in U), so skipping the geometry check loses nothing.
-            let has_seam = face.loops.iter().any(|&l| loop_has_seam(topo, l));
-            if !has_repeats && !has_seam {
+            // seam model) is never a simple planar polygon: its projected
+            // boundary revisits the seam, so the simplicity rules do not apply
+            // to it. The seam is still reported by the edge checks (a plane is
+            // not periodic in U), and the projection self-intersection is
+            // reported too — both are true of the stored topology.
+            if !has_repeats {
                 check_planar_loops(topo, plane, &face.loops, &mut problems);
             }
         }
