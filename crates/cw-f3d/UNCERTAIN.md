@@ -27,8 +27,9 @@ what to compare against Fusion.
 4. **Which thumbnail the document reports.** `F3dDocument::preview` applies the application's
    own patterns for the small preview. The desktop shell uses different patterns (both are
    available through `F3dDocument::preview_member`), and which size it asks for is not known;
-   only `small.png` occurs in the samples. Isolated in `document::DEFAULT_PREVIEW`; test
-   `default_preview_rule`.
+   every sub-asset with a preview holds both `small.png` (256 x 256) and `big.png`
+   (1024 x 1024), the one sub-asset without previews holds neither. Isolated in
+   `document::DEFAULT_PREVIEW`; test `default_preview_rule`.
 5. **Properties of a new document.** Saved documents hold either the empty JSON object `{}`
    (212 samples) or no JSON at all (9, including the oldest). New documents get `{}`. Reading
    and rewriting keep whichever form is stored. Isolated in
@@ -67,3 +68,8 @@ what to compare against Fusion.
     stream. A nonzero count is read into `MetaHeader::uuids` and written back unchanged, with
     no consistency rule. Whether Fusion ever writes such a list and what the UUIDs mean is not
     known. Isolated in `MetaStream::parse` and `MetaHeader::uuids`; test `meta_2707_uuid_list`.
+14. **The compression cut-off of the 2707 grammar.** The corpus stores its members of 2 and
+    4 bytes uncompressed and zstd-compresses everything from 60 bytes up; no member is
+    between 5 and 59 bytes uncompressed, so the cut-off between Stored and zstd is only
+    established to lie in that range. Members above [`cw_zip::STORED_MAX_SIZE`] are written
+    with zstd. Isolated in `F3dDocument::method_2707`; test `compression_cutoff_2707`.

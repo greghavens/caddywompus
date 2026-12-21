@@ -12,7 +12,9 @@ use cw_zip::{
     DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order, method_for_size,
 };
 
-use crate::blob::{BODY_PREFIX, BlobKind, BlobName, PROTEIN_PREFIX, PERSIST_MEMBERS_PHYSMAT, parse_body};
+use crate::blob::{
+    BODY_PREFIX, BlobKind, BlobName, PERSIST_MEMBERS_PHYSMAT, PROTEIN_PREFIX, parse_body,
+};
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
@@ -924,8 +926,10 @@ impl<'a> F3dDocument<'a> {
 
     /// The compression method the 2707 grammar writes a member of `size` uncompressed bytes
     /// with: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
-    /// everything above. No member of any 2707 sample is Deflated.
-    const fn method_2707(size: u64) -> Method {
+    /// everything above. No member of any 2707 sample is Deflated. The corpus has no member
+    /// between 5 and 59 bytes uncompressed, so the cut-off above the stored size is not
+    /// established (see item 14 of `UNCERTAIN.md`).
+    pub const fn method_2707(size: u64) -> Method {
         if size <= cw_zip::STORED_MAX_SIZE {
             Method::Stored
         } else {

@@ -11,7 +11,8 @@ use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{ComponentReference, default_properties_json, reference_json};
 use cw_f3d::schema::{APPLICATION_MODULES, CORE_MODULES};
-use cw_f3d::{Manifest, NarrowString, WideString};
+use cw_f3d::{F3dDocument, Manifest, NarrowString, WideString};
+use cw_zip::Method;
 
 /// Compare: open in Fusion a document whose application add-in is unavailable (and one with a
 /// type from another module, for example a CAM type deriving from a core type) and inspect
@@ -185,4 +186,18 @@ fn meta_2707_uuid_list() {
         )])
     );
     assert_eq!(p.header.reserved_c, 0);
+}
+
+/// Compare: a document Fusion saves with members of 5 through 59 bytes uncompressed and the
+/// compression method of those members. The corpus has none: Stored is confirmed for members
+/// of 2 and 4 bytes and zstd for 60 bytes and more, so the cut-off in between is not
+/// established; every member above the stored size is written with zstd.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn compression_cutoff_2707() {
+    assert_eq!(cw_zip::STORED_MAX_SIZE, 4);
+    assert_eq!(F3dDocument::method_2707(4), Method::Stored);
+    assert_eq!(F3dDocument::method_2707(5), Method::Zstd);
+    assert_eq!(F3dDocument::method_2707(59), Method::Zstd);
+    assert_eq!(F3dDocument::method_2707(60), Method::Zstd);
 }
