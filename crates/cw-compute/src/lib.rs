@@ -517,40 +517,27 @@ impl Compute {
         params: &[f64],
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
-        // Validate before dispatch: the GPU path indexes knots unchecked, so a malformed knot
-        // count or batch shape must never reach a kernel.
-        if dst.len() != params.len() {
-            return Err(ComputeError::InvalidInput(
-                "find_spans: dst must hold one span per parameter",
-            ));
-        }
-        let knot_count = n.checked_add(degree).ok_or(ComputeError::InvalidInput(
-            "find_spans: knot index arithmetic overflowed",
-        ))?;
-        if n <= degree || knots.len() <= knot_count {
-            return Err(ComputeError::InvalidInput(
-                "find_spans: knot vector must hold n + degree + 1 knots",
-            ));
-        }
+        validate_find_spans(degree, knots, n, params, dst)?;
         let selected = backend::select(target)?;
-        match selected.backend {
-            Backend::Cpu => {
-                cpu::find_spans(degree, knots, n, params, dst);
-                Ok(())
-            }
-            _ => {
-                #[cfg(any(feature = "cuda", feature = "wgpu"))]
-                {
-                    let client = client_of(&selected)?;
-                    gpu::find_spans(&client, degree, knots, n, params, dst)
-                }
-                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
-                {
-                    let _ = selected;
-                    unreachable!("GPU backends are not compiled in")
-                }
-            }
-        }
+        dispatch_find_spans(&selected, degree, knots, n, params, dst)
+    }
+
+    /// Batch NURBS knot-span lookup on an already selected backend: one
+    /// [`select`](crate::select) per batch instead of one per kernel call (with GPU
+    /// auto-selection every selection probes the devices again).
+    ///
+    /// # Errors
+    /// As [`find_spans`](Self::find_spans).
+    pub fn find_spans_selected(
+        selected: &Selected,
+        degree: usize,
+        knots: &[f64],
+        n: usize,
+        params: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        validate_find_spans(degree, knots, n, params, dst)?;
+        dispatch_find_spans(selected, degree, knots, n, params, dst)
     }
 
     /// Batch NURBS basis functions and derivatives. `spans[i]` is the knot span of
@@ -574,71 +561,168 @@ impl Compute {
         order: usize,
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
-        // Validate before dispatch: the GPU path indexes knots unchecked, so every span must
-        // be a finite integer whose window the kernel reads stay inside `knots`.
-        if spans.len() != params.len() {
-            return Err(ComputeError::InvalidInput(
-                "basis_derivatives: spans and params lengths differ",
-            ));
-        }
-        if degree > cpu::MAX_BASIS_DEGREE {
-            return Err(ComputeError::InvalidInput(
-                "basis_derivatives: degree above the supported maximum",
-            ));
-        }
-        let row = (order + 1)
-            .checked_mul(degree + 1)
-            .ok_or(ComputeError::InvalidInput(
-                "basis_derivatives: row size arithmetic overflowed",
-            ))?;
-        let expected = params
-            .len()
-            .checked_mul(row)
-            .ok_or(ComputeError::InvalidInput(
-                "basis_derivatives: dst size arithmetic overflowed",
-            ))?;
-        if dst.len() != expected {
-            return Err(ComputeError::InvalidInput(
-                "basis_derivatives: dst must hold (order + 1) * (degree + 1) cells per element",
-            ));
-        }
-        for &s in spans {
-            if !s.is_finite() || s.fract() != 0.0 {
-                return Err(ComputeError::InvalidInput(
-                    "basis_derivatives: spans must be finite integers",
-                ));
-            }
-            // A finite span at or above `2^64` saturates to `usize::MAX` here and fails the
-            // window check below. `span >= degree` matches the range [`find_spans`] produces;
-            // the kernel's lowest knot read is `knots[span + 1 - degree]`.
-            let span = s as usize;
-            if span < degree
-                || span
-                    .checked_add(degree + 1)
-                    .is_none_or(|end| end > knots.len())
-            {
-                return Err(ComputeError::InvalidInput(
-                    "basis_derivatives: span window outside the knot vector",
-                ));
-            }
-        }
+        validate_basis_derivatives(degree, knots, spans, params, order, dst)?;
         let selected = backend::select(target)?;
-        match selected.backend {
-            Backend::Cpu => {
-                cpu::basis_derivatives(degree, knots, spans, params, order, dst);
-                Ok(())
+        dispatch_basis_derivatives(&selected, degree, knots, spans, params, order, dst)
+    }
+
+    /// Batch NURBS basis functions and derivatives on an already selected backend: one
+    /// [`select`](crate::select) per batch instead of one per kernel call (with GPU
+    /// auto-selection every selection probes the devices again).
+    ///
+    /// # Errors
+    /// As [`basis_derivatives`](Self::basis_derivatives).
+    pub fn basis_derivatives_selected(
+        selected: &Selected,
+        degree: usize,
+        knots: &[f64],
+        spans: &[f64],
+        params: &[f64],
+        order: usize,
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        validate_basis_derivatives(degree, knots, spans, params, order, dst)?;
+        dispatch_basis_derivatives(selected, degree, knots, spans, params, order, dst)
+    }
+}
+
+// Validate before dispatch: the GPU paths index knots unchecked, so a malformed knot count,
+// batch shape or span window must never reach a kernel. Shared by the `Target` and `Selected`
+// entry points.
+fn validate_find_spans(
+    degree: usize,
+    knots: &[f64],
+    n: usize,
+    params: &[f64],
+    dst: &[f64],
+) -> Result<(), ComputeError> {
+    if dst.len() != params.len() {
+        return Err(ComputeError::InvalidInput(
+            "find_spans: dst must hold one span per parameter",
+        ));
+    }
+    let knot_count = n.checked_add(degree).ok_or(ComputeError::InvalidInput(
+        "find_spans: knot index arithmetic overflowed",
+    ))?;
+    if n <= degree || knots.len() <= knot_count {
+        return Err(ComputeError::InvalidInput(
+            "find_spans: knot vector must hold n + degree + 1 knots",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_basis_derivatives(
+    degree: usize,
+    knots: &[f64],
+    spans: &[f64],
+    params: &[f64],
+    order: usize,
+    dst: &[f64],
+) -> Result<(), ComputeError> {
+    if spans.len() != params.len() {
+        return Err(ComputeError::InvalidInput(
+            "basis_derivatives: spans and params lengths differ",
+        ));
+    }
+    if degree > cpu::MAX_BASIS_DEGREE {
+        return Err(ComputeError::InvalidInput(
+            "basis_derivatives: degree above the supported maximum",
+        ));
+    }
+    let row = (order + 1)
+        .checked_mul(degree + 1)
+        .ok_or(ComputeError::InvalidInput(
+            "basis_derivatives: row size arithmetic overflowed",
+        ))?;
+    let expected = params
+        .len()
+        .checked_mul(row)
+        .ok_or(ComputeError::InvalidInput(
+            "basis_derivatives: dst size arithmetic overflowed",
+        ))?;
+    if dst.len() != expected {
+        return Err(ComputeError::InvalidInput(
+            "basis_derivatives: dst must hold (order + 1) * (degree + 1) cells per element",
+        ));
+    }
+    for &s in spans {
+        if !s.is_finite() || s.fract() != 0.0 {
+            return Err(ComputeError::InvalidInput(
+                "basis_derivatives: spans must be finite integers",
+            ));
+        }
+        // A finite span at or above `2^64` saturates to `usize::MAX` here and fails the
+        // window check below. `span >= degree` matches the range [`Compute::find_spans`]
+        // produces; the kernel's lowest knot read is `knots[span + 1 - degree]`.
+        let span = s as usize;
+        if span < degree
+            || span
+                .checked_add(degree + 1)
+                .is_none_or(|end| end > knots.len())
+        {
+            return Err(ComputeError::InvalidInput(
+                "basis_derivatives: span window outside the knot vector",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_find_spans(
+    selected: &Selected,
+    degree: usize,
+    knots: &[f64],
+    n: usize,
+    params: &[f64],
+    dst: &mut [f64],
+) -> Result<(), ComputeError> {
+    match selected.backend {
+        Backend::Cpu => {
+            cpu::find_spans(degree, knots, n, params, dst);
+            Ok(())
+        }
+        _ => {
+            #[cfg(any(feature = "cuda", feature = "wgpu"))]
+            {
+                let client = client_of(selected)?;
+                gpu::find_spans(&client, degree, knots, n, params, dst)
             }
-            _ => {
-                #[cfg(any(feature = "cuda", feature = "wgpu"))]
-                {
-                    let client = client_of(&selected)?;
-                    gpu::basis_derivatives(&client, degree, knots, spans, params, order, dst)
-                }
-                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
-                {
-                    let _ = selected;
-                    unreachable!("GPU backends are not compiled in")
-                }
+            #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+            {
+                let _ = selected;
+                unreachable!("GPU backends are not compiled in")
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_basis_derivatives(
+    selected: &Selected,
+    degree: usize,
+    knots: &[f64],
+    spans: &[f64],
+    params: &[f64],
+    order: usize,
+    dst: &mut [f64],
+) -> Result<(), ComputeError> {
+    match selected.backend {
+        Backend::Cpu => {
+            cpu::basis_derivatives(degree, knots, spans, params, order, dst);
+            Ok(())
+        }
+        _ => {
+            #[cfg(any(feature = "cuda", feature = "wgpu"))]
+            {
+                let client = client_of(selected)?;
+                gpu::basis_derivatives(&client, degree, knots, spans, params, order, dst)
+            }
+            #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+            {
+                let _ = selected;
+                unreachable!("GPU backends are not compiled in")
             }
         }
     }

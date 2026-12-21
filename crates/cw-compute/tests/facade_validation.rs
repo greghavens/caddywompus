@@ -98,6 +98,58 @@ fn facade_accepts_valid_batch() {
     assert_eq!(got, want);
 }
 
+/// The `_selected` entry points (one `select` per batch instead of one per kernel call) apply
+/// the same validation as the `Target` entry points and produce identical results.
+#[test]
+fn selected_variants_match_target_variants() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]; // n = 3, degree = 2
+    let params = [0.25, 0.75];
+    let selected = cw_compute::select(Target::Cpu).expect("select cpu");
+
+    // Validation: a short knot vector is rejected at the selected entry point too.
+    let err = Compute::find_spans_selected(&selected, 1, &[0.0, 1.0], 1, &params, &mut [0.0; 2])
+        .unwrap_err();
+    assert!(matches!(err, ComputeError::InvalidInput(_)), "got {err:?}");
+
+    // Dispatch: bit-identical results to the `Target` variants.
+    let mut spans = vec![0.0; params.len()];
+    Compute::find_spans(Target::Cpu, 2, &knots, 3, &params, &mut spans).expect("find_spans");
+    let mut spans_sel = vec![0.0; params.len()];
+    Compute::find_spans_selected(&selected, 2, &knots, 3, &params, &mut spans_sel)
+        .expect("find_spans_selected");
+    assert_eq!(spans, spans_sel);
+
+    let mut ders = vec![0.0; params.len() * 6];
+    Compute::basis_derivatives(Target::Cpu, 2, &knots, &spans, &params, 1, &mut ders)
+        .expect("basis_derivatives");
+    let mut ders_sel = vec![0.0; params.len() * 6];
+    Compute::basis_derivatives_selected(
+        &selected,
+        2,
+        &knots,
+        &spans_sel,
+        &params,
+        1,
+        &mut ders_sel,
+    )
+    .expect("basis_derivatives_selected");
+    assert_eq!(ders, ders_sel);
+
+    // Out-of-window spans are rejected at the selected entry point as well.
+    let mut dst = vec![0.0; 4];
+    let err = Compute::basis_derivatives_selected(
+        &selected,
+        1,
+        &[0.0, 1.0],
+        &[2.0],
+        &params,
+        1,
+        &mut dst,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ComputeError::InvalidInput(_)), "got {err:?}");
+}
+
 /// Backstop: a direct `cpu::basis_derivatives` call with an out-of-window span still panics on
 /// the bounds-checked knot read (the facade rejects it before dispatch; this pins the backstop).
 #[test]
