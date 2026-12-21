@@ -225,12 +225,30 @@ impl SketchConstraintSolver {
     }
 
     /// The constraint overload of the solve path: its own verified sequence is
-    /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue. There is no abort
-    /// or graph-clear site in this path: a failure reaches the epilogue unchanged.
-    pub fn solve_with_multi_cons(&mut self) -> bool {
+    /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue, and the
+    /// entered transition is set inside this entry's body (attribution verified).
+    /// Unlike the single-constraint path there is no abort or graph-clear site:
+    /// the reference's two abort sites (phase re-set `(1,0,0)`, abort with false,
+    /// sketch-graph clear) sit in the one-constraint overload body, and every exit
+    /// of this entry — success or failure — ends at the `(0,0,0)` epilogue with
+    /// the outcome returned. The entry takes the constraint set it operates on
+    /// (verified signature: a vector of constraint pointers plus a status object);
+    /// the crate models the set as handles and fails closed on an unknown id —
+    /// the crate's handle-validation convention — before the solve. The VCS-level
+    /// effect of a non-empty set on the solved subset is unverified (U-SOL-1):
+    /// the modelled solve covers the whole system.
+    pub fn solve_with_multi_cons(&mut self, cons: &[usize]) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
+        // The modelled iteration of the verified constraint set happens after the
+        // entered phase: an unknown handle fails the entry before the solve.
+        if let Some(missing) = cons.iter().find(|id| self.system.handle(**id).is_none()) {
+            self.set_phase(SolvePhase::CLEAN);
+            self.error_code = SolveErrorCode::InvalidHandle;
+            self.error_message = format!("unknown constraint handle {missing}");
+            return false;
+        }
         match self.system.solve() {
             Ok(_) => {
                 self.set_phase(SolvePhase::CLEAN);
@@ -586,9 +604,10 @@ mod tests {
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
         // F5: the multi-constraint path has its own verified sequence — entry, entered,
-        // epilogue — with no abort boundary on failure.
+        // epilogue — with no abort boundary: the reference's abort sites sit in the
+        // one-constraint overload, and every exit of this entry ends at the epilogue.
         let mut s = solver_with_distance(10.0);
-        assert!(s.solve_with_multi_cons());
+        assert!(s.solve_with_multi_cons(&[]));
         assert_eq!(
             s.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -596,13 +615,24 @@ mod tests {
         assert_eq!(s.phase(), SolvePhase::CLEAN);
 
         let mut bad = solver_with_distance(-5.0);
-        assert!(!bad.solve_with_multi_cons());
+        assert!(!bad.solve_with_multi_cons(&[]));
         // No abort-boundary re-set on this path: entry → entered → epilogue.
         assert_eq!(
             bad.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
         );
         assert_ne!(bad.error_code(), 0);
+
+        // The verified constraint set fails closed on an unknown handle, before
+        // the solve, with the recorded error naming it.
+        let mut set = solver_with_distance(10.0);
+        assert!(!set.solve_with_multi_cons(&[99]));
+        assert_eq!(
+            set.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+        );
+        assert_eq!(set.error_code(), SolveErrorCode::InvalidHandle.as_i32());
+        assert!(set.error_message().contains("99"));
     }
 
     #[test]

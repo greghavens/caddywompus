@@ -100,6 +100,33 @@ fn pin_abort_resets_phase_and_keeps_system() {
     assert_eq!(s.system().handle(h.id).unwrap().status, ConStatus::Unsolved);
 }
 
+/// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
+/// constraint pointers plus a status object in the reference). Modelled: a valid
+/// set produces the same outcome as the empty set — the VCS-level subset effect
+/// is unverified, the reference's iteration of the set is offset discovery, which
+/// the crate does not model — and an unknown handle fails the entry closed before
+/// the solve (the crate's handle-validation convention).
+#[test]
+#[ignore = "U-SOL-1: multi-cons set effect unverified"]
+fn pin_multi_cons_set_effect_unverified() {
+    let (mut whole, _) = two_body_solver_with_handle(10.0);
+    assert!(whole.solve_with_multi_cons(&[]));
+    let whole_pose = whole.system().body(1).map(|b| (b.x, b.y));
+
+    let (mut subset, h) = two_body_solver_with_handle(10.0);
+    assert!(subset.solve_with_multi_cons(&[h.id]));
+    assert_eq!(
+        whole_pose,
+        subset.system().body(1).map(|b| (b.x, b.y)),
+        "modelled: a valid constraint set does not change the outcome"
+    );
+
+    let (mut bad, _) = two_body_solver_with_handle(10.0);
+    assert!(!bad.solve_with_multi_cons(&[99]));
+    assert_ne!(bad.error_code(), 0);
+    assert!(bad.error_message().contains("99"));
+}
+
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
 /// residual within the linear tolerance); a system that cannot converge reports
 /// the iteration cap.
@@ -259,7 +286,7 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
 
     // Multi-constraint path: its own entry → entered → epilogue sequence.
     let mut m = two_body_solver(10.0);
-    assert!(m.solve_with_multi_cons());
+    assert!(m.solve_with_multi_cons(&[]));
     assert_eq!(
         m.solve_transitions(),
         &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]

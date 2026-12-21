@@ -60,6 +60,18 @@ fn unsatisfiable_solver() -> (SketchConstraintSolver, usize) {
     (s, h.id)
 }
 
+/// Same as [`satisfied_solver`], also returning the constraint handle id.
+fn satisfied_solver_with_handle() -> (SketchConstraintSolver, usize) {
+    let mut s = SketchConstraintSolver::new();
+    let h = {
+        let sys = s.system_mut();
+        sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        sys.add_constraint(dist(5.0)).unwrap()
+    };
+    (s, h.id)
+}
+
 // ----------------------------------------------------------------------- F5
 
 /// F5: the single-constraint success path is entry → epilogue and ends CLEAN.
@@ -102,11 +114,12 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
 }
 
 /// F5: the constraint overload has its own verified sequence — entry → entered
-/// → epilogue — with no abort site.
+/// → epilogue — with no abort site: the reference's abort sites sit in the
+/// one-constraint overload, and every exit of this entry ends at the epilogue.
 #[test]
 fn f5_multi_cons_paths_have_no_abort_boundary() {
     let mut ok = satisfied_solver();
-    assert!(ok.solve_with_multi_cons());
+    assert!(ok.solve_with_multi_cons(&[]));
     assert_eq!(
         ok.solve_transitions(),
         &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -115,7 +128,7 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
 
     // Failure reaches the epilogue unchanged: no second (1,0,0) re-set.
     let (mut bad, _) = unsatisfiable_solver();
-    assert!(!bad.solve_with_multi_cons());
+    assert!(!bad.solve_with_multi_cons(&[]));
     assert_eq!(
         bad.solve_transitions(),
         &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
@@ -124,12 +137,35 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
     assert!(!bad.error_message().is_empty());
 }
 
+/// F5: the verified constraint set runs the solve like the empty set, and fails
+/// closed on an unknown handle: the entry ends at the epilogue with false and a
+/// recorded error naming the missing handle; no solve runs.
+#[test]
+fn f5_multi_cons_set_fails_closed_on_unknown_handles() {
+    let (mut ok, h) = satisfied_solver_with_handle();
+    assert!(ok.solve_with_multi_cons(&[h]));
+    assert_eq!(
+        ok.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+    );
+    assert_eq!(ok.error_code(), 0);
+
+    let mut bad = satisfied_solver();
+    assert!(!bad.solve_with_multi_cons(&[99]));
+    assert_eq!(
+        bad.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+    );
+    assert_ne!(bad.error_code(), 0);
+    assert!(bad.error_message().contains("99"));
+}
+
 /// F5: each entry point clears the recorded transition sequence on entry.
 #[test]
 fn f5_transitions_reset_per_solve_call() {
     let mut s = satisfied_solver();
     assert!(s.solve());
-    assert!(s.solve_with_multi_cons());
+    assert!(s.solve_with_multi_cons(&[]));
     // The multi-cons call replaced the recorded sequence of the previous solve.
     assert_eq!(
         s.solve_transitions(),
