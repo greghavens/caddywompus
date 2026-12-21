@@ -19,7 +19,16 @@ use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
 
 use crate::body::BRepBody;
+use crate::conventions::{POINT_EQUALITY_TOL, points_equal};
 use crate::error::BRepError;
+
+/// The squared point-equality tolerance: two points are equal when their
+/// squared distance is at most this.
+const POINT_EQUALITY_TOL_SQ: f64 = POINT_EQUALITY_TOL * POINT_EQUALITY_TOL;
+
+/// The sample count of the polyline approximation used for the wire
+/// self-intersection check (64 spans per curve).
+const POLYLINE_SAMPLES: usize = 65;
 
 /// `ASMInterface::copyBody`: the full copy of a body (§8 `copy`). The copy is a new
 /// temporary body; the input is never touched. The transient flags are forced on (a
@@ -747,6 +756,318 @@ pub fn build_elliptical_cylinder_or_cone(
     );
     let extent = BoundingBox3::new(min, max);
     Ok(BRepBody::from_topology(topo, extent))
+}
+
+// ---------------------------------------------------------------------------
+// wires (§8 `createWireFromCurves`)
+
+/// The wire body of §8 `createWireFromCurves`: one free edge per curve — a body
+/// whose edges are free entities, with no faces, loops or lumps. The body's edges
+/// keep the curve order, so `edgeMap[i]` is the edge built from `curves[i]`. The
+/// valid curve types are the bounded edge geometry the topology itself admits:
+/// arc, circle, ellipse, elliptical arc, line and NURBS; an infinite line or a
+/// polyline fails validation. The record names the quadratic NURBS curve as
+/// succeeding as a single edge; every NURBS curve is accepted as a single edge
+/// (the record does not single out a degree). An empty input builds an empty
+/// wire body.
+///
+/// With `allow_self_intersections` false, self-intersecting input is rejected
+/// (code 3 on `curves`; the failure code is not recorded). The contact rule:
+/// two curves intersect when they share a point that is not a shared endpoint
+/// of both — a shared endpoint is a legitimate junction (a chain of curves
+/// joined end to end is not a self-intersection) — and a collinear overlap of
+/// positive length is an intersection even where the curves would otherwise
+/// meet at a junction. Line-line pairs are intersected exactly, a line against
+/// any other curve through the geometry library's exact curve intersection,
+/// and every other pair through a dense polyline approximation of the two
+/// curves (a tangential crossing of two curved curves can fall between
+/// samples; `UNCERTAIN.md` item 24). A single Nurbs curve that crosses itself
+/// is caught by the same approximation; the analytic curve types are simple by
+/// construction.
+///
+/// The extent is sampled from the vertices (curved geometry is not sampled, the
+/// builder's pinned precedent).
+///
+/// # Errors
+/// `a validation failure for `curves`` (code 3) for an infinite line or polyline
+/// input, or for self-intersecting input when `allow_self_intersections` is
+/// false; an internal failure if a curve cannot be evaluated at its ends (input
+/// the record does not contemplate).
+pub fn build_wire_from_curves(
+    curves: &[Curve3D],
+    allow_self_intersections: bool,
+) -> Result<BRepBody, BRepError> {
+    for curve in curves {
+        if !matches!(
+            curve,
+            Curve3D::Arc(_)
+                | Curve3D::Circle(_)
+                | Curve3D::Ellipse(_)
+                | Curve3D::EllipticalArc(_)
+                | Curve3D::Line(_)
+                | Curve3D::Nurbs(_)
+        ) {
+            return Err(BRepError::validation("curves"));
+        }
+    }
+    // The endpoint lists double as the junction sets of the self-intersection
+    // rule; evaluating them first lets an unevaluable curve fail here rather
+    // than silently skip its junctions.
+    let endpoints: Vec<(Point3, Point3)> = curves
+        .iter()
+        .map(curve_endpoints)
+        .collect::<Result<Vec<_>, _>>()?;
+    let junctions: Vec<Vec<Point3>> = endpoints
+        .iter()
+        .map(|&(start, end)| {
+            if points_equal(start, end) {
+                vec![start]
+            } else {
+                vec![start, end]
+            }
+        })
+        .collect();
+    if !allow_self_intersections && curves_self_intersect(curves, &junctions) {
+        return Err(BRepError::validation("curves"));
+    }
+
+    let mut topo = Topology::new();
+    // The wire body owns the free edges; it has no lumps, but the body must
+    // exist (the topology's first body is the one a `BRepBody` refers to).
+    topo.add_body();
+    for (curve, &(start, end)) in curves.iter().zip(&endpoints) {
+        // A closed curve carries the same vertex at both ends (the topology's
+        // own rule for closed edge geometry).
+        let (v_start, v_end) = if points_equal(start, end) {
+            let v = topo.add_vertex(start);
+            (v, v)
+        } else {
+            (topo.add_vertex(start), topo.add_vertex(end))
+        };
+        topo.add_edge(curve.clone(), v_start, v_end)
+            .expect("the vertices were just added");
+    }
+    let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
+    let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The curve's two end points: the parameter-range ends of the evaluator.
+fn curve_endpoints(curve: &Curve3D) -> Result<(Point3, Point3), BRepError> {
+    use cw_math::eval::CurveEvaluator;
+    let range = curve.parameter_range();
+    let start = curve
+        .evaluate(range.start, 0)
+        .map(|d| d.point)
+        .map_err(|_| BRepError::internal("curve evaluation failed"))?;
+    let end = curve
+        .evaluate(range.end, 0)
+        .map(|d| d.point)
+        .map_err(|_| BRepError::internal("curve evaluation failed"))?;
+    Ok((start, end))
+}
+
+/// One contact between two curves: an isolated point, or a collinear overlap
+/// interval (the two ends; equal ends is a single-point touch).
+enum Contact {
+    Point(Point3),
+    Overlap(Point3, Point3),
+}
+
+/// Whether the input curves cross or touch each other, or one crosses itself:
+/// any contact that is not a shared endpoint of the two curves (`junctions`,
+/// one endpoint list per curve, in curve order).
+fn curves_self_intersect(curves: &[Curve3D], junctions: &[Vec<Point3>]) -> bool {
+    for i in 0..curves.len() {
+        for j in i + 1..curves.len() {
+            let mut any = false;
+            for contact in pair_contacts(&curves[i], &curves[j]) {
+                match contact {
+                    Contact::Point(p) => {
+                        if !is_junction(p, &junctions[i], &junctions[j]) {
+                            any = true;
+                        }
+                    }
+                    Contact::Overlap(u, v) => {
+                        // A positive-length overlap is an intersection even at a
+                        // shared endpoint: the curves lie on top of each other.
+                        let sq = u.distance_squared_to(v);
+                        if sq > POINT_EQUALITY_TOL_SQ
+                            || !is_junction(u, &junctions[i], &junctions[j])
+                        {
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if any {
+                return true;
+            }
+        }
+    }
+    // A single Nurbs curve can cross itself; the analytic curve types are simple
+    // by construction.
+    curves.iter().any(|c| {
+        matches!(c, Curve3D::Nurbs(_))
+            && polyline_self_crosses(&curve_polyline(c, POLYLINE_SAMPLES))
+    })
+}
+
+/// Whether a point is an endpoint of both curves (a legitimate junction).
+fn is_junction(p: Point3, a: &[Point3], b: &[Point3]) -> bool {
+    a.iter().any(|e| points_equal(*e, p)) && b.iter().any(|e| points_equal(*e, p))
+}
+
+/// The contacts of two curves. Line-line pairs are exact; a line against any
+/// other curve goes through the geometry library's exact segment-curve
+/// intersection (parallel and overlapping geometry report no points there, so a
+/// line lying along a curved curve's collinear piece would be missed — an input
+/// the record does not contemplate); every other pair goes through a dense
+/// polyline approximation of the two curves.
+fn pair_contacts(a: &Curve3D, b: &Curve3D) -> Vec<Contact> {
+    match (a, b) {
+        (Curve3D::Line(la), Curve3D::Line(lb)) => segment_contacts_3d(
+            la.start_point(),
+            la.end_point(),
+            lb.start_point(),
+            lb.end_point(),
+        ),
+        (Curve3D::Line(la), other) => la
+            .intersect_with_curve(other)
+            .as_slice()
+            .iter()
+            .map(|&p| Contact::Point(p))
+            .collect(),
+        (other, Curve3D::Line(lb)) => lb
+            .intersect_with_curve(other)
+            .as_slice()
+            .iter()
+            .map(|&p| Contact::Point(p))
+            .collect(),
+        _ => {
+            let pa = curve_polyline(a, POLYLINE_SAMPLES);
+            let pb = curve_polyline(b, POLYLINE_SAMPLES);
+            let mut contacts = Vec::new();
+            for wa in pa.windows(2) {
+                for wb in pb.windows(2) {
+                    contacts.extend(segment_contacts_3d(wa[0], wa[1], wb[0], wb[1]));
+                }
+            }
+            contacts
+        }
+    }
+}
+
+/// The polyline approximation of a curve: `samples` points at evenly spaced
+/// parameters of its natural range (the range ends included). Sampling stops at
+/// the first parameter the curve refuses to evaluate.
+fn curve_polyline(curve: &Curve3D, samples: usize) -> Vec<Point3> {
+    use cw_math::eval::CurveEvaluator;
+    let range = curve.parameter_range();
+    let mut points = Vec::with_capacity(samples);
+    for k in 0..samples {
+        let t = range.start + (range.end - range.start) * (k as f64) / (samples - 1) as f64;
+        match curve.evaluate(t, 0) {
+            Ok(d) => points.push(d.point),
+            Err(_) => break,
+        }
+    }
+    points
+}
+
+/// Whether a polyline crosses or touches itself: two non-adjacent segments
+/// contact. Adjacent segments meet only at their shared sample; when the first
+/// and last samples coincide (a closed curve) the first and last segments also
+/// share the seam sample, so that pair is adjacent too.
+fn polyline_self_crosses(points: &[Point3]) -> bool {
+    let n = points.len();
+    if n < 4 {
+        return false;
+    }
+    let seam = points_equal(points[0], points[n - 1]);
+    let n_segments = n - 1;
+    for i in 0..n_segments {
+        for j in i + 2..n_segments {
+            if seam && i == 0 && j == n_segments - 1 {
+                continue;
+            }
+            if !segment_contacts_3d(points[i], points[i + 1], points[j], points[j + 1]).is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The contacts of two 3D segments. Non-parallel segments give their crossing
+/// point (within a point tolerance of each segment); parallel segments give a
+/// contact only when they lie on one line, as a single point or as the
+/// collinear overlap interval. Degenerate (zero-length) segments are points:
+/// they contact when the point lies on the other segment.
+fn segment_contacts_3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Vec<Contact> {
+    let da = b - a;
+    let dc = d - c;
+    let w = c - a;
+    let n = da.cross(dc);
+    let scale = da.length() * dc.length();
+    // The parallel test is scale-invariant: the cross-product length against the
+    // vector equality tolerance times the two lengths.
+    if n.length() > cw_math::Tolerance::GLOBAL.equal_vector * scale {
+        // Non-parallel: solve a + t·da = c + s·dc. The parameter windows widen
+        // the exact segment bounds by a point tolerance, so a crossing at an
+        // endpoint is found under the same tolerance as a point equality.
+        let nn = n.length_squared();
+        let t = w.cross(dc).dot(n) / nn;
+        let s = w.cross(da).dot(n) / nn;
+        let eps_t = cw_math::Tolerance::GLOBAL.equal_point / da.length();
+        let eps_s = cw_math::Tolerance::GLOBAL.equal_point / dc.length();
+        if (-eps_t..=1.0 + eps_t).contains(&t) && (-eps_s..=1.0 + eps_s).contains(&s) {
+            return vec![Contact::Point(a + t * da)];
+        }
+        return Vec::new();
+    }
+    // Parallel or degenerate.
+    let (la, lc) = (da.length_squared(), dc.length_squared());
+    if la == 0.0 && lc == 0.0 {
+        if points_equal(a, c) {
+            return vec![Contact::Point(a)];
+        }
+        return Vec::new();
+    }
+    if la == 0.0 || lc == 0.0 {
+        // One segment is a point: it contacts when it lies on the other.
+        let (p, q, r) = if la == 0.0 { (a, c, dc) } else { (c, a, da) };
+        let u = (p - q).dot(r);
+        let s = u / r.dot(r);
+        let eps = cw_math::Tolerance::GLOBAL.equal_point / r.length();
+        let proj = q + s * r;
+        if (-eps..=1.0 + eps).contains(&s) && points_equal(p, proj) {
+            return vec![Contact::Point(p)];
+        }
+        return Vec::new();
+    }
+    // Collinear? The offset from a to c must be parallel to the direction (or
+    // zero: the segments share the start point).
+    let cross = w.cross(da);
+    if cross.length() > cw_math::Tolerance::GLOBAL.equal_vector * w.length() * da.length() {
+        return Vec::new();
+    }
+    // Project both segments onto the line axis: ab spans [0, da·da], cd spans
+    // the projections of c and d.
+    let u_b = da.dot(da);
+    let u_c = w.dot(da);
+    let u_d = (d - a).dot(da);
+    let lo = 0.0f64.max(u_c.min(u_d));
+    let hi = u_b.min(u_c.max(u_d));
+    if hi < lo {
+        return Vec::new();
+    }
+    let at = |u: f64| a + (u / u_b) * da;
+    if hi - lo > cw_math::Tolerance::GLOBAL.equal_point * da.length() {
+        vec![Contact::Overlap(at(lo), at(hi))]
+    } else {
+        vec![Contact::Point(at(lo))]
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -10,8 +10,9 @@
 //! is false, `transform` refuses a body whose `isTransient` is false, and `deleteFaces`
 //! has no such guard at this layer.
 
+use cw_geom::Curve3D;
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_topology::FaceId;
+use cw_topology::{EdgeId, FaceId};
 
 use crate::bbox::OrientedBoundingBox3D;
 use crate::body::{BRepBody, BRepEntity, FaceRef};
@@ -318,6 +319,33 @@ impl TemporaryBRepManager {
             major_axis_direction,
         )
     }
+
+    /// `createWireFromCurves(curves, out edgeMap, allowSelfIntersections = false)`
+    /// (§8): the wire body of the input curves — one free edge per curve, no
+    /// faces, loops or lumps. `edgeMap[i]` is the edge built from `curves[i]`
+    /// (the edges come back in curve order). The recorded valid curve types are
+    /// the bounded edge geometry — arc, circle, ellipse, elliptical arc, line
+    /// and NURBS (the record names the quadratic NURBS case); an infinite line
+    /// or a polyline fails validation. With `allowSelfIntersections` false,
+    /// self-intersecting input fails (code 3 on `curves`; the contact rule and
+    /// the failure code are open — `UNCERTAIN.md` item 24): a contact that is a
+    /// shared endpoint of both curves is a legitimate junction, so a chain of
+    /// curves joined end to end succeeds. Two separated collinear segments on
+    /// the X axis produce two wires in one body.
+    ///
+    /// # Errors
+    /// `a validation failure for `curves`` (code 3) for an invalid curve type
+    /// or, when the flag is false, for self-intersecting input.
+    pub fn create_wire_from_curves(
+        &self,
+        curves: &[Curve3D],
+        allow_self_intersections: bool,
+    ) -> Result<(BRepBody, Vec<EdgeId>), BRepError> {
+        let body = kernel::build_wire_from_curves(curves, allow_self_intersections)?;
+        // edgeMap[i] ↔ curves[i]: the body's edges keep the curve order.
+        let edge_map = body.edges();
+        Ok((body, edge_map))
+    }
 }
 
 // The manager methods of §8 are added step by step (booleanOperation, the primitive
@@ -328,9 +356,14 @@ mod tests {
     use super::*;
     use crate::bbox::OrientedBoundingBox3D;
     use crate::builder::BRepBodyDefinition;
-    use cw_geom::{Curve3D, Line3D, Plane, Surface};
+    use cw_geom::{Circle3D, Curve3D, InfiniteLine3D, Line3D, Plane, Surface};
     use cw_math::{Point3, Vector3};
+    use cw_nurbs::NurbsCurve3;
     use cw_topology::{EdgeId, FaceId, LoopId, TopologyError};
+
+    fn segment_line(from: Point3, to: Point3) -> Curve3D {
+        Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+    }
 
     fn unit_plane() -> Surface {
         Plane::create(Point3::ORIGIN, Vector3::Z)
@@ -1463,5 +1496,139 @@ mod tests {
             )
             .expect_err("coincident points fail");
         assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn create_wire_from_curves_two_separated_segments() {
+        // Recorded: the separated collinear segments [0,1] and [5,7] on X
+        // produce two wires in one body.
+        let curves = [
+            segment_line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            segment_line(Point3::new(5.0, 0.0, 0.0), Point3::new(7.0, 0.0, 0.0)),
+        ];
+        let (body, edge_map) = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect("the wire body builds");
+        assert!(body.is_transient() && body.is_temporary());
+        // edgeMap[i] ↔ curves[i]: one edge per curve, in curve order.
+        assert_eq!(edge_map, body.edges());
+        assert_eq!(body.edges().len(), 2);
+        // A wire body: free edges only — no faces, loops or lumps.
+        assert!(body.faces().is_empty());
+        assert!(body.loops().is_empty());
+        assert!(body.shells().is_empty());
+        // Two wires: four distinct vertices, extent x ∈ [0, 7].
+        assert_eq!(body.vertices().len(), 4);
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(bb.max, Point3::new(7.0, 0.0, 0.0));
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_wire_from_curves_quadratic_nurbs_is_a_single_edge() {
+        // Recorded: a quadratic NurbsCurve3D also succeeds as a single edge.
+        let curve = NurbsCurve3::create_non_rational(
+            &[
+                Point3::ORIGIN,
+                Point3::new(0.5, 1.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+            ],
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            false,
+        )
+        .expect("the quadratic curve builds");
+        let (body, edge_map) = TemporaryBRepManager::get()
+            .create_wire_from_curves(&[Curve3D::Nurbs(curve)], false)
+            .expect("the wire body builds");
+        assert_eq!(edge_map.len(), 1);
+        assert_eq!(body.edges().len(), 1);
+        // An open curve: two distinct end vertices.
+        assert_eq!(body.vertices().len(), 2);
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_wire_from_curves_chain_sharing_an_endpoint_is_not_self_intersection() {
+        // A shared endpoint is a legitimate junction: a chain of curves joined
+        // end to end is not a self-intersection.
+        let curves = [
+            segment_line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            segment_line(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)),
+        ];
+        let (body, _) = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect("the chain builds");
+        assert_eq!(body.edges().len(), 2);
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_wire_from_curves_self_intersection_respects_the_flag() {
+        // Two segments crossing at right angles: the flag off fails (the
+        // failure code and the exact contact rule are not recorded —
+        // `UNCERTAIN.md` item 24), the flag on builds.
+        let curves = [
+            segment_line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)),
+            segment_line(Point3::new(1.0, -1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
+        ];
+        let err = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect_err("the self-intersection fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `curves`");
+        let (body, _) = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, true)
+            .expect("the flag admits the self-intersection");
+        assert_eq!(body.edges().len(), 2);
+    }
+
+    #[test]
+    fn create_wire_from_curves_collinear_overlap_is_a_self_intersection() {
+        // [0,2] and [1,3] overlap on [1,2]: a positive-length collinear
+        // overlap is an intersection even where the curves would meet at a
+        // junction.
+        let curves = [
+            segment_line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)),
+            segment_line(Point3::new(1.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)),
+        ];
+        let err = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect_err("the overlap fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, true)
+            .expect("the flag admits the overlap");
+    }
+
+    #[test]
+    fn create_wire_from_curves_rejects_an_invalid_curve_type() {
+        // An infinite line is not valid bounded edge geometry (the record lists
+        // the valid curve types; the topology's own edge rule agrees).
+        let curves = [Curve3D::InfiniteLine(
+            InfiniteLine3D::create(Point3::ORIGIN, Vector3::X).expect("valid line"),
+        )];
+        let err = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect_err("the infinite line fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `curves`");
+    }
+
+    #[test]
+    fn create_wire_from_curves_closed_curve_has_one_vertex() {
+        // A full circle is one closed edge carrying the same vertex at both
+        // ends (the topology's rule for closed edge geometry).
+        let circle =
+            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).expect("valid circle");
+        let (body, _) = TemporaryBRepManager::get()
+            .create_wire_from_curves(&[Curve3D::Circle(circle)], false)
+            .expect("the wire body builds");
+        assert_eq!(body.edges().len(), 1);
+        assert_eq!(body.vertices().len(), 1);
+        let edge = body.edge(body.edges()[0]).expect("the edge resolves");
+        assert!(edge.is_closed());
+        assert!(body.validate().is_empty());
     }
 }

@@ -168,3 +168,58 @@ fn elliptical_unrecorded_radius_cases() {
         cw_brep::error::GenericErrorCode::BadApiCallError
     );
 }
+
+/// Wire self-intersection semantics (register item 24): §8 records that
+/// `createWireFromCurves` fails self-intersecting input when the flag is false,
+/// but not what counts as a self-intersection or which error is raised. The
+/// crate treats a shared endpoint as a legitimate junction (chains succeed),
+/// every other contact — including a positive-length collinear overlap — as an
+/// intersection, raised as code 3. Compare against Fusion: T-junctions,
+/// endpoint-sharing chains, overlaps, and tangencies.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn wire_self_intersection_semantics() {
+    use cw_geom::{Curve3D, Line3D};
+    let mgr = TemporaryBRepManager::get();
+    let line = |from: (f64, f64, f64), to: (f64, f64, f64)| {
+        Curve3D::Line(
+            Line3D::create(
+                Point3::new(from.0, from.1, from.2),
+                Point3::new(to.0, to.1, to.2),
+            )
+            .expect("valid segment"),
+        )
+    };
+    // A chain sharing an endpoint is a junction, not a self-intersection.
+    let chain = [
+        line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        line((1.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+    ];
+    mgr.create_wire_from_curves(&chain, false)
+        .expect("the crate accepts the endpoint-sharing chain");
+    // A T-junction — contact at one curve's endpoint, the other's middle — is a
+    // self-intersection.
+    let t_junction = [
+        line((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+        line((1.0, -1.0, 0.0), (1.0, 0.0, 0.0)),
+    ];
+    let err = mgr
+        .create_wire_from_curves(&t_junction, false)
+        .expect_err("the crate rejects the T-junction");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+    // A positive-length collinear overlap is an intersection.
+    let overlap = [
+        line((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+        line((1.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
+    ];
+    let err = mgr
+        .create_wire_from_curves(&overlap, false)
+        .expect_err("the crate rejects the overlap");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+}

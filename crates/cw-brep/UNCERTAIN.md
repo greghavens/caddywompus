@@ -133,6 +133,21 @@ Section references are to the B-Rep construction feature map (§ numbers).
     `kernel::build_elliptical_cylinder_or_cone`; test
     `elliptical_unrecorded_radius_cases`.
 
+24. **Wire self-intersection semantics.** §8 records that
+    `createWireFromCurves` fails self-intersecting input when
+    `allowSelfIntersections` is false, but not what counts as a
+    self-intersection or which error is raised. The crate treats a contact
+    point that is a shared endpoint of both curves as a legitimate junction
+    (chains succeed), every other contact — including a positive-length
+    collinear overlap — as an intersection, raised as a code-3 validation
+    failure for `curves`. Line-line and line-curve pairs are intersected
+    exactly; other pairs go through a dense polyline approximation, so a
+    tangential crossing of two curved curves can be missed. Compare:
+    T-junctions, endpoint-sharing chains, overlaps, and tangencies on
+    `createWireFromCurves`. Isolated in
+    `kernel::build_wire_from_curves`; test
+    `wire_self_intersection_semantics`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;
