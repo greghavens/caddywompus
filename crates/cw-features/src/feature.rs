@@ -243,6 +243,9 @@ impl FeatureClass {
             ],
             // §21.1 DcCylinderPrimitive::make: Height, Diameter.
             Self::Cylinder => &["Height", "Diameter"],
+            // U-HO9 (the tapped hole's hidden thread): roles ThreadOffset then
+            // ThreadDepth; §14.3: the partial-thread parameters always exist.
+            Self::Thread => &["ThreadOffset", "ThreadDepth"],
             _ => &[],
         }
     }

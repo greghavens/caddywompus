@@ -69,6 +69,20 @@ pub struct ThreadEntryData {
 }
 
 // ---------------------------------------------------------------------------
+// Family lookup
+// ---------------------------------------------------------------------------
+
+/// The position of the family with the exact English name in [`THREAD_FAMILIES`]
+/// (the name is the key every other method expects), or `None` when no family
+/// carries it. The position indexes [`THREAD_FAMILY_SIZES`] in parallel.
+#[must_use]
+pub fn family_index_by_name(name: &str) -> Option<usize> {
+    THREAD_FAMILIES
+        .iter()
+        .position(|f| f.name == name)
+}
+
+// ---------------------------------------------------------------------------
 // Thread table (§14.4): 24 families (18 straight + 6 tapered), in the order
 // the native readers list them (file-path code-unit order per mode).
 // ---------------------------------------------------------------------------

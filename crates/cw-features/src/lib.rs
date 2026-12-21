@@ -20,7 +20,9 @@
 //! - [`hole`]: the hole family model (§6): tap types, the per-feature hole state,
 //!   the [`hole::HoleFeatureInput`]/[`hole::HoleFeature`]/[`hole::HoleFeatures`]
 //!   family and the hole-owned `ClearanceHoleInfo.redefine` path;
-//! - [`hole_add`]: the `HoleFeatures::add` creation routine (§6.1).
+//! - [`hole_add`]: the `HoleFeatures::add` creation routine (§6.1);
+//! - [`hole_tables`]: the shipped thread tables (§14.4): the 24 families, their sizes,
+//!   designations and entries, in the reader's map order.
 //!
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
@@ -37,6 +39,7 @@ pub mod extrude_add;
 pub mod feature;
 pub mod hole;
 pub mod hole_add;
+pub mod hole_tables;
 pub mod parameter;
 pub mod primitives;
 pub mod rollback;
@@ -60,6 +63,10 @@ pub use hole::{
     HOLE_DEFAULT_TIP_ANGLE, HoleEdgePositions, HoleFeature, HoleFeatureInput, HoleFeatures,
     HolePositionDefinition, HoleState, HoleTapType, HoleTypes, PlanarEntity, PositionPoint,
     SketchPoint, SketchRef, TappedRecord, redefine_hole_clearance_info,
+};
+pub use hole_tables::{
+    family_index_by_name, ThreadDesignationData, ThreadEntryData, ThreadFamilyData, THREAD_DESIGNS,
+    THREAD_ENTRIES, THREAD_FAMILIES, THREAD_FAMILY_SIZES, THREAD_SIZES,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use primitives::{
