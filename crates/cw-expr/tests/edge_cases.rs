@@ -244,7 +244,7 @@ fn batch_self_reference_and_cycle() {
         .unwrap_err();
     assert_eq!(e.api_code(), 200);
     assert_eq!(e.batch_api_code(), 3);
-    assert_eq!(t.get(a).unwrap().expression(), "1");
+    assert_eq!(t.get(a).unwrap().expression(), "1 mm");
     assert_eq!(t.get(b).unwrap().expression(), "a");
 }
 
@@ -266,7 +266,7 @@ fn batch_rolls_back_when_an_existing_dependent_fails() {
     assert_eq!(t.value(a).unwrap(), 2.0);
     assert_eq!(t.get(b).unwrap().expression(), "1 / a");
     assert_eq!(t.value(b).unwrap(), 0.5);
-    assert_eq!(t.get(c).unwrap().expression(), "5");
+    assert_eq!(t.get(c).unwrap().expression(), "5 mm");
     close(t.value(c).unwrap(), 0.5);
 }
 
@@ -282,9 +282,10 @@ fn empty_batch_succeeds_and_recomputes() {
 
 #[test]
 fn failed_rename_changes_nothing() {
-    // `area`'s unit depends on `n`'s value. Moving `n` behind the table's back (a full
-    // recompute of a random value) leaves `area` stale; renaming `n` then fails to recompile
-    // `area` and must leave every name and expression as it was.
+    // `area`'s unit depends on `n`'s value. Moving `n` to 3 in a full recompute (a random
+    // value) makes `area` a volume, which fails to recompile, so `area` keeps its value;
+    // renaming `n` then fails to recompile `area` and must leave every name and expression as
+    // it was.
     let mut t = ParameterTable::new(mm());
     let mut seed = 0;
     let (n, area) = loop {
@@ -300,11 +301,13 @@ fn failed_rename_changes_nothing() {
     while t.value(n).unwrap() == 2.0 {
         t.recompute_all();
     }
+    assert_eq!(t.recompute_all(), 1);
+    close(t.value(area).unwrap(), 9.0);
     assert!(t.rename(n, "exponent").is_err());
     assert_eq!(t.id_by_name("n"), Some(n));
     assert_eq!(t.id_by_name("exponent"), None);
     assert_eq!(t.get(n).unwrap().name(), "n");
-    assert_eq!(t.get(area).unwrap().expression(), "(3 cm)^n");
+    assert_eq!(t.get(area).unwrap().expression(), "(3 cm) ^ n");
 }
 
 #[test]
@@ -313,7 +316,7 @@ fn successful_rename_rewrites_references() {
     let w = t.add("w", "10", "mm", "").unwrap();
     let h = t.add("h", "w * 2 + max(w; 1)", "mm", "").unwrap();
     t.rename(w, "width").unwrap();
-    assert_eq!(t.get(h).unwrap().expression(), "width * 2 + max(width; 1)");
+    assert_eq!(t.get(h).unwrap().expression(), "width * 2 + max(width; 1 mm)");
     t.set_expression(w, "20").unwrap();
     close(t.value(h).unwrap(), 6.0);
 }
@@ -368,4 +371,29 @@ fn standardized_text_reads_back_the_same_value() {
         close(ev(&s, "internalUnits").unwrap(), a);
         close(ev(&s, units).unwrap(), a);
     }
+}
+
+#[test]
+fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
+    // `ratio` is unitless whatever `n` is; when a full recompute moves `n` from 2 to 3 the
+    // ratio follows (9 to 27) instead of keeping a stale value.
+    let mut t = ParameterTable::new(mm());
+    let mut seed = 0;
+    let (n, ratio) = loop {
+        set_random_seed(seed);
+        let n = t.add("n", "if(random() > 0.5; 2; 3)", "", "").unwrap();
+        if t.value(n).unwrap() == 2.0 {
+            let ratio = t.add("ratio", "(3 cm)^n / (1 cm)^n", "", "").unwrap();
+            break (n, ratio);
+        }
+        t.delete(n).unwrap();
+        seed += 1;
+    };
+    close(t.value(ratio).unwrap(), 9.0);
+    while t.value(n).unwrap() == 2.0 {
+        assert_eq!(t.recompute_all(), 0);
+    }
+    close(t.value(ratio).unwrap(), 27.0);
+    // The recompiled program is kept: the next recompute with n = 3 is plain evaluation.
+    close(t.get(ratio).unwrap().compiled().evaluate(t.values()).unwrap(), 27.0);
 }

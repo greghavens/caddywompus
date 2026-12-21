@@ -536,8 +536,15 @@ impl ParameterTable {
             // The canonical unit text reads back as the same unit (`1 / s` as `/ s`).
             let mut canonical = String::new();
             let _ = u.write_canonical(&mut canonical);
-            format_internal_value(value, &canonical, false, &self.settings, &self.context, &mut expr)
-                .map(|()| crate::format::write_unit_after_number(&mut expr, &u))
+            format_internal_value(
+                value,
+                &canonical,
+                false,
+                &self.settings,
+                &self.context,
+                &mut expr,
+            )
+            .map(|()| crate::format::write_unit_after_number(&mut expr, &u))
         }
         .map_err(|_| ParameterError::BadUnit)?;
         self.add_inner(ParameterKind::User, name, &expr, unit, comment, false)
@@ -716,7 +723,10 @@ impl ParameterTable {
     }
 
     /// [`ParameterTable::modify`] for edits of distinct parameters.
-    fn modify_distinct(&mut self, edits: &[(ParamId, ParameterEdit)]) -> Result<(), ParameterError> {
+    fn modify_distinct(
+        &mut self,
+        edits: &[(ParamId, ParameterEdit)],
+    ) -> Result<(), ParameterError> {
         let n = self.slots.len();
         // 1. New expression texts and the units their bare numbers are read in. `edit_of[id]`
         //    is the index of the parameter's edit in `texts`.
@@ -1008,7 +1018,9 @@ impl ParameterTable {
             let r = match p.unit {
                 ParameterUnit::Number(_) if p.compiled.is_bytecode() => {
                     // Numbers only: no text values needed, no allocation.
-                    p.compiled.evaluate(self.values.as_slice()).map(|v| (v, None))
+                    p.compiled
+                        .evaluate(self.values.as_slice())
+                        .map(|v| (v, None))
                 }
                 // A number computed from text (`if(label == 'a'; 1; 2)`), or text.
                 _ => self.evaluate_into(&p.compiled, p.unit, &scope),
