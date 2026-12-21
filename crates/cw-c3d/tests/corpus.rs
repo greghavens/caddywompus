@@ -96,9 +96,7 @@ fn safe_name(name: &str) -> String {
 
 #[test]
 fn corpus_round_trips_through_c3d_byte_identically() {
-    let Some((root, paths)) = samples() else {
-        return;
-    };
+    let (root, paths) = samples();
     let dir = scratch_dir();
     let mut identical = 0;
     let mut failures = Vec::new();
@@ -132,6 +130,7 @@ fn corpus_round_trips_through_c3d_byte_identically() {
         c3d.save(&ident).unwrap();
 
         // c3d -> f3d: read the member bytes back out of the container and rebuild.
+        drop(c3d); // the advisory lock lives as long as the handle
         let reopened = Container::open(&c3d_path).unwrap();
         reopened.verify_all().unwrap();
         let head = reopened.head().unwrap().clone();

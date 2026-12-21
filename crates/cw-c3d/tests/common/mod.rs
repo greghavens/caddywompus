@@ -1,7 +1,8 @@
 //! Locating the sample design archives used as black-box test data.
 //!
 //! The samples are never part of the repository: set `CW_TEST_F3D_DIR` to a directory that
-//! contains `.f3d` files (searched recursively). Tests that need them skip when it is unset.
+//! contains `.f3d` files (searched recursively). The sample test fails loudly when the
+//! variable is unset: a silent skip would read as a pass.
 //!
 //! Cargo runs test binaries from the package root, so a relative `CW_TEST_F3D_DIR` resolves
 //! against it; when that path does not exist, the path is tried against the workspace root as
@@ -15,12 +16,14 @@ use std::path::{Path, PathBuf};
 /// Environment variable naming the sample directory.
 pub const SAMPLE_DIR_VAR: &str = "CW_TEST_F3D_DIR";
 
-/// The sample root and every `.f3d` file under it, sorted; `None` (with a note on stderr) when
-/// the variable is unset.
-pub fn samples() -> Option<(PathBuf, Vec<PathBuf>)> {
+/// The sample root and every `.f3d` file under it, sorted. Fails when the variable is unset
+/// or holds no `.f3d` files: the sample test must never pass by skipping.
+pub fn samples() -> (PathBuf, Vec<PathBuf>) {
     let Some(root) = std::env::var_os(SAMPLE_DIR_VAR) else {
-        eprintln!("{SAMPLE_DIR_VAR} is not set: skipping sample-archive test");
-        return None;
+        panic!(
+            "{SAMPLE_DIR_VAR} is not set: the sample-archive test cannot run without the \
+             sample .f3d files"
+        );
     };
     let root = PathBuf::from(root);
     let root = if root.exists() {
@@ -37,7 +40,7 @@ pub fn samples() -> Option<(PathBuf, Vec<PathBuf>)> {
         !found.is_empty(),
         "{SAMPLE_DIR_VAR} is set but contains no .f3d files"
     );
-    Some((root, found))
+    (root, found)
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
