@@ -7,10 +7,11 @@ use cw_f3d::document::{DEFAULT_PREVIEW, save_order};
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, container_version_supported, segment_folder,
 };
+use cw_f3d::meta::{MetaHeader, MetaStream, MetaTrailer};
 use cw_f3d::preview::{PreviewPatterns, PreviewSize, choose_filter, preview_match_ignores_case};
 use cw_f3d::properties::{ComponentReference, default_properties_json, reference_json};
 use cw_f3d::schema::{APPLICATION_MODULES, CORE_MODULES};
-use cw_f3d::{Manifest, NarrowString};
+use cw_f3d::{Manifest, NarrowString, WideString};
 
 /// Compare: open in Fusion a document whose application add-in is unavailable (and one with a
 /// type from another module, for example a CAM type deriving from a core type) and inspect
@@ -153,4 +154,34 @@ fn preview_row_filter() {
     let small = [1u8; 4];
     assert_eq!(choose_filter([&small, &zero, &small, &small, &small]), 1);
     assert_eq!(choose_filter([&zero, &zero, &zero, &zero, &zero]), 0);
+}
+
+/// Compare: a 2707 stream whose header UUID count is nonzero. Every known stream has a zero
+/// count; whether Fusion ever writes one, and what the UUIDs mean, is not known. The parser
+/// reads the list into `MetaHeader::uuids` and the writer stores it back unchanged.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn meta_2707_uuid_list() {
+    let mut header = MetaHeader::design_2707(0);
+    header.uuids = Some(vec![WideString::from(
+        "035D3711-1234-5678-9ABC-DEF012345678",
+    )]);
+    let m = MetaStream {
+        header,
+        types: vec![],
+        roots: vec![],
+        primary: vec![],
+        secondary: vec![],
+        next_object_id: 0,
+        trailer: Some(MetaTrailer::default()),
+    };
+    let bytes = m.to_vec().unwrap();
+    let p = MetaStream::parse(&bytes).unwrap();
+    assert_eq!(
+        p.header.uuids,
+        Some(vec![WideString::from(
+            "035D3711-1234-5678-9ABC-DEF012345678"
+        )])
+    );
+    assert_eq!(p.header.reserved_c, 0);
 }

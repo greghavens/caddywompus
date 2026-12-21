@@ -61,3 +61,8 @@ what to compare against Fusion.
     smallest sum of absolute signed-byte values, as common PNG encoders do for truecolour
     images. The chunk layout (8,192-byte `IDAT` chunks) is confirmed by every sample. Isolated
     in `preview::choose_filter`; test `preview_row_filter`.
+13. **A nonempty UUID list in the 2707 MetaStream header.** The word after the segment number
+    counts a `WStr` UUID list stored before the type table; the count is zero in every known
+    stream. A nonzero count is read into `MetaHeader::uuids` and written back unchanged, with
+    no consistency rule. Whether Fusion ever writes such a list and what the UUIDs mean is not
+    known. Isolated in `MetaStream::parse` and `MetaHeader::uuids`; test `meta_2707_uuid_list`.

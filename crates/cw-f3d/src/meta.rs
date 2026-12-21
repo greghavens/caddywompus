@@ -14,9 +14,10 @@
 //! 6. trailer: the next object id to allocate.
 //!
 //! The 2707 layout is the same except for the header, whose first constant is 8 instead of 4
-//! and which carries two extra words after it plus a module word, a segment-number word and a
-//! zero word after the segment type, and a trailer table after the next object id
-//! ([`MetaTrailer`]). The header constant selects the grammar; see [`HEADER_CONSTANT_A`].
+//! and which carries two extra words after it plus a module word, a segment-number word, a
+//! UUID count and that many UUIDs after the segment type, and a trailer table after the next
+//! object id ([`MetaTrailer`]). The header constant selects the grammar; see
+//! [`HEADER_CONSTANT_A`].
 
 use std::collections::HashMap;
 
@@ -77,9 +78,14 @@ pub struct MetaHeader {
     /// [`HEADER_CONSTANT_B`]. The old grammar stores it after [`Self::reserved_b`]; the 2707
     /// grammar does not, and the reader produces 0 for it.
     pub constant_b: u32,
-    /// Reserved word (0). The old grammar stores it last; the 2707 grammar stores its trailing
-    /// zero word here.
+    /// Reserved word (0). The old grammar stores it last; the 2707 grammar stores the UUID
+    /// count there (see [`Self::uuids`]) and the reader produces 0 for it.
     pub reserved_c: u32,
+    /// The UUID list the 2707 grammar stores between the segment number and the type table:
+    /// a `u32` count followed by that many `WStr` UUIDs (empty in every known stream). The
+    /// 2707 grammar always stores it; the old grammar never does, and the reader produces
+    /// `None` for it.
+    pub uuids: Option<Vec<WideString>>,
 }
 
 impl MetaHeader {
@@ -99,6 +105,7 @@ impl MetaHeader {
             reserved_b: 0,
             constant_b: HEADER_CONSTANT_B,
             reserved_c: 0,
+            uuids: None,
         }
     }
 
@@ -120,6 +127,8 @@ impl MetaHeader {
             reserved_b: 0,
             constant_b: 0,
             reserved_c: 0,
+            // The 2707 grammar always stores the list; every known stream has an empty one.
+            uuids: Some(Vec::new()),
         }
     }
 }
@@ -219,42 +228,66 @@ impl MetaStream {
         let const_at = r.pos();
         let constant_a = r.u32()?;
         // The header constant selects the grammar of the rest of the stream.
-        let (format_words, segment_type, module, segment_number, reserved_b, constant_b, reserved_c) =
-            match constant_a {
-                HEADER_CONSTANT_A => {
-                    let segment_type = r.narrow()?;
-                    let reserved_b = r.u32()?;
-                    let constant_b = r.u32()?;
-                    let reserved_c = r.u32()?;
-                    (None, segment_type, None, None, reserved_b, constant_b, reserved_c)
+        let (
+            format_words,
+            segment_type,
+            module,
+            segment_number,
+            reserved_b,
+            constant_b,
+            reserved_c,
+            uuids,
+        ) = match constant_a {
+            HEADER_CONSTANT_A => {
+                let segment_type = r.narrow()?;
+                let reserved_b = r.u32()?;
+                let constant_b = r.u32()?;
+                let reserved_c = r.u32()?;
+                (
+                    None,
+                    segment_type,
+                    None,
+                    None,
+                    reserved_b,
+                    constant_b,
+                    reserved_c,
+                    None,
+                )
+            }
+            HEADER_CONSTANT_A_2707 => {
+                let w0 = r.u32()?;
+                let w1 = r.u32()?;
+                let segment_type = r.narrow()?;
+                let module = r.narrow()?;
+                let segment_number = r.u32()?;
+                // The word after the segment number counts the UUID list that follows,
+                // before the type table (zero in every known stream).
+                let uuid_count = r.count(4)?;
+                let mut uuids = Vec::with_capacity(uuid_count);
+                for _ in 0..uuid_count {
+                    uuids.push(r.wide()?);
                 }
-                HEADER_CONSTANT_A_2707 => {
-                    let w0 = r.u32()?;
-                    let w1 = r.u32()?;
-                    let segment_type = r.narrow()?;
-                    let module = r.narrow()?;
-                    let segment_number = r.u32()?;
-                    let reserved_c = r.u32()?;
-                    (
-                        Some([w0, w1]),
-                        segment_type,
-                        Some(module),
-                        Some(segment_number),
-                        0,
-                        0,
-                        reserved_c,
-                    )
-                }
-                other => {
-                    return Err(F3dError::invalid(
-                        META,
-                        Some(const_at),
-                        format!(
-                            "header constant {other} (expected {HEADER_CONSTANT_A} or {HEADER_CONSTANT_A_2707})"
-                        ),
-                    ));
-                }
-            };
+                (
+                    Some([w0, w1]),
+                    segment_type,
+                    Some(module),
+                    Some(segment_number),
+                    0,
+                    0,
+                    0,
+                    Some(uuids),
+                )
+            }
+            other => {
+                return Err(F3dError::invalid(
+                    META,
+                    Some(const_at),
+                    format!(
+                        "header constant {other} (expected {HEADER_CONSTANT_A} or {HEADER_CONSTANT_A_2707})"
+                    ),
+                ));
+            }
+        };
         let header = MetaHeader {
             segment_name,
             reserved_a,
@@ -268,6 +301,7 @@ impl MetaStream {
             reserved_b,
             constant_b,
             reserved_c,
+            uuids,
         };
         let n = r.count(20)?;
         let mut types = Vec::with_capacity(n);
@@ -335,8 +369,15 @@ impl MetaStream {
             + 4 * 6
             + match h.constant_a {
                 // The 2707 grammar stores seven words (the extra two after the first constant
-                // and the segment number, less the two old reserved words) plus the module.
-                HEADER_CONSTANT_A_2707 => 4 + h.module.as_ref().map_or(0, |m| m.encoded_len()),
+                // and the segment number, less the two old reserved words; the UUID count word
+                // takes the place of the trailing reserved word) plus the module and the UUID
+                // list.
+                HEADER_CONSTANT_A_2707 => {
+                    4 + h.module.as_ref().map_or(0, |m| m.encoded_len())
+                        + h.uuids
+                            .as_ref()
+                            .map_or(0, |uuids| uuids.iter().map(WideString::encoded_len).sum())
+                }
                 _ => 0,
             };
         let types: usize = self
@@ -352,7 +393,11 @@ impl MetaStream {
             .sum();
         let trailer = match &self.trailer {
             Some(t) if h.constant_a == HEADER_CONSTANT_A_2707 => {
-                8 + t.modules.iter().map(|m| m.module.encoded_len() + 4).sum::<usize>()
+                8 + t
+                    .modules
+                    .iter()
+                    .map(|m| m.module.encoded_len() + 4)
+                    .sum::<usize>()
             }
             // The 2707 grammar always stores the table; a missing one is written as an empty
             // table.
@@ -398,7 +443,17 @@ impl MetaStream {
                 None => put_narrow(out, &NarrowString::default(), META)?,
             }
             put_u32(out, h.segment_number.unwrap_or(0));
-            put_u32(out, h.reserved_c);
+            match &h.uuids {
+                Some(uuids) => {
+                    put_count(out, uuids.len(), META)?;
+                    for u in uuids {
+                        put_wide(out, u, META)?;
+                    }
+                }
+                // The 2707 grammar always stores the list; a missing one is stored as an
+                // empty list (no real stream is known without one).
+                None => put_count(out, 0, META)?,
+            }
         } else {
             put_narrow(out, &h.segment_type, META)?;
             put_u32(out, h.reserved_b);
@@ -703,7 +758,8 @@ mod tests {
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
         // Build stamp at 0x5A, constant 8 at 0x5E, the two words after it; the header ends at
-        // 0x97 (name, word, GUID, stamp, three words, segment type, module, two words).
+        // 0x97 (name, word, GUID, stamp, three words, segment type, module, segment number and
+        // UUID count).
         assert_eq!(&bytes[0x5A..0x5E], &1234u32.to_le_bytes());
         assert_eq!(&bytes[0x5E..0x62], &HEADER_CONSTANT_A_2707.to_le_bytes());
         assert_eq!(&bytes[0x62..0x66], &38u32.to_le_bytes());
@@ -711,6 +767,7 @@ mod tests {
         assert_eq!(&bytes[0x6A..0x6E], &23u32.to_le_bytes()); // len("FusionDesignSegmentType")
         assert_eq!(&bytes[0x85..0x89], &6u32.to_le_bytes()); // len("Fusion")
         assert_eq!(&bytes[0x8F..0x93], &1u32.to_le_bytes()); // segment number
+        assert_eq!(&bytes[0x93..0x97], &0u32.to_le_bytes()); // UUID count (empty list)
         // The trailer table follows the next object id and ends the stream: leading word,
         // entry count, then (module, version) pairs.
         let t = m.encoded_len() - 57;
@@ -725,6 +782,32 @@ mod tests {
         assert!(matches!(
             MetaStream::parse(&m.to_vec().unwrap()),
             Err(F3dError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn meta_2707_uuid_list_is_read_before_the_type_table() {
+        // The word after the segment number counts the UUID list that follows; a nonempty
+        // list must be read before the type table instead of being skipped as a reserved
+        // word (which shifted every later read).
+        let mut m = sample_2707();
+        m.header.uuids = Some(vec![
+            WideString::from("035D3711-1234-5678-9ABC-DEF012345678"),
+            WideString::from("00000000-0000-0000-0000-000000000000"),
+        ]);
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(bytes.len(), m.encoded_len());
+        // The count word follows the segment number word at 0x8F.
+        assert_eq!(&bytes[0x93..0x97], &2u32.to_le_bytes());
+        let p = MetaStream::parse(&bytes).unwrap();
+        assert_eq!(p, m);
+        assert_eq!(p.types, m.types);
+        // A count that overruns the stream is rejected instead of misreading the table.
+        let mut corrupt = bytes.clone();
+        corrupt[0x93..0x97].copy_from_slice(&1_000_000u32.to_le_bytes());
+        assert!(matches!(
+            MetaStream::parse(&corrupt),
+            Err(F3dError::Truncated { .. })
         ));
     }
 
