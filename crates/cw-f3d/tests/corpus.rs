@@ -3,6 +3,10 @@
 //! Every sample is opened, every part is parsed, every invariant of the format is checked, and
 //! the document is saved twice (copying unchanged members, and re-encoding everything) and
 //! compared with the original byte for byte.
+//!
+//! The corpus is 2707-only: the invariants require the 2707 format constant of every
+//! manifest, and no old-grammar (format constant 14) sample exists. The old grammar is
+//! covered by the in-memory tests (`document.rs`, `properties.rs`), not by the corpus.
 
 mod common;
 
@@ -559,8 +563,8 @@ fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
     }
 }
 
-fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> Option<usize> {
-    let (root, paths) = samples()?;
+fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> usize {
+    let (root, paths) = samples();
     let mut failures = Vec::new();
     for path in &paths {
         let bytes = fs::read(path).unwrap();
@@ -578,18 +582,16 @@ fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) 
         failures.len(),
         paths.len()
     );
-    Some(paths.len())
+    paths.len()
 }
 
 #[test]
 fn every_sample_satisfies_every_invariant() {
     let mut totals = Totals::default();
-    let Some(n) = for_each_sample(|_, _, bytes| {
+    let n = for_each_sample(|_, _, bytes| {
         let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
         check_document(&doc, &mut totals)
-    }) else {
-        return;
-    };
+    });
     eprintln!("checked {n} samples: {totals:#?}");
     // Every body starts with a flag byte 0 or 1.
     assert!(totals.leading_body_bytes.keys().all(|&b| b <= 1));
@@ -598,26 +600,22 @@ fn every_sample_satisfies_every_invariant() {
 #[test]
 fn every_sample_saves_byte_identically() {
     let mut identical = 0;
-    let Some(n) = for_each_sample(|_, _, bytes| {
+    let n = for_each_sample(|_, _, bytes| {
         round_trip(bytes, false)?;
         identical += 1;
         Ok(())
-    }) else {
-        return;
-    };
+    });
     eprintln!("saved byte-identically (unchanged members copied): {identical} / {n}");
 }
 
 #[test]
 fn every_sample_reencodes_byte_identically() {
     let mut identical = 0;
-    let Some(n) = for_each_sample(|_, _, bytes| {
+    let n = for_each_sample(|_, _, bytes| {
         round_trip(bytes, true)?;
         identical += 1;
         Ok(())
-    }) else {
-        return;
-    };
+    });
     eprintln!("saved byte-identically (every part re-encoded and recompressed): {identical} / {n}");
 }
 

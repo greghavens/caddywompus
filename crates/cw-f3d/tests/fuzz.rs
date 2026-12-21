@@ -38,21 +38,24 @@ fn seed_from(archive: Vec<u8>) -> Seed {
 fn seeds() -> &'static [Seed] {
     static SEEDS: OnceLock<Vec<Seed>> = OnceLock::new();
     SEEDS.get_or_init(|| {
-        let archives = match common::samples() {
-            Some((_, paths)) => {
-                let mut sized: Vec<_> = paths
-                    .iter()
-                    .map(|p| (std::fs::metadata(p).unwrap().len(), p))
-                    .collect();
-                sized.sort();
-                let picks = [sized[0].1, sized[sized.len() - 1].1];
-                picks.iter().map(|p| std::fs::read(p).unwrap()).collect()
-            }
-            None => vec![
+        // Unlike the corpus test, the fuzzer is not a corpus-parity test: it runs on the
+        // smallest and largest samples when `CW_TEST_F3D_DIR` is set and on a document built
+        // in memory otherwise, a weaker input rather than a silent skip.
+        let archives = if std::env::var_os(common::SAMPLE_DIR_VAR).is_some() {
+            let (_, paths) = common::samples();
+            let mut sized: Vec<_> = paths
+                .iter()
+                .map(|p| (std::fs::metadata(p).unwrap().len(), p))
+                .collect();
+            sized.sort();
+            let picks = [sized[0].1, sized[sized.len() - 1].1];
+            picks.iter().map(|p| std::fs::read(p).unwrap()).collect()
+        } else {
+            vec![
                 document(&[common::build::BODY])
                     .save(&SaveOptions::default())
                     .unwrap(),
-            ],
+            ]
         };
         archives.into_iter().map(seed_from).collect()
     })
