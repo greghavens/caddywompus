@@ -212,12 +212,15 @@ fn k_gemm(a: &[f64], b: &[f64], out: &mut [f64], total: usize, n: usize, k: usiz
     // `total` is computed host-side in full width. The guard and the row/col decomposition are
     // done in 64 bits: the wgpu/Vulkan backend lowers index arithmetic to 32 bits by default,
     // so an in-kernel `m * n`, `row * k + p` or `p * n + col` would wrap for large dimensions.
+    // CubeCL only indexes slices by `usize`, so each computed index is cast back after the
+    // 64-bit math.
     if (i as u64) < (total as u64) {
         let row = (i as u64) / (n as u64);
         let col = (i as u64) % (n as u64);
         let mut acc = 0.0;
         for p in 0..k {
-            acc += a[row * (k as u64) + (p as u64)] * b[(p as u64) * (n as u64) + col];
+            acc += a[(row * (k as u64) + (p as u64)) as usize]
+                * b[((p as u64) * (n as u64) + col) as usize];
         }
         out[i] = acc;
     }
