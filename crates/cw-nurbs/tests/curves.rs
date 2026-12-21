@@ -1375,3 +1375,115 @@ fn reverse_reports_unrepresentable_knot_layouts() {
     assert_eq!(c2.knots(), &[0.0, 0.0, 1.0, 1e20, 1e20]);
     assert_ne!(c2.span_of(0.5), c2.span_of(1e19));
 }
+
+#[test]
+fn span_of_and_eval_span_use_the_mapped_parameter() {
+    // Review finding 6: span_of maps the parameter into the range but discards the mapped
+    // value, so eval_span must receive map_parameter(t), not t itself.
+
+    // The review fixture: the flagged-periodic line x = t on [0, 1]. t = 1.25 wraps to 0.25:
+    // the span is the span of 0.25, eval_span needs the mapped value, and the raw t is
+    // outside the selected span's closed interval.
+    let line = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        true,
+    )
+    .unwrap();
+    assert_eq!(line.map_parameter(1.25), 0.25);
+    assert_eq!(line.span_of(1.25), 1);
+    assert!(matches!(
+        line.eval_span(1, 1.25, 0),
+        Err(NurbsError::InvalidArgument("parameter"))
+    ));
+    let d = line.eval_span(1, 0.25, 0).unwrap();
+    assert!((d[0][0] - 0.25).abs() < 1e-15 && d[0][1] == 0.0 && d[0][2] == 0.0);
+    // The whole-curve evaluation wraps the same way.
+    let p = line.point_at(1.25).unwrap();
+    assert!((p.x - 0.25).abs() < 1e-15 && p.y == 0.0 && p.z == 0.0);
+    // The periodic upper endpoint wraps: 1.4 goes to 0.4 (up to wrap rounding), and exactly
+    // 1.0 lands on the start.
+    assert!((line.map_parameter(1.4) - 0.4).abs() < 1e-15);
+    assert_eq!(line.span_of(1.4), 1);
+    assert!((line.eval_span(1, 0.4, 0).unwrap()[0][0] - 0.4).abs() < 1e-15);
+    assert_eq!(line.map_parameter(1.0), 0.0);
+    assert_eq!(line.span_of(1.0), 1);
+    assert!(line.eval_span(1, 0.0, 0).unwrap()[0][0] < 1e-15);
+    // Interior samples and out-of-range parameters agree with the whole-curve evaluation.
+    for t in [0.1, 0.37, 0.9, 1.2] {
+        let d = line
+            .eval_span(line.span_of(t), line.map_parameter(t), 0)
+            .unwrap();
+        let p = line.point_at(t).unwrap();
+        assert!((d[0][0] - p.x).abs() < 1e-15);
+        assert!((d[0][1] - p.y).abs() < 1e-15);
+        assert!((d[0][2] - p.z).abs() < 1e-15);
+    }
+
+    // Discontinuous curve: a jump at 0.5 (interior knot of multiplicity degree + 1).
+    let jump = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ],
+        1,
+        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    for t in [0.2, 0.35, 0.6, 0.83] {
+        let d = jump
+            .eval_span(jump.span_of(t), jump.map_parameter(t), 0)
+            .unwrap();
+        let p = jump.point_at(t).unwrap();
+        assert!((d[0][0] - p.x).abs() < 1e-12);
+    }
+    // Right side at the interior knot: the whole-curve evaluation at the jump is the right
+    // limit, and the right span reproduces it; the explicit left span gives the left limit.
+    assert_eq!(jump.span_of(0.5), 3);
+    let right = jump.eval_span(3, 0.5, 0).unwrap();
+    let left = jump.eval_span(1, 0.5, 0).unwrap();
+    assert!((right[0][0] - 2.0).abs() < 1e-12);
+    assert!((left[0][0] - 1.0).abs() < 1e-12);
+    let pj = jump.point_at(0.5).unwrap();
+    assert!((pj.x - right[0][0]).abs() < 1e-12);
+    // Non-periodic upper endpoint: the last nonempty span, evaluated at the end.
+    assert_eq!(jump.span_of(1.0), 3);
+    assert!((jump.eval_span(3, 1.0, 0).unwrap()[0][0] - 3.0).abs() < 1e-12);
+
+    // Unclamped fixture: the range is [0.5, 1.5] and both spans are nonempty.
+    let open = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.5, 1.0, 1.5, 2.0],
+        false,
+    )
+    .unwrap();
+    for t in [0.7, 1.2] {
+        let d = open
+            .eval_span(open.span_of(t), open.map_parameter(t), 0)
+            .unwrap();
+        let p = open.point_at(t).unwrap();
+        assert!((d[0][0] - p.x).abs() < 1e-12);
+    }
+    assert_eq!(open.span_of(1.5), 2);
+    assert!((open.eval_span(2, 1.5, 0).unwrap()[0][0] - 2.0).abs() < 1e-12);
+
+    // Upper endpoint at a zero-width span: the range ends at a jump knot, and the last
+    // nonempty span is the one before the zero-width span.
+    let end_jump = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.0, 0.5, 0.5, 1.0],
+        false,
+    )
+    .unwrap();
+    assert_eq!(end_jump.parameter_range().end, 0.5);
+    assert_eq!(end_jump.span_of(0.5), 1);
+    let d = end_jump.eval_span(1, 0.5, 0).unwrap();
+    let p = end_jump.point_at(0.5).unwrap();
+    assert!((d[0][0] - p.x).abs() < 1e-12);
+}

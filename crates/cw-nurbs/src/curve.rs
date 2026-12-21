@@ -377,10 +377,22 @@ impl<P: ControlPoint> NurbsCurve<P> {
 
     // ----- evaluation -----
 
-    /// Maps a validated parameter into the range: wraps a periodic curve, clamps the slack
-    /// beyond the ends of a non-periodic one.
+    /// Maps a parameter into the range: wraps a periodic curve, clamps the slack beyond the
+    /// ends of a non-periodic one. The curve counterpart of the surface's
+    /// [`map_uv`](crate::NurbsSurface::map_uv): [`span_of`](Self::span_of) maps internally,
+    /// but [`eval_span`](Self::eval_span) does not, so a parameter that may lie outside the
+    /// range is evaluated through its mapped value:
+    ///
+    /// ```text
+    /// let m = c.map_parameter(t);
+    /// let d = c.eval_span(c.span_of(t), m, order)?;
+    /// ```
+    ///
+    /// Mapping is pure (wrap or clamp, no finiteness check; a non-finite parameter maps to a
+    /// range value on a non-periodic curve and to itself on a periodic one) — the editing
+    /// methods validate parameters before mapping them.
     #[inline]
-    pub(crate) fn map_parameter(&self, t: f64) -> f64 {
+    pub fn map_parameter(&self, t: f64) -> f64 {
         let r = self.parameter_range();
         if self.periodic {
             wrap(t, r.start, r.end - r.start)
@@ -390,7 +402,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
     }
 
     /// The knot span containing `t`: the parameter is mapped into the range first (wrapped
-    /// for a periodic curve, clamped otherwise).
+    /// for a periodic curve, clamped otherwise). Pass the mapped parameter
+    /// ([`map_parameter`](Self::map_parameter)), not `t`, to [`eval_span`](Self::eval_span)
+    /// when `t` can lie outside the range.
     #[inline]
     #[must_use]
     pub fn span_of(&self, t: f64) -> usize {
