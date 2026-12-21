@@ -60,6 +60,46 @@ pub mod failure {
     pub const INVALID_BENDRELIEF_WIDTH: &str = "INVALID_BENDRELIEF_WIDTH";
     /// Fold: the two-bend relief size is below 1e-5 cm (§12.6 step 8).
     pub const INVALID_CORNERRELIEF_SIZE: &str = "INVALID_CORNERRELIEF_SIZE";
+    /// Edge flange (§6.10 step 1): the effective bend radius is below 0.001 cm; zero
+    /// is rejected.
+    pub const INVALID_BEND_RADIUS: &str = "INVALID_BEND_RADIUS";
+    /// Edge flange (§6.10 step 2): the relief depth is negative (shape not Tear).
+    pub const INVALID_BENDRELIEF_DEPTH: &str = "INVALID_BENDRELIEF_DEPTH";
+    /// Edge flange (§6.10 step 3): the relief remnant is negative.
+    pub const INVALID_BENDRELIEF_REMNANT: &str = "INVALID_BENDRELIEF_REMNANT";
+    /// Edge flange (§6.10 step 6): the three-bend RoundWithRadius radius is below 1e-5 cm.
+    pub const INVALID_3BENDCORNERRELIEF_RADIUS: &str = "INVALID_3BENDCORNERRELIEF_RADIUS";
+    /// Edge flange (§6.5, §6.11): the geometry builder rejected the angle as too small.
+    pub const SM_FLANGE_ANGLE_TOO_SMALL: &str = "SM_FLANGE_ANGLE_TOO_SMALL";
+    /// Edge flange (§6.5, §6.11): the geometry builder rejected the angle as invalid.
+    pub const SM_FLANGE_ANGLE_INVALID: &str = "SM_FLANGE_ANGLE_INVALID";
+    /// Flange (§6.9): the width extents intersect each other or leave geometry detached.
+    pub const SM_WIDTH_EXTENTS_INVALID: &str = "SM_WIDTH_EXTENTS_INVALID";
+    /// Flange (§6.9): the flange cuts into the body (a warning).
+    pub const SM_FLANGE_INTERSECTION_DETECTED: &str = "SM_FLANGE_INTERSECTION_DETECTED";
+    /// Flange (§6.9): the flange's bend relief is invalid.
+    pub const SM_FLANGE_RELIEF_INVALID: &str = "SM_FLANGE_RELIEF_INVALID";
+    /// Flange (§6.9): the flange bend failed.
+    pub const SM_FLANGE_CFLANGE_BEND_FAILED: &str = "SM_FLANGE_CFLANGE_BEND_FAILED";
+    /// Flange (§6.9): the flange compute hit invalid conditions.
+    pub const SM_FLANGE_INVALID_CONDITIONS: &str = "SM_FLANGE_INVALID_CONDITIONS";
+    /// Flange (§6.5): the trim/extend of the flange failed.
+    pub const SM_TRIM_EXTEND_FAILED: &str = "SM_TRIM_EXTEND_FAILED";
+    /// Contour flange (§6.11, toolkit code 40): the profile wire is closed.
+    pub const CFLANGE_CLOSE_LOOP: &str = "CFLANGE_CLOSE_LOOP";
+    /// Contour flange (§6.11, toolkit code 38): an arc (or an ellipse's major radius) is
+    /// at most thickness + ε and its centre lies on the thickening side.
+    pub const CFLANGE_CURVE_RADIUS_TOO_SMALL: &str = "CFLANGE_CURVE_RADIUS_TOO_SMALL";
+    /// Contour flange (§6.11, toolkit code 39): a kernel intcurve edge (neither line nor
+    /// circular/elliptical arc).
+    pub const CFLANGE_INVALID_GEOM: &str = "CFLANGE_INVALID_GEOM";
+    /// Contour flange (§6.11, toolkit code 36): a curved edge meets its neighbour at a
+    /// corner (the tangents are not codirectional).
+    pub const CFLANGE_CURVE_NOT_TANGENT: &str = "CFLANGE_CURVE_NOT_TANGENT";
+    /// Contour flange (§6.11 step 1): the profile does not suit a multi-edge contour
+    /// join (the flange runs along more than one edge).
+    pub const CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN: &str =
+        "CFLANGE_INVALID_CURVE_FOR_MULTIEDGE_CFJOIN";
     /// Corner closure: a closure validation failed (§10.4).
     pub const CORNER_CLOSURE_FAILURE: &str = "CORNER_CLOSURE_FAILURE";
     /// Unfold: the solver failed (§13.4).

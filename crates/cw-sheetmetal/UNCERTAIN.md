@@ -178,3 +178,67 @@ Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacem
 **Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
 both ineffective states.
 **Pin:** `override_placeholders_and_placement_return`.
+### SM-20 — to-object extent: negative offset, wrong kinds, rejection timing (map U-68)
+What a negative `toEntityOffset` does (shorter flange or rejection), what an entity of the
+wrong kind does at set time versus add time, and whether `setToObjectExtent` or `add`
+rejects a second edge are unsettled. Measured (§22.1): an edge target with offset −1 fails
+at set time with code 3; the XY construction plane succeeds; a two-edge input accepts plane
+and −1 at set time, so the single-edge rejection is at add or nowhere.
+**Modeled:** the kind gate at set time uses the verified literal (planarity/parallelism not
+checkable without geometry; a ConstructionPoint has no `ExtentEntity` variant); the negative
+offset is stored as given; the single-edge check runs at `add` with the verified literal.
+**Needs:** oracle sweep of offsets (negative/zero/positive) × entity kinds × edge counts,
+comparing set-time and add-time failures.
+**Pin:** `flange_to_object_extent_questions`.
+
+### SM-21 — changeFlangeType parameter fate and the naming counter (map U-30)
+What happens to the old ModelParameters (deleted and recreated, or reused with their names),
+whether the result body keeps its identity and entity tokens, whether downstream references
+to its faces survive, and whether a failed call leaves the feature exactly as it was, are
+unsettled. Measured (§22.1): edge→base returns true, the type reads 2, the name becomes
+`BaseFlange2` and the old distance/angle parameters (d2/d3) are gone from allParameters.
+The per-kind naming counter beyond that (first flange plain, `BaseFlange2` measured after a
+type change) is also unsettled, as is "the next success reuses the failed feature number"
+(measured after the π-angle add failure).
+**Modeled:** the feature keeps its id; the name comes from a per-kind counter (first plain,
+then `BaseFlange2`, …); the parameter fate is not modeled (no ModelParameters here).
+**Needs:** all six Base ↔ Contour ↔ Edge directions with parameter names, body tokens and
+downstream health compared before/after.
+**Pin:** `change_flange_type_renames`.
+
+### SM-22 — contour input `distanceTwo(value)` message texts
+The verified throw-site fragment is `" call setTwoSidesDirection() first"` (leading space;
+the message prefix is unsettled). The TwoSides-mode null rejection (code 3) has no verified
+input-side message; the modeled text is the verified definition-side literal
+`"distanceTwo must not be null"`.
+**Modeled:** the fragment verbatim for the wrong-mode error; the definition-side literal for
+the null rejection.
+**Needs:** oracle capture of both messages from `ContourFlangeInput::distanceTwo_raw`.
+**Pin:** `contour_distance_two_messages`.
+
+### SM-23 — edge-definition geometry, body and context checks
+The §6.9 requirement checks (linear edge, outside of a sheet-metal body, `... exceeds edge
+length`, `failed to resolve the end vertices of a two-offsets edge`, `all flange edges must
+be from the same body`, `edge is not suitable for a sheet metal flange`, `component has no
+sheet metal rule`) need real geometry and a component context this crate does not have yet
+(cw-brep mid-build). The feature-context `xxxValue` setter literals for edge definitions are
+modeled after the verified §1.6 override shape. The `deleteMe` restriction ("the last
+definition may be removed from an input") is modeled permissively.
+**Modeled:** the set/positive width literals at add; the geometry-dependent literals are
+not checked; the feature-context setter literals follow the override message shape.
+**Needs:** oracle capture of each literal's throw site and the feature-context texts.
+**Pin:** `edge_definition_geometry_checks_unmodeled`.
+
+### SM-24 — unrepresentable factory/setter null and range paths
+Several verified literals sit on paths the Rust model cannot represent: `"profile must not
+be null"` (ProfileId has no null), `"distance must not be null"` and the
+`setOneSideDirection_raw` internal-validation literal (ValueInput has no null), `"invalid
+flange orientation"` and the bend-position raw range rejection (the enums cover exactly the
+accepted values), `"Unsupported flange type"` and `"input must be created by calling ..."`
+(the input enum is closed to the three kinds), `"distance must be set"` at contour add (the
+factory always sets a distance), and the §6.8 definition-side toEntity setter gate (the
+definitions are not modeled as separate feature-context objects yet).
+**Modeled:** the reachable paths with their verified literals; the unreachable ones are
+documented at their members.
+**Needs:** oracle confirmation that each path exists only for the unrepresentable inputs.
+**Pin:** `unrepresentable_factory_literals`.

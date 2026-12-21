@@ -7,16 +7,20 @@
 //! The pins for the geometry questions (SM-1, SM-2, SM-4, SM-5, SM-6), the relief-geometry
 //! question (SM-3) and the tolerance window (SM-7) land with their own modules.
 
-use cw_features::{FeatureErrorCode, ValueInput};
+use cw_features::extrude::{ProfileGeometry, ProfileShape};
+use cw_features::{Component, ExtentEntity, FeatureErrorCode, ValueInput};
+use cw_math::{Point3, Vector3};
 use cw_sheetmetal::enums::{
     BendReliefShapes, CornerClosureTypes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements,
     TwoBendReliefShapes,
 };
+use cw_sheetmetal::flanges::{FlangeFeatureInput, FlangeFeatures};
 use cw_sheetmetal::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
     corner_gate_kind, corner_override_access, corner_undefined_code,
 };
 use cw_sheetmetal::rules::{SheetMetalRule, SheetMetalRules};
+use cw_topology::EdgeId;
 
 #[test]
 #[ignore = "needs differential confirmation"]
@@ -278,4 +282,168 @@ fn override_placeholders_and_placement_return() {
 
     let three = ThreeBendCornerOverride::input();
     assert_eq!(three.shape(), ThreeBendReliefShapes::NoReplacement);
+}
+
+/// SM-20: the modeled to-object extent behavior — the kind gate at set time, the negative
+/// offset stored as given, the single-edge check at add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn flange_to_object_extent_questions() {
+    let features = FlangeFeatures::new();
+    let mut input = features.create_edge_flange_input(vec![EdgeId::new(0)], None);
+    // Wrong kind at set time: code 3 with the verified literal.
+    let err = input
+        .set_to_object_extent(ExtentEntity::BRepBody, ValueInput::Real(-1.0))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "setToObjectExtent: toEntity must be a planar BRepFace, a ConstructionPlane, \
+         a BRepVertex or a ConstructionPoint"
+    );
+    // Measured: the XY construction plane with offset −1 succeeds at set time; the
+    // modeled BRepFace acceptance stands in for the planarity check (not checkable here).
+    assert!(
+        input
+            .set_to_object_extent(ExtentEntity::ConstructionPlane, ValueInput::Real(-1.0))
+            .is_ok()
+    );
+    let mut face_input = features.create_edge_flange_input(vec![EdgeId::new(0)], None);
+    assert!(
+        face_input
+            .set_to_object_extent(ExtentEntity::BRepFace, ValueInput::Real(-1.0))
+            .is_ok()
+    );
+    // Measured: a two-edge input accepts plane and −1 at set time; the modeled rejection
+    // is at add.
+    let mut two = face_input.clone();
+    let _ = two.add_full_length_edge(EdgeId::new(1));
+    let mut two_features = features.clone();
+    let err = two_features.add(FlangeFeatureInput::Edge(two)).unwrap_err();
+    assert_eq!(
+        err.message(),
+        "a to-object extent supports only a single edge definition"
+    );
+}
+
+/// SM-21: the modeled changeFlangeType behavior — identity kept, per-kind naming counter,
+/// parameters not modeled. Measured: edge→base returns true, type reads 2, name becomes
+/// `BaseFlange2`, the old distance/angle parameters are gone.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn change_flange_type_renames() {
+    let mut features = FlangeFeatures::new();
+    let mut component = Component::new();
+    let profile = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let edge = features
+        .add(FlangeFeatureInput::Edge(features.create_edge_flange_input(
+            vec![EdgeId::new(0)],
+            Some(ValueInput::Real(2.0)),
+        )))
+        .unwrap();
+    assert_eq!(edge.name(), "EdgeFlange");
+    // The modeled counter gives the first base the plain name; the measured BaseFlange2
+    // implies a prior base (or different counter semantics) — unsettled.
+    let base_input = features.create_base_flange_input(vec![profile]).unwrap();
+    assert!(
+        features
+            .change_flange_type(edge.id(), FlangeFeatureInput::Base(base_input))
+            .unwrap()
+    );
+    let changed = features.item(edge.id().index() as usize).unwrap();
+    assert_eq!(changed.definition_type() as i32, 2);
+    // Modeled: "BaseFlange" (first base); measured in the fixture: "BaseFlange2".
+    assert_eq!(changed.name(), "BaseFlange");
+}
+
+/// SM-22: the modeled distanceTwo messages — the verified fragment for the wrong mode and
+/// the definition-side literal for the null rejection.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn contour_distance_two_messages() {
+    let features = FlangeFeatures::new();
+    let mut input = features.create_contour_flange_input(vec![], ValueInput::Real(1.0));
+    let err = input
+        .set_distance_two(Some(ValueInput::Real(2.0)))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // Verified fragment (leading space verbatim); the message prefix is unsettled.
+    assert_eq!(err.message(), " call setTwoSidesDirection() first");
+    input.set_two_sides_direction(ValueInput::Real(1.0), ValueInput::Real(2.0));
+    // No verified input-side message for the null rejection; modeled with the verified
+    // definition-side literal.
+    let err = input.set_distance_two(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "distanceTwo must not be null");
+}
+
+/// SM-23: the geometry-dependent edge checks are unmodeled — add succeeds with any
+/// EdgeId (the feature-context setter literals are exercised in the crate's unit tests
+/// with the modeled override-shape texts).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn edge_definition_geometry_checks_unmodeled() {
+    let mut features = FlangeFeatures::new();
+    // No linearity, outside-boundary or body checks: any EdgeId passes add.
+    let feature = features
+        .add(FlangeFeatureInput::Edge(features.create_edge_flange_input(
+            vec![EdgeId::new(999)],
+            Some(ValueInput::Real(2.0)),
+        )))
+        .unwrap();
+    assert_eq!(feature.definition_type() as i32, 1);
+    // The two-offsets end-vertex resolution and the width-vs-edge-length literals are
+    // likewise unmodeled (UNCERTAIN SM-23).
+    let mut input = features.create_edge_flange_input(vec![], Some(ValueInput::Real(2.0)));
+    let _ = input.add_two_offsets_edge(
+        EdgeId::new(0),
+        ValueInput::Real(-1.0),
+        ValueInput::Real(1.0),
+    );
+    assert!(features.add(FlangeFeatureInput::Edge(input)).is_ok());
+}
+
+/// SM-24: the unrepresentable factory/setter paths — the reachable ones carry their
+/// verified literals; the null/range paths cannot be exercised.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unrepresentable_factory_literals() {
+    let features = FlangeFeatures::new();
+    // Reachable: the empty-profile base factory literal.
+    let err = features.create_base_flange_input(vec![]).unwrap_err();
+    assert_eq!(err.message(), "profiles must contain at least one profile");
+    // Unrepresentable: a null profile element ("profile must not be null") — ProfileId
+    // has no null. The contour factory is infallible on the modeled surface
+    // ("distance must not be null" cannot fire).
+    let mut component = Component::new();
+    let profile = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    });
+    let contour = features.create_contour_flange_input(vec![profile], ValueInput::Real(1.0));
+    assert_eq!(
+        contour.direction(),
+        cw_sheetmetal::enums::FlangeDirections::OneSide
+    );
+    // Unrepresentable: "invalid flange orientation" (out-of-range i32) and the bend
+    // position raw range rejection — the enums cover exactly the accepted values.
+    let mut base = features.create_base_flange_input(vec![profile]).unwrap();
+    for orientation in [
+        cw_sheetmetal::enums::FlangeOrientations::SideOne,
+        cw_sheetmetal::enums::FlangeOrientations::SideTwo,
+        cw_sheetmetal::enums::FlangeOrientations::Centered,
+    ] {
+        assert!(base.set_orientation(orientation));
+    }
 }
