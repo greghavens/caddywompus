@@ -1164,8 +1164,11 @@ fn bezier_decomposition_matches_evaluation() {
 
 #[test]
 fn bezier_decomposition_skips_degenerate_spans() {
-    // Knots [0,0,0, 1,1, 2,2,2]: the repeated interior knot has multiplicity one below the
-    // degree, so it does not split the piece; the zero-length spans carry no polygon.
+    // Knots [0,0,0, 1,1, 2,2,2]: the interior knot 1 has multiplicity two, equal to the
+    // degree, which is below the jump multiplicity (degree + 1): the curve stays continuous
+    // there, so the two nonempty spans [0, 1] and [1, 2] of the active domain emit polygons
+    // that meet at the knot. The zero-width span [1, 1] carries no polynomial piece and is
+    // skipped.
     let c = NurbsCurve3::create_non_rational(
         &[
             p3(0.0, 0.0, 0.0),
@@ -1181,12 +1184,16 @@ fn bezier_decomposition_skips_degenerate_spans() {
     .unwrap();
     let segs = c.bezier_segments();
     assert_eq!(segs.len(), 2);
-    assert!(
-        segs[0][2]
-            .iter()
-            .zip(&segs[1][0])
-            .all(|(a, b)| (a - b).abs() < 1e-12)
-    );
+    // Independent expected values: the clamped ends reproduce the first and last control
+    // points, and at the interior knot only the basis function N_2 is nonzero, so both
+    // polygons' shared endpoint is the control point (2, 1, 0) = C(1).
+    assert_eq!(segs[0][0], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(segs[1][2], [4.0, 0.0, 0.0, 1.0]);
+    for h in [segs[0][2], segs[1][0]] {
+        assert!((h[0] - 2.0).abs() < 1e-12 && (h[1] - 1.0).abs() < 1e-12);
+        assert_eq!(h[2], 0.0);
+        assert_eq!(h[3], 1.0);
+    }
 }
 
 #[test]

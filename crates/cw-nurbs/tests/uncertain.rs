@@ -472,29 +472,74 @@ fn strokes_and_inverse_length_rules() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn bezier_decomposition_convention() {
-    // Knots [0,0,0, 1,1, 2,2,2]: the repeated interior knot has multiplicity one below the
-    // degree, so it does not split the piece; the zero-length spans carry no polygon.
+    // Item 22: one polygon per nonempty span of the active domain [knots[degree], knots[N]],
+    // in knot order, with the curve's own degree and knot vector. Sol's example: quadratic X
+    // controls [0, 1, 3, 7] on knots [0, 0, 0, 1, 2, 2, 2] decompose into the polygons
+    // [0, 1, 2] and [2, 3, 7]; the pieces meet at the simple interior knot, where the curve
+    // value is 2. The expected polygons are independent of the implementation.
     let c = NurbsCurve3::create_non_rational(
         &[
             p3(0.0, 0.0, 0.0),
             p3(1.0, 0.0, 0.0),
-            p3(2.0, 1.0, 0.0),
-            p3(3.0, 1.0, 0.0),
-            p3(4.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+            p3(7.0, 0.0, 0.0),
         ],
         2,
-        &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        &[0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0],
         false,
     )
     .unwrap();
     let segs = c.bezier_segments();
     assert_eq!(segs.len(), 2);
-    assert!(
-        segs[0][2]
-            .iter()
-            .zip(&segs[1][0])
-            .all(|(a, b)| (a - b).abs() < 1e-12)
-    );
+    let xs: Vec<Vec<f64>> = segs
+        .iter()
+        .map(|poly| poly.iter().map(|h| h[0] / h[3]).collect())
+        .collect();
+    assert_eq!(xs, vec![vec![0.0, 1.0, 2.0], vec![2.0, 3.0, 7.0]]);
+    for poly in &segs {
+        for h in poly {
+            assert_eq!(h[1], 0.0);
+            assert_eq!(h[2], 0.0);
+            assert_eq!(h[3], 1.0);
+        }
+    }
+
+    // A jump knot (multiplicity degree + 1) separates the pieces: the polygons end and start
+    // at the curve's different one-sided limits (here 1 and 2).
+    let j = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ],
+        1,
+        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    let jsegs = j.bezier_segments();
+    assert_eq!(jsegs.len(), 2);
+    let jxs: Vec<Vec<f64>> = jsegs
+        .iter()
+        .map(|poly| poly.iter().map(|h| h[0] / h[3]).collect())
+        .collect();
+    assert_eq!(jxs, vec![vec![0.0, 1.0], vec![2.0, 3.0]]);
+
+    // The periodic flag wraps parameters, not the decomposition: a periodic curve's polygons
+    // still cover its active domain exactly once (a periodic line on [0, 1] stays one
+    // polygon).
+    let line = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        true,
+    )
+    .unwrap();
+    let lsegs = line.bezier_segments();
+    assert_eq!(lsegs.len(), 1);
+    assert_eq!(lsegs[0][0], [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(lsegs[0][1], [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]

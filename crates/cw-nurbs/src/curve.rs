@@ -465,10 +465,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
     // ----- Bézier decomposition -----
 
     /// The Bézier decomposition: one homogeneous Bézier control polygon (degree + 1 points)
-    /// per knot span with `knots[span] < knots[span + 1]`. Spans inside a repeated knot carry
-    /// no polynomial piece and are skipped, so the polygons join the curve at its distinct
-    /// knots. For a rational curve the polygons are homogeneous (`w·x, w·y, w·z, w`); their
-    /// projections are the Cartesian Bézier control points.
+    /// per nonempty knot span of the active domain `[knots[degree], knots[N]]`, in knot
+    /// order, keeping the curve's degree and knot vector. Spans inside a repeated knot carry
+    /// no polynomial piece and are skipped; consecutive polygons meet at knots of multiplicity
+    /// at most `degree`, while across a jump knot (multiplicity `degree + 1`) they end and
+    /// start at the curve's different one-sided limits. For a rational curve the polygons are
+    /// homogeneous (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control
+    /// points.
     #[must_use]
     pub fn bezier_segments(&self) -> Vec<Vec<Homogeneous>> {
         let p = self.degree;

@@ -125,11 +125,20 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
 
 ## Decomposition
 
-22. **Bézier decomposition** emits one homogeneous polygon per non-degenerate knot span, in
-    knot order. Interior knots repeated below the degree do not split a piece, and zero-length
-    spans carry no polygon, so the polygons join at the distinct knots. Fusion's own conversion
-    to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`. Test:
-    `bezier_decomposition_convention`.
+22. **Bézier decomposition** emits one homogeneous polygon per nonempty knot span of the
+    active domain `[knots[degree], knots[N]]` — the spans `degree..N` with
+    `knots[span] < knots[span + 1]` — in knot order, keeping the curve's own degree and knot
+    vector: there is no target-degree argument, and degree-zero curves do not exist (item 3
+    rejects them). Spans inside a repeated knot carry no polynomial piece and are skipped. A
+    knot of multiplicity at most `degree` leaves the curve continuous, so consecutive polygons
+    meet at the same point there; a jump knot (multiplicity `degree + 1`) is the exception:
+    the two adjacent polygons end and start at the curve's different one-sided limits. The
+    periodic flag wraps parameters, not the decomposition: a periodic curve's polygons still
+    cover its active domain exactly once, and whether Fusion's periodic conversion wraps at
+    the seam is not yet confirmed. For a rational curve the polygons are homogeneous
+    (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control points. Fusion's
+    own conversion to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`.
+    Test: `bezier_decomposition_convention`.
 
 ## Homogeneous representation
 
