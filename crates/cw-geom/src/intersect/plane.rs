@@ -255,13 +255,16 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
         // The start point follows the direction convention: the chord from start to end has
         // a non-negative dot with `nm × axis` (see `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`;
         // the sign survives the map to world space, which has a positive determinant).
+        // The cap cuts the branch at mu = mu_cut, i.e. at cos(u − phi) = (d/mu_cut − gamma)/r:
+        // the two ends sit at phi ± psi, and the branch (and its vertex at u_v) lies between
+        // them by symmetry.
         let (u0, u1) = {
-            let (a, b) = (point_at(u_v - psi), point_at(u_v + psi));
+            let (a, b) = (point_at(phi - psi), point_at(phi + psi));
             let follows = (b - a).dot(nm.cross(Vector3::Z)) >= 0.0;
             if follows == CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS {
-                (u_v - psi, u_v + psi)
+                (phi - psi, phi + psi)
             } else {
-                (u_v + psi, u_v - psi)
+                (phi + psi, phi - psi)
             }
         };
         let (p0, p2) = (point_at(u0), point_at(u1));
@@ -593,12 +596,57 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // Steeper than the generators: hyperbola.
+        // Steeper than the generators: one hyperbola branch as a rational quadratic, its
+        // middle weight above one.
         let steep = Plane::create(p(0.5, 0.0, 0.0), Vector3::X).unwrap();
-        assert_eq!(
-            steep.intersect_with_surface(&k).unwrap_err(),
-            GeomError::RequiresNurbs
-        );
+        let h = steep.intersect_with_surface(&k).unwrap();
+        assert_eq!(h.len(), 1);
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                assert_eq!(c.degree(), 2);
+                assert_eq!(c.control_point_count(), 3);
+                assert!(c.is_rational());
+                let w = c.weights().unwrap()[1];
+                assert!(w > 1.0, "hyperbola weight {w}");
+                // The shoulder point (t = 1/2) is the branch vertex. Checked at 1e-9 rather
+                // than the usual 1e-12: `CONE_SECTION_CAP_EXTENT` gives coordinates of ~1e4
+                // and weights of ~2e4, and float cancellation leaves ~1e-12 noise.
+                assert!(
+                    c.point_at(0.5).unwrap().distance_to(p(0.5, 0.0, -0.5)) < 1e-9,
+                    "{:?}",
+                    c.point_at(0.5).unwrap()
+                );
+                for i in 0..=4 {
+                    let q = c.point_at(0.25 * i as f64).unwrap();
+                    assert!(k.distance_to(q) < 1e-7, "{}", k.distance_to(q));
+                    assert!(steep.distance_to(q) < 1e-9);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        // Parallel to a generator: a parabola, whose middle weight is one.
+        let para = Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, -1.0)).unwrap();
+        let h = para.intersect_with_surface(&k).unwrap();
+        assert_eq!(h.len(), 1);
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                let w = c.weights().unwrap()[1];
+                assert!((w - 1.0).abs() < 1e-9, "parabola weight {w}");
+                // The shoulder point (t = 1/2) is the branch vertex; see the hyperbola case
+                // above for why the check is at 1e-9 (`CONE_SECTION_CAP_EXTENT` noise).
+                assert!(
+                    c.point_at(0.5).unwrap().distance_to(p(-0.5, 0.0, -0.5)) < 1e-9,
+                    "{:?}",
+                    c.point_at(0.5).unwrap()
+                );
+                for i in 0..=4 {
+                    let q = c.point_at(0.25 * i as f64).unwrap();
+                    assert!(k.distance_to(q) < 1e-7, "{}", k.distance_to(q));
+                    assert!(para.distance_to(q) < 1e-9);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
         let ek = Surface::EllipticalCone(
             EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
                 .unwrap(),
