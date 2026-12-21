@@ -160,16 +160,21 @@ pub struct IndexEntry {
 }
 
 /// The GUID block some 2707 trailer streams store between the leading word and the module
-/// table. The block is delimited by two zero words that are `0` in every known block trailer
-/// and are not stored.
+/// table. The block is delimited by two separator words that are `0` in every known block
+/// trailer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TrailerBlock {
     /// The first word after the leading word (meaning not known; it differs between streams).
     pub word_a: u32,
     /// The second word (meaning not known; it differs between streams).
     pub word_b: u32,
+    /// The word between `word_b` and the first GUID (`0` in every known block trailer).
+    pub sep_a: u32,
     /// The first GUID (meaning not known; the same value in every known block trailer).
     pub guid_a: WideString,
+    /// The word between the first GUID and the second GUID (`0` in every known block
+    /// trailer).
+    pub sep_b: u32,
     /// The second GUID (meaning not known; an asset id of one of the document's sub-assets in
     /// every known block trailer).
     pub guid_b: WideString,
@@ -368,17 +373,19 @@ impl MetaStream {
                 1 => {
                     let word_a = r.u32()?;
                     let word_b = r.u32()?;
-                    // Two zero words separate the block's fields; they are `0` in every
-                    // known block trailer, so they are read and dropped.
-                    r.u32()?;
+                    // Two words separate the block's fields; they are `0` in every known
+                    // block trailer and are stored as read.
+                    let sep_a = r.u32()?;
                     let guid_a = r.wide()?;
-                    r.u32()?;
+                    let sep_b = r.u32()?;
                     let guid_b = r.wide()?;
                     let word_x = r.u32()?;
                     Some(TrailerBlock {
                         word_a,
                         word_b,
+                        sep_a,
                         guid_a,
+                        sep_b,
                         guid_b,
                         word_x,
                     })
@@ -486,7 +493,9 @@ impl MetaStream {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Invalid`] when a count does not fit in 32 bits.
+    /// [`F3dError::Invalid`] when a count does not fit in 32 bits, or when the trailer's
+    /// leading word and GUID block disagree (the combinations the parser reads back are
+    /// `0` with no block and `1` with one).
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         out.reserve(self.encoded_len());
         let h = &self.header;
@@ -548,14 +557,40 @@ impl MetaStream {
             // empty table (no real stream is known without one).
             match &self.trailer {
                 Some(t) => {
+                    // The combinations the parser reads back: `0` stores no block, `1`
+                    // stores one; anything else selects no known form.
+                    match (t.leading, t.block.is_some()) {
+                        (0, false) | (1, true) => {}
+                        (0, true) => {
+                            return Err(F3dError::invalid(
+                                META,
+                                None,
+                                "trailer leading word 0 with a GUID block",
+                            ));
+                        }
+                        (1, false) => {
+                            return Err(F3dError::invalid(
+                                META,
+                                None,
+                                "trailer leading word 1 without a GUID block",
+                            ));
+                        }
+                        (other, _) => {
+                            return Err(F3dError::invalid(
+                                META,
+                                None,
+                                format!("trailer leading word {other} (expected 0 or 1)"),
+                            ));
+                        }
+                    }
                     put_u32(out, t.leading);
                     if let Some(b) = &t.block {
                         put_u32(out, b.word_a);
                         put_u32(out, b.word_b);
-                        // The two zero words that separate the block's fields are fixed.
-                        put_u32(out, 0);
+                        // The two words that separate the block's fields are stored as read.
+                        put_u32(out, b.sep_a);
                         put_wide(out, &b.guid_a, META)?;
-                        put_u32(out, 0);
+                        put_u32(out, b.sep_b);
                         put_wide(out, &b.guid_b, META)?;
                         put_u32(out, b.word_x);
                     }
@@ -861,7 +896,9 @@ mod tests {
             block: Some(TrailerBlock {
                 word_a: 0x5FDF_1F50,
                 word_b: 0x474E_FA52,
+                sep_a: 0,
                 guid_a: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
+                sep_b: 0,
                 guid_b: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
                 word_x: 3,
             }),
@@ -873,21 +910,61 @@ mod tests {
         let bytes = m.to_vec().unwrap();
         assert_eq!(bytes.len(), m.encoded_len());
         assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
-        // The block form: leading word, the two block words, a zero word, then the first
-        // GUID's length. Trailer = 7 words + 2 GUIDs + module count word + one module.
+        // The block form: leading word, the two block words, a separator word, then the
+        // first GUID's length. Trailer = 7 words + 2 GUIDs + module count word + one module.
         let t = m.encoded_len() - (4 * 7 + 2 * 76 + 19);
         assert_eq!(&bytes[t..t + 4], &1u32.to_le_bytes());
         assert_eq!(&bytes[t + 4..t + 8], &0x5FDF_1F50u32.to_le_bytes());
         assert_eq!(&bytes[t + 8..t + 12], &0x474E_FA52u32.to_le_bytes());
         assert_eq!(&bytes[t + 12..t + 16], &0u32.to_le_bytes());
         assert_eq!(&bytes[t + 16..t + 20], &36u32.to_le_bytes());
-        // A leading word other than 0 or 1 selects no known form and is rejected.
+        // A leading word other than 0 or 1 selects no known form: the writer refuses it,
+        // and the parser rejects a stream that carries one.
         let mut bad = m.clone();
         bad.trailer.as_mut().unwrap().leading = 2;
+        assert!(matches!(bad.to_vec(), Err(F3dError::Invalid { .. })));
+        let mut forged = bytes.clone();
+        forged[t..t + 4].copy_from_slice(&2u32.to_le_bytes());
         assert!(matches!(
-            MetaStream::parse(&bad.to_vec().unwrap()),
+            MetaStream::parse(&forged),
             Err(F3dError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn trailer_separator_words_are_preserved() {
+        // The two words that separate the block's fields are `0` in every known block
+        // trailer, but a stream storing something else must round-trip unchanged.
+        let mut m = sample_2707();
+        m.trailer = Some(MetaTrailer {
+            leading: 1,
+            block: Some(TrailerBlock {
+                word_a: 1,
+                word_b: 2,
+                sep_a: 7,
+                guid_a: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
+                sep_b: 9,
+                guid_b: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
+                word_x: 3,
+            }),
+            modules: Vec::new(),
+        });
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
+    }
+
+    #[test]
+    fn writer_rejects_inconsistent_trailers() {
+        // The writer refuses the combinations its own parser cannot read back.
+        let mut m = sample_2707();
+        // Leading word 0 carries no block in every known stream.
+        m.trailer.as_mut().unwrap().block = Some(TrailerBlock::default());
+        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
+        // Leading word 1 carries one.
+        m.trailer.as_mut().unwrap().leading = 1;
+        assert!(m.to_vec().is_ok());
+        m.trailer.as_mut().unwrap().block = None;
+        assert!(matches!(m.to_vec(), Err(F3dError::Invalid { .. })));
     }
 
     #[test]
