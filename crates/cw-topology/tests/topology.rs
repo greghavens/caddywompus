@@ -185,3 +185,121 @@ fn body_faces_requires_reciprocal_ownership_and_resolution() {
     let topo = Topology::from_parts(parts);
     assert_eq!(topo.body_faces(BodyId::new(0)), vec![FaceId::new(0)]);
 }
+
+#[test]
+fn rebuild_follows_reassigned_coedge_references() {
+    // Review finding 2: bulk edits can reassign a stored reference — a
+    // co-edge moved from one edge to another. The derived index must
+    // follow the stored reference after a checked rebuild, not the edge
+    // the co-edge originally started on.
+    let mut topo = Topology::new();
+    let (_face, loop_id) = ladder(&mut topo);
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(2.0, 0.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), v1, v2)
+        .unwrap();
+    let c0 = topo.add_coedge(e0, loop_id, true).unwrap();
+    let c1 = topo.add_coedge(e1, loop_id, true).unwrap();
+    assert_eq!(topo.edge_coedges(e0), &[c0]);
+    assert_eq!(topo.edge_coedges(e1), &[c1]);
+
+    // Reassign the co-edge to the other edge through the mutable parts.
+    topo.parts_mut().coedges[c0.index() as usize].edge = e1;
+    // The stale cache still reports the original reference ...
+    assert_eq!(topo.edge_coedges(e0), &[c0]);
+    // ... until the checked reconstruction re-derives from storage.
+    topo.rebuild_index();
+    assert!(topo.edge_coedges(e0).is_empty());
+    assert_eq!(topo.edge_coedges(e1), &[c0, c1]);
+}
+
+#[test]
+fn reorder_breaks_id_identity_and_rebuild_follows_storage() {
+    // Review finding 2: raw edits let ids change meaning. Swapping two
+    // edge slots keeps every stored reference valid — the co-edges still
+    // point at slots that exist — so the topology stays structurally
+    // consistent, but an edge id now names a different curve. The derived
+    // index follows the stored references, not the curves the ids used to
+    // name.
+    let mut topo = Topology::new();
+    let (_face, loop_id) = ladder(&mut topo);
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(2.0, 0.0, 0.0));
+    let v3 = topo.add_vertex(p3(3.0, 0.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(2.0, 0.0, 0.0), p3(3.0, 0.0, 0.0)), v2, v3)
+        .unwrap();
+    let c0 = topo.add_coedge(e0, loop_id, true).unwrap();
+    let c1 = topo.add_coedge(e1, loop_id, true).unwrap();
+    assert_eq!(topo.edge(e0).unwrap().start, v0);
+    assert_eq!(topo.edge(e1).unwrap().start, v2);
+
+    // Swap the two edge slots through the mutable parts.
+    topo.parts_mut().edges.swap(0, 1);
+
+    // The ids resolve to the swapped curves as soon as the storage moves ...
+    assert_eq!(topo.edge(EdgeId::new(0)).unwrap().start, v2);
+    assert_eq!(topo.edge(EdgeId::new(1)).unwrap().start, v0);
+    // ... while every stored reference still resolves: the reorder left no
+    // dangling id, so a structurally consistent reorder stays valid and
+    // only the meaning of the ids changed.
+    assert_eq!(topo.edge_coedges(EdgeId::new(0)), &[c0]);
+    assert_eq!(topo.edge_coedges(EdgeId::new(1)), &[c1]);
+    // The checked reconstruction path accepts the reordered storage and
+    // keeps the index consistent with the stored references.
+    topo.rebuild_index();
+    assert_eq!(topo.edge(EdgeId::new(0)).unwrap().start, v2);
+    assert_eq!(topo.edge(EdgeId::new(1)).unwrap().start, v0);
+    assert_eq!(topo.edge_coedges(EdgeId::new(0)), &[c0]);
+    assert_eq!(topo.edge_coedges(EdgeId::new(1)), &[c1]);
+}
+
+#[test]
+fn removal_shifts_ids_and_rebuild_skips_dangling_references() {
+    // Review finding 2: removing a stored arena entry shifts every later
+    // slot, and the rebuild silently skips co-edge references that no
+    // longer resolve — it returns () and reports nothing. The removed
+    // slot must not keep a bucket after the rebuild.
+    let mut topo = Topology::new();
+    let (_face, loop_id) = ladder(&mut topo);
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(2.0, 0.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), v1, v2)
+        .unwrap();
+    let e2 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), v0, v2)
+        .unwrap();
+    let c0 = topo.add_coedge(e0, loop_id, true).unwrap();
+    let c1 = topo.add_coedge(e1, loop_id, true).unwrap();
+    let c2 = topo.add_coedge(e2, loop_id, true).unwrap();
+
+    // Remove the first edge through the mutable parts: every later slot
+    // shifts down by one.
+    topo.parts_mut().edges.remove(0);
+    // The old second edge now sits in slot 0 ...
+    assert_eq!(topo.edge(EdgeId::new(0)).unwrap().start, v1);
+    // ... the removed slot no longer resolves ...
+    assert!(topo.edge(EdgeId::new(2)).is_none());
+    // ... while the stale cache still holds the co-edge that referenced it.
+    assert_eq!(topo.edge_coedges(EdgeId::new(2)), &[c2]);
+    // The rebuild drops the removed slot's bucket: the dangling reference
+    // is silently skipped, not reported.
+    topo.rebuild_index();
+    assert_eq!(topo.edge_coedges(EdgeId::new(0)), &[c0]);
+    assert_eq!(topo.edge_coedges(EdgeId::new(1)), &[c1]);
+    assert!(topo.edge_coedges(EdgeId::new(2)).is_empty());
+}

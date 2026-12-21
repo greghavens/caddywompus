@@ -5,7 +5,7 @@
 mod common;
 
 use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
-use cw_geom::{Arc3D, Circle3D, Curve3D, InfiniteLine3D};
+use cw_geom::{Arc3D, Circle3D, Curve3D, InfiniteLine3D, NurbsCurve3};
 use cw_math::eval::CurveEvaluator;
 use cw_topology::{
     BodyId, CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
@@ -221,6 +221,45 @@ fn dangling_coedges_do_not_reach_an_empty_closure_tally() {
         "dangling co-edges must not close a shell"
     );
     assert!(!topo.is_solid(BodyId::new(0)).unwrap());
+}
+
+#[test]
+fn borrowed_faces_do_not_close_a_shell() {
+    // Review audit: reciprocal shell ownership lacked direct coverage. The
+    // closure walk counts a face only when it reciprocally belongs to the
+    // shell: shell 0 lists the face, but the face names shell 1, so the
+    // borrowed face contributes nothing to shell 0's tally and shell 0 does
+    // not close, while the owner shell does. (The hierarchy check reports
+    // the mismatched listing separately.)
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let borrower = topo.add_shell(lump, true).unwrap();
+    let owner = topo.add_shell(lump, false).unwrap();
+
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let edge = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let face = topo.add_face(unit_z_plane(), owner).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(edge, loop_id, true).unwrap();
+    topo.add_coedge(edge, loop_id, false).unwrap();
+
+    // The borrower lists a face it does not own through the mutable parts.
+    topo.parts_mut().shells[borrower.index() as usize]
+        .faces
+        .push(face);
+
+    assert!(
+        !validity::shell_is_closed(&topo, borrower.index() as usize),
+        "a shell must not tally another shell's face towards its closure"
+    );
+    assert!(
+        validity::shell_is_closed(&topo, owner.index() as usize),
+        "the owner shell's own faces must still close it"
+    );
 }
 
 #[test]
@@ -1011,6 +1050,58 @@ fn closed_curve_with_distinct_end_ids_is_rejected() {
         problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
         "{problems:?}"
     );
+}
+
+/// A uniform periodic cubic NURBS curve: the wrapped encoding (the last
+/// three control points repeat the first three) makes it closed —
+/// `is_closed` holds by period, and the range ends evaluate to one point.
+fn periodic_nurbs_curve() -> NurbsCurve3 {
+    let base = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.5),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, -0.5),
+    ];
+    let pts: Vec<_> = (0..7).map(|i| base[i % 4]).collect();
+    let knots: Vec<f64> = (0..11).map(f64::from).collect();
+    NurbsCurve3::create_non_rational(&pts, 3, &knots, true).unwrap()
+}
+
+#[test]
+fn closed_nurbs_curve_with_distinct_end_ids_is_rejected() {
+    // Review audit: closed NURBS geometry lacked direct coverage. The
+    // shared-vertex closure rule is not circle-specific: a periodic NURBS
+    // curve is closed geometry too, and two distinct ids at the same
+    // evaluated point satisfy the distance checks but do not establish
+    // closure, so the edge fails outcome code 37.
+    let curve = periodic_nurbs_curve();
+    assert!(curve.is_closed());
+    let mut topo = Topology::new();
+    let start = curve.point_at(curve.parameter_range().start).unwrap();
+    let v0 = topo.add_vertex(start);
+    let v1 = topo.add_vertex(start); // coincident, distinct id
+    let e = topo.add_edge(Curve3D::Nurbs(curve), v0, v1).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn closed_nurbs_curve_with_shared_vertex_is_accepted() {
+    // The same closed NURBS curve with one shared vertex at both ends:
+    // closure by id, the evaluated range ends agree with the vertex, and
+    // the edge passes the agreement check — a closed spline edge, not a
+    // collapsed pole (outcome code 37 skips only degenerate stand-ins).
+    let curve = periodic_nurbs_curve();
+    assert!(curve.is_closed());
+    let mut topo = Topology::new();
+    let start = curve.point_at(curve.parameter_range().start).unwrap();
+    let v = topo.add_vertex(start);
+    topo.add_edge(Curve3D::Nurbs(curve), v, v).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
 }
 
 #[test]
