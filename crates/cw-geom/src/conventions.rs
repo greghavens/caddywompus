@@ -248,11 +248,16 @@ pub fn cone_half_angle_reflect(half_angle: f64) -> f64 {
     if x.abs() > TAU {
         x = x.rem_euclid(TAU);
     }
-    while x > FRAC_PI_2 {
-        x = PI - x;
-    }
-    while x < -FRAC_PI_2 {
-        x = -PI - x;
+    // The two reductions must alternate: lifting x out of the lower band can put it above
+    // the upper band (−5 lifts to 5−π, which is above π/2), so each pass rechecks both.
+    loop {
+        if x > FRAC_PI_2 {
+            x = PI - x;
+        } else if x < -FRAC_PI_2 {
+            x = -PI - x;
+        } else {
+            break;
+        }
     }
     x
 }
