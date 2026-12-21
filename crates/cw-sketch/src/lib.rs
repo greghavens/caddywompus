@@ -15,11 +15,15 @@ pub mod sketch;
 #[cfg(test)]
 pub mod support;
 
-pub use collections::{SketchCurves, Sketches};
+pub use collections::{
+    GeometricConstraints, SketchArcs, SketchCircles, SketchConicCurves, SketchControlPointSplines,
+    SketchCurves, SketchEllipses, SketchEllipticalArcs, SketchFittedSplines, SketchFixedSplines,
+    SketchLines, SketchPoints, SketchTexts, Sketches,
+};
 pub use constraints::GeometricConstraint;
 pub use entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText, TextPlane,
+    SketchPoint, SketchText, TextKind, TextPlane,
 };
 pub use error::{SketchError, SketchErrorCode};
 pub use sketch::{MirrorInput, MirrorLineArg, PointArg, Sketch, SketchPointHandle};

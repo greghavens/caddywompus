@@ -6,7 +6,7 @@
 //! `isConstruction` exists on curves only, and `isVisible` is read-only and false for
 //! automatically added geometry (origin point, projected face edges).
 
-use cw_geom::{Arc3D, Circle3D};
+use cw_geom::{Arc3D, Circle3D, Ellipse3D, EllipticalArc3D, NurbsCurve3};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 /// Tolerance used by the per-type `is2D` test (sketch-space z == 0 within tolerance).
@@ -28,12 +28,16 @@ pub type EntityId = usize;
 pub type SketchId = usize;
 
 /// Which flavour of curve an entity is. Mirrors the concrete `SketchCurve<T>` instantiations
-/// found in the vtable thunks: line, arc, circle and the three spline kinds.
+/// found in the vtable thunks: line, arc, circle, ellipse, elliptical arc, conic and the three
+/// spline kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CurveKind {
     Line,
     Arc,
     Circle,
+    Ellipse,
+    EllipticalArc,
+    Conic,
     ControlPointSpline,
     FittedSpline,
     FixedSpline,
@@ -223,12 +227,24 @@ impl SketchCurve {
 }
 
 /// The analytic backing of a sketch curve. Lines and arcs/circles are stored in sketch space;
-/// splines store their control polygon (and, for fitted splines, the fit points).
+/// ellipses, elliptical arcs and conics carry their defining geometry (a conic stores its
+/// rational NURBS form plus rho and the three defining points); splines store their control
+/// polygon (and, for fitted splines, the fit points).
 #[derive(Clone, Debug)]
 pub enum CurveGeometry {
     Line(SketchLine),
     Arc(Arc3D),
     Circle(Circle3D),
+    Ellipse(Ellipse3D),
+    EllipticalArc(EllipticalArc3D),
+    /// A conic curve (§8.7): a rational quadratic NURBS whose controls are the start, apex and
+    /// end points with weights 1, ρ/(1−ρ), 1 and clamped knots repeating each endpoint three
+    /// times (§22.5). The three defining points are kept for the `is2D` test and reconstruction.
+    Conic {
+        nurbs: NurbsCurve3,
+        rho: f64,
+        control_points: Vec<Point3>,
+    },
     ControlPointSpline {
         degree: u32,
         control_points: Vec<Point3>,
@@ -254,22 +270,34 @@ impl CurveGeometry {
             Self::ControlPointSpline { control_points, .. }
             | Self::FixedSpline { control_points, .. } => Some(control_points.clone()),
             Self::FittedSpline { fit_points, .. } => Some(fit_points.clone()),
-            Self::Line(_) | Self::Arc(_) | Self::Circle(_) => None,
+            Self::Line(_)
+            | Self::Arc(_)
+            | Self::Circle(_)
+            | Self::Ellipse(_)
+            | Self::EllipticalArc(_)
+            | Self::Conic { .. } => None,
         }
     }
 }
 
 impl SketchCurve {
     /// `is2D` for curves. Points and plain curves test sketch-space z = 0 / coplanarity with
-    /// the sketch X-Y plane within tolerance; arcs and circles additionally test that their
-    /// normal is ±Z (a tilted circle about a centre at z = 0 is not 2D); splines additionally
-    /// test their control points.
+    /// the sketch X-Y plane within tolerance; arcs, circles, ellipses and elliptical arcs
+    /// additionally test that their normal is ±Z (a tilted circle about a centre at z = 0 is
+    /// not 2D); splines additionally test their control points. A conic tests its three
+    /// defining points (UNCERTAIN — the spec only states the control-point test for splines;
+    /// registered in `UNCERTAIN.md` with an ignored pin test).
     #[must_use]
     pub fn is2d(&self) -> bool {
         match &self.curve {
             CurveGeometry::Line(l) => z_ok(l.start().z) && z_ok(l.end().z),
             CurveGeometry::Arc(a) => z_ok(a.center().z) && normal_is_plus_minus_z(a.normal()),
             CurveGeometry::Circle(c) => z_ok(c.center().z) && normal_is_plus_minus_z(c.normal()),
+            CurveGeometry::Ellipse(e) => z_ok(e.center().z) && normal_is_plus_minus_z(e.normal()),
+            CurveGeometry::EllipticalArc(ea) => {
+                z_ok(ea.center().z) && normal_is_plus_minus_z(ea.normal())
+            }
+            CurveGeometry::Conic { control_points, .. } => control_points.iter().all(|p| z_ok(p.z)),
             CurveGeometry::ControlPointSpline { control_points, .. }
             | CurveGeometry::FixedSpline { control_points, .. } => {
                 control_points.iter().all(|p| z_ok(p.z))

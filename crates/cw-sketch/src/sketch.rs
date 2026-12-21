@@ -6,11 +6,15 @@
 //! membership changes) while [`EntityId`]s are stable and never reused, so deleting an entity
 //! shifts collection indices but leaves every other id intact.
 
-use cw_geom::{Arc3D, Circle3D};
+use cw_geom::{Arc3D, Circle3D, NurbsCurve3};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::collections::SketchCurves;
+use crate::collections::{
+    GeometricConstraints, SketchArcs, SketchCircles, SketchConicCurves, SketchControlPointSplines,
+    SketchCurves, SketchEllipses, SketchEllipticalArcs, SketchFittedSplines, SketchFixedSplines,
+    SketchLines, SketchPoints, SketchTexts,
+};
 use crate::constraints::GeometricConstraint;
 use crate::entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
@@ -114,7 +118,7 @@ pub enum MirrorLineArg {
 
 /// Which error a foreign point input produces, per creator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ForeignStyle {
+pub(crate) enum ForeignStyle {
     /// Code 3, `"<name> is not on this sketch"` (the midpoint-style creators).
     NotOnSketch,
     /// Code 2, `"InternalValidationError : p<Name>Point->sketch() == mSketch"` (the two-point
@@ -147,8 +151,8 @@ pub struct Sketch {
     name: String,
     /// The sketch placement in world space (sketch-local → world).
     placement: Matrix4,
-    entities: Vec<SketchEntity>,
-    constraints: Vec<GeometricConstraint>,
+    pub(crate) entities: Vec<SketchEntity>,
+    pub(crate) constraints: Vec<GeometricConstraint>,
     next_id: EntityId,
 }
 
@@ -178,7 +182,7 @@ impl Sketch {
         s
     }
 
-    fn alloc(&mut self) -> EntityId {
+    pub(crate) fn alloc(&mut self) -> EntityId {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -254,16 +258,88 @@ impl Sketch {
         SketchCurves::new(&self.entities)
     }
 
+    /// The point collection (§2.5): all SketchPoints, in creation order.
+    #[must_use]
+    pub fn points(&self) -> SketchPoints<'_> {
+        SketchPoints::new(&self.entities)
+    }
+
+    /// The line collection (§2.5).
+    #[must_use]
+    pub fn lines(&self) -> SketchLines<'_> {
+        SketchLines::new(&self.entities)
+    }
+
+    /// The arc collection (§2.5).
+    #[must_use]
+    pub fn arcs(&self) -> SketchArcs<'_> {
+        SketchArcs::new(&self.entities)
+    }
+
+    /// The circle collection (§2.5).
+    #[must_use]
+    pub fn circles(&self) -> SketchCircles<'_> {
+        SketchCircles::new(&self.entities)
+    }
+
+    /// The ellipse collection (§2.5).
+    #[must_use]
+    pub fn ellipses(&self) -> SketchEllipses<'_> {
+        SketchEllipses::new(&self.entities)
+    }
+
+    /// The elliptical-arc collection (§2.5).
+    #[must_use]
+    pub fn elliptical_arcs(&self) -> SketchEllipticalArcs<'_> {
+        SketchEllipticalArcs::new(&self.entities)
+    }
+
+    /// The conic-curve collection (§2.5).
+    #[must_use]
+    pub fn conic_curves(&self) -> SketchConicCurves<'_> {
+        SketchConicCurves::new(&self.entities)
+    }
+
+    /// The control-point-spline collection (§2.5).
+    #[must_use]
+    pub fn control_point_splines(&self) -> SketchControlPointSplines<'_> {
+        SketchControlPointSplines::new(&self.entities)
+    }
+
+    /// The fitted-spline collection (§2.5).
+    #[must_use]
+    pub fn fitted_splines(&self) -> SketchFittedSplines<'_> {
+        SketchFittedSplines::new(&self.entities)
+    }
+
+    /// The fixed-spline collection (§2.5).
+    #[must_use]
+    pub fn fixed_splines(&self) -> SketchFixedSplines<'_> {
+        SketchFixedSplines::new(&self.entities)
+    }
+
+    /// The text collection (§2.5): all SketchTexts, in creation order.
+    #[must_use]
+    pub fn texts(&self) -> SketchTexts<'_> {
+        SketchTexts::new(&self.entities)
+    }
+
     /// The geometric constraints the sketch's operations created.
     #[must_use]
     pub fn constraints(&self) -> &[GeometricConstraint] {
         &self.constraints
     }
 
+    /// The geometric-constraint collection (§2.5).
+    #[must_use]
+    pub fn geometric_constraints(&self) -> GeometricConstraints<'_> {
+        GeometricConstraints::new(&self.constraints)
+    }
+
     /// Validate-and-resolve one point-like input, in the order the bodies do it: null check
     /// first (code 3), then the owning-sketch check for handles (style per creator). Raw
     /// inputs are used as-is — no placement inverse is applied (§2.2).
-    fn resolve_point(
+    pub(crate) fn resolve_point(
         &self,
         name: &'static str,
         arg: Option<PointArg>,
@@ -283,7 +359,7 @@ impl Sketch {
 
     /// Creates a fresh SketchPoint (the §2.3 behaviour for a Point3D input: the new geometry
     /// gets a point at that location) and returns its id.
-    fn add_raw_point(&mut self, point: Point3) -> EntityId {
+    pub(crate) fn add_raw_point(&mut self, point: Point3) -> EntityId {
         let id = self.alloc();
         self.entities.push(SketchEntity::Point(SketchPoint {
             id,
@@ -299,11 +375,11 @@ impl Sketch {
 
     /// The SketchPoint id a curve should reference for an input at `position`: the shared
     /// point when the input was a handle, a fresh point otherwise.
-    fn point_for(&mut self, input: Option<EntityId>, position: Point3) -> EntityId {
+    pub(crate) fn point_for(&mut self, input: Option<EntityId>, position: Point3) -> EntityId {
         input.unwrap_or_else(|| self.add_raw_point(position))
     }
 
-    fn push_curve(
+    pub(crate) fn push_curve(
         &mut self,
         kind: CurveKind,
         curve: CurveGeometry,
@@ -779,9 +855,12 @@ impl Sketch {
                 .map_err(|_| SketchError::InvalidGeometry("arc"))?;
                 Some((CurveGeometry::Arc(original), CurveGeometry::Arc(new_arc)))
             }
-            // Closed curves: nothing is split (§7.2). Splines and other kinds: registered
-            // divergence (the crate builds no splines).
+            // Closed curves: nothing is split (§7.2). Ellipses, elliptical arcs, conics and
+            // splines: registered divergences (the crate does not split these kinds).
             CurveGeometry::Circle(_)
+            | CurveGeometry::Ellipse(_)
+            | CurveGeometry::EllipticalArc(_)
+            | CurveGeometry::Conic { .. }
             | CurveGeometry::ControlPointSpline { .. }
             | CurveGeometry::FittedSpline { .. }
             | CurveGeometry::FixedSpline { .. } => return Ok(vec![]),
@@ -812,8 +891,9 @@ impl Sketch {
     /// - (b) trimming the middle of such a curve deletes the original and returns two new
     ///   curves;
     /// - (c) trimming any portion of a closed curve deletes it and returns one new curve;
-    /// - (d) any spline trim deletes the original and returns new spline(s) — registered
-    ///   divergence (empty result; the crate builds no splines);
+    /// - (d) any spline, ellipse, elliptical arc or conic trim deletes the original and
+    ///   returns new curve(s) — registered divergence (empty result; the crate does not
+    ///   rebuild these kinds);
     /// - (e) a curve with no intersections is deleted, and an empty collection is returned.
     ///
     /// Boundary computation covers line targets bounded by line and circle curves, and circle
@@ -992,10 +1072,13 @@ impl Sketch {
                     Err(_) => Ok(vec![]),
                 }
             }
-            // Splines (case d) and arcs: registered divergences — the original is deleted
-            // per the spec but the crate cannot build the replacement splines/arcs here;
-            // arcs are registered separately.
+            // Splines (case d), ellipses, elliptical arcs, conics and arcs: registered
+            // divergences — the original is deleted per the spec but the crate cannot build
+            // the replacement curves here; arcs are registered separately.
             CurveKind::Arc
+            | CurveKind::Ellipse
+            | CurveKind::EllipticalArc
+            | CurveKind::Conic
             | CurveKind::ControlPointSpline
             | CurveKind::FittedSpline
             | CurveKind::FixedSpline => {
@@ -1096,6 +1179,37 @@ fn mirror_entity(
                     let _ = cir2.transform_by(&m);
                     (CurveGeometry::Circle(cir2), vec![cir2.center()])
                 }
+                CurveGeometry::Ellipse(el) => {
+                    let m = reflection_matrix(axis_point, n);
+                    let mut el2 = *el;
+                    let _ = el2.transform_by(&m);
+                    (CurveGeometry::Ellipse(el2), vec![el2.center()])
+                }
+                CurveGeometry::EllipticalArc(ea) => {
+                    let m = reflection_matrix(axis_point, n);
+                    let mut ea2 = *ea;
+                    let _ = ea2.transform_by(&m);
+                    (CurveGeometry::EllipticalArc(ea2), vec![ea2.center()])
+                }
+                CurveGeometry::Conic {
+                    rho,
+                    control_points,
+                    ..
+                } => {
+                    // Rebuild the rational NURBS from the reflected defining points with the
+                    // same rho (§22.5 form). The auxiliary points are the three reflected
+                    // defining points (UNCERTAIN — registered).
+                    let reflected: Vec<Point3> =
+                        control_points.iter().map(|p| reflect(*p)).collect();
+                    (
+                        CurveGeometry::Conic {
+                            nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho),
+                            rho: *rho,
+                            control_points: reflected.clone(),
+                        },
+                        reflected,
+                    )
+                }
                 CurveGeometry::ControlPointSpline {
                     degree,
                     control_points,
@@ -1186,6 +1300,25 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
     m.set_cell(1, 3, t * n.y).expect("valid cell");
     m.set_cell(2, 3, t * n.z).expect("valid cell");
     m
+}
+
+/// The rational quadratic NURBS of a conic segment (§8.7, §22.5): control points are the
+/// start, apex and end points, weights are `1, ρ/(1−ρ), 1`, degree 2, and the clamped knot
+/// vector repeats each endpoint three times (`[0,0,0,1,1,1]`). This is the single-segment
+/// rational Bézier form; the mirrored conic is rebuilt with the same rho and knots so the
+/// geometry is preserved.
+pub(crate) fn conic_nurbs(start: Point3, apex: Point3, end: Point3, rho: f64) -> NurbsCurve3 {
+    // ρ is validated to the open interval (0, 1) before this is called, so the middle weight
+    // ρ/(1−ρ) is finite and strictly positive; the parts are always a valid clamped quadratic.
+    let w_mid = rho / (1.0 - rho);
+    NurbsCurve3::create_rational(
+        &[start, apex, end],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[1.0, w_mid, 1.0],
+        false,
+    )
+    .expect("conic NURBS parts are valid for 0 < rho < 1")
 }
 
 /// The parameter on `l1` (0..1) where the two finite segments cross; `None` when they are
