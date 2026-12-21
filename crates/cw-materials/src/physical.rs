@@ -341,6 +341,9 @@ fn push_framed(key: &mut String, part: &str) {
 mod json {
     use super::{Result, json_err};
 
+    /// The JSON reader rejects values nested deeper than this; real ATF documents are flat.
+    pub(crate) const MAX_DEPTH: usize = 256;
+
     /// A parsed JSON value.
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
@@ -405,7 +408,7 @@ mod json {
         let bytes = text.as_bytes();
         let mut p = Parser { bytes, pos: 0 };
         p.skip_ws();
-        let value = p.value()?;
+        let value = p.value(1)?;
         p.skip_ws();
         if p.pos != bytes.len() {
             return Err(json_err("trailing characters after JSON value"));
@@ -455,10 +458,14 @@ mod json {
             self.bytes.get(self.pos).copied()
         }
 
-        fn value(&mut self) -> Result<Json> {
+        /// Parse one value; `depth` counts nesting from the root value.
+        fn value(&mut self, depth: usize) -> Result<Json> {
+            if depth > MAX_DEPTH {
+                return Err(json_err("nesting deeper than the supported maximum"));
+            }
             match self.peek() {
-                Some(b'{') => self.object(),
-                Some(b'[') => self.array(),
+                Some(b'{') => self.object(depth),
+                Some(b'[') => self.array(depth),
                 Some(b'"') => Ok(Json::Str(self.string()?)),
                 Some(b't') => {
                     self.literal("true")?;
@@ -486,7 +493,7 @@ mod json {
             }
         }
 
-        fn object(&mut self) -> Result<Json> {
+        fn object(&mut self, depth: usize) -> Result<Json> {
             self.pos += 1; // '{'
             let mut members = Vec::new();
             self.skip_ws();
@@ -506,7 +513,7 @@ mod json {
                 }
                 self.pos += 1;
                 self.skip_ws();
-                let value = self.value()?;
+                let value = self.value(depth + 1)?;
                 members.push((key, value));
                 self.skip_ws();
                 match self.peek() {
@@ -520,7 +527,7 @@ mod json {
             }
         }
 
-        fn array(&mut self) -> Result<Json> {
+        fn array(&mut self, depth: usize) -> Result<Json> {
             self.pos += 1; // '['
             let mut items = Vec::new();
             self.skip_ws();
@@ -530,7 +537,7 @@ mod json {
             }
             loop {
                 self.skip_ws();
-                items.push(self.value()?);
+                items.push(self.value(depth + 1)?);
                 self.skip_ws();
                 match self.peek() {
                     Some(b',') => self.pos += 1,
@@ -874,6 +881,31 @@ mod tests {
         let text = r#"{"m_name":"\ud83d\ude00","m_physicalMaterialProperties2":[]}"#;
         let data = PhysicalMaterialExtensionData::from_json(text).unwrap();
         assert_eq!(data.name, "\u{1f600}");
+    }
+
+    #[test]
+    fn json_rejects_nesting_past_the_depth_bound() {
+        // k nested arrays put the innermost value at depth k; the bound is MAX_DEPTH.
+        let at_bound = format!(
+            "{}{}",
+            "[".repeat(json::MAX_DEPTH),
+            "]".repeat(json::MAX_DEPTH)
+        );
+        json::parse(&at_bound).expect("parse at the bound");
+
+        let over_bound = format!(
+            "{}{}",
+            "[".repeat(json::MAX_DEPTH + 1),
+            "]".repeat(json::MAX_DEPTH + 1)
+        );
+        assert!(json::parse(&over_bound).is_err());
+        // Objects nest the same way.
+        let obj_over = format!(
+            "{}{}",
+            "{\"a\":".repeat(json::MAX_DEPTH + 1),
+            "}".repeat(json::MAX_DEPTH + 1)
+        );
+        assert!(json::parse(&obj_over).is_err());
     }
 
     #[test]

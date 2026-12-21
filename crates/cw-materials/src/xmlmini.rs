@@ -7,6 +7,11 @@
 
 use crate::error::{MaterialsError, Result};
 
+/// The parser rejects documents nested deeper than this. The side-cars and index documents in
+/// scope are flat; the bound only stops a hostile document from exhausting the stack before
+/// format validation finishes.
+const MAX_DEPTH: usize = 256;
+
 /// One parsed element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -45,8 +50,8 @@ pub fn parse_document(data: &[u8]) -> Result<Node> {
         data: text.as_bytes(),
         pos: 0,
     };
-    parser.skip_bom_and_decl();
-    let root = parser.parse_element()?;
+    parser.skip_bom_and_decl()?;
+    let root = parser.parse_element(1)?;
     // Only whitespace may follow the root.
     while parser.pos < parser.data.len() && parser.data[parser.pos].is_ascii_whitespace() {
         parser.pos += 1;
@@ -65,7 +70,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn skip_bom_and_decl(&mut self) {
+    fn skip_bom_and_decl(&mut self) -> Result<()> {
         // UTF-8 BOM.
         if self.data.starts_with(&[0xef, 0xbb, 0xbf]) {
             self.pos = 3;
@@ -79,14 +84,27 @@ impl<'a> Parser<'a> {
                 while self.pos < self.data.len() && !self.data[self.pos..].starts_with(b"?>") {
                     self.pos += 1;
                 }
+                if self.pos + 2 > self.data.len() {
+                    // A processing instruction that never closes; stepping past the
+                    // non-existent terminator would run the position off the end.
+                    return Err(MaterialsError::XmlCar(
+                        "unterminated processing instruction <?".into(),
+                    ));
+                }
                 self.pos += 2;
             } else {
-                return;
+                return Ok(());
             }
         }
     }
 
-    fn parse_element(&mut self) -> Result<Node> {
+    /// Parse one element starting at its `<`; `depth` counts nesting from the root element.
+    fn parse_element(&mut self, depth: usize) -> Result<Node> {
+        if depth > MAX_DEPTH {
+            return Err(MaterialsError::XmlCar(
+                "element nesting deeper than the supported maximum".into(),
+            ));
+        }
         if self.pos >= self.data.len() || self.data[self.pos] != b'<' {
             return Err(MaterialsError::XmlCar(
                 "expected '<' at element start".into(),
@@ -136,7 +154,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let (children, text) = self.parse_content(&name)?;
+        let (children, text) = self.parse_content(&name, depth)?;
         Ok(Node {
             name,
             attrs,
@@ -146,7 +164,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse content up to and including `</name>`; returns children and concatenated text.
-    fn parse_content(&mut self, name: &str) -> Result<(Vec<Node>, String)> {
+    fn parse_content(&mut self, name: &str, depth: usize) -> Result<(Vec<Node>, String)> {
         let mut children = Vec::new();
         let mut text = String::new();
         loop {
@@ -181,7 +199,7 @@ impl<'a> Parser<'a> {
                     self.pos += 3;
                     continue;
                 }
-                children.push(self.parse_element()?);
+                children.push(self.parse_element(depth + 1)?);
             } else {
                 let start = self.pos;
                 while self.pos < self.data.len() && self.data[self.pos] != b'<' {
@@ -276,5 +294,41 @@ mod tests {
     fn rejects_mismatched_tags() {
         assert!(parse_document(b"<a><b></c></a>").is_err());
         assert!(parse_document(b"<a>text").is_err());
+    }
+
+    #[test]
+    fn rejects_nesting_past_the_depth_bound() {
+        // Exactly at the bound parses; one level deeper is rejected.
+        let mut at_bound = String::from("<r>");
+        for _ in 0..MAX_DEPTH - 1 {
+            at_bound.push_str("<c>");
+        }
+        at_bound.push('x');
+        for _ in 0..MAX_DEPTH - 1 {
+            at_bound.push_str("</c>");
+        }
+        at_bound.push_str("</r>");
+        parse_document(at_bound.as_bytes()).unwrap();
+
+        let mut over_bound = String::from("<r>");
+        for _ in 0..=MAX_DEPTH - 1 {
+            over_bound.push_str("<c>");
+        }
+        over_bound.push('x');
+        for _ in 0..=MAX_DEPTH - 1 {
+            over_bound.push_str("</c>");
+        }
+        over_bound.push_str("</r>");
+        assert!(parse_document(over_bound.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn rejects_unterminated_processing_instruction() {
+        // A `<?` that never reaches `?>` used to step the position past the end and panic
+        // on the outer loop's slice; it is now a clean error.
+        assert!(parse_document(b"<?xml version=1.0").is_err());
+        assert!(parse_document(b"<r><?pi trailing").is_err());
+        // A well-formed declaration still parses.
+        parse_document(b"<?xml version=\"1.0\"?><r/>").unwrap();
     }
 }

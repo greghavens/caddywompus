@@ -18,6 +18,10 @@
 use crate::atom;
 use crate::model::{Asset, Library, Property, Unit, ValueType};
 
+/// The tokeniser rejects elements nested deeper than this. Real asset records are flat; the
+/// bound only stops a hostile segment from exhausting the stack before validation finishes.
+const MAX_DEPTH: usize = 256;
+
 /// A parsed SPD document: the atom table plus the element trees of `<spd>` and `<metaspd>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtomDocument {
@@ -283,18 +287,25 @@ fn tokenise_section(
         if text[pos..].starts_with(close_tag) {
             return Ok((elements, pos + close_tag.len()));
         }
-        let (element, next) = tokenise_element(text, pos, atoms)?;
+        let (element, next) = tokenise_element(text, pos, atoms, 1)?;
         elements.push(element);
         pos = next;
     }
 }
 
 /// Tokenise one encoded element starting at `<` and return it plus the position after it.
+/// `depth` counts nesting from the top-level element of a section.
 fn tokenise_element(
     text: &str,
     pos: usize,
     atoms: &[String],
+    depth: usize,
 ) -> Result<(Element, usize), DocumentError> {
+    if depth > MAX_DEPTH {
+        return Err(DocumentError::Malformed(
+            "element nesting deeper than the supported maximum",
+        ));
+    }
     let bytes = text.as_bytes();
     let mut i = pos;
     if bytes.get(i) != Some(&b'<') {
@@ -401,7 +412,7 @@ fn tokenise_element(
             return Err(DocumentError::Malformed("close tag does not match element"));
         }
         if bytes[i] == b'<' {
-            let (child, next) = tokenise_element(text, i, atoms)?;
+            let (child, next) = tokenise_element(text, i, atoms, depth + 1)?;
             children.push(child);
             i = next;
             continue;
@@ -511,6 +522,33 @@ mod tests {
         let parsed = parse(&document(&two, None)).expect("parse");
         assert_eq!(parsed.spd.len(), 2);
         assert_eq!(parsed.spd[0].name, parsed.spd[1].name);
+    }
+
+    #[test]
+    fn rejects_nesting_past_the_depth_bound() {
+        // A chain of MAX_DEPTH nested elements parses; one level deeper is rejected.
+        let mut at_bound = String::new();
+        for _ in 0..MAX_DEPTH - 1 {
+            at_bound.push_str(&format!("<{}>", enc(4)));
+        }
+        at_bound.push_str(&format!("<{}/>", enc(4)));
+        for _ in 0..MAX_DEPTH - 1 {
+            at_bound.push_str(&format!("</{}>", enc(4)));
+        }
+        parse(&document(&at_bound, None)).expect("parse at the bound");
+
+        let mut over_bound = String::new();
+        for _ in 0..MAX_DEPTH {
+            over_bound.push_str(&format!("<{}>", enc(4)));
+        }
+        over_bound.push_str(&format!("<{}/>", enc(4)));
+        for _ in 0..MAX_DEPTH {
+            over_bound.push_str(&format!("</{}>", enc(4)));
+        }
+        assert!(matches!(
+            parse(&document(&over_bound, None)),
+            Err(DocumentError::Malformed(_))
+        ));
     }
 
     #[test]
