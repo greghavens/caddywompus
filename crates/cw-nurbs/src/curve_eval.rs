@@ -1,13 +1,22 @@
 //! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation with span
 //! caching, closest-point projection and span-wise arc length.
 
+use cw_compute::{Compute, Target};
 use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch, check_parameter};
 use cw_math::{EuclideanVector, Interval};
 
 use crate::basis::find_span_hinted;
 use crate::candidates::Candidates;
 use crate::curve::NurbsCurve;
-use crate::point::ControlPoint;
+use crate::eval::MAX_DERIVATIVE_ORDER;
+use crate::point::{ControlPoint, axpy};
+
+/// Batch size at or above which evaluation routes through cw-compute (the GPU backend when
+/// selected and available, the CPU reference otherwise). Below it, small operations stay on the
+/// serial scalar path: cw-compute's own CPU kernel runs serially under this size anyway, and
+/// with the GPU features compiled in every routed call pays device selection and launch
+/// overhead that only large batches amortize.
+pub(crate) const COMPUTE_BATCH_MIN: usize = 4096;
 
 /// Samples per knot span used to seed the closest-point search: `2 · (degree + 1)`, at least
 /// 4.
@@ -59,6 +68,21 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let range = self.parameter_range();
         let period = self.period();
         let n = self.control_point_count();
+        // Large, fully valid batches route through cw-compute; validating every parameter
+        // first lets the routed path compute the whole batch before writing anything. Any
+        // failure — an invalid parameter or a compute error — falls through to the serial
+        // loop below, which reproduces the historical partial-write behaviour exactly.
+        if params.len() >= COMPUTE_BATCH_MIN
+            && params
+                .iter()
+                .all(|&t| check_parameter(range, period, t).is_ok())
+            && let Ok(ders) = self.compute_derivatives(params, order)
+        {
+            for (o, c) in out.iter_mut().zip(ders) {
+                *o = pick(c);
+            }
+            return Ok(());
+        }
         let mut hint = self.degree();
         for (o, &t) in out.iter_mut().zip(params) {
             check_parameter(range, period, t)?;
@@ -67,6 +91,55 @@ impl<P: ControlPoint> NurbsCurve<P> {
             *o = pick(self.eval_span(hint, t, order));
         }
         Ok(())
+    }
+
+    /// Batch knot spans and basis derivatives through cw-compute (GPU backend when selected
+    /// and available, CPU reference otherwise), then the homogeneous assembly and the quotient
+    /// rule per element.
+    ///
+    /// Bit-identical to the serial path: the kernels mirror `find_span` and the basis dispatch
+    /// of `curve_hders` cell for cell (order 0 runs the flat basis recurrence, higher orders
+    /// algorithm A2.3, both at any buffer tier and row stride — only the written location, not
+    /// the value, depends on those), the homogeneous accumulation repeats `curve_hders_k`
+    /// operation for operation, and [`rational_curve_ders`](crate::eval::rational_curve_ders)
+    /// is the reference quotient rule itself. The homogeneous control points come from the
+    /// public [`homogeneous_points`](NurbsCurve::homogeneous_points) accessor, so no rebuild
+    /// is involved.
+    fn compute_derivatives(
+        &self,
+        params: &[f64],
+        order: usize,
+    ) -> Result<Vec<[[f64; 3]; 4]>, cw_compute::ComputeError> {
+        let order = order.min(MAX_DERIVATIVE_ORDER);
+        let degree = self.degree();
+        let n = self.control_point_count();
+        let knots = self.knots();
+        let hw = self.homogeneous_points();
+        let rational = self.weights().is_some();
+        let count = params.len();
+        let row = (order + 1) * (degree + 1);
+        let mut ts = vec![0.0; count];
+        for (t, &p) in ts.iter_mut().zip(params) {
+            *t = self.map_parameter(p);
+        }
+        let mut spans = vec![0.0; count];
+        Compute::find_spans(Target::Auto, degree, knots, n, &ts, &mut spans)?;
+        let mut ders = vec![0.0; count * row];
+        Compute::basis_derivatives(Target::Auto, degree, knots, &spans, &ts, order, &mut ders)?;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let base = spans[i] as usize - degree;
+            let mut h = [[0.0; 4]; 4];
+            for k in 0..=order {
+                let mut acc = [0.0; 4];
+                for j in 0..=degree {
+                    acc = axpy(acc, ders[i * row + k * (degree + 1) + j], hw[base + j]);
+                }
+                h[k] = acc;
+            }
+            out.push(crate::eval::rational_curve_ders(&h, order, rational));
+        }
+        Ok(out)
     }
 
     /// Squared distance from `q` to the point at `t` of the polynomial piece of `span`.
@@ -383,6 +456,25 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
         let range = self.parameter_range();
         let period = self.period();
         let n = self.control_point_count();
+        // Same routing as `batch_row`: large, fully valid batches go through cw-compute. The
+        // routed writes are bit-identical to the serial ones, so a degenerate tangent returns
+        // the historical partial state directly instead of re-running the serial loop.
+        if params.len() >= COMPUTE_BATCH_MIN
+            && params
+                .iter()
+                .all(|&t| check_parameter(range, period, t).is_ok())
+            && let Ok(ders) = self.compute_derivatives(params, 1)
+        {
+            for (o, c) in out.iter_mut().zip(ders) {
+                let d1 = P::vector_from_xyz(c[1]);
+                let len = d1.length();
+                if len == 0.0 || !len.is_finite() {
+                    return Err(EvalError::Degenerate);
+                }
+                *o = d1 * (1.0 / len);
+            }
+            return Ok(());
+        }
         let mut hint = self.degree();
         for (o, &t) in out.iter_mut().zip(params) {
             check_parameter(range, period, t)?;
