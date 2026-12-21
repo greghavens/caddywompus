@@ -45,6 +45,13 @@ const SURFACE_MAX_LEAVES: usize = 100_000;
 /// Samples per parameter-domain boundary edge of the explicit boundary sweep.
 const SURFACE_EDGE_SAMPLES: usize = 256;
 
+/// A Newton root is reported only when the cross-product system is nonsingular there relative
+/// to the Jacobian's own scale: at a tangency (or a contained line) the two component gradients
+/// are parallel, so the determinant shrinks with the square of the Jacobian's entries. An
+/// absolute floor alone lets the iteration stop at a double root a distance short of the
+/// tangency, whose perpendicular residual is already within tolerance, and report the contact.
+const SINGULAR_JACOBIAN_REL: f64 = 1e-6;
+
 /// The Bézier decomposition of `c` with each piece's knot span `[lo, hi]`, in the order
 /// [`NurbsCurve3::bezier_segments`] emits the polygons (which join the curve at its distinct
 /// knots, so the spans are ascending and cover the parameter range once).
@@ -278,7 +285,9 @@ fn sign_of(x: f64) -> i32 {
 ///
 /// The system is the two cross-product components with the largest minor of `d` (at a root of
 /// both the third component vanishes too, the cross product being perpendicular to `d`). A
-/// singular Jacobian — a tangency, or a contained line — rejects the seed.
+/// singular Jacobian — a tangency, or a contained line — rejects the seed, judged relative to
+/// the Jacobian's own scale ([`SINGULAR_JACOBIAN_REL`]) so that a double root the iteration
+/// stops short of is rejected with it.
 fn newton_on_line(
     surface: &Surface,
     line: &LineRef,
@@ -296,7 +305,8 @@ fn newton_on_line(
         let (fa, fb) = (f[axes.0], f[axes.1]);
         let (j00, j01, j10, j11) = (fu[axes.0], fv[axes.0], fu[axes.1], fv[axes.1]);
         let det = j00 * j11 - j01 * j10;
-        if !det.is_finite() || det.abs() < 1e-30 {
+        let scale = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+        if !det.is_finite() || det.abs() <= SINGULAR_JACOBIAN_REL * scale {
             return None;
         }
         let step_u = (fb * j01 - fa * j11) / det;

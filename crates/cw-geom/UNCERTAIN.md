@@ -125,7 +125,9 @@ needed and remove the `#[ignore]`.
     gives the touching point, not a tiny circle. Confirmed by differential run (tangent
     line→circle gives exactly one point). The NURBS line-surface path diverges: a tangency is
     a singular root of the cross-product system, every Newton seed is rejected and the contact
-    is not reported (current choice, unresolved against Fusion). Where:
+    is not reported; the rejection is judged relative to the Jacobian's own scale, so a
+    crossing shallower than that ratio is not reported either (current choice, unresolved
+    against Fusion). Where:
     `INTERSECTION_TOLERANCE`, `src/intersect/nurbs.rs`. Tests: `tangency_gives_one_point`
     (analytic paths, confirmed), `nurbs_tangency_is_not_reported` (ignored NURBS pin).
 25. **Order of results**: points along a line in ascending line parameter, points on a curve
