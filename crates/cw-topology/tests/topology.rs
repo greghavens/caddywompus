@@ -113,7 +113,7 @@ fn body_faces_dedups_repeated_lumps_and_shells() {
             void: false,
         }],
         faces: (0..3)
-            .map(|i| Face {
+            .map(|_| Face {
                 surface: unit_z_plane(),
                 shell,
                 loops: Vec::new(),
