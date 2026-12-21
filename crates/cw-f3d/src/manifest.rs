@@ -2,8 +2,8 @@
 //! (`<SubAsset>/Manifest.dat`).
 
 use crate::codec::{
-    ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow,
-    put_u32, put_wide,
+    ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
+    put_wide,
 };
 use crate::error::{F3dError, Result};
 

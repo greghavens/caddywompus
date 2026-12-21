@@ -686,7 +686,13 @@ fn put_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 pub fn write_png(header: ImageHeader, zlib_data: &[u8]) -> Vec<u8> {
     let n = zlib_data.len().div_ceil(IDAT_CHUNK_SIZE).max(1);
     let mut out = Vec::with_capacity(
-        8 + 25 + 12 + PREVIEW_EXIF.len() + 12 + PREVIEW_OFFSETS.len() + zlib_data.len() + 12 * n
+        8 + 25
+            + 12
+            + PREVIEW_EXIF.len()
+            + 12
+            + PREVIEW_OFFSETS.len()
+            + zlib_data.len()
+            + 12 * n
             + 12,
     );
     out.extend_from_slice(&PNG_SIGNATURE);

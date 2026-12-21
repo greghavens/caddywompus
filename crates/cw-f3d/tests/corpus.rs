@@ -23,7 +23,7 @@ use cw_f3d::manifest::{
 use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A_2707, NIL_GUID};
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
-    PREVIEWS_FOLDER, PREVIEW_SIZE, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
+    PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
 };
 use cw_f3d::schema::{TAG_BASE, base_section_type};
 use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
@@ -514,10 +514,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         let prefix = format!("{}/{PREVIEWS_FOLDER}/", sub.folder());
         let mut previews = Vec::new();
         for name in doc.member_names() {
-            if let Some(file) = name.strip_prefix(&prefix) {
-                if !file.is_empty() && !file.contains('/') {
-                    previews.push((file, doc.member_data(name).map_err(s)?));
-                }
+            let Some(file) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !file.is_empty() && !file.contains('/') {
+                previews.push((file, doc.member_data(name).map_err(s)?));
             }
         }
         if previews.is_empty() {
@@ -609,7 +610,9 @@ fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
     let sizes = parsed.idat_sizes();
     let (last, rest) = sizes.split_last().ok_or("no IDAT chunk")?;
     if rest.iter().any(|&s| s != IDAT_CHUNK_SIZE) || *last == 0 || *last > IDAT_CHUNK_SIZE {
-        return Err(format!("IDAT split {sizes:?} is not by {IDAT_CHUNK_SIZE} bytes"));
+        return Err(format!(
+            "IDAT split {sizes:?} is not by {IDAT_CHUNK_SIZE} bytes"
+        ));
     }
     if parsed.to_preview_layout() != png {
         return Err("preview does not re-chunk identically".into());
