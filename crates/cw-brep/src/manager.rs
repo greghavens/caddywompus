@@ -598,6 +598,77 @@ impl TemporaryBRepManager {
     ) -> Result<BRepBody, BRepError> {
         kernel::build_face_from_planar_wires(wire_bodies)
     }
+
+    /// §8 `imprintOverlapBodies(bodyOne, bodyTwo, imprintCoincidentEdges,
+    /// out resultBodyOne, out resultBodyTwo, out bodyOneOverlappingFaces,
+    /// out bodyTwoOverlappingFaces, out bodyOneOverlappingEdges, out
+    /// bodyTwoOverlappingEdges, tolerance = 0.0)`: copies both bodies and
+    /// splits their faces along the boundaries of the regions where they
+    /// overlap. The four out arrays are parallel — index `i` of one body
+    /// overlaps index `i` of the other — and the input bodies are never
+    /// modified. The tolerance is the coincidence tolerance: the recorded
+    /// default `0.0` selects the kernel's point tolerance; a positive finite
+    /// value replaces it (the application of a non-zero tolerance is
+    /// unrecorded — `UNCERTAIN.md`).
+    ///
+    /// # Errors
+    /// A code-3 validation failure for `bodyOne` or `bodyTwo` when that
+    /// operand is null, and — the M1 planar engine refuses the operand
+    /// classes it cannot represent, as `booleanOperation` does — a code-2
+    /// internal error for a non-planar, multi-loop or curved-boundary
+    /// operand face.
+    pub fn imprint_overlap_bodies(
+        &self,
+        body_one: Option<&BRepBody>,
+        body_two: Option<&BRepBody>,
+        imprint_coincident_edges: bool,
+        tolerance: f64,
+    ) -> Result<ImprintOutput, BRepError> {
+        let Some(body_one) = body_one else {
+            return Err(BRepError::validation("bodyOne"));
+        };
+        let Some(body_two) = body_two else {
+            return Err(BRepError::validation("bodyTwo"));
+        };
+        let (body_one, body_two, faces_one, faces_two, edges_one, edges_two) =
+            kernel::imprint_overlap_bodies(
+                body_one,
+                body_two,
+                imprint_coincident_edges,
+                tolerance,
+            )?;
+        Ok(ImprintOutput {
+            body_one,
+            body_two,
+            overlapping_faces_one: faces_one,
+            overlapping_faces_two: faces_two,
+            overlapping_edges_one: edges_one,
+            overlapping_edges_two: edges_two,
+        })
+    }
+}
+
+/// The out parameters of §8 `imprintOverlapBodies`: the two imprinted bodies
+/// and the four parallel entity arrays — index `i` of one array overlaps
+/// index `i` of the other.
+#[derive(Debug)]
+pub struct ImprintOutput {
+    /// `resultBodyOne`: the first body, copied and split.
+    pub body_one: BRepBody,
+    /// `resultBodyTwo`: the second body, copied and split.
+    pub body_two: BRepBody,
+    /// `bodyOneOverlappingFaces`: the faces of `body_one` that overlap, in
+    /// the pairs' order.
+    pub overlapping_faces_one: Vec<FaceId>,
+    /// `bodyTwoOverlappingFaces`: the faces of `body_two` overlapping the
+    /// entries of `overlapping_faces_one`.
+    pub overlapping_faces_two: Vec<FaceId>,
+    /// `bodyOneOverlappingEdges`: the edges of `body_one` whose segments
+    /// coincide with an edge of `body_two`.
+    pub overlapping_edges_one: Vec<EdgeId>,
+    /// `bodyTwoOverlappingEdges`: the edges of `body_two` overlapping the
+    /// entries of `overlapping_edges_one`.
+    pub overlapping_edges_two: Vec<EdgeId>,
 }
 
 // The manager methods of §8 are added step by step (the primitive builders
