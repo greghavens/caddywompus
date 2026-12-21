@@ -1,0 +1,18 @@
+[package]
+name = "cw-materials"
+description = "Materials/appearances libraries: SPD container format, asset data model, schema knowledge, physical materials, XML side-cars, library migrator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Stock zlib behind flate2: SPD segments are RFC 1950 zlib streams and the writer must be able
+# to reproduce the shipped files' compression levels byte for byte (78 01 / 78 9C headers).
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
+# .adsklib user/physical libraries are ZIPs with deflated members (spec section 7.4).
+cw-zip = { path = "../cw-zip" }
+
+[dev-dependencies]
+
+[lints]
+workspace = true
