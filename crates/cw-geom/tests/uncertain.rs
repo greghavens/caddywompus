@@ -654,9 +654,9 @@ fn nurbs_tangency_is_not_reported() {
     // [0, 0, 4] on u ∈ [0,2]; y = v is the identity; z is independent of v.
     let zu = [0.0_f64, 0.0, 4.0];
     let mut cps = Vec::new();
-    for i in 0..3 {
+    for (i, &z) in zu.iter().enumerate() {
         for j in 0..2 {
-            cps.push(p3(i as f64, j as f64, zu[i]));
+            cps.push(p3(i as f64, j as f64, z));
         }
     }
     let par = Surface::Nurbs(
