@@ -191,6 +191,24 @@ impl Drop for CallScope {
     }
 }
 
+/// The API boundary of a public member call (finding 12): owns the call-scope entry and
+/// the error recording. The member runs inside a [`CallScope`] — an outermost call clears
+/// the last-error record before the member runs, nested calls do not — and a failed member
+/// records its error into the sink, so [`get_last_error`] reflects the failure without the
+/// caller bridging the returned `Err`. A successful outermost call clears an earlier error
+/// (the scope's entry reset), leaving the sink empty.
+pub fn call_member<R, F>(member: F) -> Result<R, FeatureError>
+where
+    F: FnOnce() -> Result<R, FeatureError>,
+{
+    let _scope = CallScope::enter();
+    let result = member();
+    if let Err(error) = &result {
+        record_feature_error(error);
+    }
+    result
+}
+
 /// Failure of a feature-layer member, as the `Xl::Exception` throw sites of §24.7 raise
 /// it: `code()` gives the Fusion error code, `message()` the English diagnostic, `source()`
 /// the modelled throw-site file.
@@ -226,6 +244,14 @@ pub enum FeatureError {
     /// builder passes it through (circular pattern, extrude, hole, delete/dissolve/
     /// suppress, form, custom-feature dependencies, derive break-link).
     RequestFailed(&'static str),
+    /// A failed creation/edit request whose status text was produced at runtime — the
+    /// builder's status string at execution time (a failed compute, a dependency check, a
+    /// health key built from the request's result). Code 3 carrying the runtime text.
+    RequestFailedRuntime(String),
+    /// A zero-length vector tested for perpendicularity: the settled class-specific
+    /// failure (code 100) — Fusion refuses the test with a class-specific error instead of
+    /// returning a result.
+    ZeroLengthPerpendicular,
     /// An expression failed to parse, type-check or evaluate: code 6 (`ExpressionError`).
     Expression(String),
     /// An internal sanity check failed. Code 2.
@@ -251,7 +277,9 @@ impl FeatureError {
             | Self::EnumOutOfRange(_)
             | Self::ExtentNotSupported
             | Self::StaleExtent
-            | Self::RequestFailed(_) => FeatureErrorCode::BadApiCallError,
+            | Self::RequestFailed(_)
+            | Self::RequestFailedRuntime(_) => FeatureErrorCode::BadApiCallError,
+            Self::ZeroLengthPerpendicular => FeatureErrorCode::ClassSpecificError,
             Self::EmptySlot | Self::InternalValidation(_) | Self::FactoryNullArgument(_) => {
                 FeatureErrorCode::InternalValidationError
             }
@@ -280,6 +308,10 @@ impl FeatureError {
             }
             Self::StaleExtent => "Extent definition is stale for this feature".to_owned(),
             Self::RequestFailed(text) => (*text).to_owned(),
+            Self::RequestFailedRuntime(text) => text.clone(),
+            Self::ZeroLengthPerpendicular => {
+                "zero-length vectors cannot be tested for perpendicularity".to_owned()
+            }
             Self::Expression(cond) => format!("Expression error: {cond}"),
             Self::InternalValidation(cond) => format!("InternalValidationError : {cond}"),
             Self::FactoryNullArgument(name) => {
@@ -462,5 +494,42 @@ mod tests {
         let record = get_last_error();
         assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(record.source_file(), Some("XLayerFeaturesBase.h"));
+    }
+
+    #[test]
+    fn the_new_failure_representations_carry_their_codes() {
+        // Finding 12: the settled code-100 zero-length perpendicularity failure and the
+        // runtime-produced request status text are expressible.
+        assert_eq!(
+            FeatureError::ZeroLengthPerpendicular.code(),
+            FeatureErrorCode::ClassSpecificError
+        );
+        assert_eq!(
+            FeatureError::ZeroLengthPerpendicular.message(),
+            "zero-length vectors cannot be tested for perpendicularity"
+        );
+        let runtime =
+            FeatureError::RequestFailedRuntime("the request failed: empty body".to_owned());
+        assert_eq!(runtime.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(runtime.message(), "the request failed: empty body");
+    }
+
+    #[test]
+    fn the_boundary_records_a_failed_call_and_a_success_clears() {
+        // Finding 12: a failed public call leaves the last error set without the caller
+        // bridging the returned Err; a following successful outermost call clears it.
+        clear_last_error();
+        log_error("earlier error", FeatureErrorCode::BadApiCallError);
+        let failed = call_member(|| -> Result<(), FeatureError> { Err(FeatureError::BadIndex) });
+        assert!(failed.is_err());
+        // The failure is recorded (the scope's entry cleared the earlier error first).
+        let record = get_last_error();
+        assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(record.message(), "Index is outside the collection");
+        // A successful call clears the record.
+        let ok = call_member(|| -> Result<(), FeatureError> { Ok(()) });
+        assert!(ok.is_ok());
+        assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+        assert_eq!(get_last_error().message(), "");
     }
 }

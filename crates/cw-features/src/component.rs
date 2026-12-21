@@ -30,7 +30,7 @@ use cw_units::UnitContext;
 
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 use crate::compute::Computed;
-use crate::error::FeatureError;
+use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
@@ -513,30 +513,34 @@ impl Component {
     }
 
     /// `Features.item(index)` (§3.3 + §1.2): zero-based, unsigned-compared; out of range
-    /// → code 3; a dead slot → code 2. Covers all feature types.
+    /// → code 3; a dead slot → code 2. Covers all feature types. Runs at the API boundary
+    /// (finding 12): a failed lookup records into the last-error sink.
     pub fn item(&self, index: usize) -> Result<Option<&Feature>, FeatureError> {
-        match self.features.get(index) {
+        call_member(|| match self.features.get(index) {
             None => Err(FeatureError::BadIndex),
             Some(None) => Err(FeatureError::EmptySlot),
             Some(Some(f)) => Ok(Some(f)),
-        }
+        })
     }
 
     /// `Features.itemByName(name)` (§3.3): uses the timeline name; first exact
     /// case-sensitive match in collection (creation) order; unknown/empty name → `None`
-    /// without error; a dead slot met before a match → code 2 (§1.2).
+    /// without error; a dead slot met before a match → code 2 (§1.2). Runs at the API
+    /// boundary (finding 12): a failed lookup records into the last-error sink.
     pub fn item_by_name(&self, name: &str) -> Result<Option<&Feature>, FeatureError> {
         if name.is_empty() {
             return Ok(None);
         }
-        for slot in &self.features {
-            match slot {
-                None => return Err(FeatureError::EmptySlot),
-                Some(f) if f.name() == name => return Ok(Some(f)),
-                Some(_) => {}
+        call_member(|| {
+            for slot in &self.features {
+                match slot {
+                    None => return Err(FeatureError::EmptySlot),
+                    Some(f) if f.name() == name => return Ok(Some(f)),
+                    Some(_) => {}
+                }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })
     }
 
     // ---------------------------------------------------------------------
@@ -1272,6 +1276,36 @@ mod tests {
             FeatureError::EmptySlot
         );
         assert_eq!(c.item(0).unwrap_err(), FeatureError::EmptySlot);
+    }
+
+    #[test]
+    fn a_failed_public_lookup_records_and_a_successful_one_clears() {
+        // Finding 12: the public collection lookup runs at the API boundary — the failed
+        // lookup records into the last-error sink without the caller bridging the Err,
+        // and a following successful outermost call clears it.
+        use crate::error::{FeatureErrorCode, clear_last_error, get_last_error};
+        clear_last_error();
+        let mut c = Component::new();
+        let first = c.add_feature(FeatureClass::Extrude);
+        // Failed lookup: index out of range — code 3, recorded.
+        assert_eq!(c.item(99).unwrap_err(), FeatureError::BadIndex);
+        let record = get_last_error();
+        assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(record.message(), "Index is outside the collection");
+        // A successful lookup clears the record (the scope's entry reset).
+        assert_eq!(c.item(0).unwrap().unwrap().id(), first);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+        assert_eq!(get_last_error().message(), "");
+        // A dead slot met by itemByName: code 2, recorded.
+        c.delete_me(first).unwrap();
+        assert_eq!(
+            c.item_by_name("Extrude1").unwrap_err(),
+            FeatureError::EmptySlot
+        );
+        assert_eq!(
+            get_last_error().code(),
+            FeatureErrorCode::InternalValidationError
+        );
     }
 
     #[test]
