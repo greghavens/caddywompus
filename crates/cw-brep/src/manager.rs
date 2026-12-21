@@ -2360,4 +2360,285 @@ mod tests {
         );
         assert!(err.message().contains("coplanar"), "got: {}", err.message());
     }
+
+    /// The endpoints of every edge of a body, as unordered pairs.
+    fn edge_endpoint_pairs(body: &BRepBody) -> Vec<(Point3, Point3)> {
+        use cw_math::eval::CurveEvaluator;
+        let mut pairs = Vec::new();
+        for id in body.edges() {
+            let edge = body.edge(id).expect("the edge resolves");
+            let range = edge.curve.parameter_range();
+            let start = edge
+                .curve
+                .evaluate(range.start, 0)
+                .expect("evaluates")
+                .point;
+            let end = edge.curve.evaluate(range.end, 0).expect("evaluates").point;
+            pairs.push((start, end));
+        }
+        pairs
+    }
+
+    fn same_endpoints(a: (Point3, Point3), b: (Point3, Point3)) -> bool {
+        let near = |p: Point3, q: Point3| (p - q).length_squared() <= 1e-20;
+        (near(a.0, b.0) && near(a.1, b.1)) || (near(a.0, b.1) && near(a.1, b.0))
+    }
+
+    #[test]
+    fn silhouette_cylinder_viewed_across_the_axis() {
+        // The cylinder viewed across its axis: the two silhouette lines sit at
+        // ±Y (the radial directions at right angles to the view), run along the
+        // axis and are trimmed to the face's axial range — the two rim circles.
+        let mgr = TemporaryBRepManager::get();
+        let cyl = mgr
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+            )
+            .expect("the cylinder builds")
+            .expect("a cylinder is not degenerate");
+        let side = cyl.faces()[0]; // the recorded face order: side, bottom, top
+        let out = mgr
+            .create_silhouette_curves(&cyl, side, Vector3::X, true)
+            .expect("the silhouette builds");
+        assert_eq!(out.edges().len(), 2);
+        let pairs = edge_endpoint_pairs(&out);
+        // One segment per sign of Y, running from z = 0 to z = 2 at y = ±1.
+        for sign in [1.0, -1.0] {
+            let y = sign * 1.0;
+            let found = pairs.iter().any(|(s, e)| {
+                (s.y - y).abs() < 1e-12
+                    && (e.y - y).abs() < 1e-12
+                    && ((s.z - 0.0).abs() < 1e-12 && (e.z - 2.0).abs() < 1e-12
+                        || (s.z - 2.0).abs() < 1e-12 && (e.z - 0.0).abs() < 1e-12)
+            });
+            assert!(found, "the y = {y} silhouette line is missing");
+        }
+    }
+
+    #[test]
+    fn silhouette_view_sign_does_not_matter() {
+        // The kernel always asks for the parallel view: the sign of the
+        // direction is irrelevant (§8, round 4).
+        let mgr = TemporaryBRepManager::get();
+        let cyl = mgr
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+            )
+            .expect("the cylinder builds")
+            .expect("a cylinder is not degenerate");
+        let side = cyl.faces()[0];
+        let pos = mgr
+            .create_silhouette_curves(&cyl, side, Vector3::X, true)
+            .expect("the +X view builds");
+        let neg = mgr
+            .create_silhouette_curves(&cyl, side, Vector3::new(-1.0, 0.0, 0.0), true)
+            .expect("the −X view builds");
+        let pos_pairs = edge_endpoint_pairs(&pos);
+        let neg_pairs = edge_endpoint_pairs(&neg);
+        assert_eq!(pos_pairs.len(), neg_pairs.len());
+        for p in &pos_pairs {
+            assert!(
+                neg_pairs.iter().any(|n| same_endpoints(*p, *n)),
+                "the −X view misses a +X silhouette"
+            );
+        }
+    }
+
+    #[test]
+    fn silhouette_sphere_is_the_great_circle() {
+        let mgr = TemporaryBRepManager::get();
+        let sphere = mgr
+            .create_sphere(Point3::new(0.5, 0.0, 0.0), 2.0)
+            .expect("the sphere builds");
+        let face = sphere.faces()[0];
+        let out = mgr
+            .create_silhouette_curves(&sphere, face, Vector3::Z, true)
+            .expect("the silhouette builds");
+        assert_eq!(out.edges().len(), 1);
+        let edge = out.edge(out.edges()[0]).expect("the edge resolves");
+        let Curve3D::Circle(circle) = edge.curve else {
+            panic!("the sphere silhouette is a circle");
+        };
+        assert!((circle.radius() - 2.0).abs() < 1e-12);
+        assert!(circle.center().is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+        assert!(circle.normal().is_equal_to(Vector3::Z));
+    }
+
+    #[test]
+    fn silhouette_plane_edge_on_and_face_on() {
+        // The unit box's +length face (normal +X): viewed along Y the face is
+        // edge-on and its boundary edges are the curve form of the whole-surface
+        // locus; the coincident rule then decides whether they come back.
+        let mgr = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.5, 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.0,
+            1.0,
+            1.0,
+        )
+        .expect("valid oriented box");
+        let box_body = mgr.create_box(&obb).expect("the box builds");
+        let x_face = box_body.faces()[5]; // the recorded order ends with +length
+        // Edge-on (view along Y): the boundary comes back with the flag on.
+        let out = mgr
+            .create_silhouette_curves(&box_body, x_face, Vector3::Y, true)
+            .expect("the edge-on silhouette builds");
+        assert_eq!(out.edges().len(), 4);
+        // The boundary edges are the face's own edges: with the flag off they
+        // are all dropped — no curves, an empty body.
+        let out = mgr
+            .create_silhouette_curves(&box_body, x_face, Vector3::Y, false)
+            .expect("the coincident-drop call builds");
+        assert_eq!(out.edges().len(), 0);
+        // Face-on (view along X): the locus is empty — no curves, empty body.
+        let out = mgr
+            .create_silhouette_curves(&box_body, x_face, Vector3::X, true)
+            .expect("the face-on call builds");
+        assert_eq!(out.edges().len(), 0);
+        assert!(out.faces().is_empty());
+    }
+
+    #[test]
+    fn silhouette_two_stage_view_direction() {
+        let mgr = TemporaryBRepManager::get();
+        let sphere = mgr
+            .create_sphere(Point3::ORIGIN, 1.0)
+            .expect("the sphere builds");
+        let face = sphere.faces()[0];
+        // L ≤ 1e-12 (the gTol stage, inclusive) fails at the API, naming the
+        // parameter.
+        for l in [0.0, 1e-13, 1e-12] {
+            let err = mgr
+                .create_silhouette_curves(&sphere, face, Vector3::new(l, 0.0, 0.0), true)
+                .expect_err("the sub-gTol direction fails");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+            assert_eq!(err.message(), "a validation failure for `viewDirection`");
+        }
+        // 1e-12 < L ≤ 1e-6 passes the API and fails in the kernel: code 3 with
+        // the mapped kernel message (not a validation-parameter message).
+        for l in [1e-9, 1e-6] {
+            let err = mgr
+                .create_silhouette_curves(&sphere, face, Vector3::new(l, 0.0, 0.0), true)
+                .expect_err("the kernel-stage direction fails");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+            assert_ne!(err.message(), "a validation failure for `viewDirection`");
+        }
+        // L > 1e-6 proceeds.
+        let out = mgr
+            .create_silhouette_curves(&sphere, face, Vector3::new(1e-3, 0.0, 0.0), true)
+            .expect("the above-threshold direction builds");
+        assert_eq!(out.edges().len(), 1);
+        // An unresolvable face gives the `face` validation failure first.
+        let err = mgr
+            .create_silhouette_curves(&sphere, FaceId::new(99), Vector3::X, true)
+            .expect_err("the dangling face fails");
+        assert_eq!(err.message(), "a validation failure for `face`");
+    }
+
+    #[test]
+    fn silhouette_unsupported_surfaces_give_no_curves() {
+        // Cone and torus faces have no analytic silhouette at this layer
+        // (UNCERTAIN.md item 11): no curves — an empty body, not null.
+        let mgr = TemporaryBRepManager::get();
+        let cone = mgr
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
+            .expect("the cone builds")
+            .expect("a cone is not degenerate");
+        let out = mgr
+            .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
+            .expect("the cone call builds");
+        assert_eq!(out.edges().len(), 0);
+        assert!(out.faces().is_empty());
+        let torus = mgr
+            .create_torus(Point3::ORIGIN, Vector3::Z, 1.0, 0.5)
+            .expect("the torus builds");
+        let out = mgr
+            .create_silhouette_curves(&torus, torus.faces()[0], Vector3::X, true)
+            .expect("the torus call builds");
+        assert_eq!(out.edges().len(), 0);
+        assert!(out.faces().is_empty());
+    }
+
+    #[test]
+    fn outline_box_projected_onto_xy() {
+        // The recorded case (§16.1a scratch run): the 2×4×6 box projected onto
+        // XY gives one face at every tolerance probed — the tolerance passes
+        // through unchanged (UNCERTAIN.md item 14) and a straight outline
+        // cannot distinguish internal clamping.
+        let mgr = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(1.0, 2.0, 3.0),
+            Vector3::X,
+            Vector3::Y,
+            2.0,
+            4.0,
+            6.0,
+        )
+        .expect("valid oriented box");
+        let box_body = mgr.create_box(&obb).expect("the box builds");
+        let plane = Plane::create(Point3::ORIGIN, Vector3::Z).expect("valid plane");
+        for tol in [-1.0, 0.0, 1e-9, 1e-6, 2e-6] {
+            let (outline, approximation) = mgr
+                .create_projected_body_outline(&box_body, &plane, tol)
+                .expect("the outline builds");
+            assert!(
+                !approximation,
+                "a straight outline carries no approximation"
+            );
+            assert_eq!(outline.faces().len(), 1);
+            let face = outline.face(outline.faces()[0]).expect("the face resolves");
+            assert_eq!(face.loops.len(), 1);
+            // One rectangular loop: the four sides of the box footprint. The
+            // side faces' vertical edges project to points and drop; the two
+            // rims of each side face project onto the same segment.
+            let pairs = edge_endpoint_pairs(&outline);
+            assert_eq!(pairs.len(), 4);
+            for corner in [
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 4.0, 0.0),
+                Point3::new(0.0, 4.0, 0.0),
+            ] {
+                let touches = pairs
+                    .iter()
+                    .any(|(s, e)| s.is_equal_to(corner) || e.is_equal_to(corner));
+                assert!(touches, "the outline misses the corner {corner:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn outline_generic_view_of_a_box_gives_an_empty_body() {
+        // The crate's choice for a view that makes no face edge-on (item 11):
+        // no silhouette curves, so the outline is an empty body. Fusion's
+        // kernel would outline the hexagonal projection of the same view; the
+        // recorded case is the axis-aligned view, which this reproduces.
+        let mgr = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.5, 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.0,
+            1.0,
+            1.0,
+        )
+        .expect("valid oriented box");
+        let box_body = mgr.create_box(&obb).expect("the box builds");
+        let plane =
+            Plane::create(Point3::ORIGIN, Vector3::new(1.0, 1.0, 1.0)).expect("valid plane");
+        let (outline, approximation) = mgr
+            .create_projected_body_outline(&box_body, &plane, 0.0)
+            .expect("the outline builds");
+        assert!(!approximation);
+        assert!(outline.faces().is_empty());
+        assert!(outline.edges().is_empty());
+    }
 }

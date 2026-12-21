@@ -3177,6 +3177,10 @@ pub fn projected_body_outline(
     }
     let contains_approximation = projected.iter().any(|(_, a)| *a);
     let loops = outline_loops(projected)?;
+    if loops.is_empty() {
+        // No curves: an empty body, as the silhouette rule gives (§8).
+        return Ok((BRepBody::new_empty(), contains_approximation));
+    }
     let mut topo = Topology::new();
     let body_id = topo.add_body();
     let lump = topo
@@ -3233,7 +3237,9 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane) -> Projected {
     let n = plane.unit_normal();
     let o = plane.origin();
     let project = |p: Point3| p - n * (p - o).dot(n);
-    let chord = |curve: &Curve3D| {
+    // The straight-segment replacement of a curve: exact when the curve is a
+    // line (a segment projects to a segment), an approximation otherwise.
+    let chord = |curve: &Curve3D, approx: bool| {
         let Ok((start, end)) = curve_endpoints(curve) else {
             return Projected::Dropped;
         };
@@ -3242,15 +3248,15 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane) -> Projected {
             return Projected::Dropped;
         }
         match Line3D::create(a, b) {
-            Ok(line) => Projected::Curve(Curve3D::Line(line), true),
+            Ok(line) => Projected::Curve(Curve3D::Line(line), approx),
             Err(_) => Projected::Dropped,
         }
     };
     match curve {
         Curve3D::Line(_) => {
-            // A segment projects to a segment; only a segment perpendicular to
-            // the plane degenerates.
-            chord(curve)
+            // A segment projects to a segment exactly; only a segment
+            // perpendicular to the plane degenerates (dropped).
+            chord(curve, false)
         }
         Curve3D::Circle(circle) => {
             let cn = circle.normal();
@@ -3263,11 +3269,11 @@ fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane) -> Projected {
                     Err(_) => Projected::Dropped,
                 }
             } else {
-                chord(curve)
+                chord(curve, true)
             }
         }
-        // Every other curve: the straight-segment replacement.
-        _ => chord(curve),
+        // Every other curve: the straight-segment replacement, an approximation.
+        _ => chord(curve, true),
     }
 }
 
@@ -3312,31 +3318,38 @@ fn outline_loops(projected: Vec<(Curve3D, bool)>) -> Result<Vec<Vec<Curve3D>>, B
         let mut chain = vec![unique[start_idx].clone()];
         let start_pt = ends[start_idx].0;
         let mut current = ends[start_idx].1;
-        'walk: for i in 0..unique.len() {
-            if used[i] {
-                continue;
+        'walk: loop {
+            let mut progressed = false;
+            for i in 0..unique.len() {
+                if used[i] {
+                    continue;
+                }
+                let (s, e) = ends[i];
+                let oriented = if points_equal(s, current) {
+                    current = e;
+                    true
+                } else if points_equal(e, current) {
+                    current = s;
+                    true
+                } else {
+                    false
+                };
+                if !oriented {
+                    continue;
+                }
+                used[i] = true;
+                progressed = true;
+                chain.push(unique[i].clone());
+                if points_equal(current, start_pt) {
+                    loops.push(chain);
+                    break 'walk;
+                }
             }
-            let (s, e) = ends[i];
-            let oriented = if points_equal(s, current) {
-                current = e;
-                true
-            } else if points_equal(e, current) {
-                current = s;
-                true
-            } else {
-                false
-            };
-            if !oriented {
-                continue;
-            }
-            used[i] = true;
-            chain.push(unique[i].clone());
-            if points_equal(current, start_pt) {
-                loops.push(chain);
-                break 'walk;
+            if !progressed {
+                // No unused curve touches the chain's end: an open chain, dropped.
+                break;
             }
         }
-        // No unused curve touches the chain's end: an open chain, dropped.
     }
     Ok(loops)
 }

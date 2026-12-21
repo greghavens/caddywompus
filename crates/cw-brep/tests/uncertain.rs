@@ -461,3 +461,142 @@ fn face_from_planar_wires_open_conventions() {
     assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
     assert_eq!(err.message(), "a validation failure for `wireBodies`");
 }
+
+/// Silhouette kernel tolerance and order (§8 `createSilhouetteCurves`, item 11):
+/// the kernel silhouette routine (`ASMINTR232`) decides the curve set and the
+/// order; the API checks and the two-stage zero-direction behaviour are settled.
+/// The crate's current choices, pinned here: a cylindrical face viewed across
+/// its axis gives exactly two lines at ±the radial direction at right angles to
+/// the view (`a × v⊥` first, then its opposite), trimmed to the face's axial
+/// range; the sign of the view direction does not matter; cone and torus faces
+/// give no curves (an empty body, not null); an edge-on planar face gives its
+/// boundary edges (dropped when `returnCoincident` is false); a face-on planar
+/// face gives none. Compare against Fusion: the kernel's curve sets and their
+/// order on curved faces.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn silhouette_tolerance_and_order() {
+    use cw_brep::error::GenericErrorCode;
+    use cw_math::eval::CurveEvaluator;
+    let mgr = TemporaryBRepManager::get();
+
+    // Cylinder across its axis: two lines, +Y first (the crate's order).
+    let cyl = mgr
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 0.0),
+            1.0,
+            Point3::new(0.0, 0.0, 2.0),
+            1.0,
+        )
+        .expect("the cylinder builds")
+        .expect("a cylinder is not degenerate");
+    let out = mgr
+        .create_silhouette_curves(&cyl, cyl.faces()[0], Vector3::X, true)
+        .expect("the silhouette builds");
+    assert_eq!(out.edges().len(), 2);
+    let first = out.edge(out.edges()[0]).expect("the first edge");
+    let range = first.curve.parameter_range();
+    let first_start = first
+        .curve
+        .evaluate(range.start, 0)
+        .expect("evaluates")
+        .point;
+    assert!(
+        (first_start.y - 1.0).abs() < 1e-12,
+        "the first line sits at +Y, got {first_start:?}"
+    );
+
+    // The sign of the view does not matter (always the parallel view).
+    let neg = mgr
+        .create_silhouette_curves(&cyl, cyl.faces()[0], Vector3::new(-1.0, 0.0, 0.0), true)
+        .expect("the −X view builds");
+    assert_eq!(neg.edges().len(), 2);
+
+    // Cone and torus: no analytic silhouette at this layer — no curves.
+    let cone = mgr
+        .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
+        .expect("the cone builds")
+        .expect("a cone is not degenerate");
+    let cone_out = mgr
+        .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
+        .expect("the cone call builds");
+    assert!(cone_out.edges().is_empty() && cone_out.faces().is_empty());
+
+    // Two-stage direction: L ≤ 1e-12 fails at the API (`viewDirection`);
+    // 1e-12 < L ≤ 1e-6 passes the API and fails in the kernel (code 3, the
+    // mapped kernel message).
+    let sphere = mgr
+        .create_sphere(Point3::ORIGIN, 1.0)
+        .expect("the sphere builds");
+    let face = sphere.faces()[0];
+    let api_err = mgr
+        .create_silhouette_curves(&sphere, face, Vector3::new(1e-12, 0.0, 0.0), true)
+        .expect_err("the sub-gTol direction fails at the API");
+    assert_eq!(api_err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(
+        api_err.message(),
+        "a validation failure for `viewDirection`"
+    );
+    let kernel_err = mgr
+        .create_silhouette_curves(&sphere, face, Vector3::new(1e-6, 0.0, 0.0), true)
+        .expect_err("the kernel-stage direction fails");
+    assert_eq!(kernel_err.code(), GenericErrorCode::BadApiCallError);
+    assert_ne!(
+        kernel_err.message(),
+        "a validation failure for `viewDirection`"
+    );
+}
+
+/// Outline tolerance clamping (§8 `createProjectedBodyOutline`, item 14): the
+/// crate passes `tolerance` unchanged; the negative-means-default rule (1/1000
+/// of the bbox diagonal) and the 1e-6 threshold live in the kernel call
+/// (`SMI_APPROX_OUTLINE::set_tolerance`). The recorded probes cannot
+/// distinguish internal clamping on a straight outline. The crate's current
+/// choices, pinned here: the box outline is the identical single rectangle at
+/// every probed tolerance (−1, 0, 1e−9, 1e−6, 2e−6) with no approximation, and
+/// the sphere outline is the identical great-circle face at the same
+/// tolerances (its silhouette circle is parallel to the projection plane, so
+/// it projects exactly). Compare against Fusion: a curved, non-parallel
+/// silhouette at tolerances across the 1e-6 threshold — unreachable for the
+/// primitive silhouettes at this layer, which is exactly what is open.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn outline_tolerance_passthrough() {
+    use cw_geom::Plane;
+    let mgr = TemporaryBRepManager::get();
+    let plane = Plane::create(Point3::ORIGIN, Vector3::Z).expect("valid plane");
+    let tolerances = [-1.0, 0.0, 1e-9, 1e-6, 2e-6];
+
+    // The straight outline: one rectangle at every tolerance.
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(1.0, 2.0, 3.0),
+        Vector3::X,
+        Vector3::Y,
+        2.0,
+        4.0,
+        6.0,
+    )
+    .expect("valid oriented box");
+    let box_body = mgr.create_box(&obb).expect("the box builds");
+    for tol in tolerances {
+        let (outline, approximation) = mgr
+            .create_projected_body_outline(&box_body, &plane, tol)
+            .expect("the outline builds");
+        assert!(!approximation);
+        assert_eq!(outline.faces().len(), 1);
+        assert_eq!(outline.edges().len(), 4);
+    }
+
+    // The circular outline: the same great-circle face at every tolerance.
+    let sphere = mgr
+        .create_sphere(Point3::ORIGIN, 1.0)
+        .expect("the sphere builds");
+    for tol in tolerances {
+        let (outline, approximation) = mgr
+            .create_projected_body_outline(&sphere, &plane, tol)
+            .expect("the outline builds");
+        assert!(!approximation);
+        assert_eq!(outline.faces().len(), 1);
+        assert_eq!(outline.edges().len(), 1);
+    }
+}
