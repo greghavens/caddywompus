@@ -29,7 +29,8 @@ fn secondary_index_module_lists() {
             "EntityTracking",
             "Component",
             "Body",
-            "Scene"
+            "Scene",
+            "DataModel"
         ]
     );
 }
