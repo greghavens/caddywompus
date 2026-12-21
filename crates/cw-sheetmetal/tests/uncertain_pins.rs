@@ -789,3 +789,164 @@ fn hem_redefine_residue_u70() {
     assert_eq!(feature.definition().hem_edge(), EdgeId::new(7));
     assert!(feature.definition().is_flipped());
 }
+
+/// SM-32: the rip naming convention is flange/hem analogy — no rip-name
+/// measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
+/// rips).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rip_default_naming() {
+    use cw_sheetmetal::rip::RipFeatures;
+
+    let mut features = RipFeatures::new();
+    let mut first = features.create_rip_feature_input();
+    assert!(
+        first
+            .set_along_edge(Some(EdgeId::new(3)), Some(ValueInput::Real(0.2)))
+            .unwrap()
+    );
+    let first = features.add(first).unwrap();
+    assert_eq!(first.name(), "Rip");
+    let mut second = features.create_rip_feature_input();
+    assert!(
+        second
+            .set_along_edge(Some(EdgeId::new(3)), Some(ValueInput::Real(0.2)))
+            .unwrap()
+    );
+    let second = features.add(second).unwrap();
+    assert_eq!(second.name(), "Rip2");
+}
+
+/// SM-33: the raw `setBetweenPoints` has no null check for point two — it
+/// dereferences the pointer directly (no "Invalid pointTwoEntity argument"
+/// string exists in the binary). The modeled rejection carries the verified
+/// second type literal.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rip_null_point_two_rejection() {
+    use cw_sheetmetal::rip::{RipFeatureInput, RipPointEntity};
+    use cw_topology::VertexId;
+
+    let mut input = RipFeatureInput::new();
+    let err = input
+        .set_between_points(
+            Some(RipPointEntity::Vertex(VertexId::new(1))),
+            None,
+            Some(ValueInput::Real(0.2)),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Invalid pointTwoEntity type");
+}
+
+/// SM-34 (map U-38): the between-points offset parameter lifecycle across
+/// endpoint-kind switches. Modeled: the resolver reading prefers the edge slot
+/// when both are set (the raw resolver `18073fde0`), the offset getter is null
+/// precisely for a vertex endpoint (§22.1), and the stored offset value is
+/// never clamped (the §9.2 snap happens at compute). Whether a definition edit
+/// switching vertex→edge creates the offset parameter, or edge→vertex deletes
+/// it, is unverified.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rip_u38_offset_lifecycle() {
+    use cw_sheetmetal::rip::{RipFeatureInput, RipFeatures, RipPointEntity};
+    use cw_topology::VertexId;
+
+    // Vertex endpoints: both offset getters null (§22.1).
+    let mut features = RipFeatures::new();
+    let mut input = RipFeatureInput::new();
+    assert!(
+        input
+            .set_between_points(
+                Some(RipPointEntity::Vertex(VertexId::new(1))),
+                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(ValueInput::Real(0.2)),
+                None,
+                None
+            )
+            .unwrap()
+    );
+    let mut feature = features.add(input).unwrap();
+    assert_eq!(feature.definition().point_one_offset(), None);
+
+    // Switch point one to an edge: the modeled edit writes the edge slot only;
+    // the resolver then prefers the edge and the offset getter reads the stored
+    // value. An out-of-range offset (99 on a 10 cm edge) is stored unclamped.
+    assert!(
+        feature
+            .redefine_to_between_points(
+                Some(RipPointEntity::Edge(EdgeId::new(5))),
+                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(ValueInput::Real(0.2)),
+                Some(ValueInput::Real(99.0)),
+                None
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        feature.definition().point_one_entity().unwrap(),
+        RipPointEntity::Edge(EdgeId::new(5))
+    );
+    assert_eq!(
+        feature.definition().point_one_offset(),
+        Some(&ValueInput::Real(99.0))
+    );
+
+    // Switch back to a vertex: the modeled edit writes the vertex slot only;
+    // the edge slot survives, so the resolver still prefers the edge.
+    assert!(
+        feature
+            .redefine_to_between_points(
+                Some(RipPointEntity::Vertex(VertexId::new(8))),
+                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(ValueInput::Real(0.2)),
+                None,
+                None
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        feature.definition().point_one_entity().unwrap(),
+        RipPointEntity::Edge(EdgeId::new(5))
+    );
+    assert_eq!(
+        feature.definition().point_one_offset(),
+        Some(&ValueInput::Real(99.0))
+    );
+}
+
+/// SM-35: the rip geometric checks are unmodeled — the set-time validation
+/// (top faces, two faces per edge, same body, same top face, not the same edge)
+/// and the add-path path/body checks (shared-face path, differing point bodies)
+/// need real geometry, so arbitrary ids succeed at set time and at add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rip_geometry_checks_unmodeled() {
+    use cw_sheetmetal::rip::{RipFeatureInput, RipFeatures, RipPointEntity};
+    use cw_topology::{FaceId, VertexId};
+
+    // setBetweenPoints accepts arbitrary, unrelated ids.
+    let mut input = RipFeatureInput::new();
+    assert!(
+        input
+            .set_between_points(
+                Some(RipPointEntity::Vertex(VertexId::new(1))),
+                Some(RipPointEntity::Vertex(VertexId::new(2))),
+                Some(ValueInput::Real(0.2)),
+                None,
+                None
+            )
+            .unwrap()
+    );
+    // add succeeds with the same arbitrary ids (no shared-face check).
+    let mut features = RipFeatures::new();
+    assert!(features.add(input).is_ok());
+
+    // setByFace accepts an arbitrary face; the top-face check is unmodeled.
+    let mut input = RipFeatureInput::new();
+    assert!(input.set_by_face(Some(FaceId::new(77))).unwrap());
+    let mut features = RipFeatures::new();
+    assert!(features.add(input).is_ok());
+}

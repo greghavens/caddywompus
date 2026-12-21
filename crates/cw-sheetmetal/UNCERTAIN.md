@@ -318,3 +318,48 @@ path retains the input's parameter names (`d<N>`), are unverified (map U-70).
 redefine replaces type, parameters, flip and bend position and keeps `hemEdge`.
 **Needs:** oracle measurement of the failed-redefine state and the parameter-name fate.
 **Pin:** `hem_redefine_residue_u70`.
+
+### SM-32 — rip naming convention
+No rip-name measurement exists (the §22.1 runs measure `BaseFlange2`/`EdgeFlange2`, not
+rips). The rip naming is flange/hem analogy.
+**Modeled:** the first rip is `Rip`, the nth `Rip{n}` (the add counter semantics mirror
+the hem collection: the counter increments per successful `add`).
+**Needs:** oracle naming of two rip features in one design.
+**Pin:** `rip_default_naming`.
+
+### SM-33 — null point two in `setBetweenPoints`
+The raw setter (`18073ecb0` era `XLayerRipFeatureInput.cpp`) null-checks point one
+("Invalid pointOneEntity argument", `0xf0`) and the gap ("Invalid gapDistance argument",
+`0xf2`) but has **no** null check for point two — it dereferences the pointer directly,
+and no "Invalid pointTwoEntity argument" string exists in the binary. A null point two
+would crash the raw host; the typed model must reject it somehow.
+**Modeled:** a null point two is rejected with the verified second type literal
+("Invalid pointTwoEntity type", `0x115`).
+**Needs:** oracle behavior of a scripted null point two (binding-level null vs crash).
+**Pin:** `rip_null_point_two_rejection`.
+
+### SM-34 — between-points offset lifecycle across endpoint switches (map U-38)
+The §9.4 header does not say whether switching an endpoint from vertex to edge creates
+the offset parameter (and with what value), or whether switching to a vertex deletes it;
+nor whether an out-of-range offset is clamped in the stored value or only the resolved
+point moves (§22.1 measured the getter gating — each offset getter is null precisely for
+its own vertex endpoint — but not the switch behavior).
+**Modeled:** the resolver reading (`18073fde0`) prefers the edge slot when both are set;
+the entity/offset getters read through it; a kind switch writes only the new kind's slot
+(residue preserved); the stored offset value is never clamped (the §9.2 snap happens at
+compute).
+**Needs:** oracle measurement of each endpoint switch (§23 item 21) and of an
+out-of-range offset readback.
+**Pin:** `rip_u38_offset_lifecycle`.
+
+### SM-35 — rip geometric checks unmodeled
+The set-time geometric validation (the face/edge must be a sheet-metal top face, an edge
+must have exactly two faces, both between-points inputs must lie on the same body and the
+same top face and not on the same edge, the point must be between a top face and a side
+face) and the add-path path/body checks (shared-face path empty → "The input points do
+not lie on the same sheet metal top face." family, differing point bodies → "Invalid
+target body") need real geometry and are not evaluable standalone.
+**Modeled:** arbitrary ids succeed at set time and at add (mirroring SM-23 for flange
+edges); the verified literals are recorded at the setter/add doc sites.
+**Needs:** measured fixtures (§23 item 5) with real bodies.
+**Pin:** `rip_geometry_checks_unmodeled`.
