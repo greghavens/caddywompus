@@ -163,6 +163,17 @@ needed and remove the `#[ignore]`.
     computation (an ellipse) rather than a degenerate capped curve. Where: `plane_cone`.
     Test: `cone_section_parabolic_boundary`.
 
+## Surface parameter ranges
+
+36. **A fully unbounded `parametricRange` is the degenerate `[0, 0]` box**: Fusion's
+    `parametricRange` is a null box for a fully unbounded surface (confirmed for the plane,
+    `None` via the call path). `BoundingBox2` cannot represent null, and cw-math's
+    `fusion_parametric_range` encodes a direction with no finite end as `[0, 0]`, so
+    `Plane::parametric_range` returns the degenerate `(ORIGIN, ORIGIN)` box; the unbounded
+    flags of `param_anomaly` (`unbounded_u`, `unbounded_v`) carry the information that the
+    plane's range is unbounded. Where: `UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX`,
+    `Plane::u_range`, `Plane::v_range`. Test: `plane_parametric_range_null`.
+
 ## Not yet provided
 
 - Intersections with NURBS geometry: a line or plane with a NURBS curve and a line with a

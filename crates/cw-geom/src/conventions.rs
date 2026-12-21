@@ -209,6 +209,13 @@ pub const SPHERE_AXIS: Vector3 = Vector3::Z;
 /// possibly non-unit, vectors given to `createUsingDirections` (false). Current choice: unit.
 pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 
+/// Representation of a fully unbounded parameter range. Fusion's `parametricRange` is a null
+/// box for a fully unbounded surface (confirmed for the plane), but `BoundingBox2` cannot
+/// represent null, and cw-math's `fusion_parametric_range` encodes a direction with no finite
+/// end as `[0, 0]`. Current choice: report the degenerate `[0, 0]` box, with the unbounded
+/// flags of `param_anomaly` carrying the information that the range is unbounded.
+pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
+
 /// True when `half_angle` is a valid cone half-angle. Current choice: finite with
 /// `0 < |halfAngle| < π/2`.
 #[inline]
