@@ -11,7 +11,10 @@
 
 use std::collections::HashMap;
 
-use cw_geom::{Curve3D, Line3D, Plane, Sphere, Surface, Torus};
+use cw_geom::{
+    Circle3D, Cone, Curve3D, Cylinder, Line3D, Plane, Sphere, Surface, Torus,
+    conventions::circle_reference_direction,
+};
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
 
@@ -382,6 +385,162 @@ pub fn build_torus(
         major_radius * (ax * ax + ay * ay).sqrt() + minor_radius,
     );
     let extent = BoundingBox3::new(center - half, center + half);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The temporary solid of §8 `createCylinderOrCone`: the solid between the two end
+/// circles — a cylinder when the radii are equal, a cone (frustum) otherwise, and the
+/// pointed cone when the second radius is 0 (recorded: `(1, 0)` at separation 3 gives a
+/// pointed cone of volume π, §16.1a — the volume itself cannot be asserted, the crate
+/// has no volume computation).
+///
+/// The recorded topology (§16.1a, unit cylinder 0→2Z): face order side, bottom, top;
+/// the side face has two loops, each a single co-edge on one closed circle edge, and
+/// the bottom/top planar disk faces share those circle edges. The exact face ids
+/// (0, 3, 5) are the flat kernel numbering and are not reproducible with per-array
+/// ids — the divergence already registered for `createBox`. The two side loops are
+/// both reported outer there; in this model the first loop is the outer one and the
+/// question of which reports outer on a periodic face is already open in
+/// cw-topology (`Face::loops`). The loop order bottom-then-top along the axis is not
+/// recorded.
+///
+/// The pointed cone's apex follows the recorded degenerate-edge example (the apex
+/// "edge" of a cone, §6 edge table): a pole edge at `point_two` with the same vertex
+/// at both ends and a stand-in curve, one co-edge in its own loop of the side face.
+/// That placement is not recorded — `UNCERTAIN.md` registers it.
+///
+/// The extent is the exact axis-aligned box of the solid: at axis parameter `t` the
+/// cross-section is a disk of radius `r1 + t·(r2 − r1)` perpendicular to the axis, so
+/// the support along a world axis is linear in `t` and the box follows from its ends
+/// (the kernel's `getEntityBox` is exact, §8). The vertex-sampling rule cannot apply:
+/// the closed circle edges carry one vertex each.
+///
+/// # Errors
+/// The surface and curve factories' own rejections (a non-finite or zero-length axis
+/// after the subtraction, codes 2/3), propagated through `From<GeomError>`. The
+/// manager's entry conditions (finite distinct points, a strictly positive first
+/// radius and a non-negative second radius) make the common path total.
+pub fn build_cylinder_or_cone(
+    point_one: Point3,
+    point_one_radius: f64,
+    point_two: Point3,
+    point_two_radius: f64,
+) -> Result<BRepBody, BRepError> {
+    let delta = point_two - point_one;
+    let sep = delta.length();
+    let axis = delta.normalized();
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    // A solid: one lump with one closed exterior shell.
+    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+
+    // The outward normals of the two end disks.
+    let normal_bottom = -axis;
+    let normal_top = axis;
+
+    // The vertices sit at the parameter-0 points of the end circles (the circle
+    // reference direction of the normal, the rule in 5.7), so the closed edges'
+    // curve-versus-vertex agreement holds.
+    let v_bottom =
+        topo.add_vertex(point_one + point_one_radius * circle_reference_direction(normal_bottom));
+    let pointed = point_two_radius == 0.0;
+    let v_top = if pointed {
+        // The apex: one vertex, both ends of the pole edge.
+        topo.add_vertex(point_two)
+    } else {
+        topo.add_vertex(point_two + point_two_radius * circle_reference_direction(normal_top))
+    };
+
+    // The end edges. The bottom circle is shared with the bottom disk face; the top
+    // boundary is either the top circle (shared with the top disk) or the apex pole.
+    let circle_bottom = Curve3D::Circle(Circle3D::create_by_center(
+        point_one,
+        normal_bottom,
+        point_one_radius,
+    )?);
+    let edge_bottom = topo
+        .add_edge(circle_bottom, v_bottom, v_bottom)
+        .expect("the vertex was just added");
+    let edge_top = if pointed {
+        // The pole: a zero-length edge with a stand-in curve (the geometry factories
+        // reject coincident points, so no real curve exists — the same pattern the
+        // topology's own pole tests use).
+        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
+        topo.add_edge(stand_in, v_top, v_top)
+            .expect("the vertex was just added")
+    } else {
+        let circle_top = Curve3D::Circle(Circle3D::create_by_center(
+            point_two,
+            normal_top,
+            point_two_radius,
+        )?);
+        topo.add_edge(circle_top, v_top, v_top)
+            .expect("the vertex was just added")
+    };
+
+    // The side surface: a cylinder when the radii are equal, a cone otherwise. The
+    // half-angle of the narrowing cone is negative (a negative half-angle narrows
+    // along +axis); `atan` of the slope keeps it within (−π/2, 0).
+    let side_surface = if point_one_radius == point_two_radius {
+        Surface::Cylinder(Cylinder::create(point_one, axis, point_one_radius)?)
+    } else {
+        let half_angle = ((point_two_radius - point_one_radius) / sep).atan();
+        Surface::Cone(Cone::create(point_one, axis, point_one_radius, half_angle)?)
+    };
+
+    // The faces in the recorded order: side, bottom, top.
+    let side = topo
+        .add_face(side_surface, shell)
+        .expect("the shell exists");
+    let side_bottom_loop = topo.add_loop(side).expect("the face exists");
+    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+        .expect("the edge and loop exist");
+    let side_top_loop = topo.add_loop(side).expect("the face exists");
+    topo.add_coedge(edge_top, side_top_loop, true)
+        .expect("the edge and loop exist");
+
+    let bottom = topo
+        .add_face(
+            Surface::Plane(Plane::create(point_one, normal_bottom)?),
+            shell,
+        )
+        .expect("the shell exists");
+    let bottom_loop = topo.add_loop(bottom).expect("the face exists");
+    // The cap co-edge runs backwards along the shared circle: two faces of a
+    // closed shell cross an edge in opposite directions.
+    topo.add_coedge(edge_bottom, bottom_loop, false)
+        .expect("the edge and loop exist");
+    if !pointed {
+        let top = topo
+            .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
+            .expect("the shell exists");
+        let top_loop = topo.add_loop(top).expect("the face exists");
+        topo.add_coedge(edge_top, top_loop, false)
+            .expect("the edge and loop exist");
+    }
+
+    // The exact extent: the support along each world axis is linear in the axis
+    // parameter (the disk radius varies linearly), so the box takes its corners from
+    // the two ends. `s` is the per-axis projection factor of the unit axis.
+    let (ax, ay, az) = (axis.x, axis.y, axis.z);
+    let (sx, sy, sz) = (
+        (1.0 - ax * ax).max(0.0).sqrt(),
+        (1.0 - ay * ay).max(0.0).sqrt(),
+        (1.0 - az * az).max(0.0).sqrt(),
+    );
+    let dr = point_two_radius - point_one_radius;
+    let max = Point3::new(
+        point_one.x + point_one_radius * sx + (delta.x + dr * sx).max(0.0),
+        point_one.y + point_one_radius * sy + (delta.y + dr * sy).max(0.0),
+        point_one.z + point_one_radius * sz + (delta.z + dr * sz).max(0.0),
+    );
+    let min = Point3::new(
+        point_one.x - point_one_radius * sx + (delta.x - dr * sx).min(0.0),
+        point_one.y - point_one_radius * sy + (delta.y - dr * sy).min(0.0),
+        point_one.z - point_one_radius * sz + (delta.z - dr * sz).min(0.0),
+    );
+    let extent = BoundingBox3::new(min, max);
     Ok(BRepBody::from_topology(topo, extent))
 }
 

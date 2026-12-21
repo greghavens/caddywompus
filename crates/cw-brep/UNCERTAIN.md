@@ -103,6 +103,25 @@ Section references are to the B-Rep construction feature map (§ numbers).
     dimensions at 2. Isolated in `kernel::build_box`; test
     `create_box_sub_tolerance_dimension`.
 
+21. **Pointed-cone apex topology.** §8 records that reversing the radius pair to (1, 0)
+    produces a pointed cone (volume π, §16.1a) but not its topology. The degenerate-edge
+    example in the edge table (the apex "edge" of a cone) suggests a zero-length pole edge at
+    the apex. The crate places it as a degenerate edge (same vertex at both ends, stand-in
+    curve) with one co-edge in its own loop of the side face; the body has two faces (side,
+    base) and the shell still closes because a pole is exempt from the two-use rule. Compare:
+    the pointed cone's entity counts and the apex representation. Isolated in
+    `kernel::build_cylinder_or_cone`; test `create_cylinder_or_cone_pointed_cone_apex_pole`.
+
+22. **Coincident-points null boundary.** §8 records "Coincident points: null" for
+    `createCylinderOrCone`. The crate treats the null case as exact coordinate equality; a
+    positive separation below the global point tolerance does not build either — the axis
+    stays unnormalized and the geometry factories reject the non-unit normal (code 3), the
+    same rejection as the sub-tolerance `createBox` dimensions. Whether the oracle's
+    boundary is exact equality, tolerance-based null, or a rejected degenerate solid is not
+    recorded. Compare: points 1e−15 apart — a solid, null, or a rejection. Isolated in
+    `manager::create_cylinder_or_cone`; test
+    `create_cylinder_or_cone_sub_tolerance_separation`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;

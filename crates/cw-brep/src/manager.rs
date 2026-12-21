@@ -224,6 +224,54 @@ impl TemporaryBRepManager {
         }
         kernel::build_torus(center, axis, major_radius, minor_radius)
     }
+
+    /// `createCylinderOrCone(pointOne, pointOneRadius, pointTwo, pointTwoRadius)` (§8):
+    /// the temporary solid between the two end circles — a cylinder when the radii are
+    /// equal, a cone (frustum) otherwise; the recorded face order is side, bottom, top
+    /// with two single-co-edge outer loops on the side (§16.1a, unit cylinder 0→2Z).
+    ///
+    /// The recorded radius rules (§8): the first radius 0 or −1 with the second radius
+    /// 1 at separation 3 fails with code 2 — the first radius must be finite and
+    /// strictly positive. Reversing the pair to (1, 0) produces a pointed cone of
+    /// volume π (§16.1a), so the second radius may be 0; a negative second radius is
+    /// not recorded and fails with code 2 like the other radius rejections (the
+    /// non-negative-radius assertions of §15.2 cover the geometry layer).
+    ///
+    /// Coincident points return null (§8) — `Ok(None)` here; the comparison is exact
+    /// coordinate equality, and a sub-tolerance separation is not recorded. The §8 row
+    /// names a validation failure for `pointOne`/`pointTwo` without recording its
+    /// trigger; the non-finite coordinates map to it (the `createSphere` `center` row
+    /// and the finite-coordinate rule).
+    ///
+    /// # Errors
+    /// A validation failure for `pointOne` or `pointTwo` (code 3) for a non-finite
+    /// point; an internal error (code 2) for a first radius that is not finite and
+    /// strictly positive or a second radius that is not finite and non-negative.
+    pub fn create_cylinder_or_cone(
+        &self,
+        point_one: Point3,
+        point_one_radius: f64,
+        point_two: Point3,
+        point_two_radius: f64,
+    ) -> Result<Option<BRepBody>, BRepError> {
+        if !point_one.x.is_finite() || !point_one.y.is_finite() || !point_one.z.is_finite() {
+            return Err(BRepError::validation("pointOne"));
+        }
+        if !point_two.x.is_finite() || !point_two.y.is_finite() || !point_two.z.is_finite() {
+            return Err(BRepError::validation("pointTwo"));
+        }
+        if point_one == point_two {
+            return Ok(None);
+        }
+        if !(point_one_radius.is_finite() && point_one_radius > 0.0) {
+            return Err(BRepError::internal("invalid pointOneRadius"));
+        }
+        if !(point_two_radius.is_finite() && point_two_radius >= 0.0) {
+            return Err(BRepError::internal("invalid pointTwoRadius"));
+        }
+        kernel::build_cylinder_or_cone(point_one, point_one_radius, point_two, point_two_radius)
+            .map(Some)
+    }
 }
 
 // The manager methods of §8 are added step by step (booleanOperation, the primitive
@@ -936,5 +984,233 @@ mod tests {
         assert!((bb.max.y - (s + 1.0)).abs() < 1e-12, "y: {}", bb.max.y);
         assert!((bb.max.z - 2.0).abs() < 1e-12, "z: {}", bb.max.z);
         assert!((bb.min.x + (s + 1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_builds_the_recorded_solid() {
+        // §16.1a: a unit-radius solid cylinder from 0 to 2Z — face order side, bottom,
+        // top; the side has two single-co-edge loops; the disk faces share the circle
+        // edges. The recorded face ids (0, 3, 5) are flat kernel numbering and not
+        // reproducible (the createBox divergence).
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
+            .expect("the cylinder builds")
+            .expect("distinct points give a body");
+        assert!(body.is_transient() && body.is_temporary());
+        assert_eq!(body.faces().len(), 3);
+        // The recorded order: side, bottom, top.
+        let faces: Vec<_> = body
+            .faces()
+            .iter()
+            .map(|f| body.face(*f).expect("the face resolves"))
+            .collect();
+        match &faces[0].surface {
+            Surface::Cylinder(cyl) => {
+                assert_eq!(cyl.radius(), 1.0);
+                assert_eq!(cyl.axis(), Vector3::Z);
+            }
+            _ => panic!("the first face is the cylindrical side"),
+        }
+        assert!(matches!(&faces[1].surface, Surface::Plane(_)));
+        assert!(matches!(&faces[2].surface, Surface::Plane(_)));
+        // The side face: two loops, each a single co-edge on a closed circle edge.
+        let side = faces[0];
+        assert_eq!(side.loops.len(), 2);
+        for &loop_id in &side.loops {
+            let lp = body.loop_(loop_id).expect("the loop resolves");
+            assert_eq!(lp.coedges.len(), 1);
+        }
+        // The two side loops use different edges, and each is shared with a disk face.
+        let side_edges: Vec<_> = side
+            .loops
+            .iter()
+            .map(|&l| {
+                let c = body
+                    .topology()
+                    .coedge(body.loop_(l).unwrap().coedges[0])
+                    .unwrap();
+                c.edge
+            })
+            .collect();
+        assert_ne!(side_edges[0], side_edges[1]);
+        for &e in &side_edges {
+            let edge = body.edge(e).expect("the edge resolves");
+            assert!(edge.is_closed(), "the end edges are closed circles");
+            // Shared with one disk face: two co-edges in total.
+            let uses = body
+                .coedges()
+                .iter()
+                .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
+                .count();
+            assert_eq!(uses, 2, "each end edge is shared by side and disk");
+            match &edge.curve {
+                Curve3D::Circle(c) => {
+                    assert_eq!(c.radius(), 1.0);
+                }
+                _ => panic!("the end edges are circles"),
+            }
+        }
+        // Two vertices (one per closed circle) and the exact extent.
+        assert_eq!(body.vertices().len(), 2);
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(-1.0, -1.0, 0.0));
+        assert_eq!(bb.max, Point3::new(1.0, 1.0, 2.0));
+        // A closed solid shell.
+        assert_eq!(body.shells().len(), 1);
+        let shell = body.shell(body.shells()[0]).expect("the shell resolves");
+        assert!(shell.closed && !shell.void);
+        assert!(
+            body.topology()
+                .is_solid(body.body_id())
+                .expect("the solid query succeeds")
+        );
+        let problems = body.validate();
+        assert!(
+            problems.is_empty(),
+            "unexpected validity problems: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_frustum_uses_a_cone_surface() {
+        // Different radii give a cone (frustum, §8): the side surface is the Cone and
+        // the face order stays side, bottom, top.
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 2.0)
+            .expect("the frustum builds")
+            .expect("distinct points give a body");
+        assert_eq!(body.faces().len(), 3);
+        let side = body.face(body.faces()[0]).expect("the face resolves");
+        match &side.surface {
+            Surface::Cone(cone) => {
+                assert_eq!(cone.radius(), 1.0);
+                // Widening along +Z: the half-angle is atan((2 − 1) / 2).
+                assert!((cone.half_angle() - 0.5f64.atan()).abs() < 1e-15);
+            }
+            _ => panic!("the frustum side is conical"),
+        }
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(-2.0, -2.0, 0.0));
+        assert_eq!(bb.max, Point3::new(2.0, 2.0, 2.0));
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_pointed_cone_has_an_apex_pole() {
+        // §16.1a: reversing the radius pair to (1, 0) produces a pointed cone (of
+        // volume π — not assertable, the crate has no volume computation). The apex
+        // follows the recorded degenerate-edge example (the apex "edge" of a cone);
+        // its placement is registered in UNCERTAIN.md.
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 0.0)
+            .expect("the pointed cone builds")
+            .expect("distinct points give a body");
+        // Side and base only — the apex is a point, not a disk.
+        assert_eq!(body.faces().len(), 2);
+        let side = body.face(body.faces()[0]).expect("the face resolves");
+        match &side.surface {
+            Surface::Cone(cone) => {
+                assert_eq!(cone.radius(), 1.0);
+                // Narrowing along +Z to the apex at z = 3: half-angle −atan(1/3).
+                assert!((cone.half_angle() + (1.0f64 / 3.0).atan()).abs() < 1e-15);
+            }
+            _ => panic!("the pointed cone side is conical"),
+        }
+        // The apex pole: a degenerate edge (the same vertex at both ends) with one
+        // co-edge in its own loop of the side face.
+        assert_eq!(body.edges().len(), 2);
+        let poles: Vec<_> = body
+            .edges()
+            .iter()
+            .map(|e| body.edge(*e).expect("the edge resolves"))
+            .filter(|e| e.is_degenerate())
+            .collect();
+        assert_eq!(poles.len(), 1, "exactly one apex pole");
+        assert_eq!(poles[0].start, poles[0].end);
+        // The extent: the base disk at z = 0, the apex at (0, 0, 3).
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(-1.0, -1.0, 0.0));
+        assert_eq!(bb.max, Point3::new(1.0, 1.0, 3.0));
+        // The pole is exempt from the two-use rule, so the shell still closes.
+        assert!(
+            body.topology()
+                .is_solid(body.body_id())
+                .expect("the solid query succeeds")
+        );
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_rejects_the_recorded_radius_cases() {
+        // §8: first radius 0 or −1 with second radius 1 and separation 3 fails with
+        // code 2. The generalization (the first radius finite and strictly positive)
+        // covers both recorded values; the second radius may be 0 (the recorded
+        // pointed cone) but not negative or non-finite.
+        let mgr = TemporaryBRepManager::get();
+        let p1 = Point3::ORIGIN;
+        let p2 = Point3::new(0.0, 0.0, 3.0);
+        for r1 in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = mgr
+                .create_cylinder_or_cone(p1, r1, p2, 1.0)
+                .expect_err("the first radius fails");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError,
+                "r1 {r1}"
+            );
+        }
+        for r2 in [-1.0, f64::NAN, f64::NEG_INFINITY] {
+            let err = mgr
+                .create_cylinder_or_cone(p1, 1.0, p2, r2)
+                .expect_err("the second radius fails");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError,
+                "r2 {r2}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_coincident_points_return_null() {
+        // §8: coincident points give null. The comparison is exact coordinate
+        // equality; a sub-tolerance separation is not recorded.
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(1.0, 2.0, 3.0),
+                1.0,
+                Point3::new(1.0, 2.0, 3.0),
+                2.0,
+            )
+            .expect("coincident points do not raise");
+        assert!(body.is_none());
+    }
+
+    #[test]
+    fn create_cylinder_or_cone_rejects_non_finite_points() {
+        // §8: a validation failure for `pointOne`/`pointTwo`. The trigger is not
+        // recorded; the non-finite coordinates map to it (the createSphere `center`
+        // row and the finite-coordinate rule).
+        let mgr = TemporaryBRepManager::get();
+        let err = mgr
+            .create_cylinder_or_cone(
+                Point3::new(f64::NAN, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 3.0),
+                1.0,
+            )
+            .expect_err("pointOne fails");
+        assert_eq!(err.message(), "a validation failure for `pointOne`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        let err = mgr
+            .create_cylinder_or_cone(
+                Point3::ORIGIN,
+                1.0,
+                Point3::new(0.0, f64::INFINITY, 0.0),
+                1.0,
+            )
+            .expect_err("pointTwo fails");
+        assert_eq!(err.message(), "a validation failure for `pointTwo`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
     }
 }

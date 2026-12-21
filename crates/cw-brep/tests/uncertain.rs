@@ -43,3 +43,47 @@ fn create_box_sub_tolerance_dimension() {
         cw_brep::error::GenericErrorCode::BadApiCallError
     );
 }
+
+/// Pointed-cone apex topology (register item 21): §8 records only that (1, 0) produces a
+/// pointed cone (volume π). The crate follows the degenerate-edge example (the apex
+/// "edge" of a cone): a pole edge at the second point with one co-edge in its own loop
+/// of the side face — two faces (side, base), the base circle plus the pole. Compare
+/// against Fusion: the pointed cone's entity counts and the apex representation (a
+/// pole edge, a vertex, or no apex entity at all).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn create_cylinder_or_cone_pointed_cone_apex_pole() {
+    let body = TemporaryBRepManager::get()
+        .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 0.0)
+        .expect("the pointed cone builds")
+        .expect("distinct points give a body");
+    assert_eq!(body.faces().len(), 2);
+    assert_eq!(body.edges().len(), 2);
+    assert_eq!(body.vertices().len(), 2);
+    let poles = body
+        .edges()
+        .iter()
+        .filter(|e| body.edge(**e).is_some_and(|e| e.is_degenerate()))
+        .count();
+    assert_eq!(poles, 1, "the crate represents the apex as a pole edge");
+    let side = body.face(body.faces()[0]).expect("the face resolves");
+    assert_eq!(side.loops.len(), 2, "base loop plus the apex loop");
+}
+
+/// Coincident-points null boundary (register item 22): §8 records "Coincident points:
+/// null" for `createCylinderOrCone`. The crate treats the null case as exact coordinate
+/// equality; a positive separation below the global point tolerance does not build —
+/// the axis normalization keeps the sub-tolerance vector unnormalized and the geometry
+/// factories reject the non-unit normal (code 3), matching the sub-tolerance `createBox`
+/// rejection. Compare against Fusion: points 1e−15 apart — a solid or null.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn create_cylinder_or_cone_sub_tolerance_separation() {
+    let err = TemporaryBRepManager::get()
+        .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 1e-15), 1.0)
+        .expect_err("the crate rejects the sub-tolerance separation");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+}
