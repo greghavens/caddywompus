@@ -504,6 +504,11 @@ impl Compute {
 
     /// Batch NURBS knot-span lookup. `dst[i]` is the knot span of `params[i]` as an f64 (spans
     /// are small integers, exactly representable); `n` is the control-point count.
+    ///
+    /// # Errors
+    /// [`ComputeError::InvalidInput`] when `dst` is not as long as `params`, `n <= degree`, or
+    /// `knots` does not cover `n + degree + 1` entries (checked arithmetic; the kernels read
+    /// `knots[degree..=n]`).
     pub fn find_spans(
         target: Target,
         degree: usize,
@@ -512,6 +517,21 @@ impl Compute {
         params: &[f64],
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
+        // Validate before dispatch: the GPU path indexes knots unchecked, so a malformed knot
+        // count or batch shape must never reach a kernel.
+        if dst.len() != params.len() {
+            return Err(ComputeError::InvalidInput(
+                "find_spans: dst must hold one span per parameter",
+            ));
+        }
+        let knot_count = n.checked_add(degree).ok_or(ComputeError::InvalidInput(
+            "find_spans: knot index arithmetic overflowed",
+        ))?;
+        if n <= degree || knots.len() <= knot_count {
+            return Err(ComputeError::InvalidInput(
+                "find_spans: knot vector must hold n + degree + 1 knots",
+            ));
+        }
         let selected = backend::select(target)?;
         match selected.backend {
             Backend::Cpu => {
@@ -539,6 +559,12 @@ impl Compute {
     /// `dst[i * row + k * (degree + 1) + j]` the `k`-th derivative of basis function
     /// `N[span - degree + j]` at `params[i]` (`row = (order + 1) * (degree + 1)`). Derivative
     /// orders above `degree` are zero.
+    ///
+    /// # Errors
+    /// [`ComputeError::InvalidInput`] when `spans` and `params` differ in length, `degree` is
+    /// above [`cpu::MAX_BASIS_DEGREE`], `dst` is not `params.len() * (order + 1) * (degree + 1)`
+    /// long (checked arithmetic), or a span is not a finite integer whose knot window
+    /// `[span + 1 - degree, span + degree]` fits inside `knots`.
     pub fn basis_derivatives(
         target: Target,
         degree: usize,
@@ -548,6 +574,54 @@ impl Compute {
         order: usize,
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
+        // Validate before dispatch: the GPU path indexes knots unchecked, so every span must
+        // be a finite integer whose window the kernel reads stay inside `knots`.
+        if spans.len() != params.len() {
+            return Err(ComputeError::InvalidInput(
+                "basis_derivatives: spans and params lengths differ",
+            ));
+        }
+        if degree > cpu::MAX_BASIS_DEGREE {
+            return Err(ComputeError::InvalidInput(
+                "basis_derivatives: degree above the supported maximum",
+            ));
+        }
+        let row = (order + 1)
+            .checked_mul(degree + 1)
+            .ok_or(ComputeError::InvalidInput(
+                "basis_derivatives: row size arithmetic overflowed",
+            ))?;
+        let expected = params
+            .len()
+            .checked_mul(row)
+            .ok_or(ComputeError::InvalidInput(
+                "basis_derivatives: dst size arithmetic overflowed",
+            ))?;
+        if dst.len() != expected {
+            return Err(ComputeError::InvalidInput(
+                "basis_derivatives: dst must hold (order + 1) * (degree + 1) cells per element",
+            ));
+        }
+        for &s in spans {
+            if !s.is_finite() || s.fract() != 0.0 {
+                return Err(ComputeError::InvalidInput(
+                    "basis_derivatives: spans must be finite integers",
+                ));
+            }
+            // A finite span at or above `2^64` saturates to `usize::MAX` here and fails the
+            // window check below. `span >= degree` matches the range [`find_spans`] produces;
+            // the kernel's lowest knot read is `knots[span + 1 - degree]`.
+            let span = s as usize;
+            if span < degree
+                || span
+                    .checked_add(degree + 1)
+                    .is_none_or(|end| end > knots.len())
+            {
+                return Err(ComputeError::InvalidInput(
+                    "basis_derivatives: span window outside the knot vector",
+                ));
+            }
+        }
         let selected = backend::select(target)?;
         match selected.backend {
             Backend::Cpu => {

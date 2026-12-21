@@ -692,9 +692,17 @@ pub fn find_spans(degree: usize, knots: &[f64], n: usize, params: &[f64], dst: &
         n > degree && knots.len() > n + degree,
         "find_spans: knot vector must hold n + degree + 1 knots"
     );
-    parallel_for(params.len(), |i| {
-        dst[i] = find_span_scalar(degree, knots, n, params[i]) as f64;
-    });
+    if params.len() < SERIAL_MAX {
+        for i in 0..params.len() {
+            dst[i] = find_span_scalar(degree, knots, n, params[i]) as f64;
+        }
+    } else {
+        // Rayon hands each worker an exclusive `&mut f64` slot, so concurrent workers never
+        // alias the same cell (the `parallel_for` route gives them overlapping `&mut` to `dst`).
+        dst.par_iter_mut().enumerate().for_each(|(i, out)| {
+            *out = find_span_scalar(degree, knots, n, params[i]) as f64;
+        });
+    }
 }
 
 /// Mirror of the zero-order basis recurrence (Cox–de Boor, one flat row), sized for the
@@ -834,14 +842,30 @@ pub fn basis_derivatives(
         params.len() * row,
         "basis_derivatives: dst must hold (order + 1) * (degree + 1) cells per element"
     );
-    parallel_for(params.len(), |i| {
-        let span = spans[i] as usize;
-        let base = i * row;
-        let out = &mut dst[base..base + row];
-        if order == 0 {
-            basis_core_scalar(degree, knots, span, params[i], out);
-        } else {
-            ders_core_scalar(degree, knots, span, params[i], order, out, degree + 1);
+    if params.len() < SERIAL_MAX {
+        for i in 0..params.len() {
+            let span = spans[i] as usize;
+            let base = i * row;
+            let out = &mut dst[base..base + row];
+            if order == 0 {
+                basis_core_scalar(degree, knots, span, params[i], out);
+            } else {
+                ders_core_scalar(degree, knots, span, params[i], order, out, degree + 1);
+            }
         }
-    });
+    } else {
+        // `dst.len() == params.len() * row`, so `par_chunks_exact_mut` yields exactly one
+        // full row per element, each an exclusive `&mut [f64]` (the `parallel_for` route gives
+        // concurrent workers overlapping `&mut` to `dst`).
+        dst.par_chunks_exact_mut(row)
+            .enumerate()
+            .for_each(|(i, out)| {
+                let span = spans[i] as usize;
+                if order == 0 {
+                    basis_core_scalar(degree, knots, span, params[i], out);
+                } else {
+                    ders_core_scalar(degree, knots, span, params[i], order, out, degree + 1);
+                }
+            });
+    }
 }

@@ -401,27 +401,24 @@ fn k_find_spans(
     if i < n {
         let t = params[i];
         let end = knots[ncp];
-        let mut s = 0usize;
+        // `s` starts at the lower search bound and is only overwritten on the paths that move
+        // it, so every path reads the binding (no dead store). Mirrors `cpu::find_span_scalar`.
+        let mut s = degree;
         if t >= end {
             s = ncp - 1;
             while s > degree && knots[s] >= end {
                 s -= 1;
             }
-        } else {
-            let (mut lo, mut hi) = (degree, ncp);
-            if t < knots[lo] {
-                s = lo;
-            } else {
-                // Invariant: knots[lo] <= t < knots[hi].
-                while hi - lo > 1 {
-                    let mid = (lo + hi) / 2;
-                    if knots[mid] <= t {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
+        } else if t >= knots[degree] {
+            // Invariant: knots[s] <= t < knots[hi].
+            let mut hi = ncp;
+            while hi - s > 1 {
+                let mid = (s + hi) / 2;
+                if knots[mid] <= t {
+                    s = mid;
+                } else {
+                    hi = mid;
                 }
-                s = lo;
             }
         }
         out[i] = s as f64;
@@ -443,8 +440,10 @@ fn k_basis_derivatives(
     row: usize,
     n: usize,
 ) {
-    // Sized for the maximum basis degree (crate::cpu::MAX_BASIS_DEGREE + 1); the size is a
-    // literal because the CubeCL frontend does not resolve in-body const items.
+    // Sized for the maximum basis degree (crate::cpu::MAX_BASIS_DEGREE + 1). The CubeCL
+    // frontend has no array-literal expansion (`[0.0f64; 26]` fails with E0433), so the stack
+    // buffers are zero-initialized `Array`s indexed flat; the bits written match the reference's
+    // per-degree tiers because every slot touched is written before it is read.
     let i = ABSOLUTE_POS;
     if i < n {
         let span = spans[i] as usize;
@@ -452,8 +451,8 @@ fn k_basis_derivatives(
         let base = i * row;
         let stride = degree + 1;
         if order == 0 {
-            let mut left = [0.0f64; 26];
-            let mut right = [0.0f64; 26];
+            let mut left = Array::<f64>::new(26usize);
+            let mut right = Array::<f64>::new(26usize);
             out[base] = 1.0;
             for j in 1..=degree {
                 left[j] = t - knots[span + 1 - j];
@@ -468,58 +467,59 @@ fn k_basis_derivatives(
             }
         } else {
             let p = degree;
-            let mut ndu = [[0.0f64; 26]; 26];
-            let mut left = [0.0f64; 26];
-            let mut right = [0.0f64; 26];
-            ndu[0][0] = 1.0;
+            let mut ndu = Array::<f64>::new(26usize * 26usize);
+            let mut left = Array::<f64>::new(26usize);
+            let mut right = Array::<f64>::new(26usize);
+            ndu[0] = 1.0;
             for j in 1..=p {
                 left[j] = t - knots[span + 1 - j];
                 right[j] = knots[span + j] - t;
                 let mut saved = 0.0;
                 for r in 0..j {
-                    ndu[j][r] = right[r + 1] + left[j - r];
-                    let temp = ndu[r][j - 1] / ndu[j][r];
-                    ndu[r][j] = saved + right[r + 1] * temp;
+                    ndu[j * 26 + r] = right[r + 1] + left[j - r];
+                    let temp = ndu[r * 26 + j - 1] / ndu[j * 26 + r];
+                    ndu[r * 26 + j] = saved + right[r + 1] * temp;
                     saved = left[j - r] * temp;
                 }
-                ndu[j][j] = saved;
+                ndu[j * 26 + j] = saved;
             }
             for j in 0..=p {
-                out[base + j] = ndu[j][p];
+                out[base + j] = ndu[j * 26 + p];
             }
             let nn = p.min(order);
-            let mut a = [[0.0f64; 26]; 2];
+            let mut a = Array::<f64>::new(2usize * 26usize);
             for r in 0..=p {
-                let (mut s1, mut s2) = (0usize, 1usize);
-                a[0][0] = 1.0;
+                a[0] = 1.0;
                 for k in 1..=nn {
                     let mut d = 0.0;
                     let rk = r as isize - k as isize;
                     let pk = p - k;
+                    // The reference swaps two row selectors `s1`/`s2` each derivative order;
+                    // they alternate 0/1 with k, so they are computed from k instead of swapped
+                    // (the CubeCL frontend rejects reassigning these plain-`usize` bindings).
+                    let s1 = (k + 1) % 2;
+                    let s2 = k % 2;
                     if r >= k {
                         let rk = rk as usize;
-                        a[s2][0] = a[s1][0] / ndu[pk + 1][rk];
-                        d = a[s2][0] * ndu[rk][pk];
+                        a[s2 * 26] = a[s1 * 26] / ndu[(pk + 1) * 26 + rk];
+                        d = a[s2 * 26] * ndu[rk * 26 + pk];
                     }
-                    let j1: usize = if rk >= -1 { 1 } else { (-rk) as usize };
-                    let j2: usize = if r as isize - 1 <= pk as isize {
-                        k - 1
-                    } else {
-                        p - r
-                    };
+                    // `rk >= -1` is `r >= k - 1` and `r - 1 <= pk` is `r <= pk + 1`; comparing
+                    // the loop variables directly keeps the isize/i32 literal mix out of the
+                    // CubeCL frontend (same branch, bit-identical).
+                    let j1 = if r >= k - 1 { 1usize } else { (-rk) as usize };
+                    let j2 = if r <= pk + 1 { k - 1 } else { p - r };
                     for j in j1..=j2 {
                         let idx = (rk + j as isize) as usize;
-                        a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx];
-                        d += a[s2][j] * ndu[idx][pk];
+                        a[s2 * 26 + j] =
+                            (a[s1 * 26 + j] - a[s1 * 26 + j - 1]) / ndu[(pk + 1) * 26 + idx];
+                        d += a[s2 * 26 + j] * ndu[idx * 26 + pk];
                     }
                     if r <= pk {
-                        a[s2][k] = -a[s1][k - 1] / ndu[pk + 1][r];
-                        d += a[s2][k] * ndu[r][pk];
+                        a[s2 * 26 + k] = -a[s1 * 26 + k - 1] / ndu[(pk + 1) * 26 + r];
+                        d += a[s2 * 26 + k] * ndu[r * 26 + pk];
                     }
                     out[base + k * stride + r] = d;
-                    let tmp = s1;
-                    s1 = s2;
-                    s2 = tmp;
                 }
             }
             let mut factor = p as f64;
