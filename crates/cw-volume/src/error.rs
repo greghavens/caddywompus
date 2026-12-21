@@ -49,9 +49,9 @@ pub enum VolumeError {
     /// Code 3 (section 10 edit preconditions).
     EditPrecondition,
     /// A node with the same name already exists in the graph: code 3. The payload is the name.
-    DuplicateNodeName(&'static str),
+    DuplicateNodeName(String),
     /// The node type is not a name in the AVK node registry: code 3. The payload is the type.
-    UnknownNodeType(&'static str),
+    UnknownNodeType(String),
     /// A node cannot be deleted because it is a built-in output node: `false` (no code).
     OutputNodeNotDeletable,
     /// Two pins of the same direction were passed to connect/disconnect: code 3.
@@ -60,6 +60,20 @@ pub enum VolumeError {
     DifferentGraphs,
     /// The argument pin is null or not a pin of this implementation: code 3.
     NotAVolumePin,
+    /// The connection was refused by AVK because the source or destination node is not
+    /// present in the graph (outcome 6 of `add_connector`; unreachable through the API
+    /// because the pins resolve first): code 3 carrying the request's status text.
+    NodeNotPresent,
+    /// The connection was refused because the connector is already present (outcome 8 of
+    /// `add_connector`; never reached through the API because the request removes the old
+    /// connector first): code 3 carrying the request's status text.
+    DuplicateConnector,
+    /// The connection was refused because the destination input already has a connector
+    /// (outcome 11 of `add_connector`; never reached through the API because the request
+    /// removes the old connector first): code 3 carrying the request's status text.
+    TargetAlreadyConnected,
+    /// No connector currently joins the two pins (`disconnect` returns `false`): code 3.
+    NoConnector,
     /// The connection was refused by AVK because the pins have different value types
     /// (outcome 10): code 3 carrying the request's status text.
     PinTypeMismatch,
@@ -114,6 +128,10 @@ impl VolumeError {
             | Self::SamePinDirection
             | Self::DifferentGraphs
             | Self::NotAVolumePin
+            | Self::NodeNotPresent
+            | Self::DuplicateConnector
+            | Self::TargetAlreadyConnected
+            | Self::NoConnector
             | Self::PinTypeMismatch
             | Self::CycleBlocked
             | Self::PinIndexOutOfRange
@@ -155,6 +173,10 @@ impl VolumeError {
                 "The pins belong to different models or graph types".to_owned()
             }
             Self::NotAVolumePin => "The argument is not a pin of this implementation".to_owned(),
+            Self::NodeNotPresent => "The connection's node is not present in the graph".to_owned(),
+            Self::DuplicateConnector => "The connector is already present".to_owned(),
+            Self::TargetAlreadyConnected => "The input pin already has a connector".to_owned(),
+            Self::NoConnector => "No connector joins the two pins".to_owned(),
             Self::PinTypeMismatch => "The pin value types differ".to_owned(),
             Self::CycleBlocked => "The connection would close a cycle".to_owned(),
             Self::PinIndexOutOfRange => "Pin index out of range".to_owned(),

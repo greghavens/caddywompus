@@ -1,0 +1,1262 @@
+//! `graph`: the evaluated node graph — `Graph`, `GraphNodes`, `GraphNode`, `GraphNodePin`,
+//! `GraphConnector` and the `canEvaluateGraph` recursive input check.
+//!
+//! A graph holds nodes (instances of the AVK registry types) and connectors (links between
+//! pins). Each model has two graphs: the primary graph (built-in output node types 0–5) and
+//! the cell graph (types 6–7). The built-in output nodes are instances of the hidden channel
+//! node types, are named `output:<TypeName>` and cannot be added or deleted; the exact
+//! channel-descriptor mapping is pinned in UNCERTAIN-13.
+//!
+//! Edit flow per section 10: every mutating method first runs the shared edit preconditions
+//! (code 3), then the API-layer checks, then the undoable request (modelled in
+//! [`crate::requests`]) runs its own re-checks. AVK's `add_connector` outcome codes are
+//! reproduced in order: source/destination node present (6), no self-join and no cycle (24),
+//! pin indexes in range (9), equal value types (10), destination input unconnected (11 —
+//! unreachable through the API because the request removes the old connector first) and the
+//! connector not already present (8 — likewise unreachable). Outcomes 6/9/10/11/8 are reported
+//! as code 3 carrying the request's status text.
+
+use crate::error::VolumeError;
+use crate::properties::NodeProperties;
+use crate::registry::NodeRegistry;
+use crate::requests::{GraphRequest, RequestLog};
+use crate::timeline::EditContext;
+use crate::types::{
+    GraphOutputNodeTypes, GraphTypes, NodePinTypes, PinKind, PinValueType, VolFieldModelType,
+};
+
+/// The stable identity of a node within its graph.
+pub type NodeId = u64;
+
+/// A pin handle: the graph type it belongs to, the owning node, its direction and its
+/// zero-based index within that direction. This is what the API passes between
+/// `connect`/`disconnect` and what [`GraphConnector`] stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PinRef {
+    /// The graph type of the owning graph.
+    pub graph: GraphTypes,
+    /// The owning node.
+    pub node: NodeId,
+    /// Whether the pin is an input pin.
+    pub is_input: bool,
+    /// Zero-based index within the pin's direction.
+    pub index: usize,
+}
+
+/// A read-only connection between two pins (`GraphConnector`): the source pin is an output
+/// pin, the target pin an input pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphConnector {
+    /// The source (output) pin.
+    pub source: PinRef,
+    /// The target (input) pin.
+    pub target: PinRef,
+}
+
+/// A pin of a graph node (`GraphNodePin`).
+#[derive(Clone, Debug)]
+pub struct GraphNodePin {
+    node: NodeId,
+    name: &'static str,
+    value_type: PinValueType,
+    kind: PinKind,
+    is_input: bool,
+    index: usize,
+}
+
+impl GraphNodePin {
+    /// Builds a pin from its registry declaration (used at node creation).
+    fn from_decl(
+        node: NodeId,
+        decl: &crate::registry::PinDecl,
+        is_input: bool,
+        index: usize,
+    ) -> Self {
+        Self {
+            node,
+            name: decl.name,
+            value_type: decl.value_type,
+            kind: decl.kind,
+            is_input,
+            index,
+        }
+    }
+
+    /// `name`: the pin name (identifies the pin's role).
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// `pinType`: the registry value type mapped to the API pin type.
+    #[must_use]
+    pub fn pin_type(&self) -> NodePinTypes {
+        self.value_type.node_pin_type()
+    }
+
+    /// The registry value type behind [`Self::pin_type`].
+    #[must_use]
+    pub fn value_type(&self) -> PinValueType {
+        self.value_type
+    }
+
+    /// The registry input kind (output pins carry [`PinKind::Output`]).
+    #[must_use]
+    pub fn kind(&self) -> PinKind {
+        self.kind
+    }
+
+    /// `isInput`.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        self.is_input
+    }
+
+    /// `index`: zero-based within the pin's direction.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// `isOptional`: may be true only on an input pin; every output pin reports false.
+    #[must_use]
+    pub fn is_optional(&self) -> bool {
+        self.is_input && self.kind.is_optional()
+    }
+
+    /// The owning node's id.
+    #[must_use]
+    pub fn node_id(&self) -> NodeId {
+        self.node
+    }
+
+    /// This pin's handle within its graph.
+    #[must_use]
+    pub fn pin_ref(&self, graph: GraphTypes) -> PinRef {
+        PinRef {
+            graph,
+            node: self.node,
+            is_input: self.is_input,
+            index: self.index,
+        }
+    }
+}
+
+/// A node of the graph (`GraphNode`).
+#[derive(Clone, Debug)]
+pub struct GraphNode {
+    id: NodeId,
+    name: String,
+    node_type: String,
+    uuid: [u8; 16],
+    inputs: Vec<GraphNodePin>,
+    outputs: Vec<GraphNodePin>,
+    properties: NodeProperties,
+    output_type: Option<GraphOutputNodeTypes>,
+}
+
+impl GraphNode {
+    /// Builds a node from its registry description (or a channel description for the
+    /// built-in output nodes).
+    fn new(
+        id: NodeId,
+        name: &str,
+        desc: &crate::registry::NodeDescription,
+        output_type: Option<GraphOutputNodeTypes>,
+    ) -> Self {
+        let inputs = desc
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| GraphNodePin::from_decl(id, d, true, i))
+            .collect();
+        let outputs = desc
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| GraphNodePin::from_decl(id, d, false, i))
+            .collect();
+        Self {
+            id,
+            name: name.to_owned(),
+            node_type: desc.name.to_owned(),
+            uuid: desc.uuid,
+            inputs,
+            outputs,
+            properties: NodeProperties::new(),
+            output_type,
+        }
+    }
+
+    /// The node's stable id.
+    #[must_use]
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// `name` (get).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// `name` (set): writes the name straight into the node's name with no duplicate-name
+    /// check, no edit-precondition check and no undoable request (section 10.5). AVK does
+    /// not enforce unique names either, so after a rename two nodes can share a name;
+    /// `GraphNodes.add` then refuses that name and `itemByName` returns one of them (the
+    /// first in node order locally).
+    pub fn set_name(&mut self, name: &str) {
+        self.name = name.to_owned();
+    }
+
+    /// `nodeType`: the type id the node was created with.
+    #[must_use]
+    pub fn node_type(&self) -> &str {
+        &self.node_type
+    }
+
+    /// The node's description UUID (a deterministic stand-in of the binary's, UNCERTAIN-54).
+    #[must_use]
+    pub fn uuid(&self) -> [u8; 16] {
+        self.uuid
+    }
+
+    /// `inputPins`, in registry order.
+    #[must_use]
+    pub fn input_pins(&self) -> &[GraphNodePin] {
+        &self.inputs
+    }
+
+    /// `outputPins`, in registry order.
+    #[must_use]
+    pub fn output_pins(&self) -> &[GraphNodePin] {
+        &self.outputs
+    }
+
+    /// `properties` (`GraphNodeProperties`).
+    #[must_use]
+    pub fn properties(&self) -> &NodeProperties {
+        &self.properties
+    }
+
+    /// `properties` mutable, for the gated property setters.
+    pub fn properties_mut(&mut self) -> &mut NodeProperties {
+        &mut self.properties
+    }
+
+    /// Whether this node is a built-in output node.
+    #[must_use]
+    pub fn is_output_node(&self) -> bool {
+        self.output_type.is_some()
+    }
+
+    /// The built-in output type of this node, if it is a built-in output node.
+    #[must_use]
+    pub fn output_type(&self) -> Option<GraphOutputNodeTypes> {
+        self.output_type
+    }
+
+    /// `hasValidProperties`: true when every property holds a usable value. The crate
+    /// treats every stored property value as usable (U-56 is open per node type), so this
+    /// is always true here; test `uncertain_property_usability`.
+    #[must_use]
+    pub fn has_valid_properties(&self) -> bool {
+        true
+    }
+}
+
+/// The hidden channel node type each built-in output type is an instance of. The exact
+/// channel-descriptor mapping of each output type is not settled (UNCERTAIN-13).
+fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
+    match output_type.value_type() {
+        PinValueType::Scalar => "ScalarChannel",
+        PinValueType::Vector => "VectorChannel",
+        PinValueType::Color => "ColorChannel",
+    }
+}
+
+/// An evaluated node graph (`Graph`): the primary or cell graph of a volumetric model.
+#[derive(Clone, Debug)]
+pub struct Graph {
+    graph_type: GraphTypes,
+    nodes: Vec<GraphNode>,
+    connectors: Vec<GraphConnector>,
+    next_id: NodeId,
+    log: RequestLog,
+}
+
+impl Graph {
+    /// Builds a graph with its built-in output nodes: the primary graph has output types
+    /// 0–5 and the cell graph types 6–7 (section 10.4). Output nodes cannot be added or
+    /// deleted.
+    #[must_use]
+    pub fn new(graph_type: GraphTypes) -> Self {
+        let mut graph = Self {
+            graph_type,
+            nodes: Vec::new(),
+            connectors: Vec::new(),
+            next_id: 1,
+            log: RequestLog::new(),
+        };
+        let registry = NodeRegistry::standard();
+        let output_types: &[GraphOutputNodeTypes] = match graph_type {
+            GraphTypes::Primary => &[
+                GraphOutputNodeTypes::BoundarySdf,
+                GraphOutputNodeTypes::LatticeDensity,
+                GraphOutputNodeTypes::Color,
+                GraphOutputNodeTypes::LatticeCoordinates,
+                GraphOutputNodeTypes::TextureDensity,
+                GraphOutputNodeTypes::TextureCoordinates,
+            ],
+            GraphTypes::Cell => &[
+                GraphOutputNodeTypes::CellLatticeShape,
+                GraphOutputNodeTypes::CellTextureShape,
+            ],
+        };
+        for &output_type in output_types {
+            let desc = registry
+                .get(channel_node_type_for(output_type))
+                .expect("the channel node types are in the registry");
+            let name = format!("output:{output_type:?}");
+            let node = GraphNode::new(graph.next_id, &name, desc, Some(output_type));
+            graph.next_id += 1;
+            graph.nodes.push(node);
+        }
+        graph
+    }
+
+    /// `graphType`.
+    #[must_use]
+    pub fn graph_type(&self) -> GraphTypes {
+        self.graph_type
+    }
+
+    /// `GraphNodes.count` (built-in output nodes included).
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// `GraphNodes.item(index)`: indexes are unordered and unstable — any graph change may
+    /// re-index (the local model indexes the node vector, so deletion re-indexes).
+    #[must_use]
+    pub fn node_at(&self, index: usize) -> Option<&GraphNode> {
+        self.nodes.get(index)
+    }
+
+    /// `GraphNodes.asArray()`: every node, output nodes included.
+    #[must_use]
+    pub fn nodes(&self) -> &[GraphNode] {
+        &self.nodes
+    }
+
+    /// The node with the given stable id.
+    #[must_use]
+    pub fn node_by_id(&self, id: NodeId) -> Option<&GraphNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// The node with the given stable id (mutable).
+    pub fn node_by_id_mut(&mut self, id: NodeId) -> Option<&mut GraphNode> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    /// `GraphNodes.itemByName(name)`: null if not found. When two nodes share a name after
+    /// a rename, the first in node order is returned locally (which one the original
+    /// returns follows the AVK node order and is not settled).
+    #[must_use]
+    pub fn node_by_name(&self, name: &str) -> Option<&GraphNode> {
+        self.nodes.iter().find(|n| n.name == name)
+    }
+
+    /// `outputNode(GraphOutputNodeTypes)`: the built-in output node of that type, or null
+    /// if this graph does not have it (the primary graph has types 0–5, the cell graph
+    /// types 6–7).
+    #[must_use]
+    pub fn output_node(&self, output_type: GraphOutputNodeTypes) -> Option<&GraphNode> {
+        self.nodes
+            .iter()
+            .find(|n| n.output_type == Some(output_type))
+    }
+
+    /// `allPossibleNodeTypes`: the type ids offered for `GraphNodes.add`, in registry order
+    /// minus the nine hidden ids. The same list for the primary and cell graphs (the order
+    /// is the static registration order locally; the original's hash-map order is U-54).
+    #[must_use]
+    pub fn all_possible_node_types(&self) -> Vec<&'static str> {
+        NodeRegistry::standard().all_possible_node_types()
+    }
+
+    /// `connectors`: one per connection, in no particular order (insertion order locally).
+    #[must_use]
+    pub fn connectors(&self) -> &[GraphConnector] {
+        &self.connectors
+    }
+
+    /// `GraphNodePin.connectors`: the input pin's upstream link (an array of length 0 or
+    /// one) or the output pin's downstream links (possibly empty). Output order is
+    /// insertion order locally; the original's order is not settled (UNCERTAIN-57).
+    #[must_use]
+    pub fn pin_connectors(&self, pin: PinRef) -> Vec<GraphConnector> {
+        self.connectors
+            .iter()
+            .filter(|c| {
+                if pin.is_input {
+                    c.target == pin
+                } else {
+                    c.source == pin
+                }
+            })
+            .copied()
+            .collect()
+    }
+
+    /// The request log: the graph edit requests this graph has run, in order.
+    #[must_use]
+    pub fn request_log(&self) -> &RequestLog {
+        &self.log
+    }
+
+    /// Resolves a pin handle to its pin: `None` when the handle names a node or index that
+    /// does not exist (the pin is not a pin of this implementation). The graph field is
+    /// not checked here — a handle of another graph type still resolves here and is
+    /// refused later by the different-graphs check.
+    fn resolve_pin(&self, pin: PinRef) -> Option<&GraphNodePin> {
+        let node = self.node_by_id(pin.node)?;
+        let pins = if pin.is_input {
+            &node.inputs
+        } else {
+            &node.outputs
+        };
+        pins.get(pin.index)
+    }
+
+    /// `GraphNodes.add(name, nodeType)`. Check order (section 10.4), each a failure with
+    /// the null result: null name or null type (code 3); edit preconditions (code 3); an
+    /// existing node with the same name in this graph (exact comparison, code 3). Then the
+    /// undoable `VolFieldGraphAddNodeRequest` re-checks the duplicate name and rejects a
+    /// type name the registry does not know (code 3). The nine hidden ids are accepted;
+    /// the returned node is a snapshot — mutate the graph and re-fetch by id.
+    pub fn add_node(
+        &mut self,
+        name: Option<&str>,
+        node_type: Option<&str>,
+        ctx: &EditContext,
+    ) -> Result<GraphNode, VolumeError> {
+        let Some(name) = name else {
+            return Err(VolumeError::InvalidParameter("name"));
+        };
+        let Some(node_type) = node_type else {
+            return Err(VolumeError::InvalidParameter("nodeType"));
+        };
+        ctx.check()?;
+        if self.node_by_name(name).is_some() {
+            return Err(VolumeError::DuplicateNodeName(name.to_owned()));
+        }
+        // The undoable request re-checks the duplicate name, then refuses a type the
+        // registry does not know.
+        self.log.push(GraphRequest::AddNode {
+            name: name.to_owned(),
+            node_type: node_type.to_owned(),
+        });
+        if self.node_by_name(name).is_some() {
+            return Err(VolumeError::DuplicateNodeName(name.to_owned()));
+        }
+        let registry = NodeRegistry::standard();
+        let desc = registry
+            .get(node_type)
+            .ok_or_else(|| VolumeError::UnknownNodeType(node_type.to_owned()))?;
+        let node = GraphNode::new(self.next_id, name, desc, None);
+        self.next_id += 1;
+        self.nodes.push(node.clone());
+        Ok(node)
+    }
+
+    /// `GraphNode.deleteMe()`: removes the node **and all its connections**; every
+    /// property object of the node becomes invalid. Output nodes cannot be deleted
+    /// (`false`, no error code). Subject to the edit preconditions; runs the undoable
+    /// `VolFieldGraphDeleteNodeRequest`.
+    pub fn delete_node(&mut self, id: NodeId, ctx: &EditContext) -> Result<(), VolumeError> {
+        ctx.check()?;
+        let Some(node) = self.node_by_id(id) else {
+            return Err(VolumeError::Internal("deleteMe: no such node"));
+        };
+        if node.is_output_node() {
+            return Err(VolumeError::OutputNodeNotDeletable);
+        }
+        self.log.push(GraphRequest::DeleteNode { node: id });
+        self.connectors
+            .retain(|c| c.source.node != id && c.target.node != id);
+        self.nodes.retain(|n| n.id != id);
+        Ok(())
+    }
+
+    /// `GraphNodePin.connect(otherPin)`. API-layer checks in order (code 3): edit
+    /// preconditions; the argument pin null or not a pin of this implementation (a handle
+    /// that does not resolve here); both pins the same direction (argument order does not
+    /// matter); the pins belong to different graph types. Then the undoable
+    /// `VolFieldGraphConnectRequest`: the input pin's existing connector is removed first
+    /// and the new one replaces it; if AVK refuses the new connector the request fails and
+    /// the earlier connector comes back (inferred: the undoable transaction rolls back).
+    pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
+        ctx.check()?;
+        let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
+            return Err(VolumeError::NotAVolumePin);
+        };
+        if pa.is_input == pb.is_input {
+            return Err(VolumeError::SamePinDirection);
+        }
+        if a.graph != b.graph {
+            return Err(VolumeError::DifferentGraphs);
+        }
+        let (source, target) = if pa.is_input { (b, a) } else { (a, b) };
+        self.log.push(GraphRequest::Connect { source, target });
+        // The request removes the input pin's existing connector first.
+        let removed = match self.connectors.iter().position(|c| c.target == target) {
+            Some(pos) => Some(self.connectors.remove(pos)),
+            None => None,
+        };
+        if let Err(err) = self.avk_add_connector(source, target) {
+            if let Some(connector) = removed {
+                self.connectors.push(connector);
+            }
+            return Err(err);
+        }
+        self.connectors.push(GraphConnector { source, target });
+        Ok(())
+    }
+
+    /// `GraphNodePin.disconnect(otherPin)`: succeeds only if a connector currently joins
+    /// the two pins (one input, one output, either argument order); otherwise `false`
+    /// (code 3). Subject to the same edit preconditions and pin checks as [`Self::connect`].
+    pub fn disconnect(
+        &mut self,
+        a: PinRef,
+        b: PinRef,
+        ctx: &EditContext,
+    ) -> Result<(), VolumeError> {
+        ctx.check()?;
+        let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
+            return Err(VolumeError::NotAVolumePin);
+        };
+        if pa.is_input == pb.is_input {
+            return Err(VolumeError::SamePinDirection);
+        }
+        if a.graph != b.graph {
+            return Err(VolumeError::DifferentGraphs);
+        }
+        let (source, target) = if pa.is_input { (b, a) } else { (a, b) };
+        match self
+            .connectors
+            .iter()
+            .position(|c| c.source == source && c.target == target)
+        {
+            Some(pos) => {
+                self.connectors.remove(pos);
+                Ok(())
+            }
+            None => Err(VolumeError::NoConnector),
+        }
+    }
+
+    /// AVK's `add_connector` checks, in order (section 10.6): source and destination nodes
+    /// present (outcome 6); the connection would not join a node to itself and would not
+    /// close a cycle, tested by an upstream walk (outcome 24); both pin indexes in range
+    /// (outcome 9); the source output pin and destination input pin have the same value
+    /// type — there is no implicit conversion (outcome 10); the destination input has no
+    /// connector yet (outcome 11); the connector is not already present (outcome 8).
+    fn avk_add_connector(&self, source: PinRef, target: PinRef) -> Result<(), VolumeError> {
+        // Outcome 6: both nodes present.
+        if self.node_by_id(source.node).is_none() || self.node_by_id(target.node).is_none() {
+            return Err(VolumeError::NodeNotPresent);
+        }
+        // Outcome 24: no self-join, and no cycle — walking upstream from the source node
+        // reaches the target node exactly when a path already runs target ⇝ source, so the
+        // new source → target edge closes a cycle.
+        if source.node == target.node || self.upstream_reaches(source.node, target.node) {
+            return Err(VolumeError::CycleBlocked);
+        }
+        // Outcome 9: both pin indexes in range.
+        let (Some(src_pin), Some(dst_pin)) = (self.resolve_pin(source), self.resolve_pin(target))
+        else {
+            return Err(VolumeError::PinIndexOutOfRange);
+        };
+        // Outcome 10: the same value type (no implicit scalar/vector/colour conversion).
+        if src_pin.value_type != dst_pin.value_type {
+            return Err(VolumeError::PinTypeMismatch);
+        }
+        // Outcome 11: the destination input has no connector yet (unreachable through the
+        // API because the request removed the old connector first).
+        if self.connectors.iter().any(|c| c.target == target) {
+            return Err(VolumeError::TargetAlreadyConnected);
+        }
+        // Outcome 8: the connector is not already present.
+        if self
+            .connectors
+            .iter()
+            .any(|c| c.source == source && c.target == target)
+        {
+            return Err(VolumeError::DuplicateConnector);
+        }
+        Ok(())
+    }
+
+    /// Whether `start` is reachable from `node` walking upstream (backwards along
+    /// connectors), i.e. whether a path `node ⇝ start` already exists.
+    fn upstream_reaches(&self, node: NodeId, start: NodeId) -> bool {
+        let mut visited = vec![node];
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            for connector in &self.connectors {
+                if connector.target.node != current {
+                    continue;
+                }
+                if connector.source.node == start {
+                    return true;
+                }
+                if !visited.contains(&connector.source.node) {
+                    visited.push(connector.source.node);
+                    stack.push(connector.source.node);
+                }
+            }
+        }
+        false
+    }
+
+    /// `node_has_good_inputs` for one node: the recursive upstream walk behind
+    /// `canEvaluateGraph`. A node whose own properties are not usable fails (outcome 22 —
+    /// the crate treats every stored property value as usable, U-56, so the branch cannot
+    /// fire here); reaching a node twice on the current path fails (outcome 24); for each
+    /// input pin of kind 0, 1 or 2 a connected pin recurses into its source node and an
+    /// unconnected **required** pin fails (outcome 20); unconnected optional pins are fine.
+    pub fn node_has_good_inputs(&self, node: NodeId) -> Result<(), VolumeError> {
+        self.walk_good_inputs(node, &mut Vec::new())
+    }
+
+    fn walk_good_inputs(&self, node: NodeId, path: &mut Vec<NodeId>) -> Result<(), VolumeError> {
+        // Outcome 24: reaching a node twice on the current path.
+        if path.contains(&node) {
+            return Err(VolumeError::CycleBlocked);
+        }
+        let gnode = self.node_by_id(node).ok_or(VolumeError::NodeNotPresent)?;
+        // Outcome 22: a node whose own properties are not usable. The crate treats every
+        // stored property value as usable (U-56); test `uncertain_property_usability`.
+        if !gnode.has_valid_properties() {
+            return Err(VolumeError::BadProperty);
+        }
+        path.push(node);
+        for input in &gnode.inputs {
+            let connector = self
+                .connectors
+                .iter()
+                .find(|c| c.target.node == node && c.target.index == input.index);
+            match connector {
+                Some(c) => self.walk_good_inputs(c.source.node, path)?,
+                None if input.kind() == PinKind::Required => {
+                    return Err(VolumeError::MissingRequiredInput);
+                }
+                None => {}
+            }
+        }
+        path.pop();
+        Ok(())
+    }
+
+    /// `canEvaluateGraph`.
+    ///
+    /// The required output channels come from the model type: a lattice model requires the
+    /// lattice density, cell-mapping and cell-shape channels, a textured model the texture
+    /// ("voltex") density, cell-mapping and cell-shape channels. The crate maps those
+    /// categories to output node types locally — lattice: `LatticeDensity`,
+    /// `LatticeCoordinates`, `CellLatticeShape`; textured: `TextureDensity`,
+    /// `TextureCoordinates`, `CellTextureShape` (the exact channel-descriptor mapping is
+    /// UNCERTAIN-13 territory, pinned there). For `TexturedLattice` (type 3) no
+    /// required-channel presence test runs and every channel node is checked
+    /// (UNCERTAIN-14, pinned).
+    ///
+    /// Each required channel is found among `graphs` (the model's graphs); a channel uuid
+    /// that is not present gives outcome 6. Every failure carries its outcome code, so
+    /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
+    /// when every required channel passes.
+    pub fn can_evaluate_graph(
+        graphs: &[&Graph],
+        model_type: VolFieldModelType,
+    ) -> Result<bool, VolumeError> {
+        let required: &[GraphOutputNodeTypes] = match model_type {
+            VolFieldModelType::Lattice => &[
+                GraphOutputNodeTypes::LatticeDensity,
+                GraphOutputNodeTypes::LatticeCoordinates,
+                GraphOutputNodeTypes::CellLatticeShape,
+            ],
+            VolFieldModelType::Textured => &[
+                GraphOutputNodeTypes::TextureDensity,
+                GraphOutputNodeTypes::TextureCoordinates,
+                GraphOutputNodeTypes::CellTextureShape,
+            ],
+            VolFieldModelType::TexturedLattice => &[],
+        };
+        if required.is_empty() {
+            // Type 3: check every channel node, no presence test (UNCERTAIN-14).
+            for graph in graphs {
+                for node in graph.nodes.iter().filter(|n| is_channel_node(n)) {
+                    graph.node_has_good_inputs(node.id)?;
+                }
+            }
+            return Ok(true);
+        }
+        for &output_type in required {
+            let found = graphs
+                .iter()
+                .filter_map(|graph| {
+                    graph
+                        .output_node(output_type)
+                        .map(|node| (*graph, node.id()))
+                })
+                .next();
+            let Some((graph, node)) = found else {
+                return Err(VolumeError::ChannelNotPresent);
+            };
+            graph.node_has_good_inputs(node)?;
+        }
+        Ok(true)
+    }
+}
+
+/// Whether a node is a channel node (an instance of one of the three hidden channel node
+/// types — the built-in output nodes and any node added with a channel type).
+fn is_channel_node(node: &GraphNode) -> bool {
+    matches!(
+        node.node_type.as_str(),
+        "ScalarChannel" | "VectorChannel" | "ColorChannel"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::EditContext;
+
+    fn primary() -> Graph {
+        Graph::new(GraphTypes::Primary)
+    }
+
+    fn cell() -> Graph {
+        Graph::new(GraphTypes::Cell)
+    }
+
+    /// An output pin handle of a node, captured by value.
+    fn out(id: NodeId, graph: &Graph) -> PinRef {
+        graph.node_by_id(id).unwrap().output_pins()[0].pin_ref(graph.graph_type())
+    }
+
+    /// An input pin handle of a node, captured by value.
+    fn inp(id: NodeId, graph: &Graph) -> PinRef {
+        inp_at(id, 0, graph)
+    }
+
+    /// An input pin handle at a given index, captured by value.
+    fn inp_at(id: NodeId, index: usize, graph: &Graph) -> PinRef {
+        graph.node_by_id(id).unwrap().input_pins()[index].pin_ref(graph.graph_type())
+    }
+
+    #[test]
+    fn built_in_output_nodes_per_graph() {
+        let primary = primary();
+        // The primary graph has output types 0–5, the cell graph types 6–7.
+        assert_eq!(primary.node_count(), 6);
+        assert_eq!(cell().node_count(), 2);
+        for ty in 0..=5u8 {
+            let ty = GraphOutputNodeTypes::from_u8(ty).unwrap();
+            assert!(primary.output_node(ty).is_some());
+            assert!(cell().output_node(ty).is_none());
+        }
+        for ty in 6..=7u8 {
+            let ty = GraphOutputNodeTypes::from_u8(ty).unwrap();
+            assert!(primary.output_node(ty).is_none());
+            assert!(cell().output_node(ty).is_some());
+        }
+        // Output nodes are instances of the hidden channel node types, named
+        // "output:<TypeName>" (UNCERTAIN-13), and are counted and listed like any node.
+        let density = primary
+            .output_node(GraphOutputNodeTypes::LatticeDensity)
+            .unwrap();
+        assert_eq!(density.name(), "output:LatticeDensity");
+        assert_eq!(density.node_type(), "ScalarChannel");
+        assert!(density.is_output_node());
+        assert_eq!(
+            density.output_type(),
+            Some(GraphOutputNodeTypes::LatticeDensity)
+        );
+        let colour = primary.output_node(GraphOutputNodeTypes::Color).unwrap();
+        assert_eq!(colour.node_type(), "ColorChannel");
+        let coords = primary
+            .output_node(GraphOutputNodeTypes::LatticeCoordinates)
+            .unwrap();
+        assert_eq!(coords.node_type(), "VectorChannel");
+        // Output nodes carry the channel node's input pin and no output pins.
+        assert_eq!(density.input_pins().len(), 1);
+        assert_eq!(density.input_pins()[0].name(), "channel_value");
+        assert!(density.output_pins().is_empty());
+        // asArray() lists every node, output nodes included.
+        assert_eq!(primary.nodes().len(), 6);
+    }
+
+    #[test]
+    fn add_node_creates_registry_node() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let node = graph
+            .add_node(Some("sphere"), Some("SphereSDF"), &ctx)
+            .unwrap();
+        assert_eq!(node.name(), "sphere");
+        assert_eq!(node.node_type(), "SphereSDF");
+        assert_eq!(graph.node_count(), 7); // six output nodes plus the new one
+        assert!(graph.node_by_name("sphere").is_some());
+        // The request ran and is logged.
+        assert_eq!(graph.request_log().count(), 1);
+        assert_eq!(
+            graph.request_log().entries()[0],
+            GraphRequest::AddNode {
+                name: "sphere".to_owned(),
+                node_type: "SphereSDF".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn add_node_check_order() {
+        let mut graph = primary();
+        // Null checks come before the edit preconditions.
+        let err = graph
+            .add_node(None, Some("SphereSDF"), &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::InvalidParameter("name"));
+        let err = graph
+            .add_node(Some("n"), None, &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::InvalidParameter("nodeType"));
+        // Preconditions before duplicate/unknown.
+        let err = graph
+            .add_node(Some("sphere"), Some("SphereSDF"), &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::EditPrecondition);
+        // Duplicate name (exact comparison).
+        let ctx = EditContext::editable();
+        graph
+            .add_node(Some("sphere"), Some("SphereSDF"), &ctx)
+            .unwrap();
+        let err = graph
+            .add_node(Some("sphere"), Some("BoxSDF"), &ctx)
+            .unwrap_err();
+        assert_eq!(err, VolumeError::DuplicateNodeName("sphere".to_owned()));
+        // Unknown type (case-sensitive registry lookup).
+        let err = graph
+            .add_node(Some("other"), Some("spheresdf"), &ctx)
+            .unwrap_err();
+        assert_eq!(err, VolumeError::UnknownNodeType("spheresdf".to_owned()));
+        // The graph is unchanged by the refusals.
+        assert_eq!(graph.node_count(), 7);
+    }
+
+    #[test]
+    fn add_node_accepts_hidden_ids() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        // All nine hidden ids are in the AVK registry and `add` accepts them.
+        for hidden in crate::registry::HIDDEN_IDS {
+            let name = format!("h-{hidden}");
+            assert!(graph.add_node(Some(&name), Some(hidden), &ctx).is_ok());
+        }
+    }
+
+    #[test]
+    fn all_possible_node_types_excludes_hidden() {
+        let graph = primary();
+        let types = graph.all_possible_node_types();
+        assert_eq!(types.len(), 44);
+        for hidden in crate::registry::HIDDEN_IDS {
+            assert!(!types.contains(&hidden));
+        }
+        // The same list for the cell graph (the method does not depend on the graph).
+        assert_eq!(cell().all_possible_node_types(), types);
+    }
+
+    #[test]
+    fn rename_has_no_checks_and_allows_duplicates() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let a = graph
+            .add_node(Some("first"), Some("SphereSDF"), &ctx)
+            .unwrap();
+        graph
+            .add_node(Some("second"), Some("BoxSDF"), &ctx)
+            .unwrap();
+        // The setter performs no duplicate-name check, no precondition check and opens no
+        // request: renaming onto an existing name succeeds even with a blocked context.
+        graph.node_by_id_mut(a.id()).unwrap().set_name("second");
+        assert_eq!(graph.node_count(), 8);
+        assert_eq!(graph.request_log().count(), 2); // no request for the rename
+        // itemByName returns the first in node order.
+        assert_eq!(
+            graph.node_by_name("second").unwrap().node_type(),
+            "SphereSDF"
+        );
+    }
+
+    #[test]
+    fn delete_removes_node_and_connections() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let sphere = graph
+            .add_node(Some("sphere"), Some("SphereSDF"), &ctx)
+            .unwrap();
+        let box_node = graph.add_node(Some("box"), Some("BoxSDF"), &ctx).unwrap();
+        let density_id = graph
+            .output_node(GraphOutputNodeTypes::LatticeDensity)
+            .unwrap()
+            .id();
+        let sphere_out = out(sphere.id(), &graph);
+        let density_in = inp(density_id, &graph);
+        graph.connect(sphere_out, density_in, &ctx).unwrap();
+        assert_eq!(graph.connectors().len(), 1);
+        // Deleting the sphere removes its connections too.
+        graph.delete_node(sphere.id(), &ctx).unwrap();
+        assert_eq!(graph.node_count(), 7);
+        assert!(graph.connectors().is_empty());
+        // Output nodes cannot be deleted: false, no error code.
+        let err = graph.delete_node(density_id, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::OutputNodeNotDeletable);
+        assert_eq!(err.code(), crate::error::VolumeErrorCode::Ok);
+        // The delete request is logged; a blocked context refuses before anything runs.
+        assert_eq!(graph.request_log().count(), 4);
+        let err = graph
+            .delete_node(box_node.id(), &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::EditPrecondition);
+        assert!(graph.node_by_id(box_node.id()).is_some());
+    }
+
+    #[test]
+    fn connect_replaces_and_rolls_back() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let a = graph
+            .add_node(Some("a"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let b = graph
+            .add_node(Some("b"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let density_id = graph
+            .output_node(GraphOutputNodeTypes::LatticeDensity)
+            .unwrap()
+            .id();
+        let color_id = graph.output_node(GraphOutputNodeTypes::Color).unwrap().id();
+        let a_out = out(a.id(), &graph);
+        let b_out = out(b.id(), &graph);
+        let density_in = inp(density_id, &graph);
+        let color_in = inp(color_id, &graph);
+        // First connection.
+        graph.connect(a_out, density_in, &ctx).unwrap();
+        assert_eq!(graph.connectors().len(), 1);
+        // The input pin's old connector is removed first and the new one replaces it.
+        graph.connect(b_out, density_in, &ctx).unwrap();
+        assert_eq!(graph.connectors().len(), 1);
+        assert_eq!(graph.connectors()[0].source.node, b.id());
+        // Argument order does not matter: connect(input, output) works too.
+        graph.connect(density_in, b_out, &ctx).unwrap();
+        assert_eq!(graph.connectors().len(), 1);
+        // A refused replacement rolls the earlier connector back (inferred: the undoable
+        // transaction rolls back) — here a type mismatch against the colour channel.
+        let err = graph.connect(b_out, color_in, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::PinTypeMismatch);
+        assert_eq!(graph.connectors().len(), 1);
+        assert_eq!(graph.connectors()[0].source.node, b.id());
+    }
+
+    #[test]
+    fn connect_refuses_cycles_self_joins_and_direction_mismatches() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        // FunctionScalarToScalar has one scalar input and one scalar output, so both
+        // directions exist on each node.
+        let a = graph
+            .add_node(Some("a"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap();
+        let b = graph
+            .add_node(Some("b"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap();
+        let a_out = out(a.id(), &graph);
+        let a_in = inp(a.id(), &graph);
+        let b_out = out(b.id(), &graph);
+        let b_in = inp(b.id(), &graph);
+        // Self-join: outcome 24.
+        let err = graph.connect(a_out, a_in, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::CycleBlocked);
+        // Two-node cycle: a → b then b → a.
+        graph.connect(a_out, b_in, &ctx).unwrap();
+        let err = graph.connect(b_out, a_in, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::CycleBlocked);
+        // Same direction: code 3.
+        let err = graph.connect(a_out, b_out, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::SamePinDirection);
+        let err = graph.connect(a_in, b_in, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::SamePinDirection);
+        // Different graph types: code 3. The handle must still resolve here (node ids are
+        // per-graph counters, so the cell graph's first node id exists in the primary
+        // graph too) — a handle that does not resolve at all is NotAVolumePin instead.
+        let cell_graph = cell();
+        let foreign = inp(cell_graph.nodes()[0].id(), &cell_graph);
+        let err = graph.connect(a_out, foreign, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::DifferentGraphs);
+        // A handle that does not resolve in this graph is not a pin of this implementation.
+        let bad = PinRef { index: 99, ..a_out };
+        let err = graph.connect(a_out, bad, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::NotAVolumePin);
+        // Preconditions gate everything.
+        let err = graph
+            .connect(a_out, b_in, &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::EditPrecondition);
+        assert_eq!(graph.connectors().len(), 1);
+    }
+
+    #[test]
+    fn disconnect_requires_an_existing_connector() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        // The source has only an output, the sink only an input.
+        let a = graph
+            .add_node(Some("a"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let b = graph
+            .add_node(Some("b"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap();
+        let a_out = out(a.id(), &graph);
+        let b_in = inp(b.id(), &graph);
+        graph.connect(a_out, b_in, &ctx).unwrap();
+        // Succeeds only if a connector currently joins the two pins.
+        graph.disconnect(a_out, b_in, &ctx).unwrap();
+        assert!(graph.connectors().is_empty());
+        let err = graph.disconnect(a_out, b_in, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::NoConnector);
+        // Same checks as connect.
+        graph.connect(a_out, b_in, &ctx).unwrap();
+        let err = graph
+            .disconnect(a_out, b_in, &EditContext::blocked())
+            .unwrap_err();
+        assert_eq!(err, VolumeError::EditPrecondition);
+    }
+
+    #[test]
+    fn pin_connectors_by_direction() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let a = graph
+            .add_node(Some("a"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let density_id = graph
+            .output_node(GraphOutputNodeTypes::LatticeDensity)
+            .unwrap()
+            .id();
+        let a_out = out(a.id(), &graph);
+        let density_in = inp(density_id, &graph);
+        // Input pin: length 0 or 1.
+        assert!(graph.pin_connectors(density_in).is_empty());
+        graph.connect(a_out, density_in, &ctx).unwrap();
+        assert_eq!(graph.pin_connectors(density_in).len(), 1);
+        // Output pin: all of its downstream links.
+        assert_eq!(graph.pin_connectors(a_out).len(), 1);
+        assert_eq!(graph.pin_connectors(a_out)[0].target.node, density_id);
+    }
+
+    #[test]
+    fn pin_metadata_from_the_registry() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let sphere = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
+        let sphere = graph.node_by_id(sphere.id()).unwrap();
+        // The position input is an ordinary listed input pin named "xyz", optional (kind 2).
+        let xyz = sphere
+            .input_pins()
+            .iter()
+            .find(|p| p.name() == "xyz")
+            .expect("SphereSDF has an xyz position pin");
+        assert!(xyz.is_input());
+        assert!(xyz.is_optional());
+        assert_eq!(xyz.pin_type(), NodePinTypes::Vector);
+        assert_eq!(xyz.kind(), PinKind::Position);
+        // A required input reports isOptional false; output pins carry kind 3 and report
+        // isOptional false too.
+        let chan = graph
+            .add_node(Some("chan"), Some("ScalarChannel"), &ctx)
+            .unwrap();
+        let chan = graph.node_by_id(chan.id()).unwrap();
+        assert!(!chan.input_pins()[0].is_optional());
+        assert_eq!(chan.input_pins()[0].kind(), PinKind::Required);
+        assert!(chan.output_pins().is_empty());
+        // A regular node's output pin reports isOptional false.
+        let constant = graph
+            .add_node(Some("c"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let constant = graph.node_by_id(constant.id()).unwrap();
+        assert!(!constant.output_pins()[0].is_optional());
+        assert_eq!(constant.output_pins()[0].kind(), PinKind::Output);
+        assert!(constant.input_pins().is_empty());
+    }
+
+    #[test]
+    fn can_evaluate_graph_walks_upstream() {
+        let mut p = primary();
+        let mut c = cell();
+        let ctx = EditContext::editable();
+        // A fully wired lattice model: constants feed the density, coordinates and cell
+        // shape channels.
+        let c1 = p
+            .add_node(Some("c1"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let c2 = p
+            .add_node(Some("c2"), Some("ConstantVector"), &ctx)
+            .unwrap();
+        let c3 = c
+            .add_node(Some("c3"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let (id1, id2, id3) = (c1.id(), c2.id(), c3.id());
+        let density_in = inp(
+            p.output_node(GraphOutputNodeTypes::LatticeDensity)
+                .unwrap()
+                .id(),
+            &p,
+        );
+        let coords_in = inp(
+            p.output_node(GraphOutputNodeTypes::LatticeCoordinates)
+                .unwrap()
+                .id(),
+            &p,
+        );
+        let shape_in = inp(
+            c.output_node(GraphOutputNodeTypes::CellLatticeShape)
+                .unwrap()
+                .id(),
+            &c,
+        );
+        p.connect(out(id1, &p), density_in, &ctx).unwrap();
+        p.connect(out(id2, &p), coords_in, &ctx).unwrap();
+        c.connect(out(id3, &c), shape_in, &ctx).unwrap();
+        {
+            let graphs: [&Graph; 2] = [&p, &c];
+            assert!(Graph::can_evaluate_graph(&graphs, VolFieldModelType::Lattice).unwrap());
+        }
+        // An unconnected required input on the path fails with outcome 20: drop the
+        // density connection.
+        p.disconnect(out(id1, &p), density_in, &ctx).unwrap();
+        {
+            let graphs: [&Graph; 2] = [&p, &c];
+            let err = Graph::can_evaluate_graph(&graphs, VolFieldModelType::Lattice).unwrap_err();
+            assert_eq!(err, VolumeError::MissingRequiredInput);
+        }
+        // A required channel missing from the graph set gives outcome 6: check the lattice
+        // model against the cell graph alone (it has no density channel).
+        {
+            let cell_only: [&Graph; 1] = [&c];
+            let err =
+                Graph::can_evaluate_graph(&cell_only, VolFieldModelType::Lattice).unwrap_err();
+            assert_eq!(err, VolumeError::ChannelNotPresent);
+        }
+    }
+
+    #[test]
+    fn has_good_inputs_walks_diamonds_without_false_cycles() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        // base → mid1, base → mid2, mid1 + mid2 → top (a diamond, not a cycle). The mids
+        // are FunctionScalarToScalar (one scalar input, one scalar output) and top is
+        // MultiplyScalar (two required scalar inputs), so every required input is fed.
+        let base = graph
+            .add_node(Some("base"), Some("ConstantScalar"), &ctx)
+            .unwrap();
+        let mid1 = graph
+            .add_node(Some("mid1"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap();
+        let mid2 = graph
+            .add_node(Some("mid2"), Some("FunctionScalarToScalar"), &ctx)
+            .unwrap();
+        let top = graph
+            .add_node(Some("top"), Some("MultiplyScalar"), &ctx)
+            .unwrap();
+        let (base_id, mid1_id, mid2_id, top_id) = (base.id(), mid1.id(), mid2.id(), top.id());
+        graph
+            .connect(out(base_id, &graph), inp(mid1_id, &graph), &ctx)
+            .unwrap();
+        graph
+            .connect(out(base_id, &graph), inp(mid2_id, &graph), &ctx)
+            .unwrap();
+        graph
+            .connect(out(mid1_id, &graph), inp_at(top_id, 0, &graph), &ctx)
+            .unwrap();
+        graph
+            .connect(out(mid2_id, &graph), inp_at(top_id, 1, &graph), &ctx)
+            .unwrap();
+        assert!(graph.node_has_good_inputs(top_id).is_ok());
+        // base reaches top through two paths but is never twice on one path.
+    }
+
+    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+
+    /// U-56: what makes a node's own properties unusable in `node_has_good_inputs`
+    /// (outcome 22) is per node type and open. The crate treats every stored property
+    /// value as usable, so `has_valid_properties` is always true and outcome 22 never
+    /// fires from the property check. Compare against Fusion: a node whose properties are
+    /// unusable (e.g. an empty or malformed property value) must fail the walk with the
+    /// bad-property message, and the per-node-type usability rules must be captured.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_property_usability() {
+        let mut graph = primary();
+        let ctx = EditContext::editable();
+        let node = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
+        // Settled part: the walk structure and the always-usable property stance.
+        assert!(graph.node_has_good_inputs(node.id()).is_ok());
+        assert!(graph.node_by_id(node.id()).unwrap().has_valid_properties());
+        // Open part: which property states make a node unusable in the original, and the
+        // exact outcome-22 message.
+    }
+
+    /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
+    /// types; their names in `GraphNodes` and the exact channel-descriptor mapping of each
+    /// output type are not settled. The crate names them `"output:<TypeName>"` and maps
+    /// scalar/vector/colour outputs to ScalarChannel/VectorChannel/ColorChannel. Compare
+    /// against Fusion: the output nodes' `name` and `nodeType` strings as `GraphNodes`
+    /// reports them, and the channel descriptor (uuid, name) of each output type.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_output_node_names() {
+        let graph = primary();
+        // Settled part: the local naming convention and channel-type mapping.
+        let density = graph
+            .output_node(GraphOutputNodeTypes::LatticeDensity)
+            .unwrap();
+        assert_eq!(density.name(), "output:LatticeDensity");
+        assert_eq!(density.node_type(), "ScalarChannel");
+        // Open part: the original's name strings and channel-descriptor mapping.
+    }
+
+    /// UNCERTAIN-14: the decompiled `canEvaluateGraph` branch checks every channel node
+    /// for `VolFieldModelType::TexturedLattice` (type 3) and no required-channel presence
+    /// test runs; the feature map only describes the lattice (type 1) and textured (type 2)
+    /// sets. The crate checks every channel node for type 3. Compare against Fusion:
+    /// `canEvaluateGraph` on a type-3 model with (a) every channel wired and (b) a channel
+    /// missing — the original's result and error code in each case.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_can_evaluate_textured_lattice() {
+        let graph = primary();
+        // Settled part: type 3 runs no presence test — the unwired built-in channels fail
+        // only through the walk (the density channel's required input is unconnected).
+        let graphs: [&Graph; 1] = [&graph];
+        let err =
+            Graph::can_evaluate_graph(&graphs, VolFieldModelType::TexturedLattice).unwrap_err();
+        assert_eq!(err, VolumeError::MissingRequiredInput);
+        // Open part: whether the original's type-3 branch can return true with channels
+        // unwired, and its result when every channel node passes.
+    }
+}

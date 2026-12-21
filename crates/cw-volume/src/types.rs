@@ -109,6 +109,39 @@ pub enum GraphTypes {
     Cell = 1,
 }
 
+/// The type of a volumetric model (`NaVF::VolFieldModel::getModelType`).
+///
+/// The feature map settles the lattice (type 1) and textured (type 2) models, and the
+/// decompiled `canEvaluateGraph` branch checks `TexturedLattice` (type 3, whose
+/// required-channel presence test is UNCERTAIN-14). Other stored values are not described
+/// by the feature map; [`VolFieldModelType::from_u8`] refuses them. The lattice model is
+/// the crate's Rust-level default; the original's default is not settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum VolFieldModelType {
+    /// A lattice model (type 1).
+    #[default]
+    Lattice = 1,
+    /// A textured model (type 2).
+    Textured = 2,
+    /// A textured lattice model (type 3): `canEvaluateGraph` checks every channel node
+    /// for this type and runs no required-channel presence test (UNCERTAIN-14).
+    TexturedLattice = 3,
+}
+
+impl VolFieldModelType {
+    /// Maps a stored type value; any value other than 1, 2 and 3 is not described.
+    #[must_use]
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Lattice),
+            2 => Some(Self::Textured),
+            3 => Some(Self::TexturedLattice),
+            _ => None,
+        }
+    }
+}
+
 /// The value type of a node pin (`NodePinTypes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -342,6 +375,24 @@ mod tests {
         assert!(GraphOutputNodeTypes::from_u8(6).unwrap().is_cell());
         assert!(!GraphOutputNodeTypes::from_u8(6).unwrap().is_primary());
         assert_eq!(GraphOutputNodeTypes::from_u8(8), None);
+    }
+
+    #[test]
+    fn model_type_ordinals() {
+        assert_eq!(
+            VolFieldModelType::from_u8(1),
+            Some(VolFieldModelType::Lattice)
+        );
+        assert_eq!(
+            VolFieldModelType::from_u8(2),
+            Some(VolFieldModelType::Textured)
+        );
+        assert_eq!(
+            VolFieldModelType::from_u8(3),
+            Some(VolFieldModelType::TexturedLattice)
+        );
+        assert_eq!(VolFieldModelType::from_u8(0), None);
+        assert_eq!(VolFieldModelType::from_u8(4), None);
     }
 
     #[test]

@@ -36,8 +36,10 @@
 pub mod error;
 pub mod eval;
 pub mod formula;
+pub mod graph;
 pub mod properties;
 pub mod registry;
+pub mod requests;
 pub mod timeline;
 pub mod types;
 
@@ -53,14 +55,16 @@ pub use eval::{
     sine_wave_vector_scalar, smooth_minimum, sphere_uvw, split_color_to_scalars,
     split_vector_to_scalars, torus_uvw, transform_coords,
 };
+pub use graph::{Graph, GraphConnector, GraphNode, GraphNodePin, PinRef};
 pub use properties::{
     BeamNetwork, ControlPoint, ControlPointMap, CpValue, GeometryEntity, GeometryKind,
     GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
     StoredPath, TransformReferenceProperty,
 };
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
+pub use requests::{GraphRequest, RequestLog};
 pub use timeline::{EditContext, FeatureOwner, TimelineMarkerState, check_edit_preconditions};
 pub use types::{
     Color, ControlPointInterpolators, FieldValue, GraphOutputNodeTypes, GraphTypes, NodePinTypes,
-    PinKind, PinValueType,
+    PinKind, PinValueType, VolFieldModelType,
 };
