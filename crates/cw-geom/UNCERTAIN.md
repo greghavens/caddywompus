@@ -160,10 +160,14 @@ needed and remove the `#[ignore]`.
 
 ## Cone sections
 
-The geometry layer has no facade-level plane-cone section (decompiled verdict: the only
-`intersectWithPlane` implementations are curve level), so the four conventions below are
-cw-geom output-format choices with no Fusion counterpart in the geometry layer; they stay
-ignored as internal conventions rather than differential-pending items.
+The four conventions below were closed on the verdict that the geometry layer has no
+facade-level plane-cone section: the only `intersectWithPlane` implementations are curve
+level, and `Cone` has none. That closure rested on the wrong method — the documented
+plane×surface path is `Plane.intersectWithSurface`, which runs the general surface-surface
+intersection and collects point and curve results; its cone behaviour is unverified. The
+items therefore reopen against `Plane.intersectWithSurface`, and the cap extent, knot
+range, direction and parabolic-boundary conventions below are cw-geom choices that stay
+ignored pending differential confirmation of that path.
 
 32. **Cone-section cap extent**: a parabolic or hyperbolic cone section is cut off in the
     mapped space the section is computed in — for an elliptical cone, the space where the
