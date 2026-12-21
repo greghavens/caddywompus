@@ -7,6 +7,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use common::{dist, p2, p3, reference_point};
 use cw_math::eval::{CurveEvaluator, EvalError};
 use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_nurbs::point::Homogeneous;
 use cw_nurbs::{NurbsCurve2, NurbsCurve3, NurbsError, convert};
 
 fn bezier2() -> NurbsCurve2 {
@@ -1109,4 +1110,98 @@ fn strokes_are_certified_and_include_jumps() {
 
 fn dist2d(a: Point2, b: Point2) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
+}
+
+/// Rational Bézier evaluation of a homogeneous polygon (projective de Casteljau), returned
+/// in homogeneous form.
+fn bezier_homogeneous(poly: &[Homogeneous], t: f64) -> Homogeneous {
+    let p = poly.len() - 1;
+    let mut d = poly.to_vec();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            for k in 0..4 {
+                d[j][k] = (1.0 - t) * d[j - 1][k] + t * d[j][k];
+            }
+        }
+    }
+    d[p]
+}
+
+#[test]
+fn bezier_decomposition_matches_evaluation() {
+    // Piegl & Tiller's example curve: degree 2, knots {0,0,0,1,2,3,4,4,5,5,5}. The distinct
+    // knots are 0…5, so five polygons of degree + 1 = 3 homogeneous points.
+    let c = example_curve();
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 5);
+    let bounds = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    for (i, seg) in segs.iter().enumerate() {
+        assert_eq!(seg.len(), 3);
+        let (lo, hi) = (bounds[i], bounds[i + 1]);
+        // The polygon joins the curve at the knots and at samples inside the span.
+        for t in [lo, lo + 0.25 * (hi - lo), lo + 0.75 * (hi - lo), hi] {
+            let tn = (t - lo) / (hi - lo);
+            let h = bezier_homogeneous(seg, tn);
+            let q = c.point_at(t).unwrap();
+            assert!(
+                (h[0] / h[3] - q.x).abs() < 1e-12
+                    && (h[1] / h[3] - q.y).abs() < 1e-12
+                    && (h[2] / h[3] - q.z).abs() < 1e-12,
+                "span {i} at {t}: {h:?} vs {q:?}"
+            );
+        }
+    }
+    // Consecutive polygons meet at the shared knot.
+    for w in segs.windows(2) {
+        assert!(
+            w[0][2]
+                .iter()
+                .zip(&w[1][0])
+                .all(|(a, b)| (a - b).abs() < 1e-12)
+        );
+    }
+}
+
+#[test]
+fn bezier_decomposition_skips_degenerate_spans() {
+    // Knots [0,0,0, 1,1, 2,2,2]: the repeated interior knot has multiplicity one below the
+    // degree, so it does not split the piece; the zero-length spans carry no polygon.
+    let c = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+            p3(3.0, 1.0, 0.0),
+            p3(4.0, 0.0, 0.0),
+        ],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        false,
+    )
+    .unwrap();
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 2);
+    assert!(
+        segs[0][2]
+            .iter()
+            .zip(&segs[1][0])
+            .all(|(a, b)| (a - b).abs() < 1e-12)
+    );
+}
+
+#[test]
+fn bezier_decomposition_of_a_rational_curve() {
+    // A rational quarter circle is one Bézier span: the homogeneous polygon is the control
+    // points scaled by the weights, and its midpoint is the circle point at 45°.
+    let c = quarter_circle();
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 1);
+    let h = bezier_homogeneous(&segs[0], 0.5);
+    assert!((h[0] / h[3] - FRAC_1_SQRT_2).abs() < 1e-12);
+    assert!((h[1] / h[3] - FRAC_1_SQRT_2).abs() < 1e-12);
+    // span_of maps parameters into the range and locates the span.
+    assert_eq!(c.span_of(0.5), 2);
+    let d = c.eval_span(2, 0.5, 1);
+    let q = c.point_at(0.5).unwrap();
+    assert!((d[0][0] - q.x).abs() < 1e-12 && (d[0][1] - q.y).abs() < 1e-12);
 }

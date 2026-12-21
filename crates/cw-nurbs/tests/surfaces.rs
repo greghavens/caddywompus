@@ -696,3 +696,59 @@ fn unclamped_boundary_collapse_is_singular() {
         assert!(s.point_at(Point2::new(2.0, v)).unwrap().distance_to(a) < 1e-14);
     }
 }
+
+#[test]
+fn homogeneous_points_and_span_evaluation() {
+    // Non-rational surface: every homogeneous point carries weight 1, indexed U-major like
+    // control_point.
+    let s = bilinear();
+    let hw = s.homogeneous_points();
+    assert_eq!(hw.len(), 4);
+    for i in 0..2 {
+        for j in 0..2 {
+            let p = s.control_point(i, j);
+            assert_eq!(hw[i * 2 + j], [p.x, p.y, p.z, 1.0]);
+        }
+    }
+    // Span evaluation at an interior point agrees with the general evaluation and with the
+    // position/derivative from point_at.
+    let (su, sv) = s.spans(0.3, 0.7);
+    let d = s.eval_spans(su, sv, 0.3, 0.7, 1);
+    let m = s.eval_mapped(0.3, 0.7, 1);
+    assert_eq!(d, m);
+    let q = s.point_at(Point2::new(0.3, 0.7)).unwrap();
+    assert!((d[0][0][0] - q.x).abs() < 1e-12);
+    assert!((d[0][0][1] - q.y).abs() < 1e-12);
+    assert!((d[0][0][2] - q.z).abs() < 1e-12);
+    // The U derivative points along the central difference in U.
+    let h = 1e-6;
+    let a = s.point_at(Point2::new(0.3 + h, 0.7)).unwrap();
+    let b = s.point_at(Point2::new(0.3 - h, 0.7)).unwrap();
+    let dot = d[1][0][0] * (a.x - b.x) + d[1][0][1] * (a.y - b.y) + d[1][0][2] * (a.z - b.z);
+    assert!(dot > 0.0);
+
+    // Rational surface: the homogeneous points are the control points scaled by the weights.
+    let c = cylinder();
+    let data = c.get_data();
+    let hw = c.homogeneous_points();
+    assert_eq!(
+        hw.len(),
+        data.control_point_count_u * data.control_point_count_v
+    );
+    for idx in 0..hw.len() {
+        let h = hw[idx];
+        let w = data.weights[idx];
+        assert!(
+            (h[3] - w).abs() < 1e-12,
+            "weight at {idx}: {} vs {}",
+            h[3],
+            w
+        );
+        let i = idx / data.control_point_count_v;
+        let j = idx % data.control_point_count_v;
+        let p = c.control_point(i, j);
+        assert!((h[0] - w * p.x).abs() < 1e-12);
+        assert!((h[1] - w * p.y).abs() < 1e-12);
+        assert!((h[2] - w * p.z).abs() < 1e-12);
+    }
+}

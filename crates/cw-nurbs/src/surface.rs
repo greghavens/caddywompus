@@ -381,6 +381,16 @@ impl NurbsSurface {
         self.weights.as_deref()
     }
 
+    /// Homogeneous control points `(w·x, w·y, w·z, w)` used for evaluation, indexed like
+    /// [`control_point`](Self::control_point) (`i` along U, `j` along V). The weights are the
+    /// given ones, except that extreme weights are rescaled by an exact power of two (see
+    /// [`weight_scale`](crate::policy::weight_scale)).
+    #[inline]
+    #[must_use]
+    pub fn homogeneous_points(&self) -> &[Homogeneous] {
+        &self.hw
+    }
+
     /// True when the surface has weights.
     #[inline]
     #[must_use]
@@ -552,9 +562,9 @@ impl NurbsSurface {
 
     // ----- evaluation -----
 
-    /// Maps validated parameters into the ranges (wrap periodic, clamp the slack).
+    /// Maps parameters into the ranges (wrap periodic, clamp the slack).
     #[inline]
-    pub(crate) fn map_uv(&self, u: f64, v: f64) -> (f64, f64) {
+    pub fn map_uv(&self, u: f64, v: f64) -> (f64, f64) {
         let (ur, vr) = (self.u_range(), self.v_range());
         let u = if self.periodic_u {
             wrap(u, ur.start, ur.length())
@@ -569,9 +579,9 @@ impl NurbsSurface {
         (u, v)
     }
 
-    /// Knot spans of mapped parameters.
+    /// Knot spans of mapped parameters (see [`map_uv`](Self::map_uv)).
     #[inline]
-    pub(crate) fn spans(&self, u: f64, v: f64) -> (usize, usize) {
+    pub fn spans(&self, u: f64, v: f64) -> (usize, usize) {
         (
             find_span(self.degree_u, &self.knots_u, self.count_u, u),
             find_span(self.degree_v, &self.knots_v, self.count_v, v),
@@ -580,14 +590,15 @@ impl NurbsSurface {
 
     /// Cartesian derivatives `S[k][l]` for `k + l <= order` at mapped parameters.
     #[inline]
-    pub(crate) fn eval_mapped(&self, u: f64, v: f64, order: usize) -> [[[f64; 3]; 4]; 4] {
+    pub fn eval_mapped(&self, u: f64, v: f64, order: usize) -> [[[f64; 3]; 4]; 4] {
         let (su, sv) = self.spans(u, v);
         self.eval_spans(su, sv, u, v, order)
     }
 
-    /// As [`eval_mapped`](Self::eval_mapped) with known spans.
+    /// As [`eval_mapped`](Self::eval_mapped) with known spans (see [`spans`](Self::spans)).
+    /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
     #[inline]
-    pub(crate) fn eval_spans(
+    pub fn eval_spans(
         &self,
         su: usize,
         sv: usize,

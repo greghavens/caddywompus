@@ -468,3 +468,31 @@ fn strokes_and_inverse_length_rules() {
     let t = c.parameter_at_length(0.0, 1.0).unwrap();
     assert!((t - 0.5).abs() < 1e-12, "{t}");
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn bezier_decomposition_convention() {
+    // Knots [0,0,0, 1,1, 2,2,2]: the repeated interior knot has multiplicity one below the
+    // degree, so it does not split the piece; the zero-length spans carry no polygon.
+    let c = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+            p3(3.0, 1.0, 0.0),
+            p3(4.0, 0.0, 0.0),
+        ],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        false,
+    )
+    .unwrap();
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 2);
+    assert!(
+        segs[0][2]
+            .iter()
+            .zip(&segs[1][0])
+            .all(|(a, b)| (a - b).abs() < 1e-12)
+    );
+}

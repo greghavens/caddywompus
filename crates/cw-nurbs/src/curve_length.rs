@@ -127,31 +127,6 @@ impl<P: ControlPoint> NurbsCurve<P> {
         (span, lo, hi)
     }
 
-    /// Bézier control points of the polynomial piece of `span` restricted to `[a, b]` (both
-    /// inside the span), by blossoming: point `i` is the blossom at `a` (`degree − i` times)
-    /// and `b` (`i` times).
-    fn bezier(&self, span: usize, a: f64, b: f64) -> Bezier {
-        let p = self.degree();
-        let knots = self.knots();
-        let cps = self.homogeneous_points();
-        let mut out = [[0.0; 4]; MAX_ORDER];
-        let mut d = [[0.0; 4]; MAX_ORDER];
-        for (i, o) in out.iter_mut().enumerate().take(p + 1) {
-            d[..=p].copy_from_slice(&cps[span - p..=span]);
-            for r in 1..=p {
-                let x = if r <= p - i { a } else { b };
-                for j in (r..=p).rev() {
-                    let lo = knots[span - p + j];
-                    let hi = knots[span + 1 + j - r];
-                    let alpha = (x - lo) / (hi - lo);
-                    d[j] = blend(alpha, d[j], d[j - 1]);
-                }
-            }
-            *o = d[p];
-        }
-        out
-    }
-
     /// Arc length of `[a, b]` (`a <= b`) inside one piece.
     fn piece_length(&self, a: f64, b: f64) -> Result<f64, EvalError> {
         if self.weights().is_some() {

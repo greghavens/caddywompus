@@ -122,3 +122,11 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     reached (where the curve stops moving, a whole range of parameters has that length).
     Running past an end of a non-periodic curve fails. Where: `curve_length.rs`
     (`parameter_at_arc_length`). Test: `strokes_and_inverse_length_rules`.
+
+## Decomposition
+
+22. **Bézier decomposition** emits one homogeneous polygon per non-degenerate knot span, in
+    knot order. Interior knots repeated below the degree do not split a piece, and zero-length
+    spans carry no polygon, so the polygons join at the distinct knots. Fusion's own conversion
+    to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`. Test:
+    `bezier_decomposition_convention`.

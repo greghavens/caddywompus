@@ -3,9 +3,9 @@
 use cw_math::eval::PARAMETER_RANGE_RELATIVE_SLACK;
 use cw_math::{Interval, Point2, Point3};
 
-use crate::basis::{find_span, knot_multiplicity, knot_vector_is_valid};
+use crate::basis::{MAX_ORDER, find_span, knot_multiplicity, knot_vector_is_valid};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, dehomogenize, homogeneous_points};
+use crate::point::{ControlPoint, Homogeneous, blend, dehomogenize, homogeneous_points};
 use crate::policy::{
     EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
     RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
@@ -377,19 +377,78 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
+    /// The knot span containing `t`: the parameter is mapped into the range first (wrapped
+    /// for a periodic curve, clamped otherwise).
+    #[inline]
+    #[must_use]
+    pub fn span_of(&self, t: f64) -> usize {
+        find_span(
+            self.degree,
+            &self.knots,
+            self.points.len(),
+            self.map_parameter(t),
+        )
+    }
+
     /// Cartesian derivatives `[C, C', C'', C''']` (up to `order`) at a parameter already
     /// inside the range.
     #[inline]
-    pub(crate) fn eval_mapped(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
+    pub fn eval_mapped(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
         let span = find_span(self.degree, &self.knots, self.points.len(), t);
         self.eval_span(span, t, order)
     }
 
-    /// As [`eval_mapped`](Self::eval_mapped) with a known span.
+    /// As [`eval_mapped`](Self::eval_mapped) with a known span (see [`span_of`](Self::span_of)).
+    /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
     #[inline]
-    pub(crate) fn eval_span(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
+    pub fn eval_span(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
         let h = crate::eval::curve_hders(self.degree, &self.knots, &self.hw, span, t, order);
         crate::eval::rational_curve_ders(&h, order, self.weights.is_some())
+    }
+
+    // ----- Bézier decomposition -----
+
+    /// The Bézier decomposition: one homogeneous Bézier control polygon (degree + 1 points)
+    /// per knot span with `knots[span] < knots[span + 1]`. Spans inside a repeated knot carry
+    /// no polynomial piece and are skipped, so the polygons join the curve at its distinct
+    /// knots. For a rational curve the polygons are homogeneous (`w·x, w·y, w·z, w`); their
+    /// projections are the Cartesian Bézier control points.
+    #[must_use]
+    pub fn bezier_segments(&self) -> Vec<Vec<Homogeneous>> {
+        let p = self.degree;
+        let mut out = Vec::new();
+        for span in p..self.points.len() {
+            let (lo, hi) = (self.knots[span], self.knots[span + 1]);
+            if lo < hi {
+                out.push(self.bezier(span, lo, hi)[..=p].to_vec());
+            }
+        }
+        out
+    }
+
+    /// Bézier control points of the polynomial piece of `span` restricted to `[a, b]` (both
+    /// inside the span), by blossoming: point `i` is the blossom at `a` (`degree − i` times)
+    /// and `b` (`i` times).
+    pub(crate) fn bezier(&self, span: usize, a: f64, b: f64) -> [Homogeneous; MAX_ORDER] {
+        let p = self.degree;
+        let knots = &self.knots;
+        let cps = &self.hw;
+        let mut out = [[0.0; 4]; MAX_ORDER];
+        let mut d = [[0.0; 4]; MAX_ORDER];
+        for (i, o) in out.iter_mut().enumerate().take(p + 1) {
+            d[..=p].copy_from_slice(&cps[span - p..=span]);
+            for r in 1..=p {
+                let x = if r <= p - i { a } else { b };
+                for j in (r..=p).rev() {
+                    let lo = knots[span - p + j];
+                    let hi = knots[span + 1 + j - r];
+                    let alpha = (x - lo) / (hi - lo);
+                    d[j] = blend(alpha, d[j], d[j - 1]);
+                }
+            }
+            *o = d[p];
+        }
+        out
     }
 
     // ----- editing -----
