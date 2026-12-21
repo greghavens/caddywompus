@@ -14,7 +14,9 @@ specs, it goes on this list.
 ### CF-1 — exact last-error message texts
 The codes (2/3) and the message *shape* are settled, but the exact English message strings
 of the shared implementation are not captured for every throw site. The crate models the
-`InternalValidationError : <cond>` / `BadApiCallError` shapes.
+`InternalValidationError : <cond>` / `BadApiCallError` shapes, and the pin exercises them
+through the last-error sink: the recorded description is the message alone, a read does
+not clear it, and a code-3 record is kept against later non-3 records.
 **Needs:** capture of `getLastError().message()` per failure path.
 **Pin:** `last_error_message_shapes`.
 
@@ -22,21 +24,24 @@ of the shared implementation are not captured for every throw site. The crate mo
 The monotonic `d1, d2, ...` allocator, no-compaction and never-reuse rules are confirmed
 for the box/hole/extrusion fixtures (U-GEN4). Allocation order when a feature's *options*
 change (thin wall added, counterbore added, hole target switched to a plane) beyond the
-confirmed switches is not.
+confirmed switches is not. The foundation settles options at add time (no in-place
+option-change path), so the pin exercises the closest real path: a later feature with
+different options (a thin extrude) continues the component-wide high-water mark.
 **Needs:** oracle run per option change.
 **Pin:** `param_allocation_beyond_fixtures`.
 
 ### CF-3 — FeatureList iteration order in untested cases
 §3.2 settles `item`/`count`/iteration but not the order for linked features created in
-several components in one UI operation. The crate models list order (creation order of
-the linking operation).
+several components in one UI operation. The foundation models one component, so the
+multi-component case cannot be exercised here; the pin covers the modeled edges: list
+order (the order of the linking operation), a self-link, and the `item` accessors.
 **Needs:** oracle run with multi-component linked features.
 **Pin:** `feature_list_iteration_order`.
 
 ### CF-4 — role→units mapping inference
 `role_units` maps the §24.6 role names to `cm`/`rad`/`""` by reading the role names; the
-two roles §24.6 does not pin down (`MidParams`, `Revolutions`) and the unitless-ness of
-the chamfer `Rotate Angle` are inferred.
+two roles §24.6 does not pin down (`MidParams`, `Revolutions`) are inferred. The chamfer
+`Rotate Angle` is modeled with the angle roles (radians), not unitless.
 **Needs:** oracle evaluation of a parameter per role with a unit-carrying expression.
 **Pin:** `role_units_mapping`.
 
@@ -99,7 +104,10 @@ expression text a freshly added feature's parameters carry.
 
 ### CF-13 — rename request execution failure path
 §3.1 settles "a failed execution is code 2" but no execution failure is confirmed for a
-feature rename. The crate models the request as always succeeding.
+feature rename. The crate models the request as always succeeding; the pin attempts the
+nearest failure inducements (a taken name resolves by unique-name replacement, a deleted
+feature and an empty name fail before execution, a direct design is a no-op) and none
+reaches a failed execution.
 **Needs:** oracle run forcing a rename-request failure (if one exists).
 **Pin:** `rename_execution_always_succeeds`.
 

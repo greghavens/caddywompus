@@ -7,39 +7,83 @@
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
     FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
-    ParameterRegistry, ValueInput, role_units, unique_name,
+    ParameterRegistry, ValueInput, clear_last_error, get_last_error, record_feature_error,
+    role_units, unique_name,
 };
 
-/// CF-1: the modeled message shapes (codes settled; exact texts are the capture item).
+/// CF-1: the modeled message shapes (codes settled; exact texts are the capture item),
+/// exercised through the last-error sink.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn last_error_message_shapes() {
+    // The modeled code-2 shape: "InternalValidationError : <cond>".
     let err = FeatureError::InternalValidation("cond");
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
     assert!(err.message().starts_with("InternalValidationError"));
-    let err = FeatureError::BadIndex;
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    let err = FeatureError::Expression("parse error".to_owned());
-    assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    // Code-3 errors.
+    let err3 = FeatureError::BadIndex;
+    assert_eq!(err3.code(), FeatureErrorCode::BadApiCallError);
+    let err_expr = FeatureError::Expression("parse error".to_owned());
+    assert_eq!(err_expr.code(), FeatureErrorCode::ExpressionError);
+    // Through the sink (finding 16): recording stores the message as the description.
+    clear_last_error();
+    record_feature_error(&err);
+    assert_eq!(
+        get_last_error().message(),
+        err.message(),
+        "the description is the message alone"
+    );
+    // The read does not clear: a second read returns the same record.
+    assert_eq!(get_last_error().message(), err.message());
+    // The settled retention rule: a non-3 record after a code-3 record keeps the
+    // code-3 record.
+    record_feature_error(&err3);
+    record_feature_error(&err);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-2: allocation continues past the high-water mark after a deletion (the rule the
-/// fixtures confirm; option-change allocation order beyond them is the open part).
+/// CF-2: a later feature with different options (thin wall) continues the component-wide
+/// high-water mark; the allocation order beyond the confirmed switches is the modeled
+/// choice. The foundation settles options at add time (no in-place option-change path),
+/// so this is the closest fixture to the registered question (finding 16).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn param_allocation_beyond_fixtures() {
-    let mut reg = ParameterRegistry::new();
-    let a = reg.allocate("AlongDistance", "1");
-    let b = reg.allocate("TaperAngle", "0");
-    let c = reg.allocate("HoleDepth", "2");
-    reg.remove(b);
-    let d = reg.allocate("HoleDiameter", "3");
-    assert_eq!(reg.get(a).unwrap().name(), "d1");
-    assert_eq!(reg.get(c).unwrap().name(), "d3");
-    assert_eq!(reg.get(d).unwrap().name(), "d4");
+    let mut c = Component::new();
+    // Plain extrude: the confirmed shape (d1 AlongDistance, d2 TaperAngle).
+    let profile = c.add_profile(circle_geometry());
+    let plain_input = distance_input(&c, profile);
+    let plain = ExtrudeFeatures::add(&mut c, &plain_input).unwrap();
+    let plain_params = c.feature(plain).unwrap().parameters().to_vec();
+    assert_eq!(c.param(plain_params[0]).unwrap().name(), "d1");
+    assert_eq!(c.param(plain_params[1]).unwrap().name(), "d2");
+    // Thin extrude in the same component: Side1WallThickness first (U-EX5), and the
+    // allocation continues the high-water mark (the modeled choice).
+    let thin_profile = c.add_profile(circle_geometry());
+    let mut thin_input = distance_input(&c, thin_profile);
+    thin_input
+        .set_thin_extrude(
+            ThinExtrudeWallLocation::Side1,
+            Some(ValueInput::Real(0.2)),
+            ThinExtrudeWallLocation::Side1,
+            None,
+        )
+        .unwrap();
+    let thin = ExtrudeFeatures::add(&mut c, &thin_input).unwrap();
+    let thin_params = c.feature(thin).unwrap().parameters().to_vec();
+    assert_eq!(thin_params.len(), 3);
+    assert_eq!(c.param(thin_params[0]).unwrap().name(), "d3");
+    assert_eq!(c.param(thin_params[1]).unwrap().name(), "d4");
+    assert_eq!(c.param(thin_params[2]).unwrap().name(), "d5");
+    assert_eq!(
+        c.param(thin_params[0]).unwrap().role(),
+        "Side1WallThickness"
+    );
 }
 
-/// CF-3: linked-feature list iterates in list order.
+/// CF-3: linked-feature list iterates in list order. The foundation models one
+/// component, so the multi-component case the entry registers cannot be exercised here
+/// (finding 16); the self-link and the item accessors are the modeled edges.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn feature_list_iteration_order() {
@@ -49,6 +93,9 @@ fn feature_list_iteration_order() {
     c.link_features(a, vec![b, a]);
     let list = c.feature(a).unwrap().linked_feature_list();
     assert_eq!(list.count(), 2);
+    assert_eq!(list.item(0), Some(b));
+    assert_eq!(list.item(1), Some(a));
+    assert_eq!(list.item(2), None);
     let order: Vec<FeatureId> = list.iter().copied().collect();
     assert_eq!(order, vec![b, a]);
 }
@@ -262,7 +309,9 @@ fn to_entity_side_flag_mapping() {
     );
 }
 
-/// CF-13: the rename request is modeled as always succeeding.
+/// CF-13: the rename request is modeled as always succeeding; the nearest failure
+/// inducements (taken name, deleted feature, empty name) resolve by replacement or fail
+/// before execution (finding 16).
 #[test]
 #[ignore = "needs differential confirmation"]
 fn rename_execution_always_succeeds() {
@@ -272,6 +321,23 @@ fn rename_execution_always_succeeds() {
     assert_eq!(c.name(f).unwrap(), "Whatever");
     assert_eq!(c.undo_log().len(), 1);
     assert_eq!(c.undo_log()[0], "rename Extrude1 to Whatever");
+    // A taken name: the rename-target path replaces it with the unique name; execution
+    // does not fail.
+    let g = c.add_feature(FeatureClass::Hole);
+    assert!(c.rename(g, "Whatever").unwrap());
+    assert_ne!(c.name(g).unwrap(), "Whatever");
+    // The pre-execution gates fail before execution: a deleted feature fails code 2, an
+    // empty name fails code 3.
+    c.delete_me(f).unwrap();
+    let err = c.rename(f, "Late").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let err = c.rename(g, "").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // A direct design: nothing happens, false, no error — no execution, no failure.
+    let mut d = Component::new_direct();
+    let h = d.add_feature(FeatureClass::Extrude);
+    assert!(!d.rename(h, "Nope").unwrap());
+    assert_eq!(d.name(h).unwrap(), "Extrude1");
 }
 
 // ---------------------------------------------------------------------------
