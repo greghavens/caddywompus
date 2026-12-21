@@ -9,12 +9,15 @@
 //! next `create_body` call (the handles share the underlying definition).
 //!
 //! `create_body` (§7.2, round-3 decompiled) builds the topology in definition
-//! order, runs the validity check, and records the problems it finds as
-//! `outcomeInfo` entries: JSON objects with the keys `description`, `entityID`
-//! (a JSON string, `"unknown"` for an untagged entity) and `code` (a JSON
-//! number), in that order, printed without whitespace. The previous
-//! `outcomeInfo` is replaced on every call. Warnings can accompany a valid
-//! body; only a definition without lumps produces no body at all.
+//! order, runs the recorded validation sequences of §16.1a, and records the
+//! problems it finds as `outcomeInfo` entries: JSON objects with the keys
+//! `description`, `entityID` (a JSON string, `"unknown"` for an untagged
+//! entity or the decimal digits of the entity's `associativeID`) and `code`
+//! (a JSON number), in that order, printed without whitespace. The previous
+//! `outcomeInfo` is replaced on every call. Every failed build starts with
+//! the body-identifier entry (code 4, `"body ID"`); only a build with no
+//! entries produces a body — every code this layer can emit is an error code
+//! (the converter's warning codes are never emitted).
 //!
 //! Settled simplifications, each pinned in `UNCERTAIN.md`:
 //! - loop outer/inner classification keeps definition order (the kernel
@@ -77,25 +80,29 @@ fn json_escape(text: &str) -> String {
 }
 
 /// One `outcomeInfo` record (§7.2): `description`, `entityID` and `code` in
-/// that order, no whitespace, `entityID` always the string `"unknown"` (this
-/// layer has no entity ids to report; the converter supplies `unknown` in the
-/// untagged examples).
-fn outcome_json(description: &str, code: u8) -> String {
+/// that order, no whitespace. `entityID` is always a JSON string: the
+/// converter's unknown-ID marker `"unknown"` for an untagged entity, or the
+/// decimal digits of the entity's `associativeID` when it carries one (§16.1a:
+/// face ids 133 appear as `"133"`, never as a JSON number).
+fn outcome_json(description: &str, entity_id: &str, code: u8) -> String {
     format!(
-        "{{\"description\":\"{}\",\"entityID\":\"unknown\",\"code\":{code}}}",
-        json_escape(description)
+        "{{\"description\":\"{}\",\"entityID\":\"{}\",\"code\":{code}}}",
+        json_escape(description),
+        json_escape(entity_id)
     )
 }
 
-/// Maps the outcome codes the validity check can report (§15.2.1). The other
-/// structural problems have no settled outcome code and are not recorded.
-fn outcome_code(err: &cw_topology::TopologyError) -> Option<u8> {
-    use cw_topology::TopologyError as E;
-    match err {
-        E::FaceWithoutLoops { .. } => Some(33),
-        E::LoopWithoutEdges { .. } => Some(43),
-        E::RepeatedEdgeOnFace { .. } => Some(41),
-        _ => None,
+/// The entity-ID string for a definition carrying `associativeID`: an id of
+/// zero or more is tagged and reported as its decimal digits; an id below
+/// zero is the untagged default and reports the unknown marker (§7.2:
+/// `createBody` tags the entities whose data-extension id is present; a
+/// negative id means it was never set — the −1 default is pinned in
+/// `UNCERTAIN.md`).
+fn entity_id_for(associative_id: i32) -> String {
+    if associative_id >= 0 {
+        associative_id.to_string()
+    } else {
+        "unknown".to_string()
     }
 }
 
@@ -790,18 +797,30 @@ impl BRepBodyDefinition {
     }
 
     /// Builds a temporary body from the definition (§7.2), or `None` when the
-    /// converter produced none (a definition without lumps). The previous
-    /// `outcomeInfo` is replaced; warnings can accompany a valid body. The
+    /// converter produces none. The previous `outcomeInfo` is replaced. The
     /// topology is built in definition order: lumps, shells, faces, loops and
     /// co-edges in the order they were added.
+    ///
+    /// The outcome recording follows the recorded sequences of §16.1a: every
+    /// failed build starts with the body-identifier entry (code 4,
+    /// `"body ID"`, entityID `"unknown"`); a definition without lumps stops
+    /// there. A face without loops adds codes 33 and 46, an empty loop code
+    /// 43, and either stops the build before the body import. The import
+    /// phase checks that every referenced edge agrees with its vertex
+    /// definitions at the curve ends (a mismatch adds code 13 on the face)
+    /// and fails with code 40 when there are no faces or any edge is
+    /// inconsistent. Only a build with no entries produces a body; every code
+    /// this layer can emit is an error code, so no entry accompanies a body
+    /// here (the converter's warning codes are never emitted).
     pub fn create_body(&self) -> Option<BRepBody> {
         let mut inner = self.0.borrow_mut();
         inner.outcome_info.clear();
         if inner.lumps.count() == 0 {
-            // Code 3: a body without lumps (§15.2.1).
+            // An empty definition gives no body and one record: the
+            // body-identifier entry, code 4 (§16.1a, either healing flag).
             inner
                 .outcome_info
-                .push(outcome_json("a body without lumps", 3));
+                .push(outcome_json("body ID", "unknown", 4));
             return None;
         }
 
@@ -811,8 +830,11 @@ impl BRepBodyDefinition {
         // edge definition, keyed by the definition object's identity.
         let mut vertices: HashMap<usize, VertexId> = HashMap::new();
         let mut edges: HashMap<usize, EdgeId> = HashMap::new();
-        let mut face_count = 0usize;
+        let mut face_defs: Vec<BRepFaceDefinition> = Vec::new();
+        let mut entries: Vec<String> = Vec::new();
+        let mut abort = false;
 
+        // Phase 1: build the topology and run the face validation pass.
         for lump_index in 0..inner.lumps.count() {
             let Some(lump_def) = inner.lumps.item(lump_index) else {
                 continue;
@@ -834,20 +856,37 @@ impl BRepBodyDefinition {
                     let Some(face_def) = faces.item(face_index) else {
                         continue;
                     };
+                    face_defs.push(face_def.clone());
+                    let loops = face_def.0.borrow().loops.clone();
+                    if loops.count() == 0 {
+                        // A face without loops: codes 33 and 46 (§16.1a
+                        // stage 3). The entity id is the face's
+                        // associativeID when it carries one.
+                        let entity = entity_id_for(face_def.0.borrow().associative_id);
+                        entries.push(outcome_json("face has no loops", &entity, 33));
+                        entries.push(outcome_json("face is unbounded", "unknown", 46));
+                        abort = true;
+                        continue;
+                    }
                     let surface = face_def.0.borrow().surface.clone();
                     let Ok(face_id) = topo.add_face(surface, shell_id) else {
                         continue;
                     };
-                    face_count += 1;
-                    let loops = face_def.0.borrow().loops.clone();
                     for loop_index in 0..loops.count() {
                         let Some(loop_def) = loops.item(loop_index) else {
                             continue;
                         };
+                        let coedges = loop_def.0.borrow().coedges.clone();
+                        if coedges.count() == 0 {
+                            // An empty loop: code 43 (§16.1a stage 4). Loops
+                            // carry no entity id channel: the unknown marker.
+                            entries.push(outcome_json("loop has no edges", "unknown", 43));
+                            abort = true;
+                            continue;
+                        }
                         let Ok(loop_id) = topo.add_loop(face_id) else {
                             continue;
                         };
-                        let coedges = loop_def.0.borrow().coedges.clone();
                         for coedge_index in 0..coedges.count() {
                             let Some(coedge_def) = coedges.item(coedge_index) else {
                                 continue;
@@ -879,21 +918,59 @@ impl BRepBodyDefinition {
             }
         }
 
-        // The converter's error list becomes the outcome info (§7.2). Only the
-        // problems with a settled outcome code are recorded (§15.2.1).
-        for err in cw_topology::validity::check(&topo) {
-            if let Some(code) = outcome_code(&err) {
-                inner
-                    .outcome_info
-                    .push(outcome_json(&err.to_string(), code));
-            }
-        }
-        if face_count == 0 {
-            // Code 35: a body without faces (§15.2.1). The body is still made;
-            // the entry is a warning that accompanies it.
+        if abort {
+            // The validation pass failed: the body import never runs, so no
+            // code-40 entry follows (§16.1a stages 3 and 4).
             inner
                 .outcome_info
-                .push(outcome_json("a body without faces", 35));
+                .push(outcome_json("body ID", "unknown", 4));
+            inner.outcome_info.extend(entries);
+            return None;
+        }
+
+        // Phase 2: the body import. Every edge a loop references must run
+        // along its curve between its vertex definitions (§16.1a stage 5:
+        // vertex X coordinates 0 and 2 with curve endpoints 0 and 1). One
+        // code-13 entry per face with an inconsistent edge; the import then
+        // fails with code 40. A definition without faces fails the import
+        // too (§16.1a stage 2).
+        let mut checked: HashMap<usize, bool> = HashMap::new();
+        let mut edge_error = false;
+        for face_def in &face_defs {
+            let mut face_bad = false;
+            let loops = face_def.0.borrow().loops.clone();
+            for loop_index in 0..loops.count() {
+                let Some(loop_def) = loops.item(loop_index) else {
+                    continue;
+                };
+                let coedges = loop_def.0.borrow().coedges.clone();
+                for coedge_index in 0..coedges.count() {
+                    let Some(coedge_def) = coedges.item(coedge_index) else {
+                        continue;
+                    };
+                    let edge = coedge_def.0.borrow().edge.clone();
+                    let key = Rc::as_ptr(&edge.0) as usize;
+                    let consistent = *checked
+                        .entry(key)
+                        .or_insert_with(|| edge_data_is_consistent(&edge));
+                    if !consistent {
+                        face_bad = true;
+                    }
+                }
+            }
+            if face_bad {
+                let entity = entity_id_for(face_def.0.borrow().associative_id);
+                entries.push(outcome_json("error in face data", &entity, 13));
+                edge_error = true;
+            }
+        }
+        if face_defs.is_empty() || edge_error {
+            inner
+                .outcome_info
+                .push(outcome_json("body ID", "unknown", 4));
+            entries.push(outcome_json("failed to import body", "unknown", 40));
+            inner.outcome_info.extend(entries);
+            return None;
         }
 
         // The extent is sampled from the vertices (curved geometry is not
@@ -901,6 +978,33 @@ impl BRepBodyDefinition {
         let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
         let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
         Some(BRepBody::from_topology(topo, extent))
+    }
+}
+
+/// Whether an edge definition's curve runs between its vertex definitions
+/// (§16.1a: an edge whose vertices sit at X coordinates 0 and 2 while its
+/// curve ends at 0 and 1 is inconsistent). The curve is evaluated at both
+/// ends of its parameter range and compared with the vertex positions under
+/// the point tolerance (the converter's own tolerance is not settled; the
+/// choice is pinned in `UNCERTAIN.md`).
+fn edge_data_is_consistent(edge: &BRepEdgeDefinition) -> bool {
+    use cw_math::eval::CurveEvaluator;
+    let (curve, start, end) = {
+        let inner = edge.0.borrow();
+        (
+            inner.curve.clone(),
+            inner.start.0.borrow().position,
+            inner.end.0.borrow().position,
+        )
+    };
+    let range = curve.parameter_range();
+    let start_point = curve.evaluate(range.start, 0).map(|d| d.point);
+    let end_point = curve.evaluate(range.end, 0).map(|d| d.point);
+    match (start_point, end_point) {
+        (Ok(sp), Ok(ep)) => {
+            crate::conventions::points_equal(start, sp) && crate::conventions::points_equal(end, ep)
+        }
+        _ => false,
     }
 }
 
@@ -1058,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_info_for_empty_definition_is_code_3_json() {
+    fn outcome_info_for_empty_definition_is_code_4_json() {
         let def = BRepBodyDefinition::create();
         assert!(def.create_body().is_none());
         let info = def.outcome_info();
@@ -1066,7 +1170,84 @@ mod tests {
         // Keys in order, entityID a JSON string, code a JSON number, no whitespace.
         assert_eq!(
             info[0],
-            r#"{"description":"a body without lumps","entityID":"unknown","code":3}"#
+            r#"{"description":"body ID","entityID":"unknown","code":4}"#
+        );
+    }
+
+    /// The recorded builder failure sequences of §16.1a, compared byte for
+    /// byte: empty, then +lump+shell, +XY face with associativeID 133,
+    /// +empty loop, +one non-opposed edge whose vertices sit at X coordinates
+    /// 0 and 2 while its curve ends at X 0 and 1. Each fresh build returns no
+    /// body; codes 33 and 13 carry the face's associativeID as entityID, all
+    /// other entries use the unknown marker.
+    #[test]
+    fn recorded_builder_failure_sequences() {
+        let def = BRepBodyDefinition::create();
+
+        // Stage 1: empty definition.
+        assert!(def.create_body().is_none());
+        assert_eq!(
+            def.outcome_info(),
+            vec![r#"{"description":"body ID","entityID":"unknown","code":4}"#]
+        );
+
+        // Stage 2: a lump and an empty shell.
+        let lump = def.lump_definitions().add();
+        let shell = lump.shell_definitions().add();
+        assert!(def.create_body().is_none());
+        assert_eq!(
+            def.outcome_info(),
+            vec![
+                r#"{"description":"body ID","entityID":"unknown","code":4}"#,
+                r#"{"description":"failed to import body","entityID":"unknown","code":40}"#,
+            ]
+        );
+
+        // Stage 3: an XY planar face with associativeID 133.
+        let face = shell.face_definitions().add(unit_plane(), false);
+        assert!(face.set_associative_id(133));
+        assert!(def.create_body().is_none());
+        assert_eq!(
+            def.outcome_info(),
+            vec![
+                r#"{"description":"body ID","entityID":"unknown","code":4}"#,
+                r#"{"description":"face has no loops","entityID":"133","code":33}"#,
+                r#"{"description":"face is unbounded","entityID":"unknown","code":46}"#,
+            ]
+        );
+
+        // Stage 4: an empty loop on the face.
+        let loop_def = face.loop_definitions().add();
+        assert!(def.create_body().is_none());
+        assert_eq!(
+            def.outcome_info(),
+            vec![
+                r#"{"description":"body ID","entityID":"unknown","code":4}"#,
+                r#"{"description":"loop has no edges","entityID":"unknown","code":43}"#,
+            ]
+        );
+
+        // Stage 5: one non-opposed edge whose vertices sit at X coordinates 0
+        // and 2 while its curve ends at X 0 and 1. The mismatched edge is
+        // accepted at creation (§7.2) and fails the build here.
+        let v0 = def.create_vertex_definition(Point3::new(0.0, 0.0, 0.0));
+        let v2 = def.create_vertex_definition(Point3::new(2.0, 0.0, 0.0));
+        let edge = def
+            .create_edge_definition_by_curve(
+                v0,
+                v2,
+                line(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
+            )
+            .expect("the mismatched edge is accepted at creation (§7.2)");
+        loop_def.b_rep_co_edge_definitions().add(edge, false);
+        assert!(def.create_body().is_none());
+        assert_eq!(
+            def.outcome_info(),
+            vec![
+                r#"{"description":"body ID","entityID":"unknown","code":4}"#,
+                r#"{"description":"error in face data","entityID":"133","code":13}"#,
+                r#"{"description":"failed to import body","entityID":"unknown","code":40}"#,
+            ]
         );
     }
 
@@ -1080,21 +1261,6 @@ mod tests {
         assert!(def.outcome_info().is_empty());
         assert!(def.create_body().is_some());
         assert!(def.outcome_info().is_empty());
-    }
-
-    #[test]
-    fn warnings_accompany_a_valid_body() {
-        // A face without loops: code 33 entry, but the body is still produced.
-        let def = BRepBodyDefinition::create();
-        let lump = def.lump_definitions().add();
-        let shell = lump.shell_definitions().add();
-        let _face = shell.face_definitions().add(unit_plane(), false);
-        let body = def.create_body().expect("body still produced");
-        assert_eq!(body.faces().len(), 1);
-        let info = def.outcome_info();
-        assert_eq!(info.len(), 1);
-        assert!(info[0].contains(r#""code":33"#));
-        assert!(info[0].starts_with(r#"{"description":"#));
     }
 
     #[test]
