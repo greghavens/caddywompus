@@ -1,0 +1,16 @@
+[package]
+name = "cw-sheetmetal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cw-features = { path = "../cw-features" }
+cw-brep = { path = "../cw-brep" }
+cw-topology = { path = "../cw-topology" }
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
+cw-units = { path = "../cw-units" }
+cw-expr = { path = "../cw-expr" }
+
+[lints]
+workspace = true
