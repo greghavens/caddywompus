@@ -94,3 +94,12 @@ The `terminate` command runs the Windows `wmic` tool on the `process` alias, fil
 actions. Not pinned: the exit code when the asset-library-manager initialisation fails on the
 in-process branch, and the handling of state-action failures other than unload. The port
 returns 1 for the former and logs the latter; both are best guesses.
+
+## U-AL-32 — empty-sample member list and fourth stream (§7.4)
+
+No `.adsklib` samples exist under the observed tree (the three files of the §7.4 table live
+elsewhere), so the exact member list of the empty `Favorites.adsklib` sample (13 members) is
+unreproduced: `adsklib::reference_layout` builds the canonical shape from the spec text, which
+yields 12 explicit members plus the automatically written parent folders. Whether the fourth
+stream named beside the three property/table-of-contents streams is `AssetLibVersion` or
+something else is also unpinned. Synthetic tests only.

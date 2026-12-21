@@ -13,6 +13,7 @@
 //! assert_eq!(hash, cw_materials::checksum::checksum(b"some stored segment bytes"));
 //! ```
 
+pub mod adsklib;
 pub mod atom;
 pub mod checksum;
 pub mod document;
