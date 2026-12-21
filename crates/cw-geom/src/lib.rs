@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod conic;
+mod conic_eval;
 pub mod conventions;
 pub mod curve2d;
 pub mod curve3d;
@@ -11,7 +12,7 @@ mod segment;
 pub mod types;
 mod util;
 
-pub use curve2d::Line2D;
+pub use curve2d::{Arc2D, Circle2D, Ellipse2D, EllipticalArc2D, Line2D};
 pub use curve3d::{InfiniteLine3D, Line3D};
 pub use error::{ErrorCode, GeomError};
 pub use types::{Curve2DType, Curve3DType, SurfaceType};
