@@ -149,11 +149,17 @@ code. What the worker does on divergent schemas (tracing `cmenginebuilder.exe` a
 0x14004d790 / 0x140050640) is unconfirmed.
 Pin: `worker_exit_code_never_changes_migrator_exit`.
 
-## U-AL-32 — empty-sample member list and fourth stream (§7.4)
+## U-AL-32 — empty-sample member list and fourth stream (§7.4) — RESOLVED
 
-No `.adsklib` samples exist under the observed tree (the three files of the §7.4 table live
-elsewhere), so the exact member list of the empty `Favorites.adsklib` sample (13 members) is
-unreproduced: `adsklib::reference_layout` builds the canonical shape from the spec text, which
-yields 12 explicit members plus the automatically written parent folders. Whether the fourth
-stream named beside the three property/table-of-contents streams is `AssetLibVersion` or
-something else is also unpinned. Synthetic tests only.
+Resolved 2026-12-21 by direct listing of the three installed material-library files: the
+empty `Favorites.adsklib` has exactly 13 members (four top-level XML members including a
+top-level `core.xml`; `core.xml` and `cnx.xml` in the GUID directory; `Schemas/core.xml`;
+and six AssetData members: `core.xml`, `cnx.xml`, the version member, the two property
+streams and the table of contents). Every member is deflated and there are zero directory
+entries — the folders exist only implicitly through the member names.
+`adsklib::reference_layout` now reproduces this shape exactly, and its tests pin the member
+names, the ZIP methods and the 104-byte version file. The fourth entry named in the version
+member is `AssetLibVersion` (version 1.0), and no observed container carries a stream for
+it: the three `.bin` streams correspond to the other three entries. The version member is
+`StreamVersionTable` in the Additive and Favorites files and `StreamVersionTable.inf` in
+the Nonlinear Material Library; it lives under `<GUID>/AssetData/` in all three.

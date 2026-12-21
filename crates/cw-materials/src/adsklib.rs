@@ -15,8 +15,9 @@
 //! four little-endian words (136, `0xffffffff`, `0xffffffff`, 0).
 //!
 //! Extra members and opaque data are kept verbatim on a round trip; the per-record encoding
-//! of the streams remains U-AL-1, and the identity of the fourth version stream remains
-//! U-AL-32.
+//! of the streams remains U-AL-1. The version member lists four entries —
+//! `AssetTableOfContents`, the two property streams and `AssetLibVersion` — but no observed
+//! container carries a stream for the fourth: `AssetLibVersion` has no member.
 
 use crate::error::{MaterialsError, Result};
 use cw_zip::format::Method;
@@ -40,9 +41,10 @@ pub mod names {
     /// `AssetTableOfContents.bin` (version 5.1 or 3.1, per file).
     pub const ASSET_TABLE_OF_CONTENTS: &str = "AssetTableOfContents.bin";
     /// `StreamVersionTable`: the version member of Additive.adsklib and the empty
-    /// Favorites.adsklib sample.
+    /// Favorites.adsklib sample; lives under `<GUID>/AssetData/`.
     pub const VERSION_TABLE: &str = "StreamVersionTable";
-    /// `StreamVersionTable.inf`: the version member of Nonlinear Material Library.adsklib.
+    /// `StreamVersionTable.inf`: the version member of Nonlinear Material Library.adsklib;
+    /// lives under `<GUID>/AssetData/`.
     pub const VERSION_TABLE_INF: &str = "StreamVersionTable.inf";
 }
 
@@ -157,10 +159,20 @@ impl AdskLib {
             .map(|m| m.data.as_slice())
     }
 
-    /// The version member (`StreamVersionTable` or `StreamVersionTable.inf`, §7.4).
+    /// The version member (§7.4): the member whose name leaf is `StreamVersionTable` or
+    /// `StreamVersionTable.inf`. In every observed file it sits under `<GUID>/AssetData/`,
+    /// so the lookup matches the name leaf rather than the whole path.
     pub fn version_file(&self) -> Option<&[u8]> {
-        self.member(names::VERSION_TABLE)
-            .or_else(|| self.member(names::VERSION_TABLE_INF))
+        self.members
+            .iter()
+            .find(|m| {
+                let leaf = m
+                    .name
+                    .rsplit_once('/')
+                    .map_or(m.name.as_str(), |(_, leaf)| leaf);
+                leaf == names::VERSION_TABLE || leaf == names::VERSION_TABLE_INF
+            })
+            .map(|m| m.data.as_slice())
     }
 
     /// The decoded version entries, when a version member is present.
@@ -188,22 +200,26 @@ pub fn empty_property_stream() -> [u8; 16] {
 }
 
 /// Build the canonical §7.4 layout for a GUID directory and an
-/// `AssetTableOfContents` version: the three top-level XML members, the GUID directory with
-/// `core.xml`, `cnx.xml`, `Schemas/` and `AssetData/`, AssetData's own `core.xml` and
-/// `cnx.xml`, the three streams (both property streams empty, the table of contents empty)
-/// and the version member with the four documented entries. Placeholder XML stands in for
-/// the recorded content (none was captured); the streams are empty, so this is the shape of
-/// the empty Favorites sample apart from the member-count question of U-AL-32.
+/// `AssetTableOfContents` version. This is the exact member set of the empty
+/// `Favorites.adsklib` sample (13 members, all deflated, no directory entries — the folders
+/// exist only implicitly through the member names): the four top-level XML members, the GUID
+/// directory with `core.xml` and `cnx.xml`, `Schemas/core.xml`, and the AssetData directory
+/// with its own `core.xml`, `cnx.xml`, the version member, the two (empty) property streams
+/// and the (empty) table of contents. The version member content matches the observed
+/// 104-byte form: `AssetTableOfContents` first, a comma after each of the first three lines,
+/// LF endings, trailing newline. The loaded libraries add `Schemas/*Schema.xml` members (and
+/// `Resources/` trees) beside this core; placeholder XML stands in for the recorded content
+/// (none was captured).
 #[must_use]
 pub fn reference_layout(guid: &str, toc_version: &str) -> AdskLib {
     let placeholder = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
     let version_file = format!(
-        "DefinitionIteratorProperties:{property},\nInstanceProperties:{property},\nAssetTableOfContents:{toc},\nAssetLibVersion:{lib}",
+        "AssetTableOfContents:{toc},\nDefinitionIteratorProperties:{property},\nInstanceProperties:{property},\nAssetLibVersion:{lib}\n",
         property = PROPERTY_STREAM_VERSION,
         toc = toc_version,
         lib = ASSET_LIB_VERSION,
     );
-    let mut members = vec![
+    let members = vec![
         Member {
             name: names::CONTENT_TYPES.to_string(),
             data: placeholder.to_vec(),
@@ -217,11 +233,19 @@ pub fn reference_layout(guid: &str, toc_version: &str) -> AdskLib {
             data: placeholder.to_vec(),
         },
         Member {
-            name: format!("{guid}/{}", names::CORE),
+            name: names::CORE.to_string(),
             data: placeholder.to_vec(),
         },
         Member {
             name: format!("{guid}/{}", names::CNX),
+            data: placeholder.to_vec(),
+        },
+        Member {
+            name: format!("{guid}/{}", names::CORE),
+            data: placeholder.to_vec(),
+        },
+        Member {
+            name: format!("{guid}/Schemas/{}", names::CORE),
             data: placeholder.to_vec(),
         },
         Member {
@@ -231,6 +255,10 @@ pub fn reference_layout(guid: &str, toc_version: &str) -> AdskLib {
         Member {
             name: format!("{guid}/AssetData/{}", names::CNX),
             data: placeholder.to_vec(),
+        },
+        Member {
+            name: format!("{guid}/AssetData/{}", names::VERSION_TABLE),
+            data: version_file.into_bytes(),
         },
         Member {
             name: format!("{guid}/AssetData/{}", names::DEFINITION_ITERATOR_PROPERTIES),
@@ -244,18 +272,7 @@ pub fn reference_layout(guid: &str, toc_version: &str) -> AdskLib {
             name: format!("{guid}/AssetData/{}", names::ASSET_TABLE_OF_CONTENTS),
             data: Vec::new(),
         },
-        Member {
-            name: names::VERSION_TABLE.to_string(),
-            data: version_file.into_bytes(),
-        },
     ];
-    // The Schemas/ folder is a directory member; the writer recreates folders from the
-    // member names, but an empty folder needs a member of its own to survive the round
-    // trip, so record it explicitly.
-    members.push(Member {
-        name: format!("{guid}/Schemas/"),
-        data: Vec::new(),
-    });
     AdskLib { members }
 }
 
@@ -274,20 +291,42 @@ mod tests {
     }
 
     #[test]
-    fn reference_layout_has_the_documented_members() {
-        let lib = reference_layout("abc-guid", "5.1");
-        assert!(lib.member(names::CONTENT_TYPES).is_some());
-        assert!(lib.member(names::DESIGN_PACKAGE).is_some());
-        assert!(lib.member(names::CNX).is_some());
-        assert!(lib.member("abc-guid/core.xml").is_some());
-        assert!(lib.member("abc-guid/cnx.xml").is_some());
-        assert!(lib.member("abc-guid/AssetData/core.xml").is_some());
-        assert!(lib.member("abc-guid/AssetData/cnx.xml").is_some());
+    fn reference_layout_is_the_observed_empty_sample_shape() {
+        let lib = reference_layout("abc-guid", "3.1");
+        // The 13 members of the empty Favorites.adsklib sample, in the layout's order.
+        let expected: &[&str] = &[
+            "[Content_Types].xml",
+            "autodesk-design-package.xml",
+            "cnx.xml",
+            "core.xml",
+            "abc-guid/cnx.xml",
+            "abc-guid/core.xml",
+            "abc-guid/Schemas/core.xml",
+            "abc-guid/AssetData/core.xml",
+            "abc-guid/AssetData/cnx.xml",
+            "abc-guid/AssetData/StreamVersionTable",
+            "abc-guid/AssetData/DefinitionIteratorProperties.bin",
+            "abc-guid/AssetData/InstanceProperties.bin",
+            "abc-guid/AssetData/AssetTableOfContents.bin",
+        ];
+        let names: Vec<&str> = lib.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, expected);
+        // No directory entries: the folders exist only implicitly through the member names.
+        assert!(lib.members.iter().all(|m| !m.name.ends_with('/')));
+        // The two property streams are the 16-byte empty streams; the table of contents is
+        // empty, exactly as in the sample.
         assert_eq!(
             lib.member("abc-guid/AssetData/DefinitionIteratorProperties.bin"),
             Some(empty_property_stream().as_slice())
         );
-        assert!(lib.member("abc-guid/Schemas/").is_some());
+        assert_eq!(
+            lib.member("abc-guid/AssetData/InstanceProperties.bin"),
+            Some(empty_property_stream().as_slice())
+        );
+        assert_eq!(
+            lib.member("abc-guid/AssetData/AssetTableOfContents.bin"),
+            Some(&[][..])
+        );
         assert!(lib.versions().is_ok());
     }
 
@@ -296,22 +335,32 @@ mod tests {
         let lib = reference_layout("g", "3.1");
         let entries = lib.versions().unwrap();
         assert_eq!(entries.len(), 4);
-        assert_eq!(entries[0].name, "DefinitionIteratorProperties");
-        assert_eq!(entries[0].version, "3.2");
-        assert_eq!(entries[1].name, "InstanceProperties");
+        assert_eq!(entries[0].name, "AssetTableOfContents");
+        assert_eq!(entries[0].version, "3.1");
+        assert_eq!(entries[1].name, "DefinitionIteratorProperties");
         assert_eq!(entries[1].version, "3.2");
-        assert_eq!(entries[2].name, "AssetTableOfContents");
-        assert_eq!(entries[2].version, "3.1");
+        assert_eq!(entries[2].name, "InstanceProperties");
+        assert_eq!(entries[2].version, "3.2");
         assert_eq!(entries[3].name, "AssetLibVersion");
         assert_eq!(entries[3].version, "1.0");
-        // The raw file carries the comma after each of the first three lines.
+        // The raw file matches the observed 104-byte form: AssetTableOfContents first, a
+        // comma after each of the first three lines, LF endings, trailing newline.
         let raw = lib.version_file().unwrap();
-        let text = std::str::from_utf8(raw).unwrap();
-        for (i, line) in text.lines().enumerate() {
-            if i < 3 {
-                assert!(line.ends_with(','), "line {i} carries the comma");
-            }
-        }
+        assert_eq!(raw.len(), 104);
+        assert_eq!(
+            std::str::from_utf8(raw).unwrap(),
+            "AssetTableOfContents:3.1,\nDefinitionIteratorProperties:3.2,\nInstanceProperties:3.2,\nAssetLibVersion:1.0\n"
+        );
+        // The member sits under AssetData in every observed file; the lookup matches the
+        // name leaf, including the `.inf` spelling of the Nonlinear library.
+        let mut lib = reference_layout("g", "3.1");
+        let idx = lib
+            .members
+            .iter()
+            .position(|m| m.name == "g/AssetData/StreamVersionTable")
+            .unwrap();
+        lib.members[idx].name = "g/AssetData/StreamVersionTable.inf".to_string();
+        assert!(lib.version_file().is_some(), "the .inf leaf is found too");
     }
 
     #[test]
@@ -340,30 +389,19 @@ mod tests {
     fn written_members_are_deflated() {
         let lib = reference_layout("g", "5.1");
         let bytes = lib.write().unwrap();
-        // Scan local file headers for the compression method (8 = deflated); directory
-        // members are allowed to be stored.
-        let mut deflated = 0;
-        let mut stored_files = 0;
-        let mut pos = 0;
-        while let Some(i) = bytes[pos..].windows(4).position(|w| w == b"PK\x03\x04") {
-            let start = pos + i;
-            let method = u16::from_le_bytes([bytes[start + 8], bytes[start + 9]]);
-            let name_len = u16::from_le_bytes([bytes[start + 26], bytes[start + 27]]) as usize;
-            let name = &bytes[start + 30..start + 30 + name_len];
-            if name.ends_with(b"/") {
-                // Directory entry: method not checked.
-            } else if method == 8 {
-                deflated += 1;
-            } else if method == 0 {
-                stored_files += 1;
-            }
-            pos = start + 4;
+        // Inspect the written ZIP through cw-zip's reader: every member is deflated and
+        // there are no directory entries, exactly as in the observed files.
+        let archive = ZipArchive::new(&bytes).expect("written archive re-parses");
+        assert_eq!(archive.len(), lib.members.len(), "member count");
+        for entry in archive.entries() {
+            assert!(!entry.is_dir(), "no directory entries in the written file");
+            assert_eq!(
+                entry.method(),
+                Some(Method::Deflated),
+                "{:?} is deflated",
+                entry.name()
+            );
         }
-        assert!(deflated >= 8, "the XML and stream members are deflated");
-        // Only the empty Schemas/ folder and the empty table of contents may be stored;
-        // both are empty or directory members, so no file member larger than four bytes
-        // is stored.
-        assert_eq!(stored_files, 0, "no oversized member is stored");
     }
 
     #[test]
