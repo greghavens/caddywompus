@@ -201,11 +201,12 @@ impl Ast {
     /// it serves dependency extraction before the parameters exist.
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
         let mut out: Vec<(u32, &str)> = Vec::new();
         for (i, n) in self.nodes.iter().enumerate() {
             if n.kind == NodeKind::Name {
                 let t = self.text(i as NodeId);
-                if !out.iter().any(|(_, s)| *s == t) {
+                if seen.insert(t) {
                     out.push((n.start, t));
                 }
             }

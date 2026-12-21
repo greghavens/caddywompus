@@ -410,3 +410,20 @@ fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
         27.0,
     );
 }
+
+#[test]
+fn many_distinct_names_compile_in_linear_time() {
+    // 20000 distinct parameters in one `max`: names, references and dependencies are
+    // collected without quadratic de-duplication.
+    let mut t = ParameterTable::new(mm());
+    let n = 20_000;
+    for i in 0..n {
+        t.add(&format!("p{i}"), &format!("{i}"), "mm", "").unwrap();
+    }
+    let args: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+    let text = format!("max({})", args.join(";"));
+    assert_eq!(parse(&text).unwrap().names().len(), n);
+    let id = t.add("m", &text, "mm", "").unwrap();
+    assert_eq!(t.get(id).unwrap().dependencies().len(), n);
+    close(t.value(id).unwrap(), (n - 1) as f64 / 10.0);
+}

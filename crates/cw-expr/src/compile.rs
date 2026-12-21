@@ -334,6 +334,8 @@ struct Compiler<'a, R: VariableResolver + ?Sized> {
     opts: &'a CompileOptions<'a>,
     resolver: &'a R,
     variables: Vec<VariableRef>,
+    /// Ids in `variables`, for de-duplication in constant time.
+    seen_variables: std::collections::HashSet<u32>,
     known_values: Vec<(u32, f64)>,
     has_text: bool,
     has_random: bool,
@@ -556,16 +558,14 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 ));
             }
             self.ann[id as usize].var = Some(v.id);
-            if !self.variables.iter().any(|r| r.id == v.id) {
+            if self.seen_variables.insert(v.id) {
                 self.variables.push(VariableRef {
                     id: v.id,
                     name: name.into(),
                 });
-            }
-            if let Some(val) = v.value
-                && !self.known_values.iter().any(|(i, _)| *i == v.id)
-            {
-                self.known_values.push((v.id, val));
+                if let Some(val) = v.value {
+                    self.known_values.push((v.id, val));
+                }
             }
             return Ok(match v.kind {
                 VariableKind::Number(unit) => Ty::Num { unit, bare: false },
@@ -1198,6 +1198,7 @@ impl Expression {
             opts,
             resolver,
             variables: Vec::new(),
+            seen_variables: std::collections::HashSet::new(),
             known_values: Vec::new(),
             has_text: false,
             has_random: false,

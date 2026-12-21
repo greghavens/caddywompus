@@ -883,6 +883,7 @@ impl ParameterTable {
     fn references_in(&self, id: ParamId, text: &str) -> Result<Vec<ParamId>, ExprError> {
         let ast = parse(text)?;
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (i, node) in ast.nodes().iter().enumerate() {
             if node.kind != NodeKind::Name {
                 continue;
@@ -896,7 +897,7 @@ impl ParameterTable {
                         name,
                     ));
                 }
-                if !out.contains(&r) {
+                if seen.insert(r) {
                     out.push(r);
                 }
             }
