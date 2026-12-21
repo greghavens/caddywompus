@@ -4,7 +4,7 @@
 //! program is produced once by the compiler and evaluated any number of times without heap
 //! allocation.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::error::ErrorKind;
 use crate::policy;
@@ -182,16 +182,36 @@ pub(crate) fn apply_binary(op: Op, a: f64, b: f64) -> f64 {
     }
 }
 
-static RANDOM_STATE: AtomicU64 = AtomicU64::new(0x853C_49E6_748F_EA9B);
+static RANDOM_STATE: AtomicU64 = AtomicU64::new(0);
+static RANDOM_SEEDED: AtomicBool = AtomicBool::new(false);
 
 /// Seeds the generator behind `random()`. `random` is non-deterministic in Fusion and is
-/// excluded from differential tests; the seed exists for reproducible local tests.
+/// excluded from differential tests; without a seed every process draws a different sequence,
+/// and the seed exists for reproducible local tests.
 pub fn set_random_seed(seed: u64) {
+    RANDOM_SEEDED.store(true, Ordering::Relaxed);
     RANDOM_STATE.store(seed, Ordering::Relaxed);
+}
+
+/// Seeds the generator from the process's random hash keys and the clock, once, unless
+/// [`set_random_seed`] was called.
+fn ensure_seeded() {
+    if RANDOM_SEEDED.load(Ordering::Relaxed) {
+        return;
+    }
+    use std::hash::BuildHasher as _;
+    let seed = std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now());
+    if RANDOM_SEEDED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        RANDOM_STATE.store(seed, Ordering::Relaxed);
+    }
 }
 
 /// The next uniform value in `[0, 1)` (SplitMix64).
 pub(crate) fn next_random() -> f64 {
+    ensure_seeded();
     let s = RANDOM_STATE
         .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
         .wrapping_add(0x9E37_79B9_7F4A_7C15);

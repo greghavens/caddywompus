@@ -142,10 +142,28 @@ fn random_is_in_unit_interval() {
     set_random_seed(42);
     let e = compile_any("random()");
     assert!(e.uses_random());
-    for _ in 0..1000 {
-        let v = e.evaluate(&NoVariables).unwrap();
-        assert!((0.0..1.0).contains(&v));
+    let draws: Vec<f64> = (0..10_000)
+        .map(|_| e.evaluate(&NoVariables).unwrap())
+        .collect();
+    assert!(draws.iter().all(|v| (0.0..1.0).contains(v)));
+    // Spread over the interval, not a constant: every tenth of it is hit about equally.
+    let mut buckets = [0usize; 10];
+    for v in &draws {
+        buckets[(v * 10.0) as usize] += 1;
     }
+    assert!(buckets.iter().all(|&n| (800..1200).contains(&n)), "{buckets:?}");
+    let mean = draws.iter().sum::<f64>() / draws.len() as f64;
+    assert!((mean - 0.5).abs() < 0.02, "{mean}");
+    let mut sorted = draws.clone();
+    sorted.sort_by(f64::total_cmp);
+    sorted.dedup();
+    assert_eq!(sorted.len(), draws.len());
+    // A seed makes the sequence reproducible (no other test of this binary draws numbers).
+    set_random_seed(42);
+    let again: Vec<f64> = (0..10_000)
+        .map(|_| e.evaluate(&NoVariables).unwrap())
+        .collect();
+    assert_eq!(again, draws);
     assert!(!compile_any("1 + 2").uses_random());
 }
 
