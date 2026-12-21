@@ -187,3 +187,51 @@ fn formatted_value() {
         .unwrap();
     assert_eq!(s, "2.000 in");
 }
+
+#[test]
+fn curly_brace_inch_marks() {
+    let expr = |s: &str| TextPart::Expression(s.to_owned());
+    let lit = |s: &str| TextPart::Literal(s.to_owned());
+    // `"` right after a number (blanks allowed) is the inch mark and does not start text.
+    assert_eq!(
+        split_curly_braces("w {5\"} h").unwrap(),
+        vec![lit("w "), expr("5\""), lit(" h")]
+    );
+    assert_eq!(split_curly_braces("{2 \"}").unwrap(), vec![expr("2 \"")]);
+    assert_eq!(split_curly_braces("{.5\"}").unwrap(), vec![expr(".5\"")]);
+    assert_eq!(
+        split_curly_braces("{1e-3\" + 1e2\"}").unwrap(),
+        vec![expr("1e-3\" + 1e2\"")]
+    );
+    // After a name, a unit or quoted text, `"` starts text, whose braces are literal.
+    assert_eq!(
+        split_curly_braces("{'5' + \"}\"}").unwrap(),
+        vec![expr("'5' + \"}\"")]
+    );
+    assert_eq!(
+        split_curly_braces("{1mm + \"}\"}").unwrap(),
+        vec![expr("1mm + \"}\"")]
+    );
+    assert_eq!(
+        split_curly_braces("{x1\"}").unwrap_err().kind,
+        ErrorKind::AbruptTermination
+    );
+    // Many quoted fragments split in linear time.
+    let long = format!("{{{}'x'}}", "\"x\" + ".repeat(50_000));
+    assert_eq!(split_curly_braces(&long).unwrap().len(), 1);
+}
+
+#[test]
+fn curly_brace_error_positions_point_into_the_text() {
+    let ev = |s: &str| {
+        evaluate_curly_braces(s, &mm(), &NoVariables, &DisplaySettings::default()).unwrap_err()
+    };
+    let e = ev("° {µm}");
+    assert_eq!((e.kind, e.position), (ErrorKind::InvalidVariable, 3));
+    let e = ev("x {  foo }");
+    assert_eq!((e.kind, e.position), (ErrorKind::InvalidVariable, 5));
+    let e = ev("ab {1 +}");
+    assert_eq!((e.kind, e.position), (ErrorKind::IncompleteExpression, 7));
+    let e = ev("{1} and {2 mm + 1 kg}");
+    assert_eq!((e.kind, e.position), (ErrorKind::UnitsDontEval, 16));
+}

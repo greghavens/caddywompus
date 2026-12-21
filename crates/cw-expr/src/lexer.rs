@@ -106,7 +106,7 @@ fn scan_text(rest: &str, quote: char) -> Option<(String, usize)> {
 }
 
 /// Length of a number literal at the start of `s` (which starts with a digit or `.digit`).
-fn scan_number(s: &str) -> usize {
+pub(crate) fn scan_number(s: &str) -> usize {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() && b[i].is_ascii_digit() {
