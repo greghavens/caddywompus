@@ -283,6 +283,17 @@ impl VcssSystem {
         if !matches!(c, Constraint2D::DistPtLn { .. }) && !c.pair_operands_present() {
             return Err(VcssError::InvalidHandle);
         }
+        // P-F6: the optional metadata indices are validated too. A DistPtLn stores its
+        // geom pair as metadata nothing evaluates, so it may legitimately carry `None` —
+        // but a PRESENT index outside the body range is invalid state: it would flow into
+        // the handle metadata and only fail much later (or silently, if a future path
+        // starts consuming it). Fail closed at insertion like every other index.
+        if let Constraint2D::DistPtLn { geom, .. } = &c {
+            let in_range = |i: Option<usize>| i.is_none_or(|i| i < n);
+            if !in_range(geom.geom1) || !in_range(geom.geom2) {
+                return Err(VcssError::InvalidHandle);
+            }
+        }
         let id = self.next_handle;
         self.next_handle += 1;
         let g = c.geom();
@@ -2833,7 +2844,42 @@ mod tests {
             })
             .is_ok()
         );
-        assert_eq!(s.constraints.len(), 2);
+        // P-F6: the OPTIONAL metadata indices are validated too — a DistPtLn whose
+        // stored (unevaluated) geom pair carries an out-of-range index is rejected,
+        // while a present IN-RANGE metadata index is accepted.
+        let out_of_range_metadata = s
+            .add_constraint(Constraint2D::DistPtLn {
+                geom: GeomPair {
+                    geom1: Some(7),
+                    geom2: None,
+                },
+                point: Local::pt(0.0, 0.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 1.0,
+            })
+            .unwrap_err();
+        assert!(matches!(out_of_range_metadata, VcssError::InvalidHandle));
+        assert!(
+            s.add_constraint(Constraint2D::DistPtLn {
+                geom: GeomPair {
+                    geom1: Some(1),
+                    geom2: Some(0),
+                },
+                point: Local::pt(0.0, 0.0),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 0.0),
+                line2_body: 1,
+                value: 1.0,
+            })
+            .is_ok()
+        );
+        assert_eq!(s.constraints.len(), 3);
     }
 
     #[test]
