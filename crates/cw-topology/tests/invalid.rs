@@ -782,6 +782,40 @@ fn closed_circle_edge_is_accepted() {
 }
 
 #[test]
+fn non_finite_vertex_fails_endpoint_agreement() {
+    // a finite line with a NaN vertex: NaN > tol_sq is false, so the old
+    // distance comparison passed vacuously. The agreement check must reject
+    // non-finite data instead of failing open.
+    let mut topo = Topology::new();
+    let v0 = topo.add_vertex(p3(f64::NAN, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let e = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn closed_curve_with_distinct_end_ids_is_rejected() {
+    // a closed curve carries ONE shared vertex at both ends: two distinct
+    // ids at the same correct point satisfy the distance checks but do not
+    // establish closure, so the edge fails outcome code 37.
+    let mut topo = Topology::new();
+    let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0)); // coincident, distinct id
+    let e = topo.add_edge(unit_circle(), v0, v1).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn open_edge_claiming_closure_is_rejected() {
     // start == end with an open curve: a collapsed-pole claim. The agreement
     // check skips degenerate edges (their curve is a stand-in), so the

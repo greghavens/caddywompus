@@ -462,10 +462,12 @@ fn check_edges(topo: &Topology) -> Vec<TopologyError> {
 /// ellipse, elliptical arc, line or NURBS, not an infinite line or a polyline
 /// — and its parameter-range ends must agree with the end vertices' points
 /// under the global point tolerance (outcome code 37, checked at
-/// body-definition time). A closed curve must carry the same vertex at both
-/// ends; that follows from the agreement check, since a closed curve's range
-/// ends coincide. Degenerate (pole) edges are exempt and handled by
-/// [`check_degenerate`]: their curve is a stand-in with no trimmed geometry.
+/// body-definition time). Evaluation must succeed and every point involved
+/// must be finite: a NaN coordinate makes the distance comparison vacuously
+/// true. A closed curve must carry one shared vertex at both ends — by id,
+/// not merely by coincident points. Degenerate (pole) edges are exempt and
+/// handled by [`check_degenerate`]: their curve is a stand-in with no
+/// trimmed geometry.
 fn check_edge_curve(
     topo: &Topology,
     index: u32,
@@ -473,6 +475,12 @@ fn check_edge_curve(
     problems: &mut Vec<TopologyError>,
 ) {
     if matches!(edge.curve, Curve3D::InfiniteLine(_) | Curve3D::Polyline(_)) {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+        return;
+    }
+    // A closed curve carries one shared vertex at both ends: coincident
+    // points under two distinct ids do not establish closure.
+    if edge.curve.is_closed() && edge.start != edge.end {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
@@ -487,18 +495,38 @@ fn check_edge_curve(
         problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     }
+    // A failed evaluation is a mismatch, not a silent pass: the structural
+    // checks cannot judge an edge whose curve they cannot evaluate, and
+    // returning would be fail-open.
     let Ok(low) = edge.curve.point_at(range.start) else {
-        return; // unevaluable curve; structural checks cannot judge it
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+        return;
     };
     let Ok(high) = edge.curve.point_at(range.end) else {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
         return;
     };
     let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
-    if low.distance_squared_to(start_v.point) > tol_sq
+    // Non-finite coordinates must be rejected before the comparison: every
+    // distance built from them is NaN, and NaN > tol_sq is false.
+    if !point_is_finite(low) || !point_is_finite(high) {
+        problems.push(TopologyError::EdgeGeometryMismatch { index });
+        return;
+    }
+    if !point_is_finite(start_v.point)
+        || !point_is_finite(end_v.point)
+        || low.distance_squared_to(start_v.point) > tol_sq
         || high.distance_squared_to(end_v.point) > tol_sq
     {
         problems.push(TopologyError::EdgeGeometryMismatch { index });
     }
+}
+
+/// Whether a point has no NaN or infinite coordinate. Predicates that
+/// compare points must reject non-finite data first: every arithmetic
+/// comparison against NaN is false, so a vacuous pass would follow.
+fn point_is_finite(point: cw_math::Point3) -> bool {
+    point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
 /// The two co-edges of a manifold edge: seam rules when they share a loop,
