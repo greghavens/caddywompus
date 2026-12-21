@@ -94,3 +94,87 @@ whether `set*`/redefine creates, replaces or edits parameters in place.
 **Modeled:** no name allocation (the crate stores raw values, not named parameters).
 **Needs:** parameter dump after each `add` per feature type.
 **Pin:** `no_parameter_allocation_model`.
+
+### SM-11 — thickness-refresh report text and dependent bound re-checks
+§4.3 thickness row: after a successful thickness set, `updateSMRuleParametersForThicknessChange
+WithChecks` refreshes the dependent rule parameters; if the refresh fails the call fails with
+`"Thickness set failed: "` plus a report. The report literal is not in the dumped string table,
+and whether the refresh re-checks bounds on the dependents (e.g. relief width vs. the new
+thickness) is unsettled.
+**Modeled:** the report is the fixed literal `"dependent rule parameters failed to update"`
+(`THICKNESS_REFRESH_REPORT`); the refresh re-evaluates every non-thickness expression against
+the new thickness and does **not** re-check bounds; a refresh failure fails the call and
+changes nothing. The failure path is unreachable through the public API (every set-time check
+keeps stored expressions evaluatable), so the literal is source-pinned only.
+**Needs:** oracle capture of a real thickness set whose dependent refresh fails (corrupt
+expression), and a dependent value that goes out of bounds under the new thickness.
+**Pin:** `thickness_refresh_report_text`.
+
+### SM-12 — empty-rename message
+§22.1: an empty rename fails with code 3 and preserves the name; the message is not in the
+dumped string table (the null-name literal `"Invalid sheetmetalrule name"` is a different
+throw site).
+**Modeled:** the null-check literal `"Invalid name"` (code 3).
+**Needs:** oracle capture of the empty-rename message.
+**Pin:** `empty_rename_message`.
+
+### SM-13 — rename does not move the default preference
+§4.2 residue: whether renaming the rule that holds the library's active-rule preference moves
+the preference (or clears it) is unsettled.
+**Modeled:** rename leaves the preference untouched; `defaultRule` then reads `None` for the
+renamed rule (the stored active name no longer matches).
+**Needs:** oracle: rename the active library rule, re-read `defaultRule`.
+**Pin:** `rename_keeps_default_preference`.
+
+### SM-14 — rename-to-self excluded from the uniqueness check
+Whether setting a rule's name to its own current name passes the
+`"Invalid name, rule already exists"` check is unsettled.
+**Modeled:** the uniqueness check excludes the rule itself; rename-to-self succeeds.
+**Needs:** oracle: rename a rule to its own name.
+**Pin:** `rename_to_self_ok`.
+
+### SM-15 — localized built-in rule names
+§4.4: the built-in rule display names may be localized (LOCID keys); the dumped table gives
+the English literals only.
+**Modeled:** the English literals as LOCID keys; no localization table exists in the crate.
+**Needs:** oracle under a non-English locale: read the built-in rule names.
+**Pin:** `built_in_names_are_locid_keys`.
+
+### SM-16 — `"ruleValue"` internal-validation literal
+§4.3: reading a stored expression that cannot be evaluated is an internal inconsistency the
+model surfaces as `InternalValidationError : ruleValue`. The condition literal is unverified;
+the path is unreachable through the public API (setters keep every stored expression
+evaluatable).
+**Modeled:** `"ruleValue"` (code 2).
+**Needs:** oracle capture of a corrupted-document read failure.
+**Pin:** `rule_value_internal_literal`.
+
+### SM-17 — corner-undefined override message literal (§5.6, U-23)
+The corner-relief override accessors of a `CornerClosureFeature` whose `closureType` is
+Undefined (0) fail with code 3 before retrieving any override; the exact literal is not
+captured.
+**Modeled:** `"corner relief override is not available when the corner closure type is
+undefined"` (code 3).
+**Needs:** oracle capture of the Undefined-type getter failure.
+**Pin:** `corner_undefined_message`.
+
+### SM-18 — `*Value` setter on an inactive override
+Whether setting `bendRadiusValue` / `widthValue` / `depthValue` / `remnantValue` /
+`sizeValue` / `radiusValue` on an **inactive** input override also turns the override on is
+unsettled.
+**Modeled:** the setter only stores; activation still requires `setOverride` (the getter
+reads null until then).
+**Needs:** oracle: set an `*Value` on an inactive input override, read `isOverridden` and the
+value accessor.
+**Pin:** `value_setter_does_not_activate`.
+
+### SM-19 — never-activated override placeholders and the ineffective placement set
+The shape/placement values a never-activated override reads before its first `setOverride`
+are unsettled, and the exact return of `TwoBendCornerOverride.setPlacement` when the override
+is off or the shape is not Round/Square is unsettled.
+**Modeled:** the first enum value of each kind (BendReliefShapes Straight, TwoBendReliefShapes
+Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacement);
+`setPlacement` returns true and changes nothing in the ineffective states.
+**Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
+both ineffective states.
+**Pin:** `override_placeholders_and_placement_return`.

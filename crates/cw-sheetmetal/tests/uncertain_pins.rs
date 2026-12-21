@@ -1,0 +1,281 @@
+//! Differential pins for the open questions in `UNCERTAIN.md`.
+//!
+//! Each ignored test encodes the behavior the crate **models** today for one registered
+//! question. When the oracle (real Fusion) confirms or refutes an item, unpin the test,
+//! fix the model if refuted, and move the item to the settled record.
+//!
+//! The pins for the geometry questions (SM-1, SM-2, SM-4, SM-5, SM-6), the relief-geometry
+//! question (SM-3) and the tolerance window (SM-7) land with their own modules.
+
+use cw_features::{FeatureErrorCode, ValueInput};
+use cw_sheetmetal::enums::{
+    BendReliefShapes, CornerClosureTypes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements,
+    TwoBendReliefShapes,
+};
+use cw_sheetmetal::overrides::{
+    BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
+    corner_gate_kind, corner_override_access, corner_undefined_code,
+};
+use cw_sheetmetal::rules::{SheetMetalRule, SheetMetalRules};
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rule_value_expression_checks() {
+    // SM-8: the modeled Thickness self-reference guard — text longer than eight characters
+    // containing `Thickness` is rejected pre-evaluation with the verified literal (code 3);
+    // lower-case `thickness` skips the guard (the scope is case-sensitive) and fails at
+    // evaluation instead.
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).expect("ADSKRule1");
+    let err = rule
+        .thickness()
+        .set_expression("Thickness / 2")
+        .expect_err("guard rejects");
+    assert_eq!(
+        err.message(),
+        "\"Thickness\" cannot be used in Thickness param"
+    );
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = rule
+        .thickness()
+        .set_expression("thickness / 2")
+        .expect_err("evaluation fails");
+    assert_eq!(err.message(), "Invalid expression");
+    // The old value survives both rejections.
+    assert_eq!(rule.thickness().expression(), "2.50 mm");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn override_values_survive_shape_change() {
+    // SM-9 (map U-21): the modeled reading — values given to `setOverride` survive a later
+    // shape change; switching to a shape that does not use the value makes the accessors
+    // read null, and switching back makes the stored values readable again.
+    let mut relief = BendReliefOverride::input();
+    assert!(relief.set_override(
+        BendReliefShapes::Straight,
+        Some(ValueInput::Real(0.1)),
+        Some(ValueInput::Real(0.05)),
+        Some(ValueInput::Real(0.2)),
+    ));
+    assert!(relief.set_shape(BendReliefShapes::Tear));
+    assert!(relief.width_value().is_none());
+    assert!(relief.set_shape(BendReliefShapes::Straight));
+    assert_eq!(relief.width_value(), Some(&ValueInput::Real(0.1)));
+
+    let mut two = TwoBendCornerOverride::input();
+    assert!(two.set_override(
+        TwoBendReliefShapes::Round,
+        Some(ValueInput::Real(0.2)),
+        TwoBendCornerOverridePlacements::Vertex,
+    ));
+    assert!(two.set_shape(TwoBendReliefShapes::Tear));
+    assert!(two.size_value().is_none());
+    assert!(two.set_shape(TwoBendReliefShapes::Round));
+    assert_eq!(two.size_value(), Some(&ValueInput::Real(0.2)));
+
+    let mut three = ThreeBendCornerOverride::input();
+    assert!(three.set_override(
+        ThreeBendReliefShapes::RoundWithRadius,
+        Some(ValueInput::Real(0.15)),
+    ));
+    assert!(three.set_shape(ThreeBendReliefShapes::FullRound));
+    assert!(three.radius_value().is_none());
+    assert!(three.set_shape(ThreeBendReliefShapes::RoundWithRadius));
+    assert_eq!(three.radius_value(), Some(&ValueInput::Real(0.15)));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn no_parameter_allocation_model() {
+    // SM-10 (map U-4): the modeled reading — the crate stores raw value expressions and
+    // allocates no parameter names (no `d1`/`d2`/... registry on rules). A set stores the
+    // given text verbatim and the expression getter reads it back unchanged.
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).expect("ADSKRule1");
+    rule.thickness().set_expression("3.5 mm").expect("stores");
+    assert_eq!(rule.thickness().expression(), "3.5 mm");
+    rule.bend_radius().set_expression("1.5 mm").expect("stores");
+    assert_eq!(rule.bend_radius().expression(), "1.5 mm");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thickness_refresh_report_text() {
+    // SM-11: the modeled refresh-failure report is the fixed literal
+    // "dependent rule parameters failed to update" (source-pinned in rules.rs; the failure
+    // path is unreachable through the public API because every set-time check keeps stored
+    // expressions evaluatable). What is reachable and verified: a below-minimum thickness
+    // set carries the "Thickness set failed: " prefix (code 3); and on a successful set the
+    // modeled refresh re-evaluates every dependent expression against the new thickness.
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).expect("ADSKRule1");
+    let err = rule.thickness().set_value(-1.0).expect_err("below minimum");
+    assert!(err.message().starts_with("Thickness set failed: "));
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    rule.bend_radius()
+        .set_expression("Thickness / 2")
+        .expect("valid expression");
+    rule.thickness().set_value(0.5).expect("thickness set");
+    assert!((rule.bend_radius().value().expect("evaluates") - 0.25).abs() < 1e-12);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn empty_rename_message() {
+    // SM-12: the modeled reading — an empty rename fails with the null-check literal
+    // "Invalid name" (code 3) and preserves the name; the exact Fusion literal is not in
+    // the dumped string table.
+    let library = SheetMetalRules::library();
+    let design = SheetMetalRules::design("TestDesign");
+    let rule = design
+        .add_by_copy(&library.item(0).expect("ADSKRule1"), "R")
+        .expect("added");
+    let err = rule.set_name("").expect_err("empty fails");
+    assert_eq!(err.message(), "Invalid name");
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(rule.name(), "R");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rename_keeps_default_preference() {
+    // SM-13: the modeled reading — renaming does not move the library default preference:
+    // the stored preference name still points at the old name, and `defaultRule` then
+    // reads None because the name no longer matches any rule.
+    let library = SheetMetalRules::library();
+    assert_eq!(library.default_rule().expect("default").name(), "ADSKRule1");
+    let rule = library.item(0).expect("ADSKRule1");
+    rule.set_name("Renamed").expect("rename allowed");
+    assert_eq!(library.active_rule_name().as_deref(), Some("ADSKRule1"));
+    assert!(library.default_rule().is_none());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rename_to_self_ok() {
+    // SM-14: the modeled reading — the uniqueness check excludes the rule itself, so
+    // renaming a rule to its own current name succeeds.
+    let library = SheetMetalRules::library();
+    let design = SheetMetalRules::design("TestDesign");
+    let rule = design
+        .add_by_copy(&library.item(0).expect("ADSKRule1"), "R")
+        .expect("added");
+    rule.set_name("R").expect("same name");
+    assert_eq!(rule.name(), "R");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn built_in_names_are_locid_keys() {
+    // SM-15: the modeled reading — the built-in display names are LOCID keys (the English
+    // literals are the keys themselves); no localization table exists in the crate, so a
+    // non-English locale would still read these names here.
+    let library = SheetMetalRules::library();
+    for index in 0..6 {
+        let rule = library.item(index).expect("built-in rule");
+        assert!(rule.name().starts_with("ADSKRule"));
+        assert!(rule.guid().is_some());
+    }
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rule_value_internal_literal() {
+    // SM-16: the modeled internal-inconsistency path — a stored expression that cannot be
+    // evaluated at read time surfaces as "InternalValidationError : ruleValue" (code 2);
+    // the literal is source-pinned in rules.rs (`eval_with`) because the path is
+    // unreachable through the public API. The reachable sibling pins the shape it rides
+    // on: a detached rule's setter fails with the InternalValidation format and a verified
+    // condition literal.
+    let detached = SheetMetalRule::fail_safe();
+    let err = detached.set_name("X").expect_err("detached rule");
+    assert_eq!(
+        err.message(),
+        "InternalValidationError : parentRuleCollection_"
+    );
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn corner_undefined_message() {
+    // SM-17: the modeled literal (code 3) of the U-23 gate — the corner-relief override
+    // accessors of an Undefined closure type fail before retrieving any override.
+    let err =
+        corner_override_access(CornerClosureTypes::Undefined, false).expect_err("undefined type");
+    assert_eq!(
+        err.message(),
+        "corner relief override is not available when the corner closure type is undefined"
+    );
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(corner_undefined_code(), FeatureErrorCode::BadApiCallError);
+    // The gate numbers match the raw kind comparisons (two-bend 1, three-bend 2).
+    assert_eq!(corner_gate_kind(CornerClosureTypes::TwoBend), 1);
+    assert_eq!(corner_gate_kind(CornerClosureTypes::ThreeBend), 2);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn value_setter_does_not_activate() {
+    // SM-18: the modeled reading — setting an `*Value` on an inactive input override only
+    // stores the value; the override stays off and the value accessor reads null until
+    // `setOverride` turns it on.
+    let mut radius = BendRadiusOverride::input();
+    assert!(
+        radius
+            .set_bend_radius_value(ValueInput::Real(0.5))
+            .expect("input context")
+    );
+    assert!(!radius.is_overridden());
+    assert!(radius.bend_radius_value().is_none());
+    assert!(radius.set_override(Some(ValueInput::Real(0.25))));
+    assert!(radius.is_overridden());
+    assert_eq!(radius.bend_radius_value(), Some(&ValueInput::Real(0.25)));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn override_placeholders_and_placement_return() {
+    // SM-19: the modeled reading — a never-activated override reads the first enum value of
+    // each kind; `setPlacement` returns true and changes nothing when the override is off
+    // or the shape is not Round/Square.
+    let relief = BendReliefOverride::input();
+    assert!(!relief.is_overridden());
+    assert_eq!(relief.shape(), BendReliefShapes::Straight);
+
+    let mut two = TwoBendCornerOverride::input();
+    assert_eq!(two.shape(), TwoBendReliefShapes::Round);
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Tangent);
+    // Ineffective: the override is off.
+    assert!(two.set_placement(TwoBendCornerOverridePlacements::Intersection));
+    assert_eq!(
+        two.placement(),
+        TwoBendCornerOverridePlacements::Tangent,
+        "off override: the setter does nothing"
+    );
+    // Ineffective: the shape does not use placement.
+    assert!(two.set_override(
+        TwoBendReliefShapes::Tear,
+        None,
+        TwoBendCornerOverridePlacements::Tangent,
+    ));
+    assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(
+        two.placement(),
+        TwoBendCornerOverridePlacements::Tangent,
+        "Tear shape: the setter does nothing"
+    );
+    // Effective: active and Round.
+    assert!(two.set_override(
+        TwoBendReliefShapes::Round,
+        Some(ValueInput::Real(0.2)),
+        TwoBendCornerOverridePlacements::Tangent,
+    ));
+    assert!(two.set_placement(TwoBendCornerOverridePlacements::Vertex));
+    assert_eq!(two.placement(), TwoBendCornerOverridePlacements::Vertex);
+
+    let three = ThreeBendCornerOverride::input();
+    assert_eq!(three.shape(), ThreeBendReliefShapes::NoReplacement);
+}
