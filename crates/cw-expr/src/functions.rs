@@ -233,8 +233,9 @@ impl Constant {
     #[must_use]
     pub const fn value(self) -> f64 {
         match self {
-            Constant::Pi => 3.141592653589793,
-            Constant::E => 2.718281828459045,
+            // The exact doubles of the reference: 3.141592653589793 and 2.718281828459045.
+            Constant::Pi => core::f64::consts::PI,
+            Constant::E => core::f64::consts::E,
             Constant::Gravity => 980.665,
             Constant::SpeedOfLight => 29979245800.0,
         }

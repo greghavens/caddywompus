@@ -1,0 +1,93 @@
+//! The units-manager calls built on the expression language: `evaluateExpression`,
+//! `isValidExpression`, `standardizeExpression`.
+//!
+//! A failed call in the native API returns [`cw_units::API_FAILURE_VALUE`] (or an empty string)
+//! and records [`ExprError::api_code`] as the application's last error; these functions return
+//! the error instead and leave that mapping to the API layer.
+
+use cw_units::{UnitContext, UnitSpec, resolve_units};
+
+use crate::compile::{CompileOptions, Expected, Expression, ResultType, VariableResolver};
+use crate::error::{ErrorKind, ExprError};
+use crate::vm::VariableValues;
+
+/// Resolves a units argument (`internalUnits`, `DefaultDistance`, a unit string, empty for
+/// unitless, `Text` for a text result) to the expected result.
+///
+/// # Errors
+/// [`ErrorKind::BadUnitString`] when the string is not a unit.
+pub fn expected_from_units(units: &str, context: &UnitContext) -> Result<Expected, ExprError> {
+    if units == crate::policy::TEXT_UNIT {
+        return Ok(Expected::Text);
+    }
+    match resolve_units(units, Some(context)) {
+        Ok(UnitSpec::Internal) => Ok(Expected::Internal),
+        Ok(UnitSpec::Units(u)) => Ok(Expected::Unit(u)),
+        Err(_) => Err(ExprError::new(ErrorKind::BadUnitString)),
+    }
+}
+
+fn compile_for<S: VariableResolver + ?Sized>(
+    expression: &str,
+    units: &str,
+    context: &UnitContext,
+    scope: &S,
+) -> Result<Expression, ExprError> {
+    let expected = expected_from_units(units, context)?;
+    let opts = CompileOptions {
+        context: *context,
+        expected,
+        ..CompileOptions::default()
+    };
+    Expression::compile(expression, &opts, scope)
+}
+
+/// Evaluates an expression to a value in internal units (`evaluateExpression`). A bare number
+/// is read in `units` (`"1"` with `"mm"` gives 0.1); `"1cm + 1in"` gives 3.54.
+///
+/// # Errors
+/// [`ErrorKind::BadUnitString`] for a bad `units`, any parse or compile error,
+/// [`ErrorKind::UnitMismatch`] when the result does not fit `units`, evaluation errors.
+pub fn evaluate_expression<S: VariableResolver + VariableValues + ?Sized>(
+    expression: &str,
+    units: &str,
+    context: &UnitContext,
+    scope: &S,
+) -> Result<f64, ExprError> {
+    let e = compile_for(expression, units, context, scope)?;
+    if e.result_type() == ResultType::Text {
+        return Err(ExprError::new(ErrorKind::UnitMismatch));
+    }
+    e.evaluate(scope)
+}
+
+/// Whether the expression evaluates and its dimension matches `units` (`isValidExpression`).
+#[must_use]
+pub fn is_valid_expression<S: VariableResolver + VariableValues + ?Sized>(
+    expression: &str,
+    units: &str,
+    context: &UnitContext,
+    scope: &S,
+) -> bool {
+    evaluate_expression(expression, units, context, scope).is_ok()
+}
+
+/// The canonical text of an expression (`standardizeExpression`): spacing normalized, unit
+/// names written as abbreviations, numbers re-printed with 7 decimals and trailing zeros
+/// hidden, and the implicit unit appended to bare numbers.
+///
+/// # Errors
+/// [`ErrorKind::ExpressionIsEmpty`] for empty text (the API reports
+/// [`crate::STANDARDIZE_EMPTY_ERROR_CODE`] for it), any parse, compile or evaluation error.
+pub fn standardize_expression<S: VariableResolver + VariableValues + ?Sized>(
+    expression: &str,
+    units: &str,
+    context: &UnitContext,
+    scope: &S,
+) -> Result<String, ExprError> {
+    let e = compile_for(expression, units, context, scope)?;
+    if e.result_type() != ResultType::Text {
+        e.evaluate(scope)?;
+    }
+    Ok(e.standardized())
+}

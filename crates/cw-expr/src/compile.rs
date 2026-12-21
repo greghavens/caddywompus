@@ -563,7 +563,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
         match op {
             BinOp::Add => match (tl, tr) {
                 (Ty::Text, Ty::Text) => Ok(Ty::Text),
-                (Ty::Text, Ty::Num { .. }) | (Ty::Num { .. }, Ty::Text)
+                (Ty::Text, Ty::Num { .. } | Ty::Bool) | (Ty::Num { .. } | Ty::Bool, Ty::Text)
                     if policy::TEXT_CONCAT_FORMATS_NUMBERS =>
                 {
                     Ok(Ty::Text)

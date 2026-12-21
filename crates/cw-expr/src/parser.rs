@@ -229,38 +229,41 @@ impl Parser<'_> {
     }
 
     fn pow(&mut self) -> Result<NodeId, ExprError> {
-        self.enter()?;
         let base = if policy::UNARY_MINUS_ABOVE_POWER {
             self.unary()?
         } else {
             self.primary()?
         };
-        let r = if self.peek() == &Tok::Caret {
+        if self.peek() == &Tok::Caret {
             self.bump();
+            self.enter()?;
             let exp = if policy::UNARY_MINUS_ABOVE_POWER {
                 self.pow()?
             } else {
                 self.unary()?
             };
+            self.depth -= 1;
             Ok(self.binary(BinOp::Pow, base, exp, false))
         } else {
             Ok(base)
-        };
-        self.depth -= 1;
-        r
+        }
     }
 
     fn unary(&mut self) -> Result<NodeId, ExprError> {
-        self.enter()?;
-        let r = match self.peek() {
+        match self.peek() {
             Tok::Minus => {
                 let t = self.bump();
+                self.enter()?;
                 let inner = self.unary()?;
+                self.depth -= 1;
                 Ok(self.negate(inner, t.start))
             }
             Tok::Plus if policy::UNARY_PLUS_ACCEPTED => {
                 self.bump();
-                self.unary()
+                self.enter()?;
+                let r = self.unary();
+                self.depth -= 1;
+                r
             }
             _ => {
                 if policy::UNARY_MINUS_ABOVE_POWER {
@@ -269,9 +272,7 @@ impl Parser<'_> {
                     self.pow()
                 }
             }
-        };
-        self.depth -= 1;
-        r
+        }
     }
 
     /// Unary minus; folded into a number literal written right after it.

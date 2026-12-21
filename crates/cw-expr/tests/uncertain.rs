@@ -1,0 +1,308 @@
+//! Behaviors chosen without confirmation against Fusion. Each test states what the port does
+//! today and what to compare in a differential run (evaluate the same text with the units
+//! manager, or with the expression debug text command for the unit); see `UNCERTAIN.md`.
+
+mod common;
+
+use common::{close, compile_any, ev, kind, mm, u};
+use cw_expr::{
+    ErrorKind, NoVariables, ParameterTable, construct_equation, evaluate_curly_braces, policy,
+    standardize_expression,
+};
+use cw_units::DisplaySettings;
+
+const DEG: f64 = core::f64::consts::PI / 180.0;
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn precedence_of_unary_minus_and_power() {
+    // evaluateExpression("-2^2", "") : 4 here (unary minus binds tighter than `^`).
+    assert!(policy::UNARY_MINUS_ABOVE_POWER);
+    assert_eq!(ev("-2^2", "").unwrap(), 4.0);
+    assert_eq!(ev("2^3^2", "").unwrap(), 512.0);
+    // Comparisons are one left-associative level; `1 < 2 < 3` compares a boolean.
+    assert_eq!(ev("1 < 2 < 3", "").unwrap(), 1.0);
+    assert_eq!(ev("true or false and false", "").unwrap(), 1.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unary_plus_is_dropped() {
+    // "+2" evaluates to 2 (not a syntax error).
+    assert!(policy::UNARY_PLUS_ACCEPTED);
+    assert_eq!(ev("+2", "").unwrap(), 2.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn comma_is_rejected() {
+    // "max(1, 2)" fails to parse at the comma, in every locale.
+    assert!(!policy::COMMA_ACCEPTED);
+    assert_eq!(kind("max(1, 2)", ""), ErrorKind::FailedToParse);
+    assert_eq!(kind("1,5", ""), ErrorKind::FailedToParse);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn percent_sign_versus_modulo() {
+    // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
+    close(ev("50%", "%").unwrap(), 0.5);
+    assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
+    close(ev("50% + 1", "%").unwrap(), 0.51);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn double_quote_versus_text() {
+    // `5"` is five inches; a leading `"` starts text.
+    close(ev("5\"", "in").unwrap(), 12.7);
+    assert_eq!(compile_any("\"abc\"").result_type(), cw_expr::ResultType::Text);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn side_by_side_quantities() {
+    // "1 ft 2 in" is 14 in; "1 ft 2" fails to parse.
+    assert!(policy::JUXTAPOSED_QUANTITIES_ADD);
+    close(ev("1 ft 2 in", "in").unwrap(), 14.0 * 2.54);
+    assert_eq!(kind("1 ft 2", "in"), ErrorKind::FailedToParse);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn escape_character() {
+    // A text parameter with expression 'it\'s' has the value it's; in curly-brace text \{
+    // is a literal brace.
+    assert_eq!(policy::ESCAPE_CHAR, '\\');
+    let t = evaluate_curly_braces("a\\{b\\}", &mm(), &NoVariables, &DisplaySettings::default());
+    assert_eq!(t.unwrap(), "a{b}");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn parameter_name_rules() {
+    // Try creating user parameters with these names.
+    assert!(cw_expr::is_valid_parameter_name("Länge"));
+    assert!(cw_expr::is_valid_parameter_name("_x1"));
+    assert!(!cw_expr::is_valid_parameter_name("1x"));
+    assert!(!cw_expr::is_valid_parameter_name("mm"));
+    assert!(!cw_expr::is_valid_parameter_name("min"));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn number_literal_forms() {
+    // ".5", "5.", "1e3", "1E-3" parse; "1Em" is one exametre.
+    assert_eq!(ev(".5", "").unwrap(), 0.5);
+    assert_eq!(ev("5.", "").unwrap(), 5.0);
+    assert_eq!(ev("1E-3", "").unwrap(), 0.001);
+    close(ev("1Em", "m").unwrap(), 1e20);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trigonometric_argument_unit() {
+    // "sin(30)" in a degree document is 0.5; hyperbolic functions also read degrees.
+    close(ev("sin(30)", "").unwrap(), (30.0 * DEG).sin());
+    close(ev("sinh(30)", "").unwrap(), (30.0 * DEG).sinh());
+    assert_eq!(policy::trig_default_angle_unit(&mm()), u("deg"));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn inverse_trigonometric_result_unit() {
+    // "asin(1) + 1" : the 1 is read in radians here (asin returns rad); in degrees it would
+    // be pi/2 + pi/180. Inverse hyperbolic functions also return angles.
+    close(ev("asin(1) + 1", "deg").unwrap(), core::f64::consts::FRAC_PI_2 + 1.0);
+    assert_eq!(compile_any("asinh(1)").unit(), Some(u("rad")));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn log_base() {
+    // "log(100)" is 2 (base 10).
+    assert_eq!(ev("log(100)", "").unwrap(), 2.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rounding_rules() {
+    // "round(2.5)" 3, "round(-2.5)" -3; "floor(1.5 in)" 1 in (rounded in inches).
+    assert_eq!(ev("round(2.5)", "").unwrap(), 3.0);
+    assert_eq!(ev("round(-2.5)", "").unwrap(), -3.0);
+    close(ev("floor(1.5 in)", "in").unwrap(), 2.54);
+    close(ev("sign(-2 in)", "in").unwrap(), -2.54);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn modulo_rules() {
+    // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
+    assert_eq!(ev("-7 % 3", "").unwrap(), -1.0);
+    close(ev("7 in % 2", "in").unwrap(), 2.54);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn max_min_arity_and_unit() {
+    // "max(4)" is 4; the result unit is the first dimensioned argument's.
+    assert_eq!(ev("max(4)", "").unwrap(), 4.0);
+    assert_eq!(compile_any("max(1; 2 in; 3 mm)").unit(), Some(u("in")));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn random_form() {
+    // "random()" takes no argument and lies in [0, 1).
+    assert_eq!(policy::RANDOM_ARITY, 0);
+    let v = ev("random()", "").unwrap();
+    assert!((0.0..1.0).contains(&v));
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn dimensionless_result_takes_expected_unit() {
+    // evaluateExpression("2 * 3", "mm") 0.6; ("10 mm / 2 mm", "mm") 0.5.
+    close(ev("2 * 3", "mm").unwrap(), 0.6);
+    close(ev("10 mm / 2 mm", "mm").unwrap(), 0.5);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn booleans_and_conditions() {
+    // "true + 1" is 2; "if(2; 1; 0)" is 1.
+    assert_eq!(ev("true + 1", "").unwrap(), 2.0);
+    assert_eq!(ev("if(2; 1; 0)", "").unwrap(), 1.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn text_concatenation_of_numbers() {
+    // A text parameter "'w = ' + 10 mm" has the value "w = 10.000 mm" with default display
+    // preferences.
+    let mut t = ParameterTable::new(mm());
+    let id = t.add("label", "'w = ' + 10 mm", "Text", "").unwrap();
+    assert_eq!(t.text_value(id).unwrap(), "w = 10.000 mm");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn exact_equality() {
+    // "0.1 + 0.2 == 0.3" is false (no tolerance).
+    assert_eq!(ev("0.1 + 0.2 == 0.3", "").unwrap(), 0.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_finite_results() {
+    // "1 / 0" fails (an error rather than infinity); "if(true; 1; 1/0)" is 1.
+    assert!(policy::NON_FINITE_IS_ERROR);
+    assert_eq!(kind("1 / 0", ""), ErrorKind::NonFiniteResult);
+    assert_eq!(ev("if(true; 1; 1/0)", "").unwrap(), 1.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn result_code_values() {
+    // The numeric values of the parse result kinds (success 0, then table order).
+    let codes: Vec<u32> = ErrorKind::ALL.iter().map(|k| k.code()).collect();
+    assert_eq!(codes, (1..=12).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn standardized_layout() {
+    // standardizeExpression outputs, mm document.
+    let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
+    assert_eq!(s("2*3", "mm"), "2 mm * 3");
+    assert_eq!(s("max(1;2)", "mm"), "max(1 mm; 2 mm)");
+    assert_eq!(s("2 m*m*m/s", "m^3/s"), "2 m * m * m / s");
+    assert_eq!(s("10 m/s", "m/s"), "10 m / s");
+    assert_eq!(s("1.123456789", ""), "1.1234568");
+    assert_eq!(construct_equation("d1", "10 mm"), "d1 = 10 mm");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn parameter_bare_number_unit() {
+    // UserParameters.add("a", "5", "in") in a mm document: 5 in here (12.7 cm), not 5 mm.
+    let mut t = ParameterTable::new(mm());
+    let id = t.add("a", "5", "in", "").unwrap();
+    close(t.value(id).unwrap(), 12.7);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn value_setter_expression_text() {
+    // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
+    let mut t = ParameterTable::new(mm());
+    let a = t.add("a", "1", "in", "").unwrap();
+    let b = t.add("b", "1", "mm", "").unwrap();
+    t.set_value(a, 2.54).unwrap();
+    t.set_value(b, 2.54).unwrap();
+    assert_eq!(t.get(a).unwrap().expression(), "1 in");
+    assert_eq!(t.get(b).unwrap().expression(), "25.4 mm");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unit_power_binds_to_unit() {
+    // "10 mm^2" is ten square millimetres (not (10 mm)^2).
+    close(ev("10 mm^2", "mm^2").unwrap(), 0.1);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn standalone_units() {
+    // "10 m / s" is 10 m/s; "mm" alone is 1 mm.
+    close(ev("10 m / s", "m/s").unwrap(), 1000.0);
+    close(ev("mm", "mm").unwrap(), 0.1);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn error_kinds_of_syntax_errors() {
+    // Record the error kind and character position for each.
+    assert_eq!(kind("1 +", ""), ErrorKind::IncompleteExpression);
+    assert_eq!(kind("(1 + 2", ""), ErrorKind::AbruptTermination);
+    assert_eq!(kind("1 2", ""), ErrorKind::FailedToParse);
+    assert_eq!(kind("pow(2)", ""), ErrorKind::FailedToParse);
+    assert_eq!(kind("Sin(1)", ""), ErrorKind::FailedToParse);
+    assert_eq!(kind("sin", ""), ErrorKind::InvalidVariable);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unitless_parameter_next_to_length() {
+    // With unitless n = 3: "n + 1 mm" is 4 mm (n is read in mm).
+    let mut t = ParameterTable::new(mm());
+    t.add("n", "3", "", "").unwrap();
+    let id = t.add("a", "n + 1 mm", "mm", "").unwrap();
+    close(t.value(id).unwrap(), 0.4);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn variable_exponent_of_a_length() {
+    // With n = 2: "(3 mm)^n" has unit mm^2; changing n to 3 breaks a mm^2 parameter.
+    let mut t = ParameterTable::new(mm());
+    let n = t.add("n", "2", "", "").unwrap();
+    t.add("a", "(3 mm)^n", "mm^2", "").unwrap();
+    assert!(t.set_expression(n, "3").is_err());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn temperatures_are_absolute() {
+    // "-20 C" is 253.15 K; "20 C + 5 C" adds absolute temperatures (571.3 K).
+    close(ev("-20 C", "K").unwrap(), 253.15);
+    close(ev("20 C + 5 C", "K").unwrap(), 571.3);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn text_comparisons() {
+    // "if('a' == 'a'; 1; 2)" is 1; "'a' < 'b'" does not evaluate.
+    assert_eq!(ev("if('a' == 'a'; 1; 2)", "").unwrap(), 1.0);
+    assert_eq!(kind("'a' < 'b'", ""), ErrorKind::UnitsDontEval);
+}

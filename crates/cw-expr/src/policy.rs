@@ -64,7 +64,7 @@ pub fn is_name_continue(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Maximum nesting depth of the parser; deeper input fails to parse.
+/// Maximum nesting depth of parentheses, calls, signs and powers; deeper input fails to parse.
 pub const MAX_NESTING: u32 = 256;
 
 // ---------------------------------------------------------------------------------------------
@@ -121,7 +121,8 @@ pub const BOOLEANS_AS_NUMBERS: bool = true;
 /// Whether a dimensionless number may be used as a condition (non-zero is true).
 pub const NUMBERS_AS_CONDITIONS: bool = true;
 
-/// Whether text `+` a number concatenates the number formatted in its unit (this is what the
+/// Whether text `+` a number concatenates the number formatted in its unit with the display
+/// settings, and text `+` a boolean concatenates `true` or `false` (this is what the
 /// curly-brace text form `Width {d1}` relies on).
 pub const TEXT_CONCAT_FORMATS_NUMBERS: bool = true;
 
