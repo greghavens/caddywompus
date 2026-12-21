@@ -298,10 +298,13 @@ fn failed_rename_changes_nothing() {
         t.delete(n).unwrap();
         seed += 1;
     };
-    while t.value(n).unwrap() == 2.0 {
-        t.recompute_all();
+    loop {
+        let failures = t.recompute_all();
+        if t.value(n).unwrap() == 3.0 {
+            assert_eq!(failures, 1);
+            break;
+        }
     }
-    assert_eq!(t.recompute_all(), 1);
     close(t.value(area).unwrap(), 9.0);
     assert!(t.rename(n, "exponent").is_err());
     assert_eq!(t.id_by_name("n"), Some(n));
