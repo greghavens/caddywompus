@@ -90,8 +90,9 @@ fn rational_derivatives_match_finite_differences() {
     )
     .unwrap();
     let h = 1e-5;
-    for i in 1..20 {
-        let t = i as f64 / 20.0;
+    // Sample away from the knots (the derivatives are only one-sided there).
+    for i in 0..20 {
+        let t = (i as f64 + 0.37) / 20.0;
         let d = c.evaluate(t, 3).unwrap();
         let a = c.evaluate(t - h, 2).unwrap();
         let b = c.evaluate(t + h, 2).unwrap();
@@ -119,11 +120,21 @@ fn validation_errors() {
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let e = |r: Result<NurbsCurve3, NurbsError>| r.unwrap_err();
     assert_eq!(
-        e(NurbsCurve3::create_non_rational(&pts[..1], 1, &[0.0, 0.0, 1.0], false)),
+        e(NurbsCurve3::create_non_rational(
+            &pts[..1],
+            1,
+            &[0.0, 0.0, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("controlPoints")
     );
     assert_eq!(
-        e(NurbsCurve3::create_non_rational(&[p3(f64::NAN, 0.0, 0.0), pts[1]], 1, &[0.0, 0.0, 1.0, 1.0], false)),
+        e(NurbsCurve3::create_non_rational(
+            &[p3(f64::NAN, 0.0, 0.0), pts[1]],
+            1,
+            &[0.0, 0.0, 1.0, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("controlPoints")
     );
     assert_eq!(
@@ -143,19 +154,42 @@ fn validation_errors() {
         NurbsError::InvalidArgument("knots")
     );
     assert_eq!(
-        e(NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 0.0, 0.0, 1.0, 0.5, 1.0], false)),
+        e(NurbsCurve3::create_non_rational(
+            &pts,
+            2,
+            &[0.0, 0.0, 0.0, 1.0, 0.5, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("knots")
     );
     assert_eq!(
-        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, 1.0], false)),
+        e(NurbsCurve3::create_rational(
+            &pts,
+            2,
+            &k,
+            &[1.0, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("weights")
     );
     assert_eq!(
-        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, 0.0, 1.0], false)),
+        e(NurbsCurve3::create_rational(
+            &pts,
+            2,
+            &k,
+            &[1.0, 0.0, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("weights")
     );
     assert_eq!(
-        e(NurbsCurve3::create_rational(&pts, 2, &k, &[1.0, -1.0, 1.0], false)),
+        e(NurbsCurve3::create_rational(
+            &pts,
+            2,
+            &k,
+            &[1.0, -1.0, 1.0],
+            false
+        )),
         NurbsError::InvalidArgument("weights")
     );
     // Check order: control points before degree before knots before weights.
@@ -252,7 +286,10 @@ fn closed_and_periodic() {
     }
     // Equal parameters give one full period.
     let full = c.extract(4.5, 4.5).unwrap();
-    assert_eq!(full.parameter_range().end - full.parameter_range().start, 4.0);
+    assert_eq!(
+        full.parameter_range().end - full.parameter_range().start,
+        4.0
+    );
 }
 
 #[test]
@@ -497,16 +534,8 @@ fn conversions() {
     }
     let circle = convert::circle(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0).unwrap();
     assert_eq!(circle.control_point_count(), 9);
-    let ell = convert::elliptical_arc(
-        Point2::ORIGIN,
-        Vector2::X,
-        Vector2::Y,
-        3.0,
-        2.0,
-        0.0,
-        TAU,
-    )
-    .unwrap();
+    let ell = convert::elliptical_arc(Point2::ORIGIN, Vector2::X, Vector2::Y, 3.0, 2.0, 0.0, TAU)
+        .unwrap();
     for i in 0..=40 {
         let p = ell.point_at(i as f64 / 40.0).unwrap();
         assert!(((p.x / 3.0).powi(2) + (p.y / 2.0).powi(2) - 1.0).abs() < 1e-14);
@@ -530,7 +559,9 @@ fn transform_moves_curve() {
 #[test]
 fn high_degree_uses_large_buffers() {
     let n = 14;
-    let pts: Vec<Point3> = (0..n).map(|i| p3(i as f64, (i as f64).sin(), 0.0)).collect();
+    let pts: Vec<Point3> = (0..n)
+        .map(|i| p3(i as f64, (i as f64).sin(), 0.0))
+        .collect();
     let knots = cw_nurbs::basis::clamped_uniform_knots(12, n);
     let c = NurbsCurve3::create_non_rational(&pts, 12, &knots, false).unwrap();
     for i in 0..=20 {

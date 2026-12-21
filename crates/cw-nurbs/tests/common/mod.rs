@@ -75,7 +75,10 @@ pub fn arb_curve() -> impl Strategy<Value = NurbsCurve3> {
             proptest::collection::vec(0.3f64..3.0, n),
         )
             .prop_map(move |(knots, pts, ws)| {
-                let pts: Vec<Point3> = pts.into_iter().map(|(x, y, z)| Point3::new(x, y, z)).collect();
+                let pts: Vec<Point3> = pts
+                    .into_iter()
+                    .map(|(x, y, z)| Point3::new(x, y, z))
+                    .collect();
                 if rational {
                     NurbsCurve3::create_rational(&pts, p, &knots, &ws, false).unwrap()
                 } else {
@@ -93,12 +96,17 @@ pub fn arb_surface() -> impl Strategy<Value = NurbsSurface> {
             (
                 clamped_knots(pu, nu),
                 clamped_knots(pv, nv),
-                proptest::collection::vec((-10.0f64..10.0, -10.0f64..10.0, -10.0f64..10.0), nu * nv),
+                proptest::collection::vec(
+                    (-10.0f64..10.0, -10.0f64..10.0, -10.0f64..10.0),
+                    nu * nv,
+                ),
                 proptest::collection::vec(0.3f64..3.0, nu * nv),
             )
                 .prop_map(move |(ku, kv, pts, ws)| {
-                    let pts: Vec<Point3> =
-                        pts.into_iter().map(|(x, y, z)| Point3::new(x, y, z)).collect();
+                    let pts: Vec<Point3> = pts
+                        .into_iter()
+                        .map(|(x, y, z)| Point3::new(x, y, z))
+                        .collect();
                     let w: &[f64] = if rational { &ws } else { &[] };
                     NurbsSurface::create(
                         pu,
