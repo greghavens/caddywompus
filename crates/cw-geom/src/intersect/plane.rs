@@ -31,6 +31,9 @@ pub(crate) fn plane_curve(plane: &Plane, curve: &Curve3D) -> PointHits {
     if let Some(line) = LineRef::of(curve) {
         return line_surface(&line, &Surface::Plane(*plane));
     }
+    if let Curve3D::Nurbs(c) = curve {
+        return crate::intersect::nurbs::plane_nurbs_curve(plane, c);
+    }
     let Some(k) = conic_of(curve) else {
         return PointHits::new();
     };

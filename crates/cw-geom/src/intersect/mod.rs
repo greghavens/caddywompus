@@ -16,6 +16,7 @@
 
 mod hits;
 mod line;
+mod nurbs;
 mod plane;
 mod solve;
 mod tracer;

@@ -17,7 +17,7 @@ pub(crate) struct Cand {
     pub critical: bool,
 }
 
-/// Candidate list (roots and critical points of a polynomial of degree at most 4).
+/// Candidate list (roots and critical points of the defining polynomials).
 pub(crate) type Cands = Hits<Cand, 8>;
 
 /// Accepted parameters.
@@ -85,8 +85,8 @@ fn bisect(c: &[f64], mut a: f64, mut b: f64) -> f64 {
     0.5 * (a + b)
 }
 
-/// Real roots of `Σ c[i]·x^i` (degree `c.len() − 1`, at most 4) in `[lo, hi]`, ascending,
-/// found by isolating monotone pieces between the roots of the derivative.
+/// Real roots of `Σ c[i]·x^i` (degree `c.len() − 1`) in `[lo, hi]`, ascending, found by
+/// isolating monotone pieces between the roots of the derivative.
 pub(crate) fn real_roots(c: &[f64], lo: f64, hi: f64) -> Params {
     let mut out = Params::new();
     let deg = c.len() - 1;
@@ -102,11 +102,11 @@ pub(crate) fn real_roots(c: &[f64], lo: f64, hi: f64) -> Params {
         }
         return out;
     }
-    let mut d = [0.0; 4];
+    let mut d = vec![0.0; deg];
     for i in 1..=deg {
         d[i - 1] = c[i] * i as f64;
     }
-    let crit = real_roots(&d[..deg], lo, hi);
+    let crit = real_roots(&d, lo, hi);
     let mut prev = lo;
     let mut f_prev = horner(c, lo);
     if f_prev == 0.0 {

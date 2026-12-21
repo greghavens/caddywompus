@@ -20,7 +20,7 @@ use crate::conventions::{TRACER_FIT_TOLERANCE, TRACER_SECTION_KNOT_RANGE};
 use crate::error::GeomError;
 
 /// Grid points per direction of the marching-squares seed stage.
-const GRID_POINTS: usize = 5;
+const GRID_POINTS: usize = 65;
 
 /// Bisection iterations per edge crossing, or until the bracket is below this width.
 const BISECT_ITERS: usize = 60;

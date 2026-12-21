@@ -108,6 +108,8 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
             t: w.cross(d2).dot(n) / n.length_squared(),
             critical: false,
         });
+    } else if let Curve3D::Nurbs(c) = curve {
+        crate::intersect::nurbs::line_nurbs_curve(line, c, &mut cands);
     } else if let Some(k) = conic_of(curve) {
         conic_candidates(line, &k, &mut cands);
     }
@@ -254,8 +256,7 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
             ];
             polynomial_candidates(&c, &mut cands);
         }
-        // Not implemented yet: NURBS surfaces give no points (see the crate's UNCERTAIN.md).
-        Surface::Nurbs(_) => return PointHits::new(),
+        Surface::Nurbs(_) => return crate::intersect::nurbs::line_nurbs_surface(line, surface),
     }
     // Candidates are unit-speed distances from the shifted origin; convert to line parameters.
     for c in cands.as_mut_slice() {
