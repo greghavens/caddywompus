@@ -152,4 +152,19 @@ fn elliptical_unrecorded_radius_cases() {
         err.code(),
         cw_brep::error::GenericErrorCode::BadApiCallError
     );
+    // Coincident points leave a tolerance-zero axis (code 3).
+    let err = mgr
+        .create_elliptical_cylinder_or_cone(
+            Point3::ORIGIN,
+            2.0,
+            1.0,
+            Point3::ORIGIN,
+            2.0,
+            Vector3::X,
+        )
+        .expect_err("the crate rejects coincident points");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
 }
