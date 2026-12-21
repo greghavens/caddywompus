@@ -514,10 +514,10 @@ fn trapped_section_component_is_found() {
     let SurfaceIntersection::Curve(Curve3D::Nurbs(curve)) = &hits.as_slice()[0] else {
         panic!("{:?}", hits.as_slice()[0])
     };
-    // The section is the circle: check the fitted curve against it densely. The fit's
-    // measured midpoints sit within TRACER_FIT_TOLERANCE, but between-seed deviation on a
-    // circle of this small radius can exceed it (observed ~6e-6); 1e-4 is the regression
-    // bound, four orders of magnitude below the circle's radius.
+    // The section is the circle: check the fitted curve against it densely. The fit error
+    // is measured against the section itself (projection onto the section), and spans in
+    // the danger zone are re-checked at their quarter points, so the claimed geometric
+    // tolerance holds everywhere on the curve, not only at span midpoints.
     let mut worst: f64 = 0.0;
     for k in 0..=400 {
         let t = k as f64 / 400.0;
@@ -525,7 +525,7 @@ fn trapped_section_component_is_found() {
         let radial = ((p.x - c).powi(2) + (p.y - c).powi(2)).sqrt() - 1.0 / 256.0;
         worst = worst.max(radial.abs()).max((p.z - h).abs());
     }
-    assert!(worst < 1e-4, "{worst:e}");
+    assert!(worst < 1e-6, "{worst:e}");
 }
 
 /// The plane `z = 0` touches the patch at the single point `(65/128, 65/128, 0)`: a

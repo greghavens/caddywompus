@@ -247,8 +247,9 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 
 /// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
 /// NURBS curve per component, in the order their first crossing is found by the
-/// marching-squares scan. `distance` gives the distance from a point to the surface, used
-/// as the fit error together with the plane residual.
+/// marching-squares scan. The fit error is the distance from a fitted point to the true
+/// section (its projection onto the section); `distance`, the distance from a point to the
+/// surface, is the fallback bound when that projection cannot converge.
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
@@ -611,6 +612,23 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?,
         );
     }
+    // The fit error is the distance from a fitted point to the true section: the point is
+    // projected onto the section (the plane constraint plus the closest-point condition,
+    // seeded at the closest surface parameter) and the distance to the image is measured.
+    // Proximity to the plane and to the surface separately can greatly understate the
+    // distance to their intersection when the two meet at a shallow angle; a projection
+    // that cannot converge falls back to those weaker bounds rather than certify nothing.
+    let measure = |p: Point3| -> f64 {
+        let fallback = normal.dot(p - origin).abs().max(distance(p));
+        let projected = surface
+            .parameter_at_point(p)
+            .ok()
+            .and_then(|seed| project_onto_section(surface, origin, normal, p, seed));
+        match projected {
+            Some((q, _)) => (p - q).length(),
+            None => fallback,
+        }
+    };
     // Refine: for every span whose fitted midpoint is further than the fit tolerance from
     // the true section, insert the section point nearest the span's parameter midpoint and
     // re-fit. The projection is seeded inside the span's parameter region (unwrapped across
@@ -642,7 +660,7 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                     .evaluate(tm, 0)
                     .map(|d| d.point)
                     .unwrap_or(Point3::ORIGIN);
-                let err = normal.dot(p - origin).abs().max(distance(p));
+                let err = measure(p);
                 worst = worst.max(err);
                 if err <= REFINE_TARGET || pts.len() >= MAX_LOOP_POINTS {
                     continue;
@@ -695,19 +713,19 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // The loop can end on its target, on stagnating insertions or on the round cap; only
     // this final check enforces the documented fit tolerance, so a fit that never
     // converged is an error instead of a silently loose section.
-    validate_fit(origin, normal, &distance, &loops, &curves)?;
+    validate_fit(&measure, &loops, &curves)?;
     Ok(curves)
 }
 
-/// Re-measures every span midpoint of every fitted curve against the true section — the
-/// plane residual and the distance to the surface — and requires the worst deviation to
-/// sit within [`TRACER_FIT_TOLERANCE`]. The refinement loop stops on its (tighter) target,
-/// on stagnating insertions or on the round cap, and its last re-fit is never measured
-/// inside the loop; this is the single enforcement of the fit tolerance.
+/// Re-measures every span of every fitted curve against the true section — the caller's
+/// `measure` gives the deviation of a point from the section — and requires the worst
+/// deviation to sit within [`TRACER_FIT_TOLERANCE`]. A span whose midpoint already sits in
+/// the upper half of the tolerance is re-checked at its quarter points, so between-midpoint
+/// bulges cannot slip past the gate. The refinement loop stops on its (tighter) target, on
+/// stagnating insertions or on the round cap, and its last re-fit is never measured inside
+/// the loop; this is the single enforcement of the fit tolerance.
 fn validate_fit(
-    origin: Point3,
-    normal: Vector3,
-    distance: &dyn Fn(Point3) -> f64,
+    measure: &dyn Fn(Point3) -> f64,
     loops: &[(Vec<Point2>, Vec<Point3>, bool)],
     curves: &[NurbsCurve3],
 ) -> Result<(), GeomError> {
@@ -733,7 +751,17 @@ fn validate_fit(
             let p = curve.evaluate(tm, 0).map(|d| d.point).map_err(|_| {
                 GeomError::InternalValidation("tracer: fitted curve evaluation failed")
             })?;
-            worst = worst.max(normal.dot(p - origin).abs().max(distance(p)));
+            let err = measure(p);
+            worst = worst.max(err);
+            if err > 0.5 * TRACER_FIT_TOLERANCE {
+                for f in [0.25_f64, 0.75_f64] {
+                    let tq = k0 + (k1 - k0) * 0.5 * (t0 + f * (acc - t0));
+                    let q = curve.evaluate(tq, 0).map(|d| d.point).map_err(|_| {
+                        GeomError::InternalValidation("tracer: fitted curve evaluation failed")
+                    })?;
+                    worst = worst.max(measure(q));
+                }
+            }
         }
     }
     if worst > TRACER_FIT_TOLERANCE {
@@ -772,14 +800,7 @@ mod tests {
         let uvs = vec![Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)];
         let loops = vec![(uvs, pts, false)];
         let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 1.0, 0.0))];
-        validate_fit(
-            Point3::ORIGIN,
-            Vector3::Z,
-            &cylinder_distance,
-            &loops,
-            &curves,
-        )
-        .unwrap();
+        validate_fit(&cylinder_distance, &loops, &curves).unwrap();
     }
 
     /// A fit whose span midpoints sit away from the section is reported as an error rather
@@ -793,13 +814,7 @@ mod tests {
         // 0.5 away from the cylinder surface.
         let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 2.0, 0.0))];
         assert!(matches!(
-            validate_fit(
-                Point3::ORIGIN,
-                Vector3::Z,
-                &cylinder_distance,
-                &loops,
-                &curves
-            ),
+            validate_fit(&cylinder_distance, &loops, &curves),
             Err(GeomError::InternalValidation(_))
         ));
     }
