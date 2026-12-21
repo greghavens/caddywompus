@@ -31,7 +31,13 @@ pub enum ManagerOwner {
 }
 
 /// The five mutators of §6.1, in their settled order.
-const MUTATORS: [&str; 5] = ["insertEdge", "addFace", "insertPoint", "editForm", "subdivide"];
+const MUTATORS: [&str; 5] = [
+    "insertEdge",
+    "addFace",
+    "insertPoint",
+    "editForm",
+    "subdivide",
+];
 
 /// Whether a mutator call is allowed for the owner (§6 rules).
 fn mutator_allowed(owner: ManagerOwner, direct_modeling: bool) -> bool {
@@ -70,7 +76,11 @@ impl<'a> Manager<'a> {
         direct_modeling: bool,
         bodies: Vec<&'a mut TsplineBody>,
     ) -> Self {
-        Self { owner, direct_modeling, bodies }
+        Self {
+            owner,
+            direct_modeling,
+            bodies,
+        }
     }
 
     /// The owner the manager came from (§6.1 `parent`).
@@ -97,21 +107,17 @@ impl<'a> Manager<'a> {
         _step: u32,
     ) -> Result<Vec<Entity>, TsplineError> {
         if entities.is_empty() {
-            return Err(TsplineError::validation_message(
-            "an empty array"));
+            return Err(TsplineError::validation_message("an empty array"));
         }
         // Mixed types in one call (§6.2): a face, an edge and a vertex mixed
         // is refused; two bodies are refused; the whole call is code 3.
         let mut kinds = entities.iter().map(|e| e.kind());
         let first = kinds.next().expect("non-empty");
         if kinds.any(|k| k != first) {
-            return Err(TsplineError::validation_message(
-            "entities of mixed types",
-            ));
+            return Err(TsplineError::validation_message("entities of mixed types"));
         }
         let Some(body) = self.resolve_body(entities)? else {
-            return Err(TsplineError::validation_message(
-            "the body is missing"));
+            return Err(TsplineError::validation_message("the body is missing"));
         };
         let _ = body;
         // Directional types: when the step cannot be validated the inputs are
@@ -161,7 +167,7 @@ impl<'a> Manager<'a> {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "an empty array of entities",
+                    "an empty array of entities",
                 )),
             );
         }
@@ -185,7 +191,7 @@ impl<'a> Manager<'a> {
                 return (
                     false,
                     Some(TsplineError::validation_message(
-            "extrude requires faces only",
+                        "extrude requires faces only",
                     )),
                 );
             }
@@ -197,7 +203,7 @@ impl<'a> Manager<'a> {
                 return (
                     false,
                     Some(TsplineError::validation_message(
-            "a body or grip entry is refused with soft modification or extrude",
+                        "a body or grip entry is refused with soft modification or extrude",
                     )),
                 );
             }
@@ -207,7 +213,7 @@ impl<'a> Manager<'a> {
                 return (
                     false,
                     Some(TsplineError::validation_message(
-            "an entity that does not belong to the manager's bodies",
+                        "an entity that does not belong to the manager's bodies",
                     )),
                 );
             }
@@ -228,7 +234,11 @@ impl<'a> Manager<'a> {
     /// Order: owner gate; empty locations → 3; each location resolved (null →
     /// 3); then the mode rules (§6.4): simple mode refuses immobilized edges;
     /// exact mode needs a single edge location.
-    pub fn insert_edge(&mut self, locations: &[Entity], mode: crate::FormInsertionMode) -> (bool, Option<TsplineError>) {
+    pub fn insert_edge(
+        &mut self,
+        locations: &[Entity],
+        mode: crate::FormInsertionMode,
+    ) -> (bool, Option<TsplineError>) {
         if !mutator_allowed(self.owner, self.direct_modeling) {
             return refused();
         }
@@ -236,7 +246,7 @@ impl<'a> Manager<'a> {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "an empty array of locations",
+                    "an empty array of locations",
                 )),
             );
         }
@@ -250,19 +260,23 @@ impl<'a> Manager<'a> {
                 return (
                     false,
                     Some(TsplineError::validation_message(
-            "a location that is not a cage edge or vertex",
+                        "a location that is not a cage edge or vertex",
                     )),
                 );
             }
         }
         // Exact mode: only one edge location may exist (§6.4).
         if mode == crate::FormInsertionMode::Exact
-            && locations.iter().filter(|l| matches!(l, Entity::Edge(_))).count() > 1
+            && locations
+                .iter()
+                .filter(|l| matches!(l, Entity::Edge(_)))
+                .count()
+                > 1
         {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "exact insertion mode accepts a single edge location",
+                    "exact insertion mode accepts a single edge location",
                 )),
             );
         }
@@ -283,9 +297,7 @@ impl<'a> Manager<'a> {
         if corners.len() < 3 {
             return (
                 None,
-                Some(TsplineError::validation_message(
-            "fewer than three corners",
-                )),
+                Some(TsplineError::validation_message("fewer than three corners")),
             );
         }
         // The corners are resolved against the body (a vertex/grip of the
@@ -309,7 +321,9 @@ impl<'a> Manager<'a> {
         let face = if vertex_ids.len() == corners.len() && vertex_ids.len() >= 3 {
             let mut edges = Vec::new();
             for i in 0..vertex_ids.len() {
-                edges.push(body.add_cage_edge(vertex_ids[i], vertex_ids[(i + 1) % vertex_ids.len()]));
+                edges.push(
+                    body.add_cage_edge(vertex_ids[i], vertex_ids[(i + 1) % vertex_ids.len()]),
+                );
             }
             body.add_cage_face(edges, vertex_ids)
         } else {
@@ -336,17 +350,15 @@ impl<'a> Manager<'a> {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "the face does not belong to the body")),
+                    "the face does not belong to the body",
+                )),
             );
         }
         // §6.5: assigning the current mode is a successful no-op; changing it
         // empties the recorded locations. The recorded mode lives with the
         // face's insert-point record.
         let Some(body) = self.resolve_insert_point_body(face) else {
-            return (
-                false,
-                Some(TsplineError::internal("the body is missing")),
-            );
+            return (false, Some(TsplineError::internal("the body is missing")));
         };
         let current = body.insert_point_mode(face);
         if mode != current {
@@ -362,7 +374,7 @@ impl<'a> Manager<'a> {
                     return (
                         false,
                         Some(TsplineError::validation_message(
-            "the fraction is outside (1e-6, 0.999999)",
+                            "the fraction is outside (1e-6, 0.999999)",
                         )),
                     );
                 }
@@ -370,12 +382,16 @@ impl<'a> Manager<'a> {
         }
         // §6.5: exact mode accepts a single edge location.
         if mode == crate::FormInsertionMode::Exact
-            && locations.iter().filter(|l| matches!(l, InsertPointLocation::Fraction { .. })).count() > 1
+            && locations
+                .iter()
+                .filter(|l| matches!(l, InsertPointLocation::Fraction { .. }))
+                .count()
+                > 1
         {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "exact insertion mode accepts a single edge location",
+                    "exact insertion mode accepts a single edge location",
                 )),
             );
         }
@@ -398,9 +414,7 @@ impl<'a> Manager<'a> {
         if input.faces.is_empty() {
             return (
                 false,
-                Some(TsplineError::validation_message(
-            "an empty array of faces",
-                )),
+                Some(TsplineError::validation_message("an empty array of faces")),
             );
         }
         let mut found: Option<usize> = None;
@@ -426,9 +440,7 @@ impl<'a> Manager<'a> {
                 if previous != serial {
                     return (
                         false,
-                        Some(TsplineError::validation_message(
-                "faces from a second body",
-                        )),
+                        Some(TsplineError::validation_message("faces from a second body")),
                     );
                 }
             }
@@ -446,7 +458,7 @@ impl<'a> Manager<'a> {
                 return (
                     false,
                     Some(TsplineError::validation_message(
-                "the consistent-quad case needs both counts in [1, 8] with at least one greater than 1",
+                        "the consistent-quad case needs both counts in [1, 8] with at least one greater than 1",
                     )),
                 );
             }
@@ -456,7 +468,7 @@ impl<'a> Manager<'a> {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "the length face count must be in [2, 8]",
+                    "the length face count must be in [2, 8]",
                 )),
             );
         }
@@ -466,7 +478,7 @@ impl<'a> Manager<'a> {
             return (
                 false,
                 Some(TsplineError::validation_message(
-            "object snap requires simple insertion mode",
+                    "object snap requires simple insertion mode",
                 )),
             );
         }
@@ -494,8 +506,7 @@ impl<'a> Manager<'a> {
                 .find(|serial| self.bodies.iter().any(|b| (*b).serial() == *serial));
             let Some(serial) = serial else {
                 return Err(if unowned {
-                    TsplineError::validation_message(
-            "the entity does not belong to a body")
+                    TsplineError::validation_message("the entity does not belong to a body")
                 } else {
                     TsplineError::validation_message("the body is missing")
                 });
@@ -503,7 +514,7 @@ impl<'a> Manager<'a> {
             if let Some(previous) = found {
                 if previous != serial {
                     return Err(TsplineError::validation_message(
-            "entities from two different bodies",
+                        "entities from two different bodies",
                     ));
                 }
             }
@@ -812,7 +823,11 @@ impl EditFormInput {
     /// Turns on soft modification with a rectangular face-count region
     /// (§6.3 `setSoftModificationRectangularFaceCount`): both counts must be
     /// at least 1, otherwise code 3.
-    pub fn set_soft_modification_rectangular_face_count(&mut self, length: u32, width: u32) -> bool {
+    pub fn set_soft_modification_rectangular_face_count(
+        &mut self,
+        length: u32,
+        width: u32,
+    ) -> bool {
         if length < 1 || width < 1 {
             return false;
         }
@@ -854,9 +869,7 @@ impl EditFormInput {
 /// resolution — with code 3.
 fn has_usable_transform(matrix: &Matrix4) -> bool {
     let (_, x, y, z) = matrix.get_as_coordinate_system();
-    x.length() > kernel::resabs()
-        && y.length() > kernel::resabs()
-        && z.length() > kernel::resabs()
+    x.length() > kernel::resabs() && y.length() > kernel::resabs() && z.length() > kernel::resabs()
 }
 
 /// The five mutator names of §6.1, for callers that dispatch by name.
@@ -946,7 +959,8 @@ mod tests {
         assert!(!ok);
         let (face, _) = manager.add_face(&[], crate::FormEdgeInsertionSide::Single);
         assert!(face.is_none());
-        let (ok, _) = manager.insert_point(CageFaceId::new(0), &[], crate::FormInsertionMode::Simple);
+        let (ok, _) =
+            manager.insert_point(CageFaceId::new(0), &[], crate::FormInsertionMode::Simple);
         assert!(!ok);
         let (ok, _) = manager.subdivide(&FormSubdivideInput::default());
         assert!(!ok);
@@ -973,19 +987,11 @@ mod tests {
     fn get_related_entities_rejects_mixed_types() {
         // §6.2: a face and an edge in one call is refused (code 3).
         let mut body = quad_body();
-        let manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let face = Entity::Face(CageFaceId::new(0));
         let edge = Entity::Edge(CageEdgeId::new(0));
         let error = manager
-            .get_related_entities(
-                &[face, edge],
-                RelationshipType::Grow,
-                1,
-            )
+            .get_related_entities(&[face, edge], RelationshipType::Grow, 1)
             .expect_err("mixed types");
         assert_eq!(error.code(), ErrorCode::BadApiCallError);
     }
@@ -993,11 +999,7 @@ mod tests {
     #[test]
     fn edit_form_empty_entities_code_3() {
         let mut body = quad_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         // §6.3 step 1: an empty entity list is code 3, checked before the
         // transform.
         let input = EditFormInput {
@@ -1015,15 +1017,16 @@ mod tests {
         // kernel absolute resolution) is code 3.
         let mut body = quad_body();
         let serial = body.serial();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let entities = vec![Entity::Body(serial)];
         let mut input = EditFormInput::new(entities.clone(), Matrix4::IDENTITY).expect("factory");
         // A zero-scaled matrix: every axis collapses to zero length.
-        let degenerate = Matrix4::from_rows([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+        let degenerate = Matrix4::from_rows([
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
         input.transform = degenerate;
         let (ok, error) = manager.edit_form(&input);
         assert!(!ok);
@@ -1031,13 +1034,19 @@ mod tests {
         // §6.3 step 5: a non-null snapDirection is validated even when object
         // snap is off; a scaled one is code 3.
         let mut input = EditFormInput::new(entities, Matrix4::IDENTITY).expect("factory");
-        let scaled = Matrix4::from_rows([[2.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+        let scaled = Matrix4::from_rows([
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
         input.snap_direction = Some(scaled);
         let (ok, error) = manager.edit_form(&input);
         assert!(!ok);
         assert_eq!(error.expect("error").code(), ErrorCode::BadApiCallError);
         // A valid unscaled snapDirection passes.
-        let mut input = EditFormInput::new(vec![Entity::Body(serial)], Matrix4::IDENTITY).expect("factory");
+        let mut input =
+            EditFormInput::new(vec![Entity::Body(serial)], Matrix4::IDENTITY).expect("factory");
         input.snap_direction = Some(Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)));
         let (ok, error) = manager.edit_form(&input);
         assert!(ok, "{error:?}");
@@ -1047,11 +1056,7 @@ mod tests {
     fn insert_edge_exact_mode_single_location() {
         // §6.4: exact mode accepts a single edge location; a second is refused.
         let mut body = quad_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let two_edges = [
             Entity::Edge(CageEdgeId::new(0)),
             Entity::Edge(CageEdgeId::new(1)),
@@ -1067,11 +1072,7 @@ mod tests {
     fn insert_point_fraction_interval_open() {
         // §6.5: the fraction must lie strictly inside (1e-6, 0.999999).
         let mut body = quad_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let face = CageFaceId::new(0);
         let inside = [InsertPointLocation::Fraction {
             edge: CageEdgeId::new(0),
@@ -1091,71 +1092,75 @@ mod tests {
     #[test]
     fn subdivide_count_rules() {
         let mut body = quad_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let face = CageFaceId::new(0);
         // Consistent-quad case: both counts in [1, 8] and at least one
         // greater than 1 (§6.6).
-        assert!(!manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![face],
-                length_face_count: 1,
-                width_face_count: 1,
-                ..FormSubdivideInput::default()
-            })
-            .0);
-        assert!(!manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![face],
-                length_face_count: 9,
-                width_face_count: 1,
-                ..FormSubdivideInput::default()
-            })
-            .0);
-        assert!(manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![face],
-                length_face_count: 2,
-                width_face_count: 1,
-                ..FormSubdivideInput::default()
-            })
-            .0);
-        assert!(manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![face],
-                length_face_count: 1,
-                width_face_count: 8,
-                ..FormSubdivideInput::default()
-            })
-            .0);
+        assert!(
+            !manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![face],
+                    length_face_count: 1,
+                    width_face_count: 1,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
+        assert!(
+            !manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![face],
+                    length_face_count: 9,
+                    width_face_count: 1,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
+        assert!(
+            manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![face],
+                    length_face_count: 2,
+                    width_face_count: 1,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
+        assert!(
+            manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![face],
+                    length_face_count: 1,
+                    width_face_count: 8,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
         // Every other case: the length face count must be in [2, 8] (a value
         // of 1 is refused there) and the width is not checked (§6.6).
         let mut tri = tri_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut tri],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut tri]);
         let tri_face = CageFaceId::new(0);
-        assert!(!manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![tri_face],
-                length_face_count: 1,
-                width_face_count: 0,
-                ..FormSubdivideInput::default()
-            })
-            .0);
-        assert!(manager
-            .subdivide(&FormSubdivideInput {
-                faces: vec![tri_face],
-                length_face_count: 2,
-                width_face_count: 0,
-                ..FormSubdivideInput::default()
-            })
-            .0);
+        assert!(
+            !manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![tri_face],
+                    length_face_count: 1,
+                    width_face_count: 0,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
+        assert!(
+            manager
+                .subdivide(&FormSubdivideInput {
+                    faces: vec![tri_face],
+                    length_face_count: 2,
+                    width_face_count: 0,
+                    ..FormSubdivideInput::default()
+                })
+                .0
+        );
     }
 
     #[test]
@@ -1163,11 +1168,7 @@ mod tests {
         // §6.6: empty list → 3; a stale face id (no live cage facet) → 2; a
         // face owned by a body the manager does not hold → 3.
         let mut body = quad_body();
-        let mut manager = Manager::new(
-            ManagerOwner::FormFeature,
-            true,
-            vec![&mut body],
-        );
+        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
         let (ok, error) = manager.subdivide(&FormSubdivideInput {
             faces: Vec::new(),
             length_face_count: 2,
@@ -1184,7 +1185,10 @@ mod tests {
             ..FormSubdivideInput::default()
         });
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::InternalValidationError);
+        assert_eq!(
+            error.expect("error").code(),
+            ErrorCode::InternalValidationError
+        );
 
         // Face 1 exists only in `other`, which the manager does not hold.
         let other = two_face_body();
@@ -1225,7 +1229,10 @@ mod tests {
         assert!(!input.set_soft_modification_distance(-1.0));
         assert!(input.set_soft_modification_distance(2.5));
         assert!(input.is_soft_modification());
-        assert!(matches!(input.soft_modification, Some(SoftModification::Distance { .. })));
+        assert!(matches!(
+            input.soft_modification,
+            Some(SoftModification::Distance { .. })
+        ));
         assert!(!input.set_soft_modification_face_count(0));
         assert!(input.set_soft_modification_face_count(3));
         assert!(!input.set_soft_modification_rectangular_face_count(2, 0));
@@ -1243,8 +1250,7 @@ mod tests {
     #[test]
     fn edit_form_input_factory_rejects_empty_entities() {
         // §6.3 factory: entities must be a non-empty object array (code 3).
-        let error = EditFormInput::new(Vec::new(), Matrix4::IDENTITY)
-            .expect_err("empty entities");
+        let error = EditFormInput::new(Vec::new(), Matrix4::IDENTITY).expect_err("empty entities");
         assert_eq!(error.code(), ErrorCode::BadApiCallError);
         let input = EditFormInput::new(vec![Entity::Body(0)], Matrix4::IDENTITY).expect("ok");
         assert_eq!(input.entities.len(), 1);

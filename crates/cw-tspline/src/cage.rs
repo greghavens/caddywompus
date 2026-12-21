@@ -150,7 +150,12 @@ pub struct CageGrip {
 
 impl CageGrip {
     /// A grip on the given vertex.
-    pub(crate) fn new(id: CageGripId, vertex: CageVertexId, position: Point3, is_tangency: bool) -> Self {
+    pub(crate) fn new(
+        id: CageGripId,
+        vertex: CageVertexId,
+        position: Point3,
+        is_tangency: bool,
+    ) -> Self {
         Self {
             id,
             vertex,
@@ -484,7 +489,11 @@ impl Cage {
     }
 
     /// Adds a tangency grip to a vertex (§4.4/§4.5) and returns its id.
-    pub fn add_tangency_grip(&mut self, vertex: CageVertexId, position: Point3) -> Option<CageGripId> {
+    pub fn add_tangency_grip(
+        &mut self,
+        vertex: CageVertexId,
+        position: Point3,
+    ) -> Option<CageGripId> {
         let id = CageGripId::new(self.grips.len() as u32);
         let grip = CageGrip::new(id, vertex, position, true);
         self.grips.push(grip);
@@ -521,7 +530,9 @@ impl Cage {
     /// The edges bounding the face (§4.2).
     #[must_use]
     pub fn face_edges(&self, face: CageFaceId) -> Vec<CageEdgeId> {
-        self.face(face).map(|f| f.edges().to_vec()).unwrap_or_default()
+        self.face(face)
+            .map(|f| f.edges().to_vec())
+            .unwrap_or_default()
     }
 
     /// The corner vertices of the face (§4.2).
@@ -591,9 +602,9 @@ impl Cage {
                     if visited[other.index() as usize] {
                         continue;
                     }
-                    let connected = self.edge(other).is_some_and(|e| {
-                        e.start() == vertex || e.end() == vertex
-                    });
+                    let connected = self
+                        .edge(other)
+                        .is_some_and(|e| e.start() == vertex || e.end() == vertex);
                     if connected {
                         visited[other.index() as usize] = true;
                         frontier.push(other);
@@ -661,14 +672,46 @@ impl CageBox {
     #[must_use]
     pub fn corners(&self) -> [Point3; 8] {
         [
-            Point3 { x: self.min.x, y: self.min.y, z: self.min.z },
-            Point3 { x: self.max.x, y: self.min.y, z: self.min.z },
-            Point3 { x: self.min.x, y: self.max.y, z: self.min.z },
-            Point3 { x: self.min.x, y: self.min.y, z: self.max.z },
-            Point3 { x: self.max.x, y: self.max.y, z: self.min.z },
-            Point3 { x: self.max.x, y: self.min.y, z: self.max.z },
-            Point3 { x: self.min.x, y: self.max.y, z: self.max.z },
-            Point3 { x: self.max.x, y: self.max.y, z: self.max.z },
+            Point3 {
+                x: self.min.x,
+                y: self.min.y,
+                z: self.min.z,
+            },
+            Point3 {
+                x: self.max.x,
+                y: self.min.y,
+                z: self.min.z,
+            },
+            Point3 {
+                x: self.min.x,
+                y: self.max.y,
+                z: self.min.z,
+            },
+            Point3 {
+                x: self.min.x,
+                y: self.min.y,
+                z: self.max.z,
+            },
+            Point3 {
+                x: self.max.x,
+                y: self.max.y,
+                z: self.min.z,
+            },
+            Point3 {
+                x: self.max.x,
+                y: self.min.y,
+                z: self.max.z,
+            },
+            Point3 {
+                x: self.min.x,
+                y: self.max.y,
+                z: self.max.z,
+            },
+            Point3 {
+                x: self.max.x,
+                y: self.max.y,
+                z: self.max.z,
+            },
         ]
     }
 
@@ -705,13 +748,24 @@ mod tests {
     #[test]
     fn vertex_gets_its_position_grip() {
         let mut cage = Cage::new();
-        let v = cage.add_vertex(Point3 { x: 1.0, y: 2.0, z: 3.0 });
+        let v = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        });
         // §4.4: the position grip comes first; no tangency handles yet.
         assert_eq!(cage.vertex(v).unwrap().grips().len(), 1);
         let grip_id = cage.vertex(v).unwrap().grips()[0];
         let grip = cage.grip(grip_id).unwrap();
         assert!(!grip.is_tangency());
-        assert_eq!(grip.position(), Point3 { x: 1.0, y: 2.0, z: 3.0 });
+        assert_eq!(
+            grip.position(),
+            Point3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0
+            }
+        );
         assert_eq!(grip.vertex(), v);
     }
 
@@ -723,7 +777,11 @@ mod tests {
         let b = cage.add_vertex(Point3::ORIGIN);
         let e = cage.add_edge(a, b);
         assert!(cage.edge(e).unwrap().is_degenerate());
-        let c = cage.add_vertex(Point3 { x: 1.0, y: 0.0, z: 0.0 });
+        let c = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        });
         let e2 = cage.add_edge(a, c);
         assert!(!cage.edge(e2).unwrap().is_degenerate());
     }
@@ -732,9 +790,21 @@ mod tests {
     fn face_registers_itself_on_its_edges() {
         let mut cage = Cage::new();
         let a = cage.add_vertex(Point3::ORIGIN);
-        let b = cage.add_vertex(Point3 { x: 1.0, y: 0.0, z: 0.0 });
-        let c = cage.add_vertex(Point3 { x: 1.0, y: 1.0, z: 0.0 });
-        let d = cage.add_vertex(Point3 { x: 0.0, y: 1.0, z: 0.0 });
+        let b = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        let c = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 1.0,
+            z: 0.0,
+        });
+        let d = cage.add_vertex(Point3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        });
         let e0 = cage.add_edge(a, b);
         let e1 = cage.add_edge(b, c);
         let e2 = cage.add_edge(c, d);
@@ -750,17 +820,29 @@ mod tests {
     fn transform_moves_vertices_and_grips() {
         // §4.7: each cage vertex is mapped as a point.
         let mut cage = Cage::new();
-        let v = cage.add_vertex(Point3 { x: 1.0, y: 0.0, z: 0.0 });
+        let v = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        });
         let m = Matrix4::from_translation(Vector3::new(0.0, 2.0, 0.0));
         cage.transform(&m);
         assert_eq!(
             cage.vertex(v).unwrap().position(),
-            Point3 { x: 1.0, y: 2.0, z: 0.0 }
+            Point3 {
+                x: 1.0,
+                y: 2.0,
+                z: 0.0
+            }
         );
         let grip_id = cage.vertex(v).unwrap().grips()[0];
         assert_eq!(
             cage.grip(grip_id).unwrap().position(),
-            Point3 { x: 1.0, y: 2.0, z: 0.0 }
+            Point3 {
+                x: 1.0,
+                y: 2.0,
+                z: 0.0
+            }
         );
     }
 
@@ -768,11 +850,33 @@ mod tests {
     fn bounding_box_bounds_the_cage() {
         let mut cage = Cage::new();
         assert!(cage.bounding_box().is_none());
-        cage.add_vertex(Point3 { x: -1.0, y: 0.0, z: 2.0 });
-        cage.add_vertex(Point3 { x: 3.0, y: -4.0, z: 0.5 });
+        cage.add_vertex(Point3 {
+            x: -1.0,
+            y: 0.0,
+            z: 2.0,
+        });
+        cage.add_vertex(Point3 {
+            x: 3.0,
+            y: -4.0,
+            z: 0.5,
+        });
         let b = cage.bounding_box().unwrap();
-        assert_eq!(b.min(), Point3 { x: -1.0, y: -4.0, z: 0.5 });
-        assert_eq!(b.max(), Point3 { x: 3.0, y: 0.0, z: 2.0 });
+        assert_eq!(
+            b.min(),
+            Point3 {
+                x: -1.0,
+                y: -4.0,
+                z: 0.5
+            }
+        );
+        assert_eq!(
+            b.max(),
+            Point3 {
+                x: 3.0,
+                y: 0.0,
+                z: 2.0
+            }
+        );
     }
 
     #[test]
@@ -780,8 +884,16 @@ mod tests {
         // §4.1: a rotated occurrence gets a box that contains the whole
         // transformed cage box.
         let b = CageBox {
-            min: Point3 { x: 0.0, y: 0.0, z: 0.0 },
-            max: Point3 { x: 1.0, y: 2.0, z: 3.0 },
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            },
         };
         let rotated = Matrix4::rotation_about_unit_axis(std::f64::consts::FRAC_PI_4, Vector3::X);
         let t = b.transformed(&rotated);
@@ -799,7 +911,11 @@ mod tests {
         let mut vertices = Vec::new();
         for i in 0..4 {
             let a = i as f64;
-            vertices.push(cage.add_vertex(Point3 { x: a, y: 0.0, z: 0.0 }));
+            vertices.push(cage.add_vertex(Point3 {
+                x: a,
+                y: 0.0,
+                z: 0.0,
+            }));
         }
         let mut edges = Vec::new();
         for i in 0..4 {

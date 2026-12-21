@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 use cw_math::tolerance::kernel;
+use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 use crate::cage::{Cage, CageBox, CageEdgeId, CageFaceId, CageGripId, CageVertexId};
 use crate::enums::{DisplayMode, FormInsertionMode};
@@ -39,7 +39,9 @@ fn entity_owners() -> &'static Mutex<HashMap<(u8, u32), Vec<usize>>> {
 }
 
 fn owners_lock() -> MutexGuard<'static, HashMap<(u8, u32), Vec<usize>>> {
-    entity_owners().lock().expect("the entity-owner registry is not poisoned")
+    entity_owners()
+        .lock()
+        .expect("the entity-owner registry is not poisoned")
 }
 
 /// The registry key of a cage entity, or `None` for a body or a null entity.
@@ -76,7 +78,9 @@ pub(crate) fn owner_of_entity(entity: &Entity) -> Option<usize> {
         Entity::Null => None,
         _ => {
             let key = entity_key(entity)?;
-            owners_lock().get(&key).and_then(|owners| owners.first().copied())
+            owners_lock()
+                .get(&key)
+                .and_then(|owners| owners.first().copied())
         }
     }
 }
@@ -479,9 +483,9 @@ impl TsplineBody {
                 "the body has no surface or frame mesh",
             ));
         }
-        self.cage.bounding_box().ok_or_else(|| {
-            TsplineError::internal("the body has no surface or frame mesh")
-        })
+        self.cage
+            .bounding_box()
+            .ok_or_else(|| TsplineError::internal("the body has no surface or frame mesh"))
     }
 
     /// The proxy rule (§4.1 `boundingBox`): map **all eight corners** of the
@@ -509,10 +513,7 @@ impl TsplineBody {
     /// always succeeds.
     pub fn transform(&mut self, matrix: &Matrix4) -> (bool, Option<TsplineError>) {
         if !is_valid_non_uni_scaled_transform(matrix) {
-            return (
-                false,
-                Some(TsplineError::validation("matrix")),
-            );
+            return (false, Some(TsplineError::validation("matrix")));
         }
         self.cage.transform(matrix);
         (true, None)
@@ -525,10 +526,7 @@ impl TsplineBody {
     /// becomes a translation matrix and shares the transform path.
     pub fn move_by(&mut self, vector: Vector3) -> (bool, Option<TsplineError>) {
         if vector.is_zero_length() {
-            return (
-                false,
-                Some(TsplineError::validation("vector")),
-            );
+            return (false, Some(TsplineError::validation("vector")));
         }
         self.transform(&Matrix4::from_translation(vector))
     }
@@ -553,10 +551,7 @@ impl TsplineBody {
         value: bool,
     ) -> (bool, Option<TsplineError>) {
         let Some(g) = self.cage.grip(grip) else {
-            return (
-                false,
-                Some(TsplineError::validation("grip")),
-            );
+            return (false, Some(TsplineError::validation("grip")));
         };
         if g.is_tangency() {
             if !value {
@@ -726,9 +721,21 @@ mod tests {
         // A minimal cage: one quad face.
         let mut cage = Cage::new();
         let a = cage.add_vertex(Point3::ORIGIN);
-        let b = cage.add_vertex(Point3 { x: 1.0, y: 0.0, z: 0.0 });
-        let c = cage.add_vertex(Point3 { x: 1.0, y: 1.0, z: 0.0 });
-        let d = cage.add_vertex(Point3 { x: 0.0, y: 1.0, z: 0.0 });
+        let b = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        let c = cage.add_vertex(Point3 {
+            x: 1.0,
+            y: 1.0,
+            z: 0.0,
+        });
+        let d = cage.add_vertex(Point3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        });
         let e0 = cage.add_edge(a, b);
         let e1 = cage.add_edge(b, c);
         let e2 = cage.add_edge(c, d);
@@ -758,7 +765,10 @@ mod tests {
         body.set_rename_request(Err("the rename request failed".to_string()));
         let (ok, error) = body.set_name(Some("X"));
         assert!(!ok);
-        assert_eq!(error.expect("error").code(), ErrorCode::InternalValidationError);
+        assert_eq!(
+            error.expect("error").code(),
+            ErrorCode::InternalValidationError
+        );
         // The old name stays in place.
         assert_eq!(body.name(), "Box1");
     }
@@ -811,7 +821,10 @@ mod tests {
         let body = body_with_box_cage();
         let (feature, error) = body.parent_form_feature();
         assert!(feature.is_none());
-        assert_eq!(error.expect("error").code(), ErrorCode::InternalValidationError);
+        assert_eq!(
+            error.expect("error").code(),
+            ErrorCode::InternalValidationError
+        );
         // With a stored reference the getter returns it.
         let mut body = body_with_box_cage();
         body.set_parent_form_feature(Some(FormFeatureHandle::new(7)));
@@ -825,7 +838,14 @@ mod tests {
         let body = body_with_box_cage();
         let b = body.bounding_box().expect("box");
         assert_eq!(b.min(), Point3::ORIGIN);
-        assert_eq!(b.max(), Point3 { x: 1.0, y: 1.0, z: 0.0 });
+        assert_eq!(
+            b.max(),
+            Point3 {
+                x: 1.0,
+                y: 1.0,
+                z: 0.0
+            }
+        );
     }
 
     #[test]
@@ -906,7 +926,14 @@ mod tests {
         // Add a tangency handle.
         let tangency = body
             .cage_mut()
-            .add_tangency_grip(vertex, Point3 { x: 0.5, y: 0.5, z: 1.0 })
+            .add_tangency_grip(
+                vertex,
+                Point3 {
+                    x: 0.5,
+                    y: 0.5,
+                    z: 1.0,
+                },
+            )
             .expect("tangency grip");
         // Setting false on a tangency handle is code 3.
         let (ok, error) = body.set_grip_is_linked(tangency, false);
@@ -916,7 +943,14 @@ mod tests {
         let (ok, _) = body.set_grip_is_linked(tangency, true);
         assert!(ok);
         // Unlink via move (§4.5: moving a grip unlinks it), then re-link.
-        assert!(body.move_grip(tangency, Point3 { x: 0.6, y: 0.5, z: 1.0 }));
+        assert!(body.move_grip(
+            tangency,
+            Point3 {
+                x: 0.6,
+                y: 0.5,
+                z: 1.0
+            }
+        ));
         assert!(!body.cage().grip(tangency).unwrap().is_linked());
         let (ok, _) = body.set_grip_is_linked(tangency, true);
         assert!(ok);

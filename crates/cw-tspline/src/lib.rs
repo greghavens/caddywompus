@@ -31,7 +31,7 @@ pub use creation::FaceCorner;
 pub use enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 pub use error::{GenericErrorCode, TsplineError};
 pub use manager::{
-    EditFormInput, Entity, FormSubdivideInput, InsertPointLocation, Manager, ManagerOwner,
-    MUTATOR_NAMES, SoftModification,
+    EditFormInput, Entity, FormSubdivideInput, InsertPointLocation, MUTATOR_NAMES, Manager,
+    ManagerOwner, SoftModification,
 };
 pub use tsm::{CapType, TsmError, TsmSurface, VertexDirection, read_tsm, write_tsm};
