@@ -21,6 +21,7 @@ use cw_geom::{
 };
 use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
 use cw_math::{Interval, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
+use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
 
 fn p2(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -600,6 +601,78 @@ fn tangency_gives_one_point() {
     let pole = Plane::create(p3(0.0, 0.0, 1.0 - 5e-11), Vector3::Z).unwrap();
     let h = pole.intersect_with_surface(&Surface::Sphere(s)).unwrap();
     assert!(matches!(h.as_slice(), [SurfaceIntersection::Point(_)]));
+}
+
+/// Item 23, NURBS line-surface path: a line lying in a NURBS surface — partly, fully or as
+/// an infinite line — reports nothing, the same choice the analytic paths make. Unresolved
+/// against Fusion; compare a line crossing a planar patch half-in half-out.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn nurbs_overlaps_report_nothing() {
+    const { assert!(OVERLAP_REPORTS_NOTHING) };
+    // Planar patch [0,1]².
+    let flat = Surface::Nurbs(
+        NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 1.0, 0.0)],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap(),
+    );
+    // Half in, half out.
+    let half = Line3D::create(p3(0.5, 0.5, 0.0), p3(1.5, 0.5, 0.0)).unwrap();
+    assert!(half.intersect_with_surface(&flat).is_empty());
+    // Fully inside.
+    let full = Line3D::create(p3(0.2, 0.5, 0.0), p3(0.8, 0.5, 0.0)).unwrap();
+    assert!(full.intersect_with_surface(&flat).is_empty());
+    // An infinite line in the patch's plane.
+    let inf = InfiniteLine3D::create(p3(0.0, 0.5, 0.0), Vector3::X).unwrap();
+    assert!(inf.intersect_with_surface(&flat).is_empty());
+}
+
+/// Item 24, NURBS line-surface path: a tangent line reports nothing, diverging from the
+/// confirmed analytic behaviour above (a tangent line→circle gives exactly one point). A
+/// tangency is a singular root of the cross-product system, so every Newton seed is rejected
+/// and the contact is not reported. Unresolved against Fusion; compare a tangent line on a
+/// curved NURBS surface.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn nurbs_tangency_is_not_reported() {
+    // Patch S(u,v) = (u, v, u²) on [0,2]×[0,1]: z = u² has Bernstein coefficients
+    // [0, 0, 4] on u ∈ [0,2]; y = v is the identity; z is independent of v.
+    let zu = [0.0_f64, 0.0, 4.0];
+    let mut cps = Vec::new();
+    for i in 0..3 {
+        for j in 0..2 {
+            cps.push(p3(i as f64, j as f64, zu[i]));
+        }
+    }
+    let par = Surface::Nurbs(
+        NurbsSurface::create(
+            2,
+            1,
+            3,
+            2,
+            &cps,
+            &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap(),
+    );
+    // The tangent line at (1, 0.5, 1): direction S_u = (1, 0, 2u) at u = 1 is (1, 0, 2);
+    // the residual along the line is −s², a double root with no sign change.
+    let line = Line3D::create(p3(-1.0, 0.5, -3.0), p3(3.0, 0.5, 5.0)).unwrap();
+    assert!(line.intersect_with_surface(&par).is_empty());
 }
 
 /// Item 25.

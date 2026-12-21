@@ -144,6 +144,27 @@ fn oblique_torus_planes_that_miss_or_touch() {
         h.iter()
             .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
     );
+    // Geometric accuracy: every sample of both loops lies on the torus and in the cutting
+    // plane. Observed worst deviations are ~2.3e-7 (torus) and ~7.8e-13 (plane); the bounds
+    // are deliberately loose — they catch structural breakage (a broken tracer misses by
+    // O(1)) without tying the regression to the unconfirmed fit-tolerance convention
+    // (UNCERTAIN item 39, pinned by the ignored `tracer_fit_tolerance`).
+    let mut worst_surf: f64 = 0.0;
+    let mut worst_plane: f64 = 0.0;
+    for hit in h.as_slice() {
+        let SurfaceIntersection::Curve(Curve3D::Nurbs(c)) = hit else {
+            panic!("{hit:?}")
+        };
+        let r = c.parameter_range();
+        for i in 0..=200 {
+            let tm = r.start + (r.end - r.start) * f64::from(i) / 200.0;
+            let p = c.evaluate(tm, 0).unwrap().point;
+            worst_surf = worst_surf.max(t.distance_to(p));
+            worst_plane = worst_plane.max((n.dot(p - Point3::ORIGIN) / 2.0f64.sqrt()).abs());
+        }
+    }
+    assert!(worst_surf < 1e-5, "{worst_surf:e}");
+    assert!(worst_plane < 1e-9, "{worst_plane:e}");
 }
 
 // ----- planes -----

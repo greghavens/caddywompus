@@ -113,15 +113,21 @@ needed and remove the `#[ignore]`.
 ## Intersections
 
 23. **Overlapping geometry reports nothing** (parallel overlapping lines, a curve lying in the
-    plane, a line on a surface). Where: `OVERLAP_REPORTS_NOTHING`. Test: `overlaps_report_nothing`.
+    plane, a line on a surface). The NURBS line-surface path makes the same choice: a line
+    lying in a NURBS surface — partly, fully or as an infinite line — reports nothing.
+    Where: `OVERLAP_REPORTS_NOTHING`. Tests: `overlaps_report_nothing`,
+    `nurbs_overlaps_report_nothing` (ignored).
 24. **Tolerance and tangency**: points within the global point tolerance count, and two
     candidate intersections are reported once, at the tangency, when the geometry stays within
     that tolerance at their midpoint. A secant passing within tolerance of a tangent (for
     example a line `5e-11` cm inside a unit circle) therefore gives one point although its two
     crossings are about `2e-5` cm apart; likewise a plane within tolerance of a sphere's pole
     gives the touching point, not a tiny circle. Confirmed by differential run (tangent
-    line→circle gives exactly one point). Where: `INTERSECTION_TOLERANCE`. Test:
-    `tangency_gives_one_point`.
+    line→circle gives exactly one point). The NURBS line-surface path diverges: a tangency is
+    a singular root of the cross-product system, every Newton seed is rejected and the contact
+    is not reported (current choice, unresolved against Fusion). Where:
+    `INTERSECTION_TOLERANCE`, `src/intersect/nurbs.rs`. Tests: `tangency_gives_one_point`
+    (analytic paths, confirmed), `nurbs_tangency_is_not_reported` (ignored NURBS pin).
 25. **Order of results**: points along a line in ascending line parameter, points on a curve
     cut by a plane in ascending curve parameter, torus circles outer (or `+` side) first,
     cylinder lines in the order of the trace line. For a line cutting a curve
