@@ -16,7 +16,9 @@
 //! The 2707 layout is the same except for the header, whose first constant is 8 instead of 4
 //! and which carries two extra words after it plus a module word, a segment-number word, a
 //! UUID count and that many UUIDs after the segment type, and a trailer table after the next
-//! object id ([`MetaTrailer`]). The header constant selects the grammar; see
+//! object id ([`MetaTrailer`]). The trailer table comes in two forms: the leading word `0`
+//! stores the module table directly, the leading word `1` stores a [`TrailerBlock`] between
+//! the leading word and the module table. The header constant selects the grammar; see
 //! [`HEADER_CONSTANT_A`].
 
 use std::collections::HashMap;
@@ -158,12 +160,36 @@ pub struct IndexEntry {
     pub offset: u64,
 }
 
+/// The GUID block some 2707 trailer streams store between the leading word and the module
+/// table. The block is delimited by two zero words that are `0` in every known block trailer
+/// and are not stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TrailerBlock {
+    /// The first word after the leading word (meaning not known; it differs between streams).
+    pub word_a: u32,
+    /// The second word (meaning not known; it differs between streams).
+    pub word_b: u32,
+    /// The first GUID (meaning not known; the same value in every known block trailer).
+    pub guid_a: WideString,
+    /// The second GUID (meaning not known; an asset id of one of the document's sub-assets in
+    /// every known block trailer).
+    pub guid_b: WideString,
+    /// The word between the second GUID and the module table count (meaning not known; `0` in
+    /// every known block trailer except one, which stores `3`).
+    pub word_x: u32,
+}
+
 /// The trailer table the 2707 grammar stores after the next object id. The old grammar ends
-/// the stream at the next object id.
+/// the stream at the next object id. The leading word selects the form: `0` stores the module
+/// table directly after it, `1` stores a [`TrailerBlock`] between the leading word and the
+/// module table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MetaTrailer {
-    /// The leading word (`0` in every known 2707 stream; meaning not known).
+    /// The leading word (`0` for a plain trailer, `1` for a trailer carrying a
+    /// [`TrailerBlock`]; meaning not known beyond selecting the form).
     pub leading: u32,
+    /// The GUID block, `Some` when the leading word is `1`.
+    pub block: Option<TrailerBlock>,
     /// The module versions this segment records, in stored order (`Application`, `Server` and
     /// possibly others; how they relate to the document's module table is not known).
     pub modules: Vec<ModuleVersion>,
@@ -342,9 +368,39 @@ impl MetaStream {
         let secondary = read_index(&mut r)?;
         let next_object_id = r.u64()?;
         // The 2707 grammar stores a trailer table after the next object id; the old grammar
-        // ends the stream there.
+        // ends the stream there. The leading word selects the form: `0` stores the module
+        // table directly, `1` stores a GUID block ([`TrailerBlock`]) before it.
         let trailer = if constant_a == HEADER_CONSTANT_A_2707 {
+            let leading_at = r.pos();
             let leading = r.u32()?;
+            let block = match leading {
+                0 => None,
+                1 => {
+                    let word_a = r.u32()?;
+                    let word_b = r.u32()?;
+                    // Two zero words separate the block's fields; they are `0` in every
+                    // known block trailer, so they are read and dropped.
+                    r.u32()?;
+                    let guid_a = r.wide()?;
+                    r.u32()?;
+                    let guid_b = r.wide()?;
+                    let word_x = r.u32()?;
+                    Some(TrailerBlock {
+                        word_a,
+                        word_b,
+                        guid_a,
+                        guid_b,
+                        word_x,
+                    })
+                }
+                other => {
+                    return Err(F3dError::invalid(
+                        META,
+                        Some(leading_at),
+                        format!("trailer leading word {other} (expected 0 or 1)"),
+                    ));
+                }
+            };
             let n = r.count(8)?;
             let mut modules = Vec::with_capacity(capacity_for::<ModuleVersion>(n));
             for _ in 0..n {
@@ -353,7 +409,11 @@ impl MetaStream {
                     version: r.u32()?,
                 });
             }
-            Some(MetaTrailer { leading, modules })
+            Some(MetaTrailer {
+                leading,
+                block,
+                modules,
+            })
         } else {
             None
         };
@@ -403,11 +463,16 @@ impl MetaStream {
             .sum();
         let trailer = match &self.trailer {
             Some(t) if h.constant_a == HEADER_CONSTANT_A_2707 => {
+                // Leading word and module count word, then the block's five words and two
+                // GUIDs when it carries one.
                 8 + t
-                    .modules
-                    .iter()
-                    .map(|m| m.module.encoded_len() + 4)
-                    .sum::<usize>()
+                    .block
+                    .as_ref()
+                    .map_or(0, |b| 20 + b.guid_a.encoded_len() + b.guid_b.encoded_len())
+                    + t.modules
+                        .iter()
+                        .map(|m| m.module.encoded_len() + 4)
+                        .sum::<usize>()
             }
             // The 2707 grammar always stores the table; a missing one is written as an empty
             // table.
@@ -494,6 +559,16 @@ impl MetaStream {
             match &self.trailer {
                 Some(t) => {
                     put_u32(out, t.leading);
+                    if let Some(b) = &t.block {
+                        put_u32(out, b.word_a);
+                        put_u32(out, b.word_b);
+                        // The two zero words that separate the block's fields are fixed.
+                        put_u32(out, 0);
+                        put_wide(out, &b.guid_a, META)?;
+                        put_u32(out, 0);
+                        put_wide(out, &b.guid_b, META)?;
+                        put_u32(out, b.word_x);
+                    }
                     put_count(out, t.modules.len(), META)?;
                     for m in &t.modules {
                         put_narrow(out, &m.module, META)?;
@@ -743,6 +818,7 @@ mod tests {
         m.header = MetaHeader::design_2707(1234);
         m.trailer = Some(MetaTrailer {
             leading: 0,
+            block: None,
             modules: vec![
                 ModuleVersion {
                     module: "Application".into(),
@@ -783,6 +859,43 @@ mod tests {
         let t = m.encoded_len() - 57;
         assert_eq!(&bytes[t..t + 4], &0u32.to_le_bytes());
         assert_eq!(&bytes[t + 4..t + 8], &3u32.to_le_bytes());
+    }
+
+    #[test]
+    fn trailer_block_round_trips() {
+        let mut m = sample_2707();
+        m.trailer = Some(MetaTrailer {
+            leading: 1,
+            block: Some(TrailerBlock {
+                word_a: 0x5FDF_1F50,
+                word_b: 0x474E_FA52,
+                guid_a: WideString::from("cb363240-9648-48d9-aa53-cbd211f3aa0f"),
+                guid_b: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
+                word_x: 3,
+            }),
+            modules: vec![ModuleVersion {
+                module: "Application".into(),
+                version: 10,
+            }],
+        });
+        let bytes = m.to_vec().unwrap();
+        assert_eq!(bytes.len(), m.encoded_len());
+        assert_eq!(MetaStream::parse(&bytes).unwrap(), m);
+        // The block form: leading word, the two block words, a zero word, then the first
+        // GUID's length. Trailer = 7 words + 2 GUIDs + module count word + one module.
+        let t = m.encoded_len() - (4 * 7 + 2 * 76 + 19);
+        assert_eq!(&bytes[t..t + 4], &1u32.to_le_bytes());
+        assert_eq!(&bytes[t + 4..t + 8], &0x5FDF_1F50u32.to_le_bytes());
+        assert_eq!(&bytes[t + 8..t + 12], &0x474E_FA52u32.to_le_bytes());
+        assert_eq!(&bytes[t + 12..t + 16], &0u32.to_le_bytes());
+        assert_eq!(&bytes[t + 16..t + 20], &36u32.to_le_bytes());
+        // A leading word other than 0 or 1 selects no known form and is rejected.
+        let mut bad = m.clone();
+        bad.trailer.as_mut().unwrap().leading = 2;
+        assert!(matches!(
+            MetaStream::parse(&bad.to_vec().unwrap()),
+            Err(F3dError::Invalid { .. })
+        ));
     }
 
     #[test]
