@@ -2,10 +2,11 @@
 //! U-CRT-1 in `UNCERTAIN.md`.
 //!
 //! The gap list was checked against the full `create2d*` export inventory
-//! (86 variant names in the VCS export table). The exhaustive match in
-//! [`modelled_variant_name`] is the tripwire: adding a `Constraint2D` variant
-//! without updating it fails to compile, which forces the gap list and
-//! `UNCERTAIN.md` to be re-checked.
+//! (86 variant names in the VCS export table) and is recorded as the explicit
+//! export-to-implementation mapping [`EXPORT_TO_IMPL`] (P-F11). The exhaustive
+//! match in [`modelled_variant_name`] is the second tripwire: adding a
+//! `Constraint2D` variant without updating it fails to compile, which forces
+//! the mapping and `UNCERTAIN.md` to be re-checked.
 
 use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
@@ -128,102 +129,122 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     ]
 }
 
-/// U-CRT-1: the confirmed `create2d*` gap families. None of these may appear
-/// among the modelled variants until the family lands.
-const GAP_FAMILIES: &[&str] = &[
-    // Remaining distance forms.
-    "DistLnLn",
-    "SignedDistPtLn",
-    "SignedDistLnLn",
-    "SignedDistCirCir",
-    "SignedDistCirCir2",
-    "SignedDistCirCir3",
-    // Point-on-curve mates.
-    "MatePtBSCur",
-    "MatePtCir",
-    "MatePtCir2",
-    "MatePtCur",
-    "MatePtEll",
-    "MatePtEll2",
-    "MatePtPolyline",
-    // Curve/ellipse perpendicularity.
-    "PerpLnBSCur",
-    "PerpLnCur",
-    "PerpLnEll",
-    "PerpLnEll2",
-    // Other symmetry families.
-    "SymmBodyBodyLn",
-    "SymmCirCirLn",
-    "SymmCirCirLn2",
-    "SymmCirCirLn3",
-    "SymmEllEllLn",
-    "SymmEllEllLn2",
-    "SymmEllEllLn3",
-    "SymmLnLnLn",
-    "SymmVecVecLn",
-    // Tangency families beyond the modelled circle pair.
-    "TanBSCurBSCur",
-    "TanBSCurCur",
-    "TanCirBSCur1",
-    "TanCirBSCur2",
-    "TanCirCir2",
-    "TanCirCir3",
-    "TanCirCir4",
-    "TanCirCir5",
-    "TanCirCir6",
-    "TanCirCur",
-    "TanCirCur2",
-    "TanCirEll",
-    "TanCirEll2",
-    "TanCirEll3",
-    "TanCirEll4",
-    "TanCurCur",
-    "TanEllBSCur1",
-    "TanEllBSCur2",
-    "TanEllCur",
-    "TanEllCur2",
-    "TanEllEll",
-    "TanEllEll2",
-    "TanEllEll3",
-    "TanLnBSCur",
-    "TanLnCir",
-    "TanLnCir2",
-    "TanLnCir3",
-    "TanLnCir4",
-    "TanLnCur",
-    "TanLnEll",
-    "TanLnEll2",
-    // Misc families.
-    "GearCon",
-    "OffsetCon1",
-    "OffsetCon2",
-    "CurvatureBSCurBSCur",
-    "CurvatureBSCurCur",
-    "CurvatureCirBSCur1",
-    "CurvatureCirBSCur2",
-    "CurvatureEllBSCur1",
-    "CurvatureEllBSCur2",
-    "CurvatureLnBSCur",
-    "BodiesCircularPattern",
-    "BodiesRectangularPattern",
-    "BodiesRectangularPattern2",
-    "PtsCircularPattern",
-    "PtsRectangularPattern",
-    "PtsRectangularPattern2",
-    "VectorsCircularPattern",
-    "VectorsRectangularPattern",
-    "VectorsRectangularPattern2",
-    "VariableCircle",
-    "VariableEllipse",
-    "VariableBSplineCurve",
-    // Ellipse equality: unrepresentable by the scalar-radius EqualRadii (see
-    // pin_ellipse_equality_has_no_representation).
-    "EqualEllEll",
+/// Explicit export-to-implementation mapping for the full `create2d*`
+/// inventory (P-F11): the 86 constraint-creator export spellings paired with
+/// the Rust variant label that implements them, or `None` for a confirmed
+/// gap. This replaces the hand-written label list the gap pin used to check —
+/// export spellings and Rust labels diverge for four families (`AngVecVec` vs
+/// `AngleVecVec`, `EqualCirCir` vs `EqualRadii`, `TanCirCir` vs
+/// `TangencyCirCir`, `SymmPtPtLn` vs `SymmetryPtPtLn`), so comparing the two
+/// label spaces directly could miss a landed family under its other label —
+/// and the hand-written list itself had drifted (it carried a
+/// `VectorsRectangularPattern2` the export table does not have). `SignedDistPtPt`
+/// and `DistPtPt` are both implemented by the `DistPtPt` variant (its `signed`
+/// flag selects the signed projection form), so two exports map to one label.
+const EXPORT_TO_IMPL: &[(&str, Option<&str>)] = &[
+    ("AngVecVec", Some("AngleVecVec")),
+    ("BodiesCircularPattern", None),
+    ("BodiesRectangularPattern", None),
+    ("BodiesRectangularPattern2", None),
+    ("CurvatureBSCurBSCur", None),
+    ("CurvatureBSCurCur", None),
+    ("CurvatureCirBSCur1", None),
+    ("CurvatureCirBSCur2", None),
+    ("CurvatureEllBSCur1", None),
+    ("CurvatureEllBSCur2", None),
+    ("CurvatureLnBSCur", None),
+    ("DistLnLn", None),
+    ("DistPtLn", Some("DistPtLn")),
+    ("DistPtPt", Some("DistPtPt")),
+    ("EqualCirCir", Some("EqualRadii")),
+    ("EqualEllEll", None),
+    ("GearCon", None),
+    ("MatePtBSCur", None),
+    ("MatePtCir", None),
+    ("MatePtCir2", None),
+    ("MatePtCur", None),
+    ("MatePtEll", None),
+    ("MatePtEll2", None),
+    ("MatePtPolyline", None),
+    ("OffsetCon1", None),
+    ("OffsetCon2", None),
+    ("PerpLnBSCur", None),
+    ("PerpLnCur", None),
+    ("PerpLnEll", None),
+    ("PerpLnEll2", None),
+    ("PtsCircularPattern", None),
+    ("PtsRectangularPattern", None),
+    ("PtsRectangularPattern2", None),
+    ("SignedDistCirCir", None),
+    ("SignedDistCirCir2", None),
+    ("SignedDistCirCir3", None),
+    ("SignedDistLnLn", None),
+    ("SignedDistPtLn", None),
+    ("SignedDistPtPt", Some("DistPtPt")),
+    ("SymmBodyBodyLn", None),
+    ("SymmCirCirLn", None),
+    ("SymmCirCirLn2", None),
+    ("SymmCirCirLn3", None),
+    ("SymmEllEllLn", None),
+    ("SymmEllEllLn2", None),
+    ("SymmEllEllLn3", None),
+    ("SymmLnLnLn", None),
+    ("SymmPtPtLn", Some("SymmetryPtPtLn")),
+    ("SymmVecVecLn", None),
+    ("TanBSCurBSCur", None),
+    ("TanBSCurCur", None),
+    ("TanCirBSCur1", None),
+    ("TanCirBSCur2", None),
+    ("TanCirCir", Some("TangencyCirCir")),
+    ("TanCirCir2", None),
+    ("TanCirCir3", None),
+    ("TanCirCir4", None),
+    ("TanCirCir5", None),
+    ("TanCirCir6", None),
+    ("TanCirCur", None),
+    ("TanCirCur2", None),
+    ("TanCirEll", None),
+    ("TanCirEll2", None),
+    ("TanCirEll3", None),
+    ("TanCirEll4", None),
+    ("TanCurCur", None),
+    ("TanEllBSCur1", None),
+    ("TanEllBSCur2", None),
+    ("TanEllCur", None),
+    ("TanEllCur2", None),
+    ("TanEllEll", None),
+    ("TanEllEll2", None),
+    ("TanEllEll3", None),
+    ("TanLnBSCur", None),
+    ("TanLnCir", None),
+    ("TanLnCir2", None),
+    ("TanLnCir3", None),
+    ("TanLnCir4", None),
+    ("TanLnCur", None),
+    ("TanLnEll", None),
+    ("TanLnEll2", None),
+    ("VariableBSplineCurve", None),
+    ("VariableCircle", None),
+    ("VariableEllipse", None),
+    ("VectorsCircularPattern", None),
+    ("VectorsRectangularPattern", None),
 ];
 
+/// Modelled variants with no `create2d*` export (P-F11: checked against the
+/// export table — there is no `create2dMatePtPt`, `create2dPerpendicular`,
+/// `create2dParallel` or `create2dPointOnLine`). They come from the
+/// sketch-palette side and are kept, but they are not create2d creators
+/// (UNCERTAIN U-CRT-1).
+const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel", "PointOnLine"];
+
 /// U-CRT-1: every confirmed gap family is still absent from the modelled
-/// creator inventory. The exhaustive match over `Constraint2D` in
-/// [`modelled_reps`] is the compile-time tripwire.
+/// creator inventory. The check runs through the explicit export-to-
+/// implementation mapping (P-F11). The partition check is the tripwire: every
+/// modelled variant must be accounted for by the mapping or the palette-side
+/// list, so a gap family landing under a new Rust label fails the pin even
+/// when its export spelling differs (the failure mode the hand-written label
+/// comparison had). The exhaustive match over `Constraint2D` in
+/// [`modelled_reps`] is the compile-time companion.
 #[test]
 #[ignore = "U-CRT-1: creator inventory gaps unverified"]
 fn pin_missing_creator_families() {
@@ -237,11 +258,61 @@ fn pin_missing_creator_families() {
         })
         .collect();
     assert_eq!(modelled.len(), 10, "modelled inventory size changed");
-    for gap in GAP_FAMILIES {
+
+    // The mapping covers the export inventory exactly once.
+    assert_eq!(
+        EXPORT_TO_IMPL.len(),
+        86,
+        "create2d export inventory size changed"
+    );
+    let mut exports: Vec<&str> = EXPORT_TO_IMPL.iter().map(|(e, _)| *e).collect();
+    exports.sort_unstable();
+    exports.dedup();
+    assert_eq!(
+        exports.len(),
+        86,
+        "duplicate export spellings in the mapping"
+    );
+
+    // Every implemented export maps onto a modelled variant label.
+    for (export, impl_label) in EXPORT_TO_IMPL {
+        if let Some(label) = impl_label {
+            assert!(
+                modelled.contains(label),
+                "export {export} maps to {label}, which is not a modelled variant"
+            );
+        }
+    }
+
+    // The partition: every modelled variant is either an implemented export
+    // or registered palette-side. A landed gap family is neither — the pin
+    // fails and the mapping plus U-CRT-1 must be updated.
+    let mut implemented: Vec<&str> = EXPORT_TO_IMPL
+        .iter()
+        .filter_map(|(_, label)| *label)
+        .collect();
+    implemented.sort_unstable();
+    implemented.dedup();
+    for label in &modelled {
         assert!(
-            !modelled.contains(gap),
-            "gap family {gap} has landed — update U-CRT-1 and the gap list"
+            implemented.contains(label) || PALETTE_SIDE_VARIANTS.contains(label),
+            "{label} is neither an implemented export nor palette-side — update the mapping and U-CRT-1"
         );
+    }
+    assert_eq!(
+        implemented.len() + PALETTE_SIDE_VARIANTS.len(),
+        modelled.len(),
+        "the mapping and the palette-side list must partition the modelled inventory"
+    );
+
+    // The gap families — the exports with no implementation — are still absent.
+    for (export, impl_label) in EXPORT_TO_IMPL {
+        if impl_label.is_none() {
+            assert!(
+                !modelled.contains(export),
+                "gap family {export} has landed — update U-CRT-1 and the mapping"
+            );
+        }
     }
 }
 

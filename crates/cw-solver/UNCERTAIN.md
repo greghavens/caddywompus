@@ -42,25 +42,39 @@ constraints stay in place (no pose rollback).
 **Unknown:** the solver library's Newton iteration cap and disturbance handling;
 the full variant of `bodyConstrainedStatusAnalysis` (rank-wise per body);
 parametric dependency ordering (not observable without a per-body solve order).
-**Modelled:** iteration cap 100; convergence when the max absolute residual is
-within `linTol`; both status-analysis variants use the same count proxy (residual
-rows touching the body must cover its DOF count). The light variant additionally
-takes the verified replay's explicit exclusion set (VCS spells the parameter
-`exludedCons`): excluded handles drop out of the count.
+**Modelled:** iteration cap 100 (crate convention; the library's cap is not
+verified); convergence is decided per row — angular rows against `angTol`, the
+rest against `linTol` (verified per-row tolerance selection; the max absolute
+residual is a diagnostic, not the convergence gate); both status-analysis
+variants use the same count proxy (residual rows touching the body must cover
+its DOF count). The weighted Newton step is `Jᵀ(JM Jᵀ)⁻¹(−r)` with
+`M = diag(w)²` (P-F4): the unscaled step's eigenvalues can fall outside (0, 2),
+so the modelled weighted iteration is not guaranteed to converge — observed:
+the hub-at-last ordering (weight 0.5) diverges to the iteration cap, hub-first
+orderings converge. The light variant additionally takes the verified replay's
+explicit exclusion set (VCS spells the parameter `exludedCons`): excluded
+handles drop out of the count.
 **Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_count_proxy`
 
 ## U-SOL-3 — Status, preference and encoding enums
 
 **Unknown:** the complete constraint solve-status enum; the preference enum behind
 `setSolvePreference`; the exact DOF-mode encoding; the exact `errorCode` key
-strings inside the solver library; the transcript field layout.
-**Modelled:** four observable status states (Met / Unsolved / Conflict / Ignored);
-solve preference stored as a raw integer; freedom removals accumulate (removing
-translation after rotation fixes the body); the transcript journals structured
-records — call name plus arguments and affected bodies, and mutations
-(add/delete constraint, change value) are journaled while transcripting is on;
-error codes map to 0–4 and a string-valued diagnostic exposes crate-assigned
-keys for the observable failure classes.
+strings inside the solver library; the transcript field layout and the wire
+format / binary serialization of the typed records (P-F8: the record shape is
+the crate convention for what VCS replay reads; how VCS serializes a replay
+record is not verified).
+**Modelled:** four status states — three with observed transitions (fresh handle
+`Unsolved`, successful solve `Met`, failed solve `Conflict` via the status
+update solve always runs) and `Ignored` modelled but with NO observed
+transition in this crate (no modelled call path produces it); solve preference
+stored as a raw integer; freedom removals accumulate (removing translation
+after rotation fixes the body); the transcript journals structured records —
+call name plus the COMPLETE argument list (handles, bodies, numbers, flags,
+text) and affected bodies, and mutations (add/delete constraint, change value)
+are journaled while transcripting is on; error codes map to 0–4 and a
+string-valued diagnostic exposes crate-assigned keys for the observable failure
+classes.
 **Pins:** `pin_status_enum_observable_states`, `pin_dof_mode_removals_accumulate`,
 `pin_transcript_records_structured_calls`, `pin_error_code_mapping`
 
@@ -68,9 +82,10 @@ keys for the observable failure classes.
 
 **Unknown:** the exact solve order of joints versus assembly constraints, which
 constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
-the internal effect of the handle/body lists beyond the disturbance band, and
-what the additional-option slot (the third replay field, modelled as the
-disturbed constraint handles) selects.
+whether the equal variant forces restore internally, the internal effect of the
+handle/body lists beyond the disturbance band, and what the additional-option
+slot (the third replay field, modelled as the disturbed constraint handles)
+selects.
 **Modelled:** the min-movement replay carries all six verified inputs in the
 reference's read order (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
@@ -85,9 +100,13 @@ moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
 solve rolls every body back to its pre-solve pose; changes are reported from
 the committed pose.
-The slot always returns true without checking solve status; the equal-constraint
-variant delegates to the same replay shape with restore on (disturbance
-tolerance 0.0002 as passed by the assembly-side wrapper).
+The slot always returns true without checking solve status. The equal-constraint
+convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
+replay shape with restore on — that forced restore (and the 0.0002 tolerance
+the assembly-side wrapper passes) is the wrapper's default, NOT a verified
+property of the equal variant: the replay itself takes the restore flag and
+tolerance as inputs, and whether the VCS equal variant forces restore
+internally is unverified.
 **Pins:** `pin_min_movement_replay_shape`
 
 ## U-SOL-5 — Offset phase
@@ -134,16 +153,21 @@ the on-curve mates (`MatePtBSCur`, `MatePtCir`/`2`, `MatePtCur`, `MatePtEll`/`2`
 the tangency families beyond the modelled circle pair (`TanLn*`, `TanCir*`
 variants `2`–`6`, `TanCirCur*`, `TanCirEll*`, `TanEll*`, `TanBs*`, `TanCurCur`);
 `GearCon`; `OffsetCon1`/`2`; the curvature families (`Curvature*`); the pattern
-families (`Bodies*`/`Pts*`/`Vectors*` × Circular/Rectangular/Rectangular2);
+families (`Bodies*`/`Pts*` × Circular/Rectangular/Rectangular2, `Vectors*` ×
+Circular/Rectangular — the export table has no `VectorsRectangularPattern2`);
 `VariableCircle`/`VariableEllipse`/`VariableBSplineCurve`; and `EqualEllEll`.
 The whole 3D set (`create3d*`: planes, cylinders, cones, spheres, tori,
 surfaces, joints), the variable-radius handles (`VCSVarGeomHandle`) and the
 BRep/external-geometry handles (`VCSExt*`) remain unmodelled as before.
 **Notes:** `EqualEllEll` (ellipse-ellipse equality) cannot be represented by the
 crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so the
-`EqualRadii` family covers `EqualCirCir` only. The crate's `Perpendicular` /
-`Parallel` (line-line) have no `create2d*` export; they come from the
-sketch-palette side and are kept, but they are not create2d creators.
+`EqualRadii` family covers `EqualCirCir` only. Four modelled families have no
+`create2d*` export — `Perpendicular` / `Parallel` (line-line), `MatePtPt` (pt-pt
+coincidence) and `PointOnLine`; they come from the sketch-palette side and are
+kept, but they are not create2d creators. `SignedDistPtPt` is covered by the
+modelled `DistPtPt` (its `signed` flag selects the signed projection form). The
+explicit export-to-implementation mapping in `tests/uncertain_gaps.rs` is the
+checked inventory.
 **Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
 via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
 `localizeBodies`) are identity operations returning true until the 3D creators

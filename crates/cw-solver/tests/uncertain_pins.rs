@@ -48,6 +48,21 @@ fn angle() -> Constraint2D {
     }
 }
 
+/// Same-direction angle constraint with an explicit target value (P-F12: the
+/// residual is `atan2(0, 1) - value`, so the residual magnitude is exactly
+/// the value for parallel directions).
+fn angle_value(value: f64) -> Constraint2D {
+    Constraint2D::AngleVecVec {
+        geom: GeomPair {
+            geom1: Some(0),
+            geom2: Some(1),
+        },
+        dir1: Local::pt(1.0, 0.0),
+        dir2: Local::pt(1.0, 0.0),
+        value,
+    }
+}
+
 fn symmetry() -> Constraint2D {
     Constraint2D::SymmetryPtPtLn {
         geom: GeomPair {
@@ -187,14 +202,44 @@ fn pin_light_status_analysis_is_count_proxy() {
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
+    // Tripwire (P-F12: the pin used to check the enum with pairwise
+    // inequalities, which establish no behavior for any state): the exhaustive
+    // match accounts for every modelled status state and forces an update here
+    // when the enum grows.
+    let label = |st: ConStatus| match st {
+        ConStatus::Met => "met",
+        ConStatus::Unsolved => "unsolved",
+        ConStatus::Conflict => "conflict",
+        ConStatus::Ignored => "ignored",
+    };
+    assert_eq!(label(ConStatus::Met), "met");
+    assert_eq!(label(ConStatus::Unsolved), "unsolved");
+    assert_eq!(label(ConStatus::Conflict), "conflict");
+    assert_eq!(label(ConStatus::Ignored), "ignored");
+
+    // Observed transition 1: a fresh handle is Unsolved.
     let mut s = VcssSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
     let h = s.add_constraint(mate()).unwrap();
     assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Unsolved);
-    assert_ne!(ConStatus::Met, ConStatus::Unsolved);
-    assert_ne!(ConStatus::Conflict, ConStatus::Ignored);
-    // Satisfying the system flips the touched handle to Met.
+
+    // Observed transition 2: a failed solve records the unsatisfied constraint
+    // Conflict at the system level (an unsatisfiable distance on a fixed
+    // system; the bridge's verified abort boundary resets it afterwards).
+    let mut bad = VcssSystem::new();
+    let mut g0 = RigidBody::new(0, 0.0, 0.0, 0.0);
+    g0.set_grounded(true);
+    bad.add_body(g0);
+    let mut g1 = RigidBody::new(1, 3.0, 4.0, 0.0);
+    g1.set_grounded(true);
+    bad.add_body(g1);
+    let hb = bad.add_constraint(dist(-5.0)).unwrap();
+    assert!(bad.solve().is_err());
+    assert_eq!(bad.handle(hb.id).unwrap().status, ConStatus::Conflict);
+
+    // Observed transition 3: a successful solve flips the satisfied handle to
+    // Met. Ignored is modelled but no modelled call path produces it.
     let mut s2 = VcssSystem::new();
     let mut grounded = RigidBody::new(0, 0.0, 0.0, 0.0);
     grounded.set_grounded(true);
@@ -333,23 +378,69 @@ fn pin_version_string_roundtrip() {
 }
 
 /// U-TOL-1: the modelled tolerance defaults are the kernel-typical 1e-7 pair.
+/// P-F12: the pin drives the defaults THROUGH the residual decisions — the
+/// boundary at the default tolerance (inclusive `abs() <= tol`) and the
+/// per-row-kind selection (angular rows against `angTol`, the rest against
+/// `linTol`) — not just the stored values.
 #[test]
 #[ignore = "U-TOL-1: tolerance defaults unverified"]
 fn pin_default_tolerances() {
     let t = VcsMathTol::default();
     assert_eq!(t.lin_tol(), 1e-7);
     assert_eq!(t.ang_tol(), 1e-7);
+
+    // The linear boundary at the default tolerance: a residual of exactly the
+    // tolerance is satisfied (the verdict is inclusive); one ulp above is not.
+    let tol = 1e-7f64;
+    let mut at = VcssSystem::new();
+    at.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    at.add_body(RigidBody::new(1, tol, 0.0, 0.0));
+    at.add_constraint(dist(0.0)).unwrap();
+    assert!(at.is_constraint_met());
+    let mut over = VcssSystem::new();
+    over.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    over.add_body(RigidBody::new(
+        1,
+        f64::from_bits(tol.to_bits() + 1),
+        0.0,
+        0.0,
+    ));
+    over.add_constraint(dist(0.0)).unwrap();
+    assert!(!over.is_constraint_met());
+
+    // The row-kind selection: a 5e-8 residual is satisfied as a linear row and
+    // unsatisfied as an angular row under the split tolerances (lin=1e-3,
+    // ang=1e-9), and satisfied as both rows under the default pair.
+    let mut split_lin = VcssSystem::new();
+    split_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    split_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
+    split_lin.set_tol(1e-3, 1e-9);
+    split_lin.add_constraint(dist(0.0)).unwrap();
+    assert!(split_lin.is_constraint_met());
+    let mut split_ang = VcssSystem::new();
+    split_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    split_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+    split_ang.set_tol(1e-3, 1e-9);
+    split_ang.add_constraint(angle_value(5e-8)).unwrap();
+    assert!(!split_ang.is_constraint_met());
+    let mut def_lin = VcssSystem::new();
+    def_lin.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    def_lin.add_body(RigidBody::new(1, 5e-8, 0.0, 0.0));
+    def_lin.add_constraint(dist(0.0)).unwrap();
+    assert!(def_lin.is_constraint_met());
+    let mut def_ang = VcssSystem::new();
+    def_ang.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    def_ang.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+    def_ang.add_constraint(angle_value(5e-8)).unwrap();
+    assert!(def_ang.is_constraint_met());
 }
 
-/// U-CRT-1: the modelled creator inventory — row counts and the body lists
-/// covering the per-variant body fields.
+/// U-CRT-1: the modelled creator inventory — every variant's row count and
+/// the body lists covering the per-variant body fields (P-F11: the pin used
+/// to exercise five of the ten modelled variants).
 #[test]
 #[ignore = "U-CRT-1: creator inventory unverified"]
 fn pin_modelled_creator_inventory() {
-    assert_eq!(mate().rows(), 2);
-    assert_eq!(symmetry().rows(), 2);
-    assert_eq!(dist(5.0).rows(), 1);
-    assert_eq!(angle().rows(), 1);
     let dpl = Constraint2D::DistPtLn {
         geom: GeomPair {
             geom1: Some(0),
@@ -363,7 +454,67 @@ fn pin_modelled_creator_inventory() {
         line2_body: 5,
         value: 1.0,
     };
-    assert_eq!(dpl.bodies(), vec![3, 4, 5]);
+    let dpl_bodies = dpl.bodies();
+    let geom = || GeomPair {
+        geom1: Some(0),
+        geom2: Some(1),
+    };
+    // Row counts over the whole modelled inventory: two rows for the two-row
+    // families, one elsewhere.
+    let inventory: Vec<(Constraint2D, usize)> = vec![
+        (mate(), 2),
+        (symmetry(), 2),
+        (dist(5.0), 1),
+        (angle(), 1),
+        (Constraint2D::EqualRadii { geom: geom() }, 1),
+        (
+            Constraint2D::Perpendicular {
+                geom: geom(),
+                dir1: Local::dir(1.0, 0.0),
+                dir2: Local::dir(0.0, 1.0),
+            },
+            1,
+        ),
+        (
+            Constraint2D::Parallel {
+                geom: geom(),
+                dir1: Local::dir(1.0, 0.0),
+                dir2: Local::dir(2.0, 0.0),
+            },
+            1,
+        ),
+        (
+            Constraint2D::TangencyCirCir {
+                geom: geom(),
+                internal: false,
+            },
+            1,
+        ),
+        (
+            Constraint2D::PointOnLine {
+                geom: geom(),
+                point: Local::pt(0.0, 0.0),
+                line1: Local::pt(0.0, 0.0),
+                line2: Local::pt(1.0, 0.0),
+            },
+            1,
+        ),
+        (dpl, 1),
+    ];
+    assert_eq!(inventory.len(), 10, "modelled inventory size changed");
+    for (c, rows) in &inventory {
+        assert_eq!(c.rows(), *rows, "{} row count", c.kind_name());
+    }
+    // The body fields ride on the geom pair: SymmetryPtPtLn's line bodies are
+    // part of its body list (the deletion/renumbering contract).
+    let sym_bodies = symmetry().bodies();
+    for b in [0, 1, 2] {
+        assert!(
+            sym_bodies.contains(&b),
+            "body {b} missing from {sym_bodies:?}"
+        );
+    }
+    assert_eq!(dpl_bodies, vec![3, 4, 5]);
 }
 
 /// U-CRT-1: radii are static — the residual reads the radius table directly
