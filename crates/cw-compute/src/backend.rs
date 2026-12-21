@@ -329,12 +329,10 @@ fn open_device(backend: Backend, index: usize) -> Result<cubecl::Device, Compute
 fn auto_candidates(devices: &[DeviceInfo]) -> Vec<(Backend, usize)> {
     let mut out = Vec::new();
     for backend in [Backend::Cuda, Backend::Wgpu] {
-        let mut index = 0;
-        for device in devices.iter().filter(|d| d.backend == backend) {
+        for (index, device) in devices.iter().filter(|d| d.backend == backend).enumerate() {
             if device.f64 {
                 out.push((backend, index));
             }
-            index += 1;
         }
     }
     out
@@ -353,10 +351,11 @@ fn select_auto() -> Result<Selected, ComputeError> {
         .and_then(|v| v.parse::<usize>().ok());
     if let Some(index) = preferred {
         for &(backend, cand) in &candidates {
-            if cand == index {
-                if let Ok(selected) = select_gpu(backend, cand) {
-                    return Ok(selected);
-                }
+            if cand != index {
+                continue;
+            }
+            if let Ok(selected) = select_gpu(backend, cand) {
+                return Ok(selected);
             }
         }
     }
