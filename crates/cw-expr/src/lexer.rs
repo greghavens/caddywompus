@@ -141,7 +141,8 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
     if u32::try_from(src.len()).is_err() {
         return Err(ExprError::at(ErrorKind::FailedToParse, 0));
     }
-    let mut toks: Vec<Token> = Vec::with_capacity(src.len() / 2 + 2);
+    // Reserve for typical text only: huge text (mostly blanks) must not reserve gigabytes.
+    let mut toks: Vec<Token> = Vec::with_capacity((src.len() / 2 + 2).min(4096));
     let mut pos = 0usize;
     let bytes = src.as_bytes();
     while pos < src.len() {
