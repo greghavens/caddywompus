@@ -69,8 +69,22 @@ impl MeshUnits {
     /// integer**, which is not rejected.
     #[must_use]
     pub fn millimetres_per_unit_from_raw(value: i32) -> f64 {
-        Self::from_raw(value)
-            .map_or(1.0, Self::millimetres_per_unit)
+        Self::from_raw(value).map_or(1.0, Self::millimetres_per_unit)
+    }
+
+    /// The document distance unit this mesh unit corresponds to (interop with
+    /// [`cw_units::DistanceUnits`]; the two enums have independent ordinals —
+    /// the mesh-file ordinals above are the settled §7.1 step 3 table, the
+    /// document ones are `cw-units`' own).
+    #[must_use]
+    pub const fn to_distance_units(self) -> cw_units::DistanceUnits {
+        match self {
+            Self::Centimeter => cw_units::DistanceUnits::Centimeter,
+            Self::Millimeter => cw_units::DistanceUnits::Millimeter,
+            Self::Meter => cw_units::DistanceUnits::Meter,
+            Self::Inch => cw_units::DistanceUnits::Inch,
+            Self::Foot => cw_units::DistanceUnits::Foot,
+        }
     }
 }
 
@@ -128,23 +142,18 @@ pub enum MeshConvertResolutionTypes {
 
 /// `MeshConvertAccuracyTypes` (§3.2). Setter range: 4 values (0..=3). Organic +
 /// ByAccuracy only (§8.4). The input default is Medium (§8.1 item 9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum MeshConvertAccuracyTypes {
     /// LowMeshConvertAccuracyType = 0.
     Low = 0,
     /// MediumMeshConvertAccuracyType = 1.
+    #[default]
     Medium = 1,
     /// HighMeshConvertAccuracyType = 2.
     High = 2,
     /// PreciseMeshConvertAccuracyType = 3.
     Precise = 3,
-}
-
-impl Default for MeshConvertAccuracyTypes {
-    fn default() -> Self {
-        Self::Medium
-    }
 }
 
 /// `MeshConvertOperationTypes` (§3.2). Setter range: 2 values (0..=1). Input only
@@ -247,7 +256,7 @@ pub enum MeshRemeshTargetTypes {
 
 /// `MeshRepairTypes` (§3.2). Setter range: 5 values (0..=4). The input default is
 /// StitchAndRemove (§8.1 item 9). The levels build on each other (§3.2 summary).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum MeshRepairTypes {
     /// CloseHolesMeshRepairType = 0: fills open boundaries and corrects disagreeing
@@ -256,6 +265,7 @@ pub enum MeshRepairTypes {
     /// StitchAndRemoveMeshRepairType = 1: adds merging of coincident boundary edges
     /// and deletion of repeated triangles, zero-area triangles and very small
     /// disconnected pieces.
+    #[default]
     StitchAndRemove = 1,
     /// WrapMeshRepairType = 2: shrink-wrap reconstruction; slow, loses enclosed
     /// inner geometry.
@@ -265,12 +275,6 @@ pub enum MeshRepairTypes {
     Rebuild = 3,
     /// OneTouchFixMeshRepairType = 4: a preset mix of the above.
     OneTouchFix = 4,
-}
-
-impl Default for MeshRepairTypes {
-    fn default() -> Self {
-        Self::StitchAndRemove
-    }
 }
 
 /// `MeshRepairRebuildTypes` (§3.2). Setter range: 6 values (0..=5) — the
@@ -308,23 +312,18 @@ pub enum MeshSeparateTypes {
 
 /// `TessellateRefinementTypes` (§3.2). Setter range: 4 values (0..=3). The input
 /// default is Medium (§8.1 item 9; constructor 0x1806_43ae0).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TessellateRefinementTypes {
     /// HighTessellateRefinementType = 0.
     High = 0,
     /// MediumTessellateRefinementType = 1.
+    #[default]
     Medium = 1,
     /// LowTessellateRefinementType = 2.
     Low = 2,
     /// CustomTessellateRefinementType = 3.
     Custom = 3,
-}
-
-impl Default for TessellateRefinementTypes {
-    fn default() -> Self {
-        Self::Medium
-    }
 }
 
 /// `TriangleMeshQualityOptions` (§3.2): explicit values — the value *is* the LOD
@@ -349,6 +348,236 @@ pub enum TriangleMeshQualityOptions {
 #[must_use]
 pub fn valid_raw(value: i32, max: i32) -> Option<()> {
     (value >= 0 && value <= max).then_some(())
+}
+
+// ---------------------------------------------------------------------------
+// Raw-ordinal boundaries of the §8 feature setters: `from_raw` applies the
+// settled unsigned comparison (§8.1 item 9) — negative values fail because the
+// comparison is unsigned. Ranges equal the declared values for every enum, so
+// a accepted raw always maps to a declared variant.
+// ---------------------------------------------------------------------------
+
+impl MeshCombineOperationTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=3.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Join),
+            1 => Some(Self::Cut),
+            2 => Some(Self::Intersect),
+            3 => Some(Self::Merge),
+            _ => None,
+        }
+    }
+}
+
+impl MeshCombineAlgorithmTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Legacy),
+            1 => Some(Self::Enhanced),
+            _ => None,
+        }
+    }
+}
+
+impl MeshConvertMethodTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=2.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Faceted),
+            1 => Some(Self::Prismatic),
+            2 => Some(Self::Organic),
+            _ => None,
+        }
+    }
+}
+
+impl MeshConvertResolutionTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::ByAccuracy),
+            1 => Some(Self::ByFacetNumber),
+            _ => None,
+        }
+    }
+}
+
+impl MeshConvertAccuracyTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=3.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Low),
+            1 => Some(Self::Medium),
+            2 => Some(Self::High),
+            3 => Some(Self::Precise),
+            _ => None,
+        }
+    }
+}
+
+impl MeshConvertOperationTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::ParametricFeature),
+            1 => Some(Self::BaseFeature),
+            _ => None,
+        }
+    }
+}
+
+impl MeshGenerateFaceGroupsMethodTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Fast),
+            1 => Some(Self::Accurate),
+            _ => None,
+        }
+    }
+}
+
+impl MeshPlaneCutTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=2.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Trim),
+            1 => Some(Self::SplitBody),
+            2 => Some(Self::SplitFaces),
+            _ => None,
+        }
+    }
+}
+
+impl MeshPlaneCutFillTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=2.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::NoFill),
+            1 => Some(Self::Minimal),
+            2 => Some(Self::Uniform),
+            _ => None,
+        }
+    }
+}
+
+impl MeshReduceMethodTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Adaptive),
+            1 => Some(Self::Uniform),
+            _ => None,
+        }
+    }
+}
+
+impl MeshReduceTargetTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=2.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::MaximumDeviation),
+            1 => Some(Self::Proportion),
+            2 => Some(Self::FaceCount),
+            _ => None,
+        }
+    }
+}
+
+impl MeshRemeshMethodTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Adaptive),
+            1 => Some(Self::Uniform),
+            _ => None,
+        }
+    }
+}
+
+impl MeshRemeshTargetTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Density),
+            1 => Some(Self::EdgeLength),
+            _ => None,
+        }
+    }
+}
+
+impl MeshRepairTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=4.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::CloseHoles),
+            1 => Some(Self::StitchAndRemove),
+            2 => Some(Self::Wrap),
+            3 => Some(Self::Rebuild),
+            4 => Some(Self::OneTouchFix),
+            _ => None,
+        }
+    }
+}
+
+impl MeshRepairRebuildTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=5 — the validator
+    /// (0x1806_109d0) accepts all six declared values (§8.1 item 9;
+    /// UNCERTAIN-03).
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Fast),
+            1 => Some(Self::PreserveSharpEdges),
+            2 => Some(Self::Accurate),
+            3 => Some(Self::Blocky),
+            4 => Some(Self::Adaptive),
+            5 => Some(Self::AdaptivePreserveSharpEdges),
+            _ => None,
+        }
+    }
+}
+
+impl MeshSeparateTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=1.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Shell),
+            1 => Some(Self::FaceGroup),
+            _ => None,
+        }
+    }
+}
+
+impl TessellateRefinementTypes {
+    /// The enum for a raw ordinal, or `None` outside 0..=3.
+    #[must_use]
+    pub const fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::High),
+            1 => Some(Self::Medium),
+            2 => Some(Self::Low),
+            3 => Some(Self::Custom),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

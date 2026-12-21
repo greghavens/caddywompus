@@ -14,6 +14,9 @@ cw-units = { path = "../cw-units" }
 # cw-zip reads the 3MF package container (§7.1 step 8: "3MF = zip + XML — cross-ref
 # cw-zip for zip reading").
 cw-zip = { path = "../cw-zip" }
+# 3MF model XML (§7.1 step 8): xml-rs is already in the workspace lock graph (via
+# gl_generator), so this adds a dependency edge only.
+xml-rs = "0.8"
 
 [lints]
 workspace = true

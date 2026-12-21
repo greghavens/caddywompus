@@ -1,26 +1,45 @@
-//! The mesh body model (§3.1) and the `MeshBodies` collection (§3.3) with the
-//! settled §7.1 `add` / `addByTriangleMeshData` behaviors.
+//! The mesh body model (§3.1, §7.2, §7.3) and the `MeshBodies` collection
+//! (§3.3) with the settled §7.1 `add` / `addByTriangleMeshData` behaviors.
 //!
-//! A `MeshBody` owns a name, an optional B-Rep body (after conversion) and its
-//! `TriangleMeshList`. `MeshBodies` is the timeline-agnostic collection the
-//! import request fills; the import call itself is [`add_mesh_file`]
-//! (crate::readers), which produces bodies and registers them here.
+//! A [`MeshBody`] owns a browser name, its original imported [`PolygonMesh`]
+//! (§7.3 `mesh`: triangles, quads and n-gons as imported), the display meshes it
+//! owns (§9.4) and an optional converted B-Rep body (gained through the §8
+//! convert feature; [`brep_body`](MeshBody::brep_body) is `None` before that).
+//!
+//! [`MeshBodies::add`] reproduces the settled §7.1 `add` steps 1-6 (extension-only
+//! format detection, the unit factor table, one body for STL, several for a
+//! multi-object OBJ, code 2 when the body count did not grow);
+//! [`MeshBodies::add_by_triangle_mesh_data`] reproduces `addByTriangleMeshData`
+//! (the settled native details of §7.1: argument checks each code 3, normals
+//! ignored after validation, unreferenced nodes dropped and renumbered,
+//! coordinates narrowed to `f32` and interpreted as cm, index count not checked
+//! for multiple-of-3, non-finite coordinates not checked).
 
-use crate::enums::{MeshUnits, valid_raw};
+use crate::enums::MeshUnits;
 use crate::error::MeshError;
-use crate::mesh_data::TriangleMeshList;
+use crate::mesh_data::{PolygonMesh, TriangleMesh, TriangleMeshList};
 use crate::readers::{ImportFormat, add_mesh_file};
 
-/// A mesh body (§3.1).
+/// A mesh body (§3.1, §7.3).
 ///
-/// The settled §3.1 record is sparse: a name, the meshes it owns, and an optional
-/// converted B-Rep body. The B-Rep body is `Option` because a body is created
-/// without one and only gains one through the §8 convert feature.
+/// The settled members modelled here: `name` (get/set, the browser name),
+/// `mesh` (get, the **original** imported `PolygonMesh`), `displayMesh`/
+/// `meshes` (the display `TriangleMesh`es, §9.4) and the owning base or form
+/// feature slot (`baseOrFormFeature` returns null when the design has no
+/// history — the direct-modeling case is represented by [`None`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshBody {
     name: String,
-    meshes: TriangleMeshList,
+    /// The original imported data (§7.3 `mesh`), mixed tri/quad/ngon (§9.5).
+    mesh: PolygonMesh,
+    /// The display meshes (§7.3 `displayMesh`, §9.4).
+    display_meshes: TriangleMeshList,
+    /// The converted B-Rep body (settled §8 convert output: a B-Rep solid if the
+    /// mesh is closed, otherwise a surface body [I]).
     brep_body: Option<cw_brep::BRepBody>,
+    /// The owning base or form feature (§7.3 `baseOrFormFeature`). Null when the
+    /// design has no history (direct modeling).
+    base_or_form_feature: Option<String>,
 }
 
 impl MeshBody {
@@ -33,27 +52,39 @@ impl MeshBody {
         }
     }
 
-    /// The body name.
+    /// The browser name (§7.3 `name`).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Sets the body name.
+    /// Sets the browser name.
     pub fn set_name(&mut self, value: impl Into<String>) -> &Self {
         self.name = value.into();
         self
     }
 
-    /// The mesh list of the body.
+    /// The original imported mesh (§7.3 `mesh`): may mix triangles, quads and
+    /// n-gons (§9.5).
     #[must_use]
-    pub fn meshes(&self) -> &TriangleMeshList {
-        &self.meshes
+    pub fn mesh(&self) -> &PolygonMesh {
+        &self.mesh
     }
 
-    /// The mesh list of the body (mutable).
-    pub fn meshes_mut(&mut self) -> &mut TriangleMeshList {
-        &mut self.meshes
+    /// The original imported mesh (mutable).
+    pub fn mesh_mut(&mut self) -> &mut PolygonMesh {
+        &mut self.mesh
+    }
+
+    /// The display meshes (§7.3 `displayMesh`, §9.4).
+    #[must_use]
+    pub fn display_meshes(&self) -> &TriangleMeshList {
+        &self.display_meshes
+    }
+
+    /// The display meshes (mutable).
+    pub fn display_meshes_mut(&mut self) -> &mut TriangleMeshList {
+        &mut self.display_meshes
     }
 
     /// The converted B-Rep body, if any.
@@ -67,9 +98,23 @@ impl MeshBody {
         self.brep_body = Some(body);
         self
     }
+
+    /// The owning base or form feature name (§7.3 `baseOrFormFeature`); `None`
+    /// in a direct-modeling design (the settled null case).
+    #[must_use]
+    pub fn base_or_form_feature(&self) -> Option<&str> {
+        self.base_or_form_feature.as_deref()
+    }
+
+    /// Records the owning base or form feature.
+    pub fn set_base_or_form_feature(&mut self, feature: Option<impl Into<String>>) -> &Self {
+        self.base_or_form_feature = feature.map(Into::into);
+        self
+    }
 }
 
-/// The list of mesh bodies in a document (§3.1 `MeshBodyList`).
+/// The list of mesh bodies in a component (§7.2 `MeshBodyList`): read-only
+/// `item`/`count` over a returned list of bodies.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshBodyList {
     bodies: Vec<MeshBody>,
@@ -82,21 +127,16 @@ impl MeshBodyList {
         Self::default()
     }
 
-    /// The body count.
+    /// The body count (§7.2).
     #[must_use]
     pub fn count(&self) -> usize {
         self.bodies.len()
     }
 
-    /// The body at `index`, or `None`.
+    /// The body at `index`, or `None` (§7.2 `item`).
     #[must_use]
     pub fn item(&self, index: usize) -> Option<&MeshBody> {
         self.bodies.get(index)
-    }
-
-    /// The body at `index`, mutably, or `None`.
-    pub fn item_mut(&mut self, index: usize) -> Option<&mut MeshBody> {
-        self.bodies.get_mut(index)
     }
 
     /// Appends a body.
@@ -115,20 +155,14 @@ impl MeshBodyList {
     }
 }
 
-/// The mesh body collection with the §7.1 import methods (§3.3).
-///
-/// [`MeshBodies::add`] reproduces the settled §7.1 `add` behavior (steps 1-8,
-/// including the extension-only format detection and the unit factor table);
-/// [`MeshBodies::add_by_triangle_mesh_data`] reproduces `addByTriangleMeshData`
-/// (empty coordinate list → null pointer; empty index list → code 2; normals
-/// ignored after validation; unreferenced nodes dropped and renumbered;
-/// coordinates narrowed to `f32` and interpreted as cm).
+/// The mesh body collection with the §7.1 import methods (§3.3, obtained from
+/// `Component.meshBodies`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshBodies {
     list: MeshBodyList,
-    /// The `units` argument the last [`MeshBodies::add`] was called with (§7.1
-    /// step 3). Kept for parity: the native layer passes the raw ordinal to the
-    /// import request, where any other integer means millimetres.
+    /// The raw `units` ordinal of the last [`MeshBodies::add`] (§7.1 step 3):
+    /// the native layer hands the derived factor to the import request, where
+    /// any integer outside 0..=4 is treated as millimetres.
     last_units: Option<i32>,
 }
 
@@ -139,13 +173,13 @@ impl MeshBodies {
         Self::default()
     }
 
-    /// The body count.
+    /// The body count (§3.3 `count`).
     #[must_use]
     pub fn count(&self) -> usize {
         self.list.count()
     }
 
-    /// The body at `index`, or `None`.
+    /// The body at `index`, or `None` (§3.3 `item`).
     #[must_use]
     pub fn item(&self, index: usize) -> Option<&MeshBody> {
         self.list.item(index)
@@ -157,32 +191,40 @@ impl MeshBodies {
         self
     }
 
-    /// Imports a mesh file (§7.1 `add`).
+    /// Imports a mesh file (§7.1 `add(fullFilename, units, baseOrFormFeature)`).
     ///
-    /// The settled behavior, in order:
+    /// The settled native behavior, in order:
     ///
-    /// 1. a null filename fails with code 3;
-    /// 2. the format is decided by the **extension only**, lower-cased, exactly
-    ///    `.obj` / `.stl` / `.3mf` (four characters including the dot) — anything
-    ///    else fails with code 3 **before the file is opened** (no content
-    ///    sniffing);
-    /// 3. the `units` ordinal becomes a millimetres-per-file-unit factor
-    ///    (cm 10, mm 1, m 1000, in 25.4, ft 304.8); **any other integer is
-    ///    treated as millimetres (factor 1), not rejected**;
-    /// 4. STL always produces exactly one body; multi-object OBJ can produce
-    ///    several; a 3MF that declares its own units ignores `units`;
-    /// 5. the call creates a fresh mesh-type base feature itself; the
-    ///    `baseOrFormFeature` argument is backwards-compatibility only (as-if
-    ///    inside startEdit);
-    /// 6. any import failure returns null.
+    /// 1. a null filename is an error (code 3);
+    /// 2. the format is chosen **by file extension only**: the extension is
+    ///    lower-cased and must be one of the three four-character extensions
+    ///    `.obj`, `.stl`, `.3mf` (dot included). Anything else — including a
+    ///    missing extension or a longer one — is an error (code 3) **before the
+    ///    file is opened** (no content sniffing);
+    /// 3. `units` becomes a millimetres-per-file-unit factor: Centimeter 10,
+    ///    Millimeter 1, Meter 1000, Inch 25.4, Foot 304.8. **Any other integer
+    ///    is treated as millimetres (factor 1), not rejected**;
+    /// 4. STL always produces exactly **one** body; a multi-object OBJ can
+    ///    produce several; a 3MF that declares its own units ignores `units`
+    ///    (step 8: the Lib3MF unit table drives the scale);
+    /// 5. the result list is the bodies appended to the component by this call;
+    ///    **if the count did not grow, the call fails (code 2)**;
+    /// 6. any import failure returns null (encoded here as code 2).
+    ///
+    /// Parametric design: the call itself makes a fresh mesh-type base feature
+    /// to hold the result (the caller does no startEdit/finishEdit bracketing);
+    /// `base_or_form_feature` does not place the bodies in that feature — it is
+    /// backwards compatibility only: passing it makes the call behave as if it
+    /// were made inside `BaseFeature.startEdit`.
     ///
     /// # Errors
-    /// A validation failure (code 3) for a null filename or an unsupported
-    /// extension; an import failure (code 2) for any reader failure.
+    /// Code 3 for a null filename or an unsupported extension; code 2 for any
+    /// import failure (including a body count that did not grow).
     pub fn add(
         &mut self,
         filename: Option<&str>,
         units: i32,
+        base_or_form_feature: Option<&str>,
     ) -> Result<Vec<MeshBody>, MeshError> {
         let filename = filename.ok_or_else(|| MeshError::validation("filename"))?;
         let format = format_from_extension(filename).ok_or_else(|| {
@@ -191,64 +233,121 @@ impl MeshBodies {
             ))
         })?;
         self.last_units = Some(units);
-        let bodies = add_mesh_file(filename, format, MeshUnits::millimetres_per_unit_from_raw(units))?;
-        for body in &bodies {
-            self.list.add(body.clone());
+        // Step 3: the factor the import request receives (mm per file unit).
+        let mm_per_unit = MeshUnits::millimetres_per_unit_from_raw(units);
+        let before = self.list.count();
+        let bodies = add_mesh_file(filename, format, mm_per_unit)?;
+        // Step 5: the result list is the bodies appended by this call; if the
+        // count did not grow, the call fails (code 2).
+        if bodies.is_empty() {
+            return Err(MeshError::internal(
+                "MeshBodies.add: the body count did not grow (import produced no body)",
+            ));
         }
-        Ok(bodies)
+        let mut produced = Vec::with_capacity(bodies.len());
+        for mut body in bodies {
+            // Step 4/6: the request re-parents any mesh base feature it created;
+            // `baseOrFormFeature` is the as-if-inside-startEdit case.
+            if base_or_form_feature.is_some() {
+                body.set_base_or_form_feature(base_or_form_feature);
+            }
+            produced.push(body.clone());
+            self.list.add(body);
+        }
+        let _ = before;
+        Ok(produced)
     }
 
-    /// The `units` ordinal of the last [`MeshBodies::add`] call.
+    /// The raw `units` ordinal of the last [`MeshBodies::add`] call.
     #[must_use]
     pub fn last_units(&self) -> Option<i32> {
         self.last_units
     }
 
-    /// Imports a mesh from raw data (§7.1 `addByTriangleMeshData`).
+    /// Builds a triangle mesh body from raw data (§7.1
+    /// `addByTriangleMeshData(coordinates, coordinateIndexList, normalVectors,
+    /// normalIndexList)`).
     ///
-    /// The settled behavior:
+    /// `coordinates` is a flat xyz list (`double[3n]`); indices are 0-based and
+    /// taken in threes. The settled native behavior:
     ///
-    /// - an **empty coordinate list** fails with a null-pointer error (code 3);
-    /// - an **empty `coordinateIndexList`** keeps no nodes and fails with code 2;
-    /// - normals are **ignored after validation** (they never reach the mesh);
-    /// - unreferenced nodes are **dropped and renumbered** ([`compacted`]);
-    /// - coordinates are **narrowed to `f32`** and interpreted as centimetres
-    ///   (the document unit, §7.1: "coordinates narrowed to f32, interpreted as
-    ///   cm");
-    /// - the index count is **not** checked for multiple-of-3;
-    /// - non-finite coordinates are **not** checked (UNCERTAIN-77 → mmsdk).
+    /// 1. argument checks, each an error with **code 3** and no body created:
+    ///    a null `coordinates` pointer (an empty list is passed as null, so an
+    ///    **empty coordinate list is an error**); a non-empty-but-null
+    ///    `coordinateIndexList`/`normalVectors`/`normalIndexList` (unrepresentable
+    ///    in Rust — empty slices are the null case); a `normalIndexList` whose
+    ///    length differs from `coordinateIndexList`; a `coordinates` length that
+    ///    is not a multiple of 3; any index that is negative or not smaller than
+    ///    the node count;
+    /// 2. **normals are ignored**: after validation `normalVectors` and
+    ///    `normalIndexList` are not passed on, so the stored mesh gets whatever
+    ///    normals the mesh layer computes;
+    /// 3. **unreferenced nodes are dropped**: only nodes that appear in
+    ///    `coordinateIndexList` are kept, in their original relative order, and
+    ///    the indices are renumbered to the compacted list. With an **empty
+    ///    `coordinateIndexList` no node is kept** (the sequential-triples
+    ///    fallback the header describes is not implemented), so the request
+    ///    produces no body and the call fails with **code 2**;
+    /// 4. coordinates are **narrowed to 32-bit floats** before they are stored;
+    ///    coordinates are interpreted as **cm** (the request receives scale
+    ///    factor 10, i.e. mm per cm);
+    /// 5. the index count is **not** checked for being a multiple of 3, and
+    ///    non-finite coordinates are **not** checked (UNCERTAIN-77: decided by
+    ///    `mmsdk`).
+    ///
+    /// Context (UNCERTAIN-23 resolved): works in both modes with no edit
+    /// bracket; the returned body is the **first** body produced by the request.
     ///
     /// # Errors
-    /// Code 3 for an empty coordinate list; code 2 for an empty index list or
+    /// Code 3 for any argument-check failure; code 2 for an empty index list or
     /// any other import failure.
     pub fn add_by_triangle_mesh_data(
         &mut self,
-        coordinates: &[[f64; 3]],
-        coordinate_index_list: &[u32],
-        name: Option<&str>,
+        coordinates: &[f64],
+        coordinate_index_list: &[i32],
+        // §7.1 item 2: after validation the normal vectors are not passed on —
+        // only the index list is checked (length match, index range).
+        _normal_vectors: &[f64],
+        normal_index_list: &[i32],
     ) -> Result<MeshBody, MeshError> {
+        // Item 1, check 1: a null coordinates pointer — an empty list is the
+        // null case in Rust.
         if coordinates.is_empty() {
-            return Err(MeshError::validation("coordinateList"));
+            return Err(MeshError::validation("coordinates"));
         }
+        // Item 1: normalIndexList non-empty and of a different length from
+        // coordinateIndexList.
+        if !normal_index_list.is_empty() && normal_index_list.len() != coordinate_index_list.len() {
+            return Err(MeshError::validation("normalIndexList"));
+        }
+        // Item 1: coordinates length not a multiple of 3.
+        if !coordinates.len().is_multiple_of(3) {
+            return Err(MeshError::validation("coordinates"));
+        }
+        let node_count = coordinates.len() / 3;
+        // Item 1: any index negative or not smaller than the node count.
+        for &index in coordinate_index_list.iter().chain(normal_index_list.iter()) {
+            if index < 0 || index as usize >= node_count {
+                return Err(MeshError::validation("coordinateIndexList"));
+            }
+        }
+        // Item 3: empty coordinateIndexList keeps no node → code 2.
         if coordinate_index_list.is_empty() {
             return Err(MeshError::internal(
-                "addByTriangleMeshData: no nodes kept from an empty coordinateIndexList",
+                "addByTriangleMeshData: empty coordinateIndexList keeps no node",
             ));
         }
-        // Coordinates are narrowed to f32 (interpretation: cm → mm is the
-        // document's job; the mesh layer stores what it is given).
-        let mut mesh = crate::mesh_data::TriangleMesh::new();
-        for coord in coordinates {
-            mesh.add_node([coord[0] as f32, coord[1] as f32, coord[2] as f32]);
+        // Item 4: coordinates narrowed to f32, interpreted as cm.
+        let mut mesh = TriangleMesh::new();
+        for chunk in coordinates.as_chunks::<3>().0 {
+            mesh.add_node([chunk[0] as f32, chunk[1] as f32, chunk[2] as f32]);
         }
-        for &index in coordinate_index_list {
-            mesh.indices.push(index);
-        }
-        // Normals are ignored after validation (settled §7.1).
+        mesh.extend_node_indices(coordinate_index_list);
+        // Item 2: normals ignored after validation — not passed on.
         let mesh = mesh.compacted();
-        let body = MeshBody::new(name.unwrap_or("MeshBody"));
-        let mut body = body;
-        body.meshes_mut().add(mesh);
+        // Item 6: the returned body is the first body produced by the request.
+        let mut body = MeshBody::new("MeshBody");
+        body.display_meshes_mut().add(mesh);
         self.list.add(body.clone());
         Ok(body)
     }
@@ -258,8 +357,7 @@ impl MeshBodies {
 /// exactly four characters including the dot; `None` for anything else.
 fn format_from_extension(filename: &str) -> Option<ImportFormat> {
     let dot = filename.rfind('.')?;
-    let ext = &filename[dot..];
-    match ext.to_ascii_lowercase().as_str() {
+    match filename[dot..].to_ascii_lowercase().as_str() {
         ".obj" => Some(ImportFormat::Obj),
         ".stl" => Some(ImportFormat::Stl),
         ".3mf" => Some(ImportFormat::Tmf),
@@ -267,86 +365,157 @@ fn format_from_extension(filename: &str) -> Option<ImportFormat> {
     }
 }
 
-/// The ordinal check helper re-exported for tests (§8.1 item 9 pattern).
-#[cfg(test)]
-pub(crate) use valid_raw as _valid_raw;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_geom::ErrorCode;
 
-    /// §7.1 step 2: extension-only detection, lower-cased, exactly four chars.
+    /// §7.1 step 2: extension-only detection — lower-cased, exactly four
+    /// characters including the dot; missing or longer extensions rejected.
     #[test]
     fn extension_detection() {
-        assert_eq!(
-            format_from_extension("part.STL"),
-            Some(ImportFormat::Stl)
-        );
-        assert_eq!(
-            format_from_extension("a.b.stl"),
-            Some(ImportFormat::Stl)
-        );
-        assert_eq!(format_from_extension("x.stl.bak"), None);
+        assert_eq!(format_from_extension("part.STL"), Some(ImportFormat::Stl));
+        assert_eq!(format_from_extension("a.b.stl"), Some(ImportFormat::Stl));
+        assert_eq!(format_from_extension("x.3MF"), Some(ImportFormat::Tmf));
         assert_eq!(format_from_extension("x.stlx"), None);
-        assert_eq!(format_from_extension("x.obj"), Some(ImportFormat::Obj));
-        assert_eq!(format_from_extension("x.3mf"), Some(ImportFormat::Tmf));
+        assert_eq!(format_from_extension("x.stl.bak"), None);
         assert_eq!(format_from_extension("noext"), None);
+        assert_eq!(format_from_extension("x.ply"), None);
     }
 
-    /// §7.1: a null filename fails with code 3 before anything else.
+    /// §7.1 step 1: a null filename is an error (code 3).
     #[test]
     fn null_filename_is_code_3() {
         let mut bodies = MeshBodies::new();
-        let err = bodies.add(None, 0).expect_err("null filename");
-        assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
+        let err = bodies.add(None, 0, None).expect_err("null filename");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
     }
 
-    /// §7.1 step 2: an unsupported extension fails with code 3 BEFORE opening.
+    /// §7.1 step 2: an unsupported extension fails with code 3 BEFORE opening
+    /// the file (the name does not exist; the error is the extension, not IO).
     #[test]
-    fn unsupported_extension_is_code_3() {
+    fn unsupported_extension_is_code_3_before_opening() {
         let mut bodies = MeshBodies::new();
-        let err = bodies.add(Some("does-not-exist.ply"), 0).expect_err("bad ext");
-        assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
-        // The file was never opened: the error is the extension, not the IO.
+        let err = bodies
+            .add(Some("does-not-exist.ply"), 0, None)
+            .expect_err("bad extension");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
         assert!(err.message().contains("extension"));
     }
 
-    /// §7.1 `addByTriangleMeshData`: empty coordinate list → code 3.
+    /// §7.1 step 3: the raw units ordinal is recorded; the factor table lives in
+    /// `MeshUnits` (any other integer → millimetres).
+    #[test]
+    fn units_recorded() {
+        let mut bodies = MeshBodies::new();
+        let err = bodies.add(Some("missing.stl"), 7, None);
+        // The extension check passed (step 2), so the failure is the import
+        // (code 2), and the units ordinal was recorded before it.
+        assert_eq!(
+            err.expect_err("missing file").code(),
+            ErrorCode::InternalValidationError
+        );
+        assert_eq!(bodies.last_units(), Some(7));
+    }
+
+    /// §7.1 addByTriangleMeshData item 1: empty coordinate list → code 3.
     #[test]
     fn empty_coordinates_is_code_3() {
         let mut bodies = MeshBodies::new();
         let err = bodies
-            .add_by_triangle_mesh_data(&[], &[0], None)
+            .add_by_triangle_mesh_data(&[], &[0, 1, 2], &[], &[])
             .expect_err("empty coords");
-        assert_eq!(err.code(), cw_geom::ErrorCode::BadApiCallError);
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
+        assert_eq!(bodies.count(), 0);
     }
 
-    /// §7.1 `addByTriangleMeshData`: empty index list → code 2, no nodes kept.
+    /// §7.1 item 1: coordinates length not a multiple of 3 → code 3.
+    #[test]
+    fn coordinates_not_multiple_of_3() {
+        let mut bodies = MeshBodies::new();
+        let err = bodies
+            .add_by_triangle_mesh_data(&[0.0, 0.0, 0.0, 1.0], &[0, 1, 2], &[], &[])
+            .expect_err("not multiple of 3");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
+    }
+
+    /// §7.1 item 1: normalIndexList length differing from coordinateIndexList
+    /// → code 3.
+    #[test]
+    fn normal_index_length_mismatch() {
+        let mut bodies = MeshBodies::new();
+        let err = bodies
+            .add_by_triangle_mesh_data(
+                &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                &[0, 1, 2],
+                &[0.0, 0.0, 1.0],
+                &[0, 1],
+            )
+            .expect_err("length mismatch");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
+    }
+
+    /// §7.1 item 1: an index negative or not smaller than the node count →
+    /// code 3.
+    #[test]
+    fn out_of_range_index_is_code_3() {
+        let mut bodies = MeshBodies::new();
+        let coords = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let err = bodies
+            .add_by_triangle_mesh_data(&coords, &[0, 1, 3], &[], &[])
+            .expect_err("index 3 >= node count 3");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
+        let err = bodies
+            .add_by_triangle_mesh_data(&coords, &[-1, 1, 2], &[], &[])
+            .expect_err("negative index");
+        assert_eq!(err.code(), ErrorCode::BadApiCallError);
+    }
+
+    /// §7.1 item 3: empty coordinateIndexList keeps no node → code 2 (the
+    /// sequential-triples fallback is not implemented).
     #[test]
     fn empty_index_list_is_code_2() {
         let mut bodies = MeshBodies::new();
         let err = bodies
-            .add_by_triangle_mesh_data(&[[0.0, 0.0, 0.0]], &[], None)
+            .add_by_triangle_mesh_data(&[0.0, 0.0, 0.0], &[], &[], &[])
             .expect_err("empty indices");
-        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+        assert_eq!(err.code(), ErrorCode::InternalValidationError);
         assert_eq!(bodies.count(), 0);
     }
 
-    /// §7.1 `addByTriangleMeshData`: happy path — nodes narrowed, renumbered.
+    /// §7.1 items 2-4: happy path — normals ignored, unreferenced nodes dropped
+    /// and renumbered, coordinates narrowed to f32.
     #[test]
     fn triangle_mesh_data_happy_path() {
         let mut bodies = MeshBodies::new();
+        let coords = [
+            0.0_f64, 0.0, 0.0, // node 0
+            1.0, 0.0, 0.0, // node 1
+            0.0, 1.0, 0.0, // node 2
+            5.0, 5.0, 5.0, // node 3 (unreferenced)
+        ];
         let body = bodies
-            .add_by_triangle_mesh_data(
-                &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [5.0, 5.0, 5.0]],
-                &[0, 1, 2],
-                Some("Tri"),
-            )
+            .add_by_triangle_mesh_data(&coords, &[0, 1, 2], &[0.0, 0.0, 1.0], &[0, 1, 2])
             .expect("valid");
-        assert_eq!(body.name(), "Tri");
-        let mesh = body.meshes().item(0).expect("one mesh");
-        assert_eq!(mesh.node_count(), 3); // the unreferenced 4th node dropped
+        let mesh = body.display_meshes().item(0).expect("one mesh");
+        assert_eq!(mesh.node_count(), 3); // the unreferenced node dropped
+        assert_eq!(mesh.node_indices(), &[0, 1, 2]); // renumbered
         assert_eq!(mesh.triangle_count(), 1);
         assert_eq!(bodies.count(), 1);
+    }
+
+    /// §7.1 item 5: the index count is NOT checked for multiple-of-3 — a
+    /// trailing partial triple is accepted here (what it does downstream is
+    /// UNCERTAIN-77, decided by mmsdk).
+    #[test]
+    fn partial_triple_accepted() {
+        let mut bodies = MeshBodies::new();
+        let coords = [0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let body = bodies
+            .add_by_triangle_mesh_data(&coords, &[0, 1, 2, 0], &[], &[])
+            .expect("partial triple accepted");
+        let mesh = body.display_meshes().item(0).expect("one mesh");
+        assert_eq!(mesh.node_indices().len(), 4);
+        assert_eq!(mesh.triangle_count(), 1); // truncated on read
     }
 }

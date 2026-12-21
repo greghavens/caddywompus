@@ -13,7 +13,7 @@
 //!   `MeshConvertFeatures`, `MeshReduceFeatures`, `MeshRemeshFeatures`,
 //!   `MeshPlaneCutFeatures`, `MeshRepairFeatures`, `MeshSeparateFeatures`,
 //!   `MeshGenerateFaceGroupsFeatures`, `MeshRemoveFeatures`,
-//!   `MeshTessellateFeatures`) and the input classes of §8.1;
+//!   `TessellateFeatures`) and the input classes of §8.1;
 //! - [`readers`]: the STL (§7.1 step 7), OBJ (§7.1 step 6) and 3MF (§7.1 step 8)
 //!   readers and the §7.1 `add` orchestration.
 //!
@@ -31,7 +31,7 @@ pub mod features;
 pub mod mesh_data;
 pub mod readers;
 
-pub use body::{MeshBody, MeshBodyList, MeshBodies};
+pub use body::{MeshBodies, MeshBody, MeshBodyList};
 pub use enums::{
     MeshCombineAlgorithmTypes, MeshCombineOperationTypes, MeshConvertAccuracyTypes,
     MeshConvertMethodTypes, MeshConvertOperationTypes, MeshConvertResolutionTypes,
@@ -42,9 +42,19 @@ pub use enums::{
 };
 pub use error::{GenericErrorCode, MeshError};
 pub use features::{
-    MeshCombineFeatures, MeshConvertFeatures, MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeatures,
-    MeshReduceFeatures, MeshRemeshFeatures, MeshRemoveFeatures, MeshRepairFeatures,
-    MeshSeparateFeatures, MeshTessellateFeatures,
+    ConvertEntitlements, DesignMode, FaceGroup, FaceGroups, MeshCombineFaceGroupsFeature,
+    MeshCombineFaceGroupsFeatureInput, MeshCombineFaceGroupsFeatures, MeshCombineFeature,
+    MeshCombineFeatureInput, MeshCombineFeatures, MeshConvertFeature, MeshConvertFeatureInput,
+    MeshConvertFeatures, MeshGenerateFaceGroupsFeature, MeshGenerateFaceGroupsFeatureInput,
+    MeshGenerateFaceGroupsFeatures, MeshPlaneCutFeature, MeshPlaneCutFeatureInput,
+    MeshPlaneCutFeatures, MeshReduceFeature, MeshReduceFeatureInput, MeshReduceFeatures,
+    MeshRemeshFeature, MeshRemeshFeatureInput, MeshRemeshFeatures, MeshRemoveFeature,
+    MeshRemoveFeatureInput, MeshRemoveFeatures, MeshRepairFeature, MeshRepairFeatureInput,
+    MeshRepairFeatures, MeshReverseNormalFeature, MeshReverseNormalFeatureInput,
+    MeshReverseNormalFeatures, MeshSelection, MeshSeparateFeature, MeshSeparateFeatureInput,
+    MeshSeparateFeatures, MeshShellFeature, MeshShellFeatureInput, MeshShellFeatures,
+    MeshSmoothFeature, MeshSmoothFeatureInput, MeshSmoothFeatures, MeshTimeline, ModelParameter,
+    PlaneCutPlane, TessellateFeature, TessellateFeatureInput, TessellateFeatures, ValueInput,
 };
 pub use mesh_data::{
     PolygonMesh, TextureImage, TriangleMesh, TriangleMeshCalculator, TriangleMeshList,
