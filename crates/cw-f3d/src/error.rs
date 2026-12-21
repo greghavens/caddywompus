@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use cw_c3d::Error as ContainerError;
 use cw_sab::SabError;
 use cw_zip::ZipError;
 
@@ -13,6 +14,8 @@ pub enum F3dError {
     Zip(ZipError),
     /// A binary body member could not be read.
     Sab(SabError),
+    /// The cw-c3d container could not be read or written.
+    Container(ContainerError),
     /// A stream ends before a field is complete.
     Truncated {
         /// Which stream or structure.
@@ -62,6 +65,7 @@ impl fmt::Display for F3dError {
         match self {
             Self::Zip(e) => write!(f, "archive: {e}"),
             Self::Sab(e) => write!(f, "binary body: {e}"),
+            Self::Container(e) => write!(f, "container: {e}"),
             Self::Truncated { what, offset } => write!(f, "{what}: truncated at offset {offset}"),
             Self::TrailingData { what, offset } => {
                 write!(f, "{what}: unexpected data at offset {offset}")
@@ -87,6 +91,7 @@ impl std::error::Error for F3dError {
         match self {
             Self::Zip(e) => Some(e),
             Self::Sab(e) => Some(e),
+            Self::Container(e) => Some(e),
             _ => None,
         }
     }
@@ -101,6 +106,12 @@ impl From<ZipError> for F3dError {
 impl From<SabError> for F3dError {
     fn from(e: SabError) -> Self {
         Self::Sab(e)
+    }
+}
+
+impl From<ContainerError> for F3dError {
+    fn from(e: ContainerError) -> Self {
+        Self::Container(e)
     }
 }
 

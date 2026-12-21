@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 crc32fast = "1.5.0"
+cw-c3d = { path = "../cw-c3d" }
 cw-sab = { path = "../cw-sab" }
 cw-zip = { path = "../cw-zip" }
 serde = "1.0.230"
