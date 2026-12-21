@@ -2972,9 +2972,11 @@ fn silhouette_curves_inner(
         Surface::Sphere(s) => {
             // The great circle at right angles to the view, trimmed only by the
             // face: the crate's sphere faces carry no loops, so it comes back whole.
-            vec![Curve3D::Circle(
-                Circle3D::create_by_center(s.origin(), v, s.radius())?,
-            )]
+            vec![Curve3D::Circle(Circle3D::create_by_center(
+                s.origin(),
+                v,
+                s.radius(),
+            )?)]
         }
         // Cone, torus, the elliptical surfaces and NURBS have no analytic
         // silhouette at this layer (item 11).
@@ -3035,8 +3037,9 @@ fn face_axial_range(
     for curve in face_edge_curves(body, face_id) {
         match curve {
             Curve3D::Line(line) => {
-                let start = line.origin();
-                let end = start + line.direction();
+                let Ok((start, end)) = curve_endpoints(&Curve3D::Line(line)) else {
+                    continue;
+                };
                 params.push((start - origin).dot(a));
                 params.push((end - origin).dot(a));
             }
@@ -3048,8 +3051,8 @@ fn face_axial_range(
     if params.is_empty() {
         return None;
     }
-    let min = params.iter().fold(f64::INFINITY, f64::min);
-    let max = params.iter().fold(f64::NEG_INFINITY, f64::max);
+    let min = params.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = params.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if max - min <= 0.0 {
         None
     } else {
@@ -3149,12 +3152,12 @@ pub fn projected_body_outline(
     // The occurrence move-in: the plane into the body's native space.
     let assembly = body.assembly_transform();
     let native_plane = if assembly == Matrix4::IDENTITY {
-        plane.clone()
+        *plane
     } else {
         let inv = assembly.inverse().map_err(|_| {
             BRepError::validation_message("the outline occurrence transform is not invertible")
         })?;
-        let mut native = plane.clone();
+        let mut native = *plane;
         native.transform_by(&inv).map_err(BRepError::from)?;
         native
     };
@@ -3185,7 +3188,7 @@ pub fn projected_body_outline(
         .map_err(|_| BRepError::internal("outline shell"))?;
     for loop_curves in loops {
         let face = topo
-            .add_face(Surface::Plane(native_plane.clone()), shell)
+            .add_face(Surface::Plane(native_plane), shell)
             .map_err(|_| BRepError::internal("outline face"))?;
         let loop_id = topo
             .add_loop(face)
@@ -3309,34 +3312,31 @@ fn outline_loops(projected: Vec<(Curve3D, bool)>) -> Result<Vec<Vec<Curve3D>>, B
         let mut chain = vec![unique[start_idx].clone()];
         let start_pt = ends[start_idx].0;
         let mut current = ends[start_idx].1;
-        'walk: loop {
-            for i in 0..unique.len() {
-                if used[i] {
-                    continue;
-                }
-                let (s, e) = ends[i];
-                let oriented = if points_equal(s, current) {
-                    current = e;
-                    true
-                } else if points_equal(e, current) {
-                    current = s;
-                    true
-                } else {
-                    false
-                };
-                if !oriented {
-                    continue;
-                }
-                used[i] = true;
-                chain.push(unique[i].clone());
-                if points_equal(current, start_pt) {
-                    loops.push(chain);
-                    break 'walk;
-                }
+        'walk: for i in 0..unique.len() {
+            if used[i] {
+                continue;
             }
-            // No unused curve touches the chain's end: an open chain, dropped.
-            break;
+            let (s, e) = ends[i];
+            let oriented = if points_equal(s, current) {
+                current = e;
+                true
+            } else if points_equal(e, current) {
+                current = s;
+                true
+            } else {
+                false
+            };
+            if !oriented {
+                continue;
+            }
+            used[i] = true;
+            chain.push(unique[i].clone());
+            if points_equal(current, start_pt) {
+                loops.push(chain);
+                break 'walk;
+            }
         }
+        // No unused curve touches the chain's end: an open chain, dropped.
     }
     Ok(loops)
 }
