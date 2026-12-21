@@ -91,6 +91,9 @@ pub enum VolumeError {
     UnresolvableGeometryContext,
     /// A geometry entity kind is not accepted by the geometry property: code 3.
     InvalidGeometryKind,
+    /// None of the stored geometry paths resolves to a live API object while at least one
+    /// path is stored: code 3 (section 10.8, the `value` getter).
+    NoResolvableGeometry,
     /// A `BeamNetwork` failed validation when assigned to a geometry property: code 3.
     InvalidBeamNetwork,
     /// The core perpendicularity test was asked for a zero-length vector: code 100
@@ -121,6 +124,7 @@ impl VolumeError {
             | Self::UnsupportedPinType
             | Self::UnresolvableGeometryContext
             | Self::InvalidGeometryKind
+            | Self::NoResolvableGeometry
             | Self::InvalidBeamNetwork => VolumeErrorCode::BadApiCallError,
             Self::OutputNodeNotDeletable => VolumeErrorCode::Ok,
             Self::DuplicateControlPointParameter
@@ -165,6 +169,9 @@ impl VolumeError {
             Self::Internal(step) => format!("InternalValidationError : {step}"),
             Self::UnresolvableGeometryContext => "The geometry context cannot be resolved".to_owned(),
             Self::InvalidGeometryKind => "The geometry entity kind is not accepted".to_owned(),
+            Self::NoResolvableGeometry => {
+                "None of the geometry references resolves to a live object".to_owned()
+            }
             Self::InvalidBeamNetwork => "The beam network is invalid".to_owned(),
             Self::ZeroLengthPerpendicularTest => {
                 "zero-length vectors cannot be tested for perpendicularity".to_owned()

@@ -35,13 +35,19 @@
 
 pub mod error;
 pub mod formula;
+pub mod properties;
 pub mod registry;
 pub mod timeline;
 pub mod types;
 
 pub use error::{VolumeError, VolumeErrorCode};
+pub use properties::{
+    BeamNetwork, ControlPoint, ControlPointMap, CpValue, GeometryEntity, GeometryKind,
+    GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
+    StoredPath, TransformReferenceProperty,
+};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
-pub use timeline::{check_edit_preconditions, FeatureOwner, TimelineMarkerState};
+pub use timeline::{check_edit_preconditions, EditContext, FeatureOwner, TimelineMarkerState};
 pub use types::{
     Color, ControlPointInterpolators, FieldValue, GraphOutputNodeTypes, GraphTypes, NodePinTypes,
     PinKind, PinValueType,

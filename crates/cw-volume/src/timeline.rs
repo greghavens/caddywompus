@@ -48,7 +48,6 @@ pub enum TimelineMarkerState {
 ///
 /// The check order does not matter — both conditions must hold, and a failure of either
 /// reports the same error.
-#[must_use]
 pub fn check_edit_preconditions(
     owner: FeatureOwner,
     marker: TimelineMarkerState,
@@ -75,6 +74,52 @@ impl TimelineMarkerState {
     #[must_use]
     pub const fn allows_edit(self) -> bool {
         matches!(self, Self::ImmediatelyAfterCustomFeature)
+    }
+}
+
+/// The two precondition inputs bundled for callers: the model's feature owner and the
+/// timeline-marker position. Every gated property operation takes one and runs
+/// [`check_edit_preconditions`] before mutating anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EditContext {
+    /// The feature the model belongs to.
+    pub owner: FeatureOwner,
+    /// Where the timeline marker sits relative to that feature.
+    pub marker: TimelineMarkerState,
+}
+
+impl EditContext {
+    /// A context that passes the gate: custom-feature owner, marker immediately after.
+    #[must_use]
+    pub const fn editable() -> Self {
+        Self {
+            owner: FeatureOwner::VolumetricCustomFeature,
+            marker: TimelineMarkerState::ImmediatelyAfterCustomFeature,
+        }
+    }
+
+    /// A context that fails the gate: marker anywhere else.
+    #[must_use]
+    pub const fn blocked() -> Self {
+        Self {
+            owner: FeatureOwner::VolumetricCustomFeature,
+            marker: TimelineMarkerState::Elsewhere,
+        }
+    }
+
+    /// A context owned by a `VolumetricModelFeature`: never editable.
+    #[must_use]
+    pub const fn model_feature() -> Self {
+        Self {
+            owner: FeatureOwner::VolumetricModelFeature,
+            marker: TimelineMarkerState::ImmediatelyAfterCustomFeature,
+        }
+    }
+
+    /// The gate decision: `Ok(())` lets the gated operation run, `Err` is
+    /// [`VolumeError::EditPrecondition`] (code 3) and leaves the model unchanged.
+    pub fn check(&self) -> Result<(), VolumeError> {
+        check_edit_preconditions(self.owner, self.marker)
     }
 }
 
