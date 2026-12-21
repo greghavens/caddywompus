@@ -10,6 +10,7 @@
 //! such as type ids are compared byte for byte and written back unchanged, case included.
 
 use std::fmt;
+use std::mem::size_of;
 
 use crate::error::{F3dError, Result};
 
@@ -293,6 +294,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The reservation count for a `Vec` filled from `n` wire entries decoded by [`Reader::count`]:
+/// `Vec::with_capacity` multiplies by `size_of::<T>()` internally, and the product can overflow
+/// (and panic) on 32-bit targets when the wire entries are smaller than the in-memory ones;
+/// `isize::MAX` is the largest allocation the allocator accepts. The clamp keeps the product in
+/// range; counts that fit are untouched.
+pub(crate) fn capacity_for<T>(n: usize) -> usize {
+    n.min(isize::MAX as usize / size_of::<T>())
+}
+
 /// Append a `u32`.
 pub(crate) fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
@@ -385,7 +395,7 @@ impl ModuleVersions {
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.count(8)?;
-        let mut entries = Vec::with_capacity(n);
+        let mut entries = Vec::with_capacity(capacity_for::<ModuleVersion>(n));
         for _ in 0..n {
             let module = r.narrow()?;
             let version = r.u32()?;

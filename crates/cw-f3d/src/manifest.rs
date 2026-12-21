@@ -2,7 +2,8 @@
 //! (`<SubAsset>/Manifest.dat`).
 
 use crate::codec::{
-    ModuleVersions, NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_wide,
+    ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow,
+    put_u32, put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -165,14 +166,14 @@ impl Manifest {
         };
         let modules = ModuleVersions::read(&mut r)?;
         let n = r.count(4)?;
-        let mut version_history = Vec::with_capacity(n);
+        let mut version_history = Vec::with_capacity(capacity_for::<WideString>(n));
         for _ in 0..n {
             version_history.push(r.wide()?);
         }
         let flag = r.u8()?;
         let active_asset_id = r.wide()?;
         let n = r.count(4)?;
-        let mut asset_names = Vec::with_capacity(n);
+        let mut asset_names = Vec::with_capacity(capacity_for::<WideString>(n));
         for _ in 0..n {
             asset_names.push(r.wide()?);
         }
@@ -480,7 +481,7 @@ impl SubAssetManifest {
         let flag = r.u8()?;
         let sub_type = r.narrow()?;
         let n = r.count(20)?;
-        let mut dependencies = Vec::with_capacity(n);
+        let mut dependencies = Vec::with_capacity(capacity_for::<Dependency>(n));
         for _ in 0..n {
             dependencies.push(Dependency {
                 kind: r.u32()?,
@@ -517,7 +518,7 @@ impl SubAssetManifest {
             None
         };
         let n = r.count(12)?;
-        let mut segments = Vec::with_capacity(n);
+        let mut segments = Vec::with_capacity(capacity_for::<Segment>(n));
         for _ in 0..n {
             segments.push(Segment {
                 index: r.u32()?,
@@ -604,6 +605,8 @@ impl SubAssetManifest {
 
 #[cfg(test)]
 mod tests {
+    use std::mem::size_of;
+
     use super::*;
 
     fn sample_manifest() -> Manifest {
@@ -820,6 +823,25 @@ mod tests {
         assert_eq!(
             SubAssetManifest::parse(&old.to_vec().unwrap()).unwrap(),
             old
+        );
+    }
+
+    #[test]
+    fn wire_count_reservations_are_clamped() {
+        // Every wire-count list in the manifest reserves a `Vec` whose in-memory entries are
+        // larger than the wire element, so each reservation goes through `capacity_for`: on
+        // 32-bit targets `n * size_of` must stay within the allocator's limit (`isize::MAX`).
+        assert_eq!(
+            capacity_for::<WideString>(usize::MAX),
+            isize::MAX as usize / size_of::<WideString>()
+        );
+        assert_eq!(
+            capacity_for::<Dependency>(usize::MAX),
+            isize::MAX as usize / size_of::<Dependency>()
+        );
+        assert_eq!(
+            capacity_for::<Segment>(usize::MAX),
+            isize::MAX as usize / size_of::<Segment>()
         );
     }
 

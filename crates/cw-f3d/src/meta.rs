@@ -22,11 +22,10 @@
 //! [`HEADER_CONSTANT_A`].
 
 use std::collections::HashMap;
-use std::mem::size_of;
 
 use crate::codec::{
-    ModuleVersion, NarrowString, Reader, WideString, put_count, put_narrow, put_u32, put_u64,
-    put_wide,
+    ModuleVersion, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
+    put_u64, put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -215,15 +214,6 @@ pub struct MetaStream {
     /// one is written as an empty table); the old grammar never does, and the reader produces
     /// `None` for it.
     pub trailer: Option<MetaTrailer>,
-}
-
-/// The reservation count for a `Vec` filled from `n` wire entries decoded by
-/// [`Reader::count`]: `Vec::with_capacity` multiplies by `size_of::<T>()` internally, and
-/// the product can overflow (and panic) on 32-bit targets when the wire entries are
-/// smaller than the in-memory ones. The clamp keeps the product in range; counts that
-/// fit are untouched.
-fn capacity_for<T>(n: usize) -> usize {
-    n.min(usize::MAX / size_of::<T>())
 }
 
 fn read_index(r: &mut Reader<'_>) -> Result<Vec<IndexEntry>> {
@@ -776,6 +766,8 @@ impl TypeHierarchy {
 
 #[cfg(test)]
 mod tests {
+    use std::mem::size_of;
+
     use super::*;
 
     fn sample() -> MetaStream {
@@ -938,9 +930,10 @@ mod tests {
     fn capacity_for_clamps_before_overflow() {
         // A count decoded from an 8-byte wire entry is bounded by the stream, but the
         // in-memory entry is larger, so n * size_of can overflow the reservation on
-        // 32-bit targets; the clamp must keep the product in range.
+        // 32-bit targets; the clamp must keep the product within the largest allocation
+        // the allocator accepts (`isize::MAX` bytes).
         let clamped = capacity_for::<ModuleVersion>(usize::MAX);
-        assert_eq!(clamped, usize::MAX / size_of::<ModuleVersion>());
+        assert_eq!(clamped, isize::MAX as usize / size_of::<ModuleVersion>());
         assert!(clamped.checked_mul(size_of::<ModuleVersion>()).is_some());
         // Counts that fit are untouched.
         assert_eq!(capacity_for::<u64>(1024), 1024);
