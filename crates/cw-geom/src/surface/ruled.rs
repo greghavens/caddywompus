@@ -13,7 +13,7 @@
 //! bounds the `v` range on one side (see `UNCERTAIN.md`). The normal `∂S/∂u × ∂S/∂v` points
 //! away from the axis.
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator, check_uv};
 use cw_math::{Interval, Matrix4, Point2, Point3, Tolerance, Vector3};
@@ -177,6 +177,21 @@ impl RuledCore {
         }
     }
 
+    /// The angles where the `u` derivative vanishes along the whole generator, for an
+    /// elliptical cylinder with one zero radius (a strip, whose cross-sections are segments
+    /// traversed back and forth): `0` and `π` when the second radius is zero, `π/2` and `3π/2`
+    /// when the first is. None otherwise, also when both are zero (the whole surface is its
+    /// axis, so there are no isolated singular values). Elliptical cones have positive radii.
+    fn singularities_u(&self) -> Singularities {
+        let flat_a = self.a == 0.0 && self.ka == 0.0;
+        let flat_b = self.b == 0.0 && self.kb == 0.0;
+        match (flat_a, flat_b) {
+            (false, true) => Singularities::new(&[0.0, PI]),
+            (true, false) => Singularities::new(&[FRAC_PI_2, 1.5 * PI]),
+            _ => Singularities::NONE,
+        }
+    }
+
     fn singularities_v(&self) -> Singularities {
         if self.is_cone() {
             Singularities::new(&[self.apex_v()])
@@ -214,6 +229,11 @@ macro_rules! ruled_evaluator {
             #[inline]
             fn period_u(&self) -> Option<f64> {
                 Some(std::f64::consts::TAU)
+            }
+
+            #[inline]
+            fn singularities_u(&self) -> Singularities {
+                self.core.singularities_u()
             }
 
             #[inline]

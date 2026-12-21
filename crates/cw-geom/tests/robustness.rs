@@ -412,3 +412,34 @@ fn torus_singularities() {
         spindle.singularities_v()
     );
 }
+
+/// An elliptical cylinder flattened to a strip has a zero `u` derivative along two generators.
+#[test]
+fn strip_singularities() {
+    let du_at = |s: &EllipticalCylinder, u: f64| s.evaluate(p2(u, 0.4), 1).unwrap().du;
+    let strip =
+        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 0.0).unwrap();
+    assert_eq!(strip.singularities_u().as_slice(), &[0.0, PI]);
+    for &u in strip.singularities_u().as_slice() {
+        assert!(du_at(&strip, u).length() < 1e-15);
+    }
+    assert!(du_at(&strip, 1.0).length() > 1.0);
+    let other =
+        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 3.0).unwrap();
+    assert_eq!(other.singularities_u().as_slice(), &[FRAC_PI_2, 1.5 * PI]);
+    for &u in other.singularities_u().as_slice() {
+        assert!(du_at(&other, u).length() < 1e-15);
+    }
+    assert_eq!(
+        Surface::EllipticalCylinder(strip)
+            .param_anomaly()
+            .singularities_u,
+        strip.singularities_u()
+    );
+    let full =
+        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
+    assert!(full.singularities_u().is_empty());
+    let axis =
+        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 0.0).unwrap();
+    assert!(axis.singularities_u().is_empty());
+}
