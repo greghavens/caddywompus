@@ -1535,6 +1535,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-solver"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "cw-topology"
 version = "0.1.0"
 dependencies = [

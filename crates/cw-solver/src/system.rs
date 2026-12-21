@@ -1,0 +1,1665 @@
+//! `VCSSystem`: the constraint system itself — body storage, constraint creation, and the
+//! solve family (`solve`, `solve1Body`, `lightSolve`, `parametricSolve`, `minMovementSolve`,
+//! drag variants, `explode`, `formRigidSet`, status analysis).
+//!
+//! The solver is a Newton iteration over the DOF variables with a numerically differentiated
+//! Jacobian (central differences). VCS-internal convergence details are U-SOL-2; the replay
+//! functions pin the observable call shape (`minMovementSolve` returns true without checking
+//! solve status, disturbance tolerance 0.0002, restore on — see `UNCERTAIN.md`).
+
+use std::collections::HashMap;
+
+use crate::constraints::{Constraint2D, pose_fn};
+use crate::rigid::{Axis, RigidBody};
+use crate::tol::VcsMathTol;
+
+/// Solver errors. `NullSystem` mirrors the bridge wrappers that "return 0 if their system is
+/// null" (the assembly-side `VCSInterface` solve wrappers).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VcssError {
+    /// The Jacobian is singular at the current pose (redundant or conflicting constraints).
+    SingularSystem,
+    /// Newton did not converge within the iteration cap.
+    NonConvergent { iterations: usize },
+    /// The system handle is null/destroyed.
+    NullSystem,
+    /// A constraint or body handle does not exist.
+    InvalidHandle,
+}
+
+impl std::fmt::Display for VcssError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SingularSystem => write!(f, "vcs singular system"),
+            Self::NonConvergent { iterations } => {
+                write!(f, "vcs non-convergent after {iterations} iterations")
+            }
+            Self::NullSystem => write!(f, "vcs null system"),
+            Self::InvalidHandle => write!(f, "vcs invalid handle"),
+        }
+    }
+}
+
+impl std::error::Error for VcssError {}
+
+/// `VCSConHandle` (`status`, `changeValue`, `changeSense`, `setActive`, `bias1`/`bias2`,
+/// `geom1`/`geom2`). The handle id indexes the constraint in the system.
+#[derive(Clone, Debug)]
+pub struct ConHandle {
+    pub id: usize,
+    pub status: ConStatus,
+    pub change_value: bool,
+    pub change_sense: bool,
+    pub active: bool,
+    pub bias1: f64,
+    pub bias2: f64,
+    pub geom1: Option<usize>,
+    pub geom2: Option<usize>,
+}
+
+/// Constraint solve status. UNCERTAIN (U-SOL-3): the complete status enum is internal to VCS;
+/// the four observable states (met / unsolved / conflict / ignored) are modelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConStatus {
+    Met,
+    Unsolved,
+    Conflict,
+    Ignored,
+}
+
+/// Result of one solve pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolveReport {
+    pub iterations: usize,
+    pub converged: bool,
+    pub final_residual: f64,
+}
+
+/// Per-body constrained-status entry (`bodyConstrainedStatusAnalysis`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyStatus {
+    pub body: usize,
+    pub dof: usize,
+    pub independent_constraints: usize,
+    pub constrained: bool,
+}
+
+/// The VCS system: bodies, constraints, tolerances, transcripting and solve counters.
+#[derive(Clone, Debug)]
+pub struct VcssSystem {
+    bodies: Vec<RigidBody>,
+    radii: Vec<f64>,
+    constraints: Vec<(ConHandle, Constraint2D)>,
+    tol: VcsMathTol,
+    next_handle: usize,
+    next_body: usize,
+    groups: Vec<Vec<usize>>,
+    next_group: usize,
+    solve_count: u64,
+    light_solve_armed: bool,
+    changed_since_init: Vec<usize>,
+    last_changed_geometries: Vec<usize>,
+    host_app_id: u32,
+    supports_first_dimension: bool,
+    ext_coll_detector: bool,
+    ext_profile_rigid: bool,
+    transcripting: bool,
+    transcript_mgr: Option<String>,
+    transcript: Vec<String>,
+    version: String,
+    auto_constraining: bool,
+    interrupt_tester: bool,
+    need_check_overconstraint: bool,
+    birthday: Option<std::time::SystemTime>,
+    solve_order: Vec<usize>,
+}
+
+impl Default for VcssSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VcssSystem {
+    /// `createVCSSystem` / `create2dVCSSystem`: an empty 2D system.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            bodies: Vec::new(),
+            radii: Vec::new(),
+            constraints: Vec::new(),
+            tol: VcsMathTol::default(),
+            next_handle: 0,
+            next_body: 0,
+            groups: Vec::new(),
+            next_group: 0,
+            solve_count: 0,
+            light_solve_armed: false,
+            changed_since_init: Vec::new(),
+            last_changed_geometries: Vec::new(),
+            host_app_id: 0,
+            supports_first_dimension: false,
+            ext_coll_detector: false,
+            ext_profile_rigid: false,
+            transcripting: false,
+            transcript_mgr: None,
+            transcript: Vec::new(),
+            version: String::new(),
+            auto_constraining: false,
+            interrupt_tester: false,
+            need_check_overconstraint: false,
+            birthday: None,
+            solve_order: Vec::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------ bodies
+
+    /// `createRigidBody`: adds a body; returns its index.
+    pub fn add_body(&mut self, body: RigidBody) -> usize {
+        let idx = self.bodies.len();
+        self.bodies.push(body);
+        self.radii.push(0.0);
+        self.next_body += 1;
+        idx
+    }
+
+    /// Sets a body's radius (for circle-bearing bodies and `EqualRadii`/tangency).
+    pub fn set_radius(&mut self, body: usize, radius: f64) -> Result<(), VcssError> {
+        self.radii
+            .get_mut(body)
+            .map(|r| *r = radius)
+            .ok_or(VcssError::InvalidHandle)
+    }
+
+    /// Body access.
+    #[must_use]
+    pub fn body(&self, idx: usize) -> Option<&RigidBody> {
+        self.bodies.get(idx)
+    }
+
+    /// Mutable body access (pose mutation outside the solver).
+    pub fn body_mut(&mut self, idx: usize) -> Option<&mut RigidBody> {
+        self.bodies.get_mut(idx)
+    }
+
+    /// `deleteRBody`: removes a body and every constraint that touches it, then renumbers
+    /// the body indices of the surviving constraints so they still address the right bodies.
+    pub fn delete_rbody(&mut self, body: usize) -> Result<(), VcssError> {
+        if self.bodies.get(body).is_none() {
+            return Err(VcssError::InvalidHandle);
+        }
+        self.constraints
+            .retain(|(_, c)| !c.bodies().contains(&body));
+        self.bodies.remove(body);
+        self.radii.remove(body);
+        // Constraint geom indices refer to bodies by index, so removing one shifts every
+        // index above it down by one — remap the surviving constraints and their handles.
+        for (h, c) in &mut self.constraints {
+            remap_body_indices(c, body, |i| if i > body { i - 1 } else { i });
+            if h.geom1.is_some_and(|g| g > body) {
+                h.geom1 = Some(h.geom1.unwrap() - 1);
+            }
+            if h.geom2.is_some_and(|g| g > body) {
+                h.geom2 = Some(h.geom2.unwrap() - 1);
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- constraints
+
+    /// `create2d*` family entry: adds a constraint, returns its handle.
+    pub fn add_constraint(&mut self, c: Constraint2D) -> ConHandle {
+        let id = self.next_handle;
+        self.next_handle += 1;
+        let g = c.geom();
+        let h = ConHandle {
+            id,
+            status: ConStatus::Unsolved,
+            change_value: false,
+            change_sense: false,
+            active: true,
+            bias1: 1.0,
+            bias2: 1.0,
+            geom1: g.geom1,
+            geom2: g.geom2,
+        };
+        self.constraints.push((h.clone(), c));
+        h
+    }
+
+    /// `deleteConstraint`.
+    pub fn delete_constraint(&mut self, handle: usize) -> Result<(), VcssError> {
+        let before = self.constraints.len();
+        self.constraints.retain(|(h, _)| h.id != handle);
+        if self.constraints.len() == before {
+            return Err(VcssError::InvalidHandle);
+        }
+        Ok(())
+    }
+
+    /// Constraint handle by id.
+    #[must_use]
+    pub fn handle(&self, id: usize) -> Option<&ConHandle> {
+        self.constraints
+            .iter()
+            .find(|(h, _)| h.id == id)
+            .map(|(h, _)| h)
+    }
+
+    /// `setActive(false)` deactivates without deleting.
+    pub fn set_handle_active(&mut self, id: usize, active: bool) -> Result<(), VcssError> {
+        self.constraints
+            .iter_mut()
+            .find(|(h, _)| h.id == id)
+            .map(|(h, _)| h.active = active)
+            .ok_or(VcssError::InvalidHandle)
+    }
+
+    /// `changeValue`: sets a constraint's target value in place.
+    pub fn change_value(&mut self, id: usize, value: f64) -> Result<(), VcssError> {
+        let (h, c) = self
+            .constraints
+            .iter_mut()
+            .find(|(h, _)| h.id == id)
+            .ok_or(VcssError::InvalidHandle)?;
+        match c {
+            Constraint2D::DistPtPt { value: v, .. }
+            | Constraint2D::DistPtLn { value: v, .. }
+            | Constraint2D::AngleVecVec { value: v, .. } => *v = value,
+            _ => {}
+        }
+        h.change_value = true;
+        Ok(())
+    }
+
+    /// `changeSense`: flips the sign convention of a value constraint.
+    pub fn change_sense(&mut self, id: usize, sense: bool) -> Result<(), VcssError> {
+        let (h, c) = self
+            .constraints
+            .iter_mut()
+            .find(|(h, _)| h.id == id)
+            .ok_or(VcssError::InvalidHandle)?;
+        if let Constraint2D::DistPtPt { signed, .. } = c {
+            *signed = sense;
+        }
+        h.change_sense = sense;
+        Ok(())
+    }
+
+    /// `bias1`/`bias2` setters (weighting of the two geometries in the residual).
+    pub fn set_bias(&mut self, id: usize, bias1: f64, bias2: f64) -> Result<(), VcssError> {
+        self.constraints
+            .iter_mut()
+            .find(|(h, _)| h.id == id)
+            .map(|(h, _)| {
+                h.bias1 = bias1;
+                h.bias2 = bias2;
+            })
+            .ok_or(VcssError::InvalidHandle)
+    }
+
+    // ------------------------------------------------------------------- solve
+
+    /// Full solve: Newton iteration over every active constraint's residual rows.
+    pub fn solve(&mut self) -> Result<SolveReport, VcssError> {
+        self.journal("solve");
+        self.solve_count += 1;
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        let report = self.newton_solve()?;
+        self.track_changes(&before);
+        Ok(report)
+    }
+
+    /// `solve1Body`: solves only the constraints touching `body`, freezing every other body.
+    pub fn solve1body(&mut self, body: usize) -> Result<SolveReport, VcssError> {
+        self.journal("solve1Body");
+        if self.bodies.get(body).is_none() {
+            return Err(VcssError::InvalidHandle);
+        }
+        self.solve_count += 1;
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        let subset: Vec<Constraint2D> = self
+            .constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().contains(&body))
+            .map(|(_, c)| c.clone())
+            .collect();
+        let report = self.newton_solve_with(&subset, Some(body))?;
+        self.track_changes(&before);
+        Ok(report)
+    }
+
+    /// `initializeLightSolve`: arms the incremental solve and records the changed set. A
+    /// body counts as changed when its current pose differs from the snapshot remembered
+    /// by `cacheBodyState`; bodies without a snapshot never count as changed.
+    pub fn initialize_light_solve(&mut self) {
+        self.journal("initializeLightSolve");
+        self.light_solve_armed = true;
+        self.changed_since_init.clear();
+        for (i, b) in self.bodies.iter().enumerate() {
+            if b.externally_positioned || b.grounded {
+                continue;
+            }
+            if let Some((x, y, a)) = b.cached_pose()
+                && (b.x, b.y, b.angle) != (x, y, a)
+            {
+                self.changed_since_init.push(i);
+            }
+        }
+    }
+
+    /// `lightSolve`: incremental solve over the changed bodies since `initializeLightSolve`.
+    /// Fails with `InvalidHandle` when not armed (the bridge checks the armed state).
+    pub fn light_solve(&mut self) -> Result<SolveReport, VcssError> {
+        self.journal("lightSolve");
+        if !self.light_solve_armed {
+            return Err(VcssError::NullSystem);
+        }
+        self.solve_count += 1;
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        let changed = self.changed_since_init.clone();
+        let subset: Vec<Constraint2D> = self
+            .constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().iter().any(|g| changed.contains(g)))
+            .map(|(_, c)| c.clone())
+            .collect();
+        let report = self.newton_solve_with(&subset, None)?;
+        self.light_solve_armed = false;
+        self.changed_since_init.clear();
+        self.track_changes(&before);
+        Ok(report)
+    }
+
+    /// `parametricSolve`: solves bodies in parametric-dependency order (dependency1 before
+    /// dependency2). The Newton solve over the whole system is order-independent for a
+    /// consistent system, so this is the full solve; the dependency order only becomes
+    /// observable when a per-body solve order is introduced (UNCERTAIN U-SOL-2).
+    pub fn parametric_solve(&mut self) -> Result<SolveReport, VcssError> {
+        self.journal("parametricSolve");
+        self.solve_count += 1;
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        let report = self.newton_solve()?;
+        self.track_changes(&before);
+        Ok(report)
+    }
+
+    /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
+    /// constraint handle and excluded-body collection, reads an additional option,
+    /// redundancy check, disturbance tolerance and restore flag, invokes the min-movement
+    /// solve slot with a zero between the redundancy and tolerance arguments, destroys the
+    /// temporary collection and **returns true without checking solve status**. The
+    /// assembly-side wrapper passes option 0, redundancy check on, reserved argument 0,
+    /// disturbance tolerance 0.0002 and restore on (the ordinary solve uses a different
+    /// slot).
+    ///
+    /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
+    /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
+    /// back to its pre-solve pose. The return value is always `true` — solve status is not
+    /// checked (verified from the replay function).
+    pub fn min_movement_solve(&mut self, disturbance_tolerance: f64, restore: bool) -> bool {
+        self.journal("minMovementSolve");
+        self.solve_count += 1;
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        match self.newton_solve() {
+            Ok(_) => {
+                // Disturbance band: snap back bodies that moved less than the tolerance.
+                for (i, b) in self.bodies.iter_mut().enumerate() {
+                    let (x0, y0, a0) = before[i];
+                    let moved = (b.x - x0).hypot(b.y - y0) + (b.angle - a0).abs();
+                    if moved < disturbance_tolerance {
+                        b.x = x0;
+                        b.y = y0;
+                        b.angle = a0;
+                    }
+                }
+            }
+            Err(_) if restore => {
+                for (i, b) in self.bodies.iter_mut().enumerate() {
+                    let (x0, y0, a0) = before[i];
+                    b.x = x0;
+                    b.y = y0;
+                    b.angle = a0;
+                }
+            }
+            Err(_) => {}
+        }
+        true
+    }
+
+    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape, the
+    /// difference is which constraint set the redundancy check covers (UNCERTAIN U-SOL-4:
+    /// internal).
+    pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
+        self.journal("minMovementSolveForEqualCons");
+        self.min_movement_solve(disturbance_tolerance, true)
+    }
+
+    /// Newton iteration. `freeze` optionally names a body held at its current pose (used by
+    /// `solve1Body` and drag). `subset` restricts the constraint set (light/1-body solves).
+    fn newton_solve_with(
+        &mut self,
+        subset: &[Constraint2D],
+        freeze: Option<usize>,
+    ) -> Result<SolveReport, VcssError> {
+        let cons: Vec<Constraint2D> = if subset.is_empty() && self.constraints.is_empty() {
+            Vec::new()
+        } else if subset.is_empty() {
+            self.constraints.iter().map(|(_, c)| c.clone()).collect()
+        } else {
+            subset.to_vec()
+        };
+        if cons.is_empty() {
+            return Ok(SolveReport {
+                iterations: 0,
+                converged: true,
+                final_residual: 0.0,
+            });
+        }
+
+        // Variable layout: (body index, axis) in body order.
+        let mut vars: Vec<(usize, Axis)> = Vec::new();
+        for (bi, b) in self.bodies.iter().enumerate() {
+            if Some(bi) == freeze || b.grounded || b.externally_positioned {
+                continue;
+            }
+            let s = b.state();
+            if s.n_tdof > 0 {
+                vars.push((bi, Axis::Tx));
+            }
+            if s.n_tdof > 1 {
+                vars.push((bi, Axis::Ty));
+            }
+            if s.n_rdof > 0 {
+                vars.push((bi, Axis::Rot));
+            }
+        }
+        let n = vars.len();
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        if n == 0 || rows == 0 {
+            return Ok(SolveReport {
+                iterations: 0,
+                converged: true,
+                final_residual: 0.0,
+            });
+        }
+
+        let mut x = vec![0.0f64; n];
+        // Current variable values from the body poses.
+        for (vi, &(bi, axis)) in vars.iter().enumerate() {
+            let b = &self.bodies[bi];
+            x[vi] = match axis {
+                Axis::Tx => b.x,
+                Axis::Ty => b.y,
+                Axis::Rot => b.angle,
+            };
+        }
+
+        let mut residual = vec![0.0f64; rows];
+        let mut jac = vec![0.0f64; rows * n];
+        let h = 1e-7;
+        let mut iterations = 0;
+        let max_iter = 100;
+        let lin_tol = self.tol.lin_tol();
+
+        let mut final_residual = f64::INFINITY;
+        for iteration in 1..=max_iter {
+            iterations = iteration;
+            // Residuals at the current point.
+            self.write_state(&vars, &x);
+            {
+                let pose = pose_fn(&self.bodies, &self.radii);
+                let mut off = 0;
+                for c in &cons {
+                    c.residuals(off, &pose, &mut residual);
+                    off += c.rows();
+                }
+            }
+            final_residual = residual.iter().fold(0.0f64, |a, r| a.max(r.abs()));
+            if final_residual <= lin_tol {
+                break;
+            }
+            // Jacobian by central differences.
+            for (vi, &(bi, axis)) in vars.iter().enumerate() {
+                let delta = match axis {
+                    Axis::Tx => (h, 0.0, 0.0),
+                    Axis::Ty => (0.0, h, 0.0),
+                    Axis::Rot => (0.0, 0.0, h),
+                };
+                let (dx, dy, da) = {
+                    let b = &self.bodies[bi];
+                    (b.x, b.y, b.angle)
+                };
+                // +h column
+                self.set_body_delta(bi, delta);
+                let mut r_plus = vec![0.0f64; rows];
+                {
+                    let pose = pose_fn(&self.bodies, &self.radii);
+                    let mut off = 0;
+                    for c in &cons {
+                        c.residuals(off, &pose, &mut r_plus);
+                        off += c.rows();
+                    }
+                }
+                // -h column: from pose + h, step -2h to reach pose - h.
+                self.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
+                let mut r_minus = vec![0.0f64; rows];
+                {
+                    let pose = pose_fn(&self.bodies, &self.radii);
+                    let mut off = 0;
+                    for c in &cons {
+                        c.residuals(off, &pose, &mut r_minus);
+                        off += c.rows();
+                    }
+                }
+                for row in 0..rows {
+                    jac[row * n + vi] = (r_plus[row] - r_minus[row]) / (2.0 * h);
+                }
+                // Restore the exact pose (the two perturbations above moved the body).
+                self.restore_body_pose(bi, dx, dy, da);
+            }
+
+            // Solve J dx = -r. Full-row-rank Jacobians take the minimum-norm step
+            // dx = -Jᵀ (J Jᵀ)⁻¹ r, which spreads the correction over all variables
+            // (the minimum-movement choice); rank-deficient Jacobians fall back to
+            // elimination with partial pivoting.
+            let dx = solve_step(&jac, &residual, rows, n).ok_or(VcssError::SingularSystem)?;
+            for vi in 0..n {
+                x[vi] += dx[vi];
+            }
+        }
+
+        // Write the final state back to the bodies.
+        self.write_state(&vars, &x);
+        let converged = final_residual <= lin_tol;
+        if !converged {
+            return Err(VcssError::NonConvergent { iterations });
+        }
+        Ok(SolveReport {
+            iterations,
+            converged: true,
+            final_residual,
+        })
+    }
+
+    /// Convenience wrapper over the full constraint set.
+    fn newton_solve(&mut self) -> Result<SolveReport, VcssError> {
+        self.newton_solve_with(&[], None)
+    }
+
+    fn write_state(&mut self, vars: &[(usize, Axis)], x: &[f64]) {
+        for (vi, &(bi, axis)) in vars.iter().enumerate() {
+            let b = &mut self.bodies[bi];
+            match axis {
+                Axis::Tx => b.x = x[vi],
+                Axis::Ty => b.y = x[vi],
+                Axis::Rot => b.angle = x[vi],
+            }
+        }
+    }
+
+    fn set_body_delta(&mut self, body: usize, delta: (f64, f64, f64)) {
+        let b = &mut self.bodies[body];
+        b.x += delta.0;
+        b.y += delta.1;
+        b.angle += delta.2;
+    }
+
+    fn restore_body_pose(&mut self, body: usize, x: f64, y: f64, a: f64) {
+        let b = &mut self.bodies[body];
+        b.x = x;
+        b.y = y;
+        b.angle = a;
+    }
+
+    fn track_changes(&mut self, before: &[(f64, f64, f64)]) {
+        self.last_changed_geometries.clear();
+        for (i, b) in self.bodies.iter().enumerate() {
+            let (x0, y0, a0) = before[i];
+            if (b.x, b.y, b.angle) != (x0, y0, a0) {
+                self.last_changed_geometries.push(i);
+            }
+        }
+    }
+
+    /// `drag`: moves the dragged body toward `target` while the rest of the system follows.
+    /// The dragged body is pinned (externally positioned) for the duration of the solve.
+    pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> Result<SolveReport, VcssError> {
+        self.journal("drag");
+        if self.bodies.get(body).is_none() {
+            return Err(VcssError::InvalidHandle);
+        }
+        self.solve_count += 1;
+        {
+            let b = &mut self.bodies[body];
+            b.externally_positioned = true;
+            b.x = target.0;
+            b.y = target.1;
+            b.angle = target.2;
+        }
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+        let report = self.newton_solve_with(&[], Some(body))?;
+        self.bodies[body].externally_positioned = false;
+        self.track_changes(&before);
+        Ok(report)
+    }
+
+    /// `prioritizedDrag`: drag honouring the bodies' `solveOrderID` — bodies with a lower
+    /// order id are moved first (the ordering affects which bodies absorb the constraint
+    /// error when the system is over-constrained during the drag).
+    pub fn prioritized_drag(
+        &mut self,
+        body: usize,
+        target: (f64, f64, f64),
+    ) -> Result<SolveReport, VcssError> {
+        self.journal("prioritizedDrag");
+        let mut order: Vec<usize> = (0..self.bodies.len()).collect();
+        order.sort_by_key(|&i| self.bodies[i].solve_order_id);
+        self.solve_order = order;
+        self.drag(body, target)
+    }
+
+    /// `hybridDrag` with `preHybridDrag`/`postHybridDrag` hooks: the pre-hook runs, the drag
+    /// solve runs, the post-hook runs. Hooks are closures supplied by the caller (the bridge
+    /// uses them for dimension-scene updates).
+    pub fn hybrid_drag(
+        &mut self,
+        body: usize,
+        target: (f64, f64, f64),
+        pre: impl FnOnce(&mut Self),
+        post: impl FnOnce(&mut Self),
+    ) -> Result<SolveReport, VcssError> {
+        self.journal("hybridDrag");
+        pre(self);
+        let report = self.drag(body, target);
+        post(self);
+        report
+    }
+
+    /// `explode`: moves every free body radially away from the system centroid by
+    /// `explode_factor × (position − centroid)`.
+    pub fn explode(&mut self, factor: f64) {
+        self.journal("explode");
+        if self.bodies.is_empty() {
+            return;
+        }
+        let n = self.bodies.len() as f64;
+        let cx: f64 = self.bodies.iter().map(|b| b.x).sum::<f64>() / n;
+        let cy: f64 = self.bodies.iter().map(|b| b.y).sum::<f64>() / n;
+        for b in self.bodies.iter_mut() {
+            if b.grounded || b.externally_positioned {
+                continue;
+            }
+            b.x += factor * (b.x - cx);
+            b.y += factor * (b.y - cy);
+        }
+    }
+
+    /// `setExplodeFactor`.
+    pub fn set_explode_factor(&mut self, _factor: f64) {
+        self.journal("setExplodeFactor");
+    }
+
+    /// `formRigidSet`: groups bodies connected through constraints (union-find over the
+    /// constraint geom pairs); grounded bodies anchor their group. Returns the groups.
+    #[must_use]
+    pub fn form_rigid_set(&self) -> Vec<Vec<usize>> {
+        let mut parent: Vec<usize> = (0..self.bodies.len()).collect();
+        fn find(p: &mut Vec<usize>, i: usize) -> usize {
+            if p[i] != i {
+                let r = find(p, p[i]);
+                p[i] = r;
+            }
+            p[i]
+        }
+        for (_, c) in &self.constraints {
+            let bs = c.bodies();
+            for i in 0..bs.len() {
+                for j in (i + 1)..bs.len() {
+                    let ra = find(&mut parent, bs[i]);
+                    let rb = find(&mut parent, bs[j]);
+                    if ra != rb {
+                        parent[ra] = rb;
+                    }
+                }
+            }
+        }
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for i in 0..self.bodies.len() {
+            groups.entry(find(&mut parent, i)).or_default().push(i);
+        }
+        let mut out: Vec<Vec<usize>> = groups.into_values().collect();
+        out.sort_by_key(|g| g[0]);
+        out
+    }
+
+    /// `flattern` (the export name keeps VCS's spelling): flatten 3D bodies into the 2D
+    /// system. This crate is 2D-only, so the operation is the identity; registered UNCERTAIN
+    /// (U-SOL-3) until the 3D creators land.
+    pub fn flattern(&mut self) -> bool {
+        self.journal("flattern");
+        true
+    }
+
+    /// `globalizeBodies` / `localizeBodies`: convert bodies between the global and the
+    /// sketch-local frame. With an identity sketch placement (this crate has no document
+    /// frame yet) both are the identity; UNCERTAIN (U-SOL-3).
+    pub fn globalize_bodies(&mut self) -> bool {
+        self.journal("globalizeBodies");
+        true
+    }
+
+    /// See `globalize_bodies`.
+    pub fn localize_bodies(&mut self) -> bool {
+        self.journal("localizeBodies");
+        true
+    }
+
+    // ----------------------------------------------------------------- queries
+
+    /// `isConstraintMet`: every active constraint's residual is within `linTol`.
+    #[must_use]
+    pub fn is_constraint_met(&self) -> bool {
+        let pose = pose_fn(&self.bodies, &self.radii);
+        let tol = self.tol.lin_tol();
+        for (h, c) in &self.constraints {
+            if !h.active {
+                continue;
+            }
+            let mut rows = vec![0.0f64; c.rows()];
+            c.residuals(0, &pose, &mut rows);
+            if rows.iter().any(|r| r.abs() > tol) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `failedConstraints`: the handles whose residual exceeds tolerance.
+    #[must_use]
+    pub fn failed_constraints(&self) -> Vec<ConHandle> {
+        let pose = pose_fn(&self.bodies, &self.radii);
+        let tol = self.tol.lin_tol();
+        let mut out = Vec::new();
+        for (h, c) in &self.constraints {
+            if !h.active {
+                continue;
+            }
+            let mut rows = vec![0.0f64; c.rows()];
+            c.residuals(0, &pose, &mut rows);
+            if rows.iter().any(|r| r.abs() > tol) {
+                out.push(h.clone());
+            }
+        }
+        out
+    }
+
+    /// `bodyConstrainedStatusAnalysis`: per-body DOF count versus independent constraints.
+    /// `Light` variant skips the rank computation (cheap count only). The constrained flag
+    /// is a count proxy in both variants — the residual rows touching the body must cover
+    /// its DOF count; the rank-wise truth needs the Jacobian (registered UNCERTAIN U-SOL-2).
+    #[must_use]
+    pub fn body_constrained_status_analysis(&self, light: bool) -> Vec<BodyStatus> {
+        let _ = light;
+        let mut out = Vec::new();
+        for (i, b) in self.bodies.iter().enumerate() {
+            let s = b.state();
+            let touching: Vec<&Constraint2D> = self
+                .constraints
+                .iter()
+                .filter(|(_, c)| c.bodies().contains(&i))
+                .map(|(_, c)| c)
+                .collect();
+            let rows: usize = touching.iter().map(|c| Constraint2D::rows(c)).sum();
+            out.push(BodyStatus {
+                body: i,
+                dof: s.n_dof,
+                independent_constraints: touching.len(),
+                constrained: rows >= s.n_dof,
+            });
+        }
+        out
+    }
+
+    /// `analyzeInconsistent`: constraints that cannot be satisfied simultaneously — modelled
+    /// as the failed-constraint list after a solve attempt that did not converge.
+    #[must_use]
+    pub fn analyze_inconsistent(&self) -> Vec<ConHandle> {
+        self.failed_constraints()
+    }
+
+    /// `oneBodyConstraintConflictAnalysis`: conflicts for a single body.
+    #[must_use]
+    pub fn one_body_constraint_conflict_analysis(&self, body: usize) -> Vec<ConHandle> {
+        self.constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().contains(&body))
+            .map(|(h, _)| h.clone())
+            .collect()
+    }
+
+    /// Fully constrained check: the system is fully constrained when the constraint Jacobian
+    /// has full column rank (every DOF is removed by some independent constraint).
+    #[must_use]
+    pub fn is_fully_constrained(&self) -> bool {
+        let n: usize = self
+            .bodies
+            .iter()
+            .filter(|b| !b.grounded && !b.externally_positioned)
+            .map(|b| b.state().n_dof)
+            .sum();
+        if n == 0 {
+            return true;
+        }
+        let rank = self.jacobian_rank();
+        rank >= n
+    }
+
+    /// Jacobian rank at the current pose (Gaussian elimination, no solve).
+    fn jacobian_rank(&self) -> usize {
+        let mut vars: Vec<(usize, Axis)> = Vec::new();
+        for (bi, b) in self.bodies.iter().enumerate() {
+            if b.grounded || b.externally_positioned {
+                continue;
+            }
+            let s = b.state();
+            if s.n_tdof > 0 {
+                vars.push((bi, Axis::Tx));
+            }
+            if s.n_tdof > 1 {
+                vars.push((bi, Axis::Ty));
+            }
+            if s.n_rdof > 0 {
+                vars.push((bi, Axis::Rot));
+            }
+        }
+        let n = vars.len();
+        let rows: usize = self.constraints.iter().map(|(_, c)| c.rows()).sum();
+        if n == 0 || rows == 0 {
+            return 0;
+        }
+        let mut jac = vec![0.0f64; rows * n];
+        let h = 1e-7;
+        let mut saved = self.clone();
+        for (vi, &(bi, axis)) in vars.iter().enumerate() {
+            let delta = match axis {
+                Axis::Tx => (h, 0.0, 0.0),
+                Axis::Ty => (0.0, h, 0.0),
+                Axis::Rot => (0.0, 0.0, h),
+            };
+            let (x0, y0, a0) = {
+                let b = &saved.bodies[bi];
+                (b.x, b.y, b.angle)
+            };
+            saved.set_body_delta(bi, delta);
+            let mut r_plus = vec![0.0f64; rows];
+            {
+                let pose = pose_fn(&saved.bodies, &saved.radii);
+                let mut off = 0;
+                for (_, c) in saved.constraints.iter() {
+                    c.residuals(off, &pose, &mut r_plus);
+                    off += c.rows();
+                }
+            }
+            // -h column: from pose + h, step -2h to reach pose - h.
+            saved.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
+            let mut r_minus = vec![0.0f64; rows];
+            {
+                let pose = pose_fn(&saved.bodies, &saved.radii);
+                let mut off = 0;
+                for (_, c) in saved.constraints.iter() {
+                    c.residuals(off, &pose, &mut r_minus);
+                    off += c.rows();
+                }
+            }
+            for row in 0..rows {
+                jac[row * n + vi] = (r_plus[row] - r_minus[row]) / (2.0 * h);
+            }
+            saved.restore_body_pose(bi, x0, y0, a0);
+        }
+        rank_of(&jac, rows, n)
+    }
+
+    /// `getChangedGeometries`: bodies whose pose changed in the last solve.
+    #[must_use]
+    pub fn changed_geometries(&self) -> &[usize] {
+        &self.last_changed_geometries
+    }
+
+    /// `vcsSolveChangedAnyGeometry`: true when the last solve moved at least one body.
+    #[must_use]
+    pub fn solve_changed_any_geometry(&self) -> bool {
+        !self.last_changed_geometries.is_empty()
+    }
+
+    /// Total solves since creation.
+    #[must_use]
+    pub fn solve_count(&self) -> u64 {
+        self.solve_count
+    }
+
+    /// The body order recorded by `prioritizedDrag` (empty until the first prioritized drag).
+    #[must_use]
+    pub fn solve_order(&self) -> &[usize] {
+        &self.solve_order
+    }
+
+    // -------------------------------------------------------------- VCSSys set
+
+    /// `VCSSys::autoConstraining` flag.
+    pub fn set_auto_constraining(&mut self, value: bool) {
+        self.auto_constraining = value;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn auto_constraining(&self) -> bool {
+        self.auto_constraining
+    }
+
+    /// `VCSSys::constraintFailureAnalysis` — same observable as `failed_constraints`.
+    #[must_use]
+    pub fn constraint_failure_analysis(&self) -> Vec<ConHandle> {
+        self.failed_constraints()
+    }
+
+    /// `VCSSys::isLeafBodySet`: bodies no constraint touches.
+    #[must_use]
+    pub fn leaf_bodies(&self) -> Vec<usize> {
+        (0..self.bodies.len())
+            .filter(|&i| {
+                !self
+                    .constraints
+                    .iter()
+                    .any(|(_, c)| c.bodies().contains(&i))
+            })
+            .collect()
+    }
+
+    /// `setInterruptTester` / `hasInterruptTester`.
+    pub fn set_interrupt_tester(&mut self, value: bool) {
+        self.interrupt_tester = value;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn has_interrupt_tester(&self) -> bool {
+        self.interrupt_tester
+    }
+
+    /// `needCheckOverconstraint` flag.
+    pub fn set_need_check_overconstraint(&mut self, value: bool) {
+        self.need_check_overconstraint = value;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn need_check_overconstraint(&self) -> bool {
+        self.need_check_overconstraint
+    }
+
+    /// `birthday`: the system's creation instant (VCS journals it).
+    pub fn set_birthday(&mut self, t: std::time::SystemTime) {
+        self.birthday = Some(t);
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn birthday(&self) -> Option<std::time::SystemTime> {
+        self.birthday
+    }
+
+    /// `fillupIds`: assigns ids to bodies that lack one (the crate assigns at creation, so
+    /// this is the identity — kept for API parity).
+    pub fn fillup_ids(&mut self) {
+        for (i, b) in self.bodies.iter_mut().enumerate() {
+            b.id = i;
+        }
+    }
+
+    // ------------------------------------------------------------ groups/misc
+
+    /// `createGroup`.
+    pub fn create_group(&mut self, bodies: Vec<usize>) -> usize {
+        let id = self.next_group;
+        self.next_group += 1;
+        self.groups.push(bodies);
+        id
+    }
+
+    /// `deleteGroup`.
+    pub fn delete_group(&mut self, id: usize) -> Result<(), VcssError> {
+        if self.groups.get(id).is_none() {
+            return Err(VcssError::InvalidHandle);
+        }
+        self.groups.remove(id);
+        Ok(())
+    }
+
+    /// `setTol` / `linTol` / `angTol`.
+    pub fn set_tol(&mut self, lin: f64, ang: f64) {
+        self.tol.set_tol(lin, ang);
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn lin_tol(&self) -> f64 {
+        self.tol.lin_tol()
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn ang_tol(&self) -> f64 {
+        self.tol.ang_tol()
+    }
+
+    /// Tol access.
+    #[must_use]
+    pub fn tol(&self) -> &VcsMathTol {
+        &self.tol
+    }
+
+    /// `setHostAppID`.
+    pub fn set_host_app_id(&mut self, id: u32) {
+        self.host_app_id = id;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn host_app_id(&self) -> u32 {
+        self.host_app_id
+    }
+
+    /// `setDoesSupportFirstDimension`.
+    pub fn set_supports_first_dimension(&mut self, value: bool) {
+        self.supports_first_dimension = value;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn supports_first_dimension(&self) -> bool {
+        self.supports_first_dimension
+    }
+
+    /// `setExtCollDetector`.
+    pub fn set_ext_coll_detector(&mut self, value: bool) {
+        self.ext_coll_detector = value;
+    }
+
+    /// Getter.
+    #[must_use]
+    pub fn ext_coll_detector(&self) -> bool {
+        self.ext_coll_detector
+    }
+
+    /// `isExtProfileRigid`.
+    #[must_use]
+    pub fn is_ext_profile_rigid(&self) -> bool {
+        self.ext_profile_rigid
+    }
+
+    /// `activateTranscripting`: journals every API call as a string (the transcript format
+    /// is internal to VCS — U-SOL-3; the crate keeps an ordered call log).
+    pub fn activate_transcripting(&mut self, value: bool) {
+        self.transcripting = value;
+    }
+
+    /// `setTranscriptMgr`.
+    pub fn set_transcript_mgr(&mut self, mgr: Option<String>) {
+        self.transcript_mgr = mgr;
+    }
+
+    /// Getter for the transcript manager name.
+    #[must_use]
+    pub fn transcript_mgr(&self) -> Option<&str> {
+        self.transcript_mgr.as_deref()
+    }
+
+    /// The journal collected so far.
+    #[must_use]
+    pub fn transcript(&self) -> &[String] {
+        &self.transcript
+    }
+
+    /// `versionNumber`. UNCERTAIN (U-SOL-8): the solver library carries the version-like
+    /// strings `187.0.0.65535` and `6.1.4.0` with unconfirmed roles; the crate stores
+    /// whatever the host sets and returns it unchanged.
+    #[must_use]
+    pub fn version_number(&self) -> &str {
+        &self.version
+    }
+
+    /// Setter for the version string (test/host hook).
+    pub fn set_version_number(&mut self, v: impl Into<String>) {
+        self.version = v.into();
+    }
+
+    fn journal(&mut self, call: &str) {
+        if self.transcripting {
+            self.transcript.push(call.to_string());
+        }
+    }
+}
+
+fn set_geom(c: &mut Constraint2D, g: crate::constraints::GeomPair) {
+    match c {
+        Constraint2D::DistPtPt { geom, .. }
+        | Constraint2D::DistPtLn { geom, .. }
+        | Constraint2D::AngleVecVec { geom, .. }
+        | Constraint2D::EqualRadii { geom }
+        | Constraint2D::MatePtPt { geom, .. }
+        | Constraint2D::Perpendicular { geom, .. }
+        | Constraint2D::Parallel { geom, .. }
+        | Constraint2D::TangencyCirCir { geom, .. }
+        | Constraint2D::PointOnLine { geom, .. }
+        | Constraint2D::SymmetryPtPtLn { geom, .. } => *geom = g,
+    }
+}
+
+fn remap_geom(g: &mut crate::constraints::GeomPair, removed: usize, f: impl Fn(usize) -> usize) {
+    if let Some(a) = g.geom1 {
+        if a == removed {
+            g.geom1 = None;
+        } else if a > removed {
+            g.geom1 = Some(f(a));
+        }
+    }
+    if let Some(b) = g.geom2 {
+        if b == removed {
+            g.geom2 = None;
+        } else if b > removed {
+            g.geom2 = Some(f(b));
+        }
+    }
+}
+
+/// Remap every body index a constraint carries: the `geom` pair plus the per-variant body
+/// fields (`point_body`, `line1_body`, `line2_body`). Constraints whose indices were all
+/// removed by a body deletion never reach this function.
+fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) -> usize) {
+    let mut g = c.geom();
+    remap_geom(&mut g, removed, &f);
+    set_geom(c, g);
+    match c {
+        Constraint2D::DistPtLn {
+            point_body,
+            line1_body,
+            line2_body,
+            ..
+        } => {
+            *point_body = f(*point_body);
+            *line1_body = f(*line1_body);
+            *line2_body = f(*line2_body);
+        }
+        Constraint2D::SymmetryPtPtLn {
+            line1_body,
+            line2_body,
+            ..
+        } => {
+            *line1_body = f(*line1_body);
+            *line2_body = f(*line2_body);
+        }
+        _ => {}
+    }
+}
+
+/// Newton step for `J dx = -r`. When `J` has full row rank the minimum-norm solution
+/// `dx = -Jᵀ (J Jᵀ)⁻¹ r` is returned: for a square system it equals the exact Newton
+/// step, and for an under-determined system it spreads the correction over every
+/// variable instead of concentrating it on the pivot columns. A rank-deficient `J`
+/// (redundant or dependent constraints) falls back to Gaussian elimination with
+/// partial pivoting, where the free variables take the zero step. `None` only when the
+/// elimination itself is singular.
+fn solve_step(jac: &[f64], residual: &[f64], rows: usize, cols: usize) -> Option<Vec<f64>> {
+    // G = J Jᵀ (rows × rows) and rhs = -residual.
+    let mut g = vec![0.0f64; rows * rows];
+    for i in 0..rows {
+        for j in 0..rows {
+            let mut sum = 0.0;
+            for k in 0..cols {
+                sum += jac[i * cols + k] * jac[j * cols + k];
+            }
+            g[i * rows + j] = sum;
+        }
+    }
+    if rank_of(&g, rows, rows) == rows {
+        let mut neg = residual.to_vec();
+        for v in &mut neg {
+            *v = -*v;
+        }
+        if let Some(y) = gaussian_solve(&g, &neg, rows, rows) {
+            // dx = Jᵀ y with y = G⁻¹ (-r)  ⇒  dx = -Jᵀ G⁻¹ r.
+            let mut dx = vec![0.0f64; cols];
+            for k in 0..cols {
+                let mut sum = 0.0;
+                for i in 0..rows {
+                    sum += jac[i * cols + k] * y[i];
+                }
+                dx[k] = sum;
+            }
+            return Some(dx);
+        }
+    }
+    // Fallback: elimination on J itself, negated to satisfy J dx = -r.
+    let mut neg = residual.to_vec();
+    for v in &mut neg {
+        *v = -*v;
+    }
+    gaussian_solve(jac, &neg, rows, cols)
+}
+
+/// Dense Gaussian elimination with partial pivoting; returns the solution of
+/// `J x = rhs`, or `None` when the elimination is numerically singular.
+fn gaussian_solve(jac: &[f64], rhs: &[f64], rows: usize, cols: usize) -> Option<Vec<f64>> {
+    let eps = 1e-12;
+    let mut a = jac.to_vec();
+    let mut b = rhs.to_vec();
+    let mut pivot_row_for_col = vec![usize::MAX; cols];
+    let mut row = 0;
+    for col in 0..cols {
+        // Find the pivot.
+        let mut best = row;
+        for r in row..rows {
+            if a[r * cols + col].abs() > a[best * cols + col].abs() {
+                best = r;
+            }
+        }
+        if a[best * cols + col].abs() <= eps {
+            continue; // Free column.
+        }
+        a.swap(row * cols, best * cols);
+        for c in (col + 1)..cols {
+            a.swap(row * cols + c, best * cols + c);
+        }
+        b.swap(row, best);
+        pivot_row_for_col[col] = row;
+        // Eliminate below.
+        let pivot = a[row * cols + col];
+        for r in (row + 1)..rows {
+            let factor = a[r * cols + col] / pivot;
+            if factor != 0.0 {
+                for c in col..cols {
+                    a[r * cols + c] -= factor * a[row * cols + c];
+                }
+                b[r] -= factor * b[row];
+            }
+        }
+        row += 1;
+        if row == rows {
+            break;
+        }
+    }
+    // Back substitution; free variables take zero.
+    let mut x = vec![0.0f64; cols];
+    for col in (0..cols).rev() {
+        let r = pivot_row_for_col[col];
+        if r == usize::MAX {
+            continue;
+        }
+        let mut sum = b[r];
+        for c in (col + 1)..cols {
+            sum -= a[r * cols + c] * x[c];
+        }
+        x[col] = sum / a[r * cols + col];
+    }
+    Some(x)
+}
+
+/// Rank of a dense matrix via the same elimination (count of pivot columns).
+fn rank_of(jac: &[f64], rows: usize, cols: usize) -> usize {
+    let eps = 1e-12;
+    let mut a = jac.to_vec();
+    let mut row = 0;
+    let mut rank = 0;
+    for col in 0..cols {
+        let mut best = row;
+        for r in row..rows {
+            if a[r * cols + col].abs() > a[best * cols + col].abs() {
+                best = r;
+            }
+        }
+        if a[best * cols + col].abs() <= eps {
+            continue;
+        }
+        for r in (row + 1)..rows {
+            a.swap(row * cols, best * cols);
+            let factor = a[r * cols + col] / a[row * cols + col];
+            if factor != 0.0 {
+                for c in col..cols {
+                    a[r * cols + c] -= factor * a[row * cols + c];
+                }
+            }
+        }
+        row += 1;
+        rank += 1;
+        if row == rows {
+            break;
+        }
+    }
+    rank
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constraints::{GeomPair, Local};
+    use crate::rigid::RigidBody;
+
+    fn two_bodies() -> VcssSystem {
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        s
+    }
+
+    #[test]
+    fn solve_pulls_bodies_to_the_target_distance() {
+        let mut s = two_bodies();
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        let report = s.solve().unwrap();
+        assert!(report.converged);
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+        assert!((d - 10.0).abs() < 1e-6, "distance {d}");
+        assert!(s.is_constraint_met());
+    }
+
+    #[test]
+    fn mate_coincides_two_bodies() {
+        let mut s = two_bodies();
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        s.solve().unwrap();
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        // The mate coincides the two bodies; where they meet depends on the solver's
+        // free-variable choice (the minimum-norm step splits the movement).
+        assert!((b0.x - b1.x).abs() < 1e-6 && (b0.y - b1.y).abs() < 1e-6);
+    }
+
+    #[test]
+    fn grounded_body_does_not_move() {
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 1.0, 1.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        s.add_body(RigidBody::new(1, 5.0, 5.0, 0.0));
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 2.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        s.solve().unwrap();
+        let b0 = s.body(0).unwrap();
+        assert_eq!((b0.x, b0.y), (1.0, 1.0));
+        let b1 = s.body(1).unwrap();
+        // Distance from (1,1) to b1 is 2.
+        let d = (b1.x - 1.0).hypot(b1.y - 1.0);
+        assert!((d - 2.0).abs() < 1e-6, "distance {d}");
+    }
+
+    #[test]
+    fn min_movement_solve_returns_true_regardless_of_status() {
+        let mut s = two_bodies();
+        // A constraint that cannot be met (negative distance) still returns true.
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: -5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        assert!(s.min_movement_solve(0.0002, true));
+    }
+
+    #[test]
+    fn drag_pins_the_dragged_body() {
+        let mut s = two_bodies();
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        s.drag(1, (7.0, 7.0, 0.0)).unwrap();
+        let b1 = s.body(1).unwrap();
+        assert_eq!((b1.x, b1.y), (7.0, 7.0));
+        // Body 0 followed the mate to the drag target.
+        let b0 = s.body(0).unwrap();
+        assert!((b0.x - 7.0).abs() < 1e-6 && (b0.y - 7.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fully_constrained_detects_the_dof_balance() {
+        let mut s = two_bodies();
+        // One body free (3 DOF), one grounded: 3 DOF total. A mate (2 rows) + distance (1)
+        // removes all 3.
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.bodies[0] = anchored;
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        assert!(!s.is_fully_constrained());
+        s.add_constraint(Constraint2D::AngleVecVec {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            dir1: Local::pt(1.0, 0.0),
+            dir2: Local::pt(1.0, 0.0),
+            value: 0.0,
+        });
+        assert!(s.is_fully_constrained());
+    }
+
+    #[test]
+    fn form_rigid_set_groups_connected_bodies() {
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(2, 5.0, 5.0, 0.0));
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        let groups = s.form_rigid_set();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|g| g == &vec![0, 1]));
+        assert!(groups.iter().any(|g| g == &vec![2]));
+    }
+
+    #[test]
+    fn delete_rbody_drops_its_constraints() {
+        let mut s = two_bodies();
+        let h = s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        s.delete_rbody(0).unwrap();
+        assert!(s.handle(h.id).is_none());
+        assert_eq!(s.bodies.len(), 1);
+    }
+
+    #[test]
+    fn delete_rbody_renumbers_surviving_indices() {
+        // Three bodies; the constraint touches bodies 1 and 2 only. Deleting body 0 must
+        // shift the constraint's indices down to 0 and 1, and the residual must then be
+        // evaluated against the surviving bodies.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 9.0, 9.0, 0.0)); // deleted; not referenced
+        s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(2, 4.0, 0.0, 0.0));
+        let h = s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(1),
+                geom2: Some(2),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 1.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        s.delete_rbody(0).unwrap();
+        assert_eq!(s.bodies.len(), 2);
+        let hc = s.handle(h.id).unwrap();
+        assert_eq!(hc.geom1, Some(0));
+        assert_eq!(hc.geom2, Some(1));
+        // The constraint now enforces distance 1 between the surviving bodies (was 4).
+        s.solve().unwrap();
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+        assert!((d - 1.0).abs() < 1e-6, "distance {d}");
+        assert!(s.is_constraint_met());
+    }
+
+    #[test]
+    fn delete_rbody_renumbers_extra_body_fields() {
+        // A point-on-line constraint carries body indices outside the geom pair; the
+        // renumber must cover them too. Point on body 2, line from bodies 1 and 2.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 7.0, 7.0, 0.0)); // deleted; not referenced
+        s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0)); // line point 1
+        s.add_body(RigidBody::new(2, 0.0, 0.0, 0.0)); // point body + line point 2
+        let c = Constraint2D::PointOnLine {
+            geom: GeomPair {
+                geom1: Some(2),
+                geom2: Some(1),
+            },
+            point: Local::pt(0.0, 1.0),
+            line1: Local::pt(0.0, 0.0),
+            line2: Local::pt(1.0, 0.0),
+        };
+        let h = s.add_constraint(c);
+        s.delete_rbody(0).unwrap();
+        assert_eq!(s.constraints.len(), 1);
+        // After the shift the point is on body 1 and the line spans bodies 0 and 1.
+        let Constraint2D::PointOnLine { geom, .. } = &s.constraints[0].1 else {
+            panic!("expected a point-on-line constraint")
+        };
+        assert_eq!(geom.geom1, Some(1));
+        assert_eq!(geom.geom2, Some(0));
+        assert_eq!(s.handle(h.id).unwrap().geom1, Some(1));
+        assert_eq!(s.handle(h.id).unwrap().geom2, Some(0));
+        assert!(s.constraints[0].1.bodies().contains(&0));
+        assert!(s.constraints[0].1.bodies().contains(&1));
+        assert!(!s.constraints[0].1.bodies().contains(&2));
+    }
+
+    #[test]
+    fn light_solve_arms_against_the_cached_pose() {
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 2.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        // Snapshot body 1, then move it: it counts as changed.
+        s.body_mut(1).unwrap().cache_body_state();
+        s.body_mut(1).unwrap().set_transform(9.0, 0.0, 0.0);
+        s.initialize_light_solve();
+        // Not armed without the init call.
+        let mut fresh = two_bodies();
+        assert!(fresh.light_solve().is_err());
+        // The light solve pulls the changed body back to the target distance.
+        let report = s.light_solve().unwrap();
+        assert!(report.converged);
+        let b1 = s.body(1).unwrap();
+        let d = b1.x.abs();
+        assert!((d - 2.0).abs() < 1e-6, "distance {d}");
+        // A second light solve without re-arming fails.
+        assert!(s.light_solve().is_err());
+    }
+
+    #[test]
+    fn transcript_journals_when_activated() {
+        let mut s = two_bodies();
+        s.activate_transcripting(true);
+        s.solve().unwrap();
+        s.explode(0.5);
+        assert_eq!(s.transcript(), &["solve", "explode"]);
+        s.activate_transcripting(false);
+        s.solve().unwrap();
+        assert_eq!(s.transcript().len(), 2);
+    }
+
+    #[test]
+    fn change_value_moves_the_target() {
+        let mut s = two_bodies();
+        let h = s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        s.change_value(h.id, 8.0).unwrap();
+        s.solve().unwrap();
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+        assert!((d - 8.0).abs() < 1e-6);
+    }
+}
