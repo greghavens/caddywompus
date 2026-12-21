@@ -11,11 +11,11 @@
 //! has no such guard at this layer.
 
 use cw_geom::{Curve3D, Plane};
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
 
 use crate::bbox::OrientedBoundingBox3D;
-use crate::body::{BRepBody, BRepEntity, FaceRef};
+use crate::body::{BRepBody, BRepEntity, BooleanType, FaceRef};
 use crate::error::BRepError;
 use crate::kernel;
 
@@ -148,6 +148,69 @@ impl TemporaryBRepManager {
         face_ids: &[FaceId],
     ) -> Result<bool, BRepError> {
         body.remove_faces(face_ids);
+        Ok(true)
+    }
+
+    /// `booleanOperation(targetBody, toolBody, booleanType)` (§8): the boolean of
+    /// two temporary bodies. The tool is copied (`copyBody`) and the copy is
+    /// moved by the tool's assembly-context transform; Difference calls
+    /// `subtract(target, toolCopy)`, Intersection calls `intersect(toolCopy,
+    /// target)` — the operand order the implementation swaps to — and Union
+    /// calls `Union(target, toolCopy)`. The target is modified in place and the
+    /// tool is not changed. The extent follows the new topology's vertices
+    /// (the crate's sampling rule, the same rule `transform` applies).
+    ///
+    /// # Errors
+    /// A validation failure for `targetBody` (code 3) when the target is null
+    /// or its `isTemporary` flag is false; a validation failure for `toolBody`
+    /// when the tool is null; a validation failure for `booleanType` (code 3)
+    /// when the raw value is unknown. The engine's own rejections — a
+    /// non-planar or curved face, a multi-loop face, a coplanar face overlap —
+    /// propagate as internal errors (code 2); the recorded behaviour for those
+    /// operand classes is pinned in `UNCERTAIN.md`.
+    pub fn boolean_operation(
+        &self,
+        target_body: Option<&mut BRepBody>,
+        tool_body: Option<&BRepBody>,
+        boolean_type: i32,
+    ) -> Result<bool, BRepError> {
+        let Some(target_body) = target_body else {
+            return Err(BRepError::validation("targetBody"));
+        };
+        if !target_body.is_temporary() {
+            return Err(BRepError::validation("targetBody"));
+        }
+        let Some(tool_body) = tool_body else {
+            return Err(BRepError::validation("toolBody"));
+        };
+        let Some(boolean_type) = BooleanType::from_raw(boolean_type) else {
+            return Err(BRepError::validation("booleanType"));
+        };
+        // The tool is copied into the target's history, and the copy carries
+        // the tool's assembly-context transform (§8).
+        let mut tool_copy = kernel::copy_body(tool_body);
+        kernel::transform_body(&mut tool_copy, &tool_body.assembly_transform())?;
+        let result = match boolean_type {
+            BooleanType::Difference => {
+                kernel::boolean_subtract(target_body.topology(), tool_copy.topology())?
+            }
+            BooleanType::Intersection => {
+                kernel::boolean_intersect(tool_copy.topology(), target_body.topology())?
+            }
+            BooleanType::Union => {
+                kernel::boolean_union(target_body.topology(), tool_copy.topology())?
+            }
+        };
+        *target_body.topology_mut() = result;
+        let points: Vec<Point3> = target_body
+            .topology()
+            .parts()
+            .vertices
+            .iter()
+            .map(|v| v.point)
+            .collect();
+        target_body
+            .set_bounding_box(BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY));
         Ok(true)
     }
 
@@ -396,10 +459,29 @@ impl TemporaryBRepManager {
     ) -> Result<BRepBody, BRepError> {
         kernel::plane_intersection(body, plane)
     }
+
+    /// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input
+    /// wire bodies hold closed planar wires; nested wires alternate filled
+    /// regions and holes, and a filled island inside a hole becomes another
+    /// face (§16.1a). The recorded concentric radii (2, 1) give one face with
+    /// two loops and area 3π; the recorded triple (radii 1, 2, 3) gives the
+    /// radius-one disk first, then the annulus of area 5π, the annulus
+    /// listing the inner loop first.
+    ///
+    /// # Errors
+    /// Code 3 (`wireBodies`) when a wire is not closed, the wires are not
+    /// coplanar, or two wires cross or touch (the recorded centre separations
+    /// 1 and 2).
+    pub fn create_face_from_planar_wires(
+        &self,
+        wire_bodies: &[BRepBody],
+    ) -> Result<BRepBody, BRepError> {
+        kernel::build_face_from_planar_wires(wire_bodies)
+    }
 }
 
-// The manager methods of §8 are added step by step (booleanOperation, the primitive
-// builders and the file I/O follow).
+// The manager methods of §8 are added step by step (the primitive builders
+// and the file I/O follow).
 
 #[cfg(test)]
 mod tests {
@@ -1845,5 +1927,122 @@ mod tests {
         let edge = section.edge(section.edges()[0]).expect("the edge resolves");
         assert!(matches!(edge.curve, Curve3D::Circle(_)));
         assert!(edge.is_closed());
+    }
+
+    fn circle_wire(radius: f64, center: Point3) -> BRepBody {
+        let curve = Curve3D::Circle(
+            Circle3D::create_by_center(center, Vector3::Z, radius).expect("a valid circle"),
+        );
+        TemporaryBRepManager::get()
+            .create_wire_from_curves(&[curve], false)
+            .expect("the circle wire builds")
+            .0
+    }
+
+    fn loop_radius(body: &BRepBody, loop_id: LoopId) -> f64 {
+        let loop_rec = body.topology().loop_(loop_id).expect("the loop resolves");
+        let coedge = body
+            .topology()
+            .coedge(loop_rec.coedges[0])
+            .expect("the coedge resolves");
+        let edge = body.edge(coedge.edge).expect("the edge resolves");
+        match &edge.curve {
+            Curve3D::Circle(c) => c.radius(),
+            other => panic!("the loop edge is not a circle: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_face_from_planar_wires_concentric_annulus() {
+        // Recorded: concentric XY circle wires of radii (1, 2) give one face
+        // with two loops, the inner loop first (area 3π; the crate has no
+        // area computation, so the loops carry the recorded structure).
+        let outer = circle_wire(2.0, Point3::ORIGIN);
+        let inner = circle_wire(1.0, Point3::ORIGIN);
+        let body = TemporaryBRepManager::get()
+            .create_face_from_planar_wires(&[outer, inner])
+            .expect("the concentric wires make the sheet");
+        assert_eq!(body.faces().len(), 1);
+        let face = body.face(body.faces()[0]).expect("the face resolves");
+        assert_eq!(face.loops.len(), 2);
+        assert_eq!(loop_radius(&body, face.loops[0]), 1.0);
+        assert_eq!(loop_radius(&body, face.loops[1]), 2.0);
+        // The sheet: transient and temporary, one open shell, not a solid.
+        assert!(body.is_transient() && body.is_temporary());
+        assert_eq!(body.shells().len(), 1);
+        let shell = body.shell(body.shells()[0]).expect("the shell resolves");
+        assert!(!shell.closed);
+        // Divergence: cw-topology documents loops[0] as the outer loop, so
+        // the recorded inner-first order flags the face (advisory).
+        assert!(
+            body.validate()
+                .iter()
+                .any(|p| matches!(p, TopologyError::InnerLoopOutsideOuter { .. })),
+            "the inner-first annulus is flagged"
+        );
+    }
+
+    #[test]
+    fn create_face_from_planar_wires_islands_first() {
+        // Recorded: for concentric wires of radii (1, 2, 3), the orders
+        // (3, 2, 1) and (3, 1, 2) both produce the radius-one disk first,
+        // then the annulus of area 5π with inner radius 2 before outer
+        // radius 3.
+        for order in [[3.0, 2.0, 1.0], [3.0, 1.0, 2.0]] {
+            let bodies: Vec<BRepBody> = order
+                .iter()
+                .map(|&r| circle_wire(r, Point3::ORIGIN))
+                .collect();
+            let body = TemporaryBRepManager::get()
+                .create_face_from_planar_wires(&bodies)
+                .expect("the concentric triple makes the sheet");
+            assert_eq!(body.faces().len(), 2);
+            // The radius-one disk first: one loop, radius 1.
+            let disk = body.face(body.faces()[0]).expect("the face resolves");
+            assert_eq!(disk.loops.len(), 1);
+            assert_eq!(loop_radius(&body, disk.loops[0]), 1.0);
+            // Then the annulus: inner radius 2 before outer radius 3.
+            let annulus = body.face(body.faces()[1]).expect("the face resolves");
+            assert_eq!(annulus.loops.len(), 2);
+            assert_eq!(loop_radius(&body, annulus.loops[0]), 2.0);
+            assert_eq!(loop_radius(&body, annulus.loops[1]), 3.0);
+        }
+        // The same result from one body holding all three wires.
+        let curves: Vec<Curve3D> = [3.0, 2.0, 1.0]
+            .iter()
+            .map(|&r| {
+                Curve3D::Circle(
+                    Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, r)
+                        .expect("a valid circle"),
+                )
+            })
+            .collect();
+        let body = TemporaryBRepManager::get()
+            .create_wire_from_curves(&curves, false)
+            .expect("the circle wires build")
+            .0;
+        let sheet = TemporaryBRepManager::get()
+            .create_face_from_planar_wires(&[body])
+            .expect("the wires in one body make the sheet");
+        assert_eq!(sheet.faces().len(), 2);
+        let disk = sheet.face(sheet.faces()[0]).expect("the face resolves");
+        assert_eq!(loop_radius(&sheet, disk.loops[0]), 1.0);
+    }
+
+    #[test]
+    fn create_face_from_planar_wires_overlapping_raises() {
+        // Recorded: with center separation 1 or 2 the call raises 3. The
+        // parameter name is the crate's mapping of "raises 3" onto this
+        // layer's validation errors.
+        let mgr = TemporaryBRepManager::get();
+        for sep in [1.0, 2.0] {
+            let a = circle_wire(2.0, Point3::ORIGIN);
+            let b = circle_wire(1.0, Point3::new(sep, 0.0, 0.0));
+            let err = mgr
+                .create_face_from_planar_wires(&[a, b])
+                .expect_err("the touching/overlapping wires raise 3");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+            assert_eq!(err.message(), "a validation failure for `wireBodies`");
+        }
     }
 }

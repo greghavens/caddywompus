@@ -19,7 +19,7 @@ use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
 
 use crate::body::BRepBody;
-use crate::conventions::{POINT_EQUALITY_TOL, points_equal};
+use crate::conventions::{POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
 use crate::error::BRepError;
 
 /// The squared point-equality tolerance: two points are equal when their
@@ -1075,7 +1075,6 @@ fn segment_contacts_3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Vec<Contac
 // ---------------------------------------------------------------------------
 
 /// The three boolean operations the M1 engine runs (§8 `booleanOperation`).
-#[allow(dead_code)] // WIP: the driver wires this in with the classify/rebuild stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BooleanOp {
     /// `Difference`: target pieces outside the tool are kept; kept tool pieces
@@ -1092,13 +1091,11 @@ enum BooleanOp {
 // global point tolerance (`POINT_EQUALITY_TOL`).
 
 /// A cell or loop below this area is a sliver and is dropped.
-#[allow(dead_code)] // WIP: the rebuild stage drops slivers.
 const ENGINE_AREA_TOL: f64 = 1e-12;
 
 /// The ray directions the classification parity casts use, in order: axis
 /// directions first, then diagonals, so a degenerate direction (a hit landing
 /// on an edge or vertex) is retried against a generic one.
-#[allow(dead_code)] // WIP: the classification stage casts these rays.
 const RAY_DIRECTIONS: [Vector3; 6] = [
     Vector3::new(1.0, 0.0, 0.0),
     Vector3::new(0.0, 1.0, 0.0),
@@ -1132,7 +1129,6 @@ struct FaceLoop {
 /// only ever produces one loop; the rebuild can produce more).
 struct OperandFace {
     plane: Plane,
-    #[allow(dead_code)] // WIP: the classification stage reads the outward normal.
     normal: Vector3,
     origin: Point3,
     u: Vector3,
@@ -1153,14 +1149,12 @@ impl OperandFace {
     }
 
     /// Lifts a (U, V) point back to 3D in this face's frame.
-    #[allow(dead_code)] // WIP: the rebuild stage lifts cells back to 3D.
     fn to3d(&self, q: (f64, f64)) -> Point3 {
         self.origin + self.u * q.0 + self.v * q.1
     }
 
     /// True when `q` (a (U, V) point) is inside the face: strictly inside the
     /// outer loop and outside every hole.
-    #[allow(dead_code)] // WIP: the classification stage casts containment rays.
     fn contains2d(&self, q: (f64, f64)) -> bool {
         point_in_polygon_2d(q, &self.loops[0].pts)
             && !self
@@ -1172,7 +1166,6 @@ impl OperandFace {
 
     /// True when `q` lies within the point tolerance of one of the face's
     /// loop edges — a ray-cast hit here is degenerate (on the boundary).
-    #[allow(dead_code)] // WIP: the classification stage retries degenerate rays.
     fn near_boundary2d(&self, q: (f64, f64)) -> bool {
         self.loops.iter().any(|loop_| {
             loop_
@@ -1293,7 +1286,6 @@ fn polygons_intersect_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
 /// or curved face, a face with more than one loop, a non-line boundary edge or
 /// a degenerate boundary — as an engine error; the refusals are pinned in
 /// `UNCERTAIN.md`.
-#[allow(dead_code)] // WIP: the driver wires this in with the classify/rebuild stage.
 fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
     let mut faces = Vec::new();
     for (fi, face) in topo.parts().faces.iter().enumerate() {
@@ -1371,7 +1363,6 @@ fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
 /// the same plane that intersect, leave the cut ambiguous. Coplanar faces that
 /// do not overlap (the recorded disjoint-box probe shares the y = ±2 and
 /// z = ±3 planes) pass and are handled naturally by the arrangement.
-#[allow(dead_code)] // WIP: the driver wires this in with the classify/rebuild stage.
 fn check_coplanar_overlaps(x: &Operand, y: &Operand) -> Result<(), BRepError> {
     let all: Vec<&OperandFace> = x.faces.iter().chain(y.faces.iter()).collect();
     for i in 0..all.len() {
@@ -1397,7 +1388,6 @@ fn check_coplanar_overlaps(x: &Operand, y: &Operand) -> Result<(), BRepError> {
 /// either operand, plus the lines of same-operand plane pairs that lie in
 /// `plane`, so triple points and T-junctions become vertices on both sides of
 /// every shared cut.
-#[allow(dead_code)] // WIP: the driver wires this in with the classify/rebuild stage.
 fn cut_lines(plane: &Plane, all: &[Plane]) -> Vec<(Point3, Vector3)> {
     let n = plane.unit_normal();
     let mut out: Vec<(Point3, Vector3)> = Vec::new();
@@ -1447,7 +1437,6 @@ struct Arrangement {
 
 /// Clips the infinite 2D line `o + t·d` to the box with a Liang–Barsky
 /// slab walk. Returns `None` when the line misses the box.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn clip_line_to_box(
     o: (f64, f64),
     d: (f64, f64),
@@ -1484,7 +1473,6 @@ fn clip_line_to_box(
 /// T-junctions and collinear overlaps alike), endpoints snapped to shared
 /// vertices within the point tolerance, degenerate and duplicate segments
 /// dropped.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn build_arrangement(face: &OperandFace, cuts: &[(Point3, Vector3)]) -> Arrangement {
     let pts = &face.loops[0].pts;
     let mut raw: Vec<((f64, f64), (f64, f64))> = Vec::new();
@@ -1608,7 +1596,6 @@ fn build_arrangement(face: &OperandFace, cuts: &[(Point3, Vector3)]) -> Arrangem
 
 /// Snaps a 2D point to the vertex list: reuses a vertex within the point
 /// tolerance, otherwise appends one. Returns its index.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn snap2d(verts: &mut Vec<(f64, f64)>, p: (f64, f64)) -> usize {
     for (k, &q) in verts.iter().enumerate() {
         if points_equal_2d(p, q) {
@@ -1624,7 +1611,6 @@ fn snap2d(verts: &mut Vec<(f64, f64)>, p: (f64, f64)) -> usize {
 /// From a half-edge, the next half-edge of the face on its left is the
 /// predecessor of the twin among the outgoing half-edges at the arrival
 /// vertex, sorted by ascending angle, wrapping cyclically.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn arrangement_cells(arr: &Arrangement) -> Vec<(Vec<usize>, f64)> {
     let mut outgoing: Vec<Vec<(usize, f64)>> = vec![Vec::new(); arr.verts.len()];
     for &(i, j) in &arr.segs {
@@ -1688,7 +1674,6 @@ fn arrangement_cells(arr: &Arrangement) -> Vec<(Vec<usize>, f64)> {
 /// inside the polygon. A simple polygon has at least two ears (the two-ears
 /// theorem), so some triple always qualifies; `None` only for polygons with
 /// fewer than three vertices.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn interior_rep(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
     let n = pts.len();
     if n < 3 {
@@ -1719,7 +1704,6 @@ fn interior_rep(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
 /// face, or crossing one on its boundary) is retried against the next
 /// candidate direction; when every direction degenerates the classification
 /// fails as an engine error.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn ray_inside(rep: Point3, faces: &[OperandFace]) -> Result<bool, BRepError> {
     for d in RAY_DIRECTIONS {
         let mut count = 0usize;
@@ -1786,7 +1770,6 @@ struct ResultFace {
 /// orientation is decided from the projected signed areas, not from the
 /// input winding: the outer loop ends counter-clockwise, every hole with
 /// the opposite sign.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn orient_loops(plane: &Plane, mut loops: Vec<Vec<Point3>>) -> Vec<Vec<Point3>> {
     let (o, u, v) = (plane.origin(), plane.u_direction(), plane.v_direction());
     for (i, loop_) in loops.iter_mut().enumerate() {
@@ -1806,7 +1789,6 @@ fn orient_loops(plane: &Plane, mut loops: Vec<Vec<Point3>>) -> Vec<Vec<Point3>> 
 }
 
 /// The result faces as the parity tester's operand view.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn operand_view(faces: &[ResultFace]) -> Vec<OperandFace> {
     faces
         .iter()
@@ -1841,7 +1823,6 @@ fn operand_view(faces: &[ResultFace]) -> Vec<OperandFace> {
 
 /// Snaps `p` to the topology's vertex list: reuses a vertex within the point
 /// tolerance, otherwise appends one to the topology.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn snap_vertex(topo: &mut Topology, p: Point3) -> VertexId {
     // The topology stores the points, so the scan runs over its vertices.
     for (k, v) in topo.parts().vertices.iter().enumerate() {
@@ -1853,7 +1834,6 @@ fn snap_vertex(topo: &mut Topology, p: Point3) -> VertexId {
 }
 
 /// The representative of `x`'s union-find set, with path halving.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn find_root(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
@@ -1865,7 +1845,6 @@ fn find_root(parent: &mut [usize], mut x: usize) -> usize {
 /// A point on the boundary of the shell built by `members`: the
 /// ear-triangle centroid of the shell's largest face, lifted to 3D. `None`
 /// when no face has an interior point.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn shell_boundary_rep(members: &[usize], kept: &[ResultFace]) -> Option<Point3> {
     let mut best: Option<(f64, Point3)> = None;
     for &fi in members {
@@ -1901,7 +1880,6 @@ fn shell_boundary_rep(members: &[usize], kept: &[ResultFace]) -> Option<Point3> 
 /// keep rules of the operation select the kept cells, and the result is
 /// rebuilt with merged edges, shells grouped by edge sharing and lumps
 /// grouped by containment.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Topology, BRepError> {
     let x = extract_operand(target)?;
     let y = extract_operand(tool)?;
@@ -2204,19 +2182,16 @@ fn boolean_impl(target: &Topology, tool: &Topology, op: BooleanOp) -> Result<Top
 /// §8 `booleanOperation` with `BooleanType::Difference`: the target's pieces
 /// outside the tool, plus the tool's pieces inside the target with flipped
 /// normals.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 pub fn boolean_subtract(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
     boolean_impl(target, tool, BooleanOp::Subtract)
 }
 
 /// §8 `booleanOperation` with `BooleanType::Intersection`.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 pub fn boolean_intersect(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
     boolean_impl(target, tool, BooleanOp::Intersect)
 }
 
 /// §8 `booleanOperation` with `BooleanType::Union`.
-#[allow(dead_code)] // WIP: the manager's booleanOperation dispatch calls these.
 pub fn boolean_union(target: &Topology, tool: &Topology) -> Result<Topology, BRepError> {
     boolean_impl(target, tool, BooleanOp::Union)
 }
@@ -2470,6 +2445,367 @@ fn add_curve_edge(topo: &mut Topology, curve: &Curve3D) -> Result<(), BRepError>
 }
 
 // ---------------------------------------------------------------------------
+// createFaceFromPlanarWires (§8)
+// ---------------------------------------------------------------------------
+
+/// One closed planar wire collected from the input bodies, in loop order.
+struct PlanarWire {
+    /// The edge curves in loop order, each with the co-edge direction it gets
+    /// when the loop is walked (`true` = along the curve's own start→end).
+    edges: Vec<(Curve3D, bool)>,
+    /// The wire's points in loop order (3D); the closing duplicate removed.
+    points: Vec<Point3>,
+    /// The same points projected onto the shared plane (2D, loop order).
+    plane_points: Vec<(f64, f64)>,
+    /// The wire's circle, when the wire is exactly one closed circle edge —
+    /// a pair of circle wires gets the exact overlap test.
+    circle: Option<(Point3, f64)>,
+}
+
+/// The smallest cross-product length that counts as three non-collinear
+/// points when fitting the shared plane (world-scale; the recorded wires are
+/// unit-scale circles).
+const PLANE_FIT_MIN_CROSS: f64 = 1e-9;
+
+/// The closed planar wires of the input bodies (§8 `createFaceFromPlanarWires`):
+/// every edge of every body, grouped into connected components. Each component
+/// must be a single closed loop — every one of its vertices has degree two —
+/// the recorded "closed wire" requirement; an open chain or a higher-degree
+/// vertex is rejected as a code-3 validation failure for `wireBodies`.
+fn collect_planar_wires(bodies: &[BRepBody]) -> Result<Vec<PlanarWire>, BRepError> {
+    let mut wires = Vec::new();
+    for body in bodies {
+        // Junction positions: the wire body's edges may carry separate
+        // vertices at the same point (the wire builder gives every curve its
+        // own end vertices), so edges are grouped by their end positions,
+        // not by vertex ids.
+        let mut edge_list: Vec<(Curve3D, Point3, Point3)> = Vec::new();
+        let mut positions: Vec<Point3> = Vec::new();
+        let mut parent: Vec<usize> = Vec::new();
+        let mut adjacency: Vec<Vec<usize>> = Vec::new();
+        for &edge_id in &body.edges() {
+            let Some(edge) = body.edge(edge_id) else {
+                continue;
+            };
+            let s = body
+                .vertex(edge.start)
+                .map(|v| v.point)
+                .ok_or_else(|| BRepError::internal("wire edge vertex"))?;
+            let e = body
+                .vertex(edge.end)
+                .map(|v| v.point)
+                .ok_or_else(|| BRepError::internal("wire edge vertex"))?;
+            let si = position_index(&mut positions, &mut parent, &mut adjacency, s);
+            let ei = position_index(&mut positions, &mut parent, &mut adjacency, e);
+            adjacency[si].push(edge_list.len());
+            adjacency[ei].push(edge_list.len());
+            edge_list.push((edge.curve.clone(), s, e));
+        }
+        for (_, s, e) in &edge_list {
+            let ra = find_root(&mut parent, position_of(&positions, *s));
+            let rb = find_root(&mut parent, position_of(&positions, *e));
+            if ra != rb {
+                parent[rb] = ra;
+            }
+        }
+        let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (ei, (_, s, _)) in edge_list.iter().enumerate() {
+            let root = find_root(&mut parent, position_of(&positions, *s));
+            components.entry(root).or_default().push(ei);
+        }
+        for comp in components.values() {
+            // Every junction of the component must have degree two: a single
+            // closed loop (a closed edge contributes twice at its one
+            // junction).
+            for &ei in comp {
+                let (_, s, e) = &edge_list[ei];
+                if adjacency[position_of(&positions, *s)].len() != 2
+                    || adjacency[position_of(&positions, *e)].len() != 2
+                {
+                    return Err(BRepError::validation("wireBodies"));
+                }
+            }
+            // Walk the loop: start at the first edge and leave each edge at
+            // the junction the walk arrives at; the co-edge direction records
+            // whether the walk runs the edge forwards or backwards.
+            let mut used = vec![false; edge_list.len()];
+            used[comp[0]] = true;
+            let mut ordered: Vec<(usize, bool)> = vec![(comp[0], true)];
+            let mut cur = position_of(&positions, edge_list[comp[0]].2);
+            while let Some(e) = adjacency[cur].iter().copied().find(|&e| !used[e]) {
+                used[e] = true;
+                let (s, t) = (edge_list[e].1, edge_list[e].2);
+                if position_of(&positions, s) == cur {
+                    ordered.push((e, true));
+                    cur = position_of(&positions, t);
+                } else {
+                    ordered.push((e, false));
+                    cur = position_of(&positions, s);
+                }
+            }
+            if ordered.len() != comp.len() {
+                // Degree two and connected, so the walk covers the component;
+                // a mismatch would mean it is not one loop.
+                return Err(BRepError::validation("wireBodies"));
+            }
+            // Sample the loop in walk order: each edge's polyline, reversed
+            // when the walk runs the edge backwards, junction duplicates
+            // removed, the closing duplicate removed at the end.
+            let mut edges: Vec<(Curve3D, bool)> = Vec::with_capacity(ordered.len());
+            let mut points: Vec<Point3> = Vec::new();
+            for (ei, forward) in &ordered {
+                let curve = &edge_list[*ei].0;
+                edges.push((curve.clone(), *forward));
+                let mut seg = curve_polyline(curve, POLYLINE_SAMPLES);
+                if seg.is_empty() {
+                    continue;
+                }
+                if !*forward {
+                    seg.reverse();
+                }
+                if !points.is_empty() && points_equal(*points.last().expect("non-empty"), seg[0]) {
+                    seg.remove(0);
+                }
+                points.extend(seg);
+            }
+            if points.len() > 1 && points_equal(points[0], *points.last().expect("non-empty")) {
+                points.pop();
+            }
+            if points.is_empty() {
+                return Err(BRepError::validation("wireBodies"));
+            }
+            let circle = match (edges.len(), edges.first()) {
+                (1, Some((Curve3D::Circle(c), _))) => Some((c.center(), c.radius())),
+                _ => None,
+            };
+            wires.push(PlanarWire {
+                edges,
+                points,
+                plane_points: Vec::new(),
+                circle,
+            });
+        }
+    }
+    Ok(wires)
+}
+
+/// The local index of the junction position `p`, creating it when absent
+/// (positions equal within the point tolerance are the one junction).
+fn position_index(
+    positions: &mut Vec<Point3>,
+    parent: &mut Vec<usize>,
+    adjacency: &mut Vec<Vec<usize>>,
+    p: Point3,
+) -> usize {
+    if let Some(i) = positions.iter().position(|&q| points_equal(q, p)) {
+        return i;
+    }
+    let i = positions.len();
+    positions.push(p);
+    parent.push(i);
+    adjacency.push(Vec::new());
+    i
+}
+
+/// The local index of `p` among the junction positions registered with the
+/// wire's edges (every position an edge carries is registered by
+/// [`position_index`]).
+fn position_of(positions: &[Point3], p: Point3) -> usize {
+    positions
+        .iter()
+        .position(|&q| points_equal(q, p))
+        .expect("the edge's junction position was registered")
+}
+
+/// The shared plane of the wires: the first wire with three non-collinear
+/// sample points gives it (origin, unit normal). `None` when no wire carries
+/// such a triple — the wires are degenerate and no plane can be fitted.
+fn fit_plane(wires: &[PlanarWire]) -> Option<(Point3, Vector3)> {
+    for wire in wires {
+        let pts = &wire.points;
+        for i in 1..pts.len() {
+            for j in i + 1..pts.len() {
+                let cross = (pts[i] - pts[0]).cross(pts[j] - pts[0]);
+                if cross.length() > PLANE_FIT_MIN_CROSS {
+                    return Some((pts[0], cross.normalized()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The temporary sheet body of §8 `createFaceFromPlanarWires`: the input wire
+/// bodies' closed planar wires, nested wires alternating filled regions and
+/// holes, one face per filled region — a filled island inside a hole becomes
+/// another face (§16.1a). The recorded concentric pair (radii 2 and 1) gives
+/// one face with two loops and area 3π; the recorded triple (radii 1, 2, 3)
+/// gives the radius-one disk first, then the annulus of inner radius 2 and
+/// outer radius 3 (area 5π), the annulus listing the inner loop first
+/// (§16.1a).
+///
+/// Face order: descending nesting depth of the face's outer wire, then input
+/// order — the order-independent rule that reproduces the recorded (3, 2, 1)
+/// and (3, 1, 2) outcomes. Within a face the hole loops come first and the
+/// outer loop last (recorded), holes in input order.
+///
+/// The result is a sheet: one lump with one open shell (§7.2). Fusion also
+/// marks it double-sided (`makeSheetDoubleSided`); cw-brep has no
+/// double-sided representation, a divergence noted rather than pinned.
+///
+/// Overlap is exact for two circle wires (centre distance against the radius
+/// sum and difference, within the vector tolerance) and goes through the 2D
+/// polyline approximation otherwise, so a tangency of two non-circle wires can
+/// be missed. The extent samples the wires' points: for circle wires the
+/// 65-sample polygon reaches the extreme coordinates the samples cover, but
+/// the rule is approximate in general.
+///
+/// # Errors
+/// Code 3 (`wireBodies`) when a wire is not a single closed loop, when the
+/// wires are not coplanar, or when two wires cross or touch — the recorded
+/// centre separations 1 and 2 both raise 3. A self-crossing wire is also
+/// rejected (unrecorded; pinned in `UNCERTAIN.md`), as is a wire whose curves
+/// cannot be sampled. No wires at all gives the empty body (unrecorded;
+/// pinned).
+pub fn build_face_from_planar_wires(wire_bodies: &[BRepBody]) -> Result<BRepBody, BRepError> {
+    let mut wires = collect_planar_wires(wire_bodies)?;
+    if wires.is_empty() {
+        return Ok(BRepBody::new_empty());
+    }
+    // A wire that crosses itself is rejected: the faces it would bound are
+    // not well-defined (the record does not say; pinned in `UNCERTAIN.md`).
+    for wire in &wires {
+        let mut closed = wire.points.clone();
+        if let Some(&first) = closed.first() {
+            closed.push(first);
+        }
+        if polyline_self_crosses(&closed) {
+            return Err(BRepError::validation("wireBodies"));
+        }
+    }
+    let (origin, normal) = fit_plane(&wires).ok_or_else(|| BRepError::validation("wireBodies"))?;
+    // Coplanarity: every sample within the point tolerance of the plane.
+    for wire in &wires {
+        for &p in &wire.points {
+            if (p - origin).dot(normal).abs() > POINT_EQUALITY_TOL {
+                return Err(BRepError::validation("wireBodies"));
+            }
+        }
+    }
+    // The 2D frame of the plane: the seed choice keeps the cross product
+    // away from degenerate (the helix frame's rule).
+    let seed = if normal.x.abs() < 0.9 {
+        Vector3::X
+    } else {
+        Vector3::Y
+    };
+    let u = seed.cross(normal).normalized();
+    let v = normal.cross(u);
+    for wire in &mut wires {
+        wire.plane_points = wire
+            .points
+            .iter()
+            .map(|&p| {
+                let d = p - origin;
+                (d.dot(u), d.dot(v))
+            })
+            .collect();
+    }
+    // Non-overlap: exact for circle pairs, the 2D polygons otherwise. Any
+    // contact — crossing or tangency — is the recorded raise-3 case.
+    for i in 0..wires.len() {
+        for j in i + 1..wires.len() {
+            let overlap = match (&wires[i].circle, &wires[j].circle) {
+                (Some((c1, r1)), Some((c2, r2))) => {
+                    let d = (*c1 - *c2).length();
+                    let m = VECTOR_EQUALITY_TOL;
+                    d <= r1 + r2 + m && d >= (r1 - r2).abs() - m
+                }
+                _ => polygons_intersect_2d(&wires[i].plane_points, &wires[j].plane_points),
+            };
+            if overlap {
+                return Err(BRepError::validation("wireBodies"));
+            }
+        }
+    }
+    // Nesting: the wires are disjoint, so each pair is nested or separate.
+    // The containers of a wire form a chain; its depth is the container count
+    // and its parent the innermost container.
+    let n = wires.len();
+    let mut depth = vec![0usize; n];
+    let mut containers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        for j in 0..n {
+            if i != j && point_in_polygon_2d(wires[i].plane_points[0], &wires[j].plane_points) {
+                depth[i] += 1;
+                containers[i].push(j);
+            }
+        }
+    }
+    let mut parent: Vec<Option<usize>> = vec![None; n];
+    for i in 0..n {
+        parent[i] = containers[i].iter().max_by_key(|&&j| depth[j]).copied();
+    }
+    // One face per even-depth wire (a filled region): outer wire = the wire,
+    // holes = its direct children. Order: descending depth, then input.
+    let mut face_order: Vec<usize> = (0..n).filter(|&i| depth[i] % 2 == 0).collect();
+    face_order.sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    // A sheet is an open shell (§7.2).
+    let shell = topo
+        .add_shell(lump, false)
+        .expect("the lump was just added");
+    let plane = Plane::create(origin, normal).map_err(|_| BRepError::internal("sheet plane"))?;
+    for &i in &face_order {
+        let face = topo
+            .add_face(Surface::Plane(plane), shell)
+            .map_err(|_| BRepError::internal("sheet face"))?;
+        // The holes first, then the outer loop (recorded: the annulus lists
+        // the inner loop first). cw-topology documents loops[0] as the outer
+        // loop, so the recorded order makes its planar-containment check flag
+        // the face (InnerLoopOutsideOuter — advisory); the recorded order
+        // wins.
+        let holes: Vec<usize> = (0..n).filter(|&j| parent[j] == Some(i)).collect();
+        for &wire_idx in holes.iter().chain(std::iter::once(&i)) {
+            let loop_id = topo
+                .add_loop(face)
+                .map_err(|_| BRepError::internal("sheet loop"))?;
+            let mut verts: Vec<(Point3, VertexId)> = Vec::new();
+            for (curve, forward) in &wires[wire_idx].edges {
+                let (start, end) =
+                    curve_endpoints(curve).map_err(|_| BRepError::internal("sheet wire curve"))?;
+                let v_start = vertex_at(&mut verts, &mut topo, start);
+                let v_end = vertex_at(&mut verts, &mut topo, end);
+                let edge = topo
+                    .add_edge(curve.clone(), v_start, v_end)
+                    .map_err(|_| BRepError::internal("sheet wire edge"))?;
+                topo.add_coedge(edge, loop_id, *forward)
+                    .map_err(|_| BRepError::internal("sheet coedge"))?;
+            }
+        }
+    }
+    let all_points: Vec<Point3> = wires
+        .iter()
+        .flat_map(|w| w.points.iter().copied())
+        .collect();
+    let extent = BoundingBox3::from_points(&all_points).unwrap_or(BoundingBox3::EMPTY);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The vertex at `p`, creating it when the wire does not carry it yet (the
+/// loop's consecutive edges share their junction positions).
+fn vertex_at(verts: &mut Vec<(Point3, VertexId)>, topo: &mut Topology, p: Point3) -> VertexId {
+    if let Some(&(_, vid)) = verts.iter().find(|&&(q, _)| points_equal(q, p)) {
+        return vid;
+    }
+    let vid = topo.add_vertex(p);
+    verts.push((p, vid));
+    vid
+}
+
+// ---------------------------------------------------------------------------
 // helpers
 
 /// The source→copy maps of one kernel copy: vertices and edges keyed by their source
@@ -2566,6 +2902,443 @@ fn finish(topo: Topology) -> BRepBody {
     let points: Vec<Point3> = topo.parts().vertices.iter().map(|v| v.point).collect();
     let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     BRepBody::from_topology(topo, extent)
+}
+
+// ---------------------------------------------------------------------------
+// silhouette curves (§8 createSilhouetteCurves) and the projected body outline
+// (§8 createProjectedBodyOutline)
+
+/// The kernel silhouette tolerance `resabs`: `smi_silhouette_curves` returns outcome
+/// 58000 when the two positions are within it of each other (the squared separation
+/// against resabs², inclusive). A view direction of length L with
+/// `1e-12 < L ≤ resabs` passes the API check and fails here (§8, §17 #30).
+const SILHOUETTE_KERNEL_MIN_LENGTH: f64 = 1e-6;
+
+/// `smi_silhouette_curves(face, transf, position, position, false, returnCoincident,
+/// curves)`: the parallel-view silhouette of one face, as untrimmed curves. The
+/// checks run in the recorded order — the face first (a face without a kernel face
+/// has no representation at this layer: every face carries its surface), then the
+/// kernel resabs stage (the API's gTol stage is the manager's). The sign of the
+/// direction does not matter (the kernel always asks for the parallel view).
+///
+/// The analytic curve sets are the plane, the cylinder and the sphere; every other
+/// surface gives none (`UNCERTAIN.md` item 11). When `returnCoincident` is false,
+/// curves that lie on the face's own edges are dropped (§8).
+pub fn silhouette_curves(
+    body: &BRepBody,
+    face_id: FaceId,
+    view_direction: Vector3,
+    return_coincident: bool,
+) -> Result<Vec<Curve3D>, BRepError> {
+    let Some(face) = body.face(face_id) else {
+        return Err(BRepError::validation("face"));
+    };
+    let _ = face;
+    if view_direction.length() <= SILHOUETTE_KERNEL_MIN_LENGTH {
+        return Err(BRepError::validation_message(
+            "the view direction is within the kernel silhouette tolerance",
+        ));
+    }
+    let v = view_direction.normalized();
+    silhouette_curves_inner(body, face_id, v, return_coincident)
+}
+
+/// The silhouette computation on a unit view direction, without the kernel checks:
+/// the outline path calls it directly (the kernel's resabs stage belongs to
+/// `smi_silhouette_curves`, which the outline's `getBodyApproximateOutline` does not
+/// go through).
+fn silhouette_curves_inner(
+    body: &BRepBody,
+    face_id: FaceId,
+    v: Vector3,
+    return_coincident: bool,
+) -> Result<Vec<Curve3D>, BRepError> {
+    let Some(face) = body.face(face_id) else {
+        return Err(BRepError::validation("face"));
+    };
+    let mut curves = match &face.surface {
+        Surface::Plane(p) => {
+            let n = p.unit_normal();
+            if n.dot(v).abs() <= VECTOR_EQUALITY_TOL {
+                // The view is edge-on: every point of the plane satisfies the
+                // locus equation, and the face's boundary edges are the curve
+                // form of the whole-surface locus (item 11).
+                face_edge_curves(body, face_id)
+            } else {
+                Vec::new()
+            }
+        }
+        Surface::Cylinder(c) => cylinder_silhouette_curves(c, v, body, face_id),
+        Surface::Sphere(s) => {
+            // The great circle at right angles to the view, trimmed only by the
+            // face: the crate's sphere faces carry no loops, so it comes back whole.
+            vec![Curve3D::Circle(
+                Circle3D::create_by_center(s.origin(), v, s.radius())?,
+            )]
+        }
+        // Cone, torus, the elliptical surfaces and NURBS have no analytic
+        // silhouette at this layer (item 11).
+        _ => Vec::new(),
+    };
+    if !return_coincident {
+        let edges = face_edge_curves(body, face_id);
+        curves.retain(|c| !curve_coincident_with_edges(c, &edges));
+    }
+    Ok(curves)
+}
+
+/// The two silhouette lines of a cylindrical face, trimmed to the face's axial
+/// range. A view along the axis makes every radial normal at right angles: the
+/// degenerate locus takes the face's boundary edges, as the edge-on plane does.
+fn cylinder_silhouette_curves(
+    c: &Cylinder,
+    v: Vector3,
+    body: &BRepBody,
+    face_id: FaceId,
+) -> Vec<Curve3D> {
+    let (origin, axis, radius) = c.get_data();
+    let a = axis.normalized();
+    let v_perp = v - a * v.dot(a);
+    let len = v_perp.length();
+    if len <= VECTOR_EQUALITY_TOL {
+        return face_edge_curves(body, face_id);
+    }
+    // The radial directions at right angles to the view: the in-plane rotation of
+    // `v_perp` by a quarter turn, and its opposite.
+    let m = a.cross(v_perp) / len;
+    let Some((t_min, t_max)) = face_axial_range(body, face_id, origin, a) else {
+        // The face carries no edge geometry to trim against: no curves.
+        return Vec::new();
+    };
+    let mut curves = Vec::with_capacity(2);
+    for sign in [1.0, -1.0] {
+        let start = origin + m * (sign * radius) + a * t_min;
+        let end = origin + m * (sign * radius) + a * t_max;
+        if let Ok(line) = Line3D::create(start, end) {
+            curves.push(Curve3D::Line(line));
+        }
+    }
+    curves
+}
+
+/// The axial parameter range of a face against the axis through `origin`: the
+/// smallest and largest axial positions of its edge geometry (line ends and the
+/// centres of the closed circular/elliptical edges). `None` when the face carries
+/// no such edge.
+fn face_axial_range(
+    body: &BRepBody,
+    face_id: FaceId,
+    origin: Point3,
+    a: Vector3,
+) -> Option<(f64, f64)> {
+    let mut params: Vec<f64> = Vec::new();
+    for curve in face_edge_curves(body, face_id) {
+        match curve {
+            Curve3D::Line(line) => {
+                let start = line.origin();
+                let end = start + line.direction();
+                params.push((start - origin).dot(a));
+                params.push((end - origin).dot(a));
+            }
+            Curve3D::Circle(circle) => params.push((circle.center() - origin).dot(a)),
+            Curve3D::Ellipse(ellipse) => params.push((ellipse.center() - origin).dot(a)),
+            _ => {}
+        }
+    }
+    if params.is_empty() {
+        return None;
+    }
+    let min = params.iter().fold(f64::INFINITY, f64::min);
+    let max = params.iter().fold(f64::NEG_INFINITY, f64::max);
+    if max - min <= 0.0 {
+        None
+    } else {
+        Some((min, max))
+    }
+}
+
+/// Every edge curve of a face, in loop order and coedge order within a loop.
+fn face_edge_curves(body: &BRepBody, face_id: FaceId) -> Vec<Curve3D> {
+    let mut curves = Vec::new();
+    let Some(face) = body.face(face_id) else {
+        return curves;
+    };
+    for &loop_id in &face.loops {
+        let Some(loop_rec) = body.topology().loop_(loop_id) else {
+            continue;
+        };
+        for &coedge_id in &loop_rec.coedges {
+            let Some(coedge) = body.topology().coedge(coedge_id) else {
+                continue;
+            };
+            let Some(edge) = body.topology().edge(coedge.edge) else {
+                continue;
+            };
+            curves.push(edge.curve.clone());
+        }
+    }
+    curves
+}
+
+/// The curve's point at the middle of its parameter range.
+fn curve_midpoint(curve: &Curve3D) -> Option<Point3> {
+    use cw_math::eval::CurveEvaluator;
+    let range = curve.parameter_range();
+    let mid = 0.5 * (range.start + range.end);
+    curve.evaluate(mid, 0).ok().map(|d| d.point)
+}
+
+/// A curve lies on the face's own edges when some edge shares both its ends (up
+/// to orientation) and its parameter-midpoint (item 11: the whole curve is
+/// classified; partial overlaps are not split).
+fn curve_coincident_with_edges(curve: &Curve3D, edge_curves: &[Curve3D]) -> bool {
+    let (Ok((cs, ce)), Some(cm)) = (curve_endpoints(curve), curve_midpoint(curve)) else {
+        return false;
+    };
+    for edge in edge_curves {
+        let (Ok((es, ee)), Some(em)) = (curve_endpoints(edge), curve_midpoint(edge)) else {
+            continue;
+        };
+        if !points_equal(cm, em) {
+            continue;
+        }
+        if (points_equal(cs, es) && points_equal(ce, ee))
+            || (points_equal(cs, ee) && points_equal(ce, es))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The silhouette curves as a wire body: free edges, no faces (`UNCERTAIN.md`
+/// item 10 registers the wire-body representation).
+pub fn silhouette_wire_body(curves: Vec<Curve3D>) -> Result<BRepBody, BRepError> {
+    let mut topo = Topology::new();
+    // The wire body owns the free edges; it has no lumps, but the body must
+    // exist (the topology's first body is the one a `BRepBody` refers to).
+    topo.add_body();
+    for curve in &curves {
+        add_curve_edge(&mut topo, curve)?;
+    }
+    Ok(finish(topo))
+}
+
+/// `getBodyApproximateOutline(body, plane, tolerance, true, &result,
+/// &containsApproximation, false)` (§8 `createProjectedBodyOutline`): the
+/// non-occluded silhouette curves of the body, projected onto the plane, as the
+/// boundary loops of a planar-face body. The tolerance passes through unchanged
+/// (item 14); this layer performs no occlusion analysis and no tolerance-driven
+/// approximation — a curve it cannot project exactly is replaced by a straight
+/// segment and the approximation flag reports it (§8).
+///
+/// For a body seen through an occurrence, the plane moves into the body's native
+/// space by the inverse of the assembly transform, the outline is computed there,
+/// and the result moves back by the assembly transform (a failed move raises an
+/// error-3 exception in Fusion; the crate's move is [`transform_body`]).
+pub fn projected_body_outline(
+    body: &BRepBody,
+    plane: &Plane,
+    tolerance: f64,
+) -> Result<(BRepBody, bool), BRepError> {
+    let _ = tolerance;
+    let n_world = plane.unit_normal();
+    if n_world.is_zero_length() {
+        return Err(BRepError::validation("projectionPlane"));
+    }
+    // The occurrence move-in: the plane into the body's native space.
+    let assembly = body.assembly_transform();
+    let native_plane = if assembly == Matrix4::IDENTITY {
+        plane.clone()
+    } else {
+        let inv = assembly.inverse().map_err(|_| {
+            BRepError::validation_message("the outline occurrence transform is not invertible")
+        })?;
+        let mut native = plane.clone();
+        native.transform_by(&inv).map_err(BRepError::from)?;
+        native
+    };
+    // The projection direction is the native plane's own normal.
+    let view = native_plane.unit_normal();
+    let mut projected: Vec<(Curve3D, bool)> = Vec::new();
+    for face_id in body.faces() {
+        // The outline needs the coincident curves too: on the recorded box they
+        // are the whole outline.
+        let curves = silhouette_curves_inner(body, face_id, view, true)?;
+        for curve in curves {
+            match project_curve_onto_plane(&curve, &native_plane) {
+                Projected::Curve(c, approximated) => projected.push((c, approximated)),
+                Projected::Dropped => {}
+            }
+        }
+    }
+    let contains_approximation = projected.iter().any(|(_, a)| *a);
+    let loops = outline_loops(projected)?;
+    let mut topo = Topology::new();
+    let body_id = topo.add_body();
+    let lump = topo
+        .add_lump(body_id)
+        .map_err(|_| BRepError::internal("outline lump"))?;
+    // An open sheet: the outline body is a planar face set, not a solid.
+    let shell = topo
+        .add_shell(lump, false)
+        .map_err(|_| BRepError::internal("outline shell"))?;
+    for loop_curves in loops {
+        let face = topo
+            .add_face(Surface::Plane(native_plane.clone()), shell)
+            .map_err(|_| BRepError::internal("outline face"))?;
+        let loop_id = topo
+            .add_loop(face)
+            .map_err(|_| BRepError::internal("outline loop"))?;
+        let mut verts: Vec<(Point3, VertexId)> = Vec::new();
+        for curve in &loop_curves {
+            let (start, end) = curve_endpoints(curve)?;
+            let (v_start, v_end) = if points_equal(start, end) {
+                let v = vertex_at(&mut verts, &mut topo, start);
+                (v, v)
+            } else {
+                (
+                    vertex_at(&mut verts, &mut topo, start),
+                    vertex_at(&mut verts, &mut topo, end),
+                )
+            };
+            let edge = topo
+                .add_edge(curve.clone(), v_start, v_end)
+                .map_err(|_| BRepError::internal("outline edge"))?;
+            topo.add_coedge(edge, loop_id, true)
+                .map_err(|_| BRepError::internal("outline coedge"))?;
+        }
+    }
+    let mut result = finish(topo);
+    if assembly != Matrix4::IDENTITY {
+        // The move back by the occurrence transform.
+        transform_body(&mut result, &assembly)?;
+    }
+    Ok((result, contains_approximation))
+}
+
+/// One projected silhouette curve: exact when it is a line on the plane or a
+/// circle parallel to it; a straight-segment replacement otherwise (§8's
+/// approximation, reported through `containsApproximation`); dropped when it
+/// degenerates to a point under the projection.
+enum Projected {
+    Curve(Curve3D, bool),
+    Dropped,
+}
+
+fn project_curve_onto_plane(curve: &Curve3D, plane: &Plane) -> Projected {
+    let n = plane.unit_normal();
+    let o = plane.origin();
+    let project = |p: Point3| p - n * (p - o).dot(n);
+    let chord = |curve: &Curve3D| {
+        let Ok((start, end)) = curve_endpoints(curve) else {
+            return Projected::Dropped;
+        };
+        let (a, b) = (project(start), project(end));
+        if points_equal(a, b) {
+            return Projected::Dropped;
+        }
+        match Line3D::create(a, b) {
+            Ok(line) => Projected::Curve(Curve3D::Line(line), true),
+            Err(_) => Projected::Dropped,
+        }
+    };
+    match curve {
+        Curve3D::Line(_) => {
+            // A segment projects to a segment; only a segment perpendicular to
+            // the plane degenerates.
+            chord(curve)
+        }
+        Curve3D::Circle(circle) => {
+            let cn = circle.normal();
+            if (cn.dot(n)).abs() >= 1.0 - VECTOR_EQUALITY_TOL {
+                // Parallel to the projection plane: the circle projects to itself
+                // shifted onto the plane.
+                let center = project(circle.center());
+                match Circle3D::create_by_center(center, cn, circle.radius()) {
+                    Ok(shifted) => Projected::Curve(Curve3D::Circle(shifted), false),
+                    Err(_) => Projected::Dropped,
+                }
+            } else {
+                chord(curve)
+            }
+        }
+        // Every other curve: the straight-segment replacement.
+        _ => chord(curve),
+    }
+}
+
+/// The projected curves as closed loops: closed curves are their own loops; open
+/// curves chain through shared endpoints (within the point tolerance) and close
+/// into a loop only when the chain returns to its start. Open chains and
+/// branching vertices are not recorded; the chain keeps the first unused segment
+/// at each step and drops a chain that cannot close (item 11).
+fn outline_loops(projected: Vec<(Curve3D, bool)>) -> Result<Vec<Vec<Curve3D>>, BRepError> {
+    let mut closed: Vec<Curve3D> = Vec::new();
+    let mut open: Vec<Curve3D> = Vec::new();
+    for (curve, _) in projected {
+        let (start, end) = curve_endpoints(&curve)?;
+        if points_equal(start, end) {
+            closed.push(curve);
+        } else {
+            open.push(curve);
+        }
+    }
+    // Duplicate open curves (the same edge collected from both faces it bounds,
+    // or the two rims of a side face projecting onto one segment) collapse.
+    let mut ends: Vec<(Point3, Point3)> = Vec::with_capacity(open.len());
+    let mut unique: Vec<Curve3D> = Vec::with_capacity(open.len());
+    for curve in open {
+        let (start, end) = curve_endpoints(&curve)?;
+        let dup = ends.iter().any(|&(s, e)| {
+            (points_equal(start, s) && points_equal(end, e))
+                || (points_equal(start, e) && points_equal(end, s))
+        });
+        if !dup {
+            ends.push((start, end));
+            unique.push(curve);
+        }
+    }
+    let mut loops: Vec<Vec<Curve3D>> = closed.into_iter().map(|c| vec![c]).collect();
+    let mut used = vec![false; unique.len()];
+    for start_idx in 0..unique.len() {
+        if used[start_idx] {
+            continue;
+        }
+        used[start_idx] = true;
+        let mut chain = vec![unique[start_idx].clone()];
+        let start_pt = ends[start_idx].0;
+        let mut current = ends[start_idx].1;
+        'walk: loop {
+            for i in 0..unique.len() {
+                if used[i] {
+                    continue;
+                }
+                let (s, e) = ends[i];
+                let oriented = if points_equal(s, current) {
+                    current = e;
+                    true
+                } else if points_equal(e, current) {
+                    current = s;
+                    true
+                } else {
+                    false
+                };
+                if !oriented {
+                    continue;
+                }
+                used[i] = true;
+                chain.push(unique[i].clone());
+                if points_equal(current, start_pt) {
+                    loops.push(chain);
+                    break 'walk;
+                }
+            }
+            // No unused curve touches the chain's end: an open chain, dropped.
+            break;
+        }
+    }
+    Ok(loops)
 }
 
 #[cfg(test)]

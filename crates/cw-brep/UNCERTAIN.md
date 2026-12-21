@@ -159,6 +159,23 @@ Section references are to the B-Rep construction feature map (§ numbers).
     `kernel::build_wire_from_curves`; test
     `wire_self_intersection_semantics`.
 
+25. **`createFaceFromPlanarWires` open conventions.** §8 records the
+     concentric pair (radii 2 and 1) as one face with two loops and area 3π,
+     the triple (radii 1, 2, 3) as the radius-one disk first then the annulus
+     of area 5π with the inner loop listed first, and centre separations 1
+     and 2 as raising 3; the rejection parameter names, the empty-input
+     behaviour, the face-order tie-break, the multi-hole loop order, the
+     tangency margin, the sampled extent rule, the self-crossing rejection and
+     the double-sided marking are not recorded. The crate rejects non-closed,
+     non-coplanar and self-crossing wires and overlapping wire pairs as code-3
+     validation failures for `wireBodies`, gives the empty body for no wires,
+     orders faces by descending nesting depth then input order, and has no
+     double-sided representation (a divergence, not a pin). Compare: the
+     recorded cases plus non-closed, non-coplanar, self-crossing and empty
+     inputs. Isolated in
+     `kernel::build_face_from_planar_wires`; test
+     `face_from_planar_wires_open_conventions`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;

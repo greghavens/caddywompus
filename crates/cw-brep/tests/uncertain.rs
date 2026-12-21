@@ -377,3 +377,87 @@ fn plane_intersection_disk_sizing() {
     assert_eq!(section.edges().len(), 1);
     assert!(section.faces().is_empty());
 }
+
+/// `createFaceFromPlanarWires` (UNCERTAIN item 25): the crate's current choice
+/// for the unrecorded inputs — empty input gives the empty body, a wire that
+/// is not a single closed loop, wires that are not coplanar, and a wire that
+/// crosses itself all raise 3 (`wireBodies`). Compare against Fusion for the
+/// same inputs.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn face_from_planar_wires_open_conventions() {
+    use cw_brep::error::GenericErrorCode;
+    use cw_geom::{Circle3D, Curve3D, Line3D};
+    let mgr = TemporaryBRepManager::get();
+    let line = |from: Point3, to: Point3| -> Curve3D {
+        Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+    };
+
+    // Empty input: the empty body (unrecorded).
+    let empty = mgr
+        .create_face_from_planar_wires(&[])
+        .expect("the empty input gives the empty body");
+    assert!(empty.faces().is_empty() && empty.edges().is_empty());
+
+    // An open chain (two segments sharing an endpoint, degree-one ends):
+    // rejected as a non-closed wire.
+    let chain = mgr
+        .create_wire_from_curves(
+            &[
+                line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+                line(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)),
+            ],
+            false,
+        )
+        .expect("the open chain builds as a wire");
+    let err = mgr
+        .create_face_from_planar_wires(&[chain.0])
+        .expect_err("the open chain is not a closed wire");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "a validation failure for `wireBodies`");
+
+    // Non-coplanar wires: a circle in the XY plane and a circle in the XZ
+    // plane. Rejected by the coplanarity check.
+    let flat = mgr
+        .create_wire_from_curves(
+            &[Curve3D::Circle(
+                Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0)
+                    .expect("a valid circle"),
+            )],
+            false,
+        )
+        .expect("the flat circle wire builds");
+    let tilted = mgr
+        .create_wire_from_curves(
+            &[Curve3D::Circle(
+                Circle3D::create_by_center(Point3::new(5.0, 0.0, 0.0), Vector3::Y, 1.0)
+                    .expect("a valid circle"),
+            )],
+            false,
+        )
+        .expect("the tilted circle wire builds");
+    let err = mgr
+        .create_face_from_planar_wires(&[flat.0, tilted.0])
+        .expect_err("the wires are not coplanar");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "a validation failure for `wireBodies`");
+
+    // A closed wire that crosses itself (the bowtie (0,0)-(2,0)-(0,2)-(2,2)-
+    // (0,0), crossing at (1,1)): rejected.
+    let bowtie = mgr
+        .create_wire_from_curves(
+            &[
+                line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)),
+                line(Point3::new(2.0, 0.0, 0.0), Point3::new(0.0, 2.0, 0.0)),
+                line(Point3::new(0.0, 2.0, 0.0), Point3::new(2.0, 2.0, 0.0)),
+                line(Point3::new(2.0, 2.0, 0.0), Point3::ORIGIN),
+            ],
+            true,
+        )
+        .expect("the self-crossing loop builds with self-intersections allowed");
+    let err = mgr
+        .create_face_from_planar_wires(&[bowtie.0])
+        .expect_err("the self-crossing wire is rejected");
+    assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "a validation failure for `wireBodies`");
+}
