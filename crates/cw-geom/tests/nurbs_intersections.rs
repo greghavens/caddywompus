@@ -14,7 +14,12 @@ fn p3(x: f64, y: f64, z: f64) -> Point3 {
 fn planar_patch(size: f64) -> Surface {
     let s = size;
     // U-major: (0,0), (0,s), then (s,0), (s,s).
-    let cps = [p3(0.0, 0.0, 0.0), p3(0.0, s, 0.0), p3(s, 0.0, 0.0), p3(s, s, 0.0)];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, s, 0.0),
+        p3(s, 0.0, 0.0),
+        p3(s, s, 0.0),
+    ];
     let knots = [0.0, 0.0, size, size];
     let surf = NurbsSurface::create(
         1,
@@ -46,7 +51,10 @@ fn vertical_line_boundary_hit_both_directions() {
         let line = Line3D::create(start, end).unwrap();
         let hits = line.intersect_with_surface(&surf);
         assert_eq!(hits.len(), 1, "dir {start:?}->{end:?}: {hits:?}");
-        assert!(hits.as_slice()[0].distance_to(p3(0.0, 0.5, 0.0)) < 1e-12, "{hits:?}");
+        assert!(
+            hits.as_slice()[0].distance_to(p3(0.0, 0.5, 0.0)) < 1e-12,
+            "{hits:?}"
+        );
     }
 }
 
@@ -105,7 +113,10 @@ fn short_segment_crosses_small_curve() {
     let line = Line3D::create(p3(0.0, 0.0, 0.0), p3(1e-5, 0.0, 0.0)).unwrap();
     let hits = line.intersect_with_curve(&Curve3D::Nurbs(curve));
     assert_eq!(hits.len(), 1, "{hits:?}");
-    assert!(hits.as_slice()[0].distance_to(p3(5e-6, 0.0, 0.0)) < 1e-12, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(5e-6, 0.0, 0.0)) < 1e-12,
+        "{hits:?}"
+    );
 }
 
 /// Finding 3: the degree-one curve from `z = −1` to `z = 1` with both weights `1e-12` is the
@@ -125,7 +136,10 @@ fn tiny_weight_curve_meets_plane() {
         .unwrap();
         let hits = plane.intersect_with_curve(&Curve3D::Nurbs(curve));
         assert_eq!(hits.len(), 1, "weights {weights:?}: {hits:?}");
-        assert!(hits.as_slice()[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12, "{hits:?}");
+        assert!(
+            hits.as_slice()[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12,
+            "{hits:?}"
+        );
     }
 }
 
@@ -135,7 +149,12 @@ fn tiny_weight_curve_meets_plane() {
 #[test]
 fn tiny_parameter_patch_interior_hit() {
     // Same control points as the unit patch; the knot span carries the reparameterisation.
-    let cps = [p3(0.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
     let knots = [0.0, 0.0, 1e-8, 1e-8];
     let surf = NurbsSurface::create(
         1,
@@ -153,7 +172,10 @@ fn tiny_parameter_patch_interior_hit() {
     let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
     let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
     assert_eq!(hits.len(), 1, "{hits:?}");
-    assert!(hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12,
+        "{hits:?}"
+    );
 }
 
 /// Finding 6 guard: a distant line origin must not lose a true hit. The acceptance residual
@@ -165,5 +187,8 @@ fn distant_origin_line_hit() {
     let line = Line3D::create(p3(0.5, 0.5, 1e6), p3(0.5, 0.5, -1e6)).unwrap();
     let hits = line.intersect_with_surface(&surf);
     assert_eq!(hits.len(), 1, "{hits:?}");
-    assert!(hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9,
+        "{hits:?}"
+    );
 }
