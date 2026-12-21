@@ -248,6 +248,12 @@ impl VcssSystem {
             .map(|(h, _)| h)
     }
 
+    /// Mutable access to every constraint handle (status updates after a solve, abort
+    /// resets).
+    pub fn constraint_handles_mut(&mut self) -> impl Iterator<Item = &mut ConHandle> {
+        self.constraints.iter_mut().map(|(h, _)| h)
+    }
+
     /// `setActive(false)` deactivates without deleting.
     pub fn set_handle_active(&mut self, id: usize, active: bool) -> Result<(), VcssError> {
         self.constraints
@@ -544,13 +550,16 @@ impl VcssSystem {
         // `linTol` — the split the VCS angle predicates use. (The diagnostics currently
         // compare every row against `linTol`; identical under the default tolerances.)
         let mut row_tols = Vec::with_capacity(rows);
+        let mut row_angular = Vec::with_capacity(rows);
         for c in &cons {
             for row in 0..c.rows() {
-                row_tols.push(if c.row_is_angular(row) {
+                let angular = c.row_is_angular(row);
+                row_tols.push(if angular {
                     self.tol.ang_tol()
                 } else {
                     self.tol.lin_tol()
                 });
+                row_angular.push(angular);
             }
         }
 
@@ -644,7 +653,16 @@ impl VcssSystem {
                 let mut r_minus = vec![0.0f64; rows];
                 self.eval_residuals(&cons, &mut r_minus);
                 for row in 0..rows {
-                    jac[row * n + vi] = (r_plus[row] - r_minus[row]) / (2.0 * h);
+                    let mut d = r_plus[row] - r_minus[row];
+                    if row_angular[row] {
+                        // F10: wrapped residuals jump by 2π across the branch cut; wrap
+                        // the difference so the central difference sees the slope, not
+                        // the cut.
+                        let two_pi = 2.0 * std::f64::consts::PI;
+                        d = (d + std::f64::consts::PI).rem_euclid(two_pi)
+                            - std::f64::consts::PI;
+                    }
+                    jac[row * n + vi] = d / (2.0 * h);
                 }
                 // Restore the exact pose (the two perturbations above moved the body).
                 self.restore_body_pose(bi, dx, dy, da);
@@ -1876,6 +1894,38 @@ mod tests {
             value: 0.0,
         });
         assert!(s.is_fully_constrained());
+    }
+
+    #[test]
+    fn angle_congruent_mod_two_pi_is_satisfied() {
+        // F10: an orientation a full turn away from the target is the same angle —
+        // the wrapped residual vanishes, the pose is already satisfied, and the
+        // solve must not move the body.
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        let value = std::f64::consts::PI - 0.3;
+        let mut free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
+        s.add_body(free);
+        s.add_constraint(Constraint2D::AngleVecVec {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            dir1: Local::pt(1.0, 0.0),
+            dir2: Local::pt(1.0, 0.0),
+            value,
+        });
+        assert!(s.is_constraint_met());
+        let before = s.body(1).unwrap().angle;
+        s.solve().unwrap();
+        let after = s.body(1).unwrap().angle;
+        assert!(
+            (after - before).abs() < 1e-9,
+            "angle moved {before} -> {after}"
+        );
+        assert!(s.is_constraint_met());
     }
 
     #[test]

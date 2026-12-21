@@ -11,14 +11,24 @@
 //! are registered in `UNCERTAIN.md`.
 
 use crate::rigid::RigidBody;
-use crate::system::{BodyStatus, ConHandle, SolveReport, VcssError, VcssSystem};
+use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, VcssSystem};
 
 /// The sketch solve status triple: `(started, entered, offset)`.
 ///
-/// The solve path sets it to `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
-/// and the offset phase (when legacy offsets are involved) would be `(1,0,1)`; normal
-/// cleanup resets it to `(0,0,0)`. An abort resets it to `(1,0,0)` and returns false.
-/// This crate has no offset solver, so `(1,0,1)` never occurs here (UNCERTAIN U-SOL-5).
+/// Verified transition sequences (status bits 0x4/0x8/0x10):
+///
+/// - single-constraint `solve`: `(1,0,0)` on entry; the offset branch sets `(1,0,1)` and,
+///   when legacy offsets exist, `(1,1,0)` before the main solve; a failed main solve passes
+///   an abort boundary that re-sets `(1,0,0)`, aborts the transaction and clears the sketch
+///   graph. The epilogue then always resets `(0,0,0)` — the final observable phase is CLEAN
+///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
+///   graph effects).
+/// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
+///   `(1,0,1)` only under the legacy-offset gate; no abort or graph-clear site — failures
+///   reach the same `(0,0,0)` epilogue.
+///
+/// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
+/// paths (UNCERTAIN U-SOL-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolvePhase {
     /// The solve path has started.
@@ -103,6 +113,9 @@ impl SolveErrorCode {
 pub struct SketchConstraintSolver {
     system: VcssSystem,
     phase: SolvePhase,
+    /// The phase transitions observed during the last solve path, in order (the verified
+    /// local sequence; the final phase is `phase` itself).
+    transitions: Vec<SolvePhase>,
     error_code: SolveErrorCode,
     error_message: String,
 }
@@ -120,6 +133,7 @@ impl SketchConstraintSolver {
         Self {
             system: VcssSystem::new(),
             phase: SolvePhase::CLEAN,
+            transitions: Vec::new(),
             error_code: SolveErrorCode::Ok,
             error_message: String::new(),
         }
@@ -142,6 +156,12 @@ impl SketchConstraintSolver {
         self.phase
     }
 
+    /// The phase transitions observed during the last solve path, in order.
+    #[must_use]
+    pub fn solve_transitions(&self) -> &[SolvePhase] {
+        &self.transitions
+    }
+
     /// `errorCode`: 0 on success, non-zero after a failed solve.
     #[must_use]
     pub fn error_code(&self) -> i32 {
@@ -154,38 +174,69 @@ impl SketchConstraintSolver {
         &self.error_message
     }
 
-    /// The solve path: status triple `(1,0,0)`, enters `(1,1,0)`, solves, then normal
-    /// cleanup resets the triple to `(0,0,0)`. On failure the abort path resets the triple
-    /// to `(1,0,0)`, records the error and returns false. The abort also clears the sketch
-    /// graph — internal to the solver library, not observable here (UNCERTAIN U-SOL-5).
+    /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve.
+    /// On failure the abort boundary re-sets `(1,0,0)`, aborts the transaction and clears
+    /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
+    /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
+    /// moved poses is internal to the solver library (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
-        self.phase = SolvePhase::ENTRY;
-        self.phase = SolvePhase::ENTERED;
-        self.run_solve()
-    }
-
-    /// The constraint overload of the solve path: it starts at `(1,0,0)` (the entered
-    /// transition belongs to the plain path) and otherwise follows the same protocol.
-    pub fn solve_with_multi_cons(&mut self) -> bool {
-        self.phase = SolvePhase::ENTRY;
-        self.run_solve()
-    }
-
-    fn run_solve(&mut self) -> bool {
+        self.transitions.clear();
+        self.set_phase(SolvePhase::ENTRY);
         match self.system.solve() {
             Ok(_) => {
-                self.phase = SolvePhase::CLEAN;
+                self.set_phase(SolvePhase::CLEAN);
                 self.error_code = SolveErrorCode::Ok;
                 self.error_message.clear();
                 true
             }
             Err(e) => {
-                // Abort: reset the phase to (1,0,0) and abort with false.
-                self.phase = SolvePhase::ENTRY;
+                // Abort boundary (verified): status re-set to (1,0,0), transaction aborted,
+                // sketch graph cleared. The crate has no graph; the observable derived state
+                // is the constraint status, which is reset here.
+                self.set_phase(SolvePhase::ENTRY);
+                self.reset_handle_statuses();
+                // Epilogue (verified): every exit ends at (0,0,0).
+                self.set_phase(SolvePhase::CLEAN);
                 self.error_code = SolveErrorCode::from_error(&e);
                 self.error_message = e.to_string();
                 false
             }
+        }
+    }
+
+    /// The constraint overload of the solve path: its own verified sequence is
+    /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue. There is no abort
+    /// or graph-clear site in this path: a failure reaches the epilogue unchanged.
+    pub fn solve_with_multi_cons(&mut self) -> bool {
+        self.transitions.clear();
+        self.set_phase(SolvePhase::ENTRY);
+        self.set_phase(SolvePhase::ENTERED);
+        match self.system.solve() {
+            Ok(_) => {
+                self.set_phase(SolvePhase::CLEAN);
+                self.error_code = SolveErrorCode::Ok;
+                self.error_message.clear();
+                true
+            }
+            Err(e) => {
+                self.set_phase(SolvePhase::CLEAN);
+                self.error_code = SolveErrorCode::from_error(&e);
+                self.error_message = e.to_string();
+                false
+            }
+        }
+    }
+
+    fn set_phase(&mut self, p: SolvePhase) {
+        self.phase = p;
+        self.transitions.push(p);
+    }
+
+    /// Reset every constraint handle status to `Unsolved` (the modelled effect of the
+    /// abort boundary's sketch-graph clear).
+    fn reset_handle_statuses(&mut self) {
+        for h in self.system.constraint_handles_mut() {
+            h.status = ConStatus::Unsolved;
         }
     }
 
@@ -427,21 +478,53 @@ mod tests {
     }
 
     #[test]
-    fn failed_solve_aborts_to_entry_phase() {
-        // A negative distance cannot be met; the solve fails and the abort path resets the
-        // phase to (1,0,0) and returns false.
+    fn failed_solve_ends_at_clean_with_error_recorded() {
+        // A negative distance cannot be met. Verified abort sequence: the abort boundary
+        // re-sets (1,0,0), then the epilogue always ends at (0,0,0) — the final observable
+        // phase is CLEAN after a failed solve too.
         let mut s = solver_with_distance(-5.0);
         assert!(!s.solve());
-        assert_eq!(s.phase(), SolvePhase::ENTRY);
+        assert_eq!(s.phase(), SolvePhase::CLEAN);
+        assert_eq!(
+            s.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::ENTRY, SolvePhase::CLEAN]
+        );
         assert_ne!(s.error_code(), 0);
         assert!(!s.error_message().is_empty());
+        // The abort boundary resets the derived constraint statuses.
+        assert!(!s.is_constraint_met());
     }
 
     #[test]
-    fn constraint_overload_starts_at_entry() {
+    fn solve_records_the_transition_sequence() {
+        let mut s = solver_with_distance(10.0);
+        assert!(s.solve());
+        assert_eq!(
+            s.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        );
+    }
+
+    #[test]
+    fn constraint_overload_has_its_own_entered_transition() {
+        // F5: the multi-constraint path has its own verified sequence — entry, entered,
+        // epilogue — with no abort boundary on failure.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons());
+        assert_eq!(
+            s.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+        );
         assert_eq!(s.phase(), SolvePhase::CLEAN);
+
+        let mut bad = solver_with_distance(-5.0);
+        assert!(!bad.solve_with_multi_cons());
+        // No abort-boundary re-set on this path: entry → entered → epilogue.
+        assert_eq!(
+            bad.solve_transitions(),
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+        );
+        assert_ne!(bad.error_code(), 0);
     }
 
     #[test]

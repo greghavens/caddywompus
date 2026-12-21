@@ -43,55 +43,58 @@ impl VcsMathTol {
     }
 
     /// `isEqual`: linear comparison within `lin`, angular within `ang`.
+    ///
+    /// Verified boundary (`VCSMathTol::isEqual`, two-argument overload): the difference must
+    /// be strictly inside the tolerance — `|a − b| < tol`, exactly `tol` is not equal.
     #[must_use]
     pub fn is_equal(&self, a: f64, b: f64, angular: bool) -> bool {
         let tol = if angular { self.ang } else { self.lin };
-        (a - b).abs() <= tol
+        (a - b).abs() < tol
     }
 
     /// `isMultipleOf`: true when `value` is an integer multiple of `step` within tolerance.
+    ///
+    /// Verified structure (`VCSMathTol::isMultipleOf`): reduce `value` modulo `step`; false
+    /// only when BOTH `|fmod| >= tol` AND `||fmod| − |step|| >= tol`. The verified kernel
+    /// selects the angular tolerance for a flagged call; this entry uses the linear one.
     #[must_use]
     pub fn is_multiple_of(&self, value: f64, step: f64) -> bool {
         if step == 0.0 {
             return value == 0.0;
         }
-        let n = value / step;
-        let r = n.round();
-        (n - r).abs() * step.abs() <= self.lin
+        // Rust `%` on f64 matches C `fmod`: sign of the dividend, magnitude < |step|.
+        let f = value % step;
+        f.abs() < self.lin || (f.abs() - step.abs()).abs() < self.lin
     }
 
     /// `angle0`: angle equal to 0 (mod 2π) within `ang`.
     #[must_use]
     pub fn angle0(&self, angle: f64) -> bool {
-        self.angle_mod(angle, 0.0)
+        self.angle_near_multiple(angle, 2.0 * std::f64::consts::PI)
     }
 
-    /// `angle90`: angle equal to π/2 (mod π, i.e. perpendicular) within `ang`.
+    /// `angle90`: angle a multiple of π/2 (0, π/2, π, …) within `ang`.
+    ///
+    /// Verified structure (`VCSMathTol::angle90`): reduce modulo π/2 and test both ends of
+    /// the period — the predicate is true when the distance to the nearest multiple of π/2
+    /// is strictly inside `ang` (0 and π ARE multiples of π/2).
     #[must_use]
     pub fn angle90(&self, angle: f64) -> bool {
-        // Perpendicularity: angle ≡ π/2 (mod π). Reduce the offset from π/2 into
-        // (-π/2, π/2] and compare against the angular tolerance.
-        let pi = std::f64::consts::PI;
-        let mut d = (angle - pi / 2.0).rem_euclid(pi);
-        if d > pi / 2.0 {
-            d -= pi;
-        }
-        d.abs() <= self.ang
+        self.angle_near_multiple(angle, std::f64::consts::FRAC_PI_2)
     }
 
-    /// `angle0Or180`: angle equal to 0 or π (mod 2π) within `ang` — collinear directions.
+    /// `angle0Or180`: angle equal to 0 or π (mod π) within `ang` — collinear directions.
     #[must_use]
     pub fn angle0_or_180(&self, angle: f64) -> bool {
-        self.angle_mod(angle, 0.0) || self.angle_mod(angle, std::f64::consts::PI)
+        self.angle_near_multiple(angle, std::f64::consts::PI)
     }
 
-    fn angle_mod(&self, angle: f64, target: f64) -> bool {
-        let two_pi = 2.0 * std::f64::consts::PI;
-        let mut d = (angle - target).rem_euclid(two_pi);
-        if d > std::f64::consts::PI {
-            d -= two_pi;
-        }
-        d.abs() <= self.ang
+    /// Verified shape shared by `angle0`/`angle0Or180`/`angle90`: `fmod` against the period,
+    /// false only when BOTH `|fmod| >= ang` AND `||fmod| − period| >= ang`; equivalently
+    /// true when the distance to the nearer end of the period is strictly inside `ang`.
+    fn angle_near_multiple(&self, angle: f64, period: f64) -> bool {
+        let f = angle % period;
+        f.abs() < self.ang || (f.abs() - period).abs() < self.ang
     }
 }
 
@@ -109,12 +112,34 @@ mod tests {
     }
 
     #[test]
+    fn equal_boundary_is_strict() {
+        // F10: verified `isEqual` boundary — exactly the tolerance is NOT equal.
+        let t = VcsMathTol::default();
+        let tol = t.lin_tol();
+        assert!(!t.is_equal(0.0, tol, false));
+        assert!(!t.is_equal(0.0, -tol, false));
+        assert!(t.is_equal(0.0, tol * 0.999, false));
+    }
+
+    #[test]
     fn multiple_of_respects_tolerance() {
         let t = VcsMathTol::default();
         assert!(t.is_multiple_of(6.0, 3.0));
         assert!(t.is_multiple_of(3.0 + 1e-9, 3.0));
+        assert!(t.is_multiple_of(-3.0 + 1e-9, 3.0));
         assert!(!t.is_multiple_of(4.0, 3.0));
         assert!(t.is_multiple_of(0.0, 0.0));
+    }
+
+    #[test]
+    fn multiple_of_boundary_is_strict() {
+        // F10: false only when BOTH ends are at least tol away; exactly tol -> false.
+        // Step 1.0 keeps the fmod remainder exactly representable.
+        let t = VcsMathTol::default();
+        let tol = t.lin_tol();
+        assert!(!t.is_multiple_of(tol, 1.0));
+        assert!(!t.is_multiple_of(-tol, 1.0));
+        assert!(t.is_multiple_of(tol * 0.5, 1.0));
     }
 
     #[test]
@@ -125,13 +150,30 @@ mod tests {
         assert!(t.angle0(2.0 * pi));
         assert!(t.angle0(-2.0 * pi));
         assert!(!t.angle0(pi));
+        // F10: angle90 tests multiples of π/2 — 0 and π ARE multiples.
+        assert!(t.angle90(0.0));
         assert!(t.angle90(pi / 2.0));
+        assert!(t.angle90(pi));
         assert!(t.angle90(-pi / 2.0));
         assert!(t.angle90(3.0 * pi / 2.0));
-        assert!(!t.angle90(0.0));
+        assert!(!t.angle90(pi / 4.0));
         assert!(t.angle0_or_180(0.0));
         assert!(t.angle0_or_180(pi));
         assert!(t.angle0_or_180(-pi));
         assert!(!t.angle0_or_180(pi / 2.0));
+    }
+
+    #[test]
+    fn angle_predicates_boundary_is_strict() {
+        // F10: exactly the angular tolerance at either end of the period is NOT inside.
+        // The inputs keep the fmod remainder exactly representable.
+        let t = VcsMathTol::default();
+        let ang = t.ang_tol();
+        assert!(!t.angle0(ang));
+        assert!(t.angle0(ang * 0.5));
+        assert!(!t.angle0_or_180(ang));
+        assert!(t.angle0_or_180(-ang * 0.5));
+        assert!(!t.angle90(ang));
+        assert!(t.angle90(std::f64::consts::FRAC_PI_2));
     }
 }

@@ -261,7 +261,13 @@ impl Constraint2D {
                 let (d2x, d2y) = dir(geom.geom2.unwrap(), *dir2);
                 let cross = d1x * d2y - d1y * d2x;
                 let dot = d1x * d2x + d1y * d2y;
-                out[row_offset] = cross.atan2(dot) - *value;
+                // F10: wrap the difference into [-π, π) — orientations a full turn apart
+                // are the same angle, and an unwrapped residual would report a ~2π error
+                // across the branch cut.
+                let a = cross.atan2(dot) - *value;
+                let two_pi = 2.0 * std::f64::consts::PI;
+                out[row_offset] = (a + std::f64::consts::PI).rem_euclid(two_pi)
+                    - std::f64::consts::PI;
             }
             Self::EqualRadii { geom } => {
                 let (_, _, _, r1) = pose(geom.geom1.unwrap());
@@ -405,6 +411,32 @@ mod tests {
         let mut out = Vec::new();
         c.residuals(0, pose_fn(&bs, &radii()), &mut out);
         assert!(out[0].abs() < 1e-12);
+    }
+
+    #[test]
+    fn angle_vecvec_residual_wraps_across_the_branch_cut() {
+        // F10: orientations a full turn apart are the same angle; the residual must
+        // take the short way across the branch cut ([-π, π) representative), not
+        // report the ~2π detour.
+        let mut bs = bodies();
+        bs[1].angle = 3.0 * std::f64::consts::FRAC_PI_4; // d2 at +3π/4
+        let c = Constraint2D::AngleVecVec {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            dir1: Local::dir(1.0, 0.0),
+            dir2: Local::dir(1.0, 0.0),
+            value: -3.0 * std::f64::consts::FRAC_PI_4, // target -3π/4 ≡ +5π/4
+        };
+        let mut out = Vec::new();
+        c.residuals(0, pose_fn(&bs, &radii()), &mut out);
+        // 3π/4 - (-3π/4) = 3π/2 unwrapped; wrapped representative is -π/2.
+        assert!(
+            (out[0] + std::f64::consts::FRAC_PI_2).abs() < 1e-12,
+            "residual {}",
+            out[0]
+        );
     }
 
     #[test]

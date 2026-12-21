@@ -144,10 +144,11 @@ impl RigidBody {
 
     /// `removeRotationFreedom`: removing the rotation freedom when the translation freedom
     /// is already removed fixes the body completely (the removals accumulate; the exact
-    /// DOF-mode encoding is UNCERTAIN U-SOL-3).
+    /// DOF-mode encoding is UNCERTAIN U-SOL-3). Removals never give DOF back: a body that
+    /// is already `Fixed` stays `Fixed`.
     pub fn remove_rotation_freedom(&mut self) {
         self.set_dof_mode(match self.dof_mode {
-            DofMode::NoTranslation => DofMode::Fixed,
+            DofMode::NoTranslation | DofMode::Fixed => DofMode::Fixed,
             _ => DofMode::NoRotation,
         });
     }
@@ -155,7 +156,7 @@ impl RigidBody {
     /// `removeTranslationFreedom` (accumulates like `remove_rotation_freedom`).
     pub fn remove_translation_freedom(&mut self) {
         self.set_dof_mode(match self.dof_mode {
-            DofMode::NoRotation => DofMode::Fixed,
+            DofMode::NoRotation | DofMode::Fixed => DofMode::Fixed,
             _ => DofMode::NoTranslation,
         });
     }
@@ -276,6 +277,21 @@ mod tests {
         assert_eq!(b.dof_vars().len(), 0);
         b.restore_dof();
         assert_eq!(b.dof_vars().len(), 3);
+    }
+
+    #[test]
+    fn removals_on_a_fixed_body_stay_fixed() {
+        // F10: removals accumulate but never give DOF back — once Fixed, stays Fixed.
+        let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
+        b.remove_rotation_freedom();
+        b.remove_translation_freedom();
+        assert_eq!(b.dof_mode, DofMode::Fixed);
+        b.remove_rotation_freedom();
+        assert_eq!(b.dof_mode, DofMode::Fixed);
+        b.remove_translation_freedom();
+        assert_eq!(b.dof_mode, DofMode::Fixed);
+        assert_eq!(b.state().n_dof, 0);
+        assert!(b.dof_vars().is_empty());
     }
 
     #[test]
