@@ -160,9 +160,12 @@ pub fn plate_with_hole(inner_segments: &[[Point3; 2]]) -> (Topology, LoopId, Loo
     }
 
     let mut inner_edges = Vec::new();
+    // Junctions must share vertex IDs: reuse a vertex for coincident segment
+    // endpoints so the inner loop is a proper chain.
+    let mut inner_vertices: Vec<(Point3, VertexId)> = Vec::new();
     for seg in inner_segments {
-        let va = topo.add_vertex(seg[0]);
-        let vb = topo.add_vertex(seg[1]);
+        let va = vertex_at(&mut inner_vertices, &mut topo, seg[0]);
+        let vb = vertex_at(&mut inner_vertices, &mut topo, seg[1]);
         let e = topo.add_edge(line(seg[0], seg[1]), va, vb).unwrap();
         inner_edges.push(e);
     }
@@ -171,6 +174,21 @@ pub fn plate_with_hole(inner_segments: &[[Point3; 2]]) -> (Topology, LoopId, Loo
     }
 
     (topo, outer_loop, inner_loop)
+}
+
+/// The vertex at `point`, adding one when no earlier inner vertex sits at the
+/// same point (exact coordinate equality).
+fn vertex_at(
+    existing: &mut Vec<(Point3, VertexId)>,
+    topo: &mut Topology,
+    point: Point3,
+) -> VertexId {
+    if let Some(&(_, id)) = existing.iter().find(|&&(p, _)| p == point) {
+        return id;
+    }
+    let id = topo.add_vertex(point);
+    existing.push((point, id));
+    id
 }
 
 /// Builds `TopologyParts` directly (the shape a file reader produces), with

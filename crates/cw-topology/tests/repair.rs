@@ -6,7 +6,7 @@
 mod common;
 
 use common::{line, p3, parts_from, unit_z_plane};
-use cw_topology::{CoEdgeId, LoopId, Topology, repair, traversal};
+use cw_topology::{CoEdgeId, LoopId, Topology, TopologyError, repair, traversal, validity};
 
 /// A triangular loop over three distinct edges, all co-edges forward, plus
 /// the three co-edge ids.
@@ -125,5 +125,99 @@ fn foreign_and_duplicate_memberships_are_not_flipped() {
         order,
         vec![0],
         "the duplicate flips once, the foreign entry drops"
+    );
+}
+
+/// A square loop whose closing edge uses duplicate vertices at the same
+/// points as the first edge's corners: distinct IDs at a junction break the
+/// chain even though the coordinates coincide.
+#[test]
+fn duplicate_corner_vertices_break_the_chain() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let va = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let vb = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let vc = topo.add_vertex(p3(1.0, 1.0, 0.0));
+    let vd = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    // Duplicate vertices at the same points.
+    let va2 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let vd2 = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    let e_ab = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), va, vb)
+        .unwrap();
+    let e_bc = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)), vb, vc)
+        .unwrap();
+    let e_cd = topo
+        .add_edge(line(p3(1.0, 1.0, 0.0), p3(0.0, 1.0, 0.0)), vc, vd)
+        .unwrap();
+    // The closing edge uses the DUPLICATE vertices at the same points.
+    let e_da = topo
+        .add_edge(line(p3(0.0, 1.0, 0.0), p3(0.0, 0.0, 0.0)), vd2, va2)
+        .unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(e_ab, loop_id, true).unwrap();
+    topo.add_coedge(e_bc, loop_id, true).unwrap();
+    topo.add_coedge(e_cd, loop_id, true).unwrap();
+    topo.add_coedge(e_da, loop_id, true).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::InconsistentCoedges {
+            index: loop_id.index()
+        }),
+        "loop with duplicate corner vertices must be rejected: {problems:?}"
+    );
+}
+
+/// After welding the duplicate corners, the same topology chains and the
+/// edge endpoints point at the surviving vertices.
+#[test]
+fn weld_vertices_merges_duplicate_corners() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let va = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let vb = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let vc = topo.add_vertex(p3(1.0, 1.0, 0.0));
+    let vd = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    let va2 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let vd2 = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    let e_ab = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), va, vb)
+        .unwrap();
+    let e_bc = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)), vb, vc)
+        .unwrap();
+    let e_cd = topo
+        .add_edge(line(p3(1.0, 1.0, 0.0), p3(0.0, 1.0, 0.0)), vc, vd)
+        .unwrap();
+    let e_da = topo
+        .add_edge(line(p3(0.0, 1.0, 0.0), p3(0.0, 0.0, 0.0)), vd2, va2)
+        .unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    topo.add_coedge(e_ab, loop_id, true).unwrap();
+    topo.add_coedge(e_bc, loop_id, true).unwrap();
+    topo.add_coedge(e_cd, loop_id, true).unwrap();
+    topo.add_coedge(e_da, loop_id, true).unwrap();
+
+    let welded = repair::weld_vertices(&topo, 1e-9);
+
+    // The duplicates are gone and the closing edge now ends where the first
+    // edge starts.
+    assert_eq!(welded.parts().vertices.len(), 4);
+    assert_eq!(welded.parts().edges[3].start, vd);
+    assert_eq!(welded.parts().edges[3].end, va);
+    let problems = validity::check(&welded);
+    assert!(
+        !problems.contains(&TopologyError::InconsistentCoedges {
+            index: loop_id.index()
+        }),
+        "the welded topology must chain: {problems:?}"
     );
 }

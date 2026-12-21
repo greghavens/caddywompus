@@ -357,25 +357,21 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
             let Some(next_edge) = topo.edge(next.edge) else {
                 continue;
             };
-            let end = vertex_point(
-                topo,
-                if current.forward {
-                    current_edge.end
-                } else {
-                    current_edge.start
-                },
-            );
-            let start = vertex_point(
-                topo,
-                if next.forward {
-                    next_edge.start
-                } else {
-                    next_edge.end
-                },
-            );
-            if let (Some(end), Some(start)) = (end, start)
-                && !end.is_equal_to(start)
-            {
+            // The junction must match by vertex ID: geometric coincidence
+            // between distinct vertices is not topological connectivity, so
+            // distinct IDs at a junction break the chain even when the
+            // coordinates agree (weld them with `repair::weld_vertices`).
+            let end = if current.forward {
+                current_edge.end
+            } else {
+                current_edge.start
+            };
+            let start = if next.forward {
+                next_edge.start
+            } else {
+                next_edge.end
+            };
+            if end != start {
                 problems.push(TopologyError::InconsistentCoedges {
                     index: loop_index as u32,
                 });
@@ -384,11 +380,6 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
         }
     }
     problems
-}
-
-/// The point of a vertex, when it resolves.
-fn vertex_point(topo: &Topology, id: crate::ids::VertexId) -> Option<cw_math::Point3> {
-    topo.vertex(id).map(|v| v.point)
 }
 
 /// Faces: loops exist, no edge repeated across different loops, planar
