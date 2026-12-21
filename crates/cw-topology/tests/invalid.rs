@@ -5,10 +5,11 @@
 mod common;
 
 use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
-use cw_geom::{Circle3D, Curve3D, InfiniteLine3D};
+use cw_geom::{Arc3D, Circle3D, Curve3D, InfiniteLine3D};
+use cw_math::eval::CurveEvaluator;
 use cw_topology::{
     CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
-    TopologyError, TopologyParts, VertexId, validity,
+    TopologyError, TopologyParts, VertexId, repair, validity,
 };
 
 #[test]
@@ -779,5 +780,62 @@ fn repeated_hierarchy_ids_do_not_amplify_face_reports() {
     assert_eq!(
         repeated, 1,
         "repeated hierarchy ids amplified the face report: {problems:?}"
+    );
+}
+
+#[test]
+fn semicircle_and_diameter_loop_is_simple() {
+    // Review finding (High): a bounded arc contributes both endpoints and the
+    // next straight co-edge contributes its start, so the junction appeared
+    // twice in a row. The chord before the duplicate and the diameter after
+    // it were then compared as non-adjacent touching segments, and the loop
+    // was reported self-intersecting. Each topological junction is emitted
+    // exactly once now, from the vertex the co-edge starts at; the curve
+    // contributes only the interior samples between junctions. Tested in
+    // both traversal directions.
+    let arc = Curve3D::Arc(
+        Arc3D::create_by_center(
+            p3(0.0, 0.0, 0.0),
+            v3(0.0, 0.0, 1.0),
+            v3(1.0, 0.0, 0.0),
+            1.0,
+            0.0,
+            std::f64::consts::PI,
+        )
+        .unwrap(),
+    );
+    // The vertices are the evaluated arc endpoints, exactly as the old
+    // tessellation saw them, so the duplicated junction is bit-exact.
+    let range = arc.parameter_range();
+    let start_pt = arc.point_at(range.start).unwrap();
+    let end_pt = arc.point_at(range.end).unwrap();
+
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let v_start = topo.add_vertex(start_pt);
+    let v_end = topo.add_vertex(end_pt);
+    let arc_edge = topo.add_edge(arc, v_start, v_end).unwrap();
+    let diameter = topo
+        .add_edge(line(end_pt, start_pt), v_end, v_start)
+        .unwrap();
+    topo.add_coedge(arc_edge, loop_id, true).unwrap();
+    topo.add_coedge(diameter, loop_id, true).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.is_empty(),
+        "semicircle closed by its diameter must be simple: {problems:?}"
+    );
+
+    // The same loop reversed: diameter backward, then arc backward.
+    repair::reverse_loop(&mut topo, loop_id);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.is_empty(),
+        "reversed semicircle-and-diameter loop must be simple: {problems:?}"
     );
 }

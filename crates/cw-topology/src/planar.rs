@@ -34,17 +34,28 @@ pub fn signed_area(points: &[Pt]) -> f64 {
 }
 
 /// True when the point lies on one of the polygon's edges (within `eps` of the
-/// segment, and collinear with it).
+/// segment, and collinear with it). A zero-length edge (two coincident
+/// points) contains only the point itself: without this guard the collinearity
+/// and extent tests degenerate to equalities every query point satisfies, and
+/// the boundary test would accept every point.
 fn on_segment(p: Pt, a: Pt, b: Pt, eps: f64) -> bool {
-    let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= eps * eps {
+        // Degenerate edge: "on" it means coincident with the point itself.
+        let ex = p.0 - a.0;
+        let ey = p.1 - a.1;
+        return ex * ex + ey * ey <= eps * eps;
+    }
+    let cross = dx * (p.1 - a.1) - dy * (p.0 - a.0);
     if cross.abs() > eps {
         return false;
     }
-    let dot = (p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1);
+    let dot = (p.0 - a.0) * dx + (p.1 - a.1) * dy;
     if dot < -eps {
         return false;
     }
-    let len2 = (b.0 - a.0).powi(2) + (b.1 - a.1).powi(2);
     dot <= len2 + eps
 }
 
@@ -160,7 +171,7 @@ pub fn polygons_intersect(a: &[Pt], b: &[Pt]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::segments_intersect;
+    use super::{point_in_polygon, segments_intersect};
 
     /// Exact zero cross-products: the collinear fallback must run. With
     /// `f64::signum` (`+0.0` -> `1`, `-0.0` -> `-1`) these all reported
@@ -208,5 +219,20 @@ mod tests {
             (2.0, 0.0),
             (3.0, 1.0)
         ));
+    }
+
+    /// A zero-length polygon edge (two coincident points) must not make every
+    /// query point count as on the boundary: only points at the duplicated
+    /// vertex itself do. Without the guard the collinearity and extent tests
+    /// degenerate to equalities every point satisfies.
+    #[test]
+    fn zero_length_edge_contains_only_its_own_point() {
+        let mut polygon = vec![(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)];
+        polygon.push((1.0, 1.0));
+        polygon.push((1.0, 1.0)); // the zero-length edge between the last two
+        // strictly inside the square, away from the spike edges and vertex
+        assert!(point_in_polygon((1.5, 0.5), &polygon));
+        // the duplicated vertex itself still counts as on the boundary
+        assert!(!point_in_polygon((1.0, 1.0), &polygon));
     }
 }

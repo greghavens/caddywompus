@@ -771,11 +771,13 @@ fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
 
 /// The loop's boundary points projected onto the plane, in loop order: every
 /// co-edge contributes its edge's curve, sampled along the traversal
-/// direction. Curved edges contribute a tessellation of the curve; straight,
-/// unbounded, degenerate or unevaluable edges contribute their single
-/// junction vertex (the start vertex's point when forward, the end vertex's
-/// when backward). The tessellation is a fixed-resolution structural
-/// approximation: exact trimmed-curve evaluation is deferred.
+/// direction. Each topological junction is emitted exactly once — the point
+/// of the vertex the co-edge starts at — because the previous co-edge ends
+/// at the same vertex; a curved edge therefore contributes only the interior
+/// samples between its junctions. Straight, unbounded, degenerate or
+/// unevaluable edges contribute their single junction vertex. The
+/// tessellation is a fixed-resolution structural approximation: exact
+/// trimmed-curve evaluation is deferred.
 fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<planar::Pt> {
     let mut points = Vec::new();
     if let Some(loop_) = topo.loop_(id) {
@@ -786,14 +788,18 @@ fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<plana
             let Some(edge) = topo.edge(c.edge) else {
                 continue;
             };
-            match tessellate_edge(edge, c.forward, plane) {
-                Some(sampled) => points.extend(sampled),
-                None => {
-                    let vertex = if c.forward { edge.start } else { edge.end };
-                    if let Some(v) = topo.vertex(vertex) {
-                        points.push(planar::project(plane, v.point));
-                    }
-                }
+            // The junction this co-edge starts at. Emitting it here — and
+            // never the end junction, which is the next co-edge's start —
+            // keeps every junction exactly once per loop: a duplicated
+            // junction would create a zero-length chord, and the segments
+            // around it would compare as touching non-adjacent edges.
+            let junction = if c.forward { edge.start } else { edge.end };
+            let Some(vertex) = topo.vertex(junction) else {
+                continue;
+            };
+            points.push(planar::project(plane, vertex.point));
+            if let Some(interior) = tessellate_edge(edge, c.forward, plane) {
+                points.extend(interior);
             }
         }
     }
@@ -804,12 +810,16 @@ fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<plana
 /// for the structural checks; see [`loop_points`].
 const TESSELLATION_SEGMENTS: usize = 32;
 
-/// The edge's curve tessellated into chord points on the plane, in traversal
-/// order, or `None` when the edge is not a curved type, is degenerate (a
-/// pole's curve is a stand-in), its parameter range is unbounded, or
-/// evaluation fails — the caller then falls back to the junction vertex.
-/// Periodic curves sample `TESSELLATION_SEGMENTS` distinct points (the curve
-/// closes on itself); bounded arcs sample both ends.
+/// The edge's curve tessellated into interior chord points on the plane, in
+/// traversal order, excluding both junctions: the caller emits each junction
+/// once from the topology vertex. Returns `None` when the edge is not a
+/// curved type, is degenerate (a pole's curve is a stand-in), its parameter
+/// range is unbounded, or evaluation fails — the caller then contributes
+/// only the junction vertex. Bounded and periodic curves sample the same
+/// interior parameter fractions (`TESSELLATION_SEGMENTS - 1` points); for a
+/// bounded edge the chords run junction → first interior → … → last interior
+/// → the next co-edge's junction, and for a periodic edge the closing chord
+/// runs from the last interior sample back to the start junction.
 fn tessellate_edge(
     edge: &crate::entities::Edge,
     forward: bool,
@@ -831,14 +841,8 @@ fn tessellate_edge(
         return None;
     }
     let span = range.end - range.start;
-    let periodic = edge.curve.is_periodic();
-    let count = if periodic {
-        TESSELLATION_SEGMENTS
-    } else {
-        TESSELLATION_SEGMENTS + 1
-    };
-    let mut sampled = Vec::with_capacity(count);
-    for i in 0..count {
+    let mut sampled = Vec::with_capacity(TESSELLATION_SEGMENTS);
+    for i in 1..TESSELLATION_SEGMENTS {
         let t = range.start + span * (i as f64) / (TESSELLATION_SEGMENTS as f64);
         let Ok(point) = edge.curve.point_at(t) else {
             return None;
