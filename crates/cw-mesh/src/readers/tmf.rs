@@ -1,0 +1,644 @@
+//! The 3MF reader (§7.1 step 8).
+//!
+//! Settled native behavior reproduced:
+//!
+//! - the file is read with a zip reader and a model reader (a read failure
+//!   raises a Lib3MF exception, so the import fails — code 2 here);
+//! - the **build items** are walked in document order; each item contributes
+//!   its results in iterator order (how the per-item results become the
+//!   returned bodies and their order was not traced: UNCERTAIN-83);
+//! - for a mesh object the reader takes the item's transform, the mesh, and
+//!   the model's **unit**, and turns the unit into a scale to cm (settled
+//!   table below);
+//! - a mesh object with **no triangles adds nothing**;
+//! - a components object is expanded through a recursive helper that carries
+//!   the accumulated transform; at each mesh leaf the same unit scale is
+//!   applied (forward mode);
+//! - the `units` argument of `MeshBodies.add` is **not used** on this path.
+//!
+//! Unit table (settled, 0x1800_e8090): unit 0 (micrometre) ×0.1 mm, 1
+//! (millimetre) ×1 mm, 2 (centimetre) ×10 mm, 3 (inch) ×25.4 mm, 4 (foot)
+//! ×304.8 mm, 5 (metre) ×1000 mm, each then multiplied by 0.1 to give cm.
+//! The 0.1, 25.4 and 304.8 constants (and the final 0.1 factor) are
+//! single-precision values widened to double (1, 10 and 1000 are exact), so
+//! even millimetre files are scaled by 0.10000000149011612 rather than exactly
+//! 0.1. **The micrometre entry is 0.1 mm, not 0.001 mm**, so micrometre files
+//! come in 100 times too large [N; confirm with a fixture].
+//!
+//! Open (UNCERTAIN-83): the order in which the leaf transform, the accumulated
+//! component transform and the unit scale are composed, repeated instances of
+//! one resource, and partial failure of a multi-body import.
+
+use cw_zip::ZipArchive;
+use xml::attribute::OwnedAttribute;
+use xml::reader::{EventReader, XmlEvent};
+
+use crate::MeshError;
+use crate::body::MeshBody;
+use crate::mesh_data::{PolygonFace, PolygonMesh};
+
+/// The settled unit table (§7.1 step 8): millimetres per file unit, stored as
+/// single-precision values in the native table (widened to double when used).
+///
+/// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — the
+/// native value — so micrometre files come in 100 times too large [N; confirm
+/// with a fixture].
+const UNIT_MM: [f32; 6] = [0.1, 1.0, 10.0, 25.4, 304.8, 1000.0];
+
+/// The final ×0.1 factor (mm → cm), single-precision widened to double:
+/// 0.10000000149011612.
+const MM_TO_CM: f64 = 0.1f32 as f64;
+
+/// The 3MF core namespace (elements are matched by local name; the settled
+/// native reader does not namespace-check either).
+const MODEL_PART: &str = "3D/3dmodel.model";
+
+/// One parsed `<object>` resource.
+#[derive(Clone)]
+struct ObjectResource {
+    id: u32,
+    is_component: bool,
+    name: Option<String>,
+    /// Triangle connectivity for a mesh object (`(v1, v2, v3)`), or `None` for
+    /// a components object.
+    triangles: Option<Vec<[u32; 3]>>,
+    /// Vertex positions for a mesh object, in file units.
+    vertices: Vec<[f64; 3]>,
+    /// `(objectid, transform)` pairs for a components object, in document
+    /// order.
+    components: Vec<(u32, Option<String>)>,
+}
+
+/// One parsed `<item>` build entry: the referenced object id and its transform.
+struct BuildItem {
+    object_id: u32,
+    transform: Option<String>,
+}
+
+/// Reads 3MF bytes into one [`MeshBody`] per built leaf (§7.1 step 8). The
+/// `units` argument of `MeshBodies.add` is not used on this path.
+///
+/// # Errors
+/// Code 2 for any failure: an unreadable zip, a missing or malformed model
+/// part, or invalid XML (the settled error texts are UNCERTAIN-01).
+pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
+    // The file is read with a Lib3MF model and reader; a read failure raises a
+    // Lib3MF exception, so the import fails.
+    let archive = ZipArchive::new(bytes)
+        .map_err(|e| MeshError::internal(format!("3mf: cannot open package: {e}")))?;
+    let model = find_model_part(&archive)?;
+    let data = archive
+        .read(model)
+        .map_err(|e| MeshError::internal(format!("3mf: cannot read model part: {e}")))?;
+    let text = std::str::from_utf8(&data)
+        .map_err(|e| MeshError::internal(format!("3mf: model part is not UTF-8: {e}")))?;
+
+    let doc = parse_model(text)?;
+
+    // Walk the build items with the build-item iterator; each item contributes
+    // its results in iterator order (document order; UNCERTAIN-83).
+    let unit_mm = f64::from(UNIT_MM[doc.unit]);
+    let cm_per_unit = unit_mm * MM_TO_CM;
+    let mut bodies = Vec::new();
+    for item in &doc.build {
+        let Some(object) = doc.object(item.object_id) else {
+            // An item referencing a missing object: malformed file; the settled
+            // behaviour is UNCERTAIN (UNCERTAIN-83), so it contributes nothing.
+            continue;
+        };
+        let item_transform = item
+            .transform
+            .as_deref()
+            .and_then(parse_transform)
+            .unwrap_or_else(cw_math::Matrix4::default);
+        emit_leaves(
+            object,
+            &item_transform,
+            cm_per_unit,
+            &doc.objects,
+            &mut bodies,
+            0,
+        );
+    }
+    Ok(bodies)
+}
+
+/// Finds the model part: the conventional `3D/3dmodel.model`, else the first
+/// entry whose name ends in `.model`.
+fn find_model_part<'a>(archive: &'a ZipArchive<'a>) -> Result<&'a cw_zip::Entry<'a>, MeshError> {
+    if let Some(entry) = archive.by_name(MODEL_PART) {
+        return Ok(entry);
+    }
+    archive
+        .entries()
+        .iter()
+        .find(|e| e.name().is_some_and(|n| n.ends_with(".model")))
+        .ok_or_else(|| MeshError::internal("3mf: package contains no model part"))
+}
+
+/// The parsed model: unit ordinal, resources by id, build items.
+struct ParsedModel {
+    unit: usize,
+    objects: Vec<Option<ObjectResource>>,
+    build: Vec<BuildItem>,
+}
+
+impl ParsedModel {
+    fn object(&self, id: u32) -> Option<&ObjectResource> {
+        self.objects.get(id as usize).and_then(|o| o.as_ref())
+    }
+}
+
+/// Parses the model XML: `<model unit>` → unit ordinal, `<resources>` →
+/// objects by id, `<build>` → items in document order.
+fn parse_model(text: &str) -> Result<ParsedModel, MeshError> {
+    let mut unit = "millimeter".to_string(); // the 3MF spec default.
+    let mut objects: Vec<Option<ObjectResource>> = Vec::new();
+    let mut build: Vec<BuildItem> = Vec::new();
+
+    let mut current: Option<ObjectResource> = None;
+    let mut in_mesh = false;
+    let mut in_components = false;
+    let mut mesh_vertices: Vec<[f64; 3]> = Vec::new();
+    let mut mesh_triangles: Vec<[u32; 3]> = Vec::new();
+    let mut components: Vec<(u32, Option<String>)> = Vec::new();
+
+    let parser = EventReader::from_str(text);
+    for event in parser {
+        match event {
+            Ok(XmlEvent::StartElement {
+                name, attributes, ..
+            }) => match name.local_name.as_str() {
+                "model" => {
+                    for attr in &attributes {
+                        if attr.name.local_name == "unit" {
+                            unit = attr.value.clone();
+                        }
+                    }
+                }
+                "object" => {
+                    let id = attributes
+                        .iter()
+                        .find(|a| a.name.local_name == "id")
+                        .and_then(|a| a.value.parse::<u32>().ok());
+                    let obj_type = attributes
+                        .iter()
+                        .find(|a| a.name.local_name == "type")
+                        .map(|a| a.value.as_str());
+                    let obj_name = attributes
+                        .iter()
+                        .find(|a| a.name.local_name == "name")
+                        .map(|a| a.value.clone());
+                    current = Some(ObjectResource {
+                        id: id.unwrap_or(0),
+                        is_component: obj_type == Some("component") || obj_type.is_none(),
+                        name: obj_name,
+                        triangles: None,
+                        vertices: Vec::new(),
+                        components: Vec::new(),
+                    });
+                    mesh_vertices.clear();
+                    mesh_triangles.clear();
+                    components.clear();
+                    in_mesh = false;
+                    in_components = false;
+                }
+                "mesh" if current.is_some() => in_mesh = true,
+                "components" if current.is_some() => in_components = true,
+                "vertex" if in_mesh => {
+                    let x = attr_f64(&attributes, "x");
+                    let y = attr_f64(&attributes, "y");
+                    let z = attr_f64(&attributes, "z");
+                    mesh_vertices.push([x, y, z]);
+                }
+                "triangle" if in_mesh => {
+                    let v1 = attr_u32(&attributes, "v1");
+                    let v2 = attr_u32(&attributes, "v2");
+                    let v3 = attr_u32(&attributes, "v3");
+                    if let (Some(a), Some(b), Some(c)) = (v1, v2, v3) {
+                        mesh_triangles.push([a, b, c]);
+                    }
+                }
+                "component" if in_components => {
+                    let objectid = attributes
+                        .iter()
+                        .find(|a| a.name.local_name == "objectid")
+                        .and_then(|a| a.value.parse::<u32>().ok());
+                    if let Some(id) = objectid {
+                        let transform = attributes
+                            .iter()
+                            .find(|a| a.name.local_name == "transform")
+                            .map(|a| a.value.clone());
+                        components.push((id, transform));
+                    }
+                }
+                "item" => {
+                    let objectid = attributes
+                        .iter()
+                        .find(|a| a.name.local_name == "objectid")
+                        .and_then(|a| a.value.parse::<u32>().ok());
+                    if let Some(id) = objectid {
+                        let transform = attributes
+                            .iter()
+                            .find(|a| a.name.local_name == "transform")
+                            .map(|a| a.value.clone());
+                        build.push(BuildItem {
+                            object_id: id,
+                            transform,
+                        });
+                    }
+                }
+                _ => {}
+            },
+            Ok(XmlEvent::EndElement { name, .. }) => match name.local_name.as_str() {
+                "object" => {
+                    if let Some(mut object) = current.take() {
+                        if object.is_component {
+                            object.components = std::mem::take(&mut components);
+                        } else {
+                            object.vertices = std::mem::take(&mut mesh_vertices);
+                            object.triangles = Some(std::mem::take(&mut mesh_triangles));
+                        }
+                        let id = object.id as usize;
+                        if objects.len() <= id {
+                            objects.resize(id + 1, None);
+                        }
+                        objects[id] = Some(object);
+                    }
+                }
+                "mesh" => in_mesh = false,
+                "components" => in_components = false,
+                _ => {}
+            },
+            Err(e) => {
+                return Err(MeshError::internal(format!("3mf: invalid model XML: {e}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(ParsedModel {
+        unit: unit_ordinal(&unit),
+        objects,
+        build,
+    })
+}
+
+/// The model `unit` attribute → settled ordinal (spec enumeration order:
+/// micron, millimeter, centimeter, inch, foot, meter). An unrecognised value
+/// falls back to the spec default (millimetre); the settled native behaviour
+/// for malformed unit values is UNCERTAIN.
+fn unit_ordinal(name: &str) -> usize {
+    match name {
+        "micron" => 0,
+        "millimeter" => 1,
+        "centimeter" => 2,
+        "inch" => 3,
+        "foot" => 4,
+        "meter" => 5,
+        _ => 1,
+    }
+}
+
+/// A 3MF `transform` attribute: twelve numbers, a 4×3 affine matrix in
+/// row-vector order; the last three are the translation.
+fn parse_transform(text: &str) -> Option<cw_math::Matrix4> {
+    let v: Vec<f64> = text
+        .split_whitespace()
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    if v.len() < 12 {
+        return None;
+    }
+    // Row-vector order: x' = x·m0 + y·m3 + z·m6 + m9 (and similarly for y, z).
+    // Stored as the usual column-vector Matrix4.
+    Some(cw_math::Matrix4::from_rows([
+        [v[0], v[3], v[6], v[9]],
+        [v[1], v[4], v[7], v[10]],
+        [v[2], v[5], v[8], v[11]],
+        [0.0, 0.0, 0.0, 1.0],
+    ]))
+}
+
+/// Composes two transforms: `parent` after `local` (the local transform applies
+/// first, then the parent places the result). The settled composition order is
+/// UNCERTAIN-83; this is the natural hierarchical order.
+fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matrix4 {
+    let mut out = cw_math::Matrix4::IDENTITY;
+    for r in 0..4 {
+        for c in 0..4 {
+            let mut sum = 0.0;
+            for k in 0..4 {
+                sum += parent.m[r][k] * local.m[k][c];
+            }
+            out.m[r][c] = sum;
+        }
+    }
+    out
+}
+
+/// Emits one body per mesh leaf reached from `object` under `accumulated`.
+///
+/// A mesh object with no triangles adds nothing. A components object is
+/// expanded through the recursive helper carrying the accumulated transform
+/// (the settled per-item routine); at each mesh leaf the same unit scale is
+/// applied. The `depth` guard breaks cyclic component references (malformed
+/// files; the settled behaviour is UNCERTAIN).
+fn emit_leaves(
+    object: &ObjectResource,
+    accumulated: &cw_math::Matrix4,
+    cm_per_unit: f64,
+    objects: &[Option<ObjectResource>],
+    bodies: &mut Vec<MeshBody>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return; // cyclic reference guard (malformed file, UNCERTAIN).
+    }
+    if object.is_component {
+        for (child_id, transform) in &object.components {
+            let Some(child) = objects.get(*child_id as usize).and_then(|o| o.as_ref()) else {
+                continue; // missing reference: contributes nothing (UNCERTAIN-83).
+            };
+            let local = transform
+                .as_deref()
+                .and_then(parse_transform)
+                .unwrap_or_else(cw_math::Matrix4::default);
+            let next = compose(accumulated, &local);
+            emit_leaves(child, &next, cm_per_unit, objects, bodies, depth + 1);
+        }
+        return;
+    }
+    // A mesh leaf: a mesh object with no triangles adds nothing.
+    let triangles = object.triangles.as_deref().unwrap_or(&[]);
+    if triangles.is_empty() {
+        return;
+    }
+    let mut mesh = PolygonMesh::new();
+    for vertex in &object.vertices {
+        let [x, y, z, _] = apply_matrix(accumulated, vertex);
+        mesh.add_node([
+            (x * cm_per_unit) as f32,
+            (y * cm_per_unit) as f32,
+            (z * cm_per_unit) as f32,
+        ]);
+    }
+    for [a, b, c] in triangles {
+        mesh.add_face(PolygonFace::Triangle([*a as i32, *b as i32, *c as i32]));
+    }
+    let mut body = MeshBody::new(
+        object
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "MeshBody".to_string()),
+    );
+    *body.mesh_mut() = mesh;
+    bodies.push(body);
+}
+
+/// Applies a Matrix4 to a point (column-vector convention).
+fn apply_matrix(m: &cw_math::Matrix4, p: &[f64; 3]) -> [f64; 4] {
+    let mut out = [0.0; 4];
+    for r in 0..3 {
+        out[r] = m.m[r][0] * p[0] + m.m[r][1] * p[1] + m.m[r][2] * p[2] + m.m[r][3];
+    }
+    out[3] = 1.0;
+    out
+}
+
+fn attr_f64(attributes: &[OwnedAttribute], name: &str) -> f64 {
+    attributes
+        .iter()
+        .find(|a| a.name.local_name == name)
+        .and_then(|a| a.value.parse().ok())
+        .unwrap_or(0.0)
+}
+
+fn attr_u32(attributes: &[OwnedAttribute], name: &str) -> Option<u32> {
+    attributes
+        .iter()
+        .find(|a| a.name.local_name == name)
+        .and_then(|a| a.value.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a minimal 3MF package zip in memory (stored, no compression).
+    fn make_3mf(model_xml: &str) -> Vec<u8> {
+        // A minimal zip writer for tests: one stored entry.
+        let name = MODEL_PART.as_bytes();
+        let data = model_xml.as_bytes();
+        let mut out = Vec::new();
+        let name_offset = out.len() as u32;
+        // Local file header.
+        out.extend_from_slice(&0x04034b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0x2134u16.to_le_bytes()); // date (2024-ish)
+        out.extend_from_slice(&crc32(data).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        // Central directory.
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&0x02014b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x2134u16.to_le_bytes());
+        out.extend_from_slice(&crc32(data).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&name_offset.to_le_bytes());
+        out.extend_from_slice(name);
+        // End of central directory.
+        let cd_size = (out.len() - cd_offset as usize) as u32;
+        out.extend_from_slice(&0x06054b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    const SIMPLE_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model" name="cube">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="1" y="0" z="0"/>
+          <vertex x="0" y="1" z="0"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1"/>
+  </build>
+</model>"#;
+
+    /// §7.1 step 8: a simple millimetre model produces one body; coordinates
+    /// are scaled by 0.10000000149011612 (f32 0.1 widened) into cm.
+    #[test]
+    fn simple_model_one_body() {
+        let bytes = make_3mf(SIMPLE_MODEL);
+        let bodies = read(&bytes).expect("read");
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].name(), "cube");
+        let nodes = bodies[0].mesh().node_coordinates_as_double();
+        assert_eq!(nodes.len(), 3);
+        // 1 mm × 0.10000000149011612 = 0.10000000149011612 cm.
+        assert!((nodes[1][0] - f64::from(0.1f32)).abs() < 1e-9);
+        assert_eq!(bodies[0].mesh().triangle_count(), 1);
+    }
+
+    /// §7.1 step 8: a mesh object with no triangles adds nothing.
+    #[test]
+    fn empty_mesh_adds_nothing() {
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh><vertices/><triangles/></mesh>
+    </object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>"#;
+        let bodies = read(&make_3mf(model)).expect("read");
+        assert!(bodies.is_empty());
+    }
+
+    /// §7.1 step 8: components objects are expanded recursively, carrying the
+    /// accumulated transform.
+    #[test]
+    fn components_expanded() {
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="1" y="0" z="0"/>
+          <vertex x="0" y="1" z="0"/>
+        </vertices>
+        <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+      </mesh>
+    </object>
+    <object id="2" type="component">
+      <components>
+        <component objectid="1" transform="1 0 0 0 0 1 0 0 0 0 1 5"/>
+      </components>
+    </object>
+  </resources>
+  <build><item objectid="2"/></build>
+</model>"#;
+        let bodies = read(&make_3mf(model)).expect("read");
+        assert_eq!(bodies.len(), 1);
+        // The translation (0, 0, 5) mm survives: z = 5 × 0.1 cm = 0.5 cm.
+        let nodes = bodies[0].mesh().node_coordinates_as_double();
+        assert!((nodes[0][2] - 0.5).abs() < 1e-6);
+    }
+
+    /// §7.1 step 8: the micrometre entry is 0.1 mm, not 0.001 mm — micrometre
+    /// files come in 100 times too large [N; confirm with a fixture].
+    #[test]
+    fn micron_quirk_100x_too_large() {
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="micron" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="1000" y="0" z="0"/>
+          <vertex x="0" y="1000" z="0"/>
+        </vertices>
+        <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>"#;
+        let bodies = read(&make_3mf(model)).expect("read");
+        let nodes = bodies[0].mesh().node_coordinates_as_double();
+        // 1000 µm should be 0.1 cm; the native table gives 1000 × 0.1 mm × 0.1
+        // = 10 cm — 100 times too large.
+        assert!((nodes[1][0] - 10.0).abs() < 1e-6);
+    }
+
+    /// §7.1 step 8: build items are walked in document order.
+    #[test]
+    fn document_order() {
+        let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model" name="first">
+      <mesh>
+        <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+        <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+      </mesh>
+    </object>
+    <object id="2" type="model" name="second">
+      <mesh>
+        <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>
+        <triangles><triangle v1="0" v2="1" v3="2"/></triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="2"/>
+    <item objectid="1"/>
+  </build>
+</model>"#;
+        let bodies = read(&make_3mf(model)).expect("read");
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0].name(), "second");
+        assert_eq!(bodies[1].name(), "first");
+    }
+
+    /// A non-zip file fails to import (code 2).
+    #[test]
+    fn not_a_zip_is_code_2() {
+        let err = read(b"not a zip").expect_err("not a zip");
+        assert_eq!(err.code(), cw_geom::ErrorCode::InternalValidationError);
+    }
+}
