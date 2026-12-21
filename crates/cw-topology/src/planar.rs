@@ -81,9 +81,19 @@ pub fn point_in_polygon(p: Pt, polygon: &[Pt]) -> bool {
 /// collinear overlap.
 #[must_use]
 pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    /// Three-way orientation: `1` right, `-1` left, `0` collinear. An exact
+    /// zero cross-product must report zero (`f64::signum` maps `+0.0` to `1`
+    /// and `-0.0` to `-1`, which would hide the collinear cases from the
+    /// fallback branches below).
     fn orient(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> i32 {
         let v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        v.signum() as i32
+        if v > 0.0 {
+            1
+        } else if v < 0.0 {
+            -1
+        } else {
+            0
+        }
     }
     fn between(a: f64, b: f64, c: f64) -> bool {
         a.min(b) <= c && c <= a.max(b)
@@ -146,4 +156,32 @@ pub fn polygons_intersect(a: &[Pt], b: &[Pt]) -> bool {
         }
     }
     a.iter().any(|&p| point_in_polygon(p, b)) || b.iter().any(|&p| point_in_polygon(p, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segments_intersect;
+
+    /// Exact zero cross-products: the collinear fallback must run. With
+    /// `f64::signum` (`+0.0` -> `1`, `-0.0` -> `-1`) these all reported
+    /// nonzero and the overlap was missed.
+    #[test]
+    fn collinear_overlap_is_detected() {
+        assert!(segments_intersect((0.0, 0.0), (2.0, 0.0), (1.0, 0.0), (3.0, 0.0)));
+        // Collinear and disjoint: no intersection.
+        assert!(!segments_intersect((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)));
+    }
+
+    /// An endpoint touching the interior of the other segment.
+    #[test]
+    fn endpoint_touching_interior_is_detected() {
+        assert!(segments_intersect((0.0, 0.0), (4.0, 0.0), (2.0, 1.0), (2.0, 0.0)));
+    }
+
+    /// Proper crossings and disjoint segments keep their answers.
+    #[test]
+    fn proper_crossing_and_disjoint() {
+        assert!(segments_intersect((0.0, 0.0), (2.0, 2.0), (0.0, 2.0), (2.0, 0.0)));
+        assert!(!segments_intersect((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 1.0)));
+    }
 }
