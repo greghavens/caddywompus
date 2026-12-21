@@ -434,9 +434,33 @@ impl VCSInterface {
     /// disturbance tolerance 0.0002 and restore on. The slot's own return is true without
     /// checking solve status; the wrapper returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
+        // The assembly-side wrapper's verified arguments (F9).
+        self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
+    }
+
+    /// Carries the verified replay inputs through both entries (F9: the bridge used to
+    /// hardcode them with no way to carry the verified inputs). The slot's own return is
+    /// true without checking solve status; false only when the system is null.
+    #[allow(clippy::too_many_arguments)]
+    pub fn min_movement_solve_with(
+        &mut self,
+        new_cons: &[usize],
+        excluded_bodies: &[usize],
+        check_redundancy: bool,
+        disturbed_cons: &[usize],
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> bool {
         match self.system.as_mut() {
             None => false,
-            Some(s) => s.min_movement_solve(0.0002, true),
+            Some(s) => s.min_movement_solve_with(
+                new_cons,
+                excluded_bodies,
+                check_redundancy,
+                disturbed_cons,
+                disturbance_tolerance,
+                restore,
+            ),
         }
     }
 

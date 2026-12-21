@@ -499,20 +499,114 @@ impl VcssSystem {
     /// back to its pre-solve pose. The return value is always `true` — solve status is not
     /// checked (verified from the replay function).
     pub fn min_movement_solve(&mut self, disturbance_tolerance: f64, restore: bool) -> bool {
-        self.journal("minMovementSolve");
+        self.min_movement_solve_with(&[], &[], true, &[], disturbance_tolerance, restore)
+    }
+
+    /// The replay entry carrying all six verified inputs (F9): new constraint handles
+    /// (one or two), excluded bodies, the redundancy check flag, the disturbed constraint
+    /// handles, the disturbance tolerance and the restore flag. The begin journal record
+    /// writes all six; the internal effect of the handle/body lists beyond the disturbance
+    /// band is unverified (U-SOL-4).
+    #[allow(clippy::too_many_arguments)]
+    pub fn min_movement_solve_with(
+        &mut self,
+        new_cons: &[usize],
+        excluded_bodies: &[usize],
+        check_redundancy: bool,
+        disturbed_cons: &[usize],
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> bool {
+        self.min_movement_replay(
+            "minMovementSolve",
+            new_cons,
+            excluded_bodies,
+            check_redundancy,
+            disturbed_cons,
+            disturbance_tolerance,
+            restore,
+        )
+    }
+
+    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape, the
+    /// difference is which constraint set the redundancy check covers (UNCERTAIN U-SOL-4:
+    /// internal). The verified assembly-side wrapper passes restore on; the pinned
+    /// signature keeps that default.
+    pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
+        self.min_movement_solve_for_equal_cons_with(&[], &[], true, &[], disturbance_tolerance, true)
+    }
+
+    /// The equal-constraint replay entry carrying all six verified inputs (F9).
+    #[allow(clippy::too_many_arguments)]
+    pub fn min_movement_solve_for_equal_cons_with(
+        &mut self,
+        new_cons: &[usize],
+        excluded_bodies: &[usize],
+        check_redundancy: bool,
+        disturbed_cons: &[usize],
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> bool {
+        self.min_movement_replay(
+            "minMovementSolveForEqualCons",
+            new_cons,
+            excluded_bodies,
+            check_redundancy,
+            disturbed_cons,
+            disturbance_tolerance,
+            restore,
+        )
+    }
+
+    /// Shared replay body: journals the six-input begin record, runs the Newton solve,
+    /// applies the disturbance band (satisfaction-preserving, F9) or the restore, and
+    /// tracks the changes from the committed pose.
+    #[allow(clippy::too_many_arguments)]
+    fn min_movement_replay(
+        &mut self,
+        entry: &str,
+        new_cons: &[usize],
+        excluded_bodies: &[usize],
+        check_redundancy: bool,
+        disturbed_cons: &[usize],
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> bool {
+        // F8/F9: the begin record carries all six verified inputs.
+        self.journal(format!(
+            "{entry}(newConH={}, excludedBodies={}, checkRedundancy={check_redundancy}, disturbedConH={}, disturbTol={disturbance_tolerance}, needRestore={restore})",
+            fmt_id_list(new_cons),
+            fmt_id_list(excluded_bodies),
+            fmt_id_list(disturbed_cons),
+        ));
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
         match self.newton_solve() {
             Ok(_) => {
-                // Disturbance band: snap back bodies that moved less than the tolerance.
+                // Snapshot the Newton result before applying the band.
+                let solved: Vec<(f64, f64, f64)> =
+                    self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
+                // Disturbance band: snap back bodies that moved less than the tolerance
+                // (excluded bodies are left alone).
                 for (i, b) in self.bodies.iter_mut().enumerate() {
                     let (x0, y0, a0) = before[i];
                     let moved = (b.x - x0).hypot(b.y - y0) + (b.angle - a0).abs();
-                    if moved < disturbance_tolerance {
+                    if moved < disturbance_tolerance && !excluded_bodies.contains(&i) {
                         b.x = x0;
                         b.y = y0;
                         b.angle = a0;
+                    }
+                }
+                // F9: the band must not undo a successful correction — if the snapped
+                // pose reintroduces a violation, discard the band and keep the Newton
+                // result.
+                if !self.pose_satisfies_active_set() {
+                    for (i, b) in self.bodies.iter_mut().enumerate() {
+                        let (x, y, a) = solved[i];
+                        b.x = x;
+                        b.y = y;
+                        b.angle = a;
                     }
                 }
             }
@@ -526,15 +620,30 @@ impl VcssSystem {
             }
             Err(_) => {}
         }
+        // F9: report the changes from the committed pose (the old path skipped change
+        // tracking entirely).
+        self.track_changes(&before);
         true
     }
 
-    /// `minMovementSolveForEqualCons`: the equal-constraint variant — same replay shape, the
-    /// difference is which constraint set the redundancy check covers (UNCERTAIN U-SOL-4:
-    /// internal).
-    pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
-        self.journal("minMovementSolveForEqualCons");
-        self.min_movement_solve(disturbance_tolerance, true)
+    /// Whether the active constraint set is satisfied at the current pose: angular rows
+    /// against `angTol`, the rest against `linTol` (the split the solver uses).
+    fn pose_satisfies_active_set(&self) -> bool {
+        let cons = self.active_constraints();
+        let rows: usize = cons.iter().map(Constraint2D::rows).sum();
+        let mut residual = vec![0.0f64; rows];
+        self.eval_residuals(&cons, &mut residual);
+        let mut row_tols = Vec::with_capacity(rows);
+        for c in &cons {
+            for row in 0..c.rows() {
+                row_tols.push(if c.row_is_angular(row) {
+                    self.tol.ang_tol()
+                } else {
+                    self.tol.lin_tol()
+                });
+            }
+        }
+        rows_met(&residual, &row_tols)
     }
 
     /// Newton iteration. `subset` restricts the constraint set (light/1-body solves); an
@@ -1564,6 +1673,19 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
             *line2_body = f(*line2_body);
         }
         _ => {}
+    }
+}
+
+/// Journal-record rendering of an id list: `none` when empty, otherwise the comma-joined
+/// ids (F8/F9 min-movement begin record).
+fn fmt_id_list(ids: &[usize]) -> String {
+    if ids.is_empty() {
+        "none".to_string()
+    } else {
+        ids.iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 
