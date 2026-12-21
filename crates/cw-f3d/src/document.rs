@@ -12,7 +12,7 @@ use cw_zip::{
     DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order, method_for_size,
 };
 
-use crate::blob::{BODY_PREFIX, BlobKind, BlobName, PROTEIN_PREFIX, parse_body};
+use crate::blob::{BODY_PREFIX, BlobKind, BlobName, PROTEIN_PREFIX, PERSIST_MEMBERS_PHYSMAT, parse_body};
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
@@ -1376,9 +1376,11 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         let names: HashSet<&str> = blobs.iter().map(|b| b.file_name).collect();
         for b in &blobs {
             let n = references.get(b.file_name).copied().unwrap_or(0);
-            // The physical-material member is referenced by no known document, so the
-            // reference rule does not apply to it.
-            if b.kind != BlobKind::Physmat && n != 1 {
+            // The physical-material member `PersistMembers.physmat` is referenced by no
+            // known document, so the reference rule does not apply to it; any other
+            // `.physmat` part is subject to the rule.
+            let exempt = b.kind == BlobKind::Physmat && b.file_name == PERSIST_MEMBERS_PHYSMAT;
+            if !exempt && n != 1 {
                 report(
                     DocumentRule::BlobReferences,
                     b.path,

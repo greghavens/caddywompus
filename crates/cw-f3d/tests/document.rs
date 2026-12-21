@@ -100,6 +100,38 @@ fn check_finds_unreferenced_and_dangling_blobs() {
 }
 
 #[test]
+fn physmat_reference_exemption_is_narrow() {
+    // The physical-material member `PersistMembers.physmat` — the only `.physmat` part of
+    // any known document — is exempt from the reference rule; any other `.physmat` part is
+    // subject to it.
+    let mut doc = document(&[BODY]);
+    doc.set_member(
+        &format!("{FOLDER}/ProteinAssets.BlobParts/PersistMembers.physmat"),
+        b"BMAP".to_vec(),
+    )
+    .unwrap();
+    let issues = doc.check();
+    assert!(
+        !issues
+            .iter()
+            .any(|i| i.rule == DocumentRule::BlobReferences),
+        "{issues:?}"
+    );
+    doc.set_member(
+        &format!("{FOLDER}/ProteinAssets.BlobParts/Other.physmat"),
+        b"BMAP".to_vec(),
+    )
+    .unwrap();
+    let issues = doc.check();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.rule == DocumentRule::BlobReferences && i.location.contains("Other.physmat")),
+        "{issues:?}"
+    );
+}
+
+#[test]
 fn check_finds_manifest_mismatches() {
     let mut doc = document(&[BODY]);
     doc.manifest_mut().unwrap().active_asset_id = "other".into();

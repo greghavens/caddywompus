@@ -22,6 +22,9 @@ pub const DESIGN_CONFIGURATION_FOLDER: &str = "DesignConfigurationTable.BlobPart
 pub const BODY_PREFIX: &str = "BREP";
 /// File-name prefix of material packages.
 pub const PROTEIN_PREFIX: &str = "ProteinAsset";
+/// File name of the physical-material member: the only `.physmat` part of any known
+/// document, and the only blob part no record references.
+pub const PERSIST_MEMBERS_PHYSMAT: &str = "PersistMembers.physmat";
 
 /// What a blob part holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,7 +35,7 @@ pub enum BlobKind {
     BodyHistory,
     /// A material package (`.protein`), itself a ZIP archive; kept as opaque bytes.
     Protein,
-    /// The physical-material member (`PersistMembers.physmat` of [`PROTEIN_FOLDER`]): the
+    /// The physical-material member ([`PERSIST_MEMBERS_PHYSMAT`] of [`PROTEIN_FOLDER`]): the
     /// magic `BMAP` and the material identities and names of the sub-asset. No known
     /// document references it by file name from a record.
     Physmat,
