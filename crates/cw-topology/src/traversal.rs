@@ -82,21 +82,38 @@ pub fn adjacent_faces(topo: &Topology, face: FaceId) -> Vec<FaceId> {
 }
 
 /// Every face reachable from `seed` by crossing edges (flood fill), including
-/// the seed, in breadth-first order.
+/// the seed, in breadth-first order. A dangling seed or a dangling neighbour
+/// fails closed: the flood fill simply does not reach them (the seed itself is
+/// only visited when it resolves to a real face), so traversal never panics on
+/// malformed parts.
 #[must_use]
 pub fn connected_faces(topo: &Topology, seed: FaceId) -> Vec<FaceId> {
     let mut seen = vec![false; topo.parts().faces.len()];
     let mut order = Vec::new();
+    // A dangling seed resolves to no face: fail closed with an empty result.
+    let Some(seed_slot) = face_slot(&seen, seed) else {
+        return order;
+    };
+    seen[seed_slot] = true;
     let mut queue = VecDeque::from([seed]);
-    seen[seed.index() as usize] = true;
     while let Some(face) = queue.pop_front() {
         order.push(face);
         for neighbor in adjacent_faces(topo, face) {
-            if !seen[neighbor.index() as usize] {
-                seen[neighbor.index() as usize] = true;
+            if let Some(slot) = face_slot(&seen, neighbor)
+                && !seen[slot]
+            {
+                seen[slot] = true;
                 queue.push_back(neighbor);
             }
         }
     }
     order
+}
+
+/// The `seen` slot of a face id, or `None` when the id dangles past the face
+/// arena.
+fn face_slot(seen: &[bool], id: FaceId) -> Option<usize> {
+    usize::try_from(id.index())
+        .ok()
+        .filter(|&index| index < seen.len())
 }
