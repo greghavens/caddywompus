@@ -7,7 +7,7 @@
 //!   (a dangling one is `INCONSISTENT_COEDGES`).
 //! - **Edges**: more than two co-edges is `NONMANIFOLD_EDGE`. Two co-edges in
 //!   the same loop are a seam: they must be opposed and the loop's face surface
-//!   must be periodic in U (`INCONSISTENT_COEDGES` / `INCONSISTENT_-
+//!   must be periodic in U or V (`INCONSISTENT_COEDGES` / `INCONSISTENT_-
 //!   ORIENTATION` otherwise). Two co-edges in different loops of a closed
 //!   shell must run in opposite directions (`INCONSISTENT_ORIENTATION`); an
 //!   open shell is two-sided, so the rule does not apply there. An edge
@@ -450,14 +450,22 @@ fn check_edge_pair(
         return;
     };
     if first.in_loop == second.in_loop {
-        // A seam: the two co-edges must be opposed, and the surface periodic.
+        // A seam: the two co-edges must be opposed, and the face's surface
+        // must be periodic — the seam runs along a periodic direction, which
+        // is U or V (a V seam on a V-periodic surface is as valid as a U
+        // seam). Which direction this seam runs, and whether the paired
+        // trims actually lie across it, needs the co-edges' UV trim data
+        // (deferred with the face-sense/trim model); until then the check
+        // requires periodicity in at least one direction.
         if first.forward == second.forward {
             problems.push(TopologyError::InconsistentOrientation { index: edge_index });
         }
         let periodic = topo
             .loop_(first.in_loop)
             .and_then(|l| topo.face(l.face))
-            .is_some_and(|face| face.surface.period_u().is_some());
+            .is_some_and(|face| {
+                face.surface.period_u().is_some() || face.surface.period_v().is_some()
+            });
         if !periodic {
             problems.push(TopologyError::InconsistentCoedges { index: edge_index });
         }

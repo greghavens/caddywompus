@@ -7,7 +7,7 @@
 mod common;
 
 use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
-use cw_geom::{Circle3D, Curve3D, Surface};
+use cw_geom::{Circle3D, Curve3D, Surface, Torus};
 use cw_topology::{EdgeId, Topology, TopologyError, validity};
 
 /// A cylindrical face with a seam, built through the constructors: the seam
@@ -230,6 +230,32 @@ fn closed_shell_with_pole_edge_stays_closed() {
         .add_edge(line(p3(0.0, 0.0, 1.0), p3(1.0, 0.0, 1.0)), pole, pole)
         .unwrap();
     topo.add_coedge(edge, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn seam_on_doubly_periodic_surface_is_valid() {
+    // A torus is periodic in U and V; a seam along either direction is a
+    // valid seam model (the check consults both periodic directions). The
+    // seam here is the tube circle at u = 0 (the cut in the y = 0 half-plane
+    // at x > 0): centre (2,0,0), normal (0,1,0), radius 0.5 — a closed curve
+    // lying on the surface, carried twice in opposite directions in one loop.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let torus = Torus::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 2.0, 0.5).unwrap();
+    let face = topo.add_face(Surface::Torus(torus), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    // the tube circle passes through (1.5,0,0) at parameter 0
+    let seam_v = topo.add_vertex(p3(1.5, 0.0, 0.0));
+    let seam_curve = Curve3D::Circle(
+        Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
+    );
+    let seam = topo.add_edge(seam_curve, seam_v, seam_v).unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    topo.add_coedge(seam, loop_id, false).unwrap();
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");
 }

@@ -37,11 +37,12 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    reject coincident line ends and zero radii, so no real curve exists for a zero-length
    edge; the model stores any curve. The outcome-code-37 vertex-versus-curve agreement
    check applies to every bounded edge (`validity::check_edge_curve`), but degenerate
-   edges are exempt — their curve is a stand-in with no trimmed geometry — and the check
-   only requires the owning surface to have singularities somewhere (sphere, cone), not
-   that each use sits at a singular point. Where: `entities::Edge::is_degenerate`,
-   `validity::check_degenerate`, `validity::check_edge_curve`. Test:
-   `degenerate_edge_curve_is_unchecked`.
+   edges are exempt — their curve is a stand-in with no trimmed geometry, so a stand-in
+   far from the vertex is accepted. Every use of a degenerate edge is separately checked
+   to sit on the singular locus of the owning face's surface
+   (`validity::check_degenerate`, `point_is_on_singular_locus`). Where:
+   `entities::Edge::is_degenerate`, `validity::check_degenerate`,
+   `validity::check_edge_curve`. Test: `degenerate_edge_curve_is_unchecked`.
 
 ## Orientation and ownership
 
@@ -62,3 +63,13 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
    holding an ordered co-edge list and `CoEdge.owner: Loop(LoopId) | Wire(WireId)`, with
    unused-edge validation against both ownership paths. Where: `entities::CoEdge`,
    `entities::Loop`, `validity::check_references`. Test: `wire_edges_have_no_owner`.
+## Seams
+
+8. **The seam check consults periodicity and direction only** (review finding 13): a
+   seam is the opposed pair in one loop; the rule requires the face's surface to be
+   periodic in U or V and the pair to be opposed. Which periodic direction the seam runs
+   along, and whether the paired trims actually lie across the seam, need the co-edges'
+   UV trim data — deferred with item 6 — so an opposed pair passes even when the seam
+   edge is not a seam of the surface at all. Compare with Fusion's seam validation,
+   which checks the relevant periodic direction and the two UV uses. Where:
+   `validity::check_edge_pair`. Test: `seam_edge_off_the_surface_is_accepted`.

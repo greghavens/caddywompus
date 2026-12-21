@@ -326,3 +326,35 @@ fn wire_edges_have_no_owner() {
         "{problems:?}"
     );
 }
+
+/// Review finding 13: the seam rule requires periodicity (U or V) and an
+/// opposed pair, but cannot check that the seam edge lies across the
+/// periodic direction — that needs the co-edges' UV trim data (item 6).
+/// This crate accepts an opposed pair even when the edge is nowhere near
+/// the surface; compare with Fusion's seam validation.
+#[test]
+#[ignore = "UNCERTAIN: seam direction and trim straddling need UV trim data"]
+fn seam_edge_off_the_surface_is_accepted() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_sphere(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    // a radius-3 circle in the z = 0 plane: nowhere near the unit sphere,
+    // so it is not a seam of the surface at all. The opposed pair still
+    // passes: the check consults periodicity and direction only.
+    let seam_v = topo.add_vertex(p3(3.0, 0.0, 0.0));
+    let seam = topo
+        .add_edge(
+            Curve3D::Circle(Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 3.0)
+                .unwrap()),
+            seam_v,
+            seam_v,
+        )
+        .unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    topo.add_coedge(seam, loop_id, false).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
