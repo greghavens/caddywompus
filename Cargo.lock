@@ -1459,6 +1459,7 @@ dependencies = [
  "criterion",
  "cubecl",
  "cw-math",
+ "cw-nurbs",
  "libloading 0.9.1",
  "proptest",
  "rayon",

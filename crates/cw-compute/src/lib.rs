@@ -501,6 +501,73 @@ impl Compute {
             }
         }
     }
+
+    /// Batch NURBS knot-span lookup. `dst[i]` is the knot span of `params[i]` as an f64 (spans
+    /// are small integers, exactly representable); `n` is the control-point count.
+    pub fn find_spans(
+        target: Target,
+        degree: usize,
+        knots: &[f64],
+        n: usize,
+        params: &[f64],
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::find_spans(degree, knots, n, params, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::find_spans(&client, degree, knots, n, params, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
+
+    /// Batch NURBS basis functions and derivatives. `spans[i]` is the knot span of
+    /// `params[i]` (as produced by [`find_spans`](Self::find_spans)); element `i` writes
+    /// `(order + 1) * (degree + 1)` cells to `dst`, with
+    /// `dst[i * row + k * (degree + 1) + j]` the `k`-th derivative of basis function
+    /// `N[span - degree + j]` at `params[i]` (`row = (order + 1) * (degree + 1)`). Derivative
+    /// orders above `degree` are zero.
+    pub fn basis_derivatives(
+        target: Target,
+        degree: usize,
+        knots: &[f64],
+        spans: &[f64],
+        params: &[f64],
+        order: usize,
+        dst: &mut [f64],
+    ) -> Result<(), ComputeError> {
+        let selected = backend::select(target)?;
+        match selected.backend {
+            Backend::Cpu => {
+                cpu::basis_derivatives(degree, knots, spans, params, order, dst);
+                Ok(())
+            }
+            _ => {
+                #[cfg(any(feature = "cuda", feature = "wgpu"))]
+                {
+                    let client = client_of(&selected)?;
+                    gpu::basis_derivatives(&client, degree, knots, spans, params, order, dst)
+                }
+                #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
+                {
+                    let _ = selected;
+                    unreachable!("GPU backends are not compiled in")
+                }
+            }
+        }
+    }
 }
 
 /// The client a GPU selection carries, or an error when it does not (which cannot happen for a

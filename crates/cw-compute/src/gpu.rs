@@ -386,6 +386,158 @@ fn k_min_reduce(vals: &[f64], idx: &[f64], out_vals: &mut [f64], out_idx: &mut [
     }
 }
 
+/// Batch knot-span lookup, mirroring [`crate::cpu::find_spans`] (and the reference
+/// knot-span search it mirrors) cell for cell.
+#[cube(launch_unchecked)]
+fn k_find_spans(
+    knots: &[f64],
+    params: &[f64],
+    out: &mut [f64],
+    degree: usize,
+    ncp: usize,
+    n: usize,
+) {
+    let i = ABSOLUTE_POS;
+    if i < n {
+        let t = params[i];
+        let end = knots[ncp];
+        let mut s = 0usize;
+        if t >= end {
+            s = ncp - 1;
+            while s > degree && knots[s] >= end {
+                s -= 1;
+            }
+        } else {
+            let (mut lo, mut hi) = (degree, ncp);
+            if t < knots[lo] {
+                s = lo;
+            } else {
+                // Invariant: knots[lo] <= t < knots[hi].
+                while hi - lo > 1 {
+                    let mid = (lo + hi) / 2;
+                    if knots[mid] <= t {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                s = lo;
+            }
+        }
+        out[i] = s as f64;
+    }
+}
+
+/// Batch NURBS basis functions and derivatives, mirroring [`crate::cpu::basis_derivatives`]
+/// cell for cell (same dispatch: order 0 runs the flat basis recurrence, higher orders run
+/// algorithm A2.3). Stack buffers are sized for the maximum degree, which writes the same
+/// bits as the reference's per-degree tiers.
+#[cube(launch_unchecked)]
+fn k_basis_derivatives(
+    knots: &[f64],
+    spans: &[f64],
+    params: &[f64],
+    out: &mut [f64],
+    degree: usize,
+    order: usize,
+    row: usize,
+    n: usize,
+) {
+    // Sized for the maximum basis degree (crate::cpu::MAX_BASIS_DEGREE + 1); the size is a
+    // literal because the CubeCL frontend does not resolve in-body const items.
+    let i = ABSOLUTE_POS;
+    if i < n {
+        let span = spans[i] as usize;
+        let t = params[i];
+        let base = i * row;
+        let stride = degree + 1;
+        if order == 0 {
+            let mut left = [0.0f64; 26];
+            let mut right = [0.0f64; 26];
+            out[base] = 1.0;
+            for j in 1..=degree {
+                left[j] = t - knots[span + 1 - j];
+                right[j] = knots[span + j] - t;
+                let mut saved = 0.0;
+                for r in 0..j {
+                    let temp = out[base + r] / (right[r + 1] + left[j - r]);
+                    out[base + r] = saved + right[r + 1] * temp;
+                    saved = left[j - r] * temp;
+                }
+                out[base + j] = saved;
+            }
+        } else {
+            let p = degree;
+            let mut ndu = [[0.0f64; 26]; 26];
+            let mut left = [0.0f64; 26];
+            let mut right = [0.0f64; 26];
+            ndu[0][0] = 1.0;
+            for j in 1..=p {
+                left[j] = t - knots[span + 1 - j];
+                right[j] = knots[span + j] - t;
+                let mut saved = 0.0;
+                for r in 0..j {
+                    ndu[j][r] = right[r + 1] + left[j - r];
+                    let temp = ndu[r][j - 1] / ndu[j][r];
+                    ndu[r][j] = saved + right[r + 1] * temp;
+                    saved = left[j - r] * temp;
+                }
+                ndu[j][j] = saved;
+            }
+            for j in 0..=p {
+                out[base + j] = ndu[j][p];
+            }
+            let nn = p.min(order);
+            let mut a = [[0.0f64; 26]; 2];
+            for r in 0..=p {
+                let (mut s1, mut s2) = (0usize, 1usize);
+                a[0][0] = 1.0;
+                for k in 1..=nn {
+                    let mut d = 0.0;
+                    let rk = r as isize - k as isize;
+                    let pk = p - k;
+                    if r >= k {
+                        let rk = rk as usize;
+                        a[s2][0] = a[s1][0] / ndu[pk + 1][rk];
+                        d = a[s2][0] * ndu[rk][pk];
+                    }
+                    let j1: usize = if rk >= -1 { 1 } else { (-rk) as usize };
+                    let j2: usize = if r as isize - 1 <= pk as isize {
+                        k - 1
+                    } else {
+                        p - r
+                    };
+                    for j in j1..=j2 {
+                        let idx = (rk + j as isize) as usize;
+                        a[s2][j] = (a[s1][j] - a[s1][j - 1]) / ndu[pk + 1][idx];
+                        d += a[s2][j] * ndu[idx][pk];
+                    }
+                    if r <= pk {
+                        a[s2][k] = -a[s1][k - 1] / ndu[pk + 1][r];
+                        d += a[s2][k] * ndu[r][pk];
+                    }
+                    out[base + k * stride + r] = d;
+                    let tmp = s1;
+                    s1 = s2;
+                    s2 = tmp;
+                }
+            }
+            let mut factor = p as f64;
+            for k in 1..=nn {
+                for j in 0..=p {
+                    out[base + k * stride + j] *= factor;
+                }
+                factor *= (p - k) as f64;
+            }
+            for k in nn + 1..=order {
+                for j in 0..=p {
+                    out[base + k * stride + j] = 0.0;
+                }
+            }
+        }
+    }
+}
+
 // --------------------------------------------------------------------------- host launchers
 
 /// Upload `src`, launch `kernel`, read the output handle back into `dst`.
@@ -1035,6 +1187,102 @@ pub fn min_distance(client: &Client, a: &[f64], b: &[f64]) -> Result<MinPair, Co
     let distance = f64::from_bytes(&vb)[0].sqrt();
     let index = f64::from_bytes(&ib)[0] as usize;
     Ok(MinPair { index, distance })
+}
+
+/// Launch the batch knot-span lookup on `client`.
+///
+/// Mirrors [`crate::cpu::find_spans`]; `client` may be shared across calls.
+pub fn find_spans(
+    client: &Client,
+    degree: usize,
+    knots: &[f64],
+    n: usize,
+    params: &[f64],
+    dst: &mut [f64],
+) -> Result<(), ComputeError> {
+    assert_eq!(
+        dst.len(),
+        params.len(),
+        "find_spans: dst must hold one span per parameter"
+    );
+    assert!(
+        n > degree && knots.len() > n + degree,
+        "find_spans: knot vector must hold n + degree + 1 knots"
+    );
+    let count = params.len();
+    if count == 0 {
+        return Ok(());
+    }
+    let kh = client.create_from_slice(f64::as_bytes(knots));
+    let ph = client.create_from_slice(f64::as_bytes(params));
+    let oh = client.empty(count * 8);
+    unsafe {
+        k_find_spans::launch_unchecked(
+            client,
+            grid(count),
+            dim(),
+            BufferArg::from_raw_parts(kh, knots.len()),
+            BufferArg::from_raw_parts(ph, count),
+            BufferArg::from_raw_parts(oh.clone(), count),
+            degree,
+            n,
+            count,
+        )
+    };
+    copy_out(client, oh, dst, "find_spans")
+}
+
+/// Launch the batch NURBS basis-derivative kernel on `client`.
+///
+/// Mirrors [`crate::cpu::basis_derivatives`]; `client` may be shared across calls.
+pub fn basis_derivatives(
+    client: &Client,
+    degree: usize,
+    knots: &[f64],
+    spans: &[f64],
+    params: &[f64],
+    order: usize,
+    dst: &mut [f64],
+) -> Result<(), ComputeError> {
+    assert_eq!(
+        spans.len(),
+        params.len(),
+        "basis_derivatives: spans and params lengths differ"
+    );
+    assert!(
+        degree <= crate::cpu::MAX_BASIS_DEGREE,
+        "basis_derivatives: degree above the supported maximum"
+    );
+    let row = (order + 1) * (degree + 1);
+    assert_eq!(
+        dst.len(),
+        params.len() * row,
+        "basis_derivatives: dst must hold (order + 1) * (degree + 1) cells per element"
+    );
+    let count = params.len();
+    if count == 0 {
+        return Ok(());
+    }
+    let kh = client.create_from_slice(f64::as_bytes(knots));
+    let sh = client.create_from_slice(f64::as_bytes(spans));
+    let ph = client.create_from_slice(f64::as_bytes(params));
+    let oh = client.empty(count * row * 8);
+    unsafe {
+        k_basis_derivatives::launch_unchecked(
+            client,
+            grid(count),
+            dim(),
+            BufferArg::from_raw_parts(kh, knots.len()),
+            BufferArg::from_raw_parts(sh, count),
+            BufferArg::from_raw_parts(ph, count),
+            BufferArg::from_raw_parts(oh.clone(), count * row),
+            degree,
+            order,
+            row,
+            count,
+        )
+    };
+    copy_out(client, oh, dst, "basis_derivatives")
 }
 
 /// Preload CUDA driver libraries from `CW_CUDA_LIB_DIR` with `RTLD_GLOBAL` before CubeCL's

@@ -24,6 +24,9 @@ libloading = { version = "0.9", optional = true }
 criterion = "0.8.2"
 proptest = "1.12.0"
 cw-math = { path = "../cw-math" }
+# Parity oracle for the NURBS basis kernels: cw-nurbs depends on cw-compute for its own batch
+# evaluation, and Cargo allows the dev-dependency to close the cycle.
+cw-nurbs = { path = "../cw-nurbs" }
 
 [lints]
 workspace = true
