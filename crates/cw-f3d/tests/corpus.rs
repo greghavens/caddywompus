@@ -147,7 +147,7 @@ fn check_design(
         || h.module != Some(want_module.into())
         || h.segment_number != Some(1)
         || h.format_words != Some([38, 0x2A4C_0040])
-        || h.uuids.as_ref().map_or(true, |u| !u.is_empty())
+        || h.uuids.as_ref().is_none_or(|u| !u.is_empty())
     {
         return Err(format!("unexpected stream header {h:?}"));
     }
@@ -385,7 +385,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         let meta_bytes = doc
             .member_data(&format!("{}/Design1/MetaStream.dat", sub.folder()))
             .map_err(s)?;
-        check_design(design, &sm, meta_bytes, totals)
+        check_design(design, sm, meta_bytes, totals)
             .map_err(|e| format!("{}: {e}", sub.folder()))?;
         // Blob parts and their references.
         let refs = design.blob_references();
