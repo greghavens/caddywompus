@@ -165,6 +165,10 @@ pub(crate) enum ForeignStyle {
     /// Code 2, `"InternalValidationError : center->sketch() == mSketch"` (the center/radius
     /// circle creator, X14:46601).
     CircleCenter,
+    /// Code 2, `"InternalValidationError : p<Name>Point->sketch() == mSketch"` with the
+    /// per-argument names `pointOne`, `pointTwo` and `cornerPoint` (the rectangle creators,
+    /// X14:107777/:107331/:106068).
+    Rectangle,
 }
 
 impl ForeignStyle {
@@ -187,6 +191,11 @@ impl ForeignStyle {
                 }
             }
             Self::CircleCenter => SketchError::InternalValidation("center->sketch() == mSketch"),
+            Self::Rectangle => match name {
+                "pointTwo" => SketchError::InternalValidation("pPointTwo->sketch() == mSketch"),
+                "cornerPoint" => SketchError::InternalValidation("pCornerPoint->sketch() == mSketch"),
+                _ => SketchError::InternalValidation("pPointOne->sketch() == mSketch"),
+            },
         }
     }
 }
@@ -417,7 +426,10 @@ impl Sketch {
 
     /// Null-check a point input: the required-argument check the bodies do first, in argument
     /// order, before any ownership check (X14:105114–105127, :105660–105673, :41900–41922).
-    fn require_point(name: &'static str, arg: Option<PointArg>) -> Result<PointArg, SketchError> {
+    pub(crate) fn require_point(
+        name: &'static str,
+        arg: Option<PointArg>,
+    ) -> Result<PointArg, SketchError> {
         arg.ok_or(SketchError::InvalidParameter(name))
     }
 
