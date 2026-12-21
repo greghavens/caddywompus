@@ -26,6 +26,8 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use cw_units::UnitContext;
+
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 use crate::compute::Computed;
 use crate::error::FeatureError;
@@ -937,6 +939,27 @@ impl Component {
         self.params.allocate(role, expression)
     }
 
+    /// Edits the expression of a parameter this component owns (finding 10): the new
+    /// expression is validated against the registry scope — names resolve to live
+    /// parameters, dimensions match the role's unit, no self reference, no cycle — and
+    /// every parameter that depends on it is re-evaluated (the dependency change
+    /// propagates). Editing needs no roll-back (§1.6); on failure the previous
+    /// expression is restored and nothing changes.
+    ///
+    /// # Errors
+    /// As [`ParameterRegistry::set_expression`]: [`FeatureError::InternalValidation`]
+    /// for a foreign or unknown handle; [`FeatureError::Expression`] (code 6) for an
+    /// expression that does not resolve, does not type-check, cycles, or breaks a
+    /// dependent.
+    pub fn set_parameter_expression(
+        &mut self,
+        id: ParamId,
+        expression: &str,
+        context: &UnitContext,
+    ) -> Result<(), FeatureError> {
+        self.params.set_expression(id, expression, context)
+    }
+
     /// The undo labels of executed requests, in order (§3.1: the rename request's label is
     /// of the form "rename old to new").
     #[must_use]
@@ -988,6 +1011,32 @@ mod tests {
         assert_eq!(c.param(f.parameters()[0]).unwrap().role(), "AlongDistance");
         assert_eq!(c.param(f.parameters()[1]).unwrap().name(), "d2");
         assert_eq!(c.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
+    }
+
+    #[test]
+    fn a_component_parameter_edit_validates_and_propagates() {
+        // Finding 10: the component's public API can edit an expression — `d1 * 2` in
+        // one feature's parameter references another feature's parameter — and the edit
+        // validates (a cycle is refused, nothing changes) without roll-back.
+        use cw_units::UnitSystem;
+        let ctx = UnitContext::for_system(UnitSystem::CentimeterGram);
+        let mut c = Component::new();
+        let first = c.add_feature(FeatureClass::Extrude);
+        let second = c.add_feature(FeatureClass::Extrude);
+        let d1 = c.feature(first).unwrap().parameters()[0];
+        let d3 = c.feature(second).unwrap().parameters()[0];
+        // The second feature's AlongDistance references the first feature's d1.
+        c.set_parameter_expression(d3, "d1 * 2", &ctx).unwrap();
+        c.set_parameter_expression(d1, "3", &ctx).unwrap();
+        assert!((c.params().value(d3, &ctx).unwrap() - 6.0).abs() < 1e-9);
+        // Routing d1 through d3 (which references d1) closes a cycle: refused, and
+        // the previous expression survives.
+        let err = c.set_parameter_expression(d1, "d3 * 2", &ctx).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::ExpressionError);
+        assert_eq!(c.param(d1).unwrap().expression(), "3");
+        // A foreign parameter handle is refused.
+        let foreign = ParamId(ComponentId(9999), d1.index());
+        assert!(c.set_parameter_expression(foreign, "1", &ctx).is_err());
     }
 
     #[test]

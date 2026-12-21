@@ -11,19 +11,27 @@
 //! - deleting the first of two extrusions preserves the later parameters' names, and the next
 //!   extrusion allocated d5 and d6 — numbers are never reused.
 //!
-//! A parameter holds its expression text; [`ModelParameter::value`] evaluates it through
-//! `cw-expr`/`cw-units` with the expected unit of its role (lengths in cm, angles in rad,
-//! counts/weights unitless — the internal units of §1.7). Editing a parameter expression
-//! needs no roll-back (§1.6): it edits the expression and the compute layer recomputes the
-//! features after it.
+//! A parameter holds its expression text; expressions may reference other parameters of
+//! the same component by name (`d1 * 2`, finding 10): [`ParameterRegistry::value`]
+//! evaluates through `cw-expr`/`cw-units` with the expected unit of the role (lengths in
+//! cm, angles in rad, counts/weights unitless — the internal units of §1.7) and the
+//! registry's other live parameters as the variable scope, with dimension and cycle
+//! checks. [`ModelParameter::value`] evaluates a standalone expression with no variables
+//! — use the registry for expressions that reference parameters. Editing a parameter
+//! expression needs no roll-back (§1.6): [`ParameterRegistry::set_expression`] validates
+//! the edit and re-evaluates every dependent parameter.
 //!
 //! The role→quantity mapping below is read off the role names of §24.6; the two roles the
 //! section does not pin down (`MidParams`, `Revolutions`) are registered in `UNCERTAIN.md`.
 
+use std::collections::HashMap;
 use std::fmt;
 
-use cw_expr::{NoVariables, evaluate_expression};
-use cw_units::UnitContext;
+use cw_expr::{
+    CompileOptions, Expected, Expression, NoVariables, Variable, VariableKind, VariableResolver,
+    evaluate_expression, expected_from_units,
+};
+use cw_units::{ComplexUnit, UnitContext};
 
 use crate::component::ComponentId;
 use crate::error::FeatureError;
@@ -114,8 +122,13 @@ impl ModelParameter {
         role_units(self.role)
     }
 
-    /// Evaluates the expression to a value in internal units (cm for lengths, rad for
-    /// angles), with a bare number read in the role's unit (§1.7).
+    /// Evaluates a **standalone** expression (no parameter references) to a value in
+    /// internal units (cm for lengths, rad for angles), with a bare number read in the
+    /// role's unit (§1.7).
+    ///
+    /// An expression that references other parameters (`d1 * 2`) cannot resolve here —
+    /// there is no scope: evaluate it through [`ParameterRegistry::value`], which brings
+    /// the component's live parameters as the variable scope (finding 10).
     ///
     /// # Errors
     /// [`FeatureError::InternalValidation`] for a role outside the §24.6 table;
@@ -256,6 +269,205 @@ impl ParameterRegistry {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// The value of parameter `id` in internal units, with the registry's other live
+    /// parameters as the variable scope (finding 10): an expression may reference
+    /// parameters by name (`d1 * 2`). References resolve against the live parameters;
+    /// the expected unit of the role gives the dimension check; a self reference or a
+    /// cycle through other parameters is refused.
+    ///
+    /// # Errors
+    /// [`FeatureError::InternalValidation`] for a foreign or unknown handle;
+    /// [`FeatureError::Expression`] (code 6) when a referenced name does not resolve, a
+    /// dimension does not match, the expression references itself, the dependency graph
+    /// contains a cycle, or evaluation fails.
+    pub fn value(&self, id: ParamId, context: &UnitContext) -> Result<f64, FeatureError> {
+        let mut visiting = Vec::new();
+        let mut memo = HashMap::new();
+        self.value_rec(id, context, &mut visiting, &mut memo)
+    }
+
+    /// One step of [`ParameterRegistry::value`]: `visiting` holds the parameter indices
+    /// on the current evaluation path (a repeat is the cycle), `memo` the settled values.
+    fn value_rec(
+        &self,
+        id: ParamId,
+        context: &UnitContext,
+        visiting: &mut Vec<u32>,
+        memo: &mut HashMap<u32, f64>,
+    ) -> Result<f64, FeatureError> {
+        if id.component() != self.owner {
+            return Err(FeatureError::InternalValidation(
+                "value of a foreign parameter",
+            ));
+        }
+        if let Some(v) = memo.get(&id.index()) {
+            return Ok(*v);
+        }
+        let p = self.get(id).ok_or(FeatureError::Expression(
+            "reference to a deleted or unknown parameter".to_owned(),
+        ))?;
+        if visiting.contains(&id.index()) {
+            return Err(FeatureError::Expression(format!(
+                "circular parameter reference through {}",
+                p.name()
+            )));
+        }
+        visiting.push(id.index());
+        // Compile: name resolution against the live parameters, dimension check against
+        // the role's unit, self reference refused (SameVariableUsed).
+        let expected = expected_from_units(p.units(), context)
+            .map_err(|e| FeatureError::Expression(e.to_string()))?;
+        let opts = CompileOptions {
+            context: *context,
+            expected,
+            self_name: Some(p.name()),
+            ..CompileOptions::default()
+        };
+        let scope = RegistryScope { reg: self, context };
+        let compiled = Expression::compile(p.expression(), &opts, &scope)
+            .map_err(|e| FeatureError::Expression(e.to_string()))?;
+        // Every referenced parameter settles first (recursive, cycle-checked), then this
+        // one evaluates against their values.
+        let mut values = vec![f64::NAN; self.params.len()];
+        for var in compiled.variables() {
+            let v = self.value_rec(ParamId(self.owner, var.id), context, visiting, memo)?;
+            values[var.id as usize] = v;
+        }
+        visiting.pop();
+        let v = compiled
+            .evaluate(&values)
+            .map_err(|e| FeatureError::Expression(e.to_string()))?;
+        memo.insert(id.index(), v);
+        Ok(v)
+    }
+
+    /// Edits the expression of `id` and propagates the change (finding 10): the new
+    /// expression is validated against the registry scope — names resolve, dimensions
+    /// match, no self reference, no cycle — and every parameter that (transitively)
+    /// depends on it is re-evaluated. Editing needs no roll-back (§1.6). On failure the
+    /// previous expression is restored and nothing changes.
+    ///
+    /// # Errors
+    /// As [`ParameterRegistry::value`], plus [`FeatureError::InternalValidation`] for a
+    /// foreign or unknown handle; the error of a dependent that no longer evaluates.
+    pub fn set_expression(
+        &mut self,
+        id: ParamId,
+        expression: &str,
+        context: &UnitContext,
+    ) -> Result<(), FeatureError> {
+        if id.component() != self.owner || self.get(id).is_none() {
+            return Err(FeatureError::InternalValidation(
+                "set_expression of a foreign or unknown parameter",
+            ));
+        }
+        let old = self
+            .get(id)
+            .expect("live just checked")
+            .expression()
+            .to_owned();
+        // The affected set: every parameter whose expression references `id`,
+        // transitively — computed before the edit (an expression edit changes no other
+        // expression, so the pre-edit graph is the affected set).
+        let affected = self.affected_by(id, context);
+        self.get_mut(id).expect("live").set_expression(expression);
+        let result = (|| -> Result<(), FeatureError> {
+            self.value(id, context)?;
+            for dep in &affected {
+                self.value(*dep, context)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.get_mut(id).expect("live").set_expression(&old);
+                Err(e)
+            }
+        }
+    }
+
+    /// The parameters that (transitively) reference `id`, in discovery order: the BFS
+    /// runs backwards along the reference graph from `id`.
+    fn affected_by(&self, id: ParamId, context: &UnitContext) -> Vec<ParamId> {
+        let graph = self.reference_graph(context);
+        let mut affected = Vec::new();
+        let mut seen = vec![false; graph.len()];
+        let mut stack = vec![id.index()];
+        while let Some(current) = stack.pop() {
+            for (i, deps) in graph.iter().enumerate() {
+                if !seen[i] && deps.contains(&current) {
+                    seen[i] = true;
+                    affected.push(ParamId(self.owner, i as u32));
+                    stack.push(i as u32);
+                }
+            }
+        }
+        affected
+    }
+
+    /// Per-parameter reference lists (allocation index → the parameters its expression
+    /// references): each live expression compiled against the registry scope. A
+    /// parameter whose expression does not compile (a reference to a deleted parameter)
+    /// contributes no edges.
+    fn reference_graph(&self, context: &UnitContext) -> Vec<Vec<u32>> {
+        self.params
+            .iter()
+            .map(|slot| {
+                let Some(p) = slot.as_ref() else {
+                    return Vec::new();
+                };
+                let expected = match expected_from_units(p.units(), context) {
+                    Ok(e) => e,
+                    Err(_) => return Vec::new(),
+                };
+                let opts = CompileOptions {
+                    context: *context,
+                    expected,
+                    self_name: Some(p.name()),
+                    ..CompileOptions::default()
+                };
+                let scope = RegistryScope { reg: self, context };
+                match Expression::compile(p.expression(), &opts, &scope) {
+                    Ok(compiled) => compiled.variables().iter().map(|v| v.id).collect(),
+                    Err(_) => Vec::new(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The compile-time scope of a registry-backed expression (finding 10): names resolve
+/// against the live parameters, exact match, case-sensitive; the kind carries the role's
+/// internal unit so the dimension check works.
+struct RegistryScope<'a> {
+    reg: &'a ParameterRegistry,
+    context: &'a UnitContext,
+}
+
+impl VariableResolver for RegistryScope<'_> {
+    fn resolve(&self, name: &str) -> Option<Variable> {
+        let (index, p) = self
+            .reg
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| (i, p)))
+            .find(|(_, p)| p.name() == name)?;
+        let kind = match expected_from_units(p.units(), self.context) {
+            Ok(Expected::Unit(u)) => VariableKind::Number(u),
+            _ => VariableKind::Number(ComplexUnit::UNITLESS),
+        };
+        Some(Variable {
+            id: index as u32,
+            kind,
+            configured: false,
+            // The current value is needed only when a variable is the exponent of a
+            // dimensioned value; the evaluation settles values in dependency order.
+            value: None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -370,5 +582,101 @@ mod tests {
         assert_eq!(role_units("Distance 1"), "cm");
         assert_eq!(role_units("Rotate Angle"), "rad");
         assert_eq!(role_units("Distance"), "cm");
+    }
+
+    #[test]
+    fn expressions_reference_other_parameters() {
+        // Finding 10: `d1 * 2` evaluates through the registry scope — the review's
+        // fixture failed because evaluation always used NoVariables.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "3");
+        let d2 = reg.allocate("AlongDistance", "d1 * 2");
+        assert!((reg.value(d2, &ctx()).unwrap() - 6.0).abs() < 1e-9);
+        // The referenced parameter keeps its own value.
+        assert!((reg.value(d1, &ctx()).unwrap() - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_dimension_mismatch_is_refused() {
+        // Finding 10: the expected unit of the role is the dimension check — a length
+        // referenced from an angle parameter does not fit.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        reg.allocate("AlongDistance", "5");
+        let angle = reg.allocate("TaperAngle", "d1");
+        let err = reg.value(angle, &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    }
+
+    #[test]
+    fn a_cycle_is_refused() {
+        // Finding 10: d1 → d2 → d1 is a cycle, refused with code 6.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "d2 * 2");
+        let d2 = reg.allocate("AlongDistance", "d1 + 1");
+        let err = reg.value(d1, &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert!(err.message().contains("circular"));
+        // The other end of the cycle fails the same way.
+        let err = reg.value(d2, &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    }
+
+    #[test]
+    fn a_self_reference_is_refused_and_the_edit_restores() {
+        // Finding 10: an edit whose expression references its own parameter is refused
+        // (SameVariableUsed) and the previous expression survives.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "2");
+        let err = reg.set_expression(d1, "d1 * 2", &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(reg.get(d1).unwrap().expression(), "2");
+    }
+
+    #[test]
+    fn an_edit_propagates_to_dependents_without_roll_back() {
+        // Finding 10: editing d1 re-evaluates d2 (the dependent) — the dependency change
+        // propagates, and no roll-back is needed (§1.6).
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "2");
+        let d2 = reg.allocate("AlongDistance", "d1 * 3");
+        assert!((reg.value(d2, &ctx()).unwrap() - 6.0).abs() < 1e-9);
+        reg.set_expression(d1, "5", &ctx()).unwrap();
+        assert!((reg.value(d2, &ctx()).unwrap() - 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_edit_that_breaks_a_dependent_restores_the_previous_expression() {
+        // Finding 10: routing d1 through d2 closes a cycle — the edit is refused, the
+        // dependent keeps evaluating, and nothing changed.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "2");
+        let d2 = reg.allocate("AlongDistance", "d1 * 3");
+        let err = reg.set_expression(d1, "d2 * 2", &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+        assert_eq!(reg.get(d1).unwrap().expression(), "2");
+        assert!((reg.value(d2, &ctx()).unwrap() - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_reference_to_a_deleted_parameter_fails() {
+        // Finding 10: names resolve against live parameters only — deleting the
+        // referenced parameter breaks the expression (code 6), it does not silently
+        // evaluate to zero.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "3");
+        let d2 = reg.allocate("AlongDistance", "d1 * 2");
+        reg.remove(d1);
+        let err = reg.value(d2, &ctx()).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
+    }
+
+    #[test]
+    fn a_foreign_handle_cannot_be_edited_or_evaluated() {
+        // Finding 2 owner scoping holds for the registry-backed path too.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        let d1 = reg.allocate("AlongDistance", "3");
+        let foreign = ParamId(ComponentId(9999), d1.index());
+        assert!(reg.value(foreign, &ctx()).is_err());
+        assert!(reg.set_expression(foreign, "1", &ctx()).is_err());
     }
 }
