@@ -328,9 +328,10 @@ impl VcssSystem {
             .filter(|(h, c)| h.active && c.bodies().contains(&body))
             .map(|(_, c)| c.clone())
             .collect();
-        // Freeze every body but the requested one (the movable set is the complement of
-        // the old `freeze: Some(body)`).
-        let movable: Vec<usize> = (0..self.bodies.len()).filter(|&i| i != body).collect();
+        // The requested body is the one that moves; every other body is frozen (the old
+        // code froze the requested body and moved its neighbours — the documented
+        // behavior reversed).
+        let movable: Vec<usize> = vec![body];
         let report = self.newton_solve_with(&subset, Some(&movable), None)?;
         self.track_changes(&before);
         Ok(report)
@@ -379,18 +380,61 @@ impl VcssSystem {
         Ok(report)
     }
 
-    /// `parametricSolve`: solves bodies in parametric-dependency order (dependency1 before
-    /// dependency2). The Newton solve over the whole system is order-independent for a
-    /// consistent system, so this is the full solve; the dependency order only becomes
-    /// observable when a per-body solve order is introduced (UNCERTAIN U-SOL-2).
+    /// `parametricSolve`: solves bodies in parametric-dependency order — each body is
+    /// solved after its stored `parametric_dependency1/2` dependencies. The dependency
+    /// graph is validated (ids in range, no cycles) and the resulting order drives the
+    /// solve's step-distribution priority (UNCERTAIN U-SOL-2: the exact per-body solve
+    /// semantics are internal to VCS).
     pub fn parametric_solve(&mut self) -> Result<SolveReport, VcssError> {
         self.journal("parametricSolve");
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
-        let report = self.newton_solve()?;
+        let order = self.parametric_dependency_order()?;
+        let cons = self.active_constraints();
+        let report = self.newton_solve_with(&cons, None, Some(&order));
         self.track_changes(&before);
-        Ok(report)
+        report
+    }
+
+    /// Topological order of the bodies over their stored parametric dependencies
+    /// (`parametric_dependency1/2`): every dependency precedes its dependent. Rejects
+    /// out-of-range dependency ids and dependency cycles with [`VcssError::InvalidHandle`].
+    fn parametric_dependency_order(&self) -> Result<Vec<usize>, VcssError> {
+        let n = self.bodies.len();
+        let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut indeg = vec![0usize; n];
+        for (i, b) in self.bodies.iter().enumerate() {
+            for dep in [b.parametric_dependency1, b.parametric_dependency2]
+                .into_iter()
+                .flatten()
+            {
+                if dep >= n {
+                    return Err(VcssError::InvalidHandle);
+                }
+                succ[dep].push(i);
+                indeg[i] += 1;
+            }
+        }
+        let mut queue: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+        let mut order: Vec<usize> = Vec::with_capacity(n);
+        let mut head = 0;
+        while head < queue.len() {
+            let u = queue[head];
+            head += 1;
+            order.push(u);
+            for &v in &succ[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    queue.push(v);
+                }
+            }
+        }
+        if order.len() != n {
+            // Cycle among the stored dependencies.
+            return Err(VcssError::InvalidHandle);
+        }
+        Ok(order)
     }
 
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reconstructs the
@@ -446,10 +490,9 @@ impl VcssSystem {
     }
 
     /// Newton iteration. `subset` restricts the constraint set (light/1-body solves); an
-    /// empty subset falls back to the full active set (the empty-problem semantics for
-    /// those callers land with the F4 fix). `movable` names the bodies the solver may
-    /// move (`None` = every non-grounded, non-external body). `priority` optionally
-    /// weights the step distribution by solve order (see
+    /// empty subset is an empty problem (converged at the current pose). `movable` names
+    /// the bodies the solver may move (`None` = every non-grounded, non-external body).
+    /// `priority` optionally weights the step distribution by solve order (see
     /// [`VcssSystem::prioritized_drag`]).
     fn newton_solve_with(
         &mut self,
@@ -457,11 +500,12 @@ impl VcssSystem {
         movable: Option<&[usize]>,
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, VcssError> {
-        let cons: Vec<Constraint2D> = if subset.is_empty() {
-            self.active_constraints()
-        } else {
-            subset.to_vec()
-        };
+        // The subset IS the problem: an empty subset (e.g. a light solve with no changed
+        // bodies, or a one-body solve with no constraints touching it) is an empty
+        // problem — nothing to satisfy, reported as converged at the current pose. The
+        // old code fell back to the whole active set here, solving the entire sketch
+        // from a one-body request.
+        let cons: Vec<Constraint2D> = subset.to_vec();
         if cons.is_empty() {
             // Empty problem: nothing to satisfy. Reported as converged at the current pose.
             return Ok(SolveReport {
@@ -551,7 +595,13 @@ impl VcssSystem {
             let m = order.len().max(1);
             vars.iter()
                 .map(|&(bi, _)| {
-                    let pos = order.iter().position(|&o| o == bi).unwrap_or(m);
+                    // Bodies missing from the order count as last; the position is
+                    // clamped so the denominator stays out of division-by-zero territory.
+                    let pos = order
+                        .iter()
+                        .position(|&o| o == bi)
+                        .unwrap_or(m - 1)
+                        .min(m - 1);
                     1.0 - 0.5 * (pos as f64 / (m - 1).max(1) as f64)
                 })
                 .collect()
@@ -714,11 +764,26 @@ impl VcssSystem {
     /// `drag`: moves the dragged body toward `target` while the rest of the system follows.
     /// The dragged body is pinned (externally positioned) for the duration of the solve.
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> Result<SolveReport, VcssError> {
+        self.drag_with_priority(body, target, None)
+    }
+
+    /// `drag` with an explicit solve-order priority (used by `prioritizedDrag`).
+    fn drag_with_priority(
+        &mut self,
+        body: usize,
+        target: (f64, f64, f64),
+        priority: Option<&[usize]>,
+    ) -> Result<SolveReport, VcssError> {
         self.journal("drag");
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
         }
         self.solve_count += 1;
+        // Snapshot BEFORE applying the target: the dragged body's own movement is part
+        // of the change tracking (the old code snapshotted after the move, so a
+        // successful drag never reported the dragged body as changed).
+        let before: Vec<(f64, f64, f64)> =
+            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
         {
             let b = &mut self.bodies[body];
             b.externally_positioned = true;
@@ -726,20 +791,21 @@ impl VcssSystem {
             b.y = target.1;
             b.angle = target.2;
         }
-        let before: Vec<(f64, f64, f64)> =
-            self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
         // The dragged body is excluded from the variable set by its
         // `externally_positioned` flag; the rest of the system follows.
         let cons = self.active_constraints();
-        let report = self.newton_solve_with(&cons, None, None)?;
+        let report = self.newton_solve_with(&cons, None, priority);
+        // The temporary flag is restored on every return path — including the failure
+        // path, where the old code left the body pinned as externally positioned.
         self.bodies[body].externally_positioned = false;
         self.track_changes(&before);
-        Ok(report)
+        report
     }
 
     /// `prioritizedDrag`: drag honouring the bodies' `solveOrderID` — bodies with a lower
     /// order id are moved first (the ordering affects which bodies absorb the constraint
-    /// error when the system is over-constrained during the drag).
+    /// error when the system is over-constrained during the drag). The computed order is
+    /// fed to the solve as the step-distribution priority.
     pub fn prioritized_drag(
         &mut self,
         body: usize,
@@ -748,8 +814,8 @@ impl VcssSystem {
         self.journal("prioritizedDrag");
         let mut order: Vec<usize> = (0..self.bodies.len()).collect();
         order.sort_by_key(|&i| self.bodies[i].solve_order_id);
-        self.solve_order = order;
-        self.drag(body, target)
+        self.solve_order = order.clone();
+        self.drag_with_priority(body, target, Some(&order))
     }
 
     /// `hybridDrag` with `preHybridDrag`/`postHybridDrag` hooks: the pre-hook runs, the drag
@@ -1611,6 +1677,176 @@ mod tests {
         // Body 0 followed the mate to the drag target.
         let b0 = s.body(0).unwrap();
         assert!((b0.x - 7.0).abs() < 1e-6 && (b0.y - 7.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn solve1body_moves_the_requested_body() {
+        // F4: the requested body is the movable one. Ground body 0, put body 1 at
+        // distance 5 from a target of 10, and solve body 1: it must move to the target
+        // distance while body 0 stays put. (The old code froze body 1 and moved its
+        // neighbours — here that leaves nothing movable and the solve fails.)
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        let report = s.solve1body(1).unwrap();
+        assert!(report.converged);
+        let b1 = s.body(1).unwrap();
+        let d = (b1.x - 0.0).hypot(b1.y - 0.0);
+        assert!((d - 10.0).abs() < 1e-6, "distance {d}");
+    }
+
+    #[test]
+    fn empty_subsets_are_empty_problems() {
+        // F4: an empty subset is an empty problem, not a fall-back to the whole system.
+        // Unsatisfiable constraints must NOT be pulled on by a one-body solve of a body
+        // they do not touch, nor by a light solve with no changed bodies.
+        // solve1body of a body no constraint touches: empty subset, empty problem.
+        let mut t = two_bodies();
+        let report = t.solve1body(1).unwrap();
+        assert!(report.converged);
+        assert_eq!(t.body(1).unwrap().x, 3.0);
+        assert_eq!(t.body(1).unwrap().y, 4.0);
+        // Light solve with nothing changed: empty subset, nothing moves.
+        t.initialize_light_solve();
+        let report = t.light_solve().unwrap();
+        assert!(report.converged);
+        assert_eq!(t.body(1).unwrap().x, 3.0);
+        // An unsatisfiable distance on two GROUNDED bodies genuinely fails its own
+        // solve — the empty-problem path above did not paper over a real violation.
+        let mut u = two_bodies();
+        u.body_mut(0).unwrap().set_grounded(true);
+        u.body_mut(1).unwrap().set_grounded(true);
+        u.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        assert!(u.solve().is_err());
+    }
+
+    #[test]
+    fn failed_drag_clears_the_external_flag() {
+        // F4: a failed drag must not leave the temporary `externally_positioned` flag
+        // set. Two grounded bodies with an unsatisfiable distance: the drag pins body 1,
+        // nothing movable remains, the residual check fails.
+        let mut s = two_bodies();
+        s.body_mut(0).unwrap().set_grounded(true);
+        s.body_mut(1).unwrap().set_grounded(true);
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        assert!(s.drag(1, (7.0, 7.0, 0.0)).is_err());
+        assert!(!s.body(1).unwrap().externally_positioned);
+    }
+
+    #[test]
+    fn drag_reports_the_dragged_body_as_changed() {
+        // F4: the dragged body's own movement is part of change tracking — the snapshot
+        // must be taken before the target is applied.
+        let mut s = two_bodies();
+        s.add_constraint(Constraint2D::MatePtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+        });
+        s.drag(1, (7.0, 7.0, 0.0)).unwrap();
+        assert!(
+            s.changed_geometries().contains(&1),
+            "dragged body missing from change tracking: {:?}",
+            s.changed_geometries()
+        );
+    }
+
+    #[test]
+    fn prioritized_drag_changes_the_step_distribution() {
+        // F4: the solve order must actually feed the solve. Two over-constrained
+        // distance rows with two movable bodies: the priority weights shift which body
+        // absorbs the error, so the two orders must land on different poses.
+        let drag_result = |order_ids: [i32; 3]| {
+            let mut s = VcssSystem::new();
+            for (i, pos) in [(0.0, 0.0), (1.0, 0.0), (10.0, 10.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut b = RigidBody::new(i, pos.0, pos.1, 0.0);
+                b.solve_order_id = order_ids[i];
+                s.add_body(b);
+            }
+            for (g1, g2, value) in [(0, 1, 3.0), (0, 2, 3.0)] {
+                s.add_constraint(Constraint2D::DistPtPt {
+                    geom: GeomPair {
+                        geom1: Some(g1),
+                        geom2: Some(g2),
+                    },
+                    local1: Local::pt(0.0, 0.0),
+                    local2: Local::pt(0.0, 0.0),
+                    value,
+                    signed: false,
+                    dir: Local::pt(1.0, 0.0),
+                });
+            }
+            // Pin body 2 in place; bodies 0 and 1 absorb the constraint error.
+            s.prioritized_drag(2, (10.0, 10.0, 0.0)).unwrap();
+            let b0 = s.body(0).unwrap();
+            let b1 = s.body(1).unwrap();
+            (b0.x, b0.y, b1.x, b1.y)
+        };
+        let first = drag_result([0, 1, 2]);
+        let second = drag_result([1, 0, 2]);
+        assert_ne!(first, second, "solve order had no observable effect");
+    }
+
+    #[test]
+    fn parametric_solve_validates_and_uses_dependencies() {
+        // F4: the stored parametric dependencies drive the solve order and are validated.
+        let mut s = two_bodies();
+        s.body_mut(0).unwrap().parametric_dependency1 = Some(1);
+        // Out-of-range dependency id.
+        s.body_mut(0).unwrap().parametric_dependency1 = Some(99);
+        assert!(matches!(
+            s.parametric_solve(),
+            Err(VcssError::InvalidHandle)
+        ));
+        // Dependency cycle.
+        s.body_mut(0).unwrap().parametric_dependency1 = Some(1);
+        s.body_mut(1).unwrap().parametric_dependency1 = Some(0);
+        assert!(matches!(
+            s.parametric_solve(),
+            Err(VcssError::InvalidHandle)
+        ));
+        // Valid chain: converges like a normal solve once the cycle is gone.
+        s.body_mut(1).unwrap().parametric_dependency1 = None;
+        assert!(s.parametric_solve().is_ok());
     }
 
     #[test]
