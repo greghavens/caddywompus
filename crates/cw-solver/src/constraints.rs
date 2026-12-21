@@ -142,6 +142,13 @@ impl Constraint2D {
         }
     }
 
+    /// Whether the residual row at `row` of this constraint is an angular row (compared
+    /// against `angTol` rather than `linTol`). Only `AngleVecVec` carries angular rows.
+    #[must_use]
+    pub fn row_is_angular(&self, row: usize) -> bool {
+        matches!(self, Self::AngleVecVec { .. }) && row == 0
+    }
+
     /// Every body index the constraint evaluates against. This covers the `geom` pair plus
     /// the per-variant body fields (`point_body`, `line1_body`, `line2_body`), which the
     /// system uses for deletion, renumbering and status queries.

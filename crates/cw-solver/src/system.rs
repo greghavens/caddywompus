@@ -325,10 +325,13 @@ impl VcssSystem {
         let subset: Vec<Constraint2D> = self
             .constraints
             .iter()
-            .filter(|(_, c)| c.bodies().contains(&body))
+            .filter(|(h, c)| h.active && c.bodies().contains(&body))
             .map(|(_, c)| c.clone())
             .collect();
-        let report = self.newton_solve_with(&subset, Some(body))?;
+        // Freeze every body but the requested one (the movable set is the complement of
+        // the old `freeze: Some(body)`).
+        let movable: Vec<usize> = (0..self.bodies.len()).filter(|&i| i != body).collect();
+        let report = self.newton_solve_with(&subset, Some(&movable), None)?;
         self.track_changes(&before);
         Ok(report)
     }
@@ -366,10 +369,10 @@ impl VcssSystem {
         let subset: Vec<Constraint2D> = self
             .constraints
             .iter()
-            .filter(|(_, c)| c.bodies().iter().any(|g| changed.contains(g)))
+            .filter(|(h, c)| h.active && c.bodies().iter().any(|g| changed.contains(g)))
             .map(|(_, c)| c.clone())
             .collect();
-        let report = self.newton_solve_with(&subset, None)?;
+        let report = self.newton_solve_with(&subset, None, None)?;
         self.light_solve_armed = false;
         self.changed_since_init.clear();
         self.track_changes(&before);
@@ -442,21 +445,25 @@ impl VcssSystem {
         self.min_movement_solve(disturbance_tolerance, true)
     }
 
-    /// Newton iteration. `freeze` optionally names a body held at its current pose (used by
-    /// `solve1Body` and drag). `subset` restricts the constraint set (light/1-body solves).
+    /// Newton iteration. `subset` restricts the constraint set (light/1-body solves); an
+    /// empty subset falls back to the full active set (the empty-problem semantics for
+    /// those callers land with the F4 fix). `movable` names the bodies the solver may
+    /// move (`None` = every non-grounded, non-external body). `priority` optionally
+    /// weights the step distribution by solve order (see
+    /// [`VcssSystem::prioritized_drag`]).
     fn newton_solve_with(
         &mut self,
         subset: &[Constraint2D],
-        freeze: Option<usize>,
+        movable: Option<&[usize]>,
+        priority: Option<&[usize]>,
     ) -> Result<SolveReport, VcssError> {
-        let cons: Vec<Constraint2D> = if subset.is_empty() && self.constraints.is_empty() {
-            Vec::new()
-        } else if subset.is_empty() {
-            self.constraints.iter().map(|(_, c)| c.clone()).collect()
+        let cons: Vec<Constraint2D> = if subset.is_empty() {
+            self.active_constraints()
         } else {
             subset.to_vec()
         };
         if cons.is_empty() {
+            // Empty problem: nothing to satisfy. Reported as converged at the current pose.
             return Ok(SolveReport {
                 iterations: 0,
                 converged: true,
@@ -464,10 +471,15 @@ impl VcssSystem {
             });
         }
 
-        // Variable layout: (body index, axis) in body order.
+        // Variable layout: (body index, axis) in body order, restricted to the movable set.
         let mut vars: Vec<(usize, Axis)> = Vec::new();
         for (bi, b) in self.bodies.iter().enumerate() {
-            if Some(bi) == freeze || b.grounded || b.externally_positioned {
+            if b.grounded || b.externally_positioned {
+                continue;
+            }
+            if let Some(m) = movable
+                && !m.contains(&bi)
+            {
                 continue;
             }
             let s = b.state();
@@ -483,12 +495,19 @@ impl VcssSystem {
         }
         let n = vars.len();
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
-        if n == 0 || rows == 0 {
-            return Ok(SolveReport {
-                iterations: 0,
-                converged: true,
-                final_residual: 0.0,
-            });
+
+        // Per-row tolerances: angular rows compare against `angTol`, the rest against
+        // `linTol` — the split the VCS angle predicates use. (The diagnostics currently
+        // compare every row against `linTol`; identical under the default tolerances.)
+        let mut row_tols = Vec::with_capacity(rows);
+        for c in &cons {
+            for row in 0..c.rows() {
+                row_tols.push(if c.row_is_angular(row) {
+                    self.tol.ang_tol()
+                } else {
+                    self.tol.lin_tol()
+                });
+            }
         }
 
         let mut x = vec![0.0f64; n];
@@ -507,23 +526,52 @@ impl VcssSystem {
         let h = 1e-7;
         let mut iterations = 0;
         let max_iter = 100;
-        let lin_tol = self.tol.lin_tol();
 
-        let mut final_residual = f64::INFINITY;
+        if n == 0 {
+            // Zero DOF: the pose cannot change, but the residuals are still evaluated and
+            // reported — an unsatisfied constraint on a fixed system is a genuine failure,
+            // not a silent success.
+            self.eval_residuals(&cons, &mut residual);
+            let final_residual = max_abs_residual(&residual);
+            if !final_residual.is_finite() || !rows_met(&residual, &row_tols) {
+                return Err(VcssError::NonConvergent { iterations: 0 });
+            }
+            return Ok(SolveReport {
+                iterations: 0,
+                converged: true,
+                final_residual,
+            });
+        }
+
+        // Priority weighting: bodies later in the solve order receive a slightly smaller
+        // share of the step (the ordering affects which bodies absorb the constraint error
+        // when the system is over-constrained). The Jacobian columns are scaled, the step
+        // is unscaled after the solve.
+        let weight: Vec<f64> = if let Some(order) = priority {
+            let m = order.len().max(1);
+            vars.iter()
+                .map(|&(bi, _)| {
+                    let pos = order.iter().position(|&o| o == bi).unwrap_or(m);
+                    1.0 - 0.5 * (pos as f64 / (m - 1).max(1) as f64)
+                })
+                .collect()
+        } else {
+            vec![1.0; n]
+        };
+
+        // Evaluate at the starting pose before the loop: every update below is followed
+        // by a residual evaluation at the pose it writes, so the report describes the
+        // pose actually returned (the old loop wrote its final update un-evaluated).
+        self.write_state(&vars, &x);
+        self.eval_residuals(&cons, &mut residual);
+        let mut final_residual = max_abs_residual(&residual);
+        if !final_residual.is_finite() {
+            // Non-finite residual: the pose is invalid (degenerate geometry); reject.
+            return Err(VcssError::NonConvergent { iterations: 0 });
+        }
         for iteration in 1..=max_iter {
             iterations = iteration;
-            // Residuals at the current point.
-            self.write_state(&vars, &x);
-            {
-                let pose = pose_fn(&self.bodies, &self.radii);
-                let mut off = 0;
-                for c in &cons {
-                    c.residuals(off, &pose, &mut residual);
-                    off += c.rows();
-                }
-            }
-            final_residual = residual.iter().fold(0.0f64, |a, r| a.max(r.abs()));
-            if final_residual <= lin_tol {
+            if rows_met(&residual, &row_tols) {
                 break;
             }
             // Jacobian by central differences.
@@ -540,25 +588,11 @@ impl VcssSystem {
                 // +h column
                 self.set_body_delta(bi, delta);
                 let mut r_plus = vec![0.0f64; rows];
-                {
-                    let pose = pose_fn(&self.bodies, &self.radii);
-                    let mut off = 0;
-                    for c in &cons {
-                        c.residuals(off, &pose, &mut r_plus);
-                        off += c.rows();
-                    }
-                }
+                self.eval_residuals(&cons, &mut r_plus);
                 // -h column: from pose + h, step -2h to reach pose - h.
                 self.set_body_delta(bi, (-2.0 * delta.0, -2.0 * delta.1, -2.0 * delta.2));
                 let mut r_minus = vec![0.0f64; rows];
-                {
-                    let pose = pose_fn(&self.bodies, &self.radii);
-                    let mut off = 0;
-                    for c in &cons {
-                        c.residuals(off, &pose, &mut r_minus);
-                        off += c.rows();
-                    }
-                }
+                self.eval_residuals(&cons, &mut r_minus);
                 for row in 0..rows {
                     jac[row * n + vi] = (r_plus[row] - r_minus[row]) / (2.0 * h);
                 }
@@ -566,19 +600,45 @@ impl VcssSystem {
                 self.restore_body_pose(bi, dx, dy, da);
             }
 
-            // Solve J dx = -r. Full-row-rank Jacobians take the minimum-norm step
-            // dx = -Jᵀ (J Jᵀ)⁻¹ r, which spreads the correction over all variables
-            // (the minimum-movement choice); rank-deficient Jacobians fall back to
-            // elimination with partial pivoting.
-            let dx = solve_step(&jac, &residual, rows, n).ok_or(VcssError::SingularSystem)?;
+            // Rank-revealing least-squares step for J dx = -r: minimum-norm in both the
+            // full-rank and the rank-deficient case, so redundant or inconsistent rows
+            // spread the correction instead of discarding it. The priority weights scale
+            // the columns before the solve and unscale the step after.
+            let mut jac_w = jac.clone();
+            for (vi, &w) in weight.iter().enumerate() {
+                for row in 0..rows {
+                    jac_w[row * n + vi] *= w;
+                }
+            }
+            let neg: Vec<f64> = residual.iter().map(|r| -*r).collect();
+            let (dx, _rank) = ls_solve(&jac_w, &neg, rows, n);
+            let dx = dx.ok_or(VcssError::SingularSystem)?;
+            let mut moved = false;
             for vi in 0..n {
-                x[vi] += dx[vi];
+                let step = dx[vi] / weight[vi];
+                if !step.is_finite() {
+                    return Err(VcssError::NonConvergent { iterations });
+                }
+                x[vi] += step;
+                moved |= step != 0.0;
+            }
+            if !moved {
+                // The least-squares step cannot reduce the residual any further: the
+                // remaining violation is beyond the solver's reach.
+                return Err(VcssError::NonConvergent { iterations });
+            }
+            // Evaluate at the pose the update wrote (see the note above the loop).
+            self.write_state(&vars, &x);
+            self.eval_residuals(&cons, &mut residual);
+            final_residual = max_abs_residual(&residual);
+            if !final_residual.is_finite() {
+                return Err(VcssError::NonConvergent { iterations });
             }
         }
 
-        // Write the final state back to the bodies.
-        self.write_state(&vars, &x);
-        let converged = final_residual <= lin_tol;
+        // Every loop exit either failed or left the final pose evaluated, so the
+        // convergence verdict below describes the pose actually returned.
+        let converged = final_residual.is_finite() && rows_met(&residual, &row_tols);
         if !converged {
             return Err(VcssError::NonConvergent { iterations });
         }
@@ -589,9 +649,31 @@ impl VcssSystem {
         })
     }
 
-    /// Convenience wrapper over the full constraint set.
+    /// Evaluate the residual rows of `cons` at the current body poses into `residual`
+    /// (resized to the total row count).
+    fn eval_residuals(&self, cons: &[Constraint2D], residual: &mut Vec<f64>) {
+        let pose = pose_fn(&self.bodies, &self.radii);
+        let mut off = 0;
+        for c in cons {
+            c.residuals(off, &pose, residual);
+            off += c.rows();
+        }
+    }
+
+    /// Convenience wrapper over the full active constraint set.
     fn newton_solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.newton_solve_with(&[], None)
+        let cons = self.active_constraints();
+        self.newton_solve_with(&cons, None, None)
+    }
+
+    /// The active constraints, in system order — the single selection used by solving,
+    /// Jacobian construction and diagnostics.
+    fn active_constraints(&self) -> Vec<Constraint2D> {
+        self.constraints
+            .iter()
+            .filter(|(h, _)| h.active)
+            .map(|(_, c)| c.clone())
+            .collect()
     }
 
     fn write_state(&mut self, vars: &[(usize, Axis)], x: &[f64]) {
@@ -646,7 +728,10 @@ impl VcssSystem {
         }
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
-        let report = self.newton_solve_with(&[], Some(body))?;
+        // The dragged body is excluded from the variable set by its
+        // `externally_positioned` flag; the rest of the system follows.
+        let cons = self.active_constraints();
+        let report = self.newton_solve_with(&cons, None, None)?;
         self.bodies[body].externally_positioned = false;
         self.track_changes(&before);
         Ok(report)
@@ -882,7 +967,16 @@ impl VcssSystem {
             }
         }
         let n = vars.len();
-        let rows: usize = self.constraints.iter().map(|(_, c)| c.rows()).sum();
+        // Rank query over the ACTIVE rows only — the same selection the solves use, so
+        // the reported DOF and the solve agree.
+        let active: Vec<usize> = self
+            .constraints
+            .iter()
+            .enumerate()
+            .filter(|(_, (h, _))| h.active)
+            .map(|(i, _)| i)
+            .collect();
+        let rows: usize = active.iter().map(|&i| self.constraints[i].1.rows()).sum();
         if n == 0 || rows == 0 {
             return 0;
         }
@@ -904,7 +998,8 @@ impl VcssSystem {
             {
                 let pose = pose_fn(&saved.bodies, &saved.radii);
                 let mut off = 0;
-                for (_, c) in saved.constraints.iter() {
+                for &i in &active {
+                    let c = &saved.constraints[i].1;
                     c.residuals(off, &pose, &mut r_plus);
                     off += c.rows();
                 }
@@ -915,7 +1010,8 @@ impl VcssSystem {
             {
                 let pose = pose_fn(&saved.bodies, &saved.radii);
                 let mut off = 0;
-                for (_, c) in saved.constraints.iter() {
+                for &i in &active {
+                    let c = &saved.constraints[i].1;
                     c.residuals(off, &pose, &mut r_minus);
                     off += c.rows();
                 }
@@ -925,7 +1021,8 @@ impl VcssSystem {
             }
             saved.restore_body_pose(bi, x0, y0, a0);
         }
-        rank_of(&jac, rows, n)
+        // Rank only: the solution is discarded, the pivot count is the answer.
+        ls_solve(&jac, &vec![0.0; rows], rows, n).1
     }
 
     /// `getChangedGeometries`: bodies whose pose changed in the last solve.
@@ -1211,140 +1308,192 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
     }
 }
 
-/// Newton step for `J dx = -r`. When `J` has full row rank the minimum-norm solution
-/// `dx = -Jᵀ (J Jᵀ)⁻¹ r` is returned: for a square system it equals the exact Newton
-/// step, and for an under-determined system it spreads the correction over every
-/// variable instead of concentrating it on the pivot columns. A rank-deficient `J`
-/// (redundant or dependent constraints) falls back to Gaussian elimination with
-/// partial pivoting, where the free variables take the zero step. `None` only when the
-/// elimination itself is singular.
-fn solve_step(jac: &[f64], residual: &[f64], rows: usize, cols: usize) -> Option<Vec<f64>> {
-    // G = J Jᵀ (rows × rows) and rhs = -residual.
-    let mut g = vec![0.0f64; rows * rows];
-    for i in 0..rows {
-        for j in 0..rows {
-            let mut sum = 0.0;
-            for k in 0..cols {
-                sum += jac[i * cols + k] * jac[j * cols + k];
-            }
-            g[i * rows + j] = sum;
-        }
-    }
-    if rank_of(&g, rows, rows) == rows {
-        let mut neg = residual.to_vec();
-        for v in &mut neg {
-            *v = -*v;
-        }
-        if let Some(y) = gaussian_solve(&g, &neg, rows, rows) {
-            // dx = Jᵀ y with y = G⁻¹ (-r)  ⇒  dx = -Jᵀ G⁻¹ r.
-            let mut dx = vec![0.0f64; cols];
-            for k in 0..cols {
-                let mut sum = 0.0;
-                for i in 0..rows {
-                    sum += jac[i * cols + k] * y[i];
-                }
-                dx[k] = sum;
-            }
-            return Some(dx);
-        }
-    }
-    // Fallback: elimination on J itself, negated to satisfy J dx = -r.
-    let mut neg = residual.to_vec();
-    for v in &mut neg {
-        *v = -*v;
-    }
-    gaussian_solve(jac, &neg, rows, cols)
+/// Largest absolute residual, NaN-propagating: `f64::max` skips NaN, so a plain fold
+/// would silently drop a non-finite residual and report success.
+fn max_abs_residual(residual: &[f64]) -> f64 {
+    residual.iter().fold(
+        0.0f64,
+        |a, r| if r.is_nan() { f64::NAN } else { a.max(r.abs()) },
+    )
 }
 
-/// Dense Gaussian elimination with partial pivoting; returns the solution of
-/// `J x = rhs`, or `None` when the elimination is numerically singular.
-fn gaussian_solve(jac: &[f64], rhs: &[f64], rows: usize, cols: usize) -> Option<Vec<f64>> {
-    let eps = 1e-12;
-    let mut a = jac.to_vec();
-    let mut b = rhs.to_vec();
-    let mut pivot_row_for_col = vec![usize::MAX; cols];
-    let mut row = 0;
+/// Every residual row within its tolerance.
+fn rows_met(residual: &[f64], row_tols: &[f64]) -> bool {
+    residual
+        .iter()
+        .zip(row_tols)
+        .all(|(r, tol)| r.abs() <= *tol)
+}
+
+/// Shared rank-revealing least-squares solver for `A x ≈ b`. Solves the normal equations
+/// `AᵀA x = Aᵀb` — always consistent — with Gauss–Jordan elimination and full column
+/// pivoting over all remaining rows: the rank is the pivot count, and the free columns
+/// are chosen to minimise `‖x‖` over the whole solution set, so redundant or inconsistent
+/// rows spread the correction instead of discarding it. Both the Newton step and the DOF
+/// rank come from this one routine, so pivoting cannot corrupt one path and leave the
+/// other. `None` only when an input entry is non-finite.
+fn ls_solve(a: &[f64], b: &[f64], rows: usize, cols: usize) -> (Option<Vec<f64>>, usize) {
+    if rows == 0 || cols == 0 {
+        return (Some(vec![0.0; cols]), 0);
+    }
+    // G = AᵀA (symmetric) and h = Aᵀb.
+    let mut g = vec![0.0f64; cols * cols];
+    let mut h = vec![0.0f64; cols];
+    for r in 0..rows {
+        for i in 0..cols {
+            let ai = a[r * cols + i];
+            for j in i..cols {
+                let v = ai * a[r * cols + j];
+                g[i * cols + j] += v;
+                if i != j {
+                    g[j * cols + i] += v;
+                }
+            }
+        }
+        let br = b[r];
+        for i in 0..cols {
+            h[i] += a[r * cols + i] * br;
+        }
+    }
+    // Scale for the pivot threshold: the largest diagonal entry of G (the diagonal of a
+    // symmetric PSD matrix bounds the off-diagonal ones). NaN-propagating: `f64::max`
+    // would hide a non-finite entry behind the finite ones.
+    let mut scale = 0.0f64;
+    for i in 0..cols {
+        let v = g[i * cols + i].abs();
+        scale = if v.is_nan() { f64::NAN } else { scale.max(v) };
+        if h[i].is_nan() {
+            scale = f64::NAN;
+        }
+    }
+    if !scale.is_finite() {
+        return (None, 0);
+    }
+    // Augmented [G | h] in row-major order.
+    let w = cols + 1;
+    let mut m = vec![0.0f64; cols * w];
+    for i in 0..cols {
+        for j in 0..cols {
+            m[i * w + j] = g[i * cols + j];
+        }
+        m[i * w + cols] = h[i];
+    }
+    // Pivot threshold: relative to the largest matrix entry.
+    let eps = 1e-12 * scale;
+    let mut pivots: Vec<usize> = Vec::with_capacity(cols.min(rows));
+    let mut rank = 0usize;
     for col in 0..cols {
-        // Find the pivot.
-        let mut best = row;
-        for r in row..rows {
-            if a[r * cols + col].abs() > a[best * cols + col].abs() {
+        // Find the largest entry in this column among the remaining rows (full column
+        // pivoting — the pivot row may lie anywhere, including below the diagonal).
+        let mut best = rank;
+        let mut best_abs = m[rank * w + col].abs();
+        for r in (rank + 1)..cols {
+            let v = m[r * w + col].abs();
+            if v > best_abs {
+                best_abs = v;
                 best = r;
             }
         }
-        if a[best * cols + col].abs() <= eps {
-            continue; // Free column.
-        }
-        a.swap(row * cols, best * cols);
-        for c in (col + 1)..cols {
-            a.swap(row * cols + c, best * cols + c);
-        }
-        b.swap(row, best);
-        pivot_row_for_col[col] = row;
-        // Eliminate below.
-        let pivot = a[row * cols + col];
-        for r in (row + 1)..rows {
-            let factor = a[r * cols + col] / pivot;
-            if factor != 0.0 {
-                for c in col..cols {
-                    a[r * cols + c] -= factor * a[row * cols + c];
-                }
-                b[r] -= factor * b[row];
-            }
-        }
-        row += 1;
-        if row == rows {
-            break;
-        }
-    }
-    // Back substitution; free variables take zero.
-    let mut x = vec![0.0f64; cols];
-    for col in (0..cols).rev() {
-        let r = pivot_row_for_col[col];
-        if r == usize::MAX {
+        if !best_abs.is_finite() || best_abs <= eps {
+            // Free column: no pivot here.
             continue;
         }
-        let mut sum = b[r];
-        for c in (col + 1)..cols {
-            sum -= a[r * cols + c] * x[c];
-        }
-        x[col] = sum / a[r * cols + col];
-    }
-    Some(x)
-}
-
-/// Rank of a dense matrix via the same elimination (count of pivot columns).
-fn rank_of(jac: &[f64], rows: usize, cols: usize) -> usize {
-    let eps = 1e-12;
-    let mut a = jac.to_vec();
-    let mut row = 0;
-    let mut rank = 0;
-    for col in 0..cols {
-        let mut best = row;
-        for r in row..rows {
-            if a[r * cols + col].abs() > a[best * cols + col].abs() {
-                best = r;
+        if best != rank {
+            for c in 0..w {
+                m.swap(rank * w + c, best * w + c);
             }
         }
-        if a[best * cols + col].abs() <= eps {
-            continue;
+        let piv = m[rank * w + col];
+        for c in 0..w {
+            m[rank * w + c] /= piv;
         }
-        for r in (row + 1)..rows {
-            a.swap(row * cols, best * cols);
-            let factor = a[r * cols + col] / a[row * cols + col];
-            if factor != 0.0 {
-                for c in col..cols {
-                    a[r * cols + c] -= factor * a[row * cols + c];
+        for r in 0..cols {
+            if r == rank {
+                continue;
+            }
+            let f = m[r * w + col];
+            if f != 0.0 {
+                for c in 0..w {
+                    m[r * w + c] -= f * m[rank * w + c];
                 }
             }
         }
-        row += 1;
+        pivots.push(col);
         rank += 1;
-        if row == rows {
-            break;
+    }
+    // Rows 0..rank are now in RREF: pivot column `pivots[i]` sits in row i, giving
+    // x_pivot = d - R_f · x_free for the free columns.
+    let free: Vec<usize> = (0..cols).filter(|c| !pivots.contains(c)).collect();
+    let mut x = vec![0.0f64; cols];
+    if free.is_empty() {
+        for (i, &col) in pivots.iter().enumerate() {
+            x[col] = m[i * w + cols];
+        }
+        return (Some(x), rank);
+    }
+    // Minimum norm over the free columns: minimise ‖x‖² over x_free via the normal
+    // equations (R_fᵀ R_f + I) x_free = R_fᵀ d (non-singular: the matrix is ⪰ I).
+    let k = free.len();
+    let mut gf = vec![0.0f64; k * (k + 1)];
+    for (i, &fi) in free.iter().enumerate() {
+        for (j, &fj) in free.iter().enumerate() {
+            let mut s = 0.0;
+            for r in 0..rank {
+                s += m[r * w + fi] * m[r * w + fj];
+            }
+            gf[i * (k + 1) + j] = if i == j { s + 1.0 } else { s };
+        }
+        let mut s = 0.0;
+        for r in 0..rank {
+            s += m[r * w + fi] * m[r * w + cols];
+        }
+        gf[i * (k + 1) + k] = s;
+    }
+    // Small dense solve with partial pivoting.
+    for col in 0..k {
+        let mut best = col;
+        for r in (col + 1)..k {
+            if gf[r * (k + 1) + col].abs() > gf[best * (k + 1) + col].abs() {
+                best = r;
+            }
+        }
+        if best != col {
+            for c in 0..(k + 1) {
+                gf.swap(col * (k + 1) + c, best * (k + 1) + c);
+            }
+        }
+        let piv = gf[col * (k + 1) + col];
+        if !piv.is_finite() || piv == 0.0 {
+            return (None, rank);
+        }
+        for r in (col + 1)..k {
+            let f = gf[r * (k + 1) + col] / piv;
+            if f != 0.0 {
+                for c in col..(k + 1) {
+                    gf[r * (k + 1) + c] -= f * gf[col * (k + 1) + c];
+                }
+            }
         }
     }
-    rank
+    let mut u = vec![0.0f64; k];
+    for i in (0..k).rev() {
+        let mut s = gf[i * (k + 1) + k];
+        for j in (i + 1)..k {
+            s -= gf[i * (k + 1) + j] * u[j];
+        }
+        u[i] = s / gf[i * (k + 1) + i];
+    }
+    for (i, &fi) in free.iter().enumerate() {
+        x[fi] = u[i];
+    }
+    for (i, &col) in pivots.iter().enumerate() {
+        let mut s = m[i * w + cols];
+        for (j, &fj) in free.iter().enumerate() {
+            s -= m[i * w + fj] * u[j];
+        }
+        x[col] = s;
+    }
+    (Some(x), rank)
 }
 
 #[cfg(test)]
@@ -1661,5 +1810,162 @@ mod tests {
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 8.0).abs() < 1e-6);
+    }
+
+    // ------------------------------------------------------- review fixes: group A
+
+    #[test]
+    fn inactive_constraints_do_not_drive_solves_or_rank() {
+        let mut s = two_bodies();
+        let h = s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        s.set_handle_active(h.id, false).unwrap();
+        let before = (
+            s.body(0).unwrap().x,
+            s.body(0).unwrap().y,
+            s.body(1).unwrap().x,
+            s.body(1).unwrap().y,
+        );
+        // A disabled dimension must not move the geometry: the solve sees an empty
+        // problem and leaves the pose untouched.
+        let report = s.solve().unwrap();
+        assert!(report.converged);
+        let now = (
+            s.body(0).unwrap().x,
+            s.body(0).unwrap().y,
+            s.body(1).unwrap().x,
+            s.body(1).unwrap().y,
+        );
+        assert_eq!(now, before, "a disabled constraint moved the geometry");
+        // Diagnostics ignore the inactive row, and the rank query excludes it too.
+        assert!(s.is_constraint_met());
+        assert!(!s.is_fully_constrained());
+        // Re-enabling restores the solve.
+        s.set_handle_active(h.id, true).unwrap();
+        s.solve().unwrap();
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+        assert!((d - 10.0).abs() < 1e-6, "distance {d}");
+    }
+
+    #[test]
+    fn zero_dof_solve_evaluates_its_residual() {
+        let grounded = |id: usize, x: f64| {
+            let mut b = RigidBody::new(id, x, 0.0, 0.0);
+            b.set_grounded(true);
+            b
+        };
+        let dist = |value: f64| Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        // Two grounded bodies with an unsatisfied dimension: zero DOF cannot reduce the
+        // residual, so the solve must fail rather than report success at residual 0.
+        let mut s = VcssSystem::new();
+        s.add_body(grounded(0, 0.0));
+        s.add_body(grounded(1, 3.0));
+        s.add_constraint(dist(10.0));
+        assert!(
+            s.solve().is_err(),
+            "unsatisfied zero-DOF system reported success"
+        );
+        // The satisfied variant converges at the current pose.
+        let mut ok = VcssSystem::new();
+        ok.add_body(grounded(0, 0.0));
+        ok.add_body(grounded(1, 3.0));
+        ok.add_constraint(dist(3.0));
+        ok.solve().unwrap();
+        assert!(ok.is_constraint_met());
+    }
+
+    #[test]
+    fn nan_residual_is_not_swallowed() {
+        let mut s = two_bodies();
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(f64::NAN, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        });
+        // `f64::max` skips NaN, so a plain fold reported 0.0 and "converged"; the
+        // NaN-propagating maximum must reject the invalid geometry.
+        assert!(s.solve().is_err(), "NaN residual reported as convergence");
+    }
+
+    #[test]
+    fn ls_solve_pivots_later_columns() {
+        // Column 0's pivot lies in the second row: [[0, 5], [1, 2]] x = [1, 2]. The
+        // old elimination swapped the wrong cells for columns after the first.
+        let (x, rank) = ls_solve(&[0.0, 5.0, 1.0, 2.0], &[1.0, 2.0], 2, 2);
+        let x = x.unwrap();
+        assert_eq!(rank, 2);
+        assert!((x[0] - 1.6).abs() < 1e-12, "x0 {}", x[0]);
+        assert!((x[1] - 0.2).abs() < 1e-12, "x1 {}", x[1]);
+    }
+
+    #[test]
+    fn ls_solve_splits_duplicate_rows() {
+        // Duplicate rows: the minimum-norm solution splits the correction over both
+        // variables instead of concentrating it on one pivot column.
+        let (x, rank) = ls_solve(&[1.0, 1.0, 1.0, 1.0], &[2.0, 2.0], 2, 2);
+        let x = x.unwrap();
+        assert_eq!(rank, 1);
+        assert!((x[0] - 1.0).abs() < 1e-12, "x0 {}", x[0]);
+        assert!((x[1] - 1.0).abs() < 1e-12, "x1 {}", x[1]);
+    }
+
+    #[test]
+    fn ls_solve_spreads_an_inconsistent_pair() {
+        // Inconsistent duplicate rows: the least-squares solution splits the violation
+        // evenly (0.5 per row) instead of discarding one row.
+        let (x, rank) = ls_solve(&[1.0, 0.0, 1.0, 0.0], &[2.0, 3.0], 2, 2);
+        let x = x.unwrap();
+        assert_eq!(rank, 1);
+        assert!((x[0] - 2.5).abs() < 1e-12, "x0 {}", x[0]);
+        assert!(x[1].abs() < 1e-12, "x1 {}", x[1]);
+    }
+
+    #[test]
+    fn redundant_duplicate_constraints_still_solve() {
+        let mut s = two_bodies();
+        let c = Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        s.add_constraint(c.clone());
+        s.add_constraint(c);
+        s.solve().unwrap();
+        let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+        let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+        assert!((d - 10.0).abs() < 1e-6, "distance {d}");
+        assert!(s.is_constraint_met());
     }
 }
