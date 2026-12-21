@@ -1099,7 +1099,9 @@ mod tests {
             65_535 * THREADS + 1, // one element past it
             1_000_000_000,
         ] {
-            let CubeCount::Static(gx, gy, gz) = grid(n);
+            let CubeCount::Static(gx, gy, gz) = grid(n) else {
+                panic!("grid must return a static count");
+            };
             assert_eq!(gz, 1, "depth stays 1 at n={n}");
             assert!(
                 gx <= 65_535 && gy <= 65_535,
