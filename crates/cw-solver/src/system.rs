@@ -1150,12 +1150,23 @@ impl VcssSystem {
     #[must_use]
     pub fn form_rigid_set(&self) -> Vec<Vec<usize>> {
         let mut parent: Vec<usize> = (0..self.bodies.len()).collect();
-        fn find(p: &mut Vec<usize>, i: usize) -> usize {
-            if p[i] != i {
-                let r = find(p, p[i]);
-                p[i] = r;
+        /// P2: iterative walk to the root, then re-point every visited node. The
+        /// recursive form recursed once per parent-chain link; a chain of
+        /// sequential two-body constraints builds a parent chain as deep as the
+        /// chain itself (compression never runs inside the union loop), so long
+        /// chains exhausted the debug-build stack.
+        fn find(p: &mut [usize], i: usize) -> usize {
+            let mut root = i;
+            while p[root] != root {
+                root = p[root];
             }
-            p[i]
+            let mut cur = i;
+            while cur != root {
+                let next = p[cur];
+                p[cur] = root;
+                cur = next;
+            }
+            root
         }
         for (_, c) in &self.constraints {
             let bs = c.bodies();
@@ -2677,6 +2688,36 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| g == &vec![0, 1]));
         assert!(groups.iter().any(|g| g == &vec![2]));
+    }
+
+    /// P2: a long chain of sequential two-body constraints builds a parent chain
+    /// as deep as the chain during the union loop (compression never runs there);
+    /// the grouping pass then walks it. The iterative find keeps this off the
+    /// stack — the recursive form exhausted it at this depth in debug builds.
+    #[test]
+    fn form_rigid_set_survives_a_long_chain() {
+        const N: usize = 300_000;
+        let mut s = VcssSystem::new();
+        for i in 0..N {
+            s.add_body(RigidBody::new(i, i as f64, 0.0, 0.0));
+        }
+        for i in 0..N - 1 {
+            s.add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(i),
+                    geom2: Some(i + 1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 1.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
+        }
+        let groups = s.form_rigid_set();
+        assert_eq!(groups.len(), 1, "the whole chain is one rigid set");
+        assert_eq!(groups[0].len(), N);
     }
 
     #[test]
