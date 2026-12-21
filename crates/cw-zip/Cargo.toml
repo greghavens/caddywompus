@@ -10,10 +10,12 @@ crc32fast = "1.5.0"
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 # Stock zlib, built from source and linked statically: its deflate output is the reference.
 libz-sys = { version = "1.1.33", default-features = false, features = ["static", "libc"] }
-# libzstd, built from source by zstd-sys (no system zstd needed). Fusion's zstd members are
-# byte-identical to this build's streaming output at level 3; the binding choice itself is
-# recorded as unconfirmed in UNCERTAIN.md.
-zstd = "0.14.5"
+# libzstd 1.5.7, built from source by zstd-sys (no system zstd needed). Fusion's zstd
+# members are byte-identical to this version's streaming output; libzstd 1.6.0 diverges on
+# some members, so the zstd/zstd-safe/zstd-sys versions are pinned in Cargo.lock. The
+# binding choice itself is recorded as unconfirmed in UNCERTAIN.md. `zstdmt` compiles in
+# libzstd's multi-threaded pipeline, which Fusion's members require (see ZstdDeflater).
+zstd = { version = "0.14.4", features = ["zstdmt"] }
 
 [dev-dependencies]
 criterion = "0.8.2"
