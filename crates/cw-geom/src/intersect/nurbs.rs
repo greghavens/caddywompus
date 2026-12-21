@@ -36,6 +36,15 @@ use crate::surface::{Plane, Surface};
 
 const TOL: f64 = INTERSECTION_TOLERANCE;
 
+/// Ulps of the origin-to-point vector that the perpendicular-residual subtraction can leave as
+/// rounding noise when the line origin is far from the surface: both `w` and its projection
+/// carry `w`-scale components, so the difference keeps a few ulps of `|w|` (fix-cycle round 2,
+/// P3: an oblique direction at `1e6` away measures ~0.9 ulps of `1e6`, above `TOL`). The
+/// acceptance floor of the residual tracks that noise, so an exact hit is never rejected for
+/// being indistinguishable from the rounding of its own configuration; a miss only survives
+/// when it is larger than the configuration can represent.
+const DISTANT_ORIGIN_NOISE_ULPS: f64 = 8.0;
+
 /// A subdivision cell stops refining once it is narrower than this fraction of its direction's
 /// parameter range, or once the leaf cap bounds the total work when the bounds stay
 /// conservative over a whole region.
@@ -351,11 +360,15 @@ fn newton_on_line(
     let dd = surface.evaluate(uv, 1).ok()?;
     // The perpendicular residual is computed directly with the unit line direction: subtracting
     // the squared projection from the squared length can round a nonzero residual to zero (or a
-    // zero residual away) when the line origin is far from the surface.
+    // zero residual away) when the line origin is far from the surface. The floor then scales
+    // with the rounding noise of the far configuration ([`DISTANT_ORIGIN_NOISE_ULPS`]): an
+    // oblique direction leaves ~2 ulps of |w| of noise even at an exact hit, which the fixed
+    // tolerance alone would reject (fix-cycle round 2, P3).
     let dhat = d / d.length();
     let w = dd.point - o;
     let perp = w - dhat * w.dot(dhat);
-    if perp.length() > TOL {
+    let tol = TOL + DISTANT_ORIGIN_NOISE_ULPS * f64::EPSILON * w.length();
+    if perp.length() > tol {
         if std::env::var_os("NURBS_DEBUG").is_some() {
             eprintln!(
                 "DBG newton reject perp={:?} at ({:.17}, {:.17})",

@@ -198,6 +198,29 @@ fn distant_origin_line_hit() {
     );
 }
 
+/// Fix-cycle round 2, P3: a distant OBLIQUE origin. The axis-aligned fixture above only
+/// survives because its projection lands on representable values; an oblique unit direction
+/// makes the projected vector irrational, so the subtraction that forms the perpendicular
+/// residual leaves ~2 ulps of the 1e6-scale vector (~2e-10) of rounding noise, above the
+/// 1e-10 point tolerance. The acceptance floor tracks that noise, so the true hit survives
+/// at 1e6 and 1e9 away.
+#[test]
+fn oblique_distant_origin_hit_is_found() {
+    let surf = planar_patch(1.0);
+    let dhat = Vector3::new(1.0, 1.0, 1.0) / 3.0f64.sqrt();
+    let hit = p3(0.5, 0.5, 0.0);
+    for dist in [1e6_f64, 1e9] {
+        let o = hit - dhat * dist;
+        let line = Line3D::create(o, o + dhat * (2.0 * dist)).unwrap();
+        let hits = line.intersect_with_surface(&surf);
+        assert_eq!(hits.len(), 1, "dist {dist}: {hits:?}");
+        assert!(
+            hits.as_slice()[0].distance_to(hit) < 1e-9,
+            "dist {dist}: {hits:?}"
+        );
+    }
+}
+
 /// Fix-cycle round 2, N2: an anisotropic knot scale — the u span compressed to `[0, 1e-8]`
 /// while v keeps `[0, 1]` — makes one Jacobian column a derivative of `1e8` against an entry
 /// of `1`. The raw determinant then sits far below the squared-entry scale of the well-scaled
