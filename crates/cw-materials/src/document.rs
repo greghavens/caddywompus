@@ -195,6 +195,10 @@ pub enum DocumentError {
     },
     /// An atom reference contains a byte outside the alphabet.
     BadAtomReference(Vec<u8>),
+    /// Resolving the atom references would hold more resolved text than the parse allows.
+    /// Every resolved token clones its atom text, so many references to one large atom can
+    /// amplify a small document far past its own size; the budget caps that.
+    ResolvedTooLarge,
     /// The document is not valid UTF-8 (the shipped ones are).
     NotUtf8,
 }
@@ -213,6 +217,7 @@ impl std::fmt::Display for DocumentError {
             Self::BadAtomReference(bytes) => {
                 write!(f, "atom reference with non-alphabet bytes {:?}", bytes)
             }
+            Self::ResolvedTooLarge => f.write_str("SPD document resolved text exceeds the budget"),
             Self::NotUtf8 => f.write_str("SPD document is not UTF-8"),
         }
     }
@@ -220,8 +225,27 @@ impl std::fmt::Display for DocumentError {
 
 impl std::error::Error for DocumentError {}
 
-/// Parse an inflated atom-encoded segment (§3.7 steps 4–5).
+/// Default cap on the total resolved atom text of one document, in bytes. Every resolved
+/// token clones its atom text, so many references to one large atom amplify a small document
+/// far past its own size; the cap bounds that amplification. It sits at the same scale as the
+/// per-member read budget ([`crate::spd`]), so real libraries — whose largest shipped segment
+/// inflates to well under 1 MiB — never approach it.
+pub const DEFAULT_MAX_RESOLVED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Parse an inflated atom-encoded segment (§3.7 steps 4–5), capping the total resolved atom
+/// text at [`DEFAULT_MAX_RESOLVED_BYTES`].
 pub fn parse(payload: &[u8]) -> Result<AtomDocument, DocumentError> {
+    parse_with_budget(payload, DEFAULT_MAX_RESOLVED_BYTES)
+}
+
+/// Parse an inflated atom-encoded segment with an explicit resolved-text budget.
+///
+/// `max_resolved_bytes` caps the total bytes resolved through the atom table across both
+/// sections; a document that would exceed it yields [`DocumentError::ResolvedTooLarge`].
+pub fn parse_with_budget(
+    payload: &[u8],
+    max_resolved_bytes: usize,
+) -> Result<AtomDocument, DocumentError> {
     let text = std::str::from_utf8(payload).map_err(|_| DocumentError::NotUtf8)?;
 
     // Split at <atom_table> … </atom_table> (§3.7 step 4). The table comes last; the encoded
@@ -241,13 +265,20 @@ pub fn parse(payload: &[u8]) -> Result<AtomDocument, DocumentError> {
     let spd_open = sections
         .find("<spd>")
         .ok_or(DocumentError::Missing("<spd>"))?;
-    let (spd, next) = tokenise_section(sections, spd_open + "<spd>".len(), "</spd>", &atoms)?;
+    let mut budget = max_resolved_bytes;
+    let (spd, next) = tokenise_section(
+        sections,
+        spd_open + "<spd>".len(),
+        "</spd>",
+        &atoms,
+        &mut budget,
+    )?;
 
     // Optional <metaspd> … </metaspd> between </spd> and <atom_table>.
     let mut metaspd = Vec::new();
     if let Some(metaspd_open) = sections[next..].find("<metaspd>") {
         let start = next + metaspd_open + "<metaspd>".len();
-        let (elements, _) = tokenise_section(sections, start, "</metaspd>", &atoms)?;
+        let (elements, _) = tokenise_section(sections, start, "</metaspd>", &atoms, &mut budget)?;
         metaspd = elements;
     }
 
@@ -280,6 +311,7 @@ fn tokenise_section(
     pos: usize,
     close_tag: &str,
     atoms: &[String],
+    budget: &mut usize,
 ) -> Result<(Vec<Element>, usize), DocumentError> {
     let mut elements = Vec::new();
     let mut pos = pos;
@@ -287,19 +319,21 @@ fn tokenise_section(
         if text[pos..].starts_with(close_tag) {
             return Ok((elements, pos + close_tag.len()));
         }
-        let (element, next) = tokenise_element(text, pos, atoms, 1)?;
+        let (element, next) = tokenise_element(text, pos, atoms, 1, budget)?;
         elements.push(element);
         pos = next;
     }
 }
 
 /// Tokenise one encoded element starting at `<` and return it plus the position after it.
-/// `depth` counts nesting from the top-level element of a section.
+/// `depth` counts nesting from the top-level element of a section; `budget` is the remaining
+/// resolved-text allowance (see [`parse_with_budget`]).
 fn tokenise_element(
     text: &str,
     pos: usize,
     atoms: &[String],
     depth: usize,
+    budget: &mut usize,
 ) -> Result<(Element, usize), DocumentError> {
     if depth > MAX_DEPTH {
         return Err(DocumentError::Malformed(
@@ -322,7 +356,7 @@ fn tokenise_element(
         return Err(DocumentError::Malformed("element without a name"));
     }
     let name_bytes = &text[name_start..i];
-    let name = resolve(name_bytes.as_bytes(), atoms)?;
+    let name = resolve(name_bytes.as_bytes(), atoms, budget)?;
 
     // Attributes.
     let mut attrs = Vec::new();
@@ -358,7 +392,7 @@ fn tokenise_element(
         if key_start == i {
             return Err(DocumentError::Malformed("attribute without a name"));
         }
-        let key = resolve(&text.as_bytes()[key_start..i], atoms)?;
+        let key = resolve(&text.as_bytes()[key_start..i], atoms, budget)?;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -383,7 +417,7 @@ fn tokenise_element(
         if i >= bytes.len() {
             return Err(DocumentError::Malformed("unterminated attribute value"));
         }
-        let value = resolve(&text.as_bytes()[value_start..i], atoms)?;
+        let value = resolve(&text.as_bytes()[value_start..i], atoms, budget)?;
         i += 1; // closing quote
         attrs.push((key, value));
     }
@@ -425,7 +459,7 @@ fn tokenise_element(
             ));
         }
         if bytes[i] == b'<' {
-            let (child, next) = tokenise_element(text, i, atoms, depth + 1)?;
+            let (child, next) = tokenise_element(text, i, atoms, depth + 1, budget)?;
             children.push(child);
             i = next;
             continue;
@@ -435,24 +469,30 @@ fn tokenise_element(
         while i < bytes.len() && bytes[i] != b'<' {
             i += 1;
         }
-        out_text.push_str(&resolve(&text.as_bytes()[run_start..i], atoms)?);
+        out_text.push_str(&resolve(&text.as_bytes()[run_start..i], atoms, budget)?);
     }
 }
 
-/// Resolve encoded bytes through the atom table.
-fn resolve(encoded: &[u8], atoms: &[String]) -> Result<String, DocumentError> {
+/// Resolve encoded bytes through the atom table, charging the resolved text against the
+/// remaining budget. Every resolved token clones its atom text, so the charge is the atom's
+/// own length; a document that resolves past the budget yields [`DocumentError::ResolvedTooLarge`].
+fn resolve(encoded: &[u8], atoms: &[String], budget: &mut usize) -> Result<String, DocumentError> {
     if encoded.is_empty() {
         return Ok(String::new());
     }
     let index =
         atom::decode(encoded).map_err(|_| DocumentError::BadAtomReference(encoded.to_vec()))?;
-    atoms
+    let text = atoms
         .get(index as usize)
         .cloned()
         .ok_or(DocumentError::AtomOutOfRange {
             index,
             count: atoms.len(),
-        })
+        })?;
+    *budget = budget
+        .checked_sub(text.len())
+        .ok_or(DocumentError::ResolvedTooLarge)?;
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -706,6 +746,28 @@ mod tests {
             parse(doc.as_bytes()),
             Err(DocumentError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn resolved_text_budget_caps_amplification() {
+        // 100 self-closing elements, each resolving the 7-byte atom "Generic" through the
+        // table: the resolved text is 700 bytes while the encoded section stays tiny. The
+        // budget must bound exactly that amplification.
+        let mut section = String::new();
+        for _ in 0..100 {
+            section.push_str(&format!("<{}/>", enc(4)));
+        }
+        let doc = document(&section, None);
+        assert!(matches!(
+            parse_with_budget(&doc, 500),
+            Err(DocumentError::ResolvedTooLarge)
+        ));
+        // Exactly the resolved total is allowed.
+        let parsed = parse_with_budget(&doc, 700).expect("exact budget parses");
+        assert_eq!(parsed.spd.len(), 100);
+        // A budget at or above the default leaves real documents untouched.
+        assert!(parse_with_budget(&doc, DEFAULT_MAX_RESOLVED_BYTES).is_ok());
+        assert!(parse(&doc).is_ok());
     }
 
     /// One property element, as the `<spd>` section carries them.

@@ -16,16 +16,24 @@ pub fn digit(byte: u8) -> Option<u32> {
 
 /// Decode an atom reference to its index.
 ///
-/// Errors when any byte is outside the alphabet, or when the value exceeds `u32::MAX` (atom
-/// table indices observed in the shipped libraries are far below this; an out-of-range
-/// reference is a container error, see the reader's handling in [`crate::spd`]).
+/// Errors when any byte is outside the alphabet, or when the reference does not fit the
+/// positional arithmetic: every step is checked, so a long reference padded with zero digits
+/// cannot overflow `u64` (which would panic in checked builds and silently mis-resolve in
+/// wrapping builds). The defined rule is that the running `scale` must stay representable:
+/// references longer than ten digits are always rejected, and shorter ones must decode to at
+/// most `u32::MAX` (atom table indices observed in the shipped libraries are far below this;
+/// an out-of-range reference is a container error, see the reader's handling in
+/// [`crate::spd`]). Canonical references from [`encode`] never pad beyond the minimum width.
 pub fn decode(reference: &[u8]) -> Result<u32, DecodeError> {
     let mut value: u64 = 0;
     let mut scale: u64 = 1;
     for &byte in reference {
         let d = digit(byte).ok_or(DecodeError::BadSymbol(byte))?;
-        value += u64::from(d) * scale;
-        scale *= 64;
+        let term = u64::from(d)
+            .checked_mul(scale)
+            .ok_or(DecodeError::OutOfRange)?;
+        value = value.checked_add(term).ok_or(DecodeError::OutOfRange)?;
+        scale = scale.checked_mul(64).ok_or(DecodeError::OutOfRange)?;
         if value > u32::MAX as u64 {
             return Err(DecodeError::OutOfRange);
         }
@@ -163,6 +171,25 @@ mod tests {
     fn rejects_out_of_range() {
         // 6 sixes = 64^6 - 1 > u32::MAX
         assert_eq!(decode(b"zzzzzz"), Err(DecodeError::OutOfRange));
+    }
+
+    #[test]
+    fn long_references_cannot_overflow_the_scale() {
+        // Zero-digit padding (the alphabet's '0' is digit 1, '.' is digit 0) grows the scale
+        // by 64 per digit; the old unchecked `scale *= 64` panicked at 64^11 in checked
+        // builds and mis-resolved in wrapping builds.
+        let ten_zeros = vec![b'.'; 10];
+        assert_eq!(decode(&ten_zeros), Ok(0), "ten digits still fit the scale");
+        let eleven_zeros = vec![b'.'; 11];
+        assert_eq!(
+            decode(&eleven_zeros),
+            Err(DecodeError::OutOfRange),
+            "an eleventh digit pushes the scale past u64"
+        );
+        // A long reference with a significant top digit is out of range as well.
+        assert_eq!(decode(b"zzzzzzzzzzz"), Err(DecodeError::OutOfRange));
+        // The largest canonical width (u32::MAX, six digits) still decodes.
+        assert_eq!(decode(&encode(u32::MAX)).unwrap(), u32::MAX);
     }
 
     #[test]
