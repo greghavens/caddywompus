@@ -90,8 +90,21 @@ pub fn point_in_polygon(p: Pt, polygon: &[Pt]) -> bool {
 
 /// True when segments `ab` and `cd` intersect, including touching and
 /// collinear overlap.
+///
+/// Non-finite coordinates are rejected before either orientation predicate:
+/// a NaN determinant reports collinear and signed zeros hide the touching
+/// cases, so garbage could answer "no intersection" and let malformed
+/// geometry pass validation. A rejected input is reported as intersecting —
+/// the callers read `true` as a problem — so malformed geometry is flagged
+/// instead of certified simple.
 #[must_use]
 pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    fn finite(p: Pt) -> bool {
+        p.0.is_finite() && p.1.is_finite()
+    }
+    if !finite(a) || !finite(b) || !finite(c) || !finite(d) {
+        return true;
+    }
     /// Three-way orientation: `1` right, `-1` left, `0` collinear. An exact
     /// zero cross-product must report zero (`f64::signum` maps `+0.0` to `1`
     /// and `-0.0` to `-1`, which would hide the collinear cases from the
@@ -113,7 +126,12 @@ pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
     let o2 = orient(a.0, a.1, b.0, b.1, d.0, d.1);
     let o3 = orient(c.0, c.1, d.0, d.1, a.0, a.1);
     let o4 = orient(c.0, c.1, d.0, d.1, b.0, b.1);
-    if o1 != o2 && o3 != o4 {
+    // Proper crossing: each segment strictly straddles the other's line.
+    // Reserved for strict opposite nonzero signs; a zero orientation is a
+    // collinear or touching case, which the fallback below decides.
+    if ((o1 == 1 && o2 == -1) || (o1 == -1 && o2 == 1))
+        && ((o3 == 1 && o4 == -1) || (o3 == -1 && o4 == 1))
+    {
         return true;
     }
     (o1 == 0 && between(a.0, b.0, c.0) && between(a.1, b.1, c.1))
@@ -218,6 +236,32 @@ mod tests {
             (1.0, 0.0),
             (2.0, 0.0),
             (3.0, 1.0)
+        ));
+    }
+
+    /// Non-finite coordinates are rejected before either predicate: a NaN
+    /// determinant reports collinear and would hide the crossing, so a
+    /// rejected input is reported as intersecting instead of certifying
+    /// simplicity.
+    #[test]
+    fn non_finite_inputs_are_rejected() {
+        assert!(segments_intersect(
+            (f64::NAN, 0.0),
+            (2.0, 2.0),
+            (0.0, 2.0),
+            (2.0, 0.0)
+        ));
+        assert!(segments_intersect(
+            (0.0, 0.0),
+            (2.0, 2.0),
+            (0.0, f64::NAN),
+            (2.0, 0.0)
+        ));
+        assert!(segments_intersect(
+            (f64::INFINITY, 0.0),
+            (2.0, 2.0),
+            (0.0, 2.0),
+            (2.0, 0.0)
         ));
     }
 
