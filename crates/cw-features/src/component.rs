@@ -26,6 +26,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 use crate::compute::Computed;
 use crate::error::FeatureError;
 use crate::extent::{ExtentDefinition, ExtentId};
@@ -123,6 +124,10 @@ pub struct Component {
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
+    /// The number of assembly occurrences allocated by this component (finding 9: the
+    /// foundation models no assembly object yet, so the component is the occurrence
+    /// scope in reach). Occurrences are allocated, never reused.
+    occurrences_allocated: u32,
 }
 
 impl Component {
@@ -145,6 +150,7 @@ impl Component {
             profiles: Vec::new(),
             extrude_states: Vec::new(),
             computed: Vec::new(),
+            occurrences_allocated: 0,
         }
     }
 
@@ -305,6 +311,58 @@ impl Component {
         };
         self.insert_timeline_node(at, TimelineNode::Other(kind));
         Some(at)
+    }
+
+    // ---------------------------------------------------------------------
+    // Assembly-context proxies (§1.3, finding 9)
+    // ---------------------------------------------------------------------
+
+    /// Allocates the next assembly occurrence of this component (§1.3): the foundation
+    /// models no assembly object yet, so the component is the occurrence scope in reach
+    /// (finding 9). Occurrences are allocated, never reused; a proxy constructor resolves
+    /// an occurrence only against its allocating component.
+    pub fn allocate_occurrence(&mut self) -> OccurrenceId {
+        let id = OccurrenceId(self.id, self.occurrences_allocated);
+        self.occurrences_allocated += 1;
+        id
+    }
+
+    /// `createForAssemblyContext(occurrence)` (§1.3): the proxy for `occurrence`. The
+    /// native feature must be live and native (you cannot proxy a proxy — `null` for a
+    /// proxy, code 3); the occurrence must instance the feature's component and must
+    /// have been allocated by this component (finding 9: the model validates that the
+    /// occurrence instances the feature's component — a foreign or unallocated
+    /// occurrence records code 3). The proxy carries both identities ([`ProxyHandle`])
+    /// and replaces the native state: the feature is no longer native and its
+    /// `assemblyContext` is the occurrence.
+    pub fn create_for_assembly_context(
+        &mut self,
+        id: FeatureId,
+        occurrence: OccurrenceId,
+    ) -> Result<ProxyResult, FeatureError> {
+        let f = self.feature(id).ok_or(FeatureError::NullArgument(
+            "createForAssemblyContext of a deleted feature",
+        ))?;
+        if !f.is_native() {
+            // You cannot proxy a proxy (§1.3: null, code 3).
+            return Ok(ProxyResult::NotNative);
+        }
+        if occurrence.component() != self.id {
+            // The occurrence instances another component, not this feature's (§1.3).
+            return Err(FeatureError::NullArgument(
+                "createForAssemblyContext with a foreign occurrence",
+            ));
+        }
+        if occurrence.index() >= self.occurrences_allocated {
+            // Not allocated here: stale or fabricated (§1.3 resolution scope).
+            return Err(FeatureError::NullArgument(
+                "createForAssemblyContext with an unallocated occurrence",
+            ));
+        }
+        let f = self.feature_mut(id).expect("live feature just resolved");
+        f.occurrence = Some(occurrence);
+        f.native = false;
+        Ok(ProxyResult::Proxy(ProxyHandle::new(id, occurrence)))
     }
 
     /// The features created with `id` in several components (recorded at `add` time by

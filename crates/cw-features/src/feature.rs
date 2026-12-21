@@ -132,29 +132,22 @@ impl FeatureClass {
         }
     }
 
-    /// Whether the class has `nativeObject` and `createForAssemblyContext` (§1.3: the list
-    /// of proxyable classes is exactly the one stated there; Box, Cylinder, Coil,
-    /// CopyPasteBody, CutPasteBody and FormFeature have no such members, and Thread and
-    /// Revolve are not in the stated list).
+    /// Whether the class has `nativeObject` and `createForAssemblyContext` (A–L §1.3 and
+    /// M–Z §1.3). Box, Cylinder, Coil, CopyPasteBody, CutPasteBody and FormFeature have
+    /// no such members; every other modelled class carries them — including the M–Z
+    /// classes Thread and Revolve, since M–Z §1.3 settles every M–Z class's members
+    /// except SphereFeature, TorusFeature and RuleFilletFeature, which are not modelled
+    /// here.
     #[must_use]
     pub const fn is_proxyable(self) -> bool {
-        matches!(
+        !matches!(
             self,
-            Self::BaseFeature
-                | Self::BoundaryFill
-                | Self::Chamfer
-                | Self::CircularPattern
-                | Self::Combine
-                | Self::Custom
-                | Self::DeleteFace
-                | Self::Derive
-                | Self::Draft
-                | Self::Emboss
-                | Self::Extend
-                | Self::Extrude
-                | Self::Fillet
-                | Self::Hole
-                | Self::Loft
+            Self::Box
+                | Self::Cylinder
+                | Self::Coil
+                | Self::CopyPasteBodies
+                | Self::CutPasteBodies
+                | Self::Form
         )
     }
 
@@ -632,7 +625,7 @@ mod tests {
         ] {
             assert!(class.is_proxyable(), "{} should be proxyable", class);
         }
-        // Not proxyable: no such members.
+        // Not proxyable: no such members (A–L §1.3 exceptions).
         for class in [
             FeatureClass::Box,
             FeatureClass::Cylinder,
@@ -643,9 +636,14 @@ mod tests {
         ] {
             assert!(!class.is_proxyable(), "{} should not be proxyable", class);
         }
-        // Thread and Revolve are not in the §1.3 list.
-        assert!(!FeatureClass::Thread.is_proxyable());
-        assert!(!FeatureClass::Revolve.is_proxyable());
+        // The modelled M–Z classes carry the members too (M–Z §1.3: every M–Z class
+        // except SphereFeature, TorusFeature and RuleFilletFeature, none of which is
+        // modelled here).
+        assert!(FeatureClass::Thread.is_proxyable());
+        assert!(FeatureClass::Revolve.is_proxyable());
+        // The table covers every modelled class: the six exceptions are the only
+        // non-proxyable classes among the 23 modelled variants (dense indices 0..=22).
+        assert_eq!(FeatureClass::Derive.index(), 22);
     }
 
     #[test]

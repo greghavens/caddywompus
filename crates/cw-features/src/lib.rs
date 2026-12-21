@@ -32,7 +32,7 @@ pub mod parameter;
 pub mod primitives;
 pub mod rollback;
 
-pub use assembly::{OccurrenceId, ProxyResult};
+pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 pub use collections::{CollectionKind, TypedCollection, copy_to};
 pub use component::{Component, ComponentId, TimelineNode};
 pub use error::{
