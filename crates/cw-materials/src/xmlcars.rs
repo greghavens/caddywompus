@@ -72,6 +72,16 @@ pub struct NameIdMap {
 }
 
 impl NameIdMap {
+    /// Build a map directly from name/ID pairs, in the given order (the order `parse` keeps
+    /// for document order). Lookup is exact and case-sensitive, and the first entry with a
+    /// given name wins, as it does for parsed documents.
+    #[must_use]
+    pub fn from_entries(entries: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self {
+            entries: entries.into_iter().collect(),
+        }
+    }
+
     /// Parse `<root><child Name="…" ProteinMaterialId="…" />…</root>` in any section 8
     /// encoding.
     pub fn parse(data: &[u8], root_name: &str, child_name: &str) -> Result<Self> {
@@ -445,6 +455,25 @@ mod tests {
         assert_eq!(map.get("MISSING"), None);
         // Case matters.
         assert_eq!(map.get("Mixed case name"), None);
+    }
+
+    #[test]
+    fn name_id_map_builds_directly_from_pairs() {
+        // Populating a live map without going through XML keeps the same lookup semantics.
+        let map = NameIdMap::from_entries([
+            ("Mixed Case Name".to_string(), "Paint-001".to_string()),
+            ("Mixed Case Name".to_string(), "Duplicate".to_string()),
+            ("-none-".to_string(), String::new()),
+        ]);
+        assert_eq!(map.len(), 3);
+        // The first entry with a name wins, as for parsed documents.
+        assert_eq!(map.get("Mixed Case Name"), Some("Paint-001"));
+        // An explicit empty id is still a hit.
+        assert_eq!(map.get("-none-"), Some(""));
+        assert_eq!(map.get("MISSING"), None);
+        // Iteration keeps construction order.
+        let pairs: Vec<&(String, String)> = map.iter().collect();
+        assert_eq!(pairs[2].0, "-none-");
     }
 
     #[test]

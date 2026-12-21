@@ -16,6 +16,7 @@
 //! confused with encoded content.
 
 use crate::atom;
+use crate::model::{Asset, Library, Property, Unit, ValueType};
 
 /// A parsed SPD document: the atom table plus the element trees of `<spd>` and `<metaspd>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,122 @@ impl Element {
     /// The first child element with the given name.
     pub fn child(&self, name: &str) -> Option<&Element> {
         self.children.iter().find(|c| c.name == name)
+    }
+}
+
+/// A diagnostic emitted while converting a parsed document into a library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Diagnostic {
+    /// A `link` property targets a local asset name the library does not hold.
+    UnresolvedLink {
+        /// Owner asset name.
+        owner: String,
+        /// Link property identifier.
+        property: String,
+        /// The targeted asset name (without the leading `#`).
+        target: String,
+    },
+    /// A `link` property targets an asset in another library; resolving it needs that
+    /// library, which this document does not carry (informational, not an error).
+    CrossLibraryLink {
+        /// Owner asset name.
+        owner: String,
+        /// Link property identifier.
+        property: String,
+        /// The library name before the `#`.
+        library: String,
+        /// The targeted asset name.
+        target: String,
+    },
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnresolvedLink {
+                owner,
+                property,
+                target,
+            } => write!(
+                f,
+                "asset {owner}: link property {property} targets missing asset {target}"
+            ),
+            Self::CrossLibraryLink {
+                owner,
+                property,
+                library,
+                target,
+            } => write!(
+                f,
+                "asset {owner}: link property {property} targets {library}#{target} in another library"
+            ),
+        }
+    }
+}
+
+impl AtomDocument {
+    /// Convert the `<spd>` asset section into a [`Library`], preserving asset and property
+    /// document order, and report link diagnostics.
+    ///
+    /// Each top-level `<spd>` element is one asset record: its name is the class, its `name`
+    /// attribute the asset name, and its children the properties — the `type` attribute gives
+    /// the [`ValueType`], the optional `unit` attribute is kept verbatim even when unobserved,
+    /// and the text content is the value. A property element without a `type` attribute keeps
+    /// an empty [`ValueType::Other`] token; the shipped documents always carry one.
+    ///
+    /// Link diagnostics follow the stored grammar (section 2.1): a local link `#<asset name>`
+    /// resolves only against this library and yields [`Diagnostic::UnresolvedLink`] when the
+    /// name is absent; a cross-library link `<library>#<asset name>` yields
+    /// [`Diagnostic::CrossLibraryLink`] (the other library is not part of this document).
+    /// Both samples resolve every local link; prism_library.spdc additionally carries
+    /// cross-library links into `ProteinLibrary`.
+    #[must_use]
+    pub fn to_library(&self) -> (Library, Vec<Diagnostic>) {
+        let mut lib = Library::new();
+        for element in &self.spd {
+            let mut asset = Asset::new(
+                element.name.clone(),
+                element.attr("name").unwrap_or_default(),
+            );
+            for child in &element.children {
+                let unit_token = child.attr("unit").map(str::to_string);
+                asset.push(Property {
+                    id: child.name.clone(),
+                    value_type: child
+                        .attr("type")
+                        .map_or_else(|| ValueType::Other(String::new()), ValueType::from_token),
+                    unit: unit_token.as_deref().and_then(Unit::from_token),
+                    unit_token,
+                    value: child.text.clone(),
+                });
+            }
+            lib.push(asset);
+        }
+        let mut diagnostics = Vec::new();
+        for asset in lib.assets() {
+            for property in &asset.properties {
+                let Some((library, target)) = property.link_target() else {
+                    continue;
+                };
+                if library.is_empty() {
+                    if lib.get(target).is_none() {
+                        diagnostics.push(Diagnostic::UnresolvedLink {
+                            owner: asset.name.clone(),
+                            property: property.id.clone(),
+                            target: target.to_string(),
+                        });
+                    }
+                } else {
+                    diagnostics.push(Diagnostic::CrossLibraryLink {
+                        owner: asset.name.clone(),
+                        property: property.id.clone(),
+                        library: library.to_string(),
+                        target: target.to_string(),
+                    });
+                }
+            }
+        }
+        (lib, diagnostics)
     }
 }
 
@@ -496,5 +613,130 @@ mod tests {
             parse(doc.as_bytes()),
             Err(DocumentError::Malformed(_))
         ));
+    }
+
+    /// One property element, as the `<spd>` section carries them.
+    fn prop(id: &str, type_: &str, unit: Option<&str>, value: &str) -> Element {
+        let mut attrs = vec![("type".to_string(), type_.to_string())];
+        if let Some(unit) = unit {
+            attrs.push(("unit".to_string(), unit.to_string()));
+        }
+        Element {
+            name: id.to_string(),
+            attrs,
+            text: value.to_string(),
+            children: Vec::new(),
+        }
+    }
+
+    /// One asset record, as the `<spd>` section carries them.
+    fn asset(class: &str, name: &str, children: Vec<Element>) -> Element {
+        Element {
+            name: class.to_string(),
+            attrs: vec![("name".to_string(), name.to_string())],
+            text: String::new(),
+            children,
+        }
+    }
+
+    #[test]
+    fn to_library_preserves_order_and_reports_links() {
+        let doc = AtomDocument {
+            atoms: Vec::new(),
+            spd: vec![
+                asset(
+                    "Generic",
+                    "Generic-001",
+                    vec![
+                        prop("generic_diffuse", "vec4f", None, "0. 0. 0. 1.0"),
+                        prop("generic_bump_map", "link", None, "#Generic-002"),
+                    ],
+                ),
+                asset(
+                    "Appearance",
+                    "Appearance-001",
+                    vec![
+                        // An unobserved unit token is kept verbatim.
+                        prop("appearance_sheen", "float", Some("furlong"), "1.0"),
+                        prop("appearance_link", "link", None, "ProteinLibrary#Wood-004"),
+                    ],
+                ),
+            ],
+            metaspd: Vec::new(),
+        };
+        let (lib, diagnostics) = doc.to_library();
+        // Asset and property document order.
+        let names: Vec<&str> = lib.assets().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Generic-001", "Appearance-001"]);
+        let first = lib.get("Generic-001").unwrap();
+        assert_eq!(first.class, "Generic");
+        let ids: Vec<&str> = first.properties.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["generic_diffuse", "generic_bump_map"]);
+        assert_eq!(first.properties[0].value_type, ValueType::Vec4f);
+        // The unobserved unit token survives; the known ones parse.
+        let second = lib.get("Appearance-001").unwrap();
+        assert_eq!(second.properties[0].unit_token.as_deref(), Some("furlong"));
+        assert_eq!(second.properties[0].unit, None);
+        // Link diagnostics, in document order.
+        assert_eq!(
+            diagnostics,
+            [
+                Diagnostic::UnresolvedLink {
+                    owner: "Generic-001".to_string(),
+                    property: "generic_bump_map".to_string(),
+                    target: "Generic-002".to_string(),
+                },
+                Diagnostic::CrossLibraryLink {
+                    owner: "Appearance-001".to_string(),
+                    property: "appearance_link".to_string(),
+                    library: "ProteinLibrary".to_string(),
+                    target: "Wood-004".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn to_library_resolves_local_links_and_handles_metaspd_free_input() {
+        // A local link whose target is present in the library yields no diagnostic.
+        let doc = AtomDocument {
+            atoms: Vec::new(),
+            spd: vec![
+                asset("Generic", "Generic-001", vec![]),
+                asset(
+                    "Generic",
+                    "Generic-002",
+                    vec![prop("generic_diffuse", "link", None, "#Generic-001")],
+                ),
+            ],
+            metaspd: Vec::new(),
+        };
+        let (lib, diagnostics) = doc.to_library();
+        assert_eq!(lib.assets().len(), 2);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        // An asset record without a `name` attribute keeps an empty name, and a property
+        // without a `type` attribute keeps an empty Other token.
+        let bare = AtomDocument {
+            atoms: Vec::new(),
+            spd: vec![Element {
+                name: "Generic".to_string(),
+                attrs: Vec::new(),
+                text: String::new(),
+                children: vec![Element {
+                    name: "generic_diffuse".to_string(),
+                    attrs: Vec::new(),
+                    text: "0.5".to_string(),
+                    children: Vec::new(),
+                }],
+            }],
+            metaspd: Vec::new(),
+        };
+        let (lib, diagnostics) = bare.to_library();
+        assert!(diagnostics.is_empty());
+        let asset = lib.get("").unwrap();
+        assert_eq!(
+            asset.properties[0].value_type,
+            ValueType::Other(String::new())
+        );
     }
 }
