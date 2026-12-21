@@ -716,4 +716,13 @@ fn unrepresentable_weight_coordinate_scales_are_refused() {
     .unwrap();
     assert_eq!(s.control_points()[0], Point3::new(1.0, 0.0, 0.0));
     assert_eq!(s.control_points()[1].x, sub);
+    // The rescue stores the cache at the common scale 2^900: the first tuple is
+    // [2^900, 0, 0, 2^900] (the product 1 · 2^900 is exact) and the subnormal one is
+    // [2^-1074, 0, 0, 1] — the previously flushed product is now representable.
+    let scale = 2f64.powi(900);
+    assert_eq!(s.homogeneous_points()[0], [scale, 0.0, 0.0, scale]);
+    assert_eq!(s.homogeneous_points()[1], [sub, 0.0, 0.0, 1.0]);
+    // The corner evaluates to control point 0 exactly, from the rescued cache.
+    let p = s.point_at(Point2::new(0.0, 0.0)).unwrap();
+    assert_eq!(p, Point3::new(1.0, 0.0, 0.0));
 }
