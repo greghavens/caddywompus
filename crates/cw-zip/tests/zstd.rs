@@ -254,6 +254,41 @@ fn forged_window_sizes() {
 }
 
 #[test]
+fn declared_windows_above_the_cap_are_rejected() {
+    // A frame rebuilt by hand with a declared window and an honest content-size field:
+    // libzstd's single-pass shortcut allocates the window from the frame header without
+    // consulting the context's cap, so such a frame decodes whenever the output buffer
+    // is at least the declared size. The whole-member path checks the header before the
+    // first decode step instead.
+    let plain = vec![b'y'; 203];
+    let real = frame_of(&plain);
+    let splice = |window_log: u8| -> Vec<u8> {
+        let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x84, (window_log - 10) << 3];
+        frame.extend_from_slice(&203u32.to_le_bytes());
+        frame.extend_from_slice(&real[6..]);
+        frame
+    };
+
+    // windowLog 27 is exactly the cap and decodes.
+    let mut out = Vec::new();
+    ZstdInflater::new()
+        .inflate_into(&splice(27), 203, &mut out)
+        .unwrap();
+    assert_eq!(out.len(), 203);
+
+    // windowLog 28 declares a window above the cap: rejected the same way the context
+    // rejects it, before the shortcut can allocate it.
+    let mut out = Vec::new();
+    let err = ZstdInflater::new()
+        .inflate_into(&splice(28), 203, &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn forged_content_sizes() {
     // A frame whose body decodes to 1000 bytes, rebuilt by hand with a 2-byte content-size
     // field: magic, frame header (fcsID 1, checksum on), window descriptor, the field, body.

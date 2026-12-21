@@ -44,6 +44,62 @@ pub fn zstd_version() -> &'static str {
     zstd::zstd_safe::version_string()
 }
 
+/// The frame magic number (RFC 8878 section 3.1.1).
+const ZSTD_MAGIC: u32 = 0xFD2FB528;
+
+/// The window size declared by the frame header at the start of `rest`, or `None` when
+/// `rest` does not start with a complete zstd frame header: a non-zstd magic, a skippable
+/// frame, or a truncated header is left for the decoder to classify.
+///
+/// The window is checked here because libzstd's single-pass shortcut inside
+/// `ZSTD_decompressStream` allocates it straight from the frame header, without consulting
+/// the context's `WindowLogMax`, so a frame that declares its content size can slip past
+/// the cap set on the context.
+fn frame_window_size(rest: &[u8]) -> Result<Option<u64>> {
+    if rest.len() < 5 || u32::from_le_bytes(rest[..4].try_into().unwrap()) != ZSTD_MAGIC {
+        return Ok(None);
+    }
+    let fhd = rest[4];
+    // The reserved bit must be zero; libzstd rejects it while reading the header.
+    if fhd & 0x08 != 0 {
+        return Err(ZipError::Corrupt("invalid zstd data"));
+    }
+    let dict_id_size = [0usize, 1, 2, 4][usize::from(fhd & 3)];
+    let single_segment = (fhd >> 5) & 1 != 0;
+    let fcs_id = usize::from(fhd >> 6);
+    let fcs_field = [0usize, 2, 4, 8][fcs_id];
+    let header_len = 5
+        + usize::from(!single_segment)
+        + dict_id_size
+        + fcs_field
+        + usize::from(single_segment && fcs_id == 0);
+    if rest.len() < header_len {
+        return Ok(None);
+    }
+    let window_size = if single_segment {
+        // The window is the frame content size, which a single-segment header always
+        // carries: one byte for fcsID 0, otherwise 2, 4 or 8.
+        let fcs = &rest[5..5 + [1usize, 2, 4, 8][fcs_id]];
+        match fcs_id {
+            0 => u64::from(fcs[0]),
+            1 => u64::from(u16::from_le_bytes(fcs.try_into().unwrap())) + 256,
+            2 => u64::from(u32::from_le_bytes(fcs.try_into().unwrap())),
+            _ => u64::from_le_bytes(fcs.try_into().unwrap()),
+        }
+    } else {
+        // Window descriptor: windowLog = 10 + (byte >> 3), plus an eighth-window
+        // fraction in the low three bits.
+        let wl = rest[5];
+        let window_log = (wl >> 3) + 10;
+        if window_log > 31 {
+            return Err(ZipError::Corrupt("invalid zstd data"));
+        }
+        let window = 1u64 << window_log;
+        window + (window >> 3) * u64::from(wl & 7)
+    };
+    Ok(Some(window_size))
+}
+
 /// Size of the initial output reservation for whole-member decompression.
 ///
 /// `expected_len` comes from an untrusted header and the expansion bound is 32768:1 of
@@ -276,6 +332,15 @@ impl ZstdInflater {
         self.dctx
             .init()
             .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
+        // Check the window declared by the frame header before the first decode step: the
+        // library's single-pass shortcut allocates it without consulting the context's
+        // cap, so a frame declaring a window above the bound would otherwise be accepted
+        // here and rejected on the chunked path.
+        if let Some(window) = frame_window_size(input)?
+            && window > 1u64 << ZSTD_WINDOW_LOG_MAX
+        {
+            return Err(ZipError::Corrupt("invalid zstd data"));
+        }
         // Start from a small reservation and let the loop below grow geometrically: a
         // forged `expected_len` must not drive a large allocation before the data it
         // describes has even been read.
