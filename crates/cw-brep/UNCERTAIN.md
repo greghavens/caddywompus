@@ -79,10 +79,21 @@ Section references are to the B-Rep construction feature map (§ numbers).
     probes cannot distinguish internal clamping on a straight outline (§16.1a). Compare: a
     curved silhouette at tolerances across the threshold. Isolated in
     `manager::create_projected_body_outline`; test `outline_tolerance_passthrough`.
-15. **Helix taper limits.** The turn where the taper angle reaches the axis, and negative pitch
-    behaviour, are open (§8 table: "check negative pitch and the turn where taper reaches the
-    axis"). Compare: taper fixtures. Isolated in `manager::create_helix_wire`; test
-    `helix_taper_limits`.
+15. **Helix open conventions.** §8 records the quarter-turn endpoint (start
+    (1,0,0) around a +Z axis through zero, pitch 1, .25 turn → (0,1,.25)) and
+    the pitch-0 / turns-0 / turns-−1 rejections, but not the edge
+    representation, the taper sign, negative pitch, the taper-reaches-the-axis
+    turn or the on-axis start (§8 table: "check negative pitch and the turn
+    where taper reaches the axis"). The crate builds the edge as a degree-1
+    NURBS through a polyline approximation of the helix (256 samples per turn;
+    the two ends exact, the interior chordal), tapers the radius by
+    tan(taper_angle) per unit of axial rise from the start (a positive taper
+    narrows as it rises), allows a negative pitch (the helix descends), and
+    lets the radius continue linearly through zero where the taper reaches the
+    axis; a start point on the axis leaves the angle reference direction
+    arbitrary. Compare: the edge curve type and its sampling, taper fixtures,
+    negative pitch and the on-axis start on `createHelixWire`. Isolated in
+    `kernel::build_helix_wire`; test `helix_taper_limits`.
 16. **Handle lifetime after manager operations.** Which temporary-body operations invalidate
     existing handles, and collection order after reopen, are open (§17 #21, #52). The recorded
     probe: disjoint intersection invalidates both handles. Compare: handle reads after each

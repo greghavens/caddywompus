@@ -346,6 +346,39 @@ impl TemporaryBRepManager {
         let edge_map = body.edges();
         Ok((body, edge_map))
     }
+
+    /// `createHelixWire(axisPoint, axisVector, startPoint, pitch, turns,
+    /// taperAngle)` (§8): the helix wire body — one edge around the axis
+    /// through `axis_point` along `axis_vector`, starting at `start_point`,
+    /// whose distance from the axis is the start radius. `pitch` is the axial
+    /// distance per turn; fractional turns work. A +Z axis through zero with
+    /// start (1,0,0), zero taper, pitch 1 and .25 turn gives (0,1,.25). Pitch
+    /// 0, turns 0 and turns −1 raise a code-3 validation failure (the
+    /// parameter names and the non-finite checks are the crate's mapping; the
+    /// edge representation, the taper sign, a negative pitch and the turn
+    /// where the taper reaches the axis are open — `UNCERTAIN.md` item 25).
+    ///
+    /// # Errors
+    /// A code-3 validation failure for `pitch`, `turns`, `taperAngle`,
+    /// `axisVector` or `startPoint`.
+    pub fn create_helix_wire(
+        &self,
+        axis_point: Point3,
+        axis_vector: Vector3,
+        start_point: Point3,
+        pitch: f64,
+        turns: f64,
+        taper_angle: f64,
+    ) -> Result<BRepBody, BRepError> {
+        kernel::build_helix_wire(
+            axis_point,
+            axis_vector,
+            start_point,
+            pitch,
+            turns,
+            taper_angle,
+        )
+    }
 }
 
 // The manager methods of §8 are added step by step (booleanOperation, the primitive
@@ -1630,5 +1663,79 @@ mod tests {
         let edge = body.edge(body.edges()[0]).expect("the edge resolves");
         assert!(edge.is_closed());
         assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_helix_wire_recorded_quarter_turn() {
+        // Recorded: a +Z axis through zero, start (1,0,0), zero taper, pitch 1
+        // and .25 turn gives (0,1,.25).
+        let body = TemporaryBRepManager::get()
+            .create_helix_wire(
+                Point3::ORIGIN,
+                Vector3::Z,
+                Point3::new(1.0, 0.0, 0.0),
+                1.0,
+                0.25,
+                0.0,
+            )
+            .expect("the helix builds");
+        // One wire, one edge, no faces, loops or lumps.
+        assert_eq!(body.edges().len(), 1);
+        assert_eq!(body.vertices().len(), 2);
+        assert!(body.faces().is_empty());
+        assert!(body.loops().is_empty());
+        assert!(body.shells().is_empty());
+        // The start vertex is the start point exactly.
+        let edge = body.edge(body.edges()[0]).expect("the edge resolves");
+        let start = body.vertex(edge.start).expect("the start vertex resolves");
+        assert!(crate::conventions::points_equal(
+            start.point,
+            Point3::new(1.0, 0.0, 0.0)
+        ));
+        // The far end of the edge is the recorded point (0,1,.25).
+        use cw_math::eval::CurveEvaluator;
+        let range = edge.curve.parameter_range();
+        let end = edge
+            .curve
+            .evaluate(range.end, 0)
+            .expect("the curve evaluates at its end")
+            .point;
+        assert!(crate::conventions::points_equal(
+            end,
+            Point3::new(0.0, 1.0, 0.25)
+        ));
+        let end_vertex = body.vertex(edge.end).expect("the end vertex resolves");
+        assert!(crate::conventions::points_equal(end_vertex.point, end));
+        assert!(body.validate().is_empty());
+        // The extent covers the quarter turn: x ∈ [0,1], y ∈ [0,1], z ∈ [0,.25].
+        let bb = body.bounding_box();
+        assert!(bb.min.x.abs() < 1e-9 && bb.min.y.abs() < 1e-9 && bb.min.z.abs() < 1e-9);
+        assert!((bb.max.x - 1.0).abs() < 1e-9);
+        assert!((bb.max.y - 1.0).abs() < 1e-9);
+        assert!((bb.max.z - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn create_helix_wire_recorded_rejections() {
+        // Recorded: pitch 0, turns 0 and turns -1 raise 3. The parameter names
+        // are the crate's mapping of "raises 3" onto this layer's validation
+        // errors.
+        let mgr = TemporaryBRepManager::get();
+        let start = Point3::new(1.0, 0.0, 0.0);
+        let cases = [
+            (0.0, 0.25, "pitch"),
+            (1.0, 0.0, "turns"),
+            (1.0, -1.0, "turns"),
+        ];
+        for (pitch, turns, param) in cases {
+            let err = mgr
+                .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, pitch, turns, 0.0)
+                .expect_err("the recorded case fails");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+            assert_eq!(
+                err.message(),
+                &format!("a validation failure for `{param}`")
+            );
+        }
     }
 }

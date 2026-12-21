@@ -1071,6 +1071,113 @@ fn segment_contacts_3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Vec<Contac
 }
 
 // ---------------------------------------------------------------------------
+// helix (§8 `createHelixWire`)
+
+/// Samples per turn of the helix's polyline approximation. The helix edge is a
+/// degree-1 NURBS through these samples: the two ends are exact, the interior
+/// is chordal within the sampling error (the representation is not recorded —
+/// `UNCERTAIN.md` item 25).
+const HELIX_SAMPLES_PER_TURN: f64 = 256.0;
+
+/// The wire body of §8 `createHelixWire`: one edge around the axis through
+/// `axis_point` along `axis_vector`, starting at `start_point` — whose distance
+/// from the axis is the start radius — advancing `turns` turns (fractional turns
+/// included) with `pitch` centimetres of axial rise per turn. The radius tapers
+/// by `tan(taper_angle)` per unit of axial rise measured from the start (the
+/// taper sign convention is not recorded — `UNCERTAIN.md` item 25). Recorded:
+/// pitch 0, turns 0 and turns −1 raise a code-3 validation failure; the
+/// parameter names and the non-finite checks are the crate's mapping of
+/// "raises 3" onto this layer. A negative pitch runs the formula (descends) and
+/// is allowed; where the taper reaches the axis mid-helix the radius continues
+/// linearly through zero.
+///
+/// The edge is a degree-1 NURBS through a polyline approximation of the helix:
+/// the start vertex is `start_point` exactly, the far vertex the helix point
+/// after `turns` turns. The extent is the bounding box of the samples — the
+/// builder's vertex-sampling precedent does not apply to a wire body, whose
+/// only vertices are the two ends.
+///
+/// # Errors
+/// A code-3 validation failure for `pitch`, `turns`, `taperAngle`, `axisVector`
+/// or `startPoint` as described above.
+pub fn build_helix_wire(
+    axis_point: Point3,
+    axis_vector: Vector3,
+    start_point: Point3,
+    pitch: f64,
+    turns: f64,
+    taper_angle: f64,
+) -> Result<BRepBody, BRepError> {
+    if !start_point.x.is_finite() || !start_point.y.is_finite() || !start_point.z.is_finite() {
+        return Err(BRepError::validation("startPoint"));
+    }
+    // Recorded: pitch 0 raises 3. A negative pitch is not recorded either way;
+    // the formula runs, so the crate allows it.
+    if !pitch.is_finite() || pitch == 0.0 {
+        return Err(BRepError::validation("pitch"));
+    }
+    // Recorded: turns 0 and turns -1 raise 3; fractional positive turns work.
+    if !turns.is_finite() || turns <= 0.0 {
+        return Err(BRepError::validation("turns"));
+    }
+    if !taper_angle.is_finite() {
+        return Err(BRepError::validation("taperAngle"));
+    }
+    if !axis_vector.x.is_finite() || !axis_vector.y.is_finite() || !axis_vector.z.is_finite() {
+        return Err(BRepError::validation("axisVector"));
+    }
+    let axis = axis_vector
+        .try_normalized()
+        .ok_or_else(|| BRepError::validation("axisVector"))?;
+
+    // The start frame: the perpendicular offset of the start point from the
+    // axis is the start radius, and its direction is the u axis, so the helix
+    // starts at the parameter-0 angle. A start point on (or within a tolerance
+    // of) the axis leaves u arbitrary (not recorded; the crate picks the first
+    // perpendicular direction).
+    let w = start_point - axis_point;
+    let w_perp = w - axis * w.dot(axis);
+    let r0 = w_perp.length();
+    let u = w_perp.try_normalized().unwrap_or_else(|| {
+        let seed = if axis.x.abs() < 0.9 {
+            Vector3::X
+        } else {
+            Vector3::Y
+        };
+        (seed - axis * seed.dot(axis)).normalized()
+    });
+    let v = axis.cross(u);
+
+    // The samples. Parameter t is the angle travelled; the axial rise is
+    // pitch·t/2π on top of the start point's own axial offset, and the radius
+    // tapers by tan(taper_angle) per unit of rise.
+    let n = ((turns * HELIX_SAMPLES_PER_TURN) as usize).max(1) + 1;
+    let total_angle = turns * std::f64::consts::TAU;
+    let taper = taper_angle.tan();
+    let z0 = w.dot(axis);
+    let mut samples = Vec::with_capacity(n);
+    for k in 0..n {
+        let t = total_angle * (k as f64) / (n - 1) as f64;
+        let rise = pitch * t / std::f64::consts::TAU;
+        let radius = r0 - taper * rise;
+        samples.push(
+            axis_point + axis * (z0 + rise) + u * (radius * t.cos()) + v * (radius * t.sin()),
+        );
+    }
+
+    let nurbs = cw_nurbs::convert::polyline(&samples)
+        .map_err(|_| BRepError::internal("helix curve construction failed"))?;
+    let mut topo = Topology::new();
+    topo.add_body();
+    let v_start = topo.add_vertex(samples[0]);
+    let v_end = topo.add_vertex(samples[n - 1]);
+    topo.add_edge(Curve3D::Nurbs(nurbs), v_start, v_end)
+        .expect("the samples' ends match the vertices just added");
+    let extent = BoundingBox3::from_points(&samples).unwrap_or(BoundingBox3::EMPTY);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+// ---------------------------------------------------------------------------
 // helpers
 
 /// The source→copy maps of one kernel copy: vertices and edges keyed by their source
