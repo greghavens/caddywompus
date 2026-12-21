@@ -1192,3 +1192,48 @@ fn ulp_span_crossing_reports_nothing() {
             .is_empty()
     );
 }
+
+/// Item 44.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn leaf_cap_exhaustion_reports_a_subset() {
+    // A degree-2 surface with dense uniform knots and stripe-alternating control values
+    // oscillates across every span, so neither residual component localises: the split tree
+    // consumes the 100k leaf cap and every further cell is contoured at its size-at-pop.
+    // Crossings whose cells the cap never refined are silently omitted — a 300x300 sample
+    // of the residuals puts the transverse crossings in the thousands (~1681 cells with
+    // both sign flips), while the deterministic result below is a small subset. Fusion's
+    // treatment of an exhausted subdivision budget is untested.
+    let mut knots = vec![0.0, 0.0, 0.0];
+    for i in 1..40 {
+        knots.push(i as f64 / 40.0);
+    }
+    knots.push(1.0);
+    knots.push(1.0);
+    knots.push(1.0);
+    let ncp = knots.len() - 3;
+    let mut cps = Vec::new();
+    for i in 0..ncp {
+        for j in 0..ncp {
+            let y = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let z = if j % 2 == 0 { 1.0 } else { -1.0 };
+            cps.push(p3(j as f64 / (ncp as f64 - 1.0), y, z));
+        }
+    }
+    let surf = NurbsSurface::create(
+        2,
+        2,
+        ncp,
+        ncp,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = InfiniteLine3D::create(p3(0.0, 0.0, 0.0), Vector3::X).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 41, "{hits:?}");
+}

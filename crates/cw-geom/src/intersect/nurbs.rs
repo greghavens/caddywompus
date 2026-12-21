@@ -12,11 +12,11 @@
 //!
 //! A line and a NURBS surface are intersected by knot-span subdivision: the parameter domain
 //! is split into knot-span cells, each component of `(S − o) × d` is bounded over a cell by
-//! the convex hull of the functionals of the cell's active control block (a B-spline basis is
-//! nonzero on a knot span only over that span's control block, so the component is a convex
-//! combination of the block's values), cells whose bounds exclude zero are dropped, and
-//! survivors are split at midpoints until they are leaves, whose corners are contoured to seed
-//! a 2×2 Newton iteration on the cross-product system. The parameter-domain boundary edges are
+//! the convex hull of the cell's extracted control net (the cell is extracted as its own
+//! clamped patch, so the net is subdivided with the cell and the bound tightens as the tree
+//! descends), cells whose bounds exclude zero are dropped, and survivors are split at
+//! midpoints until they are leaves, whose corners are contoured to seed a 2×2 Newton
+//! iteration on the cross-product system. The parameter-domain boundary edges are
 //! swept explicitly, so a boundary root is found in either line orientation. A converged point
 //! is accepted when its perpendicular residual with the unit direction is within
 //! [`INTERSECTION_TOLERANCE`]. A contained line makes the Jacobian singular everywhere along
@@ -393,55 +393,43 @@ fn newton_on_line(
 /// The index of the knot span containing `x` in a direction of degree `p`: the largest `i` in
 /// `[p, knots.len() − 1 − p]` with `knots[i] <= x`, so `[knots[i], knots[i + 1]]` is the span
 /// interval and the basis is nonzero over the control block around `i`.
-fn span_index(knots: &[f64], p: usize, x: f64) -> usize {
-    let mut lo = p;
-    let mut hi = knots.len() - 1 - p;
-    while lo < hi {
-        let mid = lo + (hi - lo + 1).div_ceil(2);
-        if knots[mid] <= x {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+/// The conservative bound of both residual components over the parameter cell
+/// `[u0, u1] × [v0, v1]`: the cell is extracted as its own clamped patch, and each component
+/// is bounded by the convex hull of the extracted control net. The convex hull property makes
+/// the bound valid (a B-spline basis is non-negative and the products sum to one, so the
+/// component is a convex combination of the net's values), and the extracted net is local to
+/// the cell: as the split tree descends the control net is subdivided with the cell, so the
+/// bound tightens toward the component's true range on the cell. Bounding a block of the
+/// parent surface's net instead would not tighten — the clamped endpoint knots give some
+/// bases a full-domain support, keeping the whole net's extremes (e.g. a far-off control
+/// point) in every descendant's hull, so regions the section never enters keep splitting
+/// and consume the leaf cap before transverse hits are reached
+/// (fix-cycle round 2, N3). `None` when the cell cannot be extracted; the caller then treats
+/// the cell as unbounded and keeps splitting it, which stays correct.
+#[allow(clippy::too_many_arguments)] // The bound needs the surface, the ray and the cell.
+fn cell_bounds(
+    s: &NurbsSurface,
+    o: Point3,
+    d: Vector3,
+    axes: (usize, usize),
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+) -> Option<((f64, f64), (f64, f64))> {
+    let patch = s.extract(u0, u1, v0, v1).ok()?;
+    let hw = patch.homogeneous_points();
+    let mut a = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut b = (f64::INFINITY, f64::NEG_INFINITY);
+    for h in hw {
+        let v = Vector3::new(h[0] - o.x * h[3], h[1] - o.y * h[3], h[2] - o.z * h[3]);
+        let c = cross_comps(v, d);
+        a.0 = a.0.min(c[axes.0]);
+        a.1 = a.1.max(c[axes.0]);
+        b.0 = b.0.min(c[axes.1]);
+        b.1 = b.1.max(c[axes.1]);
     }
-    lo
-}
-
-/// The conservative bound of one residual component over the parameter cell
-/// `[u0, u1] × [v0, v1]`: a B-spline basis is nonzero on the cell only over the control block
-/// around the cell's spans (widened by one control point on each side for the endpoint knot
-/// conventions), and the basis products sum to one, so the component is a convex combination
-/// of the block's coefficients — the block's min and max bound it.
-fn cell_bound(coeffs: &[f64], s: &NurbsSurface, u0: f64, u1: f64, v0: f64, v1: f64) -> (f64, f64) {
-    let (du, dv) = (s.degree_u(), s.degree_v());
-    let (ku, kv) = (s.knots_u(), s.knots_v());
-    let (ncu, ncv) = (s.control_point_count_u(), s.control_point_count_v());
-    let a0 = span_index(ku, du, u0).saturating_sub(du + 1);
-    let a1 = (span_index(ku, du, u1) + 1).min(ncu - 1);
-    let b0 = span_index(kv, dv, v0).saturating_sub(dv + 1);
-    let b1 = (span_index(kv, dv, v1) + 1).min(ncv - 1);
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for i in a0..=a1 {
-        for j in b0..=b1 {
-            let c = coeffs[i * ncv + j];
-            lo = lo.min(c);
-            hi = hi.max(c);
-        }
-    }
-    (lo, hi)
-}
-
-/// The coefficients of one cross-product component over the control grid: the component of
-/// `(S − o) × d` times the weight is the polynomial `Σ c_ij B_i(u) B_j(v)` with these `c`, so
-/// its roots on a cell are the roots of the component (the weight is positive).
-fn comp_coeffs(hw: &[Homogeneous], o: Point3, d: Vector3, comp: usize) -> Vec<f64> {
-    hw.iter()
-        .map(|h| {
-            let v = Vector3::new(h[0] - o.x * h[3], h[1] - o.y * h[3], h[2] - o.z * h[3]);
-            cross_comps(v, d)[comp]
-        })
-        .collect()
+    Some((a, b))
 }
 
 /// The two selected residual components at `uv`, or `None` when the evaluation fails.
@@ -471,12 +459,7 @@ fn contour_leaf(
     let mut corner = [[0.0; 2]; 4];
     for (k, &(u, v)) in uvs.iter().enumerate() {
         match residual_at(surface, line, axes, Point2::new(u, v)) {
-            Some(c) => {
-                corner[k] = c;
-                if std::env::var_os("NURBS_DEBUG").is_some() {
-                    eprintln!("DBG corner {k} ({u:.17}, {v:.17}): [{:?}, {:?}]", c[0], c[1]);
-                }
-            }
+            Some(c) => corner[k] = c,
             None => return,
         }
     }
@@ -556,10 +539,6 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
     let dv = s.degree_v();
     let ku = s.knots_u();
     let kv = s.knots_v();
-    let coeffs = [
-        comp_coeffs(s.homogeneous_points(), o, d, axes.0),
-        comp_coeffs(s.homogeneous_points(), o, d, axes.1),
-    ];
     let ur = s.u_range();
     let vr = s.v_range();
     let eps_u = (ur.end - ur.start) * SURFACE_SPLIT_REL;
@@ -591,11 +570,23 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
             stack.push([ku[i], ku[i + 1], kv[j], kv[j + 1]]);
         }
     }
+    // A cell's bound is the convex hull of its extracted control net (see `cell_bounds`):
+    // the net is subdivided with the cell as the tree descends, so the bounds tighten toward
+    // each cell's true residual range and regions the section never enters are pruned instead
+    // of consuming the leaf cap (fix-cycle round 2, N3). Insertion-preserving geometry: the
+    // boundary sweeps, the contouring and the Newton iteration keep evaluating the original
+    // surface; a failed extraction leaves the cell unbounded and it is split further, which
+    // stays correct.
     let mut leaves = 0usize;
+    let mut cap_reported = false;
     while let Some([u0, u1, v0, v1]) = stack.pop() {
-        let (a0, a1) = cell_bound(&coeffs[0], s, u0, u1, v0, v1);
-        let (b0, b1) = cell_bound(&coeffs[1], s, u0, u1, v0, v1);
-        let excludes = a0 > 0.0 || a1 < 0.0 || b0 > 0.0 || b1 < 0.0;
+        let excludes = match cell_bounds(s, o, d, axes, u0, u1, v0, v1) {
+            Some((a, b)) => a.0 > 0.0 || a.1 < 0.0 || b.0 > 0.0 || b.1 < 0.0,
+            // Extraction failed: the cell's parameters are outside the surface's range or
+            // degenerate, which the split tree never produces; treat the cell as unbounded
+            // and keep splitting so no region is silently dropped.
+            None => false,
+        };
         let tiny = u1 - u0 <= eps_u && v1 - v0 <= eps_v;
         if excludes {
             // The bound contains the component's true range, so neither component vanishes
@@ -603,6 +594,19 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
             continue;
         }
         if tiny || leaves >= SURFACE_MAX_LEAVES {
+            if leaves >= SURFACE_MAX_LEAVES && !cap_reported {
+                // Budget exhaustion is distinguishable from a complete empty result: once the
+                // cap is reached every further pop contours at its current size without
+                // splitting, so crossings in cells never reached before the cap can be
+                // omitted (fix-cycle round 2, N3; UNCERTAIN item 44).
+                cap_reported = true;
+                if std::env::var_os("NURBS_DEBUG").is_some() {
+                    eprintln!(
+                        "leaf cap reached ({SURFACE_MAX_LEAVES} leaves); \
+                         remaining cells contour unrefined and may omit crossings"
+                    );
+                }
+            }
             leaves += 1;
             contour_leaf(surface, line, axes, [u0, u1, v0, v1], &mut seeds);
         } else {
@@ -642,12 +646,6 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
 
     // Contour crossings seed the Newton iteration; converged points on the line are kept.
     let mut hits: Vec<(f64, Point3)> = Vec::new();
-    if std::env::var_os("NURBS_DEBUG").is_some() {
-        eprintln!("DBG seeds {} leaves {}", seeds.len(), leaves);
-        for uv in seeds.iter() {
-            eprintln!("DBG seed ({:.17}, {:.17})", uv.x, uv.y);
-        }
-    }
     for uv in seeds.iter() {
         if let Some(p) = newton_on_line(surface, line, axes, *uv, ur, vr) {
             let t = (p - o).dot(d) / d.length_squared();

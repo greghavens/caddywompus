@@ -274,6 +274,22 @@ ignored pending differential confirmation of that path.
     reported). Fusion's treatment of degenerate parameter ranges is untested. Where:
     `line_nurbs_surface`. Tests: `ulp_width_knot_span_terminates` (active, termination),
     `ulp_span_crossing_reports_nothing` (ignored pin).
+44. **Leaf-cap exhaustion contours the remainder unrefined and may omit crossings**: the
+    split tree of `line_nurbs_surface` stops subdividing once it has produced
+    `SURFACE_MAX_LEAVES` (`100_000`) leaves; every later cell is contoured at its current
+    size and seeded into Newton without further splitting. A surface whose residuals do not
+    localise under control-net subdivision — e.g. dense uniform knots with alternating
+    control values, which oscillate across every span — consumes the whole budget, and
+    crossings in cells the cap never refined are silently dropped: the result is a subset of
+    the true intersections, indistinguishable from a complete empty one in the returned
+    `PointHits`. With extraction-based cell bounds (fix-cycle round 2, N3) exhaustion needs
+    such a non-localising surface; the probe surface (degree 2, 40 uniform knots per
+    direction, stripe-alternating values) reports 41 hits where a `300×300` residual sample
+    counts ~1681 crossing cells. `NURBS_DEBUG` announces the first cap hit on stderr.
+    Fusion's treatment of an exhausted subdivision budget is untested. Where:
+    `line_nurbs_surface` (`SURFACE_MAX_LEAVES`). Tests:
+    `unseeded_transverse_hits_are_reported` (active, N3),
+    `leaf_cap_exhaustion_reports_a_subset` (ignored pin).
 
 ## Not yet provided
 

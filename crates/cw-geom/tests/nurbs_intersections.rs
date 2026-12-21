@@ -9,6 +9,11 @@ fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
 }
 
+/// Bernstein coefficients of `q(t) = t² + b·t + c` on `[0, 1]`: `(c, c + b/2, c + b + 1)`.
+fn bern2(b: f64, c: f64) -> [f64; 3] {
+    [c, c + b / 2.0, c + b + 1.0]
+}
+
 /// The planar patch `S(u, v) = (u, v, 0)` with parameter domain `[0, size]²` and degree-(1,1)
 /// control points scaled so the geometry is the square `[0, size]²`.
 fn planar_patch(size: f64) -> Surface {
@@ -300,6 +305,57 @@ fn folded_unit_square_over_ulp_span_reports_hit() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9,
+        "{hits:?}"
+    );
+}
+
+/// Fix-cycle round 2, N3: two transverse interior hits below an unseeded quadrant are
+/// reported. The patch `S(u, v) = (v, fY, fZ)` with `fY = (u−0.26)² + (v−0.25)² − 0.0004`
+/// and `fZ = (u−0.25)² + (v−0.25)² − 0.0004` carries the circle residuals of two
+/// radius-0.02 circles centred at (0.26, 0.25) and (0.25, 0.25) in UV; they cross
+/// transversely at `(0.255, 0.25 ± √0.000375)`, so the X-directed line meets the patch at
+/// `x = v = 0.25 ∓ √0.000375`. Both residuals stay positive on the domain boundary, so the
+/// boundary sweep seeds nothing, and the hits sit below a quadrant the split tree must
+/// localise on its own. Before the extraction-based cell bounds the upper-right subtree
+/// consumed the leaf cap and the untouched siblings were contoured at their original size,
+/// skipping both hits; the bounds must now tighten with the cell.
+#[test]
+fn unseeded_transverse_hits_are_reported() {
+    let fy_u = bern2(-0.52, 0.0676);
+    let fy_v = bern2(-0.5, 0.0625 - 0.0004);
+    let fz_u = bern2(-0.5, 0.0625);
+    let fz_v = fy_v;
+    let mut cps = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            cps.push(p3((j as f64) / 2.0, fy_u[i] + fy_v[j], fz_u[i] + fz_v[j]));
+        }
+    }
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let surf = NurbsSurface::create(
+        2,
+        2,
+        3,
+        3,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let lo = 0.25 - 0.000375f64.sqrt();
+    let hi = 0.25 + 0.000375f64.sqrt();
+    assert!(
+        hits.as_slice()[0].distance_to(p3(lo, 0.0, 0.0)) < 1e-9,
+        "{hits:?}"
+    );
+    assert!(
+        hits.as_slice()[1].distance_to(p3(hi, 0.0, 0.0)) < 1e-9,
         "{hits:?}"
     );
 }
