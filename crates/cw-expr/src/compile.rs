@@ -421,6 +421,11 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
         if !other_dimensioned || !policy::OFFSET_LITERAL_IN_COMPOUND_IS_DIFFERENCE {
             return;
         }
+        // Parentheses and signs around the literal do not change what it is (`(10 C) / s`).
+        let mut id = id;
+        while let NodeKind::Paren(a) | NodeKind::Neg(a) = self.ast.node(id).kind {
+            id = a;
+        }
         if matches!(
             self.ast.node(id).kind,
             NodeKind::Number { unit: Some(_), .. }

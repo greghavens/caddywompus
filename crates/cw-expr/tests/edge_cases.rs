@@ -313,3 +313,12 @@ fn bare_number_with_a_compound_expected_unit() {
     assert_eq!(s, "2 m^3 / s");
     close(ev(&s, "m^3/s").unwrap(), 2.0e6);
 }
+
+#[test]
+fn parentheses_do_not_change_a_compound_temperature() {
+    // Whatever the offset rule is, writing the literal in parentheses must not change it.
+    close(ev("(10 C) / s", "C/s").unwrap(), ev("10 C / s", "C/s").unwrap());
+    close(ev("((10 C)) / s", "C/s").unwrap(), ev("10 C / s", "C/s").unwrap());
+    close(ev("(-10 C) / s", "C/s").unwrap(), ev("-10 C / s", "C/s").unwrap());
+    close(ev("1 / s * (10 C)", "C/s").unwrap(), ev("1 / s * 10 C", "C/s").unwrap());
+}
