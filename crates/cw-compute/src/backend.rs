@@ -209,6 +209,14 @@ impl Target {
     }
 }
 
+/// The device index from `CW_COMPUTE_DEVICE_INDEX` (0 when unset or unparsable).
+fn env_device_index() -> usize {
+    std::env::var(crate::Compute::DEVICE_INDEX_ENV)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
 fn select_backend(target: Target) -> Result<Selected, ComputeError> {
     match target {
         Target::Cpu => Ok(Selected {
@@ -225,19 +233,19 @@ fn select_backend(target: Target) -> Result<Selected, ComputeError> {
         Target::Auto => Err(ComputeError::InvalidInput(
             "internal: Auto target reached select_backend unresolved",
         )),
-        Target::Cuda => select_gpu(Backend::Cuda),
-        Target::Wgpu => select_gpu(Backend::Wgpu),
+        Target::Cuda => select_gpu(Backend::Cuda, env_device_index()),
+        Target::Wgpu => select_gpu(Backend::Wgpu, env_device_index()),
     }
 }
 
 #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
-fn select_gpu(backend: Backend) -> Result<Selected, ComputeError> {
-    let _ = backend;
+fn select_gpu(backend: Backend, index: usize) -> Result<Selected, ComputeError> {
+    let _ = (backend, index);
     Err(ComputeError::BackendNotCompiled(backend))
 }
 
 #[cfg(any(feature = "cuda", feature = "wgpu"))]
-fn select_gpu(backend: Backend) -> Result<Selected, ComputeError> {
+fn select_gpu(backend: Backend, index: usize) -> Result<Selected, ComputeError> {
     let compiled = match backend {
         Backend::Cuda => cfg!(feature = "cuda"),
         Backend::Wgpu => cfg!(feature = "wgpu"),
@@ -246,15 +254,11 @@ fn select_gpu(backend: Backend) -> Result<Selected, ComputeError> {
     if !compiled {
         return Err(ComputeError::BackendNotCompiled(backend));
     }
-    let index = std::env::var(crate::Compute::DEVICE_INDEX_ENV)
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    let device = open_device(backend, index)?;
     #[cfg(feature = "cuda")]
     if backend == Backend::Cuda {
         crate::gpu::preload_cuda_libs();
     }
+    let device = open_device(backend, index)?;
     let client = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.client()))
         .map_err(|_| ComputeError::Device(format!("{backend} client creation panicked")))?;
     use cubecl::prelude::*;
@@ -303,19 +307,90 @@ fn open_device(backend: Backend, index: usize) -> Result<cubecl::Device, Compute
     }
 }
 
-/// Probe and pick: the first f64-capable CUDA device, then the first f64-capable wgpu device,
-/// then the CPU reference. Devices that fail probing (no f64) are skipped in favour of the next
-/// candidate; the CPU reference always answers.
+/// Selection candidates for [`select_auto`], in preference order: for each GPU backend in
+/// [`Backend::ALL`] order (CUDA, then wgpu), every f64-capable device of that backend in probe
+/// order. The index is the device's position within its backend's enumeration — the same order
+/// [`open_device`] walks — so each candidate can be opened directly. Devices without f64 are
+/// skipped as candidates but still advance the index, keeping the positions aligned with
+/// [`open_device`]. The CPU reference is not a candidate: it is the final fallback.
+fn auto_candidates(devices: &[DeviceInfo]) -> Vec<(Backend, usize)> {
+    let mut out = Vec::new();
+    for backend in [Backend::Cuda, Backend::Wgpu] {
+        let mut index = 0;
+        for device in devices.iter().filter(|d| d.backend == backend) {
+            if device.f64 {
+                out.push((backend, index));
+            }
+            index += 1;
+        }
+    }
+    out
+}
+
+/// Probe and pick: walk [`auto_candidates`] in order and return the first device that selects;
+/// a candidate that fails to open or initialize is skipped in favour of the next one, so an
+/// unsuitable device zero no longer hides usable later devices. When `CW_COMPUTE_DEVICE_INDEX`
+/// is set, that device is tried first for every backend that has a candidate at that index.
+/// The CPU reference always answers, so selection only fails if it cannot be built (it cannot).
 fn select_auto() -> Result<Selected, ComputeError> {
     let devices = probe();
-    for backend in Backend::ALL {
-        let has_f64 = devices.iter().any(|d| d.backend == backend && d.f64);
-        if !has_f64 {
-            continue;
+    let candidates = auto_candidates(&devices);
+    let preferred = std::env::var(crate::Compute::DEVICE_INDEX_ENV)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    if let Some(index) = preferred {
+        for &(backend, cand) in &candidates {
+            if cand == index {
+                if let Ok(selected) = select_gpu(backend, cand) {
+                    return Ok(selected);
+                }
+            }
         }
-        if let Ok(selected) = select_backend(Target::from(backend)) {
+    }
+    for &(backend, index) in &candidates {
+        if let Ok(selected) = select_gpu(backend, index) {
             return Ok(selected);
         }
     }
-    Err(ComputeError::NoDevice(Backend::Cpu))
+    select_backend(Target::Cpu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(name: &str, backend: Backend, f64: bool) -> DeviceInfo {
+        DeviceInfo {
+            name: name.to_owned(),
+            backend,
+            f64,
+            rate: 0.0,
+        }
+    }
+
+    /// Candidates walk backends in preference order and keep each device's backend-enumeration
+    /// index, so an unsuitable device zero does not hide usable later devices.
+    #[test]
+    fn auto_candidates_orders_and_keeps_enumeration_indices() {
+        let devices = vec![
+            info("cpu", Backend::Cpu, true),
+            info("cuda0", Backend::Cuda, false),
+            info("cuda1", Backend::Cuda, true),
+            info("vulkan0", Backend::Wgpu, true),
+            info("vulkan1", Backend::Wgpu, false),
+            info("vulkan2", Backend::Wgpu, true),
+        ];
+        assert_eq!(
+            auto_candidates(&devices),
+            vec![(Backend::Cuda, 1), (Backend::Wgpu, 0), (Backend::Wgpu, 2),]
+        );
+    }
+
+    /// Without GPU devices there are no candidates; selection falls through to the CPU
+    /// reference.
+    #[test]
+    fn auto_candidates_empty_without_gpu_devices() {
+        let devices = vec![info("cpu", Backend::Cpu, true)];
+        assert!(auto_candidates(&devices).is_empty());
+    }
 }
