@@ -48,6 +48,8 @@ needed and remove the `#[ignore]`.
     `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
 13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
     **unit** normal (the rule is applied after normalising), also when built from three points.
+    For a normal given with a non-unit length the two readings can differ: `(0.02, 0, 2)` gives
+    about `+X` here, while applying the rule to the components as given would give `+Y`.
     Where: `circle_reference_direction`, `three_point_circle3d_reference`. Test:
     `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Where:
@@ -83,9 +85,12 @@ needed and remove the `#[ignore]`.
 
 22. **`transformBy` on circular and elliptical geometry accepts only similarity transforms**
     (rotation, translation, uniform scale, mirror); a non-uniform scale or shear fails with
-    `invalid argument matrix`. The frame is carried along, so the point at a parameter maps to
-    the new point at the same parameter (for 2D arcs the start angle is recomputed and a mirror
-    flips `isClockwise`). Surfaces keep a right-handed frame with outward normals, so a
+    `invalid argument matrix`, as does a matrix whose result is not finite. The frame is
+    carried along, so the point at a parameter maps to the new point at the same parameter:
+    for 2D arcs the start angle is recomputed and a mirror flips `isClockwise`, and full 2D
+    circles and ellipses carry their parameter origin and sense too (a mirrored 2D circle or
+    ellipse is parameterised clockwise; `set` restores the default). Surfaces keep a
+    right-handed frame with outward normals, so a
     mirror reverses the angle around the axis (`u` becomes `2π − u`), and the axial parameter
     of cylinders and cones, being a distance, scales with the transform. Planes accept any
     non-degenerate affine matrix. Where: `UNIFORM_SCALE_RELATIVE_TOLERANCE`. Test:
@@ -96,8 +101,11 @@ needed and remove the `#[ignore]`.
 23. **Overlapping geometry reports nothing** (parallel overlapping lines, a curve lying in the
     plane, a line on a surface). Where: `OVERLAP_REPORTS_NOTHING`. Test: `overlaps_report_nothing`.
 24. **Tolerance and tangency**: points within the global point tolerance count, and two
-    intersections closer than that (with the geometry staying within tolerance between them)
-    are reported once, at the tangency. Where: `INTERSECTION_TOLERANCE`. Test:
+    candidate intersections are reported once, at the tangency, when the geometry stays within
+    that tolerance at their midpoint. A secant passing within tolerance of a tangent (for
+    example a line `5e-11` cm inside a unit circle) therefore gives one point although its two
+    crossings are about `2e-5` cm apart; likewise a plane within tolerance of a sphere's pole
+    gives the touching point, not a tiny circle. Where: `INTERSECTION_TOLERANCE`. Test:
     `tangency_gives_one_point`.
 25. **Order of results**: points along a line in ascending line parameter, points on a curve
     cut by a plane in ascending curve parameter, torus circles outer (or `+` side) first,
@@ -106,9 +114,23 @@ needed and remove the `#[ignore]`.
     plane's origin, with the unnormalised direction `n1 × n2`. Where:
     `Plane::intersect_with_plane`. Test: `plane_plane_line_origin`.
 27. **Plane sections of surfaces**: result circles and ellipses use the cutting plane's normal;
-    a plane through a cone's apex gives unbounded lines along the generators (Fusion may return
-    bounded rays); a closed section on the missing nappe gives nothing. Test:
-    `plane_section_curves`.
+    a plane through a cone's apex gives unbounded lines along the generators, which also run
+    on through the missing nappe beyond the apex (Fusion may return bounded rays); a closed
+    section on the missing nappe gives nothing; a section of an elliptical cylinder with a
+    zero radius is a segment. Test: `plane_section_curves`.
+
+## Definition round trips and limits
+
+28. **`getData` of a clockwise 2D elliptical arc** returns the six values without the sense of
+    rotation, so `set` with them gives the counter-clockwise (complementary) arc. Where:
+    `EllipticalArc2D::get_data`, `EllipticalArc2D::set`. Test:
+    `clockwise_elliptical_arc_round_trip`.
+29. **`InfiniteLine3D.getData` returns the unit direction** (as the `direction` getter does),
+    so `set` with it keeps the line but makes its parameter measure distance. Where:
+    `InfiniteLine3D::get_data`. Test: `infinite_line_get_data_direction`.
+30. **Stroke limit**: a circle or circular arc needing more than `2^20` chords for the requested
+    span and tolerance fails with `InvalidTolerance`. Where: `MAX_STROKE_SEGMENTS`. Test:
+    `stroke_limit`.
 
 ## Not yet provided
 

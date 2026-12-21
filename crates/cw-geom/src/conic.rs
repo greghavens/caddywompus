@@ -9,6 +9,8 @@ use std::f64::consts::TAU;
 use cw_math::eval::CurveDerivatives;
 use cw_math::{EuclideanPoint, EuclideanVector};
 
+use crate::conventions::MAX_STROKE_SEGMENTS;
+
 /// A parametric conic `c + cos(t)·a + sin(t)·b`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Conic<P: EuclideanPoint> {
@@ -196,21 +198,24 @@ fn root_of_stationarity(r0: f64, z0: f64, z1: f64, g: f64) -> f64 {
 }
 
 /// Number of equal steps a circular sweep of `sweep` radians and radius `radius` needs so that
-/// the chord deviation `r(1 − cos(Δ/2))` stays within `tolerance` (at least 1).
+/// the chord deviation `r(1 − cos(Δ/2))` stays within `tolerance` (at least 1), or `None` when
+/// that is more than [`MAX_STROKE_SEGMENTS`].
+///
+/// The largest step solves `r(1 − cos(Δ/2)) = tolerance` in the cancellation-free form
+/// `Δ = 4·asin(√(tolerance / 2r))`, so tiny tolerances still give a non-zero step.
 #[inline]
-pub(crate) fn circle_stroke_steps(radius: f64, sweep: f64, tolerance: f64) -> usize {
+pub(crate) fn circle_stroke_steps(radius: f64, sweep: f64, tolerance: f64) -> Option<usize> {
     let ratio = tolerance / radius;
     let max_step = if ratio >= 1.0 {
         std::f64::consts::PI
     } else {
-        2.0 * (1.0 - ratio).acos()
+        4.0 * (0.5 * ratio).sqrt().asin()
     };
     let n = (sweep.abs() / max_step).ceil();
-    if n.is_finite() && n >= 1.0 {
-        n as usize
-    } else {
-        1
+    if n.is_nan() || n > MAX_STROKE_SEGMENTS as f64 {
+        return None;
     }
+    Some((n as usize).max(1))
 }
 
 #[cfg(test)]
@@ -264,7 +269,16 @@ mod tests {
         assert_eq!(t, 0.0);
         let t = c.closest_parameter_in(Point2::new(0.0, 2.0), 0.0, FRAC_PI_2);
         assert_eq!(t, FRAC_PI_2);
-        assert_eq!(circle_stroke_steps(1.0, PI, 2.0), 1);
-        assert_eq!(circle_stroke_steps(1.0, TAU, 1.0 - (PI / 8.0).cos()), 8);
+        assert_eq!(circle_stroke_steps(1.0, PI, 2.0), Some(1));
+        assert_eq!(
+            circle_stroke_steps(1.0, TAU, 1.0 - (PI / 8.0).cos()),
+            Some(8)
+        );
+        // A tolerance far below the radius still subdivides (r(1 − cos) would cancel to 0).
+        let n = circle_stroke_steps(1.0, 1e-4, 1e-17).unwrap();
+        let deviation = |k: usize| 2.0 * (1e-4 / (4.0 * k as f64)).sin().powi(2);
+        assert!(deviation(n) <= 1e-17 && deviation(n - 1) > 1e-17, "{n}");
+        assert_eq!(circle_stroke_steps(1.0, TAU, 1e-20), None);
+        assert_eq!(circle_stroke_steps(1.0, 1e20, 0.01), None);
     }
 }

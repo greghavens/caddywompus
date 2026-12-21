@@ -7,12 +7,47 @@ use cw_math::{Interval, Matrix3, Point2, Vector2};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    IS_CIRCULAR_TOLERANCE, arc_sweep, arc_sweep_is_valid, arc2d_parameter_range,
-    ellipse_radii_are_valid,
+    IS_CIRCULAR_TOLERANCE, arc_angles_are_valid, arc2d_parameter_range, ellipse_radii_are_valid,
 };
 use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
-use crate::util::{finite_p2, perp, similarity3, unit2};
+use crate::util::{MATRIX_MESSAGE, finite_p2, perp, similarity3, unit_scaled2, unit2};
+
+/// An elliptical frame after a similarity transform.
+struct Transformed {
+    center: Point2,
+    major_axis: Vector2,
+    major_radius: f64,
+    minor_radius: f64,
+    mirror: bool,
+}
+
+/// Applies a similarity transform to an elliptical frame: the centre as a point, the unit
+/// major axis as a vector (renormalised whatever the scale), the radii scaled.
+///
+/// # Errors
+/// `invalid argument matrix` for a matrix that is not a similarity or whose result is not
+/// finite (or collapses a radius).
+fn transformed_frame(
+    matrix: &Matrix3,
+    center: Point2,
+    major_axis: Vector2,
+    major_radius: f64,
+    minor_radius: f64,
+) -> Result<Transformed, GeomError> {
+    let s = similarity3(matrix)?;
+    let t = Transformed {
+        center: matrix.transform_point(center),
+        major_axis: unit_scaled2(matrix.transform_vector(major_axis)),
+        major_radius: major_radius * s.scale,
+        minor_radius: minor_radius * s.scale,
+        mirror: s.mirror,
+    };
+    if !(finite_p2(t.center) && ellipse_radii_are_valid(t.major_radius, t.minor_radius).is_ok()) {
+        return invalid(MATRIX_MESSAGE);
+    }
+    Ok(t)
+}
 
 /// Validates the radii with the factory messages.
 fn check_radii(major: f64, minor: f64) -> Result<(), GeomError> {
@@ -115,13 +150,17 @@ macro_rules! elliptical2d_common {
 ///
 /// Parameterisation (eccentric angle from the major axis, counter-clockwise):
 /// `C(t) = center + a·cos t·M + b·sin t·perp(M)` for `t ∈ [0, 2π]`, where `M` is the unit
-/// major axis and `perp(M)` its quarter turn counter-clockwise; the curve is periodic.
+/// major axis and `perp(M)` its quarter turn counter-clockwise; the curve is periodic. A
+/// mirroring transform makes the parameter run clockwise (`perp(M)` negated); [`set`](Self::set)
+/// restores the default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ellipse2D {
     center: Point2,
     major_axis: Vector2,
     major_radius: f64,
     minor_radius: f64,
+    /// True when the parameter runs clockwise (after a mirroring transform).
+    clockwise: bool,
 }
 
 elliptical2d_common!(Ellipse2D);
@@ -150,6 +189,7 @@ impl Ellipse2D {
             major_axis,
             major_radius,
             minor_radius,
+            clockwise: false,
         })
     }
 
@@ -187,26 +227,42 @@ impl Ellipse2D {
         Ok(())
     }
 
-    /// Applies a similarity transform (the radii scale, the major axis turns with it).
+    /// Applies a similarity transform (the radii scale, the major axis turns with it). The
+    /// parameterisation is carried along: the point at parameter `t` maps to the new point at
+    /// `t`, so a mirror reverses the sense of the parameter.
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
-        let s = similarity3(matrix)?;
-        self.major_axis = matrix.transform_vector(self.major_axis).normalized();
-        self.center = matrix.transform_point(self.center);
-        self.major_radius *= s.scale;
-        self.minor_radius *= s.scale;
+        let t = transformed_frame(
+            matrix,
+            self.center,
+            self.major_axis,
+            self.major_radius,
+            self.minor_radius,
+        )?;
+        (
+            self.center,
+            self.major_axis,
+            self.major_radius,
+            self.minor_radius,
+        ) = (t.center, t.major_axis, t.major_radius, t.minor_radius);
+        self.clockwise ^= t.mirror;
         Ok(())
     }
 
     #[inline]
     pub(crate) fn conic(&self) -> Conic<Point2> {
+        let b = if self.clockwise {
+            -self.minor_radius
+        } else {
+            self.minor_radius
+        };
         Conic {
             center: self.center,
             a: self.major_axis * self.major_radius,
-            b: perp(self.major_axis) * self.minor_radius,
+            b: perp(self.major_axis) * b,
         }
     }
 
@@ -258,7 +314,7 @@ impl EllipticalArc2D {
         end_angle: f64,
     ) -> Result<Self, GeomError> {
         let e = Ellipse2D::create(center, major_axis, major_radius, minor_radius)?;
-        if !arc_sweep_is_valid(arc_sweep(start_angle, end_angle)) {
+        if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid("invalid argument endAngle");
         }
         Ok(Self {
@@ -291,7 +347,7 @@ impl EllipticalArc2D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(value, self.end_angle)) {
+        if !arc_angles_are_valid(value, self.end_angle) {
             return invalid("invalid argument value");
         }
         self.start_angle = value;
@@ -310,7 +366,7 @@ impl EllipticalArc2D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(self.start_angle, value)) {
+        if !arc_angles_are_valid(self.start_angle, value) {
             return invalid("invalid argument value");
         }
         self.end_angle = value;
@@ -389,15 +445,23 @@ impl EllipticalArc2D {
     /// with the transform; a mirror negates both angles and flips `is_clockwise`.
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
-        let s = similarity3(matrix)?;
-        self.major_axis = matrix.transform_vector(self.major_axis).normalized();
-        self.center = matrix.transform_point(self.center);
-        self.major_radius *= s.scale;
-        self.minor_radius *= s.scale;
-        if s.mirror {
+        let t = transformed_frame(
+            matrix,
+            self.center,
+            self.major_axis,
+            self.major_radius,
+            self.minor_radius,
+        )?;
+        (
+            self.center,
+            self.major_axis,
+            self.major_radius,
+            self.minor_radius,
+        ) = (t.center, t.major_axis, t.major_radius, t.minor_radius);
+        if t.mirror {
             self.start_angle = -self.start_angle;
             self.end_angle = -self.end_angle;
             self.clockwise = !self.clockwise;

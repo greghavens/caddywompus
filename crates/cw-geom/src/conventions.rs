@@ -59,12 +59,26 @@ pub const IS_CIRCULAR_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// `end − start` is reduced modulo 2π; a non-zero difference that is a whole multiple of 2π
 /// gives a full turn (2π), and equal angles give 0, which the factories reject (see
 /// [`arc_sweep_is_valid`]). The stored angles are kept as given (they are not normalised).
+///
+/// A sweep too small to change `start` in floating point (angles so large that the arc's
+/// parameter interval cannot be represented) is reported as 0, so such arcs are rejected too.
 #[inline]
 #[must_use]
 pub fn arc_sweep(start: f64, end: f64) -> f64 {
     let d = end - start;
     let s = d.rem_euclid(TAU);
-    if s == 0.0 && d != 0.0 { TAU } else { s }
+    let s = if s == 0.0 && d != 0.0 { TAU } else { s };
+    if start + s == start { 0.0 } else { s }
+}
+
+/// True when `start` and `end` define an arc in either sense of rotation: the
+/// counter-clockwise sweep from `start` to `end` and the clockwise one (the counter-clockwise
+/// sweep from `−start` to `−end`, which 2D clockwise arcs evaluate over) are both valid (see
+/// [`arc_sweep_is_valid`]).
+#[inline]
+#[must_use]
+pub fn arc_angles_are_valid(start: f64, end: f64) -> bool {
+    arc_sweep_is_valid(arc_sweep(start, end)) && arc_sweep_is_valid(arc_sweep(-start, -end))
 }
 
 /// True when an arc with this sweep is accepted. Current choice: a zero sweep (equal start
@@ -135,6 +149,11 @@ pub fn normalize_angle(a: f64) -> f64 {
     let r = a.rem_euclid(TAU);
     if r >= TAU { 0.0 } else { r }
 }
+
+/// Most chords the stroker of a circle or circular arc produces. A request whose span and
+/// tolerance need more (a tolerance far below the radius, or a span of many turns on a full
+/// circle) fails with `EvalError::InvalidTolerance` instead of allocating without bound.
+pub const MAX_STROKE_SEGMENTS: usize = 1 << 20;
 
 /// Whether `Line3D.asInfiniteLine` normalises the direction. Current choice: no, the direction
 /// is `end − start` as is.

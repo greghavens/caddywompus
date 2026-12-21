@@ -7,19 +7,23 @@ use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_sweep, arc_sweep_is_valid, circle_reference_direction, curve_radius_is_valid,
+    arc_angles_are_valid, arc_sweep, circle_reference_direction, curve_radius_is_valid,
     three_point_arc3d_reference, three_point_circle3d_reference,
 };
 use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
-use crate::util::{finite_p3, finite3, second_axis, similarity4, unit3};
+use crate::util::{
+    MATRIX_MESSAGE, finite_p3, finite3, second_axis, similarity4, unit_scaled3, unit3,
+};
 
 /// The message `Arc3D`'s factories report when the arguments match neither overload or
 /// describe no arc.
 pub const ARC3D_OVERLOAD_MESSAGE: &str = "invalid argment for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)";
 
-/// Centre and (non-unit) normal `(p2 − p1) × (p3 − p1)` of the circle through three points, or
-/// `None` when two points coincide or the three are collinear (under the global tolerance).
+/// Centre and unit normal (the direction of `(p2 − p1) × (p3 − p1)`) of the circle through three
+/// points, or `None` when two points coincide or the three are collinear (under the global
+/// tolerance). The normal is taken from the unit edge directions, so small but valid triangles
+/// (whose edge cross product is below the zero-length tolerance) still give a unit normal.
 pub(crate) fn circumcircle3(p1: Point3, p2: Point3, p3: Point3) -> Option<(Point3, Vector3)> {
     if p1.is_equal_to(p2) || p2.is_equal_to(p3) || p1.is_equal_to(p3) {
         return None;
@@ -32,7 +36,8 @@ pub(crate) fn circumcircle3(p1: Point3, p2: Point3, p3: Point3) -> Option<(Point
     let n = a.cross(b);
     let n2 = n.length_squared();
     let off = (b.cross(n) * a.length_squared() + n.cross(a) * b.length_squared()) / (2.0 * n2);
-    finite3(off).then_some((p1 + off, n))
+    let unit = unit_scaled3(unit_scaled3(a).cross(unit_scaled3(b)));
+    finite3(off).then_some((p1 + off, unit))
 }
 
 /// Applies a similarity to an orthonormal frame `(x, n × x)` and returns the new
@@ -199,15 +204,20 @@ impl Circle3D {
     /// parameter `t` maps to the new point at `t`).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
         let (x, n) = transform_frame(matrix, s.scale, self.reference, self.normal);
-        self.center = matrix.transform_point(self.center);
+        let center = matrix.transform_point(self.center);
+        let radius = self.radius * s.scale;
+        if !(finite_p3(center) && curve_radius_is_valid(radius)) {
+            return invalid(MATRIX_MESSAGE);
+        }
+        self.center = center;
         self.reference = x;
         self.normal = n;
-        self.radius *= s.scale;
+        self.radius = radius;
         Ok(())
     }
 
@@ -275,9 +285,10 @@ impl Arc3D {
     /// Creates the arc.
     ///
     /// # Errors
-    /// `invalid argument center` (non-finite), `invalid argument normal` (zero-length or
-    /// non-finite), `invalid argument referenceVector` (zero-length, non-finite or not
-    /// perpendicular to the normal under the global tolerance), `invalid argument radius`, and
+    /// `invalid argument center` (non-finite), `Invalid argment normal` (spelled as in Fusion;
+    /// zero-length or non-finite), `invalid argument referenceVector` (zero-length, non-finite
+    /// or not perpendicular to the normal under the global tolerance), `invalid argument radius`,
+    /// and
     /// [`ARC3D_OVERLOAD_MESSAGE`] when the angles give no sweep.
     pub fn create_by_center(
         center: Point3,
@@ -290,11 +301,11 @@ impl Arc3D {
         if !finite_p3(center) {
             return invalid("invalid argument center");
         }
-        let (n, r) = check_axes(normal, reference_vector, "invalid argument normal")?;
+        let (n, r) = check_axes(normal, reference_vector, "Invalid argment normal")?;
         if !curve_radius_is_valid(radius) {
             return invalid("invalid argument radius");
         }
-        if !arc_sweep_is_valid(arc_sweep(start_angle, end_angle)) {
+        if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid(ARC3D_OVERLOAD_MESSAGE);
         }
         Ok(Self {
@@ -320,7 +331,6 @@ impl Arc3D {
     ) -> Result<Self, GeomError> {
         let fail = GeomError::InvalidArgument(ARC3D_OVERLOAD_MESSAGE);
         let (c, n) = circumcircle3(point_one, point_two, point_three).ok_or(fail)?;
-        let n = n.normalized();
         let x = three_point_arc3d_reference(c, point_one);
         let y = n.cross(x);
         let w = point_three - c;
@@ -416,7 +426,7 @@ impl Arc3D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(value, self.end_angle)) {
+        if !arc_angles_are_valid(value, self.end_angle) {
             return invalid("invalid argument value");
         }
         self.start_angle = value;
@@ -435,7 +445,7 @@ impl Arc3D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(self.start_angle, value)) {
+        if !arc_angles_are_valid(self.start_angle, value) {
             return invalid("invalid argument value");
         }
         self.end_angle = value;
@@ -505,15 +515,20 @@ impl Arc3D {
     /// mirror flips the normal).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
         let (x, n) = transform_frame(matrix, s.scale, self.reference, self.normal);
-        self.center = matrix.transform_point(self.center);
+        let center = matrix.transform_point(self.center);
+        let radius = self.radius * s.scale;
+        if !(finite_p3(center) && curve_radius_is_valid(radius)) {
+            return invalid(MATRIX_MESSAGE);
+        }
+        self.center = center;
         self.reference = x;
         self.normal = n;
-        self.radius *= s.scale;
+        self.radius = radius;
         Ok(())
     }
 

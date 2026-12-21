@@ -6,11 +6,11 @@ use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
-use crate::conventions::{arc_sweep, arc_sweep_is_valid, ellipse_radii_are_valid};
+use crate::conventions::{arc_angles_are_valid, arc_sweep, ellipse_radii_are_valid};
 use crate::curve3d::circular::transform_frame;
 use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
-use crate::util::{finite_p3, second_axis, similarity4, unit3};
+use crate::util::{MATRIX_MESSAGE, finite_p3, second_axis, similarity4, unit3};
 
 /// Validates centre, normal, major axis and radii; returns the unit normal and major axis.
 fn check_ellipse(
@@ -131,15 +131,20 @@ macro_rules! elliptical3d_common {
             ///
             /// # Errors
             /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a
-            /// shear; unchanged on error.
+            /// shear, or one whose result is not finite; unchanged on error.
             pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
                 let s = similarity4(matrix)?;
                 let (x, n) = transform_frame(matrix, s.scale, self.major_axis, self.normal);
-                self.center = matrix.transform_point(self.center);
+                let center = matrix.transform_point(self.center);
+                let (a, b) = (self.major_radius * s.scale, self.minor_radius * s.scale);
+                if !(finite_p3(center) && ellipse_radii_are_valid(a, b).is_ok()) {
+                    return invalid(MATRIX_MESSAGE);
+                }
+                self.center = center;
                 self.major_axis = x;
                 self.normal = n;
-                self.major_radius *= s.scale;
-                self.minor_radius *= s.scale;
+                self.major_radius = a;
+                self.minor_radius = b;
                 Ok(())
             }
 
@@ -287,7 +292,7 @@ impl EllipticalArc3D {
     ) -> Result<Self, GeomError> {
         let (normal, major_axis) =
             check_ellipse(center, normal, major_axis, major_radius, minor_radius)?;
-        if !arc_sweep_is_valid(arc_sweep(start_angle, end_angle)) {
+        if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid("invalid argument endAngle");
         }
         Ok(Self {
@@ -320,7 +325,7 @@ impl EllipticalArc3D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(value, self.end_angle)) {
+        if !arc_angles_are_valid(value, self.end_angle) {
             return invalid("invalid argument value");
         }
         self.start_angle = value;
@@ -339,7 +344,7 @@ impl EllipticalArc3D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(self.start_angle, value)) {
+        if !arc_angles_are_valid(self.start_angle, value) {
             return invalid("invalid argument value");
         }
         self.end_angle = value;

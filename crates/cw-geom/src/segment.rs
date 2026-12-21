@@ -135,7 +135,14 @@ macro_rules! segment_common {
             ) -> Result<CurveDerivatives<$P, $V>, EvalError> {
                 check_parameter(Interval::new(0.0, 1.0), None, t)?;
                 let d = self.end - self.start;
-                let mut out = CurveDerivatives::at(self.start + d * t);
+                // The end point is returned exactly (`start + 1·(end − start)` can round away
+                // from it when the coordinates differ greatly in magnitude).
+                let p = if t == 1.0 {
+                    self.end
+                } else {
+                    self.start + d * t
+                };
+                let mut out = CurveDerivatives::at(p);
                 if order >= 1 {
                     out.d1 = d;
                 }

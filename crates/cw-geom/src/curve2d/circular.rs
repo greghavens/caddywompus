@@ -7,12 +7,11 @@ use cw_math::{Interval, Matrix3, Point2, Tolerance, Vector2};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_sweep, arc_sweep_is_valid, arc2d_parameter_range, curve_radius_is_valid,
-    three_point_arc2d_angles,
+    arc_angles_are_valid, arc2d_parameter_range, curve_radius_is_valid, three_point_arc2d_angles,
 };
 use crate::error::{GeomError, invalid};
 use crate::types::Curve2DType;
-use crate::util::{finite_p2, similarity3};
+use crate::util::{MATRIX_MESSAGE, finite_p2, perp, similarity3, unit_scaled2};
 
 /// The message `Arc2D`'s factories report when the arguments match neither overload or
 /// describe no arc.
@@ -41,11 +40,17 @@ pub(crate) fn circumcenter2(p1: Point2, p2: Point2, p3: Point2) -> Option<Point2
 /// A full 2D circle (Fusion's `Circle2D`).
 ///
 /// Parameterisation: `C(t) = center + r·(cos t, sin t)` for `t ∈ [0, 2π]`, counter-clockwise
-/// from +X; the curve is periodic.
+/// from +X; the curve is periodic. A transform carries the parameterisation along (see
+/// [`transform_by`](Self::transform_by)), so a transformed circle may start elsewhere and
+/// run clockwise; [`set`](Self::set) restores the default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Circle2D {
     center: Point2,
     radius: f64,
+    /// Unit direction of parameter 0.
+    reference: Vector2,
+    /// True when the parameter runs clockwise (after a mirroring transform).
+    clockwise: bool,
 }
 
 impl Circle2D {
@@ -62,7 +67,12 @@ impl Circle2D {
         if !curve_radius_is_valid(radius) {
             return invalid("invalid argument radius");
         }
-        Ok(Self { center, radius })
+        Ok(Self {
+            center,
+            radius,
+            reference: Vector2::X,
+            clockwise: false,
+        })
     }
 
     /// Creates the circle through three points.
@@ -141,24 +151,38 @@ impl Circle2D {
     }
 
     /// Applies a similarity transform (rotation, translation, uniform scale, mirror). The
-    /// parameter origin stays along +X.
+    /// parameterisation is carried along: the point at parameter `t` maps to the new point at
+    /// `t` (a rotation turns the parameter origin, a mirror reverses the sense of the
+    /// parameter).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let s = similarity3(matrix)?;
-        self.center = matrix.transform_point(self.center);
-        self.radius *= s.scale;
+        let center = matrix.transform_point(self.center);
+        let radius = self.radius * s.scale;
+        if !(finite_p2(center) && curve_radius_is_valid(radius)) {
+            return invalid(MATRIX_MESSAGE);
+        }
+        self.center = center;
+        self.radius = radius;
+        self.reference = unit_scaled2(matrix.transform_vector(self.reference));
+        self.clockwise ^= s.mirror;
         Ok(())
     }
 
     #[inline]
     pub(crate) fn conic(&self) -> Conic<Point2> {
+        let b = if self.clockwise {
+            -perp(self.reference)
+        } else {
+            perp(self.reference)
+        };
         Conic {
             center: self.center,
-            a: Vector2::new(self.radius, 0.0),
-            b: Vector2::new(0.0, self.radius),
+            a: self.reference * self.radius,
+            b: b * self.radius,
         }
     }
 
@@ -204,7 +228,7 @@ impl Arc2D {
     /// # Errors
     /// `invalid argument center` for a non-finite centre, `invalid argument radius` for an
     /// invalid radius, and [`ARC2D_OVERLOAD_MESSAGE`] when the angles give no sweep (equal or
-    /// non-finite, see [`arc_sweep_is_valid`](crate::conventions::arc_sweep_is_valid)).
+    /// non-finite, see [`arc_angles_are_valid`](crate::conventions::arc_angles_are_valid)).
     pub fn create_by_center(
         center: Point2,
         radius: f64,
@@ -218,7 +242,7 @@ impl Arc2D {
         if !curve_radius_is_valid(radius) {
             return invalid("invalid argument radius");
         }
-        if !arc_sweep_is_valid(arc_sweep(start_angle, end_angle)) {
+        if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid(ARC2D_OVERLOAD_MESSAGE);
         }
         Ok(Self {
@@ -305,7 +329,7 @@ impl Arc2D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(value, self.end_angle)) {
+        if !arc_angles_are_valid(value, self.end_angle) {
             return invalid("invalid argument value");
         }
         self.start_angle = value;
@@ -324,7 +348,7 @@ impl Arc2D {
     /// # Errors
     /// `invalid argument value` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_sweep_is_valid(arc_sweep(self.start_angle, value)) {
+        if !arc_angles_are_valid(self.start_angle, value) {
             return invalid("invalid argument value");
         }
         self.end_angle = value;
@@ -393,8 +417,8 @@ impl Arc2D {
     /// transformed start point; the sweep is kept, and a mirror flips `is_clockwise`.
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix3) -> Result<(), GeomError> {
         let s = similarity3(matrix)?;
         let sweep = self.sweep();
@@ -402,8 +426,13 @@ impl Arc2D {
         let d = matrix.transform_vector(Vector2::new(cs, sn));
         let start = d.y.atan2(d.x);
         let clockwise = self.clockwise ^ s.mirror;
-        self.center = matrix.transform_point(self.center);
-        self.radius *= s.scale;
+        let center = matrix.transform_point(self.center);
+        let radius = self.radius * s.scale;
+        if !(finite_p2(center) && curve_radius_is_valid(radius)) {
+            return invalid(MATRIX_MESSAGE);
+        }
+        self.center = center;
+        self.radius = radius;
         self.start_angle = start;
         self.end_angle = if clockwise {
             start - sweep

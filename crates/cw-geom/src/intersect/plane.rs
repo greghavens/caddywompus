@@ -6,7 +6,7 @@ use cw_math::eval::CurveEvaluator;
 use cw_math::{Point3, Tolerance, Vector3};
 
 use crate::conventions::{INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE};
-use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, InfiniteLine3D};
+use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, InfiniteLine3D, Line3D};
 use crate::error::GeomError;
 use crate::intersect::hits::{PointHits, SurfaceHits, SurfaceIntersection};
 use crate::intersect::line::{LineRef, conic_of, line_surface};
@@ -28,7 +28,7 @@ pub(crate) fn plane_curve(plane: &Plane, curve: &Curve3D) -> PointHits {
     let Some(k) = conic_of(curve) else {
         return PointHits::new();
     };
-    let n = plane.normal();
+    let n = plane.unit_normal();
     if n.is_zero_length() {
         return PointHits::new();
     }
@@ -100,6 +100,12 @@ fn conic_from_conjugate(
     let (major, a, b) = if lu >= lv { (u, lu, lv) } else { (v, lv, lu) };
     if a <= TOL {
         return Some(SurfaceIntersection::Point(center));
+    }
+    if b <= TOL {
+        // A flat section (of an elliptical cylinder with a zero radius): a segment.
+        return Line3D::create(center - major, center + major)
+            .ok()
+            .map(|l| SurfaceIntersection::Curve(Curve3D::Line(l)));
     }
     if (a - b).abs() <= IS_CIRCULAR_TOLERANCE {
         return Circle3D::create_by_center(center, n, 0.5 * (a + b))
@@ -291,6 +297,25 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
         push_circle(&mut out, f.origin - w * big, n, r);
         return Ok(out);
     }
+    // The torus reaches `R·|n⊥| + r` from its centre along the plane normal (n⊥ the part of
+    // the normal perpendicular to the axis), at `centre ± (R·m + r·n)` with `m` the unit n⊥.
+    // A plane beyond that misses it, and a plane at that distance touches it at one point;
+    // only the remaining oblique sections need curves this crate cannot represent.
+    let nz = n.dot(f.z);
+    let n_perp = n - f.z * nz;
+    let reach = big * n_perp.length() + r;
+    let s = n.dot(o - f.origin);
+    if s.abs() > reach + TOL {
+        return Ok(out);
+    }
+    if (s.abs() - reach).abs() <= TOL {
+        let m = n_perp.normalized();
+        let side = if s >= 0.0 { 1.0 } else { -1.0 };
+        out.push(SurfaceIntersection::Point(
+            f.origin + (m * big + n * r) * side,
+        ));
+        return Ok(out);
+    }
     Err(GeomError::RequiresNurbs)
 }
 
@@ -333,7 +358,7 @@ impl Plane {
             out.push(SurfaceIntersection::Curve(Curve3D::InfiniteLine(line)));
             return Ok(out);
         }
-        let n = self.normal();
+        let n = self.unit_normal();
         if n.is_zero_length() {
             return Ok(SurfaceHits::new());
         }
@@ -352,7 +377,7 @@ impl Plane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curve3d::{Arc3D, Line3D};
+    use crate::curve3d::Arc3D;
     use crate::surface::{Cone, Cylinder, EllipticalCone, EllipticalCylinder};
     use cw_math::eval::SurfaceEvaluator;
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};

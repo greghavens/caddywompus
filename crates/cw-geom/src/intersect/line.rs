@@ -96,17 +96,16 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
     let mut cands = Cands::new();
     if let Some(other) = LineRef::of(curve) {
         // Closest points of two non-parallel lines; parallel (or overlapping) lines give
-        // nothing.
+        // nothing. The parameter comes from the cross product of the directions, which keeps
+        // its precision for nearly parallel lines (unlike the normal-equation determinant).
         let (d1, d2) = (line.dir, other.dir);
         if d1.is_parallel_to_with(d2, Tolerance::GLOBAL) {
             return PointHits::new();
         }
-        let w0 = line.origin - other.origin;
-        let (a, b, c) = (d1.dot(d1), d1.dot(d2), d2.dot(d2));
-        let (d, e) = (d1.dot(w0), d2.dot(w0));
-        let den = a * c - b * b;
+        let n = d1.cross(d2);
+        let w = other.origin - line.origin;
         cands.push(Cand {
-            t: (b * e - c * d) / den,
+            t: w.cross(d2).dot(n) / n.length_squared(),
             critical: false,
         });
     } else if let Some(k) = conic_of(curve) {
@@ -125,39 +124,61 @@ fn conic_candidates(line: &LineRef, k: &Conic<Point3>, cands: &mut Cands) {
     let x = k.a / ra;
     let y = k.b / rb;
     let n = x.cross(y).normalized();
-    let h = n.dot(line.origin - k.center);
+    // Work from the point of the line closest to the centre, so that a far-away line origin
+    // does not cost the precision of the quadratic below.
+    let s0 = (k.center - line.origin).dot(line.dir) / line.dir.length_squared();
+    let origin = line.origin + line.dir * s0;
+    let h = n.dot(origin - k.center);
     let dn = n.dot(line.dir);
-    if !n.is_perpendicular_to_with(line.dir, Tolerance::GLOBAL) {
+    let parallel = n.is_perpendicular_to_with(line.dir, Tolerance::GLOBAL);
+    if !parallel {
         cands.push(Cand {
-            t: -h / dn,
+            t: s0 - h / dn,
             critical: false,
         });
+    }
+    if parallel && h.abs() > INTERSECTION_TOLERANCE {
         return;
     }
-    if h.abs() > INTERSECTION_TOLERANCE {
-        return;
-    }
-    // Coplanar: solve (px + t dx)²/a² + (py + t dy)²/b² = 1.
-    let w = line.origin - k.center;
+    // The line's projection onto the conic's plane: (px + t dx)²/a² + (py + t dy)²/b² = 1.
+    // Its roots are hits only where the line itself is within tolerance of the plane, which
+    // covers coplanar lines and lines so nearly in the plane that they cross the conic twice
+    // within tolerance (the plane crossing alone would miss those).
+    let w = origin - k.center;
     let (px, py) = (w.dot(x), w.dot(y));
     let (dx, dy) = (line.dir.dot(x), line.dir.dot(y));
     let (ia, ib) = (1.0 / (ra * ra), 1.0 / (rb * rb));
+    let mut planar = Cands::new();
     quadratic_candidates(
         px * px * ia + py * py * ib - 1.0,
         2.0 * (px * dx * ia + py * dy * ib),
         dx * dx * ia + dy * dy * ib,
-        cands,
+        &mut planar,
     );
+    for c in planar.iter() {
+        if (h + dn * c.t).abs() <= INTERSECTION_TOLERANCE {
+            cands.push(Cand {
+                t: s0 + c.t,
+                critical: c.critical,
+            });
+        }
+    }
 }
 
 /// Points where `line` meets the (untrimmed) surface, in ascending line parameter.
+///
+/// Each surface is solved in its own frame along the unit direction of the line, measured
+/// from the point of the line closest to the surface's centre (or axis, or apex), so that a
+/// far-away line origin does not cost the precision of the polynomial coefficients.
 pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
     let len = line.dir.length();
     let u = line.dir / len;
     let mut cands = Cands::new();
+    // Unit-speed distance from `line.origin` to the point the candidates are measured from.
+    let mut s0 = 0.0;
     match surface {
         Surface::Plane(p) => {
-            let n = p.normal();
+            let n = p.unit_normal();
             if n.is_perpendicular_to_with(u, Tolerance::GLOBAL) {
                 return PointHits::new();
             }
@@ -167,7 +188,8 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
             });
         }
         Surface::Sphere(s) => {
-            let l = line.origin - s.origin();
+            s0 = (s.origin() - line.origin).dot(u);
+            let l = (line.origin + u * s0) - s.origin();
             let r = s.radius();
             quadratic_candidates(l.dot(l) - r * r, 2.0 * l.dot(u), 1.0, &mut cands);
         }
@@ -182,22 +204,22 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
                 Surface::EllipticalCone(c) => c.core(),
                 _ => unreachable!(),
             };
-            let l = core.frame.local_point(line.origin);
+            let l0 = core.frame.local_point(line.origin);
             let d = core.frame.vector_to_local(u);
             let (a, b) = (core.a, core.b);
             if !core.is_cone() {
-                if !(a > 0.0 && b > 0.0) {
-                    return PointHits::new();
+                // Closest approach to the axis.
+                let dxy = d.x * d.x + d.y * d.y;
+                if dxy > 0.0 {
+                    s0 = -(l0.x * d.x + l0.y * d.y) / dxy;
                 }
-                let (ia, ib) = (1.0 / (a * a), 1.0 / (b * b));
-                quadratic_candidates(
-                    l.x * l.x * ia + l.y * l.y * ib - 1.0,
-                    2.0 * (l.x * d.x * ia + l.y * d.y * ib),
-                    d.x * d.x * ia + d.y * d.y * ib,
-                    &mut cands,
-                );
+                let l = l0 + d * s0;
+                ruled_cylinder_candidates(l, d, a, b, &mut cands);
             } else {
-                // x² + q²·y² = (a + ka·z)², q = a/b (1 for a circular cone).
+                // Closest approach to the apex; x² + q²·y² = (a + ka·z)², q = a/b (1 for a
+                // circular cone).
+                s0 = -(l0 - Vector3::new(0.0, 0.0, core.apex_v())).dot(d);
+                let l = l0 + d * s0;
                 let q2 = if core.is_circular() {
                     1.0
                 } else {
@@ -215,8 +237,10 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
         }
         Surface::Torus(t) => {
             let f = t.frame();
-            let l = f.local_point(line.origin);
+            let l0 = f.local_point(line.origin);
             let d = f.vector_to_local(u);
+            s0 = -l0.dot(d);
+            let l = l0 + d * s0;
             let (big, r) = (t.major_radius(), t.minor_radius());
             let beta = 2.0 * l.dot(d);
             let gamma = l.dot(l) + big * big - r * r;
@@ -231,15 +255,48 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
             polynomial_candidates(&c, &mut cands);
         }
     }
-    // Candidates are unit-speed distances; convert to line parameters.
+    // Candidates are unit-speed distances from the shifted origin; convert to line parameters.
     for c in cands.as_mut_slice() {
-        c.t /= len;
+        c.t = (c.t + s0) / len;
     }
     let params = accept(&mut cands, |t| match line.point_in_range(t) {
         Some(p) => surface.distance_to(p),
         None => f64::INFINITY,
     });
     points(line, &params)
+}
+
+/// Candidates (unit-speed distances from local point `l` along local unit direction `d`) where
+/// a line meets the elliptical cylinder `x²/a² + y²/b² = 1`, including the degenerate
+/// cylinders a zero radius gives: the axis itself (both radii zero) and a flat strip (one
+/// radius zero).
+fn ruled_cylinder_candidates(l: Vector3, d: Vector3, a: f64, b: f64, cands: &mut Cands) {
+    if a > 0.0 && b > 0.0 {
+        let (ia, ib) = (1.0 / (a * a), 1.0 / (b * b));
+        quadratic_candidates(
+            l.x * l.x * ia + l.y * l.y * ib - 1.0,
+            2.0 * (l.x * d.x * ia + l.y * d.y * ib),
+            d.x * d.x * ia + d.y * d.y * ib,
+            cands,
+        );
+    } else if a == 0.0 && b == 0.0 {
+        // The axis: `l` is already the closest approach to it.
+        if d.x * d.x + d.y * d.y > 0.0 {
+            cands.push(Cand {
+                t: 0.0,
+                critical: false,
+            });
+        }
+    } else {
+        // A strip in the plane `y = 0` (b = 0) or `x = 0` (a = 0).
+        let (lc, dc) = if b == 0.0 { (l.y, d.y) } else { (l.x, d.x) };
+        if dc.abs() > Tolerance::GLOBAL.equal_vector {
+            cands.push(Cand {
+                t: -lc / dc,
+                critical: false,
+            });
+        }
+    }
 }
 
 impl Line3D {

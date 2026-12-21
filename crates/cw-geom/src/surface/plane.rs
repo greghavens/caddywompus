@@ -7,7 +7,7 @@ use crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS;
 use crate::curve3d::{InfiniteLine3D, Line3D};
 use crate::error::{GeomError, invalid};
 use crate::types::SurfaceType;
-use crate::util::{check_affine4, finite_p3, finite3};
+use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_scaled3};
 
 /// An infinite plane (Fusion's `Plane`).
 ///
@@ -31,8 +31,8 @@ pub struct Plane {
 /// `(u, v)` as the geometry library derives them from a normal given as is.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
-    let u = normal.arbitrary_perpendicular().normalized();
-    let v = normal.cross(u).normalized();
+    let u = normalized_guarded3(normal.arbitrary_perpendicular());
+    let v = normalized_guarded3(normal.cross(u));
     (u, v)
 }
 
@@ -129,30 +129,53 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn normal(&self) -> Vector3 {
-        self.u.cross(self.v).normalized()
+        normalized_guarded3(self.u.cross(self.v))
+    }
+
+    /// The unit normal used for geometric computations (distances, predicates, intersections,
+    /// the evaluator): the cross product of the unit U and V vectors, normalised. Unlike the
+    /// [`normal`](Self::normal) getter it is a unit vector also for planes built from tiny
+    /// (but accepted) direction vectors. Zero for a plane whose normal was set to zero.
+    #[inline]
+    #[must_use]
+    pub fn unit_normal(&self) -> Vector3 {
+        let n = unit_scaled3(self.u).cross(unit_scaled3(self.v));
+        if n.is_zero_length() {
+            Vector3::ZERO
+        } else {
+            unit_scaled3(n)
+        }
     }
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
-    /// in [`create`](Self::create), discarding the old U. Never fails: a zero normal stores
-    /// zero U and V, and every direction then reads back as the zero vector.
-    pub fn set_normal(&mut self, value: Vector3) {
+    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (as in
+    /// Fusion's setter, which does not check the length): it stores zero U and V, and every
+    /// direction then reads back as the zero vector.
+    ///
+    /// # Errors
+    /// `invalid argument value` for a non-finite vector; the plane is unchanged.
+    pub fn set_normal(&mut self, value: Vector3) -> Result<(), GeomError> {
+        if !finite3(value) {
+            return invalid("invalid argument value");
+        }
         let (u, v) = axes_from_normal(value);
         self.u = u;
         self.v = v;
+        Ok(())
     }
 
     /// Unit U direction.
     #[inline]
     #[must_use]
     pub fn u_direction(&self) -> Vector3 {
-        self.u.normalized()
+        normalized_guarded3(self.u)
     }
 
     /// Unit V direction, `normal × u`, normalised.
     #[inline]
     #[must_use]
     pub fn v_direction(&self) -> Vector3 {
-        self.normal().cross(self.u).normalized()
+        normalized_guarded3(self.normal().cross(self.u))
     }
 
     /// Replaces U and V (stored as given); the origin is kept.
@@ -174,8 +197,8 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn is_parallel_to_plane(&self, plane: &Plane) -> bool {
-        self.normal()
-            .is_parallel_to_with(plane.normal(), Tolerance::GLOBAL)
+        self.unit_normal()
+            .is_parallel_to_with(plane.unit_normal(), Tolerance::GLOBAL)
     }
 
     /// True when the line's direction is perpendicular to the normal (the line is parallel to
@@ -183,7 +206,7 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn is_parallel_to_line(&self, line: &Line3D) -> bool {
-        self.normal()
+        self.unit_normal()
             .is_perpendicular_to_with(line.direction(), Tolerance::GLOBAL)
     }
 
@@ -191,15 +214,15 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn is_perpendicular_to_plane(&self, plane: &Plane) -> bool {
-        self.normal()
-            .is_perpendicular_to_with(plane.normal(), Tolerance::GLOBAL)
+        self.unit_normal()
+            .is_perpendicular_to_with(plane.unit_normal(), Tolerance::GLOBAL)
     }
 
     /// True when the line's direction is parallel to the normal.
     #[inline]
     #[must_use]
     pub fn is_perpendicular_to_line(&self, line: &Line3D) -> bool {
-        self.normal()
+        self.unit_normal()
             .is_parallel_to_with(line.direction(), Tolerance::GLOBAL)
     }
 
@@ -216,7 +239,7 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn distance_to(&self, p: Point3) -> f64 {
-        self.normal().dot(p - self.origin).abs()
+        self.unit_normal().dot(p - self.origin).abs()
     }
 
     /// The line where this plane meets `plane`, or `None` when the normals are parallel under
@@ -227,8 +250,8 @@ impl Plane {
     /// this plane through its origin perpendicular to the intersection).
     #[must_use]
     pub fn intersect_with_plane(&self, plane: &Plane) -> Option<InfiniteLine3D> {
-        let n1 = self.normal();
-        let n2 = plane.normal();
+        let n1 = self.unit_normal();
+        let n2 = plane.unit_normal();
         if n1.is_parallel_to_with(n2, Tolerance::GLOBAL) {
             return None;
         }
@@ -243,7 +266,7 @@ impl Plane {
     /// a line lying in the plane.
     #[must_use]
     pub fn intersect_with_line(&self, line: &InfiniteLine3D) -> Option<Point3> {
-        let n = self.normal();
+        let n = self.unit_normal();
         let d = line.raw_direction();
         if n.is_perpendicular_to_with(d, Tolerance::GLOBAL) {
             return None;
@@ -266,22 +289,30 @@ impl Plane {
     /// unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         check_affine4(matrix)?;
+        let origin = matrix.transform_point(self.origin);
         let u = matrix.transform_vector(self.u);
         let v = matrix.transform_vector(self.v);
-        if !self.u.cross(self.v).is_zero_length() && u.cross(v).is_zero_length() {
+        if !(finite_p3(origin) && finite3(u) && finite3(v)) {
             return invalid(crate::util::MATRIX_MESSAGE);
         }
-        self.origin = matrix.transform_point(self.origin);
+        let collapsed = unit_scaled3(u).cross(unit_scaled3(v)).is_zero_length();
+        if !self.unit_normal().is_zero_length() && collapsed {
+            return invalid(crate::util::MATRIX_MESSAGE);
+        }
+        self.origin = origin;
         self.u = u;
         self.v = v;
         Ok(())
     }
 
-    /// The evaluator's `(U, V)`.
+    /// The evaluator's `(U, V)`: with unit directions, `U = unit(u)` and
+    /// `V = unit_normal × U`, computed without the getters' small-length guard so that a plane
+    /// built from tiny direction vectors still evaluates as a plane.
     #[inline]
     pub(crate) fn param_axes(&self) -> (Vector3, Vector3) {
         if PLANE_EVALUATOR_USES_UNIT_DIRECTIONS {
-            (self.u_direction(), self.v_direction())
+            let u = unit_scaled3(self.u);
+            (u, self.unit_normal().cross(u))
         } else {
             (self.u, self.v)
         }
@@ -313,6 +344,9 @@ impl SurfaceEvaluator for Plane {
 
     /// The parameters of the orthogonal projection of `point`.
     fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
+        if !finite_p3(point) {
+            return Err(EvalError::NonFinite);
+        }
         let (u, v) = self.param_axes();
         let w = point - self.origin;
         let uu = u.length_squared();
@@ -332,7 +366,7 @@ impl SurfaceEvaluator for Plane {
     #[inline]
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
         check_uv(Interval::UNBOUNDED, Interval::UNBOUNDED, None, None, uv)?;
-        let n = self.normal();
+        let n = self.unit_normal();
         if n.is_zero_length() {
             return Err(EvalError::Degenerate);
         }
@@ -400,12 +434,12 @@ mod tests {
     #[test]
     fn zero_normal_setter() {
         let mut p = Plane::create(Point3::new(1.0, 2.0, 3.0), Vector3::Z).unwrap();
-        p.set_normal(Vector3::ZERO);
+        p.set_normal(Vector3::ZERO).unwrap();
         assert_eq!(p.origin(), Point3::new(1.0, 2.0, 3.0));
         assert_eq!(p.normal(), Vector3::ZERO);
         assert_eq!(p.u_direction(), Vector3::ZERO);
         assert_eq!(p.v_direction(), Vector3::ZERO);
-        p.set_normal(Vector3::X * 5.0);
+        p.set_normal(Vector3::X * 5.0).unwrap();
         assert_eq!(p.normal(), Vector3::X);
     }
 

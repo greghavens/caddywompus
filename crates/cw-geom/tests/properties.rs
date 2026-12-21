@@ -297,6 +297,71 @@ proptest! {
         }
     }
 
+
+    /// Completeness: a line through two points of a surface finds both of them (the
+    /// properties above only check the hits that are returned).
+    #[test]
+    fn line_through_surface_points_finds_them(s in surfaces(), a in (0.0..1.0f64, 0.0..1.0f64), b in (0.0..1.0f64, 0.0..1.0f64)) {
+        if matches!(s, Surface::Plane(_)) {
+            return Ok(());
+        }
+        let p = s.point_at(uv_in(&s, a.0, a.1)).unwrap();
+        let q = s.point_at(uv_in(&s, b.0, b.1)).unwrap();
+        // A line lying on the surface (a generator) is an overlap and reports nothing.
+        let mid = p + (q - p) * 0.5;
+        if p.distance_to(q) <= 0.05 || s.distance_to(mid) <= 1e-6 {
+            return Ok(());
+        }
+        let line = InfiniteLine3D::create(p, q - p).unwrap();
+        let hits = line.intersect_with_surface(&s);
+        for want in [p, q] {
+            prop_assert!(
+                hits.iter().any(|h| h.distance_to(want) < 1e-6),
+                "missing {want:?} in {hits:?}"
+            );
+        }
+    }
+
+    /// Completeness: a plane through a point of a curve finds that point.
+    #[test]
+    fn plane_through_curve_point_finds_it(c in curves(), f in 0.0..1.0f64, n in direction()) {
+        let p = c.point_at(param_in(&c, f)).unwrap();
+        let plane = Plane::create(p, n).unwrap();
+        // Skip curves lying in (or parallel to) the plane: no points by convention.
+        let lies_in = match c {
+            Curve3D::Line(l) => n.normalized().dot(l.direction().normalized()).abs() < 1e-3,
+            Curve3D::InfiniteLine(l) => n.normalized().dot(l.direction()).abs() < 1e-3,
+            _ => {
+                let q = c.point_at(param_in(&c, (f + 0.37) % 1.0)).unwrap();
+                let r = c.point_at(param_in(&c, (f + 0.71) % 1.0)).unwrap();
+                let normal = (q - p).cross(r - p);
+                normal.length() < 1e-6 || normal.normalized().cross(n.normalized()).length() < 1e-3
+            }
+        };
+        if lies_in {
+            return Ok(());
+        }
+        let hits = plane.intersect_with_curve(&c);
+        prop_assert!(hits.iter().any(|h| h.distance_to(p) < 1e-7), "missing {p:?} in {hits:?}");
+    }
+
+    /// Completeness: a line through a point of a curve finds that point.
+    #[test]
+    fn line_through_curve_point_finds_it(c in curves(), f in 0.0..1.0f64, d in direction()) {
+        let p = c.point_at(param_in(&c, f)).unwrap();
+        let line = InfiniteLine3D::create(p, d).unwrap();
+        let parallel = match c {
+            Curve3D::Line(l) => l.direction().normalized().cross(d.normalized()).length() <= 1e-3,
+            Curve3D::InfiniteLine(l) => l.direction().cross(d.normalized()).length() <= 1e-3,
+            _ => false,
+        };
+        if parallel {
+            return Ok(());
+        }
+        let hits = line.intersect_with_curve(&c);
+        prop_assert!(hits.iter().any(|h| h.distance_to(p) < 1e-7), "missing {p:?} in {hits:?}");
+    }
+
     #[test]
     fn circle2d_three_points(c in (-5.0..5.0f64, -5.0..5.0f64), r in 0.2..5.0f64, a in 0.0..TAU, b in 0.5..2.0f64, k in 0.5..2.0f64) {
         let center = Point2::new(c.0, c.1);

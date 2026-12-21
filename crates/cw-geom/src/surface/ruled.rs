@@ -23,7 +23,7 @@ use crate::conventions::cone_half_angle_is_valid;
 use crate::error::{GeomError, invalid};
 use crate::surface::frame::{Frame, angle_range, refine_closest_uv, wrap};
 use crate::types::SurfaceType;
-use crate::util::{finite_p3, similarity4, unit3};
+use crate::util::{finite_p3, finite_point3, scaled_length, similarity4, unit3};
 
 /// The shared shape of the four surfaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,10 +187,12 @@ impl RuledCore {
 
     fn transformed(&self, m: &Matrix4) -> Result<Self, GeomError> {
         let s = similarity4(m)?;
+        let frame = self.frame.transformed(m, s);
+        finite_point3(frame.origin)?;
         Ok(Self {
-            frame: self.frame.transformed(m, s),
-            a: self.a * s.scale,
-            b: self.b * s.scale,
+            frame,
+            a: scaled_length(self.a, s.scale)?,
+            b: scaled_length(self.b, s.scale)?,
             ..*self
         })
     }
@@ -268,7 +270,7 @@ macro_rules! ruled_evaluator {
             ///
             /// # Errors
             /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a
-            /// shear; unchanged on error.
+            /// shear, or one whose result is not finite; unchanged on error.
             pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
                 self.core = self.core.transformed(matrix)?;
                 Ok(())

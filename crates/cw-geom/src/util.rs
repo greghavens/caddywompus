@@ -29,32 +29,67 @@ pub(crate) fn finite_p2(p: Point2) -> bool {
     p.x.is_finite() && p.y.is_finite()
 }
 
-/// The unit vector of `v`, or `Err(message)` when `v` is zero-length under the global
-/// tolerance or not finite.
+/// The unit vector along a non-zero, finite `v`, robust against overflow and underflow of the
+/// squared length: when that is not a normal finite number, `v` is first divided by its
+/// largest component. A zero or non-finite `v` is returned unchanged.
 #[inline]
-pub(crate) fn unit3(v: Vector3, message: &'static str) -> Result<Vector3, GeomError> {
-    if !finite3(v) {
-        return invalid(message);
+pub(crate) fn unit_scaled3(v: Vector3) -> Vector3 {
+    let l2 = v.length_squared();
+    if l2.is_finite() && l2 >= f64::MIN_POSITIVE {
+        return v * (1.0 / l2.sqrt());
     }
-    match v.try_normalized() {
-        Some(u) => Ok(u),
-        None => invalid(message),
+    let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if !(m > 0.0 && m.is_finite()) {
+        return v;
+    }
+    let w = v / m;
+    w * (1.0 / w.length())
+}
+
+/// The 2D counterpart of [`unit_scaled3`].
+#[inline]
+pub(crate) fn unit_scaled2(v: Vector2) -> Vector2 {
+    let l2 = v.length_squared();
+    if l2.is_finite() && l2 >= f64::MIN_POSITIVE {
+        return v * (1.0 / l2.sqrt());
+    }
+    let m = v.x.abs().max(v.y.abs());
+    if !(m > 0.0 && m.is_finite()) {
+        return v;
+    }
+    let w = v / m;
+    w * (1.0 / w.length())
+}
+
+/// Fusion's guarded normalisation (scaled to unit length only when the length is above the
+/// equal-vector tolerance, otherwise unchanged), without overflow for huge vectors.
+#[inline]
+pub(crate) fn normalized_guarded3(v: Vector3) -> Vector3 {
+    if v.length() > cw_math::Tolerance::GLOBAL.equal_vector {
+        unit_scaled3(v)
+    } else {
+        v
     }
 }
 
 /// The unit vector of `v`, or `Err(message)` when `v` is zero-length under the global
 /// tolerance or not finite.
 #[inline]
-pub(crate) fn unit2(v: Vector2, message: &'static str) -> Result<Vector2, GeomError> {
-    if !finite2(v) {
+pub(crate) fn unit3(v: Vector3, message: &'static str) -> Result<Vector3, GeomError> {
+    if !finite3(v) || v.is_zero_length() {
         return invalid(message);
     }
-    let len = v.length();
-    if len > cw_math::Tolerance::GLOBAL.equal_vector {
-        Ok(v * (1.0 / len))
-    } else {
-        invalid(message)
+    Ok(unit_scaled3(v))
+}
+
+/// The unit vector of `v`, or `Err(message)` when `v` is zero-length under the global
+/// tolerance or not finite.
+#[inline]
+pub(crate) fn unit2(v: Vector2, message: &'static str) -> Result<Vector2, GeomError> {
+    if !finite2(v) || v.is_zero_length() {
+        return invalid(message);
     }
+    Ok(unit_scaled2(v))
 }
 
 /// `n × r`, normalised, for unit `n` and a unit `r` perpendicular to it (renormalised to
@@ -75,6 +110,28 @@ pub(crate) struct Similarity {
 
 /// The message of every `transformBy` rejection.
 pub(crate) const MATRIX_MESSAGE: &str = "invalid argument matrix";
+
+/// `length · scale` for a transformed radius, or `invalid argument matrix` when the result
+/// overflows, or underflows to zero from a positive length.
+#[inline]
+pub(crate) fn scaled_length(length: f64, scale: f64) -> Result<f64, GeomError> {
+    let r = length * scale;
+    if r.is_finite() && (r > 0.0) == (length > 0.0) {
+        Ok(r)
+    } else {
+        invalid(MATRIX_MESSAGE)
+    }
+}
+
+/// `Ok(point)` when the transformed point is finite, otherwise `invalid argument matrix`.
+#[inline]
+pub(crate) fn finite_point3(p: Point3) -> Result<Point3, GeomError> {
+    if finite_p3(p) {
+        Ok(p)
+    } else {
+        invalid(MATRIX_MESSAGE)
+    }
+}
 
 #[inline]
 fn similarity_of_columns<const N: usize>(cols: [[f64; N]; N]) -> Option<f64> {

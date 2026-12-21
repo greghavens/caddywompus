@@ -284,6 +284,12 @@ fn circle_parameter_origin() {
     let n = v3(0.01, 0.01, 1.0).normalized();
     let expect = v3(n.z, 0.0, -n.x).normalized();
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
+    // The check that separates the two readings of the rule: the same direction given with
+    // length 2. As given, |x| = 0.02 >= 1/64 selects (−y, x, 0) = +Y; normalised first,
+    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. This crate normalises first.
+    let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
+    let k = 1.0 / (1.0f64 + 1e-4).sqrt();
+    assert!(near3(scaled, p3(k, 0.0, -0.01 * k)), "{scaled:?}");
     let t =
         Circle3D::create_by_three_points(p3(0.0, 1.0, 0.0), p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, 0.0))
             .unwrap();
@@ -499,6 +505,16 @@ fn tangency_gives_one_point() {
     assert_eq!(near.intersect_with_curve(&Curve3D::Circle(c)).len(), 1);
     let s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
     assert_eq!(t.intersect_with_surface(&Surface::Sphere(s)).len(), 1);
+    // A secant 5e-11 cm inside the circle crosses it about 2e-5 cm apart, but the circle stays
+    // within tolerance of the line between the crossings: one point.
+    let inside = Line3D::create(p3(-2.0, 1.0 - 5e-11, 0.0), p3(2.0, 1.0 - 5e-11, 0.0)).unwrap();
+    let h = inside.intersect_with_curve(&Curve3D::Circle(c));
+    assert_eq!(h.len(), 1);
+    assert!(h[0].distance_to(p3(0.0, 1.0, 0.0)) < 1e-9);
+    // Likewise a plane within tolerance of the pole touches the sphere at one point.
+    let pole = Plane::create(p3(0.0, 0.0, 1.0 - 5e-11), Vector3::Z).unwrap();
+    let h = pole.intersect_with_surface(&Surface::Sphere(s)).unwrap();
+    assert!(matches!(h.as_slice(), [SurfaceIntersection::Point(_)]));
 }
 
 /// Item 25.
@@ -565,10 +581,98 @@ fn plane_section_curves() {
         match r {
             SurfaceIntersection::Curve(Curve3D::InfiniteLine(l)) => {
                 assert!(l.origin().distance_to(p3(0.0, 0.0, -1.0)) < 1e-12);
+                // The line lies on the cone on the open side of the apex and runs on through
+                // the missing nappe on the other side.
+                let t = 1.0 / l.raw_direction().length();
+                let ahead = l.point_at(t).unwrap();
+                let behind = l.point_at(-t).unwrap();
+                let (ahead, behind) = if ahead.z > behind.z {
+                    (ahead, behind)
+                } else {
+                    (behind, ahead)
+                };
+                assert!(cone.distance_to(ahead) < 1e-12);
+                assert!(cone.distance_to(behind) > 0.1);
             }
             other => panic!("unexpected {other:?}"),
         }
     }
     let below = Plane::create(p3(0.0, 0.0, -2.0), Vector3::Z).unwrap();
     assert!(below.intersect_with_surface(&cone).unwrap().is_empty());
+    // An elliptical cylinder with a zero minor radius is a strip; its section is a segment.
+    let strip = Surface::EllipticalCylinder(
+        cw_geom::EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 0.0)
+            .unwrap(),
+    );
+    let h = cut.intersect_with_surface(&strip).unwrap();
+    match h.as_slice() {
+        [SurfaceIntersection::Curve(Curve3D::Line(l))] => {
+            assert!(
+                near3(l.start_point(), p3(-2.0, 0.0, 1.0))
+                    || near3(l.start_point(), p3(2.0, 0.0, 1.0))
+            );
+            assert!((l.length() - 4.0).abs() < 1e-12);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Item 28.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn clockwise_elliptical_arc_round_trip() {
+    let mut a =
+        EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0, 0.0, FRAC_PI_2).unwrap();
+    let mut mirror = Matrix3::IDENTITY;
+    mirror.m[1][1] = -1.0;
+    a.transform_by(&mirror).unwrap();
+    assert!(a.is_clockwise());
+    // The mirrored quarter runs clockwise from (2, 0) to (0, −1).
+    assert!(near2(a.start_point(), p2(2.0, 0.0)) && near2(a.end_point(), p2(0.0, -1.0)));
+    let (c, m, ra, rb, s, e) = a.get_data();
+    assert_eq!((s, e), (0.0, -FRAC_PI_2));
+    let mut b = a;
+    b.set(c, m, ra, rb, s, e).unwrap();
+    // `set` gives the counter-clockwise arc from 0 to −π/2: the other three quarters.
+    assert!(!b.is_clockwise());
+    assert!(
+        (b.parameter_extents().unwrap().1 - b.parameter_extents().unwrap().0 - 1.5 * PI).abs()
+            < 1e-15
+    );
+    assert!(near2(b.point_at(PI).unwrap(), p2(-2.0, 0.0)));
+}
+
+/// Item 29.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn infinite_line_get_data_direction() {
+    let l = InfiniteLine3D::create(p3(1.0, 0.0, 0.0), v3(0.0, 2.0, 0.0)).unwrap();
+    assert_eq!(l.get_data(), (p3(1.0, 0.0, 0.0), Vector3::Y));
+    let mut m = l;
+    let (o, d) = l.get_data();
+    m.set(o, d).unwrap();
+    assert!(m.is_colinear_to(&l));
+    assert_eq!(l.point_at(1.0).unwrap(), p3(1.0, 2.0, 0.0));
+    assert_eq!(m.point_at(1.0).unwrap(), p3(1.0, 1.0, 0.0));
+}
+
+/// Item 30.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn stroke_limit() {
+    assert_eq!(cw_geom::conventions::MAX_STROKE_SEGMENTS, 1 << 20);
+    let c = Circle2D::create_by_center(Point2::ORIGIN, 1.0).unwrap();
+    let mut out = Vec::new();
+    // 1e-12 cm on a unit circle needs about 2.2 million chords.
+    assert_eq!(
+        c.strokes(0.0, TAU, 1e-12, &mut out),
+        Err(cw_math::eval::EvalError::InvalidTolerance)
+    );
+    // A span of many turns on a full circle hits the same limit.
+    assert_eq!(
+        c.strokes(0.0, 1e20, 0.01, &mut out),
+        Err(cw_math::eval::EvalError::InvalidTolerance)
+    );
+    c.strokes(0.0, TAU, 1e-10, &mut out).unwrap();
+    assert!(out.len() > 200_000 && out.len() <= (1 << 20) + 1);
 }

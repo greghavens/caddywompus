@@ -11,7 +11,7 @@ use crate::conventions::{
 use crate::error::{GeomError, invalid};
 use crate::surface::frame::{Frame, angle_range, radial, wrap};
 use crate::types::SurfaceType;
-use crate::util::{finite_p3, similarity4, unit3};
+use crate::util::{finite_p3, finite_point3, scaled_length, similarity4, unit3};
 
 /// A sphere (Fusion's `Sphere`).
 ///
@@ -109,12 +109,15 @@ impl Sphere {
     /// Applies a similarity transform (the parameterisation axes are carried along).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
-        self.frame = self.frame.transformed(matrix, s);
-        self.radius *= s.scale;
+        let frame = self.frame.transformed(matrix, s);
+        finite_point3(frame.origin)?;
+        let radius = scaled_length(self.radius, s.scale)?;
+        self.frame = frame;
+        self.radius = radius;
         Ok(())
     }
 
@@ -373,13 +376,17 @@ impl Torus {
     /// Applies a similarity transform (the frame is carried along, radii scale).
     ///
     /// # Errors
-    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear;
-    /// unchanged on error.
+    /// `invalid argument matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
-        self.frame = self.frame.transformed(matrix, s);
-        self.major_radius *= s.scale;
-        self.minor_radius *= s.scale;
+        let frame = self.frame.transformed(matrix, s);
+        finite_point3(frame.origin)?;
+        let major_radius = scaled_length(self.major_radius, s.scale)?;
+        let minor_radius = scaled_length(self.minor_radius, s.scale)?;
+        self.frame = frame;
+        self.major_radius = major_radius;
+        self.minor_radius = minor_radius;
         Ok(())
     }
 
@@ -418,6 +425,21 @@ impl SurfaceEvaluator for Torus {
     #[inline]
     fn period_v(&self) -> Option<f64> {
         Some(TAU)
+    }
+
+    /// The tube angles where the whole circle around the axis collapses onto the axis: none
+    /// for a ring torus, `π` for a horn torus (`R = r` within the point tolerance), and the two
+    /// solutions of `cos v = −R/r` for a spindle torus.
+    fn singularities_v(&self) -> Singularities {
+        let (big, r) = (self.major_radius, self.minor_radius);
+        if r - big < -cw_math::Tolerance::GLOBAL.equal_point {
+            Singularities::NONE
+        } else if (r - big).abs() <= cw_math::Tolerance::GLOBAL.equal_point {
+            Singularities::new(&[PI])
+        } else {
+            let a = (-big / r).acos();
+            Singularities::new(&[a, TAU - a])
+        }
     }
 
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {

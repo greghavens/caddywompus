@@ -99,7 +99,10 @@ macro_rules! conic_evaluator {
                             out.push(c.point(from));
                             return Ok(());
                         }
-                        let n = crate::conic::circle_stroke_steps(radius, to - from, tolerance);
+                        // A span or tolerance needing more chords than the stroke limit is
+                        // rejected rather than allocated.
+                        let n = crate::conic::circle_stroke_steps(radius, to - from, tolerance)
+                            .ok_or(cw_math::eval::EvalError::InvalidTolerance)?;
                         out.reserve(n + 1);
                         let step = (to - from) / n as f64;
                         for i in 0..n {

@@ -79,7 +79,9 @@ fn curve_factory_messages() {
     );
     assert_eq!(
         Arc2D::create_by_three_points(o2, p2(1.0, 1.0), p2(2.0, 2.0)).unwrap_err(),
-        bad(cw_geom::curve2d::ARC2D_OVERLOAD_MESSAGE)
+        bad(
+            "invalid argment for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)"
+        )
     );
     assert_eq!(
         Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
@@ -349,10 +351,10 @@ fn plane_rules() {
     // The normal setter discards the old U.
     let mut q = Plane::create_using_directions(p3(1.0, 1.0, 1.0), Vector3::Y, Vector3::Z).unwrap();
     closev(q.normal(), Vector3::X);
-    q.set_normal(Vector3::Z);
+    q.set_normal(Vector3::Z).unwrap();
     closev(q.u_direction(), Vector3::X);
     assert_eq!(q.origin(), p3(1.0, 1.0, 1.0));
-    q.set_normal(Vector3::ZERO);
+    q.set_normal(Vector3::ZERO).unwrap();
     assert_eq!(
         (q.normal(), q.u_direction(), q.v_direction()),
         (Vector3::ZERO, Vector3::ZERO, Vector3::ZERO)

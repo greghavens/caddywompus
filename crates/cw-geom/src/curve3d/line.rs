@@ -186,10 +186,11 @@ impl InfiniteLine3D {
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         check_affine4(matrix)?;
         let d = matrix.transform_vector(self.direction);
-        if !direction_is_valid(d) {
+        let origin = matrix.transform_point(self.origin);
+        if !(direction_is_valid(d) && finite_p3(origin)) {
             return invalid(crate::util::MATRIX_MESSAGE);
         }
-        self.origin = matrix.transform_point(self.origin);
+        self.origin = origin;
         self.direction = d;
         Ok(())
     }
