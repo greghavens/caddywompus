@@ -144,3 +144,12 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     and does evaluation keep using the homogeneous values? Where:
     `NurbsSurface::homogeneous_points`, `from_homogeneous`, `dehomogenize`. Test:
     `homogeneous_cache_is_authoritative`.
+24. **Control points and weights that no common scale can store are refused** (`invalid
+    argument controlPoints`): `create`/`set` (curve and surface) rescale the weights by a
+    common power of two — halved while a `weight · coordinate` product overflows, enlarged
+    while a nonzero coordinate flushes to zero — and refuse when not every product can then
+    be kept finite and nonzero (possible when the coordinate and weight magnitudes span more
+    than the finite range). Evaluation divides component-wise when `1/w` overflows, so stored
+    subnormal weights project to finite points. Where: `point::homogeneous_points`,
+    `cache_is_exact`, `divide_by_weight`. Test:
+    `unrepresentable_weight_coordinate_scales_are_refused`.

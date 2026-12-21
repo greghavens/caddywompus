@@ -815,3 +815,107 @@ fn eval_spans_checks_its_indices() {
     // The two sides of the jump knot evaluate to different points: (0.3, 1, 0) vs (0.3, 0, 1).
     assert_ne!(lo[0][0], hi[0][0]);
 }
+
+#[test]
+fn homogeneous_cache_rescues_an_overflowing_product() {
+    // Review finding 4: create used to store the Inf of `weight · coordinate` when the
+    // product overflowed (x = 1e308 with weights 2). A common power-of-two scale, halved
+    // until every product is finite, keeps the geometry: homogeneous tuples are scale
+    // invariant, so the stored cache, the Cartesian getters and evaluation all report the
+    // same point.
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(1e308, 0.0, 0.0),
+            p3(1e308, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[2.0, 2.0, 2.0, 2.0],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let hw = s.homogeneous_points();
+    assert!(hw.iter().all(|h| h.iter().all(|c| c.is_finite())));
+    assert_eq!(hw[0], [1e308, 0.0, 0.0, 1.0]);
+    assert_eq!(s.control_points()[0].x, 1e308);
+    // Bilinear blend at (0.5, 0.5): half of the first U row, exactly.
+    let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
+    assert_eq!(p.x, 5e307);
+    assert_eq!(p.y, 0.0);
+    assert_eq!(p.z, 0.0);
+}
+
+#[test]
+fn homogeneous_cache_rescues_a_flushed_product() {
+    // The smallest positive subnormal coordinate with weight 0.5 flushed its product
+    // (2^-1075 rounds to zero) and stored a zero where the geometry has a nonzero point.
+    // Enlarging the common scale while the flush count decreases keeps the coordinate.
+    let sub = f64::from_bits(1);
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(sub, 0.0, 0.0),
+            p3(sub, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.5, 0.5, 0.5, 0.5],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(s.homogeneous_points()[0], [sub, 0.0, 0.0, 1.0]);
+    assert_eq!(s.control_points()[0].x, sub);
+    // At the corner the surface is control point 0 exactly.
+    let p = s.point_at(Point2::new(0.0, 0.0)).unwrap();
+    assert_eq!(p.x, sub);
+}
+
+#[test]
+fn projective_subnormal_weights_dehomogenise_component_wise() {
+    // Review finding 4: the projective path accepted the tuple [1e-310, 0, 0, 1e-310],
+    // where 1/w overflows: the reciprocal path produced (Inf, NaN, NaN) and component-wise
+    // division produces the true quotient (1, 0, 0).
+    let mut s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let m = Matrix4::from_rows([
+        [1e-310, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1e-310],
+    ]);
+    s.transform_by(&m).unwrap();
+    assert_eq!(s.homogeneous_points()[0], [1e-310, 0.0, 0.0, 1e-310]);
+    assert_eq!(s.control_points()[0], Point3::new(1.0, 0.0, 0.0));
+    // The constant plane at (1, 0, 0) evaluates exactly: the blended weight is subnormal.
+    let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
+    assert_eq!(p, Point3::new(1.0, 0.0, 0.0));
+}

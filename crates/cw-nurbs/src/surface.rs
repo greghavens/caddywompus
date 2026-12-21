@@ -5,7 +5,9 @@ use cw_math::{Interval, Matrix4, Point3};
 use crate::basis::{basis_functions, find_span, knot_vector_is_valid};
 use crate::curve::{NurbsCurve3, range_slack, wrap};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, axpy, dehomogenize, homogeneous_points};
+use crate::point::{
+    ControlPoint, Homogeneous, axpy, cache_is_exact, dehomogenize, homogeneous_points,
+};
 use crate::policy::{
     MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS, PROPERTIES_U_ERROR_NAME,
     closure_tolerance, output_properties, properties_input_valid, surface_point_index,
@@ -136,7 +138,9 @@ impl NurbsSurface {
     /// [`MAX_DEGREE`]), `controlPointCountU` / `controlPointCountV` (not above the degree),
     /// `controlPoints` (count not `count_u · count_v`, or a non-finite coordinate),
     /// `knotsU` / `knotsV` (see [`knot_vector_is_valid`]), `weights`, and `PropertiesV` (see
-    /// [`properties_input_valid`]).
+    /// [`properties_input_valid`]). `controlPoints` is also refused when no common scale of
+    /// the weights keeps every `weight · coordinate` product finite and nonzero (see
+    /// [`cache_is_exact`]).
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         degree_u: usize,
@@ -173,6 +177,9 @@ impl NurbsSurface {
                 properties_v.contains(NurbsSurfaceProperties::PERIODIC),
             ],
         );
+        if !cache_is_exact(control_points, &s.hw) {
+            return invalid("controlPoints");
+        }
         if PERIODIC_REQUIRES_WRAPPED_POINTS {
             for dir in [Direction::U, Direction::V] {
                 if s.periodic(dir)

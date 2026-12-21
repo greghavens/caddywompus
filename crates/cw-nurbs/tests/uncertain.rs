@@ -603,3 +603,72 @@ fn homogeneous_cache_is_authoritative() {
         t.homogeneous_points()[0][0]
     );
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unrepresentable_weight_coordinate_scales_are_refused() {
+    // Fusion: for control points and weights that no common power-of-two scale can store
+    // (coordinate and weight magnitudes spanning more than the finite range), does create
+    // refuse the input or store the flushed products? This crate refuses with
+    // `invalid argument controlPoints`. The rescue halves the common scale while a product
+    // overflows and enlarges it while a nonzero coordinate flushes to zero; whatever flush
+    // remains is refused.
+    let sub = f64::from_bits(1); // smallest positive subnormal
+    // Weights [1, 2^-996, 1, 1]: the product 2^-996 · 2^-1074 flushes at scale 1, and
+    // doubling the scale overflows 2 · f64::MAX — no single scale keeps both products
+    // finite and nonzero.
+    let w_small = f64::from_bits(27u64 << 52); // 2^-996
+    let pts = [
+        p3(f64::MAX, 0.0, 0.0),
+        p3(sub, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ];
+    let ws = [1.0, w_small, 1.0, 1.0];
+    assert!(matches!(
+        NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &[0.0, 0.0, 1.0, 1.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &ws,
+            Props::OPEN,
+            Props::OPEN,
+        ),
+        Err(NurbsError::InvalidArgument("controlPoints"))
+    ));
+    // The same combination on a curve is refused as well.
+    assert!(matches!(
+        NurbsCurve3::create_rational(&pts[..2], 1, &[0.0, 0.0, 1.0, 1.0], &ws[..2], false),
+        Err(NurbsError::InvalidArgument("controlPoints"))
+    ));
+    // The boundary of the rescue: with weights [1, 2^-900, 1, 1] and an ordinary first
+    // coordinate, the scale 2^900 keeps both products finite and nonzero, and the geometry
+    // is kept exactly.
+    let w_small = f64::from_bits(123u64 << 52); // 2^-900
+    let pts = [
+        p3(1.0, 0.0, 0.0),
+        p3(sub, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ];
+    let ws = [1.0, w_small, 1.0, 1.0];
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &ws,
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(s.control_points()[0], Point3::new(1.0, 0.0, 0.0));
+    assert_eq!(s.control_points()[1].x, sub);
+}

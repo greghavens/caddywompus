@@ -192,21 +192,100 @@ pub(crate) fn norm4(a: Homogeneous) -> f64 {
 
 /// Homogeneous control points `(w·x, w·y, w·z, w)` of `points` with `weights` (all 1 when
 /// `None`). Weights are first multiplied by [`weight_scale`] of the largest weight, an exact
-/// power of two that is 1 for ordinary weights.
+/// power of two that is 1 for ordinary weights. When a `weight · coordinate` product would
+/// then overflow or flush to zero, a further common power of two is chosen from the weight
+/// and coordinate magnitudes: the scale is halved until every product is finite and every
+/// scaled weight stays positive, and enlarged while that removes products flushed to zero.
+/// Homogeneous tuples are scale invariant, so the geometry is unchanged. Inputs whose
+/// coordinate magnitudes span more than the finite range have no single representable
+/// scale; [`cache_is_exact`] detects the flushed products left behind so the constructors
+/// can refuse them.
 pub(crate) fn homogeneous_points<P: ControlPoint>(
     points: &[P],
     weights: Option<&[f64]>,
 ) -> Vec<Homogeneous> {
     match weights {
         Some(w) => {
-            let s = weight_scale(w.iter().fold(0.0f64, |m, &x| m.max(x)));
-            points
-                .iter()
-                .zip(w)
-                .map(|(p, &w)| p.to_homogeneous(w * s))
-                .collect()
+            let mut s = weight_scale(w.iter().fold(0.0f64, |m, &x| m.max(x)));
+            let mut hw = scale_points(points, w, s);
+            // Overflow rescue: halve the common scale until every product is finite and
+            // every scaled weight is positive.
+            while !cache_is_usable(&hw) && s != 0.0 {
+                s *= 0.5;
+                hw = scale_points(points, w, s);
+            }
+            // Underflow rescue: enlarge the scale while that keeps the cache usable and
+            // removes more tuples whose nonzero coordinate flushed to zero.
+            if cache_is_usable(&hw) {
+                let mut flushed = flushed_count(points, &hw);
+                let mut s2 = s * 2.0;
+                while s2.is_finite() && flushed > 0 {
+                    let cand = scale_points(points, w, s2);
+                    if !cache_is_usable(&cand) {
+                        break;
+                    }
+                    let f = flushed_count(points, &cand);
+                    if f < flushed {
+                        flushed = f;
+                        hw = cand;
+                    }
+                    s2 *= 2.0;
+                }
+            }
+            hw
         }
         None => points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
+    }
+}
+
+/// The homogeneous tuples of `points` with each weight of `w` scaled by `s`.
+fn scale_points<P: ControlPoint>(points: &[P], w: &[f64], s: f64) -> Vec<Homogeneous> {
+    points
+        .iter()
+        .zip(w)
+        .map(|(p, &wi)| p.to_homogeneous(wi * s))
+        .collect()
+}
+
+/// Whether a homogeneous cache is usable: every stored component is finite and every
+/// scaled weight is positive.
+pub(crate) fn cache_is_usable(hw: &[Homogeneous]) -> bool {
+    hw.iter()
+        .all(|h| h.iter().all(|c| c.is_finite()) && h[3] > 0.0)
+}
+
+/// Whether a homogeneous cache can represent `points`: every stored component is finite,
+/// every scaled weight is positive, and no nonzero coordinate had its `weight · coordinate`
+/// product flushed to zero. The constructors refuse inputs whose cache fails this (a common
+/// power-of-two scale cannot always keep every product in the finite range).
+pub(crate) fn cache_is_exact<P: ControlPoint>(points: &[P], hw: &[Homogeneous]) -> bool {
+    cache_is_usable(hw) && flushed_count(points, hw) == 0
+}
+
+/// Tuples whose nonzero coordinate flushed its `weight · coordinate` product to zero.
+pub(crate) fn flushed_count<P: ControlPoint>(points: &[P], hw: &[Homogeneous]) -> usize {
+    points
+        .iter()
+        .zip(hw)
+        .filter(|(p, h)| {
+            p.xyz()
+                .iter()
+                .zip(&h[..3])
+                .any(|(c, &v)| *c != 0.0 && v == 0.0)
+        })
+        .count()
+}
+
+/// `[x/w, y/w, z/w]`. Multiplies by the reciprocal when it is finite; otherwise (a subnormal
+/// weight makes `1/w` overflow) divides component-wise, which stays finite for the true
+/// quotient that the reciprocal path would lose to `Inf` and `0 * Inf`.
+#[inline]
+pub(crate) fn divide_by_weight(v: [f64; 3], w: f64) -> [f64; 3] {
+    let inv = 1.0 / w;
+    if inv.is_finite() {
+        [v[0] * inv, v[1] * inv, v[2] * inv]
+    } else {
+        [v[0] / w, v[1] / w, v[2] / w]
     }
 }
 
@@ -215,8 +294,7 @@ pub(crate) fn homogeneous_points<P: ControlPoint>(
 #[inline(always)]
 pub(crate) fn dehomogenize(h: Homogeneous, rational: bool) -> [f64; 3] {
     if rational {
-        let inv = 1.0 / h[3];
-        [h[0] * inv, h[1] * inv, h[2] * inv]
+        divide_by_weight([h[0], h[1], h[2]], h[3])
     } else {
         [h[0], h[1], h[2]]
     }

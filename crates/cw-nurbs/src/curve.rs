@@ -5,7 +5,9 @@ use cw_math::{Interval, Point2, Point3};
 
 use crate::basis::{MAX_ORDER, find_span, knot_multiplicity, knot_vector_is_valid};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, blend_pair, dehomogenize, homogeneous_points};
+use crate::point::{
+    ControlPoint, Homogeneous, blend_pair, cache_is_exact, dehomogenize, homogeneous_points,
+};
 use crate::policy::{
     EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
     RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
@@ -138,7 +140,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
     ///
     /// # Errors
     /// As `create_non_rational`, and `invalid argument weights` (wrong count, or a weight that
-    /// is not finite and strictly positive).
+    /// is not finite and strictly positive). `controlPoints` is also refused when no common
+    /// scale of the weights keeps every `weight · coordinate` product finite and nonzero (see
+    /// [`cache_is_exact`]).
     pub fn create_rational(
         control_points: &[P],
         degree: usize,
@@ -147,13 +151,17 @@ impl<P: ControlPoint> NurbsCurve<P> {
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
         validate(control_points, degree, knots, Some(weights), is_periodic)?;
-        Ok(Self::from_parts(
+        let s = Self::from_parts(
             degree,
             control_points.to_vec(),
             Some(weights.to_vec()),
             knots.to_vec(),
             is_periodic,
-        ))
+        );
+        if !cache_is_exact(control_points, &s.hw) {
+            return invalid("controlPoints");
+        }
+        Ok(s)
     }
 
     /// Builds from already validated parts.
@@ -247,13 +255,17 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return invalid("weights");
         };
         validate(control_points, degree, knots, w, is_periodic)?;
-        *self = Self::from_parts(
+        let s = Self::from_parts(
             degree,
             control_points.to_vec(),
             w.map(<[f64]>::to_vec),
             knots.to_vec(),
             is_periodic,
         );
+        if w.is_some() && !cache_is_exact(control_points, &s.hw) {
+            return invalid("controlPoints");
+        }
+        *self = s;
         Ok(())
     }
 

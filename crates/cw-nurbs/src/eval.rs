@@ -6,7 +6,7 @@
 //! [`SMALL_DEGREE_LIMIT`]).
 
 use crate::basis::{MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core};
-use crate::point::{Homogeneous, axpy, dehomogenize};
+use crate::point::{Homogeneous, axpy, dehomogenize, divide_by_weight};
 
 /// Highest derivative order the evaluators compute.
 pub const MAX_DERIVATIVE_ORDER: usize = 3;
@@ -83,7 +83,6 @@ pub(crate) fn rational_curve_ders(
         return c;
     }
     let w0 = h[0][3];
-    let inv = 1.0 / w0;
     c[0] = dehomogenize(h[0], true);
     // C_k = (A_k − Σ_{i=1..k} C(k,i) w_i C_{k−i}) / w0
     const BIN: [[f64; 4]; 4] = [
@@ -100,7 +99,7 @@ pub(crate) fn rational_curve_ders(
                 v[d] -= f * c[k - i][d];
             }
         }
-        c[k] = [v[0] * inv, v[1] * inv, v[2] * inv];
+        c[k] = divide_by_weight(v, w0);
     }
     c
 }
@@ -210,7 +209,6 @@ pub(crate) fn rational_surface_ders(
         [1.0, 3.0, 3.0, 1.0],
     ];
     let w = |k: usize, l: usize| a[k][l][3];
-    let inv = 1.0 / w(0, 0);
     for k in 0..=order {
         for l in 0..=order - k {
             let mut v = [a[k][l][0], a[k][l][1], a[k][l][2]];
@@ -236,7 +234,7 @@ pub(crate) fn rational_surface_ders(
                     v[d] -= BIN[k][i] * v2[d];
                 }
             }
-            s[k][l] = [v[0] * inv, v[1] * inv, v[2] * inv];
+            s[k][l] = divide_by_weight(v, w(0, 0));
         }
     }
     s
