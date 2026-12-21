@@ -40,7 +40,7 @@ use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 
 use crate::entities::TopologyParts;
 use crate::error::{EntityKind, TopologyError};
-use crate::ids::{CoEdgeId, EdgeId, LoopId};
+use crate::ids::{CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId};
 use crate::planar;
 use crate::topology::Topology;
 
@@ -65,9 +65,10 @@ pub fn check(topo: &Topology) -> Vec<TopologyError> {
 /// Two disconnected fans (faces meeting at the vertex without sharing an
 /// edge) or a branching fan are non-manifold.
 fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
+    let fans = FanIndex::build(topo);
     let mut problems = Vec::new();
     for index in 0..topo.parts().vertices.len() {
-        if !vertex_fan_is_manifold(topo, index) {
+        if !fans.fan_is_manifold(topo, index) {
             problems.push(TopologyError::NonManifoldVertex {
                 index: index as u32,
             });
@@ -92,167 +93,218 @@ fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
 /// checks.
 #[must_use]
 pub fn vertex_fan_is_manifold(topo: &Topology, index: usize) -> bool {
-    let parts = topo.parts();
-    if parts.vertices.get(index).is_none() {
+    if topo.parts().vertices.get(index).is_none() {
         return true; // dangling vertex ids are reported elsewhere
     }
-    let v = crate::ids::VertexId::new(index as u32);
-    // This vertex's occurrences: (co-edge slot, end flag) with the flag
-    // naming which end of the edge the node sits at. Node ids are
-    // `slot * 2 + flag`, so every co-edge has exactly two nodes.
-    let mut occurrences: Vec<(usize, u8)> = Vec::new();
-    for (slot, coedge) in parts.coedges.iter().enumerate() {
-        let Some(edge) = parts.edges.get(coedge.edge.index() as usize) else {
-            continue; // dangling edge; reported elsewhere
-        };
-        if edge.start == v {
-            occurrences.push((slot, 0));
-        }
-        if edge.end == v {
-            occurrences.push((slot, 1));
-        }
-    }
-    if occurrences.is_empty() {
-        return true;
-    }
-    let node_id = |slot: usize, end: u8| slot * 2 + end as usize;
-    let mut adjacency = vec![Vec::new(); parts.coedges.len() * 2];
-    let mut linked_any = false;
+    FanIndex::build(topo).fan_is_manifold(topo, index)
+}
 
-    // Edge links. The uses of one end of a non-self-loop edge are
-    // neighbours; an end with more than two uses over-uses the edge and is
-    // rejected before any expansion. A self-loop edge (start == end) has
-    // both ends at this vertex: its two uses are paired cross-wise — each
-    // use's start occurrence with the other's end occurrence — which keeps
-    // the closed edge's occurrences in a single fan instead of two; more
-    // than two uses over-use the edge as well.
-    let mut end_groups: std::collections::BTreeMap<(u32, u8), Vec<usize>> =
-        std::collections::BTreeMap::new();
-    let mut selfloop_slots: std::collections::BTreeMap<u32, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for &(slot, end) in &occurrences {
-        let edge_index = parts.coedges[slot].edge.index();
-        let edge = &parts.edges[edge_index as usize];
-        if edge.start == edge.end {
-            if end == 0 {
-                // the start occurrence suffices; a self-loop has both
-                selfloop_slots.entry(edge_index).or_default().push(slot);
+/// The fan incidences of the whole topology, indexed once: for every vertex
+/// the directed edge-end occurrences at it, and the face-chain links between
+/// consecutive co-edges meeting at it. Built in a single pass over the
+/// co-edges and loops, so validating every vertex costs one incidence pass
+/// plus the per-vertex fan checks instead of rescanning the co-edges and
+/// loops per vertex.
+pub(crate) struct FanIndex {
+    /// Per vertex, the (co-edge slot, end flag) occurrences at it.
+    occurrences: Vec<Vec<(usize, u8)>>,
+    /// Per vertex, the (node, node) face-chain links meeting at it.
+    face_links: Vec<Vec<(usize, usize)>>,
+}
+
+impl FanIndex {
+    pub(crate) fn build(topo: &Topology) -> FanIndex {
+        let parts = topo.parts();
+        let vertex_count = parts.vertices.len();
+        let mut occurrences: Vec<Vec<(usize, u8)>> = vec![Vec::new(); vertex_count];
+        for (slot, coedge) in parts.coedges.iter().enumerate() {
+            let Some(edge) = parts.edges.get(coedge.edge.index() as usize) else {
+                continue; // dangling edge; reported elsewhere
+            };
+            if let Some(v) = vertex_slot(edge.start, vertex_count) {
+                occurrences[v].push((slot, 0));
             }
-        } else {
-            end_groups
-                .entry((edge_index, end))
-                .or_default()
-                .push(node_id(slot, end));
+            if let Some(v) = vertex_slot(edge.end, vertex_count) {
+                occurrences[v].push((slot, 1));
+            }
         }
-    }
-    for members in end_groups.values() {
-        if members.len() > 2 {
-            return false; // over-used edge, rejected before expansion
-        }
-        if members.len() == 2 {
-            adjacency[members[0]].push(members[1]);
-            adjacency[members[1]].push(members[0]);
-            linked_any = true;
-        }
-    }
-    for slots in selfloop_slots.values() {
-        if slots.len() > 2 {
-            return false; // over-used self-loop edge
-        }
-        if slots.len() == 2 {
-            let (a, b) = (slots[0], slots[1]);
-            adjacency[node_id(a, 0)].push(node_id(b, 1));
-            adjacency[node_id(b, 1)].push(node_id(a, 0));
-            adjacency[node_id(a, 1)].push(node_id(b, 0));
-            adjacency[node_id(b, 0)].push(node_id(a, 1));
-            linked_any = true;
-        }
-    }
-
-    // Face links: consecutive co-edges of one loop that meet at the vertex,
-    // linked at the first co-edge's exit occurrence and the second's entry
-    // occurrence. Only co-edges that genuinely belong to the loop count.
-    for (loop_index, loop_) in parts.loops.iter().enumerate() {
-        let id = crate::ids::LoopId::new(loop_index as u32);
-        let n = loop_.coedges.len();
-        if n == 0 {
-            continue;
-        }
-        for i in 0..n {
-            let Some(a) = parts.coedges.get(loop_.coedges[i].index() as usize) else {
-                continue;
-            };
-            let Some(b) = parts
-                .coedges
-                .get(loop_.coedges[(i + 1) % n].index() as usize)
-            else {
-                continue;
-            };
-            if a.in_loop != id || b.in_loop != id {
+        let mut face_links: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertex_count];
+        for (loop_index, loop_) in parts.loops.iter().enumerate() {
+            let id = crate::ids::LoopId::new(loop_index as u32);
+            let n = loop_.coedges.len();
+            if n == 0 {
                 continue;
             }
-            let Some(a_edge) = parts.edges.get(a.edge.index() as usize) else {
-                continue;
-            };
-            let Some(b_edge) = parts.edges.get(b.edge.index() as usize) else {
-                continue;
-            };
-            // Traversal direction picks which end each co-edge exits and
-            // enters at; both occurrences must sit at this vertex.
-            let a_exit_end = if a.forward { 1 } else { 0 };
-            let b_entry_end = if b.forward { 0 } else { 1 };
-            let a_exit_vertex = if a.forward { a_edge.end } else { a_edge.start };
-            let b_entry_vertex = if b.forward { b_edge.start } else { b_edge.end };
-            if a_exit_vertex == v && b_entry_vertex == v {
-                let a_node = node_id(loop_.coedges[i].index() as usize, a_exit_end);
-                let b_node = node_id(loop_.coedges[(i + 1) % n].index() as usize, b_entry_end);
-                if a_node != b_node && !adjacency[a_node].contains(&b_node) {
-                    adjacency[a_node].push(b_node);
-                    adjacency[b_node].push(a_node);
-                    linked_any = true;
+            for i in 0..n {
+                let slot_a = loop_.coedges[i].index() as usize;
+                let slot_b = loop_.coedges[(i + 1) % n].index() as usize;
+                let Some(a) = parts.coedges.get(slot_a) else {
+                    continue;
+                };
+                let Some(b) = parts.coedges.get(slot_b) else {
+                    continue;
+                };
+                // Only co-edges that genuinely belong to the loop count.
+                if a.in_loop != id || b.in_loop != id {
+                    continue;
+                }
+                let Some(a_edge) = parts.edges.get(a.edge.index() as usize) else {
+                    continue;
+                };
+                let Some(b_edge) = parts.edges.get(b.edge.index() as usize) else {
+                    continue;
+                };
+                // Traversal direction picks which end each co-edge exits and
+                // enters at; the linked occurrences must sit at one vertex.
+                let a_exit_end = if a.forward { 1 } else { 0 };
+                let b_entry_end = if b.forward { 0 } else { 1 };
+                let a_exit_vertex = if a.forward { a_edge.end } else { a_edge.start };
+                let b_entry_vertex = if b.forward { b_edge.start } else { b_edge.end };
+                if a_exit_vertex != b_entry_vertex {
+                    continue;
+                }
+                let Some(v) = vertex_slot(a_exit_vertex, vertex_count) else {
+                    continue; // dangling vertex; reported elsewhere
+                };
+                let a_node = slot_a * 2 + a_exit_end as usize;
+                let b_node = slot_b * 2 + b_entry_end as usize;
+                if a_node != b_node {
+                    face_links[v].push((a_node, b_node));
                 }
             }
         }
+        FanIndex {
+            occurrences,
+            face_links,
+        }
     }
 
-    if !linked_any {
-        // No fan structure to check at this vertex; anything malformed
-        // around these occurrences is reported by the other checks.
-        return true;
-    }
+    /// The per-vertex fan check over the indexed incidences: edge links and
+    /// face links are assembled from the vertex's own rows only, then the
+    /// fan is one connected component of degree-two occurrences (an interior
+    /// cycle) or with exactly two degree-one occurrences (a sheet boundary).
+    pub(crate) fn fan_is_manifold(&self, topo: &Topology, index: usize) -> bool {
+        let parts = topo.parts();
+        // Node ids are `slot * 2 + flag`, so every co-edge has exactly two
+        // nodes; the flag names which end of the edge the node sits at.
+        let occurrences = &self.occurrences[index];
+        if occurrences.is_empty() {
+            return true;
+        }
+        let node_id = |slot: usize, end: u8| slot * 2 + end as usize;
+        let mut adjacency = vec![Vec::new(); parts.coedges.len() * 2];
+        let mut linked_any = false;
 
-    // One connected component, no occurrence with more than two
-    // neighbours, and either every occurrence paired (a cycle) or exactly
-    // two open ends (a path).
-    let mut seen = vec![false; parts.coedges.len() * 2];
-    let mut components = 0;
-    let mut open_ends = 0;
-    for &(slot, end) in &occurrences {
-        let start = node_id(slot, end);
-        if !seen[start] {
-            components += 1;
-            let mut stack = vec![start];
-            seen[start] = true;
-            while let Some(node) = stack.pop() {
-                if adjacency[node].len() > 2 {
-                    return false;
+        // Edge links. The uses of one end of a non-self-loop edge are
+        // neighbours; an end with more than two uses over-uses the edge and is
+        // rejected before any expansion. A self-loop edge (start == end) has
+        // both ends at this vertex: its two uses are paired cross-wise — each
+        // use's start occurrence with the other's end occurrence — which keeps
+        // the closed edge's occurrences in a single fan instead of two; more
+        // than two uses over-use the edge as well.
+        let mut end_groups: std::collections::BTreeMap<(u32, u8), Vec<usize>> =
+            std::collections::BTreeMap::new();
+        let mut selfloop_slots: std::collections::BTreeMap<u32, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for &(slot, end) in occurrences {
+            let edge_index = parts.coedges[slot].edge.index();
+            let Some(edge) = parts.edges.get(edge_index as usize) else {
+                continue; // unreachable: the index holds resolved edges only
+            };
+            if edge.start == edge.end {
+                if end == 0 {
+                    // the start occurrence suffices; a self-loop has both
+                    selfloop_slots.entry(edge_index).or_default().push(slot);
                 }
-                if adjacency[node].is_empty() {
-                    // an isolated occurrence beside a linked fan splits
-                    // the component count below; nothing else to check
-                } else if adjacency[node].len() == 1 {
-                    open_ends += 1;
-                }
-                for &neighbour in &adjacency[node] {
-                    if !seen[neighbour] {
-                        seen[neighbour] = true;
-                        stack.push(neighbour);
+            } else {
+                end_groups
+                    .entry((edge_index, end))
+                    .or_default()
+                    .push(node_id(slot, end));
+            }
+        }
+        for members in end_groups.values() {
+            if members.len() > 2 {
+                return false; // over-used edge, rejected before expansion
+            }
+            if members.len() == 2 {
+                adjacency[members[0]].push(members[1]);
+                adjacency[members[1]].push(members[0]);
+                linked_any = true;
+            }
+        }
+        for slots in selfloop_slots.values() {
+            if slots.len() > 2 {
+                return false; // over-used self-loop edge
+            }
+            if slots.len() == 2 {
+                let (a, b) = (slots[0], slots[1]);
+                adjacency[node_id(a, 0)].push(node_id(b, 1));
+                adjacency[node_id(b, 1)].push(node_id(a, 0));
+                adjacency[node_id(a, 1)].push(node_id(b, 0));
+                adjacency[node_id(b, 0)].push(node_id(a, 1));
+                linked_any = true;
+            }
+        }
+
+        // Face links: the indexed chain pairs meeting at this vertex,
+        // linked at the first co-edge's exit occurrence and the second's
+        // entry occurrence; a repeated pair is skipped.
+        for &(a_node, b_node) in &self.face_links[index] {
+            if !adjacency[a_node].contains(&b_node) {
+                adjacency[a_node].push(b_node);
+                adjacency[b_node].push(a_node);
+                linked_any = true;
+            }
+        }
+
+        if !linked_any {
+            // No fan structure to check at this vertex; anything malformed
+            // around these occurrences is reported by the other checks.
+            return true;
+        }
+
+        // One connected component, no occurrence with more than two
+        // neighbours, and either every occurrence paired (a cycle) or exactly
+        // two open ends (a path).
+        let mut seen = vec![false; parts.coedges.len() * 2];
+        let mut components = 0;
+        let mut open_ends = 0;
+        for &(slot, end) in occurrences {
+            let start = node_id(slot, end);
+            if !seen[start] {
+                components += 1;
+                let mut stack = vec![start];
+                seen[start] = true;
+                while let Some(node) = stack.pop() {
+                    if adjacency[node].len() > 2 {
+                        return false;
+                    }
+                    if adjacency[node].is_empty() {
+                        // an isolated occurrence beside a linked fan splits
+                        // the component count below; nothing else to check
+                    } else if adjacency[node].len() == 1 {
+                        open_ends += 1;
+                    }
+                    for &neighbour in &adjacency[node] {
+                        if !seen[neighbour] {
+                            seen[neighbour] = true;
+                            stack.push(neighbour);
+                        }
                     }
                 }
             }
         }
+        components == 1 && (open_ends == 0 || open_ends == 2)
     }
-    components == 1 && (open_ends == 0 || open_ends == 2)
+}
+
+/// The vertex slot of `id`, or `None` when it dangles past the arena (the
+/// reference checks report dangling ids).
+fn vertex_slot(id: crate::ids::VertexId, vertex_count: usize) -> Option<usize> {
+    usize::try_from(id.index())
+        .ok()
+        .filter(|slot| *slot < vertex_count)
 }
 
 /// Every reference inside the topology resolves.
@@ -302,119 +354,116 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
 /// lists it, and every listed child names the parent back. The validating
 /// constructors keep this consistent; stored parts may not.
 fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
-    for (index, body) in parts.bodies.iter().enumerate() {
-        check_level(
-            problems,
-            EntityKind::Body,
-            EntityKind::Lump,
-            index,
-            parts.bodies.len(),
-            parts.lumps.len(),
-            &body.lumps,
-            |l| l.index(),
-            |l| parts.lumps.get(l as usize).map(|x| x.body.index()),
-        );
-    }
-    for (index, lump) in parts.lumps.iter().enumerate() {
-        check_level(
-            problems,
-            EntityKind::Lump,
-            EntityKind::Shell,
-            index,
-            parts.lumps.len(),
-            parts.shells.len(),
-            &lump.shells,
-            |s| s.index(),
-            |s| parts.shells.get(s as usize).map(|x| x.lump.index()),
-        );
-    }
-    for (index, shell) in parts.shells.iter().enumerate() {
-        check_level(
-            problems,
-            EntityKind::Shell,
-            EntityKind::Face,
-            index,
-            parts.shells.len(),
-            parts.faces.len(),
-            &shell.faces,
-            |f| f.index(),
-            |f| parts.faces.get(f as usize).map(|x| x.shell.index()),
-        );
-    }
-    for (index, face) in parts.faces.iter().enumerate() {
-        check_level(
-            problems,
-            EntityKind::Face,
-            EntityKind::Loop,
-            index,
-            parts.faces.len(),
-            parts.loops.len(),
-            &face.loops,
-            |l| l.index(),
-            |l| parts.loops.get(l as usize).map(|x| x.face.index()),
-        );
-    }
-    for (index, loop_) in parts.loops.iter().enumerate() {
-        check_level(
-            problems,
-            EntityKind::Loop,
-            EntityKind::CoEdge,
-            index,
-            parts.loops.len(),
-            parts.coedges.len(),
-            &loop_.coedges,
-            |c| c.index(),
-            |c| parts.coedges.get(c as usize).map(|x| x.in_loop.index()),
-        );
-    }
+    let bodies: Vec<&[LumpId]> = parts.bodies.iter().map(|b| b.lumps.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Body,
+        EntityKind::Lump,
+        &bodies,
+        parts.lumps.len(),
+        |l| l.index(),
+        |l| parts.lumps.get(l as usize).map(|x| x.body.index()),
+    );
+    let lumps: Vec<&[ShellId]> = parts.lumps.iter().map(|l| l.shells.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Lump,
+        EntityKind::Shell,
+        &lumps,
+        parts.shells.len(),
+        |s| s.index(),
+        |s| parts.shells.get(s as usize).map(|x| x.lump.index()),
+    );
+    let shells: Vec<&[FaceId]> = parts.shells.iter().map(|s| s.faces.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Shell,
+        EntityKind::Face,
+        &shells,
+        parts.faces.len(),
+        |f| f.index(),
+        |f| parts.faces.get(f as usize).map(|x| x.shell.index()),
+    );
+    let faces: Vec<&[LoopId]> = parts.faces.iter().map(|f| f.loops.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Face,
+        EntityKind::Loop,
+        &faces,
+        parts.loops.len(),
+        |l| l.index(),
+        |l| parts.loops.get(l as usize).map(|x| x.face.index()),
+    );
+    let loops: Vec<&[CoEdgeId]> = parts.loops.iter().map(|l| l.coedges.as_slice()).collect();
+    check_level(
+        problems,
+        EntityKind::Loop,
+        EntityKind::CoEdge,
+        &loops,
+        parts.coedges.len(),
+        |c| c.index(),
+        |c| parts.coedges.get(c as usize).map(|x| x.in_loop.index()),
+    );
 }
 
 /// One parent → child incidence level. Every listed child is checked for
 /// existence, single occurrence and agreement with its reverse reference;
 /// every existing child at this level must also name an existing parent that
-/// lists it (the orphan direction).
-#[allow(clippy::too_many_arguments)] // one call site per hierarchy level
+/// lists it (the orphan direction). The level's incidences are indexed once
+/// up front, so duplicate detection, the reverse agreement and the orphan
+/// pass are linear in the lists instead of rescanning them per parent.
 fn check_level<I: Copy>(
     problems: &mut Vec<TopologyError>,
     parent_kind: EntityKind,
     child_kind: EntityKind,
-    parent_index: usize,
-    parent_count: usize,
+    parents: &[&[I]],
     child_count: usize,
-    children: &[I],
     child_index_of: impl Fn(I) -> u32,
     named_parent: impl Fn(u32) -> Option<u32>,
 ) {
     let parent_label = parent_kind.name();
     let child_label = child_kind.name();
-    // Forward: the listed children — existence, single occurrence and the
-    // reverse reference.
-    for (pos, &child) in children.iter().enumerate() {
-        let ci = child_index_of(child);
-        if children[..pos].iter().any(|&c| child_index_of(c) == ci) {
-            problems.push(TopologyError::HierarchyMismatch {
-                entity: format!("{parent_label} {parent_index}"),
-                reference: format!("{child_label} {ci} listed twice"),
-            });
-        }
-        match named_parent(ci) {
-            None => problems.push(TopologyError::DanglingReference {
-                entity: format!("{parent_label} {parent_index}"),
-                reference: format!("{child_label} {ci}"),
-            }),
-            Some(named) if (named as usize) < parent_count && named as usize != parent_index => {
-                problems.push(TopologyError::HierarchyMismatch {
-                    entity: format!("{parent_label} {parent_index}"),
-                    reference: format!("{child_label} {ci} names {parent_label} {named}"),
-                });
-            }
-            // A dangling parent reference is reported by the per-child pass
-            // below, whether or not the child is listed here.
-            Some(_) => {}
+    let parent_count = parents.len();
+    // Index the level once: the parents listing each child.
+    let mut listed_by: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (pi, list) in parents.iter().enumerate() {
+        for &child in *list {
+            listed_by.entry(child_index_of(child)).or_default().push(pi);
         }
     }
-    // Per child: the declared parent must exist, and when a child names this
-    // parent, this parent must list it.
+    // Forward: the listed children — existence, single occurrence within the
+    // listing parent and agreement with the child's declared parent.
+    for (pi, list) in parents.iter().enumerate() {
+        let mut listed: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for &child in *list {
+            let ci = child_index_of(child);
+            if !listed.insert(ci) {
+                problems.push(TopologyError::HierarchyMismatch {
+                    entity: format!("{parent_label} {pi}"),
+                    reference: format!("{child_label} {ci} listed twice"),
+                });
+            }
+            match named_parent(ci) {
+                None => problems.push(TopologyError::DanglingReference {
+                    entity: format!("{parent_label} {pi}"),
+                    reference: format!("{child_label} {ci}"),
+                }),
+                Some(named) if (named as usize) < parent_count && named as usize != pi => {
+                    problems.push(TopologyError::HierarchyMismatch {
+                        entity: format!("{parent_label} {pi}"),
+                        reference: format!("{child_label} {ci} names {parent_label} {named}"),
+                    });
+                }
+                // A dangling parent reference is reported by the reverse
+                // pass below, whether or not the child is listed here.
+                Some(_) => {}
+            }
+        }
+    }
+    // Reverse: a single pass over the child arena. A child whose declared
+    // parent does not exist is dangling; one that names an existing parent
+    // must be listed under it.
     for ci in 0..child_count as u32 {
         if let Some(named) = named_parent(ci) {
             if (named as usize) >= parent_count {
@@ -422,12 +471,13 @@ fn check_level<I: Copy>(
                     entity: format!("{child_label} {ci}"),
                     reference: format!("{parent_label} {named}"),
                 });
-            } else if named as usize == parent_index
-                && !children.iter().any(|&c| child_index_of(c) == ci)
+            } else if !listed_by
+                .get(&ci)
+                .is_some_and(|listing_parents| listing_parents.contains(&(named as usize)))
             {
                 problems.push(TopologyError::HierarchyMismatch {
                     entity: format!("{child_label} {ci}"),
-                    reference: format!("not listed under {parent_label} {parent_index}"),
+                    reference: format!("not listed under {parent_label} {named}"),
                 });
             }
         }
@@ -1061,6 +1111,7 @@ fn check_shells(topo: &Topology) -> Vec<TopologyError> {
 /// cannot borrow another shell's face towards its closure tally.
 fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
     let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let Some(shell) = topo.parts().shells.get(shell_index) else {
         return result;
     };
@@ -1073,7 +1124,7 @@ fn shell_coedges(topo: &Topology, shell_index: usize) -> Vec<CoEdgeId> {
         }
         for &loop_id in &face.loops {
             for &coedge in topo.loop_coedges(loop_id) {
-                if !result.contains(&coedge) {
+                if seen.insert(coedge) {
                     result.push(coedge);
                 }
             }
@@ -1192,14 +1243,15 @@ pub fn shell_is_connected(topo: &Topology, shell_index: usize) -> bool {
             by_edge.entry(c.edge.index()).or_default().push(face);
         }
     }
+    // Each edge bucket is visited once: consecutive faces across the shared
+    // edge are chained, which gives the same connected components as linking
+    // every pair while costing one link per co-edge instead of one per pair.
     let mut adjacency: BTreeMap<u32, Vec<crate::ids::FaceId>> = BTreeMap::new();
     for faces in by_edge.values() {
-        for &f in faces {
-            for &g in faces {
-                if f != g {
-                    adjacency.entry(f.index()).or_default().push(g);
-                }
-            }
+        for pair in faces.windows(2) {
+            let (f, g) = (pair[0], pair[1]);
+            adjacency.entry(f.index()).or_default().push(g);
+            adjacency.entry(g.index()).or_default().push(f);
         }
     }
     let mut seen = vec![false; parts.faces.len()];

@@ -303,6 +303,36 @@ fn hierarchy_references_are_checked_in_both_directions() {
 }
 
 #[test]
+fn a_dangling_parent_is_reported_once_per_orphan_child() {
+    // M4: the reverse direction must not multiply work per parent. Two
+    // bodies each scan the child arena; an orphaned lump naming a dangling
+    // body is reported once for the level, not once per parent.
+    let parts = parts_from(
+        &[],               // no vertices
+        &[],               // no edges
+        &[],               // no co-edges
+        &[],               // no loops
+        &[],               // no faces
+        &[],               // no shells
+        &[(vec![], 5)],    // lump 0 → body 5 (dangles), lists no shells
+        &[vec![], vec![]], // two bodies, each listing no lumps
+    );
+    let topo = Topology::from_parts(parts);
+    let problems = validity::check(&topo);
+    let dangling: Vec<_> = problems
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                TopologyError::DanglingReference { entity, reference }
+                    if entity == "lump 0" && reference == "body 5"
+            )
+        })
+        .collect();
+    assert_eq!(dangling.len(), 1, "{problems:?}");
+}
+
+#[test]
 fn non_manifold_edge_is_rejected() {
     let mut topo = Topology::new();
     let body = topo.add_body();

@@ -355,9 +355,10 @@ impl Topology {
     /// queries.
     #[must_use]
     pub fn is_manifold(&self) -> bool {
-        self.edge_coedges.iter().all(|list| list.len() <= 2)
-            && (0..self.parts().vertices.len())
-                .all(|index| crate::validity::vertex_fan_is_manifold(self, index))
+        self.edge_coedges.iter().all(|list| list.len() <= 2) && {
+            let fans = crate::validity::FanIndex::build(self);
+            (0..self.parts().vertices.len()).all(|index| fans.fan_is_manifold(self, index))
+        }
     }
 
     /// True when the body is a closed solid: it has at least one lump, every
