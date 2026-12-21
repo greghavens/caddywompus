@@ -167,7 +167,10 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// The check and every traversal query survive arbitrary entity sets.
+    /// The check and every traversal query survive arbitrary entity sets:
+    /// the seeds mix in-range ids with out-of-range ones (one past the arena
+    /// and `u32::MAX`), so both the dangling-seed and the dangling-neighbour
+    /// paths are exercised.
     #[test]
     fn check_and_traversal_never_panic(parts in parts()) {
         let topo = Topology::from_parts(parts);
@@ -175,14 +178,26 @@ proptest! {
             let _ = problem.spec_identifier();
             let _ = problem.to_string();
         }
+        let out_of_range = |len: usize| vec![CoEdgeId::new(len as u32), CoEdgeId::new(u32::MAX)];
         for index in 0..topo.parts().coedges.len() {
             let coedge = CoEdgeId::new(index as u32);
             let _ = traversal::coedge_next(&topo, coedge);
             let _ = traversal::coedge_previous(&topo, coedge);
             let _ = traversal::coedge_partner(&topo, coedge);
         }
-        for index in 0..topo.parts().faces.len() {
-            let face = FaceId::new(index as u32);
+        for coedge in out_of_range(topo.parts().coedges.len()) {
+            let _ = traversal::coedge_next(&topo, coedge);
+            let _ = traversal::coedge_previous(&topo, coedge);
+            let _ = traversal::coedge_partner(&topo, coedge);
+        }
+        let face_seeds: Vec<FaceId> = (0..topo.parts().faces.len())
+            .map(|index| FaceId::new(index as u32))
+            .chain([
+                FaceId::new(topo.parts().faces.len() as u32),
+                FaceId::new(u32::MAX),
+            ])
+            .collect();
+        for face in face_seeds {
             let _ = traversal::adjacent_faces(&topo, face);
             let _ = traversal::connected_faces(&topo, face);
         }
@@ -190,6 +205,75 @@ proptest! {
         for index in 0..topo.parts().edges.len() {
             let _ = topo.edge_faces(EdgeId::new(index as u32));
         }
+        for edge in [
+            EdgeId::new(topo.parts().edges.len() as u32),
+            EdgeId::new(u32::MAX),
+        ] {
+            let _ = topo.edge_faces(edge);
+        }
+    }
+
+    /// A valid seed that reaches a dangling face through an edge partner:
+    /// face 0's loop and co-edges are all valid, but the edge's other
+    /// co-edge lives in a loop whose face id is past the arena. The
+    /// adjacency must skip the dangling neighbour (fail-closed) and the
+    /// flood fill must stop there instead of panicking.
+    #[test]
+    fn valid_seed_reaches_dangling_face_through_partner() {
+        let parts = TopologyParts {
+            loops: vec![
+                Loop {
+                    face: FaceId::new(0),
+                    coedges: vec![CoEdgeId::new(0)],
+                },
+                Loop {
+                    face: FaceId::new(9), // past the arena: dangling
+                    coedges: vec![CoEdgeId::new(1)],
+                },
+            ],
+            faces: vec![Face {
+                surface: common::unit_z_plane(),
+                shell: ShellId::new(0),
+                loops: vec![LoopId::new(0)],
+            }],
+            shells: vec![Shell {
+                faces: vec![FaceId::new(0)],
+                lump: LumpId::new(0),
+                closed: false,
+                void: false,
+            }],
+            lumps: vec![Lump {
+                shells: vec![ShellId::new(0)],
+                body: BodyId::new(0),
+            }],
+            bodies: vec![Body {
+                lumps: vec![LumpId::new(0)],
+            }],
+            edges: vec![Edge {
+                curve: Curve3D::Line(
+                    Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap(),
+                ),
+                start: VertexId::new(0),
+                end: VertexId::new(0),
+            }],
+            coedges: vec![
+                CoEdge {
+                    edge: EdgeId::new(0),
+                    in_loop: LoopId::new(0),
+                    forward: true,
+                },
+                CoEdge {
+                    edge: EdgeId::new(0),
+                    in_loop: LoopId::new(1),
+                    forward: false,
+                },
+            ],
+            ..TopologyParts::default()
+        };
+        let topo = Topology::from_parts(parts);
+        let face = FaceId::new(0);
+        assert_eq!(traversal::adjacent_faces(&topo, face), Vec::new());
+        assert_eq!(traversal::connected_faces(&topo, face), vec![face]);
     }
 
     /// `from_parts` rebuilds the edge-to-co-edge back-reference exactly: the

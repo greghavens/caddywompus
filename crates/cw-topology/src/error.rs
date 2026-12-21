@@ -142,8 +142,11 @@ pub enum TopologyError {
         /// Raw index of the edge.
         edge: u32,
     },
-    /// A degenerate edge on a surface without singularities: zero-length edges
-    /// only occur at surface poles (sphere or cone).
+    /// A degenerate edge that is not on the singular locus of an owning
+    /// face's surface. Zero-length edges only occur at surface singularities
+    /// (a sphere pole, a cone apex): the surface must have singularities,
+    /// and the edge vertex must lie on their locus. Every owning face is
+    /// checked, not just the first.
     DegenerateEdgeOnRegularSurface {
         /// Raw index of the edge.
         edge: u32,

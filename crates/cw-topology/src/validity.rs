@@ -13,8 +13,9 @@
 //!   open shell is two-sided, so the rule does not apply there. An edge
 //!   repeated on one face through different loops is outcome code 41.
 //! - **Degenerate edges** (zero-length, poles): co-edges in both directions
-//!   are `SPUR_AT_BOTH_ENDS`; a degenerate edge is only allowed on a surface
-//!   with singularities (sphere, cone).
+//!   are `SPUR_AT_BOTH_ENDS`; every use of a degenerate edge must lie on the
+//!   singular locus of the owning face's surface (a sphere pole, a cone
+//!   apex), and a collapsed trim is exempt from the shell closure rule.
 //! - **Loops**: an empty loop is outcome code 43; consecutive co-edges must
 //!   chain vertex-to-vertex under the global point tolerance, cyclically
 //!   (`INCONSISTENT_COEDGES`).
@@ -383,7 +384,7 @@ fn check_edges(topo: &Topology) -> Vec<TopologyError> {
             check_edge_pair(topo, edge_index as u32, coedges, &mut problems);
         }
         if edge.is_degenerate() {
-            check_degenerate(topo, edge_index as u32, coedges, &mut problems);
+            check_degenerate(topo, edge_index as u32, edge, coedges, &mut problems);
         } else {
             check_edge_curve(topo, edge_index as u32, edge, &mut problems);
         }
@@ -476,15 +477,21 @@ fn closed_shell(topo: &Topology, in_loop: crate::ids::LoopId) -> bool {
         .is_some_and(|shell| shell.closed)
 }
 
-/// Degenerate (zero-length) edges: one-sided use only, singular surfaces only.
+/// Degenerate (zero-length) edges: one-sided use only, and every use must
+/// lie on the singular locus of the owning face's surface. A collapsed trim
+/// only occurs at a surface singularity (a sphere pole, a cone apex): a
+/// surface without singularities cannot carry one at all, and a vertex away
+/// from the singular locus is a regular point. Each owning face is checked,
+/// not just the first.
 fn check_degenerate(
     topo: &Topology,
     edge_index: u32,
+    edge: &crate::entities::Edge,
     coedges: &[CoEdgeId],
     problems: &mut Vec<TopologyError>,
 ) {
     let mut forward = None;
-    let mut owner = None;
+    let mut owners: Vec<u32> = Vec::new();
     for &coedge in coedges {
         let Some(c) = topo.coedge(coedge) else {
             continue;
@@ -497,23 +504,63 @@ fn check_degenerate(
             }
             Some(_) => {}
         }
-        if owner.is_none() {
-            owner = topo.loop_(c.in_loop).map(|l| l.face);
+        if let Some(face_id) = topo.loop_(c.in_loop).map(|l| l.face) {
+            let face_index = face_id.index();
+            if !owners.contains(&face_index) {
+                owners.push(face_index);
+            }
         }
     }
-    // The surface of the owning face must be able to carry singularities.
-    if let Some(face_id) = owner {
-        let has_singularities = topo.face(face_id).is_some_and(|face| {
-            !face.surface.singularities_u().as_slice().is_empty()
-                || !face.surface.singularities_v().as_slice().is_empty()
-        });
-        if !has_singularities {
+    // Every owning face must carry the collapse at the edge's vertex. A
+    // dangling vertex is reported by check_references, so it is skipped.
+    let Some(start_v) = topo.vertex(edge.start) else {
+        return;
+    };
+    for face_index in owners {
+        let Some(face) = topo.parts().faces.get(face_index as usize) else {
+            continue;
+        };
+        if !point_is_on_singular_locus(&face.surface, start_v.point) {
             problems.push(TopologyError::DegenerateEdgeOnRegularSurface {
                 edge: edge_index,
-                face: face_id.index(),
+                face: face_index,
             });
         }
     }
+}
+
+/// Whether `point` lies on the singular locus of `surface`: the surface has
+/// at least one singular parameter, and the projection of `point` onto the
+/// surface places it on one of the singular curves (the curve point at the
+/// projected parameter with the singular parameter substituted, compared
+/// under the global point tolerance). A failed projection or a vertex away
+/// from every singular curve means the surface cannot carry a collapsed trim
+/// there.
+fn point_is_on_singular_locus(surface: &Surface, point: cw_math::Point3) -> bool {
+    let sing_u = surface.singularities_u();
+    let sing_v = surface.singularities_v();
+    if sing_u.is_empty() && sing_v.is_empty() {
+        return false;
+    }
+    let Ok(uv) = surface.parameter_at_point(point) else {
+        return false;
+    };
+    let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
+    for &s in sing_v.as_slice() {
+        if let Ok(p) = surface.point_at(cw_math::Point2::new(uv.x, s)) {
+            if p.distance_squared_to(point) <= tol_sq {
+                return true;
+            }
+        }
+    }
+    for &s in sing_u.as_slice() {
+        if let Ok(p) = surface.point_at(cw_math::Point2::new(s, uv.y)) {
+            if p.distance_squared_to(point) <= tol_sq {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Loops: non-empty, and chained vertex-to-vertex under the point tolerance.
@@ -861,6 +908,12 @@ pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
             continue;
         }
         checked_edges.push(c.edge);
+        // A collapsed trim (a degenerate pole edge) does not leave an open
+        // boundary segment, so the shell can be closed without a second use
+        // of the edge: degenerate edges are exempt from the two-use rule.
+        if topo.edge(c.edge).is_some_and(|e| e.is_degenerate()) {
+            continue;
+        }
         let inside = coedges
             .iter()
             .filter(|&&other| topo.coedge(other).is_some_and(|o| o.edge == c.edge))

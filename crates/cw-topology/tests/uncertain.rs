@@ -4,11 +4,11 @@
 
 mod common;
 
-use common::{line, p3, unit_cylinder, unit_sphere, v3};
+use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
 use cw_geom::{Circle3D, Curve3D};
 use cw_topology::{
-    CoEdge, CoEdgeId, Edge, EdgeId, LoopId, Topology, TopologyError, TopologyParts, VertexId,
-    traversal, validity,
+    CoEdge, CoEdgeId, Edge, EdgeId, LoopId, Topology, TopologyError, TopologyParts, Vertex,
+    VertexId, repair, traversal, validity,
 };
 
 /// Spec section 6.7: which loop of a two-loop periodic face reports `isOuter`
@@ -109,13 +109,13 @@ fn partner_on_nonmanifold_edge_returns_first_other() {
     );
 }
 
-/// Outcome code 37 (vertex data mismatch with edge geometry) is deferred: a
+/// The outcome-code-37 agreement check applies to every bounded edge, but a
 /// degenerate edge keeps a stand-in curve even when the curve does not pass
-/// through its vertex, and the check does not compare the two; compare with
-/// Fusion's code 37 behaviour. (cw-geom factories reject coincident line ends
-/// and zero radii, so no real curve exists for a zero-length edge.)
+/// through its vertex (the cw-geom factories reject coincident line ends and
+/// zero radii, so no real curve exists for a zero-length edge); compare with
+/// Fusion's code 37 behaviour for collapsed pole geometry.
 #[test]
-#[ignore = "UNCERTAIN: degenerate edge curve binding (outcome code 37)"]
+#[ignore = "UNCERTAIN: degenerate edge curve binding (pole geometry, outcome code 37 exempt)"]
 fn degenerate_edge_curve_is_unchecked() {
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -242,4 +242,87 @@ fn non_planar_containment_is_skipped() {
     topo.add_coedge(far_edge, inner, true).unwrap();
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// Review finding 11 (spec sections 6.6-6.8): the model stores no face sense,
+/// no loop role and no co-edge trim data. A reversed face is expressible only
+/// by reversing the loop winding — the face entity is unchanged — and a co-edge
+/// carries no UV trim; compare with Fusion's face sense, loop role and trim
+/// retention before adding the fields (UNCERTAIN.md item 6).
+#[test]
+#[ignore = "UNCERTAIN: face sense, loop role and trim data (finding 11, spec 6.6-6.8)"]
+fn face_sense_and_trim_are_not_stored() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    // square (0,0)-(1,0)-(1,1)-(0,1), counter-clockwise seen from +Z
+    let o = [
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+    ];
+    let mut ov = Vec::new();
+    for pt in o {
+        ov.push(topo.add_vertex(pt));
+    }
+    for i in 0..4 {
+        let e = topo
+            .add_edge(line(o[i], o[(i + 1) % 4]), ov[i], ov[(i + 1) % 4])
+            .unwrap();
+        topo.add_coedge(e, loop_id, true).unwrap();
+    }
+    // the only way to express the reversed face: flip the winding
+    repair::reverse_loop(&mut topo, loop_id);
+    // the face entity itself is unchanged: no sense, no loop role
+    let after = topo.face(face).unwrap();
+    assert_eq!(after.surface, unit_z_plane());
+    assert_eq!(after.loops, vec![loop_id]);
+    // the reversal lives entirely in the co-edge flags; a co-edge carries no
+    // trim data to compare the two UV uses of a seam against
+    assert!(
+        topo.loop_coedges(loop_id)
+            .iter()
+            .all(|&c| !topo.coedge(c).unwrap().forward)
+    );
+}
+
+/// Review finding 12 (spec sections 6.8, 6.11): a wire body has no owner for
+/// its edges — every co-edge must name a face loop, so a wire use is
+/// representable only as a co-edge with a dangling loop reference, which the
+/// validity check fails closed; compare with Fusion's wire topology before
+/// adding a wire owner (UNCERTAIN.md item 7).
+#[test]
+#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11)"]
+fn wire_edges_have_no_owner() {
+    let topo = Topology::from_parts(TopologyParts {
+        vertices: vec![
+            Vertex {
+                point: p3(0.0, 0.0, 0.0),
+            },
+            Vertex {
+                point: p3(1.0, 0.0, 0.0),
+            },
+        ],
+        edges: vec![Edge {
+            curve: line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
+            start: VertexId::new(0),
+            end: VertexId::new(1),
+        }],
+        coedges: vec![CoEdge {
+            edge: EdgeId::new(0),
+            in_loop: LoopId::new(0), // no loop exists: no wire owner to name
+            forward: true,
+        }],
+        ..TopologyParts::default()
+    });
+    let problems = validity::check(&topo);
+    // the wire use fails closed as a dangling loop reference
+    assert!(
+        problems.contains(&TopologyError::InconsistentCoedges { index: 0 }),
+        "{problems:?}"
+    );
 }

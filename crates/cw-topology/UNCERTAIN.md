@@ -35,8 +35,30 @@ check in Fusion, update the code if needed and remove the `#[ignore]`.
 
 5. **A degenerate (zero-length) edge keeps a stand-in curve**: the cw-geom factories
    reject coincident line ends and zero radii, so no real curve exists for a zero-length
-   edge; the model stores any curve and the check only requires the owning surface to have
-   singularities somewhere (sphere, cone), not that the edge sits at a singular point. The
-   vertex-versus-curve agreement check (B-Rep body definition outcome code 37) is deferred.
-   Where: `entities::Edge::is_degenerate`, `validity::check_degenerate`. Test:
+   edge; the model stores any curve. The outcome-code-37 vertex-versus-curve agreement
+   check applies to every bounded edge (`validity::check_edge_curve`), but degenerate
+   edges are exempt — their curve is a stand-in with no trimmed geometry — and the check
+   only requires the owning surface to have singularities somewhere (sphere, cone), not
+   that each use sits at a singular point. Where: `entities::Edge::is_degenerate`,
+   `validity::check_degenerate`, `validity::check_edge_curve`. Test:
    `degenerate_edge_curve_is_unchecked`.
+
+## Orientation and ownership
+
+6. **Face sense, loop role and co-edge trim data are not stored** (review finding 11,
+   spec sections 6.6–6.8): a face carries no independent surface sense — orientation
+   lives only in the co-edge winding and the shell flags; a loop's role is inferred from
+   list position (first loop = outer); a co-edge cannot retain its optional UV trim or
+   parameter direction. Sketch: `Face.sense` (normal flip, default false), `Loop.is_outer`
+   (default: first loop), `CoEdge.trim: Option<UvTrim>` with the parameter direction, all
+   behind constructors before downstream code depends on the public struct layouts.
+   Where: `entities::Face`, `entities::Loop`, `entities::CoEdge`. Test:
+   `face_sense_and_trim_are_not_stored`.
+
+7. **Wire bodies cannot own edges** (review finding 12, spec sections 6.8 and 6.11):
+   every co-edge must belong to a face loop (`CoEdge.in_loop` is not optional) and shells
+   own only faces, so a wire body has nowhere to own its edges or record their ordered
+   uses, and unused-edge validation checks only the face path. Sketch: a `Wire` entity
+   holding an ordered co-edge list and `CoEdge.owner: Loop(LoopId) | Wire(WireId)`, with
+   unused-edge validation against both ownership paths. Where: `entities::CoEdge`,
+   `entities::Loop`, `validity::check_references`. Test: `wire_edges_have_no_owner`.
