@@ -11,7 +11,8 @@ use crate::candidates::Candidates;
 use crate::curve_eval::{
     COMPUTE_BATCH_MIN, PROJECTION_HIT_TOLERANCE, PROJECTION_MAX_LEVELS, PROJECTION_SAMPLE_BUDGET,
 };
-use crate::point::{axpy, homogeneous_points};
+use crate::eval::MAX_DERIVATIVE_ORDER;
+use crate::point::axpy;
 use crate::surface::{Direction, NurbsSurface};
 
 /// Samples per knot span and direction used to seed the closest-point search.
@@ -394,19 +395,22 @@ impl NurbsSurface {
 
     /// Batch knot spans and zero-order basis functions through cw-compute (GPU backend when
     /// selected and available, CPU reference otherwise), then the tensor-product assembly of
-    /// `surface_hders_k` at order 0 per element.
+    /// `surface_hders_k` at order 0 per element. The backend is selected once for the whole
+    /// batch: every kernel call shares the one [`select`](cw_compute::select) result instead
+    /// of probing again per call.
     ///
-    /// The homogeneous control points are rebuilt from the public control points and weights
-    /// with [`homogeneous_points`] — the same constructor `create`/`set` and affine
-    /// `transform_by` use — so the routed path is bit-identical to the serial one for those
-    /// surfaces. A surface built through `from_homogeneous` (projective `transform_by`, knot
-    /// insertion, degree elevation, extraction) stores its homogeneous points directly; for
-    /// those the rebuild is a dehomogenize/rehomogenize round trip that can differ from the
-    /// stored points in the last ulp.
+    /// The homogeneous control points are the stored ones
+    /// ([`homogeneous_points`](NurbsSurface::homogeneous_points)) — exactly what
+    /// `surface_hders_k` contracts — so the routed path is bit-identical to the serial one
+    /// for every surface, including those built through `from_homogeneous` (projective
+    /// `transform_by`, knot insertion, degree elevation, extraction). A rebuild from the
+    /// Cartesian control points and weights would not be: the Cartesian points of a
+    /// projectively transformed surface can be non-finite where the stored homogeneous
+    /// values are not, and the rebuild would turn finite evaluations into infinities.
     fn compute_points(&self, uvs: &[Point2]) -> Result<Vec<Point3>, cw_compute::ComputeError> {
         let (du, dv) = (self.degree_u(), self.degree_v());
         let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
-        let hw = homogeneous_points(self.control_points(), self.weights());
+        let hw = self.homogeneous_points();
         let count = uvs.len();
         let (ru, rv) = (du + 1, dv + 1);
         let mut us = vec![0.0; count];
@@ -416,14 +420,15 @@ impl NurbsSurface {
             us[i] = u;
             vs[i] = v;
         }
+        let selected = cw_compute::select(Target::Auto)?;
         let mut spans_u = vec![0.0; count];
         let mut spans_v = vec![0.0; count];
-        Compute::find_spans(Target::Auto, du, self.knots_u(), cu, &us, &mut spans_u)?;
-        Compute::find_spans(Target::Auto, dv, self.knots_v(), cv, &vs, &mut spans_v)?;
+        Compute::find_spans_selected(&selected, du, self.knots_u(), cu, &us, &mut spans_u)?;
+        Compute::find_spans_selected(&selected, dv, self.knots_v(), cv, &vs, &mut spans_v)?;
         let mut ders_u = vec![0.0; count * ru];
         let mut ders_v = vec![0.0; count * rv];
-        Compute::basis_derivatives(
-            Target::Auto,
+        Compute::basis_derivatives_selected(
+            &selected,
             du,
             self.knots_u(),
             &spans_u,
@@ -431,8 +436,8 @@ impl NurbsSurface {
             0,
             &mut ders_u,
         )?;
-        Compute::basis_derivatives(
-            Target::Auto,
+        Compute::basis_derivatives_selected(
+            &selected,
             dv,
             self.knots_v(),
             &spans_v,
@@ -442,13 +447,15 @@ impl NurbsSurface {
         )?;
         let rational = self.is_rational();
         let mut out = Vec::with_capacity(count);
+        // One scratch buffer for the whole batch: every element writes all `rv` entries
+        // before the next element reads them, so nothing carries over between elements.
+        let mut temp = vec![[0.0; 4]; rv];
         for i in 0..count {
             let bu = spans_u[i] as usize - du;
             let bv = spans_v[i] as usize - dv;
             // Mirror `surface_hders_k` at order 0: contract U over the control grid
             // (`temp[s]`), then V over the result, each accumulated in index order with
             // `axpy`, then the reference quotient rule on the single homogeneous derivative.
-            let mut temp = vec![[0.0; 4]; rv];
             for s in 0..=dv {
                 let mut acc = [0.0; 4];
                 for r in 0..=du {
@@ -466,6 +473,151 @@ impl NurbsSurface {
             out.push(Point3::new(c[0][0][0], c[0][0][1], c[0][0][2]));
         }
         Ok(out)
+    }
+
+    /// Batch knot spans and basis derivatives through cw-compute for derivative order
+    /// `order`, then the tensor-product assembly of `surface_hders_k` and the quotient rule
+    /// per element. The backend is selected once for the whole batch.
+    ///
+    /// Mirrors the serial path operation for operation: the same row layout as the curve
+    /// routed path, the same `k + l <= order` contraction with the same index order as
+    /// `surface_hders_k` (U contracted first into `temp`, then V, both in index order with
+    /// `axpy`), the same stored homogeneous control points, and
+    /// [`rational_surface_ders`](crate::eval::rational_surface_ders) as the quotient rule.
+    fn compute_derivatives(
+        &self,
+        uvs: &[Point2],
+        order: usize,
+    ) -> Result<Vec<[[[f64; 3]; 4]; 4]>, cw_compute::ComputeError> {
+        let order = order.min(MAX_DERIVATIVE_ORDER);
+        let (du, dv) = (self.degree_u(), self.degree_v());
+        let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
+        let hw = self.homogeneous_points();
+        let count = uvs.len();
+        let (ru, rv) = ((order + 1) * (du + 1), (order + 1) * (dv + 1));
+        let mut us = vec![0.0; count];
+        let mut vs = vec![0.0; count];
+        for (i, &uv) in uvs.iter().enumerate() {
+            let (u, v) = self.map_uv(uv.x, uv.y);
+            us[i] = u;
+            vs[i] = v;
+        }
+        let selected = cw_compute::select(Target::Auto)?;
+        let mut spans_u = vec![0.0; count];
+        let mut spans_v = vec![0.0; count];
+        Compute::find_spans_selected(&selected, du, self.knots_u(), cu, &us, &mut spans_u)?;
+        Compute::find_spans_selected(&selected, dv, self.knots_v(), cv, &vs, &mut spans_v)?;
+        let mut ders_u = vec![0.0; count * ru];
+        let mut ders_v = vec![0.0; count * rv];
+        Compute::basis_derivatives_selected(
+            &selected,
+            du,
+            self.knots_u(),
+            &spans_u,
+            &us,
+            order,
+            &mut ders_u,
+        )?;
+        Compute::basis_derivatives_selected(
+            &selected,
+            dv,
+            self.knots_v(),
+            &spans_v,
+            &vs,
+            order,
+            &mut ders_v,
+        )?;
+        let rational = self.is_rational();
+        let mut out = Vec::with_capacity(count);
+        let mut temp = vec![[0.0; 4]; dv + 1];
+        for i in 0..count {
+            let bu = spans_u[i] as usize - du;
+            let bv = spans_v[i] as usize - dv;
+            let mut h = [[[0.0; 4]; 4]; 4];
+            // Mirror `surface_hders_k`: for each U derivative row `k`, contract U over the
+            // control grid (`temp[s]`), then contract V over the result for every V row `l`
+            // with `k + l <= order`, each accumulated in index order with `axpy`.
+            for k in 0..=order.min(du) {
+                for s in 0..=dv {
+                    let mut acc = [0.0; 4];
+                    for r in 0..=du {
+                        acc = axpy(
+                            acc,
+                            ders_u[i * ru + k * (du + 1) + r],
+                            hw[(bu + r) * cv + bv + s],
+                        );
+                    }
+                    temp[s] = acc;
+                }
+                for l in 0..=(order - k).min(order.min(dv)) {
+                    let mut acc = [0.0; 4];
+                    for s in 0..=dv {
+                        acc = axpy(acc, ders_v[i * rv + l * (dv + 1) + s], temp[s]);
+                    }
+                    h[k][l] = acc;
+                }
+            }
+            out.push(crate::eval::rational_surface_ders(&h, order, rational));
+        }
+        Ok(out)
+    }
+
+    /// The routed compute attempt shared by the surface batch entry points: `Some(items)`
+    /// when the batch is large, fully valid and cw-compute succeeded — the whole batch is
+    /// computed before any output is written — otherwise `None`, meaning the serial loop
+    /// must run. Any failure (an invalid pair or a compute error) falls through to the
+    /// serial loop, which reproduces the historical per-element behaviour exactly.
+    fn routed_compute<T>(
+        &self,
+        uvs: &[Point2],
+        compute: impl FnOnce(&Self, &[Point2]) -> Result<Vec<T>, cw_compute::ComputeError>,
+    ) -> Option<Vec<T>> {
+        let (ur, vr) = (NurbsSurface::u_range(self), NurbsSurface::v_range(self));
+        let (pu, pv) = (NurbsSurface::period_u(self), NurbsSurface::period_v(self));
+        if uvs.len() >= COMPUTE_BATCH_MIN
+            && uvs.iter().all(|&uv| check_uv(ur, vr, pu, pv, uv).is_ok())
+            && let Ok(items) = compute(self, uvs)
+        {
+            crate::routing::note_routed_batch();
+            return Some(items);
+        }
+        None
+    }
+
+    /// The serial loop shared by the surface batch entry points: validates every pair, maps
+    /// it and evaluates it at hinted spans (the hints carry over between elements), in input
+    /// order, writing `pick` per element. This is the historical per-element behaviour: the
+    /// loop stops at the first failing pair, leaving that element and everything after it
+    /// untouched.
+    fn serial_batch(
+        &self,
+        uvs: &[Point2],
+        order: usize,
+        mut pick: impl FnMut(usize, &[[[f64; 3]; 4]; 4]),
+    ) -> Result<(), EvalError> {
+        let (ur, vr) = (NurbsSurface::u_range(self), NurbsSurface::v_range(self));
+        let (pu, pv) = (NurbsSurface::period_u(self), NurbsSurface::period_v(self));
+        let (mut hu, mut hv) = (self.degree_u(), self.degree_v());
+        for (i, &uv) in uvs.iter().enumerate() {
+            check_uv(ur, vr, pu, pv, uv)?;
+            let (u, v) = self.map_uv(uv.x, uv.y);
+            hu = find_span_hinted(
+                self.degree_u(),
+                self.knots_u(),
+                self.control_point_count_u(),
+                u,
+                hu,
+            );
+            hv = find_span_hinted(
+                self.degree_v(),
+                self.knots_v(),
+                self.control_point_count_v(),
+                v,
+                hv,
+            );
+            pick(i, &self.eval_spans(hu, hv, u, v, order));
+        }
+        Ok(())
     }
 }
 
@@ -538,42 +690,87 @@ impl SurfaceEvaluator for NurbsSurface {
 
     fn points_at(&self, uvs: &[Point2], out: &mut [Point3]) -> Result<(), EvalError> {
         check_batch(uvs.len(), out.len())?;
-        let (ur, vr) = (NurbsSurface::u_range(self), NurbsSurface::v_range(self));
-        let (pu, pv) = (NurbsSurface::period_u(self), NurbsSurface::period_v(self));
         // Large, fully valid batches route through cw-compute; validating every pair first
         // lets the routed path compute the whole batch before writing anything. Any failure —
-        // an invalid pair or a compute error — falls through to the serial loop below, which
+        // an invalid pair or a compute error — falls through to the serial loop, which
         // reproduces the historical partial-write behaviour exactly.
-        if uvs.len() >= COMPUTE_BATCH_MIN
-            && uvs.iter().all(|&uv| check_uv(ur, vr, pu, pv, uv).is_ok())
-            && let Ok(points) = self.compute_points(uvs)
-        {
+        if let Some(points) = self.routed_compute(uvs, |s, uvs| s.compute_points(uvs)) {
             for (o, p) in out.iter_mut().zip(points) {
                 *o = p;
             }
             return Ok(());
         }
-        let (mut hu, mut hv) = (self.degree_u(), self.degree_v());
-        for (o, &uv) in out.iter_mut().zip(uvs) {
-            check_uv(ur, vr, pu, pv, uv)?;
-            let (u, v) = self.map_uv(uv.x, uv.y);
-            hu = find_span_hinted(
-                self.degree_u(),
-                self.knots_u(),
-                self.control_point_count_u(),
-                u,
-                hu,
-            );
-            hv = find_span_hinted(
-                self.degree_v(),
-                self.knots_v(),
-                self.control_point_count_v(),
-                v,
-                hv,
-            );
-            let s = self.eval_spans(hu, hv, u, v, 0)[0][0];
-            *o = Point3::new(s[0], s[1], s[2]);
+        self.serial_batch(uvs, 0, |i, s| {
+            out[i] = Point3::new(s[0][0][0], s[0][0][1], s[0][0][2])
+        })
+    }
+
+    fn first_derivatives(
+        &self,
+        uvs: &[Point2],
+        du: &mut [Vector3],
+        dv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        check_batch(uvs.len(), du.len())?;
+        check_batch(uvs.len(), dv.len())?;
+        if let Some(ders) = self.routed_compute(uvs, |s, uvs| s.compute_derivatives(uvs, 1)) {
+            for ((d, e), c) in du.iter_mut().zip(dv.iter_mut()).zip(ders) {
+                *d = Vector3::from(c[1][0]);
+                *e = Vector3::from(c[0][1]);
+            }
+            return Ok(());
         }
-        Ok(())
+        self.serial_batch(uvs, 1, |i, s| {
+            du[i] = Vector3::from(s[1][0]);
+            dv[i] = Vector3::from(s[0][1]);
+        })
+    }
+
+    fn second_derivatives(
+        &self,
+        uvs: &[Point2],
+        duu: &mut [Vector3],
+        duv: &mut [Vector3],
+        dvv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        check_batch(uvs.len(), duu.len())?;
+        check_batch(uvs.len(), duv.len())?;
+        check_batch(uvs.len(), dvv.len())?;
+        if let Some(ders) = self.routed_compute(uvs, |s, uvs| s.compute_derivatives(uvs, 2)) {
+            for ((a, b), c) in duu.iter_mut().zip(duv.iter_mut()).zip(ders.iter()) {
+                *a = Vector3::from(c[2][0]);
+                *b = Vector3::from(c[1][1]);
+            }
+            for (e, c) in dvv.iter_mut().zip(ders.iter()) {
+                *e = Vector3::from(c[0][2]);
+            }
+            return Ok(());
+        }
+        self.serial_batch(uvs, 2, |i, s| {
+            duu[i] = Vector3::from(s[2][0]);
+            duv[i] = Vector3::from(s[1][1]);
+            dvv[i] = Vector3::from(s[0][2]);
+        })
+    }
+
+    fn third_derivatives(
+        &self,
+        uvs: &[Point2],
+        duuu: &mut [Vector3],
+        dvvv: &mut [Vector3],
+    ) -> Result<(), EvalError> {
+        check_batch(uvs.len(), duuu.len())?;
+        check_batch(uvs.len(), dvvv.len())?;
+        if let Some(ders) = self.routed_compute(uvs, |s, uvs| s.compute_derivatives(uvs, 3)) {
+            for ((a, b), c) in duuu.iter_mut().zip(dvvv.iter_mut()).zip(ders) {
+                *a = Vector3::from(c[3][0]);
+                *b = Vector3::from(c[0][3]);
+            }
+            return Ok(());
+        }
+        self.serial_batch(uvs, 3, |i, s| {
+            duuu[i] = Vector3::from(s[3][0]);
+            dvvv[i] = Vector3::from(s[0][3]);
+        })
     }
 }

@@ -78,6 +78,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
                 .all(|&t| check_parameter(range, period, t).is_ok())
             && let Ok(ders) = self.compute_derivatives(params, order)
         {
+            crate::routing::note_routed_batch();
             for (o, c) in out.iter_mut().zip(ders) {
                 *o = pick(c);
             }
@@ -95,7 +96,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
 
     /// Batch knot spans and basis derivatives through cw-compute (GPU backend when selected
     /// and available, CPU reference otherwise), then the homogeneous assembly and the quotient
-    /// rule per element.
+    /// rule per element. The backend is selected once for the whole batch: every kernel call
+    /// shares the one [`select`](cw_compute::select) result instead of probing again per call.
     ///
     /// Bit-identical to the serial path: the kernels mirror `find_span` and the basis dispatch
     /// of `curve_hders` cell for cell (order 0 runs the flat basis recurrence, higher orders
@@ -122,10 +124,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
         for (t, &p) in ts.iter_mut().zip(params) {
             *t = self.map_parameter(p);
         }
+        let selected = cw_compute::select(Target::Auto)?;
         let mut spans = vec![0.0; count];
-        Compute::find_spans(Target::Auto, degree, knots, n, &ts, &mut spans)?;
+        Compute::find_spans_selected(&selected, degree, knots, n, &ts, &mut spans)?;
         let mut ders = vec![0.0; count * row];
-        Compute::basis_derivatives(Target::Auto, degree, knots, &spans, &ts, order, &mut ders)?;
+        Compute::basis_derivatives_selected(
+            &selected, degree, knots, &spans, &ts, order, &mut ders,
+        )?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let base = spans[i] as usize - degree;
@@ -465,11 +470,25 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
                 .all(|&t| check_parameter(range, period, t).is_ok())
             && let Ok(ders) = self.compute_derivatives(params, 1)
         {
-            for (o, c) in out.iter_mut().zip(ders) {
+            crate::routing::note_routed_batch();
+            let mut hint = self.degree();
+            for (i, (o, c)) in out.iter_mut().zip(ders).enumerate() {
                 let d1 = P::vector_from_xyz(c[1]);
                 let len = d1.length();
                 if len == 0.0 || !len.is_finite() {
-                    return Err(EvalError::Degenerate);
+                    // Rounding near a stationary point can flip the degeneracy
+                    // classification, so the scalar kernel decides: recompute this element
+                    // serially and use its classification and value (the hint carries over
+                    // from the previous element's verification).
+                    let t = self.map_parameter(params[i]);
+                    hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
+                    let d1 = P::vector_from_xyz(self.eval_span(hint, t, 1)[1]);
+                    let len = d1.length();
+                    if len == 0.0 || !len.is_finite() {
+                        return Err(EvalError::Degenerate);
+                    }
+                    *o = d1 * (1.0 / len);
+                    continue;
                 }
                 *o = d1 * (1.0 / len);
             }
