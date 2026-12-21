@@ -441,7 +441,8 @@ pub struct SubAssetManifest {
     /// ([`Self::extended`]).
     pub counter: u32,
     /// The extended block, `Some` when the counter is `1` in the 2707 grammar (the block is
-    /// never stored in the old grammar). The writer stores it for any `Some` value.
+    /// never stored in the old grammar). The writer stores it only there and refuses any
+    /// `Some` value outside that condition.
     pub extended: Option<SubAssetExtended>,
     /// The second word that follows the counter (and the extended block) in the 2707 grammar
     /// (the value the old format stored here alone; meaning not known). The 2707 grammar
@@ -549,7 +550,9 @@ impl SubAssetManifest {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Invalid`] when a count does not fit in 32 bits.
+    /// [`F3dError::Invalid`] when a count does not fit in 32 bits, or when an extended block
+    /// is stored outside the 2707 grammar with a counter of `1` (the only place the parser
+    /// reads one).
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         put_wide(out, &self.name, SUB)?;
         put_wide(out, &self.asset_id, SUB)?;
@@ -569,13 +572,28 @@ impl SubAssetManifest {
             put_u32(out, d.value);
         }
         put_u32(out, self.counter);
-        if let Some(e) = &self.extended {
-            put_u32(out, e.zero);
-            put_wide(out, &e.guid_a, SUB)?;
-            put_wide(out, &e.guid_b, SUB)?;
-            put_u32(out, e.flag);
-            put_u32(out, e.count);
-            put_wide(out, &e.zero_guid, SUB)?;
+        // The extended block is stored exactly where the parser reads one: the 2707 grammar
+        // with a counter of `1`. A manifest carrying one anywhere else cannot be read back.
+        match &self.extended {
+            Some(e) if self.format_constant == FORMAT_CONSTANT_2707 && self.counter == 1 => {
+                put_u32(out, e.zero);
+                put_wide(out, &e.guid_a, SUB)?;
+                put_wide(out, &e.guid_b, SUB)?;
+                put_u32(out, e.flag);
+                put_u32(out, e.count);
+                put_wide(out, &e.zero_guid, SUB)?;
+            }
+            Some(_) => {
+                return Err(F3dError::invalid(
+                    SUB,
+                    None,
+                    format!(
+                        "extended block requires format constant {FORMAT_CONSTANT_2707} and counter 1 (got {} and {})",
+                        self.format_constant, self.counter
+                    ),
+                ));
+            }
+            None => {}
         }
         if self.format_constant == FORMAT_CONSTANT_2707 {
             // The 2707 grammar always stores the second word; a missing value is stored as
@@ -843,6 +861,45 @@ mod tests {
             capacity_for::<Segment>(usize::MAX),
             isize::MAX as usize / size_of::<Segment>()
         );
+    }
+
+    #[test]
+    fn writer_rejects_extended_blocks_outside_the_2707_condition() {
+        // The parser reads the extended block exactly for the 2707 grammar with a counter of
+        // `1`; the writer refuses to store one anywhere else.
+        let base = SubAssetManifest {
+            name: "a".into(),
+            asset_id: "b".into(),
+            version_id: "c".into(),
+            asset_type: DESIGN_ASSET_TYPE.into(),
+            format_constant: FORMAT_CONSTANT_2707,
+            modules: ModuleVersions::default(),
+            base_asset_type: BASE_ASSET_TYPE.into(),
+            flag: 0,
+            sub_type: NarrowString::default(),
+            dependencies: Vec::new(),
+            counter: 1,
+            extended: Some(SubAssetExtended {
+                zero: 0,
+                guid_a: WideString::from("035d3711-4b0e-4bc2-a8bc-950b4da0ea06"),
+                guid_b: WideString::from("cdeb6f57-b76e-441f-b188-0bc84bcdb2b0"),
+                flag: 1,
+                count: 3,
+                zero_guid: WideString::from("00000000-0000-0000-0000-000000000000"),
+            }),
+            counter2: Some(7),
+            segments: Vec::new(),
+        };
+        // The condition itself stores fine.
+        assert!(base.to_vec().is_ok());
+        // The old grammar never stores the block.
+        let mut old = base.clone();
+        old.format_constant = FORMAT_CONSTANT;
+        assert!(matches!(old.to_vec(), Err(F3dError::Invalid { .. })));
+        // Neither does a counter other than `1`.
+        let mut other = base;
+        other.counter = 0;
+        assert!(matches!(other.to_vec(), Err(F3dError::Invalid { .. })));
     }
 
     #[test]
