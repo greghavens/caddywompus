@@ -471,15 +471,16 @@ fn strip_singularities() {
 
 // ----- enclosed section components (finding 2) -----
 
-/// A degree-(2,2) NURBS patch `S(u, v) = (u, v, (u − c)² + (v − c)²)` on `[0,1]²`, with
-/// `c = 65/128`: the z part is separable, so the control values are `zu[i] + zv[j]` with the
-/// Bernstein coefficients of `(u − c)²` on `[0,1]`.
-fn dipped_paraboloid(c: f64) -> Surface {
-    let zu = [c * c, c * c - c, 1.0 - 2.0 * c + c * c];
+/// A degree-(2,2) NURBS patch `S(u, v) = (u, v, (u − cu)² + (v − cv)²)` on `[0,1]²`: the z
+/// part is separable, so the control values are `zu[i] + zv[j]` with the Bernstein
+/// coefficients of `(u − cu)²` and `(v − cv)²` on `[0,1]`.
+fn dipped_paraboloid(cu: f64, cv: f64) -> Surface {
+    let zu = [cu * cu, cu * cu - cu, 1.0 - 2.0 * cu + cu * cu];
+    let zv = [cv * cv, cv * cv - cv, 1.0 - 2.0 * cv + cv * cv];
     let mut cps = Vec::new();
-    for i in 0..3 {
-        for j in 0..3 {
-            cps.push(p3(i as f64 * 0.5, j as f64 * 0.5, zu[i] + zu[j]));
+    for (i, u) in [0.0_f64, 0.5, 1.0].into_iter().enumerate() {
+        for (j, v) in [0.0_f64, 0.5, 1.0].into_iter().enumerate() {
+            cps.push(p3(u, v, zu[i] + zv[j]));
         }
     }
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
@@ -506,7 +507,7 @@ fn trapped_section_component_is_found() {
     // lies entirely inside one cell of the tracer's 65-point grid: every corner sample of
     // that cell is positive, so only the enclosed-component probes find it.
     let c = 65.0 / 128.0;
-    let surface = dipped_paraboloid(c);
+    let surface = dipped_paraboloid(c, c);
     let h: f64 = (1.0 / 256.0) * (1.0 / 256.0);
     let plane = Plane::create(p3(0.0, 0.0, h), Vector3::Z).unwrap();
     let hits = plane.intersect_with_surface(&surface).unwrap();
@@ -528,6 +529,40 @@ fn trapped_section_component_is_found() {
     assert!(worst < 1e-6, "{worst:e}");
 }
 
+/// The section circle straddles the interior coarse grid line u = 0.5 (centre 0.501, radius
+/// 0.005), crossing it twice inside one coarse edge: the cell to the right is probe-flagged
+/// and refined, the cell to the left gets neither a probe hit nor a coarse sign change. The
+/// refinement must propagate across the fine crossings on the shared edge, or the traced arc
+/// ends on the interior grid edge and the closed section comes back as an open arc (plus
+/// degenerate false closures of the single-edge chains left behind).
+#[test]
+fn closed_section_through_internal_grid_edge() {
+    let cu = 0.501_f64;
+    let cv = 65.0 / 128.0;
+    let surface = dipped_paraboloid(cu, cv);
+    let r = 0.005_f64;
+    let plane = Plane::create(p3(0.0, 0.0, r * r), Vector3::Z).unwrap();
+    let hits = plane.intersect_with_surface(&surface).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let SurfaceIntersection::Curve(Curve3D::Nurbs(curve)) = &hits.as_slice()[0] else {
+        panic!("{:?}", hits.as_slice()[0])
+    };
+    let rg = curve.parameter_range();
+    let a = curve.evaluate(rg.start, 0).unwrap().point;
+    let b = curve.evaluate(rg.end, 0).unwrap().point;
+    assert!(a.distance_to(b) < 1e-9, "open arc for a closed section");
+    // The section is the circle of radius r around (cu, cv): check the fitted curve
+    // against it densely.
+    let mut worst: f64 = 0.0;
+    for k in 0..=400 {
+        let t = rg.start + (rg.end - rg.start) * k as f64 / 400.0;
+        let p = curve.evaluate(t, 0).unwrap().point;
+        let radial = ((p.x - cu).powi(2) + (p.y - cv).powi(2)).sqrt() - r;
+        worst = worst.max(radial.abs()).max((p.z - r * r).abs());
+    }
+    assert!(worst < 1e-6, "{worst:e}");
+}
+
 /// The plane `z = 0` touches the patch at the single point `(65/128, 65/128, 0)`: a
 /// stationary zero of the residual with no sign change. Sampling cannot tell an isolated
 /// contact from a near miss, so the section reports nothing (current choice; the façade
@@ -535,7 +570,7 @@ fn trapped_section_component_is_found() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn point_contact_section_is_empty() {
-    let surface = dipped_paraboloid(65.0 / 128.0);
+    let surface = dipped_paraboloid(65.0 / 128.0, 65.0 / 128.0);
     let plane = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
     assert!(plane.intersect_with_surface(&surface).unwrap().is_empty());
 }

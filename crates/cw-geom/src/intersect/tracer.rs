@@ -12,7 +12,7 @@
 //! re-measures every span midpoint of the fitted curves and reports the section as an error
 //! rather than a loose fit when the worst deviation is over [`TRACER_FIT_TOLERANCE`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Point2, Point3, Vector3};
@@ -42,9 +42,10 @@ const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
 /// (every corner sample shares one sign, so marching squares sees no crossing). Probe the
 /// centre and the four quarter centres of every monosign cell; a cell whose probe flips
-/// sign is refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there. The caps bound
-/// the extra work on pathological surfaces: at most this many cells are refined per trace,
-/// in row-major order.
+/// sign is refined on a `SUBDIV × SUBDIV` sub-lattice and re-crossed there, and refinement
+/// propagates across every coarse edge that carries a fine crossing, so an arc cannot end
+/// on an interior grid edge. The cap bounds the extra work on pathological surfaces: at
+/// most this many cells are refined per trace.
 const SUBDIV: usize = 8;
 const MAX_REFINED_CELLS: usize = 512;
 
@@ -253,7 +254,8 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
-/// needs a finite box), a surface evaluation fails, or the final fit sits further than
+/// needs a finite box), a surface evaluation fails, an open chain ends away from the
+/// patch boundary (an incomplete trace), or the final fit sits further than
 /// [`TRACER_FIT_TOLERANCE`] from the true section; [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
 pub(crate) fn trace_section<E: SurfaceEvaluator>(
@@ -397,9 +399,11 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // component hides inside the cell; refine that cell on a sub-lattice and run the same
     // edge-crossing logic there. Sub-lattice lines are built from the coarse array, with the
     // last line exactly the coarse endpoint, so two refined cells sharing a coarse edge bisect
-    // identical arguments and their crossings on it merge by exact coordinate key. A refined
-    // cell can still miss a component that never contains one of its probes or sub-lattice
-    // samples; the cap bounds the extra evaluations on pathological surfaces.
+    // identical arguments and their crossings on it merge by exact coordinate key. Refinement
+    // propagates across every coarse edge that carries a fine crossing (below), so a neighbour
+    // of a refined cell is refined too and the arc continues into it; a refined cell can still
+    // miss a component that never contains one of its probes or sub-lattice samples, and an
+    // open chain that ends away from the patch boundary is rejected rather than returned.
     // Keyed by the exact bit patterns: two cells sharing a sub-lattice edge bisect
     // identical arguments, so their crossing coordinates are bitwise equal.
     let mut fine_ids: HashMap<(bool, u64, u64), usize> = HashMap::new();
@@ -434,7 +438,18 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
             }
         }
     }
-    for &(ci, cj) in hidden_cells.iter().take(MAX_REFINED_CELLS) {
+    // Refine each hidden cell, then propagate: any coarse edge that carries a fine crossing
+    // pulls its neighbouring cell into the refinement set, because that neighbour bisects the
+    // identical arguments on the shared edge, so the crossing nodes merge and the arc continues
+    // into it instead of ending on an interior grid edge. The cap counts every refined cell,
+    // propagated ones included.
+    let mut refined: HashSet<(usize, usize)> = HashSet::new();
+    let mut queue: Vec<(usize, usize)> = hidden_cells;
+    while let Some((ci, cj)) = queue.pop() {
+        if refined.contains(&(ci, cj)) || refined.len() >= MAX_REFINED_CELLS {
+            continue;
+        }
+        refined.insert((ci, cj));
         let du = us[ci + 1] - us[ci];
         let dv = vs[cj + 1] - vs[cj];
         let mut us_f = Vec::with_capacity(SUBDIV + 1);
@@ -455,6 +470,7 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 )?;
             }
         }
+        let mut hits = [false; 4];
         for i in 0..SUBDIV {
             for j in 0..SUBDIV {
                 let f00 = fg[i * nf + j];
@@ -518,6 +534,19 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                         edges[3] = Some(id);
                     }
                 }
+                // Record which coarse edges of the cell carry a fine crossing.
+                if edges[0].is_some() && j == 0 {
+                    hits[0] = true;
+                }
+                if edges[1].is_some() && i + 1 == SUBDIV {
+                    hits[1] = true;
+                }
+                if edges[2].is_some() && j + 1 == SUBDIV {
+                    hits[2] = true;
+                }
+                if edges[3].is_some() && i == 0 {
+                    hits[3] = true;
+                }
                 // Pair the crossings exactly as the coarse pass does.
                 let present: Vec<usize> = edges.iter().flatten().copied().collect();
                 match present.len() {
@@ -543,6 +572,18 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 }
             }
         }
+        if hits[0] && cj > 0 {
+            queue.push((ci, cj - 1));
+        }
+        if hits[1] && ci + 1 < nu - 1 {
+            queue.push((ci + 1, cj));
+        }
+        if hits[2] && cj + 1 < nv - 1 {
+            queue.push((ci, cj + 1));
+        }
+        if hits[3] && ci > 0 {
+            queue.push((ci - 1, cj));
+        }
     }
     for (a, b) in links {
         adjacency[a].push(b);
@@ -564,7 +605,12 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
             chain.push(nx);
             cur = nx;
         }
-        let closed = cur != start && adjacency[cur].contains(&start);
+        // The chain closes only when the walk can return to its start without reusing the
+        // edge it left on: a chain of three or more nodes closes whenever its last node links
+        // back to the start; a two-node chain closes only when the two nodes are joined by two
+        // parallel edges (a lens), never by the single edge the walk just traversed.
+        let closing = adjacency[cur].iter().filter(|n| **n == start).count();
+        let closed = cur != start && ((chain.len() >= 3 && closing >= 1) || closing >= 2);
         if !closed {
             let mut front = Vec::new();
             let mut cur = start;
@@ -577,6 +623,25 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
             chain.splice(0..0, front);
         }
         chains.push((chain, closed));
+    }
+    // An open chain must end on the patch boundary: an endpoint on an interior grid line
+    // means the section continues into a cell that was never refined, so the trace is
+    // incomplete and is rejected rather than returned as a section that silently stops.
+    for (chain, closed) in &chains {
+        if *closed || chain.len() < 2 {
+            continue;
+        }
+        let endpoints = [chain[0], chain[chain.len() - 1]];
+        for end in endpoints {
+            let uv = node_uv[end];
+            let on_u = !period_u && (uv.x == us[0] || uv.x == us[nu - 1]);
+            let on_v = !period_v && (uv.y == vs[0] || uv.y == vs[nv - 1]);
+            if !on_u && !on_v {
+                return Err(GeomError::InternalValidation(
+                    "tracer: open section ends away from the surface boundary",
+                ));
+            }
+        }
     }
     // Deduplicate consecutive coincident seeds (near-tangential double crossings), then
     // map the surviving seeds to world-space points.
