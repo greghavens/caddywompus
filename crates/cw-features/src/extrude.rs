@@ -127,18 +127,25 @@ impl FeatureExtentTypes {
 // Profiles (opaque references; the geometry layer owns the shapes)
 // ---------------------------------------------------------------------------
 
-/// An opaque profile reference, allocated by the component's profile arena. `createInput`
-/// accepts a single Profile, a single planar BRepFace, a single SketchText, or an
-/// ObjectCollection mixing them (all members co-planar); this layer carries the resolved
-/// reference only.
+/// An opaque profile reference, allocated by the component's profile arena and carrying
+/// that component's id (finding 2: owner-qualified handles). `createInput` accepts a
+/// single Profile, a single planar BRepFace, a single SketchText, or an ObjectCollection
+/// mixing them (all members co-planar); this layer carries the resolved reference only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ProfileId(pub(crate) u32);
+pub struct ProfileId(pub(crate) crate::component::ComponentId, pub(crate) u32);
 
 impl ProfileId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
     pub const fn index(self) -> u32 {
+        self.1
+    }
+
+    /// The component that allocated this id.
+    #[inline]
+    #[must_use]
+    pub const fn component(self) -> crate::component::ComponentId {
         self.0
     }
 }

@@ -24,6 +24,7 @@
 //! it.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::compute::Computed;
 use crate::error::FeatureError;
@@ -32,6 +33,33 @@ use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
+
+/// Process-wide component id allocator (finding 2): component ids are unique across
+/// components, so every owner-qualified handle names exactly one component. Ids start
+/// at 1 — 0 is the sentinel owner for handles built outside a component.
+static NEXT_COMPONENT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// A component, addressed by this id (§3.1: a component is the owning scope of
+/// features, extents and parameters). Every handle the component allocates carries
+/// this id, and the component's accessors reject handles from any other component —
+/// a handle cannot silently resolve against a different component's arena
+/// (finding 2: owner-qualified handles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ComponentId(pub(crate) u32);
+
+impl ComponentId {
+    /// The sentinel owner for handles built outside a component: test fixtures and
+    /// the generic collection patterns. No real component is ever allocated this id
+    /// (process-wide ids start at 1).
+    pub const NULL: ComponentId = ComponentId(0);
+
+    /// The raw process-wide id.
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
 
 /// A node of the component's timeline (§1.2): the timeline enumerates timeline objects
 /// in timeline order — independent of the creation-order arena — and features hold
@@ -51,6 +79,9 @@ pub enum TimelineNode {
 /// `parentComponent`).
 #[derive(Debug)]
 pub struct Component {
+    /// This component's process-wide id (finding 2): every handle it allocates carries
+    /// it, and its accessors reject handles from any other component.
+    id: ComponentId,
     /// The feature arena, in **creation order** (U-GEN1: enumeration is by creation
     /// order even after a timeline reorder). `None` marks a deleted feature: a list slot
     /// with no live feature (code 2 in the collection pattern).
@@ -98,10 +129,12 @@ impl Component {
     /// A parametric component (with a timeline).
     #[must_use]
     pub fn new() -> Self {
+        let id = ComponentId(NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed));
         Self {
+            id,
             features: Vec::new(),
             extents: Vec::new(),
-            params: ParameterRegistry::new(),
+            params: ParameterRegistry::new(id),
             class_counters: [0; FeatureClass::COUNT],
             taken_names: HashSet::new(),
             parametric: true,
@@ -123,6 +156,14 @@ impl Component {
             parametric: false,
             ..Self::new()
         }
+    }
+
+    /// This component's process-wide id (finding 2): handles it allocates carry it and
+    /// its accessors reject foreign handles.
+    #[inline]
+    #[must_use]
+    pub const fn id(&self) -> ComponentId {
+        self.id
     }
 
     // ---------------------------------------------------------------------
@@ -158,7 +199,7 @@ impl Component {
         let name = crate::feature::unique_name(&base, &self.taken_names);
         self.taken_names.insert(name.clone());
 
-        let id = FeatureId(self.features.len() as u32);
+        let id = FeatureId(self.id, self.features.len() as u32);
         // The timeline node (§1.2): a parametric feature is created at the timeline
         // marker — its node is inserted at the marker's index and every position at or
         // after the insertion shifts with it, so the new node is the node immediately
@@ -191,7 +232,9 @@ impl Component {
             suppressed: false,
             health: crate::feature::FeatureHealthState::HealthyFeatureHealthState,
             error_or_warning_message: String::new(),
-            entity_token: format!("token-{}", self.next_creation_seq),
+            // The token names this component's entity uniquely process-wide (finding
+            // 2: a bare creation-sequence token collides across components).
+            entity_token: format!("token-{}-{}", self.id.index(), self.next_creation_seq),
             extent_bindings: ExtentBindings::default(),
             param_ids,
             linked: Vec::new(),
@@ -266,16 +309,24 @@ impl Component {
         }
     }
 
-    /// The feature with this id, when it is live.
+    /// The feature with this id, when it is live. A handle from another component
+    /// resolves to nothing here (finding 2: owner-qualified handles).
     #[must_use]
     pub fn feature(&self, id: FeatureId) -> Option<&Feature> {
+        if id.component() != self.id {
+            return None;
+        }
         self.features
             .get(id.index() as usize)
             .and_then(Option::as_ref)
     }
 
-    /// Mutably borrows the feature with this id, when it is live.
+    /// Mutably borrows the feature with this id, when it is live. Foreign handles
+    /// resolve to nothing here (finding 2).
     pub fn feature_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
+        if id.component() != self.id {
+            return None;
+        }
         self.features
             .get_mut(id.index() as usize)
             .and_then(Option::as_mut)
@@ -288,35 +339,51 @@ impl Component {
     /// Adds a profile geometry to the component's profile table (§5.1: `createInput`
     /// resolves its profile reference through this table) and returns its id.
     pub fn add_profile(&mut self, geometry: ProfileGeometry) -> ProfileId {
-        let id = ProfileId(self.profiles.len() as u32);
+        let id = ProfileId(self.id, self.profiles.len() as u32);
         self.profiles.push(geometry);
         id
     }
 
-    /// The profile geometry with this id.
+    /// The profile geometry with this id. Foreign handles resolve to nothing here
+    /// (finding 2).
     #[must_use]
     pub fn profile(&self, id: ProfileId) -> Option<&ProfileGeometry> {
+        if id.component() != self.id {
+            return None;
+        }
         self.profiles.get(id.index() as usize)
     }
 
     /// The stored extrude state of a live extrude feature (§5.3), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
     pub fn extrude_state(&self, id: FeatureId) -> Option<&ExtrudeState> {
+        if id.component() != self.id {
+            return None;
+        }
         self.extrude_states
             .get(id.index() as usize)
             .and_then(Option::as_ref)
     }
 
-    /// Mutably borrows the stored extrude state of a live extrude feature.
+    /// Mutably borrows the stored extrude state of a live extrude feature. Foreign
+    /// handles resolve to nothing here (finding 2).
     pub fn extrude_state_mut(&mut self, id: FeatureId) -> Option<&mut ExtrudeState> {
+        if id.component() != self.id {
+            return None;
+        }
         self.extrude_states
             .get_mut(id.index() as usize)
             .and_then(Option::as_mut)
     }
 
     /// Stores the extrude state of a feature (the `add` path allocates the state; the
-    /// table is parallel to the feature arena, `None` for non-extrudes).
+    /// table is parallel to the feature arena, `None` for non-extrudes). A foreign
+    /// handle stores nothing here (finding 2).
     pub fn set_extrude_state(&mut self, id: FeatureId, state: ExtrudeState) {
+        if id.component() != self.id {
+            return;
+        }
         let idx = id.index() as usize;
         if self.extrude_states.len() <= idx {
             self.extrude_states.resize(idx + 1, None);
@@ -325,9 +392,12 @@ impl Component {
     }
 
     /// The settled compute result of a live extrude feature, when the compute layer has
-    /// run for it.
+    /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
     pub fn computed(&self, id: FeatureId) -> Option<&Computed> {
+        if id.component() != self.id {
+            return None;
+        }
         self.computed
             .get(id.index() as usize)
             .and_then(Option::as_ref)
@@ -353,12 +423,14 @@ impl Component {
         Ok(result)
     }
 
-    /// Whether a feature id is live.
+    /// Whether a feature id is live. Foreign handles are not live here (finding 2).
     #[must_use]
     pub fn is_live(&self, id: FeatureId) -> bool {
-        self.features
-            .get(id.index() as usize)
-            .is_some_and(Option::is_some)
+        id.component() == self.id
+            && self
+                .features
+                .get(id.index() as usize)
+                .is_some_and(Option::is_some)
     }
 
     /// The features in **creation order** (the settled enumeration, U-GEN1): the general
@@ -465,6 +537,11 @@ impl Component {
     /// Deleting a feature deletes its parameters **without compacting** the numbering
     /// (U-GEN4); its extent definitions are left in place and become stale.
     pub fn delete_me(&mut self, id: FeatureId) -> Result<bool, FeatureError> {
+        if id.component() != self.id {
+            return Err(FeatureError::InternalValidation(
+                "deleteMe of a foreign feature",
+            ));
+        }
         let Some(f) = self
             .features
             .get(id.index() as usize)
@@ -503,6 +580,11 @@ impl Component {
     /// (G) — the model returns false for a parametric feature without an error; a failed
     /// request fails with code 3 (§24.7 lists dissolve among the status-text requests).
     pub fn dissolve(&mut self, id: FeatureId) -> Result<bool, FeatureError> {
+        if id.component() != self.id {
+            return Err(FeatureError::InternalValidation(
+                "dissolve of a foreign feature",
+            ));
+        }
         let Some(f) = self
             .features
             .get(id.index() as usize)
@@ -637,6 +719,9 @@ impl Component {
     /// stays in creation order (U-GEN1): only the timeline positions move, never the
     /// arena order.
     pub fn swap_timeline_slots(&mut self, a: FeatureId, b: FeatureId) {
+        if a.component() != self.id || b.component() != self.id {
+            return; // foreign handles swap nothing (finding 2)
+        }
         let (ia, ib) = (a.index() as usize, b.index() as usize);
         if ia == ib {
             return;
@@ -672,19 +757,27 @@ impl Component {
 
     /// Adds an extent definition to the arena; returns its id.
     pub fn add_extent(&mut self, def: ExtentDefinition) -> ExtentId {
-        let id = ExtentId(self.extents.len() as u32);
+        let id = ExtentId(self.id, self.extents.len() as u32);
         self.extents.push(def);
         id
     }
 
-    /// The extent definition with this id.
+    /// The extent definition with this id. Foreign handles resolve to nothing here
+    /// (finding 2).
     #[must_use]
     pub fn extent(&self, id: ExtentId) -> Option<&ExtentDefinition> {
+        if id.component() != self.id {
+            return None;
+        }
         self.extents.get(id.index() as usize)
     }
 
-    /// Mutably borrows the extent definition with this id.
+    /// Mutably borrows the extent definition with this id. Foreign handles resolve to
+    /// nothing here (finding 2).
     pub fn extent_mut(&mut self, id: ExtentId) -> Option<&mut ExtentDefinition> {
+        if id.component() != self.id {
+            return None;
+        }
         self.extents.get_mut(id.index() as usize)
     }
 
@@ -696,7 +789,7 @@ impl Component {
         extent: ExtentId,
         feature: FeatureId,
     ) -> Result<(), FeatureError> {
-        if self.extents.get(extent.index() as usize).is_none() {
+        if extent.component() != self.id || self.extents.get(extent.index() as usize).is_none() {
             return Err(FeatureError::InternalValidation("extent not in the arena"));
         }
         if !self.is_live(feature) {
@@ -718,7 +811,7 @@ impl Component {
         feature: FeatureId,
         role: ExtentRole,
     ) -> Result<(), FeatureError> {
-        if self.extents.get(extent.index() as usize).is_none() {
+        if extent.component() != self.id || self.extents.get(extent.index() as usize).is_none() {
             return Err(FeatureError::InternalValidation("extent not in the arena"));
         }
         if !self.is_live(feature) {
@@ -881,8 +974,8 @@ mod tests {
         let _e2 = c.add_feature(FeatureClass::Extrude); // allocates d3/d4
         // U-GEN4: deleting the first extrusion preserves the later parameters' names.
         assert!(c.delete_me(e1).unwrap());
-        assert_eq!(c.param(ParamId(2)).unwrap().name(), "d3");
-        assert_eq!(c.param(ParamId(3)).unwrap().name(), "d4");
+        assert_eq!(c.param(ParamId(c.id(), 2)).unwrap().name(), "d3");
+        assert_eq!(c.param(ParamId(c.id(), 3)).unwrap().name(), "d4");
         // Already deleted: fails.
         assert!(c.delete_me(e1).is_err());
     }
@@ -1051,5 +1144,71 @@ mod tests {
         c.delete_me(b).unwrap();
         assert_eq!(c.feature(last).unwrap().timeline_slot, Some(0));
         assert_eq!(c.rollback_state(last), RollBackState::RolledBack);
+    }
+
+    #[test]
+    fn foreign_handles_are_rejected_by_the_owner_component() {
+        // Finding 2: handles are owner-qualified — a handle from one component resolves
+        // to nothing in another, even when its index is in range (c2 has a feature at
+        // index 0 too, so the old bare-index handles would have resolved it wrongly).
+        let mut c1 = Component::new();
+        let mut c2 = Component::new();
+        let f1 = c1.add_feature(FeatureClass::Extrude);
+        let f2 = c2.add_feature(FeatureClass::Extrude);
+        assert_eq!(f1.index(), f2.index()); // same arena index, different owners
+        let e1 = c1.add_extent(ExtentDefinition::create_through_all());
+        let p1 = c1.add_profile(ProfileGeometry {
+            normal: cw_math::Vector3::new(0.0, 0.0, 1.0),
+            origin: cw_math::Point3::ORIGIN,
+            shape: crate::extrude::ProfileShape::Circle {
+                center: cw_math::Point3::ORIGIN,
+                radius: 1.0,
+            },
+        });
+        let d1 = c1.allocate_param("AlongDistance", "0");
+        // Feature handles: every accessor and mutator rejects the foreign handle.
+        assert!(c2.feature(f1).is_none());
+        assert!(c2.feature_mut(f1).is_none());
+        assert!(!c2.is_live(f1));
+        assert_eq!(c2.name(f1), None);
+        assert_eq!(c2.rollback_state(f1), RollBackState::Direct);
+        assert!(c2.extrude_state(f1).is_none());
+        assert!(c2.computed(f1).is_none());
+        assert!(c2.delete_me(f1).is_err());
+        // Extent handles: rejected by the accessors and the binding setters.
+        assert!(c2.extent(e1).is_none());
+        assert!(c2.extent_mut(e1).is_none());
+        assert!(c2.set_extent_parent(e1, f2).is_err());
+        assert!(
+            c2.bind_extent(e1, f2, crate::feature::ExtentRole::Start)
+                .is_err()
+        );
+        // Profile and parameter handles: rejected by their owners' accessors.
+        assert!(c2.profile(p1).is_none());
+        assert_eq!(c2.param(d1), None);
+        assert_eq!(c2.param_mut(d1), None);
+        // The owning component still resolves everything.
+        assert!(c1.feature(f1).is_some());
+        assert!(c1.extent(e1).is_some());
+        assert!(c1.profile(p1).is_some());
+        assert!(c1.param(d1).is_some());
+        // A foreign swap changes nothing.
+        c2.swap_timeline_slots(f1, f2);
+        assert_eq!(c1.feature(f1).unwrap().timeline_slot, Some(0));
+        assert_eq!(c2.feature(f2).unwrap().timeline_slot, Some(0));
+    }
+
+    #[test]
+    fn entity_tokens_are_unique_across_components() {
+        // Finding 2: the bare creation-sequence token collided across components (each
+        // component's counter starts at 1); the token now names the owning component.
+        let mut c1 = Component::new();
+        let mut c2 = Component::new();
+        let f1 = c1.add_feature(FeatureClass::Extrude);
+        let f2 = c2.add_feature(FeatureClass::Extrude);
+        assert_ne!(
+            c1.feature(f1).unwrap().entity_token(),
+            c2.feature(f2).unwrap().entity_token()
+        );
     }
 }

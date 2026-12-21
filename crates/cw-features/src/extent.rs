@@ -16,21 +16,29 @@
 //! The retired classes (`OneSideToExtentDefinition`, `TwoSidesDistanceExtentDefinition`,
 //! `TwoSidesToExtentDefinition`) keep their settled members; the API still exposes them.
 
+use crate::component::ComponentId;
 use crate::error::FeatureError;
 use crate::feature::FeatureClass;
 use crate::feature::FeatureId;
 use crate::parameter::ParamId;
 
 /// An extent definition, addressed by this id. Ids are allocated by the owning component's
-/// extent arena.
+/// extent arena and carry that component's id (finding 2: owner-qualified handles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ExtentId(pub(crate) u32);
+pub struct ExtentId(pub(crate) ComponentId, pub(crate) u32);
 
 impl ExtentId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
     pub const fn index(self) -> u32 {
+        self.1
+    }
+
+    /// The component that allocated this id.
+    #[inline]
+    #[must_use]
+    pub const fn component(self) -> ComponentId {
         self.0
     }
 }
@@ -1424,7 +1432,7 @@ mod tests {
         fn new(class: FeatureClass) -> Self {
             Self {
                 class,
-                fid: FeatureId(0),
+                fid: FeatureId(ComponentId::NULL, 0),
                 flip: false,
                 recompute: false,
                 params: Vec::new(),
@@ -1506,7 +1514,7 @@ mod tests {
     #[test]
     fn through_all_attached_setter_on_non_extrude_returns_false_without_error() {
         let mut def = through_all();
-        def.parent = Some(FeatureId(0));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
         let mut owner = MockOwner::new(FeatureClass::Hole);
         let result = def.set_through_all_is_positive(Some(&mut owner), true);
         assert!(!result.unwrap()); // false, no error recorded
@@ -1581,17 +1589,18 @@ mod tests {
     fn to_entity_attached_offset_reads_the_extrude_side_parameter() {
         let mut def =
             ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
-        def.parent = Some(FeatureId(0));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
         // The attached getter reads one of the extrude's side offset parameters, chosen by
         // the definition's side flag. Which flag value picks which side is the provisional
         // CF-14 choice, kept in the ignored pin `to_entity_side_flag_mapping` (finding 17);
         // only the attachment mechanism is settled here.
         let owner = MockOwner::new(FeatureClass::Extrude)
-            .with_param("Side1Offset", ParamId(3))
-            .with_param("Side2Offset", ParamId(4));
+            .with_param("Side1Offset", ParamId(ComponentId::NULL, 3))
+            .with_param("Side2Offset", ParamId(ComponentId::NULL, 4));
         assert!(matches!(
             def.to_entity_offset(Some(&owner)).unwrap(),
-            BaseMember::Attached(ParamId(3)) | BaseMember::Attached(ParamId(4))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 3))
+                | BaseMember::Attached(ParamId(ComponentId::NULL, 4))
         ));
         // Missing side parameter: code 2.
         let empty = MockOwner::new(FeatureClass::Extrude);
@@ -1620,11 +1629,12 @@ mod tests {
     #[test]
     fn symmetric_taper_angle_attached_reads_the_extrude_taper() {
         let mut def = ExtentDefinition::create_symmetric(Some(ValueInput::Real(1.0)), true);
-        def.parent = Some(FeatureId(0));
-        let owner = MockOwner::new(FeatureClass::Extrude).with_param("TaperAngle", ParamId(1));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
+        let owner = MockOwner::new(FeatureClass::Extrude)
+            .with_param("TaperAngle", ParamId(ComponentId::NULL, 1));
         assert_eq!(
             def.symmetric_taper_angle(Some(&owner)).unwrap(),
-            BaseMember::Attached(ParamId(1))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 1))
         );
         // Missing taper parameter: code 2.
         let empty = MockOwner::new(FeatureClass::Extrude);
@@ -1658,7 +1668,7 @@ mod tests {
     fn angle_is_symmetric_always_false_for_holes() {
         // §4.3: for a hole it always reads false and setting it is ignored.
         let mut def = ExtentDefinition {
-            parent: Some(FeatureId(0)),
+            parent: Some(FeatureId(ComponentId::NULL, 0)),
             kind: ExtentKindData::Angle {
                 symmetric: true,
                 angle: None,
@@ -1678,7 +1688,7 @@ mod tests {
         // §4.2: used for hole through-all extents; extrude uses ThroughAllExtentDefinition
         // instead. Reached through another kind: "not supported".
         let mut def = ExtentDefinition {
-            parent: Some(FeatureId(0)),
+            parent: Some(FeatureId(ComponentId::NULL, 0)),
             kind: ExtentKindData::All {
                 direction: ExtentDirection::Positive,
             },
@@ -1829,25 +1839,28 @@ mod tests {
         // Finding 4: the attached distance getter reads AlongDistance, AgainstDistance or
         // HoleDepth — not a generic "Distance".
         let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
-        def.parent = Some(FeatureId(0));
-        let along = MockOwner::new(FeatureClass::Extrude).with_param("AlongDistance", ParamId(1));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
+        let along = MockOwner::new(FeatureClass::Extrude)
+            .with_param("AlongDistance", ParamId(ComponentId::NULL, 1));
         assert_eq!(
             def.distance(Some(&along)).unwrap(),
-            BaseMember::Attached(ParamId(1))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 1))
         );
-        let against =
-            MockOwner::new(FeatureClass::Extrude).with_param("AgainstDistance", ParamId(2));
+        let against = MockOwner::new(FeatureClass::Extrude)
+            .with_param("AgainstDistance", ParamId(ComponentId::NULL, 2));
         assert_eq!(
             def.distance(Some(&against)).unwrap(),
-            BaseMember::Attached(ParamId(2))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 2))
         );
-        let hole = MockOwner::new(FeatureClass::Hole).with_param("HoleDepth", ParamId(3));
+        let hole = MockOwner::new(FeatureClass::Hole)
+            .with_param("HoleDepth", ParamId(ComponentId::NULL, 3));
         assert_eq!(
             def.distance(Some(&hole)).unwrap(),
-            BaseMember::Attached(ParamId(3))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 3))
         );
         // The old generic role no longer resolves.
-        let generic = MockOwner::new(FeatureClass::Extrude).with_param("Distance", ParamId(4));
+        let generic = MockOwner::new(FeatureClass::Extrude)
+            .with_param("Distance", ParamId(ComponentId::NULL, 4));
         let err = def.distance(Some(&generic)).unwrap_err();
         assert_eq!(
             err.code(),
@@ -1865,19 +1878,20 @@ mod tests {
     fn attached_members_reject_a_foreign_or_stale_owner() {
         // Finding 3: the owner handle must be the definition's live parent.
         let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
-        def.parent = Some(FeatureId(0));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
         let foreign = MockOwner {
-            fid: FeatureId(1),
+            fid: FeatureId(ComponentId::NULL, 1),
             ..MockOwner::new(FeatureClass::Extrude)
         };
         let err = def.distance(Some(&foreign)).unwrap_err();
         assert_eq!(err, FeatureError::StaleExtent);
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
         // The live owner passes.
-        let live = MockOwner::new(FeatureClass::Extrude).with_param("AlongDistance", ParamId(1));
+        let live = MockOwner::new(FeatureClass::Extrude)
+            .with_param("AlongDistance", ParamId(ComponentId::NULL, 1));
         assert_eq!(
             def.distance(Some(&live)).unwrap(),
-            BaseMember::Attached(ParamId(1))
+            BaseMember::Attached(ParamId(ComponentId::NULL, 1))
         );
     }
 
@@ -1886,7 +1900,7 @@ mod tests {
         // Finding 3: an attached definition read without its owner is rejected before the
         // member runs (the standalone path must not answer for it).
         let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
-        def.parent = Some(FeatureId(0));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
         let err = def.distance(None).unwrap_err();
         assert_eq!(
             err.code(),
@@ -1931,9 +1945,9 @@ mod tests {
             }
         }
         let mut def = through_all();
-        def.parent = Some(FeatureId(0));
+        def.parent = Some(FeatureId(ComponentId::NULL, 0));
         let mut owner = RejectingOwner {
-            fid: FeatureId(0),
+            fid: FeatureId(ComponentId::NULL, 0),
             recompute: false,
         };
         let err = def
@@ -1947,7 +1961,7 @@ mod tests {
     fn attached_mutations_mark_the_owner_recompute_pending() {
         // §4.1 / finding 3: modifying an attached definition marks the owner feature.
         let mut def = ExtentDefinition {
-            parent: Some(FeatureId(0)),
+            parent: Some(FeatureId(ComponentId::NULL, 0)),
             kind: ExtentKindData::All {
                 direction: ExtentDirection::Positive,
             },
@@ -1958,7 +1972,7 @@ mod tests {
         assert!(owner.recompute);
 
         let mut angle = ExtentDefinition {
-            parent: Some(FeatureId(0)),
+            parent: Some(FeatureId(ComponentId::NULL, 0)),
             kind: ExtentKindData::Angle {
                 symmetric: false,
                 angle: None,
@@ -1977,7 +1991,7 @@ mod tests {
         assert!(!hole.recompute);
 
         let mut distance = ExtentDefinition {
-            parent: Some(FeatureId(0)),
+            parent: Some(FeatureId(ComponentId::NULL, 0)),
             kind: ExtentKindData::Distance {
                 symmetric: false,
                 distance: Some(ValueInput::Real(2.0)),

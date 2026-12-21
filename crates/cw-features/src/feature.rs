@@ -9,18 +9,29 @@
 
 use std::fmt;
 
+use crate::component::ComponentId;
 use crate::extent::ExtentId;
 use crate::parameter::ParamId;
 
-/// A feature, addressed by this id. Ids are allocated in creation order.
+/// A feature, addressed by this id. Ids are allocated in creation order and carry the
+/// id of the component that allocated them (finding 2: handles are owner-qualified, so
+/// another component's accessors reject them instead of resolving them against their
+/// own arena).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FeatureId(pub(crate) u32);
+pub struct FeatureId(pub(crate) ComponentId, pub(crate) u32);
 
 impl FeatureId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
     pub const fn index(self) -> u32 {
+        self.1
+    }
+
+    /// The component that allocated this id.
+    #[inline]
+    #[must_use]
+    pub const fn component(self) -> ComponentId {
         self.0
     }
 }
@@ -676,16 +687,16 @@ mod tests {
         // Finding 4: the start extent and the two side extents are stored explicitly —
         // one `Option<ExtentId>` cannot retain all three.
         let bindings = ExtentBindings {
-            start: Some(ExtentId(0)),
-            side_one: Some(ExtentId(1)),
-            side_two: Some(ExtentId(2)),
+            start: Some(ExtentId(ComponentId::NULL, 0)),
+            side_one: Some(ExtentId(ComponentId::NULL, 1)),
+            side_two: Some(ExtentId(ComponentId::NULL, 2)),
         };
-        assert_eq!(bindings.start, Some(ExtentId(0)));
-        assert_eq!(bindings.side_one, Some(ExtentId(1)));
-        assert_eq!(bindings.side_two, Some(ExtentId(2)));
+        assert_eq!(bindings.start, Some(ExtentId(ComponentId::NULL, 0)));
+        assert_eq!(bindings.side_one, Some(ExtentId(ComponentId::NULL, 1)));
+        assert_eq!(bindings.side_two, Some(ExtentId(ComponentId::NULL, 2)));
         // A one-sided feature: start and side one, no side two.
         let one_sided = ExtentBindings {
-            side_one: Some(ExtentId(3)),
+            side_one: Some(ExtentId(ComponentId::NULL, 3)),
             ..ExtentBindings::default()
         };
         assert_eq!(one_sided.start, None);

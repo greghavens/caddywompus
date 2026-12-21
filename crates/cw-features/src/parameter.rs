@@ -25,17 +25,26 @@ use std::fmt;
 use cw_expr::{NoVariables, evaluate_expression};
 use cw_units::UnitContext;
 
+use crate::component::ComponentId;
 use crate::error::FeatureError;
 
-/// A parameter of a feature, addressed by this id. Ids are allocation-ordered.
+/// A parameter of a feature, addressed by this id. Ids are allocation-ordered and carry
+/// the id of the owning component (finding 2: owner-qualified handles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ParamId(pub(crate) u32);
+pub struct ParamId(pub(crate) ComponentId, pub(crate) u32);
 
 impl ParamId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
     pub const fn index(self) -> u32 {
+        self.1
+    }
+
+    /// The component that allocated this id.
+    #[inline]
+    #[must_use]
+    pub const fn component(self) -> ComponentId {
         self.0
     }
 }
@@ -160,6 +169,9 @@ pub fn role_units(role: &str) -> &'static str {
 /// the parameter store. Numbers are never reused and never compacted (U-GEN4).
 #[derive(Debug)]
 pub struct ParameterRegistry {
+    /// The owning component (finding 2: parameter handles are owner-qualified — the
+    /// registry allocates them with this id and rejects ids from another component).
+    owner: ComponentId,
     /// The next `dN` number to allocate; grows monotonically, never decremented. Starts
     /// at 1: the box fixture's first parameter is `d1` (AlongDistance).
     next: u64,
@@ -169,10 +181,11 @@ pub struct ParameterRegistry {
 }
 
 impl ParameterRegistry {
-    /// An empty registry.
+    /// An empty registry owned by `owner`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(owner: ComponentId) -> Self {
         Self {
+            owner,
             next: 1,
             params: Vec::new(),
         }
@@ -185,19 +198,27 @@ impl ParameterRegistry {
         self.next += 1;
         self.params
             .push(Some(ModelParameter::new(name, role, expression.to_owned())));
-        ParamId((self.params.len() - 1) as u32)
+        ParamId(self.owner, (self.params.len() - 1) as u32)
     }
 
-    /// The parameter with this id, when it is live.
+    /// The parameter with this id, when it is live. Foreign handles resolve to nothing
+    /// here (finding 2).
     #[must_use]
     pub fn get(&self, id: ParamId) -> Option<&ModelParameter> {
+        if id.component() != self.owner {
+            return None;
+        }
         self.params
             .get(id.index() as usize)
             .and_then(Option::as_ref)
     }
 
-    /// Mutably borrows the parameter with this id, when it is live.
+    /// Mutably borrows the parameter with this id, when it is live. Foreign handles
+    /// resolve to nothing here (finding 2).
     pub fn get_mut(&mut self, id: ParamId) -> Option<&mut ModelParameter> {
+        if id.component() != self.owner {
+            return None;
+        }
         self.params
             .get_mut(id.index() as usize)
             .and_then(Option::as_mut)
@@ -205,8 +226,12 @@ impl ParameterRegistry {
 
     /// Deletes a parameter. The slot becomes empty and its name is **not** reclaimed: the
     /// numbering is never compacted, so a later allocation continues from the high-water
-    /// mark (U-GEN4: deleting d3 leaves d4–d7 with their names).
+    /// mark (U-GEN4: deleting d3 leaves d4–d7 with their names). A foreign handle deletes
+    /// nothing here (finding 2).
     pub fn remove(&mut self, id: ParamId) -> Option<ModelParameter> {
+        if id.component() != self.owner {
+            return None;
+        }
         let slot = self.params.get_mut(id.index() as usize)?;
         slot.take()
     }
@@ -217,7 +242,7 @@ impl ParameterRegistry {
         self.params
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.as_ref().map(|p| (ParamId(i as u32), p)))
+            .filter_map(|(i, p)| p.as_ref().map(|p| (ParamId(self.owner, i as u32), p)))
     }
 
     /// The number of live parameters.
@@ -233,12 +258,6 @@ impl ParameterRegistry {
     }
 }
 
-impl Default for ParameterRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +270,7 @@ mod tests {
 
     #[test]
     fn names_are_allocated_d1_d2_in_order() {
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let a = reg.allocate("AlongDistance", "1");
         let b = reg.allocate("TaperAngle", "0");
         assert_eq!(reg.get(a).unwrap().name(), "d1");
@@ -263,7 +282,7 @@ mod tests {
     fn deleting_does_not_compact_the_numbering() {
         // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle, d3 HoleDepth, d4 HoleDiameter,
         // d5 TipAngle; switching the hole target removes d3 without compacting d4–d7.
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let mut ids = Vec::new();
         for role in [
             "AlongDistance",
@@ -291,7 +310,7 @@ mod tests {
     fn deleting_the_first_extrusion_preserves_later_names() {
         // U-GEN4 F: two extrusions used d1–d4; deleting the first preserved d3 and d4; a
         // third extrusion allocated d5 and d6.
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let first = [
             reg.allocate("AlongDistance", "1"),
             reg.allocate("TaperAngle", "0"),
@@ -310,7 +329,7 @@ mod tests {
 
     #[test]
     fn values_evaluate_in_internal_units() {
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let len = reg.allocate("AlongDistance", "10 mm");
         let angle = reg.allocate("TaperAngle", "30 deg");
         let bare_len = reg.allocate("HoleDiameter", "2");
@@ -331,7 +350,7 @@ mod tests {
 
     #[test]
     fn editing_a_parameter_needs_no_roll_back_and_replaces_the_expression() {
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let id = reg.allocate("AlongDistance", "1");
         reg.get_mut(id).unwrap().set_expression("2.5");
         assert_eq!(reg.get(id).unwrap().expression(), "2.5");
@@ -340,7 +359,7 @@ mod tests {
 
     #[test]
     fn a_bad_expression_reports_code_6() {
-        let mut reg = ParameterRegistry::new();
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
         let id = reg.allocate("AlongDistance", "1 +*");
         let err = reg.get(id).unwrap().value(&ctx()).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::ExpressionError);

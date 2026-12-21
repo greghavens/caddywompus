@@ -13,15 +13,25 @@
 //! CopyPasteBody, CutPasteBody and FormFeature have none; Thread and Revolve are not in the
 //! stated list (see `FeatureClass::is_proxyable`).
 
-/// An assembly occurrence, addressed by this id.
+/// An assembly occurrence, addressed by this id. Occurrences carry the id of the
+/// component whose feature they proxy (finding 2: owner-qualified handles); the
+/// foundation models no assembly/document object yet, so the component is the only
+/// owner scope in reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct OccurrenceId(pub(crate) u32);
+pub struct OccurrenceId(pub(crate) crate::component::ComponentId, pub(crate) u32);
 
 impl OccurrenceId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
     pub const fn index(self) -> u32 {
+        self.1
+    }
+
+    /// The component whose feature this occurrence proxies.
+    #[inline]
+    #[must_use]
+    pub const fn component(self) -> crate::component::ComponentId {
         self.0
     }
 }
@@ -41,11 +51,12 @@ pub enum ProxyResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::ComponentId;
     use crate::{Component, FeatureClass};
 
     #[test]
     fn occurrence_ids_round_trip() {
-        let occ = OccurrenceId(42);
+        let occ = OccurrenceId(ComponentId::NULL, 42);
         assert_eq!(occ.index(), 42);
     }
 
@@ -59,8 +70,9 @@ mod tests {
         let id = c.add_feature(FeatureClass::Extrude);
         assert!(c.feature(id).unwrap().is_native());
         assert_eq!(c.feature(id).unwrap().assembly_context(), None);
-        // The proxy for occurrence 7 replaces the native state.
-        let occ = OccurrenceId(7);
+        // The proxy for occurrence 7 replaces the native state; the occurrence carries
+        // the component's id (finding 2: owner-qualified handles).
+        let occ = OccurrenceId(c.id(), 7);
         c.feature_mut(id).unwrap().occurrence = Some(occ);
         c.feature_mut(id).unwrap().native = false;
         let f = c.feature(id).unwrap();

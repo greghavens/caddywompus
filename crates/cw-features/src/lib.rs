@@ -34,7 +34,7 @@ pub mod rollback;
 
 pub use assembly::{OccurrenceId, ProxyResult};
 pub use collections::{CollectionKind, TypedCollection, copy_to};
-pub use component::{Component, TimelineNode};
+pub use component::{Component, ComponentId, TimelineNode};
 pub use error::{
     CallScope, FeatureError, FeatureErrorCode, LastErrorRecord, clear_last_error, get_last_error,
     log_error, log_error_at, record_feature_error,

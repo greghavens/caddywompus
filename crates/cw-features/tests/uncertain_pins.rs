@@ -278,10 +278,10 @@ fn to_entity_side_flag_mapping() {
                 .map(|(_, id)| *id)
         }
     }
-    let mut reg = ParameterRegistry::new();
+    let mut c = Component::new();
+    let mut reg = ParameterRegistry::new(c.id());
     let side1 = reg.allocate("Side1Offset", "1");
     let side2 = reg.allocate("Side2Offset", "2");
-    let mut c = Component::new();
     let f = c.add_feature(FeatureClass::Extrude);
     let e = c.add_extent(
         ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap(),

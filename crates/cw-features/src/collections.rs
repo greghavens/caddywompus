@@ -156,7 +156,13 @@ impl<'a> TypedCollection<'a> {
 /// `i < count()` **re-reading `count()` each pass**, because copying a feature may append
 /// to the target (linked features), which the loop must keep up with. `push` appends one
 /// live feature id to the target; it returns `false` when the target refused the append.
-pub fn copy_to<F>(count: F, mut push: impl FnMut(FeatureId) -> bool) -> usize
+/// The loop fabricates the source feature ids as `FeatureId(owner, i)` — `owner` is the
+/// source component whose arena the indices name (finding 2: handles are owner-qualified).
+pub fn copy_to<F>(
+    owner: crate::component::ComponentId,
+    count: F,
+    mut push: impl FnMut(FeatureId) -> bool,
+) -> usize
 where
     F: Fn() -> usize,
 {
@@ -167,7 +173,7 @@ where
         if i >= n {
             break;
         }
-        if !push(crate::feature::FeatureId(i as u32)) {
+        if !push(crate::feature::FeatureId(owner, i as u32)) {
             break;
         }
         i += 1;
@@ -179,6 +185,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::ComponentId;
 
     fn live(_: FeatureId) -> bool {
         true
@@ -189,7 +196,10 @@ mod tests {
 
     #[test]
     fn unsigned_comparison_sends_size_max_out_of_range() {
-        let slots = [Some(FeatureId(0)), Some(FeatureId(1))];
+        let slots = [
+            Some(FeatureId(ComponentId::NULL, 0)),
+            Some(FeatureId(ComponentId::NULL, 1)),
+        ];
         let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
         assert_eq!(coll.count(), 2);
         let err = coll.item(usize::MAX).unwrap_err();
@@ -202,7 +212,7 @@ mod tests {
 
     #[test]
     fn dead_slot_before_match_records_code_2() {
-        let slots = [None, Some(FeatureId(7))];
+        let slots = [None, Some(FeatureId(ComponentId::NULL, 7))];
         let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
         let err = coll.item_by_name("anything").unwrap_err();
         assert_eq!(
@@ -213,7 +223,7 @@ mod tests {
 
     #[test]
     fn empty_name_matches_nothing_without_error() {
-        let slots = [Some(FeatureId(0))];
+        let slots = [Some(FeatureId(ComponentId::NULL, 0))];
         let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
         assert_eq!(coll.item_by_name("").unwrap(), None);
     }
@@ -221,7 +231,7 @@ mod tests {
     #[test]
     fn combine_direct_item_returns_none_without_error() {
         // m-z §2: CombineFeatures.item in a direct design.
-        let slots = [Some(FeatureId(0))];
+        let slots = [Some(FeatureId(ComponentId::NULL, 0))];
         let coll = TypedCollection::new(CollectionKind::CombineDirect, &slots, live, name_of);
         assert_eq!(coll.item(0).unwrap(), None);
     }
@@ -233,6 +243,7 @@ mod tests {
         let pushed = Cell::new(0);
         let n = Cell::new(2);
         let copied = copy_to(
+            ComponentId::NULL,
             || n.get(),
             |_id| {
                 pushed.set(pushed.get() + 1);
