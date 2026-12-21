@@ -1139,3 +1139,40 @@ fn polyline_projection_and_strokes() {
     assert!(near3(out[1], p3(1.0, 0.0, 0.0)));
     assert!(near3(out[2], p3(1.0, 1.0, 0.0)));
 }
+
+/// Item 43.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ulp_span_crossing_reports_nothing() {
+    // Knots one ulp apart at 2^33: the parameter domain [a, a'] holds only two representable
+    // values, and the crossing of the image square sits at the unrepresentable midpoint, so
+    // Newton stalls on the clamped corners and nothing is reported (the geometric crossing
+    // exists). Fusion's treatment of degenerate parameter ranges is untested.
+    let a = 2.0f64.powi(33);
+    let ap = a.next_up();
+    let knots = [a, a, ap, ap];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    assert!(
+        line.intersect_with_surface(&Surface::Nurbs(surf))
+            .is_empty()
+    );
+}

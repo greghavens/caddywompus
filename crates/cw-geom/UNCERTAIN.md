@@ -260,6 +260,20 @@ ignored pending differential confirmation of that path.
     Fusion reports it. Where: `trace_section`. Tests: `trapped_section_component_is_found`
     (active), `point_contact_section_is_empty` (ignored pin).
 
+## NURBS surface line intersections
+
+43. **A knot span one ulp wide reports no crossing whose preimage is unrepresentable**: a
+    span `[a, a']` with `a' = a.next_up()` (e.g. `a = 2^33`, width `2^-19`, far above the
+    `1e-12`-relative split floor) contains only two representable parameter values. A line
+    crossing the image of such a surface at the unrepresentable midpoint of the span contours
+    the cell's edges and corners, but Newton stalls on the clamped representable corners with
+    a residual above tolerance, so nothing is reported although the geometric crossing exists
+    (knots `[a, a, a', a']` in both directions with unit-square control points: the image is
+    the unit square and a vertical line through `(0.5, 0.5)` crosses it, yet no hit is
+    reported). Fusion's treatment of degenerate parameter ranges is untested. Where:
+    `line_nurbs_surface`. Tests: `ulp_width_knot_span_terminates` (active, termination),
+    `ulp_span_crossing_reports_nothing` (ignored pin).
+
 ## Not yet provided
 
 - Intersections involving polylines: a line, a plane or any curve with a polyline gives no

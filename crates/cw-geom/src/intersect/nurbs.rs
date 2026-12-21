@@ -45,12 +45,23 @@ const SURFACE_MAX_LEAVES: usize = 100_000;
 /// Samples per parameter-domain boundary edge of the explicit boundary sweep.
 const SURFACE_EDGE_SAMPLES: usize = 256;
 
-/// A Newton root is reported only when the cross-product system is nonsingular there relative
-/// to the Jacobian's own scale: at a tangency (or a contained line) the two component gradients
-/// are parallel, so the determinant shrinks with the square of the Jacobian's entries. An
+/// A Newton root is rejected while the cross-product system is singular relative to the angles
+/// of its two component-gradient columns: the determinant is the product of the column norms
+/// times the sine of the angle between them, so dividing by both column norms leaves a
+/// scale-free sine. A raw determinant compared against the squared entries misjudges columns
+/// whose norm is set by a tight parameter knot (a derivative of 1e8 against an entry of 1) and
+/// rejects a transversal crossing; the sine is invariant to that scaling. A contained line
+/// keeps both columns parallel to the surface normal and is rejected here as before. An
 /// absolute floor alone lets the iteration stop at a double root a distance short of the
 /// tangency, whose perpendicular residual is already within tolerance, and report the contact.
 const SINGULAR_JACOBIAN_REL: f64 = 1e-6;
+
+/// Cosine of the angle between the line direction and the surface normal at a converged root
+/// below which the root is classified as a tangency and not reported: the iteration can stall
+/// at a double root a distance short of a tangency with the perpendicular residual already
+/// within tolerance (the measured stall cosine is ~1e-8), while a transversal crossing keeps a
+/// cosine of order one even when the parameter columns are badly scaled.
+const TANGENCY_COS_REL: f64 = 1e-6;
 
 /// The Bézier decomposition of `c` with each piece's knot span `[lo, hi]`, in the order
 /// [`NurbsCurve3::bezier_segments`] emits the polygons (which join the curve at its distinct
@@ -285,9 +296,10 @@ fn sign_of(x: f64) -> i32 {
 ///
 /// The system is the two cross-product components with the largest minor of `d` (at a root of
 /// both the third component vanishes too, the cross product being perpendicular to `d`). A
-/// singular Jacobian — a tangency, or a contained line — rejects the seed, judged relative to
-/// the Jacobian's own scale ([`SINGULAR_JACOBIAN_REL`]) so that a double root the iteration
-/// stops short of is rejected with it.
+/// singular Jacobian — a tangency, or a contained line — rejects the seed, judged by the sine
+/// of the angle between the component-gradient columns ([`SINGULAR_JACOBIAN_REL`]), which is
+/// invariant to parameter-column scaling; a double root the iteration stops short of is
+/// rejected by the tangency classification of the converged root ([`TANGENCY_COS_REL`]).
 fn newton_on_line(
     surface: &Surface,
     line: &LineRef,
@@ -305,8 +317,22 @@ fn newton_on_line(
         let (fa, fb) = (f[axes.0], f[axes.1]);
         let (j00, j01, j10, j11) = (fu[axes.0], fv[axes.0], fu[axes.1], fv[axes.1]);
         let det = j00 * j11 - j01 * j10;
-        let scale = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
-        if !det.is_finite() || det.abs() <= SINGULAR_JACOBIAN_REL * scale {
+        // Scale-invariant singularity measure: the sine of the angle between the two
+        // component-gradient columns. The two unit columns' squared entries sum to exactly 2,
+        // so the relative floor is twice SINGULAR_JACOBIAN_REL. Scaling the columns by the
+        // knot density leaves the 2x2 Newton step unchanged (J D^-1 solves the same system),
+        // so only the rejection changes.
+        let cu = (j00 * j00 + j10 * j10).sqrt();
+        let cv = (j01 * j01 + j11 * j11).sqrt();
+        let det_s = if cu > 0.0 && cv > 0.0 {
+            det / (cu * cv)
+        } else {
+            0.0
+        };
+        if !det_s.is_finite() || det_s.abs() <= 2.0 * SINGULAR_JACOBIAN_REL {
+            if std::env::var_os("NURBS_DEBUG").is_some() {
+                eprintln!("DBG newton reject singular det_s={det_s:?}");
+            }
             return None;
         }
         let step_u = (fb * j01 - fa * j11) / det;
@@ -329,10 +355,38 @@ fn newton_on_line(
     let dhat = d / d.length();
     let w = dd.point - o;
     let perp = w - dhat * w.dot(dhat);
-    if perp.length() <= TOL {
-        Some(dd.point)
+    if perp.length() > TOL {
+        if std::env::var_os("NURBS_DEBUG").is_some() {
+            eprintln!(
+                "DBG newton reject perp={:?} at ({:.17}, {:.17})",
+                perp.length(),
+                uv.x,
+                uv.y
+            );
+        }
+        return None;
+    }
+    // Tangency classification at the converged root: a double root the iteration stalls at
+    // keeps a perpendicular residual within tolerance, but there the direction lies in the
+    // tangent plane, so the cosine between the direction and the surface normal collapses; a
+    // transversal crossing keeps a cosine of order one.
+    let n = cross_comps(dd.du, dd.dv);
+    let nn2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    let cos = if nn2 > 0.0 {
+        (dhat.x * n[0] + dhat.y * n[1] + dhat.z * n[2]).abs() / nn2.sqrt()
     } else {
+        0.0
+    };
+    if cos <= TANGENCY_COS_REL {
+        if std::env::var_os("NURBS_DEBUG").is_some() {
+            eprintln!("DBG newton reject tangency cos={cos:?}");
+        }
         None
+    } else {
+        if std::env::var_os("NURBS_DEBUG").is_some() {
+            eprintln!("DBG newton ACCEPT at ({:.17}, {:.17})", uv.x, uv.y);
+        }
+        Some(dd.point)
     }
 }
 
@@ -417,7 +471,12 @@ fn contour_leaf(
     let mut corner = [[0.0; 2]; 4];
     for (k, &(u, v)) in uvs.iter().enumerate() {
         match residual_at(surface, line, axes, Point2::new(u, v)) {
-            Some(c) => corner[k] = c,
+            Some(c) => {
+                corner[k] = c;
+                if std::env::var_os("NURBS_DEBUG").is_some() {
+                    eprintln!("DBG corner {k} ({u:.17}, {v:.17}): [{:?}, {:?}]", c[0], c[1]);
+                }
+            }
             None => return,
         }
     }
@@ -547,17 +606,48 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
             leaves += 1;
             contour_leaf(surface, line, axes, [u0, u1, v0, v1], &mut seeds);
         } else {
-            let um = 0.5 * (u0 + u1);
-            let vm = 0.5 * (v0 + v1);
-            stack.push([u0, um, v0, vm]);
-            stack.push([um, u1, v0, vm]);
-            stack.push([u0, um, vm, v1]);
-            stack.push([um, u1, vm, v1]);
+            // Overflow-safe midpoints: the average of two finite endpoints cannot overflow.
+            // A midpoint that rounds onto an endpoint (two adjacent f64 values whose average
+            // is not representable, e.g. knots one ulp apart at 2^33) would otherwise
+            // reproduce the parent cell, and the last-pushed copy is popped again forever.
+            // Splitting only at strictly interior midpoints makes every split shrink the
+            // cell in at least one direction, so the split tree is finite and once the leaf
+            // cap is reached every pop contours without pushing.
+            let um = u0 + 0.5 * (u1 - u0);
+            let vm = v0 + 0.5 * (v1 - v0);
+            match (u0 < um && um < u1, v0 < vm && vm < v1) {
+                (true, true) => {
+                    stack.push([u0, um, v0, vm]);
+                    stack.push([um, u1, v0, vm]);
+                    stack.push([u0, um, vm, v1]);
+                    stack.push([um, u1, vm, v1]);
+                }
+                (true, false) => {
+                    stack.push([u0, um, v0, v1]);
+                    stack.push([um, u1, v0, v1]);
+                }
+                (false, true) => {
+                    stack.push([u0, u1, v0, vm]);
+                    stack.push([u0, u1, vm, v1]);
+                }
+                (false, false) => {
+                    // Neither midpoint is representable strictly inside the cell: it cannot
+                    // be split further at this precision, so treat it as a leaf.
+                    leaves += 1;
+                    contour_leaf(surface, line, axes, [u0, u1, v0, v1], &mut seeds);
+                }
+            }
         }
     }
 
     // Contour crossings seed the Newton iteration; converged points on the line are kept.
     let mut hits: Vec<(f64, Point3)> = Vec::new();
+    if std::env::var_os("NURBS_DEBUG").is_some() {
+        eprintln!("DBG seeds {} leaves {}", seeds.len(), leaves);
+        for uv in seeds.iter() {
+            eprintln!("DBG seed ({:.17}, {:.17})", uv.x, uv.y);
+        }
+    }
     for uv in seeds.iter() {
         if let Some(p) = newton_on_line(surface, line, axes, *uv, ur, vr) {
             let t = (p - o).dot(d) / d.length_squared();

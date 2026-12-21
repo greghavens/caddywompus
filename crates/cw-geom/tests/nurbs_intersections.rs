@@ -192,3 +192,114 @@ fn distant_origin_line_hit() {
         "{hits:?}"
     );
 }
+
+/// Fix-cycle round 2, N2: an anisotropic knot scale — the u span compressed to `[0, 1e-8]`
+/// while v keeps `[0, 1]` — makes one Jacobian column a derivative of `1e8` against an entry
+/// of `1`. The raw determinant then sits far below the squared-entry scale of the well-scaled
+/// column and the singularity guard rejected every seed of a transversal crossing. The
+/// scale-invariant guard (the sine of the angle between the component-gradient columns)
+/// accepts it: the unit square reparameterised this way still gives its interior hit.
+#[test]
+fn anisotropic_knot_scales_keep_transversal_hit() {
+    // Same control points as the unit patch; only the u knot span carries the reparameterisation.
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let ku = [0.0, 0.0, 1e-8, 1e-8];
+    let kv = [0.0, 0.0, 1.0, 1.0];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &ku,
+        &kv,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-12,
+        "{hits:?}"
+    );
+}
+
+/// Fix-cycle round 2, N1: a knot span one ulp wide at `2^33` (width `2^-19`, far above the
+/// `1e-12`-relative split floor) has a midpoint that rounds onto an endpoint, so the naive
+/// `0.5 * (u0 + u1)` split reproduced the parent cell and the stack grew until memory
+/// exhaustion. The strictly-interior midpoint split turns the cell into a leaf instead. The
+/// crossing of the image square exists geometrically, but its parameter preimage is the
+/// unrepresentable midpoint of `[a, a']`, so no hit is reportable (UNCERTAIN item 43); the
+/// regression signal is termination — a regressed split hangs this test instead.
+#[test]
+fn ulp_width_knot_span_terminates() {
+    let a = 2.0f64.powi(33);
+    let ap = a.next_up();
+    let knots = [a, a, ap, ap];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 0, "{hits:?}");
+}
+
+/// Fix-cycle round 2, N1 control: the same `2^33` knot magnitude with a representable span
+/// start (`[0, 0, a, a']`) keeps folding the unit square over two spans and reports its
+/// interior hit through the leaf cap; the midpoint fix must not change that.
+#[test]
+fn folded_unit_square_over_ulp_span_reports_hit() {
+    let a = 2.0f64.powi(33);
+    let ap = a.next_up();
+    let knots = [0.0, 0.0, a, ap];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    let hits = line.intersect_with_surface(&Surface::Nurbs(surf));
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(
+        hits.as_slice()[0].distance_to(p3(0.5, 0.5, 0.0)) < 1e-9,
+        "{hits:?}"
+    );
+}
