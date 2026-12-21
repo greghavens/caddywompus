@@ -13,7 +13,7 @@
 //! and follows no visible rule, so [`member_order`] keeps the caller's order there.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
 use crate::error::{Result, ZipError};
@@ -65,12 +65,32 @@ fn first_component(name: &str) -> &str {
 /// The order in which Fusion writes the members called `names`: a permutation of
 /// `0..names.len()`, giving for each output position the index of the member to write there.
 ///
-/// Members are sorted by [`MemberClass`]; inside a class by sub-asset (sub-assets ranked by the
-/// first appearance of their folder name in `names`) or, for top-level files, by
-/// [`TOP_LEVEL_FILE_ORDER`]; members that tie keep their order in `names`.
+/// Members are sorted by [`MemberClass`]; inside a class by sub-asset or, for top-level files,
+/// by [`TOP_LEVEL_FILE_ORDER`]; members that tie keep their order in `names`. Sub-assets are
+/// ranked by the order of their folder entries (`Name/`) in `names`; sub-assets without a folder
+/// entry (never the case in Fusion archives) follow, by name. Applying the order twice changes
+/// nothing.
 #[must_use]
 pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
-    let mut sub_assets: Vec<&str> = Vec::new();
+    let mut ranks: HashMap<&str, usize> = HashMap::new();
+    for name in names {
+        let name = name.as_ref();
+        if classify(name) == MemberClass::SubAssetFolder {
+            let next = ranks.len();
+            ranks.entry(first_component(name)).or_insert(next);
+        }
+    }
+    let unfoldered: BTreeSet<&str> = names
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|name| classify(name) != MemberClass::TopLevelFile)
+        .map(first_component)
+        .filter(|sub_asset| !ranks.contains_key(sub_asset))
+        .collect();
+    for sub_asset in unfoldered {
+        let next = ranks.len();
+        ranks.insert(sub_asset, next);
+    }
     let keys: Vec<(MemberClass, usize)> = names
         .iter()
         .map(|name| {
@@ -82,14 +102,7 @@ pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
                     .position(|&n| n == name)
                     .unwrap_or(TOP_LEVEL_FILE_ORDER.len())
             } else {
-                let sub_asset = first_component(name);
-                match sub_assets.iter().position(|&s| s == sub_asset) {
-                    Some(rank) => rank,
-                    None => {
-                        sub_assets.push(sub_asset);
-                        sub_assets.len() - 1
-                    }
-                }
+                ranks[first_component(name)]
             };
             (class, rank)
         })
