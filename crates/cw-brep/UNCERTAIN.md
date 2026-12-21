@@ -229,6 +229,31 @@ Section references are to the B-Rep construction feature map (§ numbers).
     the exception codes and texts. Isolated in `file_io`; tests in
     `file_io::tests`.
 
+## Imprint (§8 `imprintOverlapBodies`)
+
+29. **`imprintOverlapBodies` pairing, tolerance and operand classes.** §8
+    records the four out arrays as parallel (index `i` of one array overlaps
+    index `i` of the other) but not the pairing rule, the face reported per
+    pair, or how `tolerance` applies. The M1 planar engine enumerates pairs in
+    operand face-index order (body one's faces major, body two's minor); a
+    transverse pair needs the planes' crossing line to span both polygons with
+    a common span past the coincidence tolerance and the span midpoint inside
+    at least one polygon (grazing contacts excluded); coplanar pairs are
+    reported only with `imprintCoincidentEdges`. Each pair reports one cell per
+    side — the first split cell whose centroid lies strictly inside the other
+    operand, with the flag the first cell with a vertex on the other operand's
+    boundary, else the face's first cell. `tolerance` replaces the kernel point
+    tolerance (`1e-10`) as the coincidence threshold for a positive finite
+    value; zero, negative and non-finite values select the default. The edge
+    arrays report every pair of result edges with coincident segments —
+    ungated by `imprintCoincidentEdges` — and a face-less operand gives a copy
+    with empty arrays. Open: the pair order and the reported-cell choice
+    against Fusion, the non-zero-tolerance semantics, and the
+    touching/zero-volume and non-solid-operand cases. Compare: differential
+    confirmation of the arrays' contents on the aligned-box probes. Pinned in
+    `tests/uncertain.rs` (`imprint_pairing_and_tolerance_conventions`);
+    settled behaviour in `manager::tests`.
+
 ## Conventions (§2)
 
 20. **Undo-label counts (§2.3).** The temporary-manager operations run outside any document: no

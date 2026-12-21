@@ -600,3 +600,129 @@ fn outline_tolerance_passthrough() {
         assert_eq!(outline.edges().len(), 1);
     }
 }
+
+/// `imprintOverlapBodies` pairing, tolerance and operand classes (UNCERTAIN
+/// item 29): §8 records the four out arrays as parallel but not the pairing
+/// rule, the reported face per pair, or how `tolerance` applies. The crate's
+/// current choices, pinned here: pairs are enumerated in operand face-index
+/// order (body one's faces major, body two's minor) and the arrays are
+/// deterministic across runs; each pair reports one cell per side (the first
+/// split cell strictly inside the other operand, with
+/// `imprintCoincidentEdges` the first cell with a vertex on the other
+/// operand's boundary, else the face's first cell). The tolerance replaces the
+/// kernel point tolerance as the coincidence threshold: a 1e-6 gap between the
+/// facing coplanar faces pairs at tolerance 1e-3 (and its facing edges then
+/// coincide) but not at the default 0.0; a negative or NaN tolerance falls
+/// back to the default. Touching bodies report no face pairs with the flag
+/// off but the shared square's four coincident edges; with the flag on the
+/// shared square plus the four edge-touching side-face pairs report (five
+/// pairs) and nothing splits. A face-less operand gives a copy with empty
+/// arrays. Compare against Fusion: the pair order, the reported-cell choice,
+/// the tolerance semantics and the touching/non-solid cases.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn imprint_pairing_and_tolerance_conventions() {
+    use cw_brep::ImprintOutput;
+    use cw_geom::{Curve3D, Line3D};
+    let mgr = TemporaryBRepManager::get();
+    let box_at = |center: Point3| {
+        mgr.create_box(
+            &OrientedBoundingBox3D::create(center, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0)
+                .expect("valid oriented box"),
+        )
+        .expect("the box builds")
+    };
+
+    // Deterministic, parallel pairing on a volume overlap (A spans x ∈ [-1, 1],
+    // B spans x ∈ [0, 2]).
+    let a = box_at(Point3::ORIGIN);
+    let b = box_at(Point3::new(1.0, 0.0, 0.0));
+    let first: ImprintOutput = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
+        .expect("the imprint builds");
+    let second = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
+        .expect("the imprint builds again");
+    assert!(!first.overlapping_faces_one.is_empty());
+    assert_eq!(
+        first.overlapping_faces_one.len(),
+        first.overlapping_faces_two.len()
+    );
+    // The crate's order: the same operand faces pair in the same order across
+    // runs, and the reported cells are the same faces.
+    assert_eq!(first.overlapping_faces_one, second.overlapping_faces_one);
+    assert_eq!(first.overlapping_faces_two, second.overlapping_faces_two);
+
+    // The tolerance is the coincidence threshold: B sits 1e-6 away from A's
+    // +X face (B spans x ∈ [1 + 1e-6, 3 + 1e-6]), so the facing coplanar
+    // faces are coplanar only within a tolerance.
+    let near = box_at(Point3::new(2.0 + 1e-6, 0.0, 0.0));
+    let at_default = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&near), true, 0.0)
+        .expect("the default tolerance builds");
+    assert!(at_default.overlapping_faces_one.is_empty());
+    assert!(at_default.overlapping_edges_one.is_empty());
+    let within_tol = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&near), true, 1e-3)
+        .expect("the 1e-3 tolerance builds");
+    assert_eq!(within_tol.overlapping_faces_one.len(), 1);
+    assert_eq!(within_tol.overlapping_faces_two.len(), 1);
+    // The facing square's four edges now coincide within 1e-6 ≤ 1e-3.
+    assert_eq!(within_tol.overlapping_edges_one.len(), 4);
+    assert_eq!(
+        within_tol.overlapping_edges_one.len(),
+        within_tol.overlapping_edges_two.len()
+    );
+    // The flag still gates the coplanar pair: off, the gap is irrelevant.
+    let flag_off = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&near), false, 1e-3)
+        .expect("the flag-off imprint builds");
+    assert!(flag_off.overlapping_faces_one.is_empty());
+    // A negative or non-finite tolerance falls back to the kernel default.
+    let negative = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&near), true, -1.0)
+        .expect("the negative tolerance builds");
+    assert!(negative.overlapping_faces_one.is_empty());
+    let nan_tol = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&near), true, f64::NAN)
+        .expect("the NaN tolerance builds");
+    assert!(nan_tol.overlapping_faces_one.is_empty());
+
+    // Touching bodies (B spans x ∈ [1, 3]): no volume overlap. The flag off,
+    // the grazing transverse pairs are excluded and only the shared square's
+    // four edges coincide; the flag on, the shared square pairs with its two
+    // coincident faces and the four side-face pairs share one edge each.
+    let touching = box_at(Point3::new(2.0, 0.0, 0.0));
+    let off = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&touching), false, 0.0)
+        .expect("the flag-off imprint builds");
+    assert!(off.overlapping_faces_one.is_empty());
+    assert_eq!(off.overlapping_edges_one.len(), 4);
+    let on = mgr
+        .imprint_overlap_bodies(Some(&a), Some(&touching), true, 0.0)
+        .expect("the flag-on imprint builds");
+    assert_eq!(on.overlapping_faces_one.len(), 5);
+    assert_eq!(on.overlapping_faces_two.len(), 5);
+    // Nothing splits: the coplanar cuts are the faces' own boundary edges.
+    assert_eq!(on.body_one.faces().len(), 6);
+    assert_eq!(on.body_two.faces().len(), 6);
+
+    // A face-less operand: a copy with empty arrays (the crate's choice for
+    // the non-solid operand class).
+    let wire = mgr
+        .create_wire_from_curves(
+            &[Curve3D::Line(
+                Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+                    .expect("a valid segment"),
+            )],
+            false,
+        )
+        .expect("the wire builds");
+    let out = mgr
+        .imprint_overlap_bodies(Some(&wire.0), Some(&a), false, 0.0)
+        .expect("the face-less operand imprints");
+    assert!(out.overlapping_faces_one.is_empty() && out.overlapping_faces_two.is_empty());
+    assert!(out.overlapping_edges_one.is_empty() && out.overlapping_edges_two.is_empty());
+    assert!(out.body_one.faces().is_empty());
+    assert_eq!(out.body_two.faces().len(), 6);
+}

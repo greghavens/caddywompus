@@ -2914,4 +2914,204 @@ mod tests {
         );
         assert!(err.message().contains("straight"), "got: {}", err.message());
     }
+
+    /// A box of the given dimensions centred at `center` (the same convention
+    /// as `obb_box`, which is this with the origin as centre).
+    fn obb_box_at(center: Point3, length: f64, width: f64, height: f64) -> OrientedBoundingBox3D {
+        OrientedBoundingBox3D::create(center, Vector3::X, Vector3::Y, length, width, height)
+            .expect("valid oriented box")
+    }
+
+    #[test]
+    fn imprint_overlap_bodies_rejects_null_bodies() {
+        let mgr = TemporaryBRepManager::get();
+        let obb = obb_box(2.0, 2.0, 2.0);
+        let box_body = mgr.create_box(&obb).expect("the box builds");
+        let err = mgr
+            .imprint_overlap_bodies(None, Some(&box_body), false, 0.0)
+            .expect_err("a null first body fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `bodyOne`");
+        let err = mgr
+            .imprint_overlap_bodies(Some(&box_body), None, false, 0.0)
+            .expect_err("a null second body fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "a validation failure for `bodyTwo`");
+    }
+
+    #[test]
+    fn imprint_overlap_bodies_splits_overlapping_boxes() {
+        let mgr = TemporaryBRepManager::get();
+        // Two unit-half boxes with a volume overlap: A spans x ∈ [-1, 1],
+        // B spans x ∈ [0, 2] (both 2×2×2, y and z ∈ [-1, 1]).
+        let a = mgr
+            .create_box(&obb_box_at(Point3::ORIGIN, 2.0, 2.0, 2.0))
+            .expect("the first box builds");
+        let b = mgr
+            .create_box(&obb_box_at(Point3::new(1.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+            .expect("the second box builds");
+
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
+            .expect("the imprint builds");
+
+        // The face arrays are parallel and non-empty: A's +X face lies
+        // inside B and crosses B's four side faces, and B's -X face lies
+        // inside A and crosses A's four side faces.
+        assert_eq!(
+            out.overlapping_faces_one.len(),
+            out.overlapping_faces_two.len()
+        );
+        assert!(!out.overlapping_faces_one.is_empty());
+        // Every reported face resolves in its result body.
+        for id in &out.overlapping_faces_one {
+            assert!(
+                out.body_one.face(*id).is_some(),
+                "the reported face {id:?} resolves"
+            );
+        }
+        for id in &out.overlapping_faces_two {
+            assert!(
+                out.body_two.face(*id).is_some(),
+                "the reported face {id:?} resolves"
+            );
+        }
+        // The split faces grew: A's ±Y and ±Z faces are cut by B's -X face
+        // and B's ±Y and ±Z faces are cut by A's +X face, so each result
+        // has more than the input's six faces.
+        assert!(out.body_one.faces().len() > 6);
+        assert!(out.body_two.faces().len() > 6);
+        // The shells carry over: one closed solid shell per body.
+        assert_eq!(out.body_one.shells().len(), 1);
+        assert!(
+            out.body_one
+                .shell(out.body_one.shells()[0])
+                .expect("shell")
+                .closed
+        );
+        assert_eq!(out.body_two.shells().len(), 1);
+        // The inputs are never modified.
+        assert_eq!(a.faces().len(), 6);
+        assert_eq!(b.faces().len(), 6);
+        // The edge arrays are parallel: the four cut edges B's side faces
+        // gained coincide with A's +X face's boundary edges.
+        assert_eq!(
+            out.overlapping_edges_one.len(),
+            out.overlapping_edges_two.len()
+        );
+        assert!(!out.overlapping_edges_one.is_empty());
+        for id in &out.overlapping_edges_one {
+            assert!(out.body_one.edge(*id).is_some());
+        }
+        for id in &out.overlapping_edges_two {
+            assert!(out.body_two.edge(*id).is_some());
+        }
+    }
+
+    #[test]
+    fn imprint_overlap_bodies_shared_face_coincident_flag() {
+        let mgr = TemporaryBRepManager::get();
+        // Two boxes sharing one face: A spans x ∈ [-1, 1], B spans x ∈ [1, 3]
+        // (both 2×2×2). They touch on the square x = 1 but share no volume.
+        let a = mgr
+            .create_box(&obb_box_at(Point3::ORIGIN, 2.0, 2.0, 2.0))
+            .expect("the first box builds");
+        let b = mgr
+            .create_box(&obb_box_at(Point3::new(2.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+            .expect("the second box builds");
+
+        // Without the coincident-edge imprint the touching faces are not
+        // overlaps: no face pairs, and no splits. The coincident edges of
+        // the shared square are still reported — the edge arrays hold the
+        // shared square's four edges, parallel.
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), false, 0.0)
+            .expect("the imprint builds");
+        assert!(out.overlapping_faces_one.is_empty());
+        assert!(out.overlapping_faces_two.is_empty());
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+        assert_eq!(
+            out.overlapping_edges_one.len(),
+            out.overlapping_edges_two.len()
+        );
+        assert_eq!(out.body_one.faces().len(), 6);
+        assert_eq!(out.body_two.faces().len(), 6);
+
+        // With the coincident-edge imprint the shared square is an
+        // overlapping pair (the two coincident faces), and the touching
+        // side faces pair up along their shared edges. Nothing splits —
+        // there is no area overlap.
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), true, 0.0)
+            .expect("the imprint builds");
+        assert!(!out.overlapping_faces_one.is_empty());
+        assert_eq!(
+            out.overlapping_faces_one.len(),
+            out.overlapping_faces_two.len()
+        );
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+        assert_eq!(out.body_one.faces().len(), 6);
+        assert_eq!(out.body_two.faces().len(), 6);
+    }
+
+    #[test]
+    fn imprint_overlap_bodies_accepts_a_positive_tolerance() {
+        let mgr = TemporaryBRepManager::get();
+        let a = mgr
+            .create_box(&obb_box_at(Point3::ORIGIN, 2.0, 2.0, 2.0))
+            .expect("the first box builds");
+        let b = mgr
+            .create_box(&obb_box_at(Point3::new(2.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+            .expect("the second box builds");
+        // A positive finite tolerance replaces the kernel point tolerance;
+        // the shared-face case still reports the four coincident edges.
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), true, 1e-6)
+            .expect("the imprint builds");
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+        // The default 0.0 selects the kernel point tolerance (same result).
+        let out = mgr
+            .imprint_overlap_bodies(Some(&a), Some(&b), true, 0.0)
+            .expect("the imprint builds");
+        assert_eq!(out.overlapping_edges_one.len(), 4);
+    }
+
+    /// The M1 engine refuses the operand classes it cannot represent — the
+    /// same classes `booleanOperation` refuses, through the shared operand
+    /// extraction: a non-planar operand face (here the ruled sheet's bilinear
+    /// NURBS face) is a code-2 internal error.
+    #[test]
+    fn imprint_overlap_bodies_rejects_non_planar_operand() {
+        let mgr = TemporaryBRepManager::get();
+        let line = |from: Point3, to: Point3| -> Curve3D {
+            Curve3D::Line(Line3D::create(from, to).expect("a valid segment"))
+        };
+        let section_one = mgr
+            .create_wire_from_curves(&[line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))], false)
+            .expect("the first section builds");
+        let section_two = mgr
+            .create_wire_from_curves(
+                &[line(Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0))],
+                false,
+            )
+            .expect("the second section builds");
+        let sheet = mgr
+            .create_ruled_surface(&section_one.0, &section_two.0)
+            .expect("the ruled surface builds");
+        let box_body = mgr
+            .create_box(&obb_box(2.0, 2.0, 2.0))
+            .expect("the box builds");
+        let err = mgr
+            .imprint_overlap_bodies(Some(&sheet), Some(&box_body), false, 0.0)
+            .expect_err("the NURBS face is not planar");
+        assert_eq!(
+            err.code(),
+            crate::error::GenericErrorCode::InternalValidationError
+        );
+        assert!(
+            err.message().contains("not planar"),
+            "got: {}",
+            err.message()
+        );
+    }
 }

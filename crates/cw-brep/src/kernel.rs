@@ -2117,7 +2117,7 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
         if !closed[ci] {
             continue;
         }
-        let Some(rep) = shell_boundary_rep(&comp_faces[ci], &kept) else {
+        let Some(rep) = shell_boundary_rep(&comp_faces[ci], kept) else {
             continue;
         };
         for cj in 0..comp_faces.len() {
@@ -2993,7 +2993,7 @@ fn line_polygon_interval(face: &OperandFace, o: Point3, d: Vector3) -> Option<(f
             }
             let t = ((ax - ox) * (by - ay) - (ay - oy) * (bx - ax)) / cross;
             let s = ((ax - ox) * dy - (ay - oy) * dx) / cross;
-            if s >= 0.0 && s <= 1.0 {
+            if (0.0..=1.0).contains(&s) {
                 ts.push(t);
             }
         }
@@ -3033,8 +3033,7 @@ fn overlap_pairs(
                 if !imprint_coincident_edges || f.plane.distance_to(g.origin) > ptol {
                     continue;
                 }
-                let g_poly: Vec<(f64, f64)> =
-                    g.loops[0].poly.iter().map(|&p| f.to2d(p)).collect();
+                let g_poly: Vec<(f64, f64)> = g.loops[0].poly.iter().map(|&p| f.to2d(p)).collect();
                 if !polygons_intersect_2d(&f.loops[0].pts, &g_poly) {
                     continue;
                 }
@@ -3055,9 +3054,10 @@ fn overlap_pairs(
             let o = line.origin();
             // The pair overlaps when the line crosses both polygons inside
             // them: the two crossing intervals have a common span.
-            let (Some(iv_f), Some(iv_g)) =
-                (line_polygon_interval(f, o, d), line_polygon_interval(g, o, d))
-            else {
+            let (Some(iv_f), Some(iv_g)) = (
+                line_polygon_interval(f, o, d),
+                line_polygon_interval(g, o, d),
+            ) else {
                 continue;
             };
             let lo = iv_f.0.max(iv_g.0);
@@ -3132,7 +3132,9 @@ fn imprint_face(
         });
     }
     if kept.is_empty() {
-        return Err(BRepError::internal("imprint engine: face produced no cells"));
+        return Err(BRepError::internal(
+            "imprint engine: face produced no cells",
+        ));
     }
     Ok(kept)
 }
@@ -3159,7 +3161,7 @@ fn choice_of(
             let first = loop_[0];
             let mut acc = Vector3::new(0.0, 0.0, 0.0);
             for &p in loop_ {
-                acc = acc + (p - first);
+                acc += p - first;
             }
             let rep = first + acc * (1.0 / n as f64);
             // A representative on a face of the other operand has undefined
@@ -3181,6 +3183,10 @@ fn choice_of(
     }
     Ok(0)
 }
+
+/// The (edge, forward) segments of one split cell's boundary loops: per cell,
+/// per loop, the segments the loops trace on the merged edge set.
+type CellSegments = Vec<Vec<(EdgeId, bool)>>;
 
 /// The result topology of one imprinted body: the input's lumps and shells
 /// (same order, same closed flags), every input face replaced by its split
@@ -3211,9 +3217,9 @@ fn imprint_body(
     // become one edge with two co-edges (the boolean rebuild's pass).
     let mut edge_map: HashMap<(u32, u32), EdgeId> = HashMap::new();
     // Per input face, per split cell, per loop: the (edge, forward) segments.
-    let mut face_segs: Vec<Vec<Vec<Vec<(EdgeId, bool)>>>> = Vec::with_capacity(split.len());
+    let mut face_segs: Vec<Vec<CellSegments>> = Vec::with_capacity(split.len());
     for cells in split {
-        let mut face_cells: Vec<Vec<Vec<(EdgeId, bool)>>> = Vec::with_capacity(cells.len());
+        let mut face_cells: Vec<CellSegments> = Vec::with_capacity(cells.len());
         for cell in cells {
             let mut cell_loops: Vec<Vec<(EdgeId, bool)>> = Vec::with_capacity(cell.loops.len());
             for loop_ in &cell.loops {
@@ -3236,11 +3242,9 @@ fn imprint_body(
                         None => {
                             let pa = topo.parts().vertices[va.index() as usize].point;
                             let pb = topo.parts().vertices[vb.index() as usize].point;
-                            let curve = Curve3D::Line(
-                                Line3D::create(pa, pb).map_err(|_| {
-                                    BRepError::internal("imprint engine: zero-length edge")
-                                })?,
-                            );
+                            let curve = Curve3D::Line(Line3D::create(pa, pb).map_err(|_| {
+                                BRepError::internal("imprint engine: zero-length edge")
+                            })?);
                             let edge = topo
                                 .add_edge(curve, va, vb)
                                 .map_err(|_| BRepError::internal("imprint engine: add_edge"))?;
@@ -3321,6 +3325,18 @@ fn coincident_edges(
     (one, two)
 }
 
+/// The kernel result of `imprintOverlapBodies`: the two result bodies and the
+/// four parallel entity arrays (the faces of each body, then the coincident
+/// edges of each body).
+type ImprintResult = (
+    BRepBody,
+    BRepBody,
+    Vec<FaceId>,
+    Vec<FaceId>,
+    Vec<EdgeId>,
+    Vec<EdgeId>,
+);
+
 /// §8 `imprintOverlapBodies(bodyOne, bodyTwo, imprintCoincidentEdges, out
 /// resultBodyOne, out resultBodyTwo, out bodyOneOverlappingFaces, out
 /// bodyTwoOverlappingFaces, out bodyOneOverlappingEdges, out
@@ -3347,7 +3363,7 @@ pub fn imprint_overlap_bodies(
     body_two: &BRepBody,
     imprint_coincident_edges: bool,
     tolerance: f64,
-) -> Result<(BRepBody, BRepBody, Vec<FaceId>, Vec<FaceId>, Vec<EdgeId>, Vec<EdgeId>), BRepError> {
+) -> Result<ImprintResult, BRepError> {
     let ptol = if tolerance.is_finite() && tolerance > 0.0 {
         tolerance
     } else {
@@ -3397,9 +3413,19 @@ pub fn imprint_overlap_bodies(
     let mut faces_one: Vec<FaceId> = Vec::with_capacity(pairs.len());
     let mut faces_two: Vec<FaceId> = Vec::with_capacity(pairs.len());
     for pair in &pairs {
-        let ci = choice_of(&split_one[pair.one], &y.faces, imprint_coincident_edges, ptol)?;
+        let ci = choice_of(
+            &split_one[pair.one],
+            &y.faces,
+            imprint_coincident_edges,
+            ptol,
+        )?;
         faces_one.push(face_ids_one[pair.one][ci]);
-        let cj = choice_of(&split_two[pair.two], &x.faces, imprint_coincident_edges, ptol)?;
+        let cj = choice_of(
+            &split_two[pair.two],
+            &x.faces,
+            imprint_coincident_edges,
+            ptol,
+        )?;
         faces_two.push(face_ids_two[pair.two][cj]);
     }
 
@@ -3412,12 +3438,7 @@ pub fn imprint_overlap_bodies(
     let extent_two = two.bounding_box();
     let result_two = BRepBody::from_topology(topo_two, extent_two);
     Ok((
-        result_one,
-        result_two,
-        faces_one,
-        faces_two,
-        edges_one,
-        edges_two,
+        result_one, result_two, faces_one, faces_two, edges_one, edges_two,
     ))
 }
 
@@ -4072,27 +4093,18 @@ mod tests {
     #[test]
     fn imprint_wire_body_passes_through_unchanged() {
         let wire_curve = Curve3D::Line(
-            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
-                .expect("a valid segment"),
+            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).expect("a valid segment"),
         );
         let wire = build_wire_from_curves(&[wire_curve], false).expect("the wire builds");
         let box_body = build_box(
-            &OrientedBoundingBox3::new(
-                Point3::ORIGIN,
-                Vector3::X,
-                Vector3::Y,
-                2.0,
-                2.0,
-                2.0,
-            )
-            .expect("valid box"),
+            &OrientedBoundingBox3::new(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0)
+                .expect("valid box"),
         )
         .expect("the box builds");
         let wire_edges_before = wire.edges().len();
 
         let (one, two, faces_one, faces_two, edges_one, edges_two) =
-            imprint_overlap_bodies(&wire, &box_body, false, 0.0)
-                .expect("the imprint builds");
+            imprint_overlap_bodies(&wire, &box_body, false, 0.0).expect("the imprint builds");
 
         // The wire keeps its geometry; the box keeps its six faces.
         assert_eq!(one.edges().len(), wire_edges_before);
