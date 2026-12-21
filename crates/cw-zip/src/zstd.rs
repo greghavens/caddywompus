@@ -44,6 +44,14 @@ pub fn zstd_version() -> &'static str {
     zstd::zstd_safe::version_string()
 }
 
+/// Size of the initial output reservation for whole-member decompression.
+///
+/// `expected_len` comes from an untrusted header and the expansion bound is 32768:1 of
+/// the input, so reserving the bound up front would let a forged size drive a huge
+/// allocation; the buffer grows geometrically instead. Keep this small (the tests bound
+/// the reservation below 4 KiB).
+pub(crate) const INITIAL_RESERVE: usize = 1024;
+
 /// Upper bound of the size `len` bytes of zstd data can expand to.
 ///
 /// The densest zstd blocks are run-length blocks: a four-byte block header and repeat content
@@ -235,8 +243,10 @@ impl ZstdInflater {
     /// end exactly at the end of `input`, and append the result to `out`. On error `out` is left
     /// as it was.
     ///
-    /// `expected_len` may come from an untrusted header: at most [`zstd_inflate_bound`] of the
-    /// input's length is reserved up front, and the output never grows past `expected_len + 1`.
+    /// `expected_len` may come from an untrusted header: the output buffer starts with a
+    /// small reservation and grows geometrically as the stream produces, so a forged size
+    /// reserves nothing large, and the produced length is checked against `expected_len`
+    /// after every decode step, with `out` restored on mismatch.
     ///
     /// # Errors
     ///
@@ -266,12 +276,10 @@ impl ZstdInflater {
         self.dctx
             .init()
             .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
-        // One spare byte so that a stream longer than recorded is detected, not truncated.
-        out.reserve(
-            expected_len
-                .min(zstd_inflate_bound(input.len()))
-                .saturating_add(1),
-        );
+        // Start from a small reservation and let the loop below grow geometrically: a
+        // forged `expected_len` must not drive a large allocation before the data it
+        // describes has even been read.
+        out.reserve(INITIAL_RESERVE);
         let mut inp = InBuffer::around(input);
         loop {
             let (before_in, before_out) = (inp.pos, out.len());

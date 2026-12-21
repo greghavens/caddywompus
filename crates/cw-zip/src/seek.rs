@@ -4,11 +4,10 @@ use std::collections::HashMap;
 use std::io::{BufReader, Read, Seek, SeekFrom, Take};
 use std::sync::OnceLock;
 
-use crate::deflate::inflate_bound;
 use crate::error::{Result, ZipError};
 use crate::format::{END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method};
 use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
-use crate::zstd::zstd_inflate_bound;
+use crate::zstd::INITIAL_RESERVE;
 
 /// A ZIP archive read from a seekable source. Opening reads the tail and the central directory
 /// only; each member is streamed from the source when it is read.
@@ -156,17 +155,19 @@ impl<R: Read + Seek> SeekArchive<R> {
     ///
     /// If `index >= self.len()`.
     pub fn read_into(&mut self, index: usize, out: &mut Vec<u8>) -> Result<()> {
-        // The recorded size is untrusted: reserve no more than the stored data can produce.
+        // The recorded size is untrusted. For a Stored member the stored data bounds the
+        // output, so reserve at most that. The compressed methods expand by up to 32768:1
+        // (zstd) or 1032:1 (deflate) of the stored size, so reserving their bound up front
+        // would let a forged size drive a huge allocation; start small instead and let
+        // `read_to_end` grow geometrically.
         let entry = self.entry(index);
         let stored = usize::try_from(entry.compressed_size()).unwrap_or(usize::MAX);
-        let bound = match entry.method() {
-            Some(Method::Stored) => stored,
-            Some(Method::Zstd) => zstd_inflate_bound(stored),
-            _ => inflate_bound(stored),
+        let reserve = match entry.method() {
+            Some(Method::Stored) => usize::try_from(entry.size())
+                .unwrap_or(usize::MAX)
+                .min(stored),
+            _ => INITIAL_RESERVE,
         };
-        let reserve = usize::try_from(entry.size())
-            .unwrap_or(usize::MAX)
-            .min(bound);
         let mut reader = self.reader(index)?;
         out.reserve(reserve);
         let start = out.len();
