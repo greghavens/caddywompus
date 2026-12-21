@@ -898,7 +898,7 @@ impl NurbsSurface {
         };
         let m = first.knots.len();
         if (first.degree..first.cps.len())
-            .any(|s| old[s] < old[s + 1] && !(first.knots[m - 2 - s] < first.knots[m - 1 - s]))
+            .any(|s| old[s] < old[s + 1] && first.knots[m - 1 - s] <= first.knots[m - 2 - s])
         {
             return invalid("knots");
         }

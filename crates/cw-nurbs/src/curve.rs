@@ -569,7 +569,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         // after mirroring, which the validity check alone cannot see.
         let m = knots.len();
         if (self.degree..self.points.len())
-            .any(|s| self.knots[s] < self.knots[s + 1] && !(knots[m - 2 - s] < knots[m - 1 - s]))
+            .any(|s| self.knots[s] < self.knots[s + 1] && knots[m - 1 - s] <= knots[m - 2 - s])
         {
             return invalid("knots");
         }
