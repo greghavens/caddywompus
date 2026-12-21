@@ -32,6 +32,11 @@ own files on their own PC**.
 - **Rust, for performance.** Compatibility constrains outputs, not algorithms: caddywompus may
   use different and faster algorithms, data structures and parallelism wherever the outputs
   still match.
+- **GPU acceleration when available.** Linear algebra and vector computation runs on CUDA
+  (NVIDIA) or MLX when the hardware is present, and on the CPU (SIMD) otherwise. All
+  computation goes through one compute layer that picks the backend at run time; the CPU path is
+  always available and is the reference implementation. GPU paths must produce results that
+  pass the same compatibility rules as the CPU path.
 - **Assembler where it is the only way** to reach the performance a component needs (for
   example SIMD hot loops in the geometry kernel, meshers, toolpath or solver inner loops). It
   sits behind a safe Rust interface, keeps a portable reference path for testing, and is
