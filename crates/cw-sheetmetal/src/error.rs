@@ -123,6 +123,12 @@ pub mod failure {
     pub const FLATPATTERN_ERROR: &str = "FLATPATTERN_ERROR";
     /// Flat pattern: the unfolded result interferes with itself (§16.4).
     pub const FLATPATTERN_COLLISION: &str = "FLATPATTERN_COLLISION";
+    /// Flat pattern: an alignment edge reference was lost (§16.4).
+    pub const FLATPATTERN_ALIGNMENT_LOST_EDGE_REF: &str = "FLATPATTERN_ALIGNMENT_LOST_EDGE_REF";
+    /// Flat pattern: no alignment face (§16.4).
+    pub const FLATPATTERN_FEATURE_NO_ALIGN_FACE: &str = "FLATPATTERN_FEATURE_NO_ALIGN_FACE";
+    /// Flat pattern: a cached alignment face was used (warning, §16.4).
+    pub const FLATPATTERN_USING_CACHE_ALIGN_FACE: &str = "FLATPATTERN_USING_CACHE_ALIGN_FACE";
     /// Cosmetic bend: the reference line is outside the flat pattern (§14.4).
     pub const COSMETIC_BEND_LINE_OUTSIDE_PATTERN: &str = "COSMETIC_BEND_LINE_OUTSIDE_PATTERN";
     /// Cosmetic bend: the angle is outside (0, 2π] (§14.4).

@@ -1326,3 +1326,167 @@ fn unfold_geometry_checks_unmodeled() {
     );
     assert_eq!(refold_validate_inputs(false, false), None);
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn flat_pattern_layout_is_per_bend() {
+    // SM-1 (map U-75): the flat layout is computed per bend independently
+    // (no global ordering claim); bendAngle is the swept angle, always
+    // positive in the layout model. §22.1 measures the cylindrical allowance
+    // against θ × (R + K × T): straight 7 plus π/2 × (0.25 + 0.44 × 0.25)
+    // = 7.565486677646163 for R = T = 0.25, K = 0.44.
+    use cw_sheetmetal::flatpattern::flat_pattern_bend_allowance;
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    // The measured single bend.
+    let allowance = flat_pattern_bend_allowance(FRAC_PI_2, 0.25, 0.44, 0.25);
+    assert!((allowance - 0.5654866776461628).abs() < 1e-12);
+    assert!((7.0 + allowance - 7.565486677646163).abs() < 1e-12);
+
+    // Per-bend independence: each bend's allowance depends only on its own
+    // (θ, R, K, T), and is positive for a positive swept angle.
+    let first = flat_pattern_bend_allowance(PI, 0.25, 0.44, 0.25);
+    let second = flat_pattern_bend_allowance(FRAC_PI_2, 0.5, 0.44, 0.1);
+    assert!(first > 0.0 && second > 0.0);
+    assert!((first - PI * 0.36).abs() < 1e-12);
+    assert!((second - FRAC_PI_2 * (0.5 + 0.44 * 0.1)).abs() < 1e-12);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn flat_pattern_creation_and_lifecycle() {
+    // SM-46: creation and lifecycle. The factory's verified order (null →
+    // already-exists) is modeled; the one-per-component rule, the product's
+    // deleteMe, the FlatPatternComponent rejection and the default name
+    // ("FlatPattern", unmeasured) are modeled; the automatic update
+    // (ComputeRequest::onPostExecute 1816270c0, UpdateFlatPatternRequest
+    // 181918e80, the FlatPatternUpdateNULL* failures), the save recompute and
+    // the timeline behavior (U-49) are unmodeled.
+    use cw_sheetmetal::flatpattern::{
+        FlatPatternProduct, create_flat_pattern, create_flat_pattern_on_flat_pattern_component,
+    };
+    use cw_topology::FaceId;
+
+    // Null stationary face.
+    let err = create_flat_pattern(None, None).expect_err("null face fails");
+    assert_eq!(err.message(), "Invalid argument stationaryFace");
+
+    // One per component.
+    let existing = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
+    let err =
+        create_flat_pattern(Some(FaceId::new(2)), Some(&existing)).expect_err("duplicate fails");
+    assert_eq!(
+        err.message(),
+        "Flat pattern already exists for component, you may want to use flatPattern instead of createFlatPattern"
+    );
+
+    // The default name is unmeasured (SM-46).
+    assert_eq!(existing.name(), "FlatPattern");
+
+    // FlatPatternComponent refuses the call outright.
+    assert_eq!(
+        create_flat_pattern_on_flat_pattern_component().message(),
+        "createFlatPattern not allowed for FlatPatternComponent"
+    );
+
+    // The product holds the pattern; deleteMe drops it.
+    let mut product = FlatPatternProduct::new(existing);
+    assert!(product.flat_pattern().is_some());
+    assert!(product.delete_me());
+    assert!(product.flat_pattern().is_none());
+    assert!(product.is_deleted());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn flat_pattern_geometry_unmodeled() {
+    // SM-47: the geometry is unmodeled — bodies/faces stay empty in the
+    // standalone model, the getBendInfo tag read is geometric (§22.1
+    // cosmetic-bend measurements: direction flag returned as supplied,
+    // PressBrake angle = input, Crease = π/2; single-fixture sideFaces order
+    // x min, y min, x max, y max), and the getter code-2 resolutions are
+    // unrepresentable. The verified validation order and the §16 math are
+    // free functions.
+    use cw_sheetmetal::flatpattern::{
+        bend_allowance_from_compensation, convert_to_k_factor, create_flat_pattern,
+        flat_pattern_get_bend_info, k_factor_from_bend_allowance, linear_unfold_k_factor,
+    };
+    use cw_topology::{EdgeId, FaceId};
+    use std::f64::consts::PI;
+
+    // getBendInfo order: no bend-lines body, then edge ownership, then the
+    // tag lookup (None = the raw false return).
+    let err = flat_pattern_get_bend_info(false, &[], &[], EdgeId::new(1)).expect_err("no body");
+    assert_eq!(err.message(), "No bends found in flatpattern");
+    let err = flat_pattern_get_bend_info(
+        true,
+        &[EdgeId::new(1)],
+        &[(EdgeId::new(1), true, PI / 2.0)],
+        EdgeId::new(2),
+    )
+    .expect_err("foreign edge");
+    assert_eq!(
+        err.message(),
+        "bendEdge must be from flat pattern bendLinesBody"
+    );
+    assert_eq!(
+        flat_pattern_get_bend_info(
+            true,
+            &[EdgeId::new(1)],
+            &[(EdgeId::new(1), true, PI / 2.0)],
+            EdgeId::new(1),
+        ),
+        Ok(Some((true, PI / 2.0)))
+    );
+    // An untagged bend-lines-body edge returns None (the expected false).
+    assert_eq!(
+        flat_pattern_get_bend_info(true, &[EdgeId::new(1)], &[], EdgeId::new(1)),
+        Ok(None)
+    );
+
+    // The record methods fill both lists.
+    let mut pattern = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
+    pattern.record_bend_line(EdgeId::new(7), false, 1.2);
+    assert_eq!(
+        pattern.get_bend_info(EdgeId::new(7)).unwrap(),
+        Some((false, 1.2))
+    );
+    pattern.add_bend_line_edge(EdgeId::new(8));
+    assert_eq!(pattern.get_bend_info(EdgeId::new(8)).unwrap(), None);
+
+    // The K supply: both hooks receive the same K and return it unchanged.
+    assert_eq!(linear_unfold_k_factor(0.44), 0.44);
+    assert_eq!(linear_unfold_k_factor(0.7), 0.7);
+
+    // The compensation branches (S = 2(R + T); C applied a second time
+    // above π).
+    let c = 0.1;
+    let r = 0.25;
+    let t = 0.25;
+    let s = 2.0 * (r + t);
+    let low = bend_allowance_from_compensation(c, r, t, PI / 4.0, true);
+    assert!((low - ((PI / 8.0).tan() * s + c)).abs() < 1e-12);
+    let mid = bend_allowance_from_compensation(c, r, t, PI, false);
+    assert!((mid - (s - c)).abs() < 1e-12);
+    let high = bend_allowance_from_compensation(c, r, t, 3.0 * PI / 2.0, true);
+    // tan((3π/2 − π)/2) = tan(π/4) = 1.
+    assert!((high - (s + c + s + c)).abs() < 1e-12);
+
+    // The convention fix: K = (BA/θ − R)/T.
+    let k = k_factor_from_bend_allowance(0.5654866776461628, PI / 2.0, 0.25, 0.25);
+    assert!((k - 0.44).abs() < 1e-12);
+
+    // convertToKFactor kinds: 1/2 compensation ±, 3 allowance direct, 4 K
+    // direct, other → 0.44; θ or T below 1e-10 → 0.44.
+    let ba = bend_allowance_from_compensation(c, r, t, PI / 4.0, true);
+    assert!((convert_to_k_factor(1, c, r, t, PI / 4.0) - (ba / (PI / 4.0) - r) / t).abs() < 1e-12);
+    let ba_minus = bend_allowance_from_compensation(c, r, t, PI / 4.0, false);
+    assert!(
+        (convert_to_k_factor(2, c, r, t, PI / 4.0) - (ba_minus / (PI / 4.0) - r) / t).abs() < 1e-12
+    );
+    assert!((convert_to_k_factor(3, ba, r, t, PI / 4.0) - (ba / (PI / 4.0) - r) / t).abs() < 1e-12);
+    assert_eq!(convert_to_k_factor(4, 0.62, r, t, PI / 4.0), 0.62);
+    assert_eq!(convert_to_k_factor(0, 0.62, r, t, PI / 4.0), 0.44);
+    assert_eq!(convert_to_k_factor(1, c, r, t, 1e-11), 0.44);
+    assert_eq!(convert_to_k_factor(1, c, r, 1e-11, PI / 4.0), 0.44);
+}

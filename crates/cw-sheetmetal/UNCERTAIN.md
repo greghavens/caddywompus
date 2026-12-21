@@ -18,6 +18,11 @@ The flat-pattern getters document no ordering: `sideFaces` order, the order of e
 angle or its supplement, and what the out-params hold after a false `getBendInfo`.
 **Modeled:** the flat layout is computed per bend independently (no global ordering claim);
 `bendAngle` is the swept angle, always positive in the layout model.
+**Narrowed by §22.1 (2026-12-21, single fixture):** `sideFaces` enumerate x min, y min,
+x max, y max; a solid (non bend-lines-body) edge passed to `getBendInfo` raises 3;
+cosmetic-bend lines return success with the supplied direction flag, and the reported
+angles are the input angle for PressBrake and π/2 for Crease; after deleting the flat
+pattern, immediate component flat-pattern access raises code 2.
 **Needs:** multi-bend fixtures with holes, both bend directions, stationary face on each side.
 **Pin:** `flat_pattern_layout_is_per_bend`.
 
@@ -513,3 +518,60 @@ recorded at the factory/setter/add doc sites.
 **Needs:** a measured unfold fixture (sheet-metal body, planar stationary face,
 known bend faces, computed flat layout) and refold pairing through recompute.
 **Pin:** `unfold_geometry_checks_unmodeled`.
+
+### SM-46 — flat-pattern naming and lifecycle
+The flat pattern's default feature name is unmeasured (the model uses "FlatPattern").
+The lifecycle beyond the verified factory order and `deleteMe` is unmodeled: the
+one-per-component rule is modeled through the factory's `existing` argument, but the
+raw component API's `flatPattern` getter (the refusal message points at it), the
+product's `deleteMe` semantics beyond dropping the held pattern, the automatic
+update tail of model compute (`Na::ComputeRequest::onPostExecute` 1816270c0 with
+the flat-update flag at byte +0xd1, `SheetMetalUtil::getAllOutOfDateFlats`
+181d63910, `Na::UpdateFlatPatternRequest::onExecute` 181918e80 with the
+`FlatPatternUpdateNULLAsset` / `FlatPatternUpdateInvalidAsset` /
+`FlatPatternUpdateNULLDocument` / `FlatPatternUpdateNULLSourceComponent` /
+`FlatPatternUpdateNULLWorkingComponent` failures), the save recompute
+(`ErrorsInFlatDuringSaveMain`), the update commands (`UpdateFlatPatternCommand`,
+`UpdateAllFlatPatternsCommand`, `UpdateFlatPatternFromMainDesignCommand` — no API
+member corresponds) and the timeline behavior (U-49, incl. §22.1's measured
+"flat pattern has a timeline object; deletion returns true; immediate component
+flat-pattern access after deletion raises code 2") all need the real compute
+pipeline. §22.1 also measured that after a parameter edit an immediate readback
+through the same flat object still gives the old bounds — the flat pattern is
+not recomputed on API edit; the model has no recompute at all.
+**Modeled:** the factory's verified order (null stationary face → already-exists),
+the one-per-component refusal literal, the FlatPatternComponent rejection
+("createFlatPattern not allowed for FlatPatternComponent", 1807106c0), the
+product holding the pattern and `deleteMe` dropping it, and the default name
+(unmeasured).
+**Needs:** a measured fixture (default name, timeline object after create/edit/
+delete, out-of-date flats after a parameter edit).
+**Pin:** `flat_pattern_creation_and_lifecycle`.
+
+### SM-47 — flat-pattern geometry unmodeled
+The flat-pattern geometry is unmodeled: the flattened body, the bend-lines and
+extent-lines wire bodies, the top/bottom/side faces and the folded body stay
+empty handles in the standalone model until a compute (unmodeled) records them;
+`getBendInfo`'s tag read is geometric (`Na::SheetMetal::DrawingUtil::
+readBendCenterEdgeTag`); the getter code-2 resolutions (`getFlatPatternBodies`
+and the topFace/bottomFace/foldedBody chains) are unrepresentable; the
+stationary-face geometric checks ("Body of selected face is not sheetmetal
+type" 0x771, "stationaryFace is not valid, a side face may have been selected."
+0x778) and the null-edge literal ("Invalid input bendEdge" 0x126) are
+unmodeled. The compute failures `FLATPATTERN_ERROR`, `FLATPATTERN_COLLISION`,
+`FLATPATTERN_ALIGNMENT_LOST_EDGE_REF`, `FLATPATTERN_FEATURE_NO_ALIGN_FACE` and
+the warning `FLATPATTERN_USING_CACHE_ALIGN_FACE` are status-level, not API
+exceptions.
+**Modeled:** the verified `getBendInfo` validation order (no-bend-lines-body →
+edge ownership → stored tag, `None` = the raw false return) and the §16 math
+as free functions: the allowance θ × (R + K × T) measured by §22.1 (straight 7
+plus π/2 × (0.25 + 0.44 × 0.25) = 7.565486677646163), the linear-K supply
+(both hooks receive the same K and return it unchanged; the spline factor 0.5
+is not passed), the compensation branches (S = 2(R + T); C applied a second
+time above π, `bendAllowanceFromCompensation` 1800ce1b0, no fallback), the
+convention fix K = (BA/θ − R)/T and `convertToKFactor` 1800ce8d0 (kinds 1–4,
+fallback 0.44 when θ or T < 1e-10 or unknown kind).
+**Needs:** measured flat-pattern fixtures (bodies, faces, multi-bend layouts,
+both bend directions, ruled/lofted transitions, cosmetic bends beyond the
+single §22.1 fixture).
+**Pin:** `flat_pattern_geometry_unmodeled`.
