@@ -41,11 +41,68 @@ pub const fn max_knot_multiplicity(degree: usize) -> usize {
     degree + 1
 }
 
+/// Whether the difference between two consecutive knots is accepted: zero (a repeated
+/// knot) or at least the smallest normal number. Gaps below that are not knots that can be
+/// told apart in the basis recurrence (dividing by them overflows).
+#[inline]
+#[must_use]
+pub fn knot_gap_is_valid(gap: f64) -> bool {
+    gap == 0.0 || gap >= f64::MIN_POSITIVE
+}
+
 /// Whether a weight is accepted: finite and strictly positive.
 #[inline]
 #[must_use]
 pub fn weight_is_valid(w: f64) -> bool {
     w.is_finite() && w > 0.0
+}
+
+/// Largest accepted ratio between the largest and the smallest weight of one curve or
+/// surface.
+///
+/// Scaling all weights by the same factor does not change the geometry, and evaluation
+/// rescales extreme weights by a power of two (see [`weight_scale`]); this bound keeps the
+/// smallest rescaled weight a normal floating-point number, so evaluation stays finite.
+pub const MAX_WEIGHT_RATIO: f64 = 1e300;
+
+/// Whether a weight list is accepted: every weight passes [`weight_is_valid`] and the
+/// largest is at most [`MAX_WEIGHT_RATIO`] times the smallest.
+#[must_use]
+pub fn weights_are_valid(weights: &[f64]) -> bool {
+    let mut lo = f64::INFINITY;
+    let mut hi: f64 = 0.0;
+    for &w in weights {
+        if !weight_is_valid(w) {
+            return false;
+        }
+        lo = lo.min(w);
+        hi = hi.max(w);
+    }
+    weights.is_empty() || hi / lo <= MAX_WEIGHT_RATIO
+}
+
+/// Power-of-two factor applied to the weights of the cached homogeneous control points used
+/// for evaluation: 1 when the largest weight lies in `[2^-256, 2^256]` (so ordinary weights
+/// are used exactly as given), otherwise the power of two `2^k` (`k` in `[-1022, 1023]`) that
+/// brings the largest weight into `[1, 2)`, or as close to it as `k` allows. The factor is
+/// exact and leaves the geometry unchanged; it keeps `weight · coordinate` from overflowing or
+/// underflowing for extreme but valid weights.
+#[must_use]
+pub fn weight_scale(max_weight: f64) -> f64 {
+    const LIMIT: f64 = 1.157_920_892_373_162e77; // 2^256
+    if !(max_weight.is_finite() && max_weight > 0.0) || (1.0 / LIMIT..=LIMIT).contains(&max_weight)
+    {
+        return 1.0;
+    }
+    let pow2 = |k: i32| f64::from_bits(((k + 1023) as u64) << 52);
+    let mut k = (-(max_weight.log2().floor() as i32)).clamp(-1022, 1023);
+    while max_weight * pow2(k) >= 2.0 && k > -1022 {
+        k -= 1;
+    }
+    while max_weight * pow2(k) < 1.0 && k < 1023 {
+        k += 1;
+    }
+    pow2(k)
 }
 
 /// Whether `set` with `is_rational == false` ignores the `weights` argument (`true`) rather
@@ -96,10 +153,23 @@ pub const EXTRACT_REVERSED_RANGE_FAILS: bool = true;
 
 /// New knot value for old knot `k` when a curve is reversed over its parameter range
 /// `[start, end]`: `start + end − k`, so the range is preserved.
+///
+/// When `start + end` overflows (ranges near the largest finite value) the mirror is formed
+/// as `start + (end − k)` instead, with the range ends mapped exactly onto each other, so the
+/// result stays finite.
 #[inline]
 #[must_use]
 pub fn reversed_knot(start: f64, end: f64, k: f64) -> f64 {
-    start + end - k
+    let sum = start + end;
+    if sum.is_finite() {
+        sum - k
+    } else if k == start {
+        end
+    } else if k == end {
+        start
+    } else {
+        start + (end - k)
+    }
 }
 
 /// Index of control point `(i, j)` (`i` along U, `j` along V) in a surface's flat control-point
@@ -113,8 +183,9 @@ pub const fn surface_point_index(i: usize, j: usize, count_v: usize) -> usize {
 
 /// The argument name reported for an invalid `propertiesU` value.
 ///
-/// Fusion's message catalogue only has `invalid argument PropertiesV`; this crate reports that
-/// name for both directions.
+/// Only the `PropertiesV` spelling is documented for Fusion's error message; whether an
+/// invalid `propertiesU` is reported under a U name is not confirmed. This crate reports
+/// `PropertiesV` for both directions.
 pub const PROPERTIES_U_ERROR_NAME: &str = "PropertiesV";
 
 /// Whether a properties value is accepted on input: only the four defined bits, and not both

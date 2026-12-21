@@ -5,13 +5,13 @@ use cw_math::{Interval, Matrix4, Point3};
 use crate::basis::{basis_functions, find_span, knot_vector_is_valid};
 use crate::curve::{NurbsCurve3, range_slack, wrap};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, axpy, dehomogenize};
+use crate::point::{ControlPoint, Homogeneous, axpy, dehomogenize, homogeneous_points};
 use crate::policy::{
     MAX_DEGREE, MIN_DEGREE, PROPERTIES_U_ERROR_NAME, closure_tolerance, output_properties,
-    properties_input_valid, surface_point_index, weight_is_valid,
+    properties_input_valid, surface_point_index, weights_are_valid,
 };
 use crate::properties::NurbsSurfaceProperties;
-use crate::spline::Spline;
+use crate::spline::{Spline, periodic_parts};
 
 /// A parameter direction of a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,9 +108,7 @@ fn validate(
     if !knot_vector_is_valid(knots_v, degree_v, count_v) {
         return invalid("knotsV");
     }
-    if !weights.is_empty()
-        && (weights.len() != points.len() || !weights.iter().all(|&w| weight_is_valid(w)))
-    {
+    if !weights.is_empty() && (weights.len() != points.len() || !weights_are_valid(weights)) {
         return invalid("weights");
     }
     if !properties_input_valid(properties_u) {
@@ -184,14 +182,7 @@ impl NurbsSurface {
         knots: [Vec<f64>; 2],
         periodic: [bool; 2],
     ) -> Self {
-        let hw = match &weights {
-            Some(w) => points
-                .iter()
-                .zip(w)
-                .map(|(p, &w)| p.to_homogeneous(w))
-                .collect(),
-            None => points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
-        };
+        let hw = homogeneous_points(&points, weights.as_deref());
         let [knots_u, knots_v] = knots;
         Self {
             degree_u: degree[0],
@@ -682,6 +673,9 @@ impl NurbsSurface {
         for l in &mut lines {
             n = l.insert_knot(t, times);
         }
+        if n > 0 && !lines.iter().all(Spline::is_valid) {
+            return invalid("parameter");
+        }
         if n > 0 {
             *self = self.with_lines(dir, lines, false);
         }
@@ -702,7 +696,7 @@ impl NurbsSurface {
             Direction::U => (self.degree_u, "degreeU"),
             Direction::V => (self.degree_v, "degreeV"),
         };
-        if deg + by > MAX_DEGREE {
+        if by > MAX_DEGREE - deg {
             return invalid(name);
         }
         let r = self.range(dir);
@@ -711,6 +705,9 @@ impl NurbsSurface {
             .into_iter()
             .map(|l| l.sub_spline(r.start, r.end).elevate_degree(by))
             .collect();
+        if !lines.iter().all(Spline::is_valid) {
+            return invalid(name);
+        }
         *self = self.with_lines(dir, lines, false);
         Ok(())
     }
@@ -725,22 +722,21 @@ impl NurbsSurface {
         let mut s = self.clone();
         for (dir, a, b) in [(Direction::U, u0, u1), (Direction::V, v0, v1)] {
             let a = s.edit_parameter(dir, a)?;
-            let mut b = s.edit_parameter(dir, b)?;
-            let periodic = s.periodic(dir);
-            if b <= a {
-                if !periodic {
+            let b = s.edit_parameter(dir, b)?;
+            let lines = if s.periodic(dir) {
+                periodic_parts(&s.lines(dir), a, b, closure_tolerance())
+            } else {
+                if b <= a {
                     return invalid("parameter");
                 }
-                b += s.range(dir).length();
+                s.lines(dir)
+                    .into_iter()
+                    .map(|l| l.sub_spline(a, b))
+                    .collect()
+            };
+            if !lines.iter().all(Spline::is_valid) {
+                return invalid("parameter");
             }
-            let lines: Vec<Spline> = s
-                .lines(dir)
-                .into_iter()
-                .map(|l| {
-                    let l = if periodic { l.unrolled(2) } else { l };
-                    l.sub_spline(a, b)
-                })
-                .collect();
             s = s.with_lines(dir, lines, false);
         }
         Ok(s)
@@ -838,20 +834,42 @@ impl NurbsSurface {
         ))
     }
 
-    /// Transforms the surface by `m` (control points mapped, weights kept). Exact for affine
-    /// matrices.
-    pub fn transform_by(&mut self, m: &Matrix4) {
-        for p in &mut self.points {
-            *p = m.transform_point(*p);
+    /// Fusion's `transformBy`: transforms the surface by `m` in place.
+    ///
+    /// An affine matrix (bottom row `0 0 0 1`) maps the control points and keeps the weights.
+    /// Any other matrix is applied to the homogeneous control points, which is exact for
+    /// projective maps; the surface then becomes rational.
+    ///
+    /// # Errors
+    /// `invalid argument matrix` when the result is not a valid surface (a non-finite point or
+    /// a weight that is not positive). The surface is then unchanged.
+    pub fn transform_by(&mut self, m: &Matrix4) -> Result<(), NurbsError> {
+        if Point3::matrix_is_affine(m) {
+            let points: Vec<Point3> = self.points.iter().map(|p| m.transform_point(*p)).collect();
+            if !points.iter().all(|p| ControlPoint::is_finite(*p)) {
+                return invalid("matrix");
+            }
+            self.hw = homogeneous_points(&points, self.weights.as_deref());
+            self.points = points;
+            return Ok(());
         }
-        self.hw = match &self.weights {
-            Some(w) => self
-                .points
-                .iter()
-                .zip(w)
-                .map(|(p, &w)| p.to_homogeneous(w))
-                .collect(),
-            None => self.points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
-        };
+        let hw: Vec<Homogeneous> = self
+            .hw
+            .iter()
+            .map(|&h| Point3::transform_homogeneous(h, m))
+            .collect();
+        let weights: Vec<f64> = hw.iter().map(|h| h[3]).collect();
+        if !weights_are_valid(&weights) || !hw.iter().all(|h| h.iter().all(|x| x.is_finite())) {
+            return invalid("matrix");
+        }
+        *self = Self::from_homogeneous(
+            [self.degree_u, self.degree_v],
+            [self.count_u, self.count_v],
+            hw,
+            true,
+            [self.knots_u.clone(), self.knots_v.clone()],
+            [self.periodic_u, self.periodic_v],
+        );
+        Ok(())
     }
 }

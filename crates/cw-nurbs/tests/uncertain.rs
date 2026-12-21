@@ -57,6 +57,12 @@ fn knot_multiplicity_limit_is_degree_plus_one() {
         BAD_KNOTS
     );
     assert_eq!(policy::max_knot_multiplicity(3), 4);
+    // Fusion: knots 1e-310 apart (a subnormal gap) are rejected here.
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts[..2], 1, &[0.0, 0.0, 1e-310, 1e-310], false)
+            .unwrap_err(),
+        BAD_KNOTS
+    );
 }
 
 #[test]
@@ -87,6 +93,11 @@ fn non_positive_weights_are_rejected() {
             NurbsError::InvalidArgument("weights")
         );
     }
+    // Fusion: weights 1e-160 and 1e160 (ratio above 1e300) are rejected here.
+    assert_eq!(
+        NurbsCurve3::create_rational(&line_pts(), 2, &k, &[1e-160, 1.0, 1e160], false).unwrap_err(),
+        NurbsError::InvalidArgument("weights")
+    );
 }
 
 #[test]
@@ -163,17 +174,17 @@ fn merge_keeps_gap_and_removes_junction_knots() {
     // Fusion: merge two lines with a gap of 1 (the result here jumps at the junction: knots
     // [0, 0, 1, 1, 2, 2], all four points kept); two touching lines at a corner (junction
     // knot kept once); two collinear touching lines (junction removed completely).
-    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
-    let gap = convert::line_segment(p2(1.0, 1.0), p2(2.0, 1.0));
+    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
+    let gap = convert::line_segment(p2(1.0, 1.0), p2(2.0, 1.0)).unwrap();
     let m = a.merge(&gap).unwrap();
     assert_eq!(m.knots(), &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]);
     assert_eq!(m.control_point_count(), 4);
-    let corner = convert::line_segment(p2(1.0, 0.0), p2(1.0, 1.0));
+    let corner = convert::line_segment(p2(1.0, 0.0), p2(1.0, 1.0)).unwrap();
     assert_eq!(
         a.merge(&corner).unwrap().knots(),
         &[0.0, 0.0, 1.0, 2.0, 2.0]
     );
-    let straight = convert::line_segment(p2(1.0, 0.0), p2(2.0, 0.0));
+    let straight = convert::line_segment(p2(1.0, 0.0), p2(2.0, 0.0)).unwrap();
     assert_eq!(a.merge(&straight).unwrap().knots(), &[0.0, 0.0, 2.0, 2.0]);
     assert_eq!(policy::merge_max_junction_removals(1), 2);
 }
@@ -183,7 +194,7 @@ fn merge_keeps_gap_and_removes_junction_knots() {
 fn extract_rules() {
     // Fusion: extract(0.8, 0.2) and extract(-0.5, 0.5) on a [0, 1] curve (both fail here);
     // extract across the seam of a periodic curve (wraps here).
-    let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
+    let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
     const { assert!(policy::EXTRACT_REVERSED_RANGE_FAILS) };
     assert_eq!(
         c.extract(0.8, 0.2).unwrap_err(),
@@ -220,8 +231,8 @@ fn reverse_keeps_the_parameter_range() {
 #[ignore = "needs differential confirmation"]
 fn interior_knot_of_full_multiplicity_evaluates_from_the_right() {
     // Fusion: point at the junction parameter of a merged curve with a gap.
-    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0));
-    let b = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0));
+    let a = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
+    let b = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0)).unwrap();
     let m = a.merge(&b).unwrap();
     assert_eq!(m.point_at(1.0).unwrap(), p2(5.0, 5.0));
 }

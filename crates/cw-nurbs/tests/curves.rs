@@ -421,7 +421,7 @@ fn reverse_keeps_shape_and_range() {
 fn merge_joins_curves() {
     // Two touching curves of different degrees: the line is elevated and the corner kept.
     let a = bezier2();
-    let line = convert::line_segment(p2(2.0, 0.0), p2(3.0, 1.0));
+    let line = convert::line_segment(p2(2.0, 0.0), p2(3.0, 1.0)).unwrap();
     let m = a.merge(&line).unwrap();
     assert_eq!(m.degree(), 2);
     assert_eq!(m.parameter_range().start, 0.0);
@@ -440,7 +440,7 @@ fn merge_joins_curves() {
         );
     }
     // Curves that are apart: all control points kept, junction multiplicity degree + 1.
-    let far = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0));
+    let far = convert::line_segment(p2(5.0, 5.0), p2(6.0, 5.0)).unwrap();
     let g = a.merge(&far).unwrap();
     assert_eq!(g.control_point_count(), 6);
     assert_eq!(g.knot_multiplicity(1.0), 3);
@@ -483,7 +483,7 @@ fn arc_length_of_circle_and_line() {
         circle.length_between(1.0, 0.0).unwrap(),
         circle.length_between(0.0, 1.0).unwrap()
     );
-    let line = convert::line_segment(p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 0.0));
+    let line = convert::line_segment(p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 0.0)).unwrap();
     assert!((line.length_between(0.0, 1.0).unwrap() - 5.0).abs() < 1e-14);
     let t = line.parameter_at_length(0.0, 2.5).unwrap();
     assert!((t - 0.5).abs() < 1e-12);
@@ -551,7 +551,8 @@ fn conversions() {
 fn transform_moves_curve() {
     let mut c = example_curve();
     let before = c.point_at(1.3).unwrap();
-    c.transform_by(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)));
+    c.transform_by(&Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0)))
+        .unwrap();
     let after = c.point_at(1.3).unwrap();
     assert!((after - before - Vector3::new(1.0, 2.0, 3.0)).length() < 1e-14);
 }
@@ -625,8 +626,264 @@ fn unclamped_and_periodic_editing() {
         assert!(dist(periodic.point_at(s).unwrap(), p) < 1e-9);
     }
     // Merging a periodic curve with a line starts from its clamped form.
-    let line = convert::line_segment(e.end_points().1, p3(3.0, 3.0, 3.0));
+    let line = convert::line_segment(e.end_points().1, p3(3.0, 3.0, 3.0)).unwrap();
     let m = periodic.merge(&line).unwrap();
     assert_eq!(m.parameter_range().end, 8.0);
     assert!(dist(m.point_at(8.0).unwrap(), p3(3.0, 3.0, 3.0)) < 1e-12);
+}
+
+#[test]
+fn editing_guards_do_not_overflow() {
+    let mut c = bezier2();
+    let before = c.clone();
+    assert_eq!(
+        c.elevate_degree(usize::MAX),
+        Err(NurbsError::InvalidArgument("degree"))
+    );
+    assert_eq!(c, before);
+    // Reversing a range near the largest finite value keeps finite knots and the range.
+    let mut big = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[1e308, 1e308, 1.1e308, 1.1e308],
+        false,
+    )
+    .unwrap();
+    big.reverse();
+    assert_eq!(big.knots(), &[1e308, 1e308, 1.1e308, 1.1e308]);
+    assert!(dist(big.point_at(1e308).unwrap(), p3(1.0, 0.0, 0.0)) < 1e-15);
+}
+
+#[test]
+fn degree_elevation_across_a_jump() {
+    // Degree 1 with a full-multiplicity interior knot: two separate segments.
+    let pts: Vec<Point3> = [10.0, 11.0, 20.0, 21.0]
+        .iter()
+        .map(|&x| p3(x, 0.5 * x, 0.0))
+        .collect();
+    let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
+    for rational in [false, true] {
+        let c = if rational {
+            NurbsCurve3::create_rational(&pts, 1, &knots, &[1.0, 2.0, 0.5, 3.0], false).unwrap()
+        } else {
+            NurbsCurve3::create_non_rational(&pts, 1, &knots, false).unwrap()
+        };
+        let mut e = c.clone();
+        e.elevate_degree(2).unwrap();
+        assert_eq!(e.degree(), 3);
+        assert_eq!(
+            e.knots(),
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
+        );
+        if let Some(w) = e.weights() {
+            assert!(w.iter().all(|&w| w > 0.0));
+        }
+        for i in 0..=40 {
+            let t = i as f64 / 20.0;
+            assert!(
+                dist(c.point_at(t).unwrap(), e.point_at(t).unwrap()) < 1e-12,
+                "t {t}"
+            );
+        }
+        // The left limit at the jump is kept too.
+        let t = 1.0 - 1e-9;
+        assert!(dist(c.point_at(t).unwrap(), e.point_at(t).unwrap()) < 1e-9);
+    }
+}
+
+#[test]
+fn periodic_extract_through_the_seam() {
+    // Periodic input that does not wrap: the wrapped evaluation jumps at the seam, and the
+    // extracted part reproduces it (with a full-multiplicity junction).
+    let open = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        true,
+    )
+    .unwrap();
+    let e = open.extract(0.75, 0.25).unwrap();
+    assert_eq!(e.knots(), &[0.75, 0.75, 1.0, 1.0, 1.25, 1.25]);
+    assert_eq!(e.parameter_range().start, 0.75);
+    for i in 0..=10 {
+        let t = 0.75 + 0.05 * i as f64;
+        if t == 1.0 {
+            continue;
+        }
+        assert!(
+            dist(e.point_at(t).unwrap(), open.point_at(t).unwrap()) < 1e-15,
+            "t {t}"
+        );
+    }
+    let full = open.extract(0.25, 0.25).unwrap();
+    assert_eq!(full.parameter_range().end, 1.25);
+
+    // A wrapped periodic cubic: the part through the seam stays smooth (no jump knot).
+    let base = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.5),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, -0.5),
+    ];
+    let pp: Vec<Point3> = (0..7).map(|i| base[i % 4]).collect();
+    let pk: Vec<f64> = (0..11).map(f64::from).collect();
+    let periodic = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
+    let part = periodic.extract(6.5, 4.5).unwrap();
+    assert_eq!(part.parameter_range().start, 6.5);
+    assert_eq!(part.parameter_range().end, 8.5);
+    assert!(part.knots().iter().all(|&k| part.knot_multiplicity(k) <= 4));
+    assert_eq!(part.knot_multiplicity(7.0), 1);
+    for i in 0..=20 {
+        let t = 6.5 + 0.1 * i as f64;
+        assert!(dist(part.point_at(t).unwrap(), periodic.point_at(t).unwrap()) < 1e-12);
+    }
+}
+
+#[test]
+fn extreme_but_valid_weights_evaluate_finitely() {
+    let pts = [p3(2.0, 0.0, 0.0), p3(4.0, 1.0, 0.0)];
+    let k = [0.0, 0.0, 1.0, 1.0];
+    let plain = NurbsCurve3::create_non_rational(&pts, 1, &k, false).unwrap();
+    // A common factor on all weights does not change the geometry, however large or small.
+    for w in [1e-310, 1e-200, 1e200, 1e308] {
+        let c = NurbsCurve3::create_rational(&pts, 1, &k, &[w, w], false).unwrap();
+        // The given weights are kept for data access.
+        assert_eq!(c.get_data().weights, vec![w, w]);
+        for i in 0..=4 {
+            let t = i as f64 / 4.0;
+            let d = c.evaluate(t, 2).unwrap();
+            let e = plain.evaluate(t, 2).unwrap();
+            assert!(dist(d.point, e.point) < 1e-14, "w {w} t {t}");
+            assert!((d.d1 - e.d1).length() < 1e-14);
+            assert!(d.d2.length() < 1e-14);
+        }
+    }
+    // Ordinary weights are used exactly as given.
+    let c = NurbsCurve3::create_rational(&pts, 1, &k, &[3.0, 5.0], false).unwrap();
+    assert_eq!(c.homogeneous_points()[0], [6.0, 0.0, 0.0, 3.0]);
+    // Weight ratios beyond the accepted bound are rejected.
+    assert_eq!(
+        NurbsCurve3::create_rational(&pts, 1, &k, &[1e-160, 1e160], false),
+        Err(NurbsError::InvalidArgument("weights"))
+    );
+}
+
+#[test]
+fn knot_removal_is_scale_invariant_in_the_weights() {
+    // Two separate unit segments joined by a full-multiplicity knot: removing the junction
+    // would close a 1 cm gap, so it must be refused at any common weight scale.
+    let pts: Vec<Point3> = [0.0, 1.0, 2.0, 3.0]
+        .iter()
+        .map(|&x| p3(x, 0.0, 0.0))
+        .collect();
+    let k = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
+    for w in [1e-200, 1.0, 1e200] {
+        let mut c = NurbsCurve3::create_rational(&pts, 1, &k, &[w; 4], false).unwrap();
+        assert_eq!(c.remove_knot(1.0, 1, 0.0), 0, "w {w}");
+        assert_eq!(c.remove_knot(1.0, 1, 1e-6), 0, "w {w}");
+    }
+}
+
+#[test]
+fn knot_vectors_with_unrepresentable_gaps_are_rejected() {
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+    assert_eq!(
+        NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1e-310, 1e-310], false),
+        Err(NurbsError::InvalidArgument("knots"))
+    );
+    // Inserting a knot a subnormal distance from an existing one is refused, unchanged.
+    let mut c = NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1.0, 1.0], false).unwrap();
+    let before = c.clone();
+    assert_eq!(
+        c.insert_knot(1e-310, 1),
+        Err(NurbsError::InvalidArgument("parameter"))
+    );
+    assert_eq!(c, before);
+}
+
+#[test]
+fn merge_joins_rational_curves_with_different_end_weights() {
+    // Two halves of a parabola-like rational curve whose touching ends carry different
+    // weights: the junction meets, so merging removes the junction knot down to the
+    // continuity the pieces have, and the shape is unchanged.
+    let whole = NurbsCurve3::create_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 2.0, 0.0),
+            p3(2.0, -1.0, 1.0),
+            p3(3.0, 0.0, 0.0),
+        ],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[1.0, 2.0, 0.5, 1.5],
+        false,
+    )
+    .unwrap();
+    let (a, b) = whole.split_at(0.4).unwrap();
+    // Rescale the second piece's weights: same shape, different weight at the junction.
+    let d = b.get_data();
+    let w: Vec<f64> = d.weights.iter().map(|w| w * 3.0).collect();
+    let b3 = NurbsCurve3::create_rational(&d.control_points, 3, &d.knots, &w, false).unwrap();
+    let m = a.merge(&b3).unwrap();
+    // The split point was not a knot of the original curve, so the junction is removed
+    // completely, as it is when the weights match.
+    assert_eq!(m.knot_multiplicity(0.4), 0);
+    assert_eq!(m.control_point_count(), 4);
+    for i in 0..=20 {
+        let t = i as f64 / 20.0;
+        // Merged parameters: [0, 0.4] then the second piece shifted to start at 0.4.
+        assert!(
+            dist(m.point_at(t).unwrap(), whole.point_at(t).unwrap()) < 1e-12,
+            "t {t}"
+        );
+    }
+}
+
+#[test]
+fn projective_transform_is_exact_and_invalid_results_are_refused() {
+    // x ↦ x / (1 + x): the image of the segment [0, 1] is the segment [0, 1/2], and the
+    // midpoint parameter maps to 1/3 (not to the midpoint of the transformed end points).
+    let proj = Matrix4::from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0],
+    ]);
+    let mut line = convert::line_segment(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
+    line.transform_by(&proj).unwrap();
+    assert!(line.is_rational());
+    for i in 0..=10 {
+        let t = i as f64 / 10.0;
+        let x = line.point_at(t).unwrap().x;
+        assert!((x - t / (1.0 + t)).abs() < 1e-15, "t {t} x {x}");
+    }
+    // A map that sends a control point to infinity (weight 0) is refused, unchanged.
+    let mut c = convert::line_segment(p3(-1.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
+    let before = c.clone();
+    assert_eq!(
+        c.transform_by(&proj),
+        Err(NurbsError::InvalidArgument("matrix"))
+    );
+    assert_eq!(c, before);
+    // Conversions validate their inputs.
+    assert_eq!(
+        convert::line_segment(p3(f64::NAN, 0.0, 0.0), p3(1.0, 0.0, 0.0)).err(),
+        Some(NurbsError::InvalidArgument("startPoint"))
+    );
+    assert_eq!(
+        convert::circular_arc(
+            Point2::ORIGIN,
+            Vector2::new(f64::INFINITY, 0.0),
+            Vector2::Y,
+            1.0,
+            0.0,
+            1.0
+        )
+        .err(),
+        Some(NurbsError::InvalidArgument("xAxis"))
+    );
+    assert_eq!(
+        convert::circle(p2(0.0, f64::NAN), Vector2::X, Vector2::Y, 1.0).err(),
+        Some(NurbsError::InvalidArgument("center"))
+    );
 }

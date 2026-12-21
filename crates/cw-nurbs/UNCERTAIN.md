@@ -12,13 +12,19 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    more or fewer knots are rejected with `invalid argument knots`. Where:
    `knot_count_accepted`. Test: `knot_count_must_be_exact`.
 2. **Knot multiplicity is at most `degree + 1`** (interior and ends); knots must never
-   decrease and the parameter range `[knots[degree], knots[N]]` must not be empty. Where:
-   `max_knot_multiplicity`, `basis::knot_vector_is_valid`. Test:
-   `knot_multiplicity_limit_is_degree_plus_one`.
+   decrease and the parameter range `[knots[degree], knots[N]]` must not be empty. Distinct
+   knots must differ by at least the smallest normal number and the whole knot span must be
+   finite (narrower gaps cannot be evaluated without overflow). Editing results (insertion,
+   refinement, extraction, splitting, elevation, merge) are checked with the same rules and
+   refused when they break them. Where: `max_knot_multiplicity`, `knot_gap_is_valid`,
+   `basis::knot_vector_is_valid`. Test: `knot_multiplicity_limit_is_degree_plus_one`.
 3. **Degree range 1 to 25**, and the degree must be below the control-point count
    (`invalid argument degree`). Where: `MIN_DEGREE`, `MAX_DEGREE`. Test: `degree_range`.
-4. **Weights must be finite and strictly positive** (`invalid argument weights`). Where:
-   `weight_is_valid`. Test: `non_positive_weights_are_rejected`.
+4. **Weights must be finite and strictly positive**, and the largest at most `1e300` times
+   the smallest (`invalid argument weights`). Weights are kept as given; evaluation rescales
+   extreme weights (largest outside `[2^-256, 2^256]`) by an exact power of two, which does
+   not change the geometry. Where: `weight_is_valid`, `MAX_WEIGHT_RATIO`,
+   `weights_are_valid`, `weight_scale`. Test: `non_positive_weights_are_rejected`.
 5. **Non-finite control-point coordinates are rejected** (`invalid argument controlPoints`),
    as are fewer than two control points. Test: `non_finite_control_points_are_rejected`.
 6. **Non-rational data**: `getData` returns empty weights for a non-rational curve; `set`
@@ -31,8 +37,10 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
 
 7. **Periodic encoding is "wrapped"**: `N + degree + 1` knots, the last `degree` control
    points repeat the first `degree`, the range is `[knots[degree], knots[N]]` and parameters
-   outside it wrap. Periodic input that does not wrap is accepted (the flag is kept). The
-   alternative Fusion might use is the unwrapped form with `N + 1` knots. Where:
+   outside it wrap. Periodic input that does not wrap is accepted (the flag is kept; it
+   evaluates with a jump at the seam, and extracting through the seam keeps that jump as a
+   full-multiplicity knot). The alternative Fusion might use is the unwrapped form with
+   `N + 1` knots. Where:
    `PERIODIC_REQUIRES_WRAPPED_POINTS` and the curve/surface documentation. Test:
    `periodic_encoding_is_wrapped`.
 8. **Knot insertion, refinement, removal and degree elevation on a periodic curve or
@@ -48,7 +56,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     Closed may not both be set; Periodic makes the direction periodic, the other flags are
     descriptive. On output exactly one of Open, Closed, Periodic is reported, plus Rational
     when the surface has weights. An invalid `propertiesU` is reported as
-    `invalid argument PropertiesV` (Fusion's message catalogue has no `PropertiesU`). Where:
+    `invalid argument PropertiesV` (only the V spelling is documented; a U spelling is not
+    confirmed). Where:
     `properties_input_valid`, `output_properties`, `PROPERTIES_U_ERROR_NAME`. Test:
     `surface_properties`.
 11. **Surface control points are U-major** (`i * countV + j`: all V for the first U, then the

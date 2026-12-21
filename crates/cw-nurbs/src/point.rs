@@ -2,6 +2,8 @@
 
 use cw_math::{EuclideanPoint, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
 
+use crate::policy::weight_scale;
+
 /// A homogeneous control point `(w·x, w·y, w·z, w)`. 2D points use `z = 0`.
 pub type Homogeneous = [f64; 4];
 
@@ -39,6 +41,13 @@ pub trait ControlPoint: EuclideanPoint + Default + Send + Sync + sealed::Sealed 
 
     /// The point transformed by `m`.
     fn transformed_by(self, m: &Self::Matrix) -> Self;
+
+    /// True when `m` is affine with a unit corner (bottom row `0 … 0 1`), so it maps
+    /// Cartesian control points exactly.
+    fn matrix_is_affine(m: &Self::Matrix) -> bool;
+
+    /// The homogeneous point `h` transformed by the full (possibly projective) matrix `m`.
+    fn transform_homogeneous(h: Homogeneous, m: &Self::Matrix) -> Homogeneous;
 }
 
 impl ControlPoint for Point2 {
@@ -69,6 +78,16 @@ impl ControlPoint for Point2 {
     fn transformed_by(self, m: &Matrix3) -> Self {
         m.transform_point(self)
     }
+    fn matrix_is_affine(m: &Matrix3) -> bool {
+        let a = m.as_array();
+        a[6] == 0.0 && a[7] == 0.0 && a[8] == 1.0
+    }
+    fn transform_homogeneous(h: Homogeneous, m: &Matrix3) -> Homogeneous {
+        let a = m.as_array();
+        let v = [h[0], h[1], h[3]];
+        let row = |r: usize| a[3 * r] * v[0] + a[3 * r + 1] * v[1] + a[3 * r + 2] * v[2];
+        [row(0), row(1), 0.0, row(2)]
+    }
 }
 
 impl ControlPoint for Point3 {
@@ -98,6 +117,15 @@ impl ControlPoint for Point3 {
     #[inline]
     fn transformed_by(self, m: &Matrix4) -> Self {
         m.transform_point(self)
+    }
+    fn matrix_is_affine(m: &Matrix4) -> bool {
+        let a = m.as_array();
+        a[12] == 0.0 && a[13] == 0.0 && a[14] == 0.0 && a[15] == 1.0
+    }
+    fn transform_homogeneous(h: Homogeneous, m: &Matrix4) -> Homogeneous {
+        let a = m.as_array();
+        let row = |r: usize| (0..4).map(|c| a[4 * r + c] * h[c]).sum::<f64>();
+        [row(0), row(1), row(2), row(3)]
     }
 }
 
@@ -136,10 +164,37 @@ pub(crate) fn sub(a: Homogeneous, b: Homogeneous) -> Homogeneous {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
 }
 
-/// Euclidean length of the 4-vector.
-#[inline(always)]
+/// Euclidean length of the 4-vector, computed with scaling so that tiny or huge components
+/// neither underflow nor overflow when squared.
+#[inline]
 pub(crate) fn norm4(a: Homogeneous) -> f64 {
-    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]).sqrt()
+    let m = a.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
+    if m == 0.0 || !m.is_finite() {
+        return m;
+    }
+    let inv = 1.0 / m;
+    let s: f64 = a.iter().map(|&x| (x * inv) * (x * inv)).sum();
+    m * s.sqrt()
+}
+
+/// Homogeneous control points `(w·x, w·y, w·z, w)` of `points` with `weights` (all 1 when
+/// `None`). Weights are first multiplied by [`weight_scale`] of the largest weight, an exact
+/// power of two that is 1 for ordinary weights.
+pub(crate) fn homogeneous_points<P: ControlPoint>(
+    points: &[P],
+    weights: Option<&[f64]>,
+) -> Vec<Homogeneous> {
+    match weights {
+        Some(w) => {
+            let s = weight_scale(w.iter().fold(0.0f64, |m, &x| m.max(x)));
+            points
+                .iter()
+                .zip(w)
+                .map(|(p, &w)| p.to_homogeneous(w * s))
+                .collect()
+        }
+        None => points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
+    }
 }
 
 /// Cartesian point of a homogeneous point: the first three components divided by the weight

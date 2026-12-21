@@ -494,7 +494,70 @@ fn batch_points_match_single() {
 fn transform_moves_surface() {
     let mut s = cylinder();
     let before = s.point_at(Point2::new(0.3, 0.3)).unwrap();
-    s.transform_by(&Matrix4::from_translation(Vector3::new(0.0, 0.0, 5.0)));
+    s.transform_by(&Matrix4::from_translation(Vector3::new(0.0, 0.0, 5.0)))
+        .unwrap();
     let after = s.point_at(Point2::new(0.3, 0.3)).unwrap();
     assert!((after - before - Vector3::new(0.0, 0.0, 5.0)).length() < 1e-14);
+}
+
+#[test]
+fn elevation_guard_does_not_overflow() {
+    let mut s = bilinear();
+    let before = s.clone();
+    assert_eq!(
+        s.elevate_degree(Direction::V, usize::MAX),
+        Err(NurbsError::InvalidArgument("degreeV"))
+    );
+    assert_eq!(s, before);
+}
+
+#[test]
+fn periodic_extract_of_input_that_does_not_wrap() {
+    // Flagged periodic in U but the rows do not repeat: extraction through the seam must not
+    // panic and must reproduce the wrapped evaluation on both sides of the seam.
+    let pts = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 1.0),
+    ];
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::PERIODIC,
+        Props::OPEN,
+    )
+    .unwrap();
+    let e = s.extract(0.75, 0.25, 0.0, 1.0).unwrap();
+    assert_eq!(e.knots_u(), &[0.75, 0.75, 1.0, 1.0, 1.25, 1.25]);
+    for (u, v) in [(0.8, 0.3), (0.95, 0.9), (1.1, 0.5), (1.25, 1.0)] {
+        let uv = Point2::new(u, v);
+        assert!(e.point_at(uv).unwrap().distance_to(s.point_at(uv).unwrap()) < 1e-15);
+    }
+}
+
+#[test]
+fn projective_transform_of_a_surface() {
+    let proj = Matrix4::from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.5, 1.0],
+    ]);
+    let s = bicubic();
+    let mut t = s.clone();
+    t.transform_by(&proj).unwrap();
+    assert!(t.is_rational());
+    for (u, v) in grid() {
+        let p = s.point_at(Point2::new(u, v)).unwrap();
+        let w = 1.0 + 0.5 * p.z;
+        let expect = Point3::new(p.x / w, p.y / w, p.z / w);
+        assert!(t.point_at(Point2::new(u, v)).unwrap().distance_to(expect) < 1e-12);
+    }
 }

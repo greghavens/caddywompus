@@ -5,13 +5,13 @@ use cw_math::{Interval, Point2, Point3};
 
 use crate::basis::{find_span, knot_multiplicity, knot_vector_is_valid};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, dehomogenize};
+use crate::point::{ControlPoint, Homogeneous, dehomogenize, homogeneous_points};
 use crate::policy::{
     EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL,
     closure_tolerance, merge_max_junction_removals, merge_removal_tolerance, reversed_knot,
-    weight_is_valid,
+    weights_are_valid,
 };
-use crate::spline::Spline;
+use crate::spline::{Spline, periodic_parts};
 
 /// A NURBS curve with control points of type `P` ([`Point2`] or [`Point3`]).
 ///
@@ -77,23 +77,11 @@ fn validate<P: ControlPoint>(
         return invalid("knots");
     }
     if let Some(w) = weights
-        && (w.len() != points.len() || !w.iter().all(|&x| weight_is_valid(x)))
+        && (w.len() != points.len() || !weights_are_valid(w))
     {
         return invalid("weights");
     }
     Ok(())
-}
-
-/// Homogeneous control points.
-fn homogeneous<P: ControlPoint>(points: &[P], weights: Option<&[f64]>) -> Vec<Homogeneous> {
-    match weights {
-        Some(w) => points
-            .iter()
-            .zip(w)
-            .map(|(p, &w)| p.to_homogeneous(w))
-            .collect(),
-        None => points.iter().map(|p| p.to_homogeneous(1.0)).collect(),
-    }
 }
 
 /// Slack allowed beyond the ends of a parameter range (the evaluator rule).
@@ -165,7 +153,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         knots: Vec<f64>,
         periodic: bool,
     ) -> Self {
-        let hw = homogeneous(&points, weights.as_deref());
+        let hw = homogeneous_points(&points, weights.as_deref());
         Self {
             degree,
             points,
@@ -329,7 +317,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.weights.as_deref()
     }
 
-    /// Homogeneous control points `(w·x, w·y, w·z, w)` (`z = 0` in 2D).
+    /// Homogeneous control points `(w·x, w·y, w·z, w)` (`z = 0` in 2D) used for evaluation.
+    /// The weights are the given ones, except that extreme weights are rescaled by an exact
+    /// power of two (see [`weight_scale`](crate::policy::weight_scale)).
     #[inline]
     #[must_use]
     pub fn homogeneous_points(&self) -> &[Homogeneous] {
@@ -406,13 +396,41 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.hw.reverse();
     }
 
-    /// The curve transformed by `m` (control points mapped, weights kept). Exact for affine
-    /// matrices.
-    pub fn transform_by(&mut self, m: &P::Matrix) {
-        for p in &mut self.points {
-            *p = p.transformed_by(m);
+    /// Fusion's `transformBy`: transforms the curve by `m` in place.
+    ///
+    /// An affine matrix (bottom row `0 … 0 1`) maps the control points and keeps the weights.
+    /// Any other matrix is applied to the homogeneous control points, which is exact for
+    /// projective maps; the curve then becomes rational.
+    ///
+    /// # Errors
+    /// `invalid argument matrix` when the result is not a valid curve (a non-finite point, or
+    /// a projective map that sends a control point to or beyond infinity, giving a weight
+    /// that is not positive). The curve is then unchanged.
+    pub fn transform_by(&mut self, m: &P::Matrix) -> Result<(), NurbsError> {
+        if P::matrix_is_affine(m) {
+            let points: Vec<P> = self.points.iter().map(|p| p.transformed_by(m)).collect();
+            if !points.iter().all(|p| p.is_finite()) {
+                return invalid("matrix");
+            }
+            self.hw = homogeneous_points(&points, self.weights.as_deref());
+            self.points = points;
+            return Ok(());
         }
-        self.hw = homogeneous(&self.points, self.weights.as_deref());
+        let hw: Vec<Homogeneous> = self
+            .hw
+            .iter()
+            .map(|&h| P::transform_homogeneous(h, m))
+            .collect();
+        let s = Spline {
+            degree: self.degree,
+            knots: self.knots.clone(),
+            cps: hw,
+        };
+        if !s.is_valid() || !weights_are_valid(&s.cps.iter().map(|h| h[3]).collect::<Vec<_>>()) {
+            return invalid("matrix");
+        }
+        *self = Self::from_spline(s, true, self.periodic);
+        Ok(())
     }
 
     /// Validates an edit parameter: finite and inside the range (with the evaluator slack),
@@ -446,25 +464,25 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let mut s = self.edit_parameter(start_param, "startParam")?;
         let mut e = self.edit_parameter(end_param, "endParam")?;
         let rational = self.is_rational();
-        if self.periodic {
-            let period = self.parameter_range().length();
+        let sub = if self.periodic {
+            periodic_parts(&[self.to_spline()], s, e, closure_tolerance())
+                .pop()
+                .expect("one line")
+        } else {
             if e <= s {
-                e += period;
+                if EXTRACT_REVERSED_RANGE_FAILS || e == s {
+                    return invalid("endParam");
+                }
+                std::mem::swap(&mut s, &mut e);
             }
-            let sub = self.to_spline().unrolled(2).sub_spline(s, e);
-            return Ok(Self::from_spline(sub, rational, false));
+            self.to_spline().sub_spline(s, e)
+        };
+        if !sub.is_valid() {
+            // A range too narrow to be represented (knots closer than the smallest normal
+            // number).
+            return invalid("endParam");
         }
-        if e <= s {
-            if EXTRACT_REVERSED_RANGE_FAILS || e == s {
-                return invalid("endParam");
-            }
-            std::mem::swap(&mut s, &mut e);
-        }
-        Ok(Self::from_spline(
-            self.to_spline().sub_spline(s, e),
-            rational,
-            false,
-        ))
+        Ok(Self::from_spline(sub, rational, false))
     }
 
     /// Splits the curve at `t` (strictly inside the range) into the pieces before and after
@@ -483,9 +501,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
         let s = self.to_spline();
         let rational = self.is_rational();
+        let (a, b) = (s.sub_spline(r.start, t), s.sub_spline(t, r.end));
+        if !(a.is_valid() && b.is_valid()) {
+            return invalid("parameter");
+        }
         Ok((
-            Self::from_spline(s.sub_spline(r.start, t), rational, false),
-            Self::from_spline(s.sub_spline(t, r.end), rational, false),
+            Self::from_spline(a, rational, false),
+            Self::from_spline(b, rational, false),
         ))
     }
 
@@ -522,6 +544,14 @@ impl<P: ControlPoint> NurbsCurve<P> {
             b = b.elevate_degree(a.degree - b.degree);
         }
         let p = a.degree;
+        // Give the second curve's first control point the weight of the first curve's last
+        // one (a common rescaling of its weights, which keeps its shape), so a junction whose
+        // ends meet is recognised as removable even when the weights there differ.
+        let wa = a.cps[a.cps.len() - 1][3];
+        let wb = b.cps[0][3];
+        if wa != wb {
+            b = b.reweighted(wa / wb);
+        }
         let junction = *a.knots.last().expect("knots");
         let shift = junction - b.knots[0];
         let mut knots = a.knots;
@@ -533,6 +563,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
             knots,
             cps,
         };
+        if !s.is_valid() {
+            // The shifted knots of `other` cannot be represented next to this curve's range
+            // (distinct knots collapse), or the rescaled weights are out of range.
+            return invalid("nurbsCurve");
+        }
         s.remove_knot(
             junction,
             merge_max_junction_removals(p),
@@ -555,6 +590,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let t = self.edit_parameter(t, "parameter")?;
         let mut s = self.to_spline();
         let n = s.insert_knot(t, times);
+        if n > 0 && !s.is_valid() {
+            return invalid("parameter");
+        }
         if n > 0 {
             *self = Self::from_spline(s, self.is_rational(), false);
         }
@@ -580,6 +618,9 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let mut count = 0;
         for k in mapped {
             count += s.insert_knot(k, 1);
+        }
+        if count > 0 && !s.is_valid() {
+            return invalid("knots");
         }
         if count > 0 {
             *self = Self::from_spline(s, self.is_rational(), false);
@@ -608,10 +649,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
         if by == 0 {
             return Ok(());
         }
-        if self.degree + by > MAX_DEGREE {
+        if by > MAX_DEGREE - self.degree {
             return invalid("degree");
         }
         let s = self.to_clamped().to_spline().elevate_degree(by);
+        if !s.is_valid() {
+            return invalid("degree");
+        }
         *self = Self::from_spline(s, self.is_rational(), false);
         Ok(())
     }

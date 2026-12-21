@@ -12,9 +12,23 @@ use crate::policy::{CONIC_KNOTS_NORMALISED, polyline_knot};
 
 /// A degree-1 curve from `start` to `end` over `[0, 1]` (knots `[0, 0, 1, 1]`), which matches
 /// the line-segment parameterisation.
-#[must_use]
-pub fn line_segment<P: ControlPoint>(start: P, end: P) -> NurbsCurve<P> {
-    NurbsCurve::from_parts(1, vec![start, end], None, vec![0.0, 0.0, 1.0, 1.0], false)
+///
+/// # Errors
+/// `invalid argument startPoint` / `endPoint` for a non-finite coordinate.
+pub fn line_segment<P: ControlPoint>(start: P, end: P) -> Result<NurbsCurve<P>, NurbsError> {
+    if !start.is_finite() {
+        return invalid("startPoint");
+    }
+    if !end.is_finite() {
+        return invalid("endPoint");
+    }
+    Ok(NurbsCurve::from_parts(
+        1,
+        vec![start, end],
+        None,
+        vec![0.0, 0.0, 1.0, 1.0],
+        false,
+    ))
 }
 
 /// A degree-1 curve through `points`, parameterised by vertex index (see
@@ -49,9 +63,10 @@ pub fn polyline<P: ControlPoint>(points: &[P]) -> Result<NurbsCurve<P>, NurbsErr
 /// ellipse). One Bézier segment is used per started quarter turn of sweep.
 ///
 /// # Errors
-/// `invalid argument majorRadius` / `minorRadius` for a radius that is not finite and
-/// positive, `startAngle` / `endAngle` for non-finite angles, and `endAngle` when the sweep is
-/// not in `(0, 2π]`.
+/// `invalid argument center` / `xAxis` / `yAxis` for a non-finite coordinate,
+/// `majorRadius` / `minorRadius` for a radius that is not finite and positive, `startAngle` /
+/// `endAngle` for non-finite angles, `endAngle` when the sweep is not in `(0, 2π]`, and
+/// `majorRadius` when the scaled axes overflow.
 #[allow(clippy::too_many_arguments)]
 pub fn elliptical_arc<P: ControlPoint>(
     center: P,
@@ -62,6 +77,15 @@ pub fn elliptical_arc<P: ControlPoint>(
     start_angle: f64,
     end_angle: f64,
 ) -> Result<NurbsCurve<P>, NurbsError> {
+    if !center.is_finite() {
+        return invalid("center");
+    }
+    if !(P::ORIGIN + x_axis).is_finite() {
+        return invalid("xAxis");
+    }
+    if !(P::ORIGIN + y_axis).is_finite() {
+        return invalid("yAxis");
+    }
     if !(major_radius.is_finite() && major_radius > 0.0) {
         return invalid("majorRadius");
     }
@@ -99,6 +123,9 @@ pub fn elliptical_arc<P: ControlPoint>(
         weights.push(w1);
         points.push(map(a1.cos(), a1.sin()));
         weights.push(1.0);
+    }
+    if !points.iter().all(|p| p.is_finite()) {
+        return invalid("majorRadius");
     }
     let (k0, k1) = if CONIC_KNOTS_NORMALISED {
         (0.0, 1.0)

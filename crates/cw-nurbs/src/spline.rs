@@ -13,7 +13,7 @@
     clippy::explicit_counter_loop
 )]
 
-use crate::basis::knot_multiplicity;
+use crate::basis::{knot_multiplicity, knot_vector_is_valid};
 use crate::point::{Homogeneous, blend, norm4, scale, sub};
 
 /// A homogeneous B-spline: degree, knot vector and weighted control points.
@@ -202,6 +202,26 @@ impl Spline {
         }
     }
 
+    /// True when the spline is a valid definition: a knot vector accepted by
+    /// [`knot_vector_is_valid`], finite control points and positive weights. Editing results
+    /// are checked with this before they replace a curve or surface.
+    pub fn is_valid(&self) -> bool {
+        knot_vector_is_valid(&self.knots, self.degree, self.cps.len())
+            && self
+                .cps
+                .iter()
+                .all(|h| h.iter().all(|x| x.is_finite()) && h[3] > 0.0)
+    }
+
+    /// The same spline with every homogeneous control point multiplied by `s > 0` (the
+    /// geometry is unchanged).
+    pub fn reweighted(mut self, s: f64) -> Spline {
+        for h in &mut self.cps {
+            *h = scale(s, *h);
+        }
+        self
+    }
+
     /// True when both ends are clamped (end knots of multiplicity `degree + 1`).
     pub fn is_clamped(&self) -> bool {
         let p = self.degree;
@@ -257,6 +277,33 @@ impl Spline {
         }
     }
 
+    /// True when the spline is in the wrapped periodic layout that [`unrolled`] needs: its
+    /// knot spacing repeats with the period (`knots[i + N − degree] − knots[i]` equals the
+    /// period) and its last `degree` control points repeat its first `degree` (within
+    /// `tol`, Cartesian, with equal weights).
+    ///
+    /// [`unrolled`]: Spline::unrolled
+    pub fn is_wrapped_periodic(&self, tol: f64) -> bool {
+        let p = self.degree;
+        let n = self.cps.len();
+        if n <= 2 * p {
+            return false;
+        }
+        let unique = n - p;
+        let (a, b) = self.domain();
+        let period = b - a;
+        let knot_tol = 1e-12 * a.abs().max(b.abs()).max(1.0);
+        let knots_wrap = (0..self.knots.len() - unique)
+            .all(|i| ((self.knots[i + unique] - self.knots[i]) - period).abs() <= knot_tol);
+        knots_wrap
+            && (0..p).all(|i| {
+                let (x, y) = (self.cps[i], self.cps[unique + i]);
+                let (wx, wy) = (x[3], y[3]);
+                let d2: f64 = (0..3).map(|k| (x[k] / wx - y[k] / wy).powi(2)).sum();
+                d2 <= tol * tol && (wx - wy).abs() <= 1e-12 * wx.abs().max(wy.abs())
+            })
+    }
+
     /// The reversed spline: control points in reverse order and knots mirrored with
     /// `map(k)`.
     pub fn reversed(&self, map: impl Fn(f64) -> f64) -> Spline {
@@ -267,13 +314,65 @@ impl Spline {
         }
     }
 
+    /// Splits a clamped spline at its first interior knot of full multiplicity
+    /// (`degree + 1`, a jump), giving the clamped pieces before and after it. `None` when
+    /// there is no such knot.
+    fn split_at_first_jump(&self) -> Option<(Spline, Spline)> {
+        let p = self.degree;
+        let k = &self.knots;
+        let (first, last) = (k[0], k[k.len() - 1]);
+        let mut i = p + 1;
+        while i + p < k.len() {
+            if k[i] > first && k[i] < last && k[i + p] == k[i] {
+                let left = Spline {
+                    degree: p,
+                    knots: k[..=i + p].to_vec(),
+                    cps: self.cps[..i].to_vec(),
+                };
+                let right = Spline {
+                    degree: p,
+                    knots: k[i..].to_vec(),
+                    cps: self.cps[i..].to_vec(),
+                };
+                return Some((left, right));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Joins two clamped splines of the same degree where `right` starts at the parameter
+    /// where `left` ends, keeping a junction knot of full multiplicity (no continuity is
+    /// assumed).
+    pub fn concat_full_multiplicity(left: &Spline, right: &Spline) -> Spline {
+        let p = left.degree;
+        debug_assert_eq!(p, right.degree);
+        let mut knots = left.knots.clone();
+        knots.extend_from_slice(&right.knots[p + 1..]);
+        let mut cps = left.cps.clone();
+        cps.extend_from_slice(&right.cps);
+        Spline {
+            degree: p,
+            knots,
+            cps,
+        }
+    }
+
     /// Raises the degree by `t` without changing the geometry (Piegl & Tiller A5.9). The
-    /// spline must be clamped.
+    /// spline must be clamped. Interior knots of full multiplicity (jumps) are handled by
+    /// elevating the pieces between them separately, since the algorithm assumes a
+    /// continuous curve.
     pub fn elevate_degree(&self, t: usize) -> Spline {
         if t == 0 {
             return self.clone();
         }
         debug_assert!(self.is_clamped());
+        if let Some((left, right)) = self.split_at_first_jump() {
+            return Spline::concat_full_multiplicity(
+                &left.elevate_degree(t),
+                &right.elevate_degree(t),
+            );
+        }
         let p = self.degree;
         let n = self.cps.len() - 1;
         let u = &self.knots;
@@ -457,4 +556,42 @@ pub(crate) fn binomial(n: usize, k: usize) -> f64 {
         r = r * (n - i) as f64 / (i + 1) as f64;
     }
     r.round()
+}
+
+/// The parts of periodic splines (one per control-point line, all with the same knots) from
+/// `s` to `e`, both already wrapped into the parameter range `[a, b)`. An end at or before
+/// the start runs through the seam (equal parameters give one full period).
+///
+/// When every line is in the wrapped layout ([`Spline::is_wrapped_periodic`]) the lines are
+/// unrolled over two periods and cut, which keeps the continuity across the seam. Otherwise
+/// (periodic input that does not wrap) the part before the seam and the part after it are
+/// joined with a junction knot of full multiplicity, which reproduces exactly what the wrapped
+/// evaluation gives, including the jump at the seam.
+pub(crate) fn periodic_parts(lines: &[Spline], s: f64, e: f64, tol: f64) -> Vec<Spline> {
+    let (a, b) = lines[0].domain();
+    if e > s {
+        return lines.iter().map(|l| l.sub_spline(s, e)).collect();
+    }
+    if lines.iter().all(|l| l.is_wrapped_periodic(tol)) {
+        let period = b - a;
+        return lines
+            .iter()
+            .map(|l| l.unrolled(2).sub_spline(s, e + period))
+            .collect();
+    }
+    lines
+        .iter()
+        .map(|l| {
+            let before = l.sub_spline(s, b);
+            if e <= a {
+                return before;
+            }
+            let mut after = l.sub_spline(a, e);
+            // Shift the part after the seam by one period, mapping `a` exactly onto `b`.
+            for k in &mut after.knots {
+                *k = (*k - a) + b;
+            }
+            Spline::concat_full_multiplicity(&before, &after)
+        })
+        .collect()
 }

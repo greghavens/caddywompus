@@ -4,7 +4,7 @@
 //! small ones for degrees up to [`SMALL_DEGREE_LIMIT`] (the common case) and larger ones up to
 //! [`MAX_DEGREE`].
 
-use crate::policy::{MAX_DEGREE, knot_count_accepted, max_knot_multiplicity};
+use crate::policy::{MAX_DEGREE, knot_count_accepted, knot_gap_is_valid, max_knot_multiplicity};
 
 /// Highest degree evaluated with the small stack buffers. Higher degrees (up to
 /// [`MAX_DEGREE`]) use buffers sized for the maximum degree.
@@ -59,12 +59,12 @@ pub fn find_span(degree: usize, knots: &[f64], n: usize, t: f64) -> usize {
 #[inline]
 #[must_use]
 pub fn find_span_hinted(degree: usize, knots: &[f64], n: usize, t: f64, hint: usize) -> usize {
-    if hint >= degree && hint < n - 1 {
+    if hint >= degree && hint < n {
         if knots[hint] <= t && t < knots[hint + 1] {
             return hint;
         }
         let next = hint + 1;
-        if next < n - 1 && knots[next] <= t && t < knots[next + 1] {
+        if next < n && knots[next] <= t && t < knots[next + 1] {
             return next;
         }
     }
@@ -220,7 +220,11 @@ pub fn knot_multiplicity(knots: &[f64], t: f64) -> usize {
 /// - every knot is finite;
 /// - the knots never decrease;
 /// - no value repeats more than [`max_knot_multiplicity`] (`degree + 1`) times;
-/// - the parameter range `[knots[degree], knots[n]]` is not empty.
+/// - the parameter range `[knots[degree], knots[n]]` is not empty;
+/// - distinct knots differ by at least the smallest normal number ([`f64::MIN_POSITIVE`]),
+///   and the whole knot span `knots[last] − knots[0]` is finite (see
+///   [`knot_gap_is_valid`]), so the basis recurrence never divides by a subnormal or
+///   infinite width.
 #[must_use]
 pub fn knot_vector_is_valid(knots: &[f64], degree: usize, n: usize) -> bool {
     if !knot_count_accepted(knots.len(), n + degree + 1) {
@@ -229,10 +233,13 @@ pub fn knot_vector_is_valid(knots: &[f64], degree: usize, n: usize) -> bool {
     if knots.iter().any(|k| !k.is_finite()) {
         return false;
     }
+    if !(knots[knots.len() - 1] - knots[0]).is_finite() {
+        return false;
+    }
     let max_mult = max_knot_multiplicity(degree);
     let mut run = 1usize;
     for w in knots.windows(2) {
-        if w[1] < w[0] {
+        if w[1] < w[0] || !knot_gap_is_valid(w[1] - w[0]) {
             return false;
         }
         if w[1] == w[0] {
@@ -281,6 +288,10 @@ mod tests {
         assert_eq!(find_span_hinted(2, &k, 8, 2.5, 4), 4);
         assert_eq!(find_span_hinted(2, &k, 8, 3.5, 4), 5);
         assert_eq!(find_span_hinted(2, &k, 8, 0.5, 6), 2);
+        // The last span is found from its own hint and from the one before it.
+        assert_eq!(find_span_hinted(2, &k, 8, 4.5, 7), 7);
+        assert_eq!(find_span_hinted(2, &k, 8, 4.5, 5), 7);
+        assert_eq!(find_span_hinted(2, &k, 8, 5.0, 7), 7);
     }
 
     #[test]
@@ -308,6 +319,10 @@ mod tests {
         assert!(!knot_vector_is_valid(&[0.0, 0.0, 0.0, 1.0], 1, 2));
         assert!(!knot_vector_is_valid(&[0.0, 0.0, f64::NAN, 1.0], 1, 2));
         assert!(!knot_vector_is_valid(&[1.0, 1.0, 1.0, 1.0], 1, 2));
+        // Subnormal gaps and an overflowing knot span are rejected.
+        assert!(!knot_vector_is_valid(&[0.0, 0.0, 1e-310, 1e-310], 1, 2));
+        assert!(knot_vector_is_valid(&[0.0, 0.0, 1e-300, 1e-300], 1, 2));
+        assert!(!knot_vector_is_valid(&[-1e308, -1e308, 1e308, 1e308], 1, 2));
         assert_eq!(
             clamped_uniform_knots(3, 5),
             vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]
