@@ -251,3 +251,114 @@ fn f10_freedom_removals_keep_a_fixed_body_fixed() {
     c.remove_rotation_freedom();
     assert_eq!(c.state().n_dof, 0);
 }
+
+// ----------------------------------------------------------------------- F8
+
+/// F8: the drag path updates the error code and the message together — an invalid
+/// body sets both, a successful drag clears both.
+#[test]
+fn f8_drag_updates_code_and_message_together() {
+    let mut s = SketchConstraintSolver::new();
+    {
+        let sys = s.system_mut();
+        sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    }
+    // Invalid body: code and message are updated together.
+    assert!(!s.drag(99, (0.0, 0.0, 0.0)));
+    assert_eq!(s.error_code(), 4);
+    assert_eq!(s.error_key(), "InvalidHandle");
+    assert!(!s.error_message().is_empty());
+    // A successful drag clears both.
+    assert!(s.drag(1, (5.0, 6.0, 0.0)));
+    assert_eq!(s.error_key(), "Ok");
+    assert!(s.error_message().is_empty());
+}
+
+/// F8: the transcript journals structured records — mutations (add_constraint) are
+/// recorded when transcripting is on, with the handle identity and the variant name.
+#[test]
+fn f8_transcript_records_mutations_and_arguments() {
+    let mut s = SketchConstraintSolver::new();
+    let sys = s.system_mut();
+    sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    sys.activate_transcripting(true);
+    let h = sys.add_constraint(dist(5.0)).unwrap();
+    sys.change_value(h.id, 6.0).unwrap();
+    let t = sys.transcript();
+    assert!(
+        t.iter()
+            .any(|e| e.starts_with("add_constraint") && e.contains(&format!("handle={}", h.id)) && e.contains("DistPtPt")),
+        "{t:?}"
+    );
+    assert!(
+        t.iter().any(|e| e.starts_with("change_value") && e.contains("value=6")),
+        "{t:?}"
+    );
+}
+
+// ----------------------------------------------------------------------- F9
+
+/// F9: the disturbance band does not undo a successful correction. The violation
+/// needs a sub-tolerance correction; the band would snap every moved body back,
+/// reintroducing the violation — the fix discards the band in that case.
+#[test]
+fn f9_disturbance_band_does_not_undo_a_successful_correction() {
+    let mut s = VcssSystem::new();
+    s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    let delta = 1e-4; // per-body correction ~delta/2 < the 0.0002 tolerance
+    s.add_constraint(dist(5.0 + delta)).unwrap();
+    assert!(s.min_movement_solve(0.0002, true));
+    let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
+    let d = (b1.x - b0.x).hypot(b1.y - b0.y);
+    assert!((d - (5.0 + delta)).abs() < 1e-7, "distance {d}");
+}
+
+/// F9: the min-movement replay reports changes from the committed pose — a solve
+/// that moves bodies tracks them; a failed solve with restore reports none.
+#[test]
+fn f9_min_movement_reports_changes_from_the_committed_pose() {
+    let mut s = VcssSystem::new();
+    s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    let delta = 1e-4;
+    s.add_constraint(dist(5.0 + delta)).unwrap();
+    assert!(s.min_movement_solve(0.0002, true));
+    assert!(!s.changed_geometries().is_empty());
+
+    // Unsatisfiable system with restore: the poses return to the committed pose,
+    // so no changes are reported.
+    let mut bad = VcssSystem::new();
+    bad.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    bad.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    bad.add_constraint(dist(-5.0)).unwrap();
+    assert!(bad.min_movement_solve(0.0002, true));
+    assert!(bad.changed_geometries().is_empty());
+}
+
+/// F9: both replay entries carry the six verified inputs; the begin journal
+/// record writes all six.
+#[test]
+fn f9_min_movement_begin_record_carries_the_six_inputs() {
+    let mut s = VcssSystem::new();
+    s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+    s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+    s.add_constraint(dist(5.0)).unwrap();
+    s.activate_transcripting(true);
+    assert!(s.min_movement_solve_with(&[0], &[1], true, &[], 0.0002, false));
+    let t = s.transcript();
+    assert_eq!(t.len(), 1);
+    assert!(t[0].starts_with("minMovementSolve("), "{}", t[0]);
+    for key in [
+        "newConH=0",
+        "excludedBodies=1",
+        "checkRedundancy=true",
+        "disturbedConH=none",
+        "disturbTol=0.0002",
+        "needRestore=false",
+    ] {
+        assert!(t[0].contains(key), "missing {key} in {}", t[0]);
+    }
+}

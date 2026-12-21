@@ -65,27 +65,42 @@ fn symmetry() -> Constraint2D {
 
 /// Two free bodies 5 apart plus one distance constraint.
 fn two_body_solver(value: f64) -> SketchConstraintSolver {
+    two_body_solver_with_handle(value).0
+}
+
+/// As [`two_body_solver`], also returning the distance handle.
+fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver::ConHandle) {
     let mut s = SketchConstraintSolver::new();
     let sys = s.system_mut();
     sys.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     sys.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    sys.add_constraint(dist(value));
-    s
+    let h = sys.add_constraint(dist(value)).unwrap();
+    (s, h)
 }
 
-/// U-SOL-1: an abort resets the phase triple to (1,0,0) and returns false; the
-/// model keeps the system intact (no graph clear, no pose rollback).
+/// U-SOL-1: a failed single-constraint solve passes the verified abort boundary
+/// (phase re-set (1,0,0), transaction aborted, sketch graph cleared) and then the
+/// epilogue; the final observable phase is CLEAN. The model keeps the system
+/// intact (no pose rollback) and resets the derived constraint statuses.
 #[test]
 #[ignore = "U-SOL-1: abort rollback semantics unverified"]
 fn pin_abort_resets_phase_and_keeps_system() {
-    let mut s = two_body_solver(-5.0); // a negative distance cannot be met
+    let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
     assert!(!s.solve());
-    assert_eq!(s.phase(), SolvePhase::ENTRY);
+    assert_eq!(s.phase(), SolvePhase::CLEAN);
+    assert!(s.solve_transitions().contains(&SolvePhase::ENTRY));
     assert_ne!(s.error_code(), 0);
     assert!(!s.error_message().is_empty());
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
     assert_eq!(s.system().failed_constraints().len(), 1);
+    // The aborted solve leaves the constraint unsatisfied and its handle
+    // status reflects the failure (the abort boundary resets statuses).
+    assert!(!s.system().is_constraint_met());
+    assert_eq!(
+        s.system().handle(h.id).unwrap().status,
+        ConStatus::Unsolved
+    );
 }
 
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
@@ -107,8 +122,9 @@ fn pin_convergence_report_shape() {
     }
 }
 
-/// U-SOL-2: both status-analysis variants use the same count proxy — residual
-/// rows touching the body must cover its DOF count.
+/// U-SOL-2: both status-analysis variants use the same count proxy when no
+/// constraints are excluded; the light variant's exclusion set drops touching
+/// constraints from the count.
 #[test]
 #[ignore = "U-SOL-2: light status analysis proxy unverified"]
 fn pin_light_status_analysis_is_count_proxy() {
@@ -117,35 +133,48 @@ fn pin_light_status_analysis_is_count_proxy() {
     anchored.set_grounded(true);
     s.add_body(anchored);
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    s.add_constraint(mate());
-    s.add_constraint(angle());
-    s.add_constraint(dist(5.0));
+    let h_mate = s.add_constraint(mate()).unwrap();
+    s.add_constraint(angle()).unwrap();
+    s.add_constraint(dist(5.0)).unwrap();
     let full = s.body_constrained_status_analysis(false);
     let light = s.body_constrained_status_analysis(true);
     assert_eq!(full, light);
     assert!(full.iter().all(|st| st.constrained));
+    // Excluding the mate drops one touching row: 2 remaining rows < 3 DOF.
+    let excluded = s.body_constrained_status_analysis_with_exclusions(&[h_mate.id]);
+    assert!(!excluded[1].constrained);
 
     // Under-constrained: the distance alone leaves the free body unconstrained.
     let mut under = VcssSystem::new();
     under.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     under.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    under.add_constraint(dist(5.0));
+    under.add_constraint(dist(5.0)).unwrap();
     let statuses = under.body_constrained_status_analysis(false);
     assert!(!statuses[1].constrained); // 1 row < 3 DOF
 }
 
 /// U-SOL-3: the constraint status enum carries the four observable states; a
-/// fresh constraint is Unsolved.
+/// fresh constraint is Unsolved, and a successful solve marks every satisfied
+/// constraint Met.
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
 fn pin_status_enum_observable_states() {
     let mut s = VcssSystem::new();
     s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
     s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
-    let h = s.add_constraint(mate());
+    let h = s.add_constraint(mate()).unwrap();
     assert_eq!(s.handle(h.id).unwrap().status, ConStatus::Unsolved);
     assert_ne!(ConStatus::Met, ConStatus::Unsolved);
     assert_ne!(ConStatus::Conflict, ConStatus::Ignored);
+    // Satisfying the system flips the touched handle to Met.
+    let mut s2 = VcssSystem::new();
+    let mut grounded = RigidBody::new(0, 0.0, 0.0, 0.0);
+    grounded.set_grounded(true);
+    s2.add_body(grounded);
+    s2.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
+    let h2 = s2.add_constraint(dist(1.0)).unwrap();
+    s2.solve().unwrap();
+    assert!(matches!(s2.handle(h2.id).unwrap().status, ConStatus::Met));
 }
 
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
@@ -164,16 +193,22 @@ fn pin_dof_mode_removals_accumulate() {
     assert_eq!(b.dof_vars().len(), 3);
 }
 
-/// U-SOL-3: the transcript journals API call names in order while activated.
+/// U-SOL-3: the transcript journals structured calls — the verified call name
+/// plus the arguments/mutations the replay reads (handles, counts).
 #[test]
 #[ignore = "U-SOL-3: transcript format unverified"]
-fn pin_transcript_records_call_names() {
-    let mut s = two_body_solver(10.0);
+fn pin_transcript_records_structured_calls() {
+    let (mut s, _h) = two_body_solver_with_handle(10.0);
     let sys = s.system_mut();
     sys.activate_transcripting(true);
     sys.solve().unwrap();
     sys.explode(0.5);
-    assert_eq!(sys.transcript(), &["solve", "explode"]);
+    let t = sys.transcript();
+    // Call names are verified; the record shape (name + arguments) is the
+    // crate convention for what VCS replay reads.
+    assert!(t[0].starts_with("solve"), "{}", t[0]);
+    assert!(t.iter().any(|e| e.starts_with("explode") && e.contains('1')), "{t:?}");
+    assert_eq!(t.len(), 2);
 }
 
 /// U-SOL-3: the error codes reported through `errorCode` map to 0–4.
@@ -202,15 +237,28 @@ fn pin_min_movement_replay_shape() {
     assert!(s.system_mut().min_movement_solve_for_equal_cons(0.0002));
 }
 
-/// U-SOL-5: no solve path in this crate produces the offset phase triple
-/// (1,0,1); the constant exists for parity with the observed status shape.
+/// U-SOL-5: the offset triple (1,0,1) is confirmed in both solve paths but only
+/// under the legacy-offset gate, which this crate does not model; every modelled
+/// solve path ends at CLEAN, success or failure, and records its local
+/// transition sequence separately.
 #[test]
-#[ignore = "U-SOL-5: offset phase unmodelled"]
-fn pin_offset_phase_never_produced() {
+#[ignore = "U-SOL-5: offset phase transition unverified"]
+fn pin_offset_phase_never_produced_by_modelled_paths() {
     let mut s = two_body_solver(10.0);
     assert!(s.solve());
     assert_eq!(s.phase(), SolvePhase::CLEAN);
-    assert_eq!(s.phase().offset, 0);
+    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
+
+    // Multi-constraint path: its own entry → entered → epilogue sequence.
+    let mut m = two_body_solver(10.0);
+    assert!(m.solve_with_multi_cons());
+    assert_eq!(
+        m.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
+    );
+    assert_eq!(m.phase(), SolvePhase::CLEAN);
+
+    // The offset constant keeps the verified shape (1,0,1); no modelled path produces it.
     assert_eq!(
         SolvePhase::OFFSET,
         SolvePhase {
@@ -219,17 +267,30 @@ fn pin_offset_phase_never_produced() {
             offset: 1
         }
     );
+    assert!(m.solve_transitions().iter().all(|p| *p != SolvePhase::OFFSET));
+
+    // A failed single-constraint solve passes the abort boundary (1,0,0) but the
+    // epilogue still ends at CLEAN.
+    let mut bad = two_body_solver(-5.0);
+    assert!(!bad.solve());
+    assert_eq!(bad.phase(), SolvePhase::CLEAN);
+    assert_eq!(
+        bad.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::ENTRY, SolvePhase::CLEAN]
+    );
 }
 
-/// U-SOL-8: the version string round-trips whatever the host set (empty by
-/// default).
+/// U-SOL-8: the version number defaults to the build string observed in the
+/// static getter (`187.0.0.65535`); the host can overwrite it and the value
+/// round-trips (crate convention — the host-settable path is not verified).
 #[test]
 #[ignore = "U-SOL-8: version string roles unconfirmed"]
 fn pin_version_string_roundtrip() {
-    let mut s = VcssSystem::new();
-    assert_eq!(s.version_number(), "");
-    s.set_version_number("6.1.4.0");
-    assert_eq!(s.version_number(), "6.1.4.0");
+    let s = VcssSystem::new();
+    assert_eq!(s.version_number(), "187.0.0.65535");
+    let mut s2 = VcssSystem::new();
+    s2.set_version_number("6.1.4.0");
+    assert_eq!(s2.version_number(), "6.1.4.0");
 }
 
 /// U-TOL-1: the modelled tolerance defaults are the kernel-typical 1e-7 pair.

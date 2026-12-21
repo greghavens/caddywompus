@@ -43,23 +43,33 @@ takes the verified replay's explicit exclusion set (VCS spells the parameter
 ## U-SOL-3 — Status, preference and encoding enums
 
 **Unknown:** the complete constraint solve-status enum; the preference enum behind
-`setSolvePreference`; the exact DOF-mode encoding; the transcript format; the
-complete `errorCode` value set.
+`setSolvePreference`; the exact DOF-mode encoding; the exact `errorCode` key
+strings inside the solver library; the transcript field layout.
 **Modelled:** four observable status states (Met / Unsolved / Conflict / Ignored);
 solve preference stored as a raw integer; freedom removals accumulate (removing
-translation after rotation fixes the body); the transcript journals API call names
-in order; error codes map to 0–4.
+translation after rotation fixes the body); the transcript journals structured
+records — call name plus arguments and affected bodies, and mutations
+(add/delete constraint, change value) are journaled while transcripting is on;
+error codes map to 0–4 and a string-valued diagnostic exposes crate-assigned
+keys for the observable failure classes.
 **Pins:** `pin_status_enum_observable_states`, `pin_dof_mode_removals_accumulate`,
-`pin_transcript_records_call_names`, `pin_error_code_mapping`
+`pin_transcript_records_structured_calls`, `pin_error_code_mapping`
 
 ## U-SOL-4 — Assembly-side min-movement rule
 
-**Unknown:** the exact solve order of joints versus assembly constraints, and which
-constraint set the redundancy check covers for `minMovementSolveForEqualCons`.
-**Modelled:** the equal-constraint variant delegates to the same replay shape with
-restore on; the min-movement slot always returns true without checking solve
-status (disturbance tolerance 0.0002, restore on, as passed by the assembly-side
-wrapper).
+**Unknown:** the exact solve order of joints versus assembly constraints, which
+constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
+and the internal effect of the handle/body lists beyond the disturbance band.
+**Modelled:** the min-movement replay carries all six verified inputs (new
+constraint handles, excluded bodies, redundancy-check flag, disturbed
+constraint handles, disturbance tolerance, restore flag) and the begin journal
+record writes them; the disturbance band snaps back bodies that moved less than
+the tolerance only while the result still satisfies the active constraint set
+(otherwise the Newton pose is kept); with restore on, a failed solve rolls every
+body back to its pre-solve pose; changes are reported from the committed pose.
+The slot always returns true without checking solve status; the equal-constraint
+variant delegates to the same replay shape with restore on (disturbance
+tolerance 0.0002 as passed by the assembly-side wrapper).
 **Pins:** `pin_min_movement_replay_shape`
 
 ## U-SOL-5 — Offset phase
