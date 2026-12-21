@@ -163,7 +163,11 @@ fn standardized_text() {
     );
     assert_eq!(cw_expr::STANDARDIZE_EMPTY_ERROR_CODE, 3);
     // An evaluation failure fails standardization (API code 6), text expressions included.
-    for (e, units) in [("'x' + (1 / 0)", "Text"), ("1 / 0", "mm"), ("1 > 1 / 0", "")] {
+    for (e, units) in [
+        ("'x' + (1 / 0)", "Text"),
+        ("1 / 0", "mm"),
+        ("1 > 1 / 0", ""),
+    ] {
         let err = standardize_expression(e, units, &mm(), &NoVariables).unwrap_err();
         assert_eq!(err.kind, ErrorKind::NonFiniteResult, "{e}");
         assert_eq!(cw_expr::standardize_error_code(e, &err), 6);
