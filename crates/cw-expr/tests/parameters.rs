@@ -395,7 +395,10 @@ fn api_codes_of_parameter_failures() {
     // A direct self reference is a cyclic reference (200) like an indirect one.
     let w = t.add("w", "1", "mm", "").unwrap();
     let e = t.set_expression(w, "w + 1").unwrap_err();
-    assert_eq!(expr_err(Err::<(), _>(e.clone())), ErrorKind::SameVariableUsed);
+    assert_eq!(
+        expr_err(Err::<(), _>(e.clone())),
+        ErrorKind::SameVariableUsed
+    );
     assert_eq!(e.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
     // Other expression errors are expression errors (6).
     let e = t.set_expression(w, "1 kg").unwrap_err();
@@ -449,7 +452,10 @@ fn batches_with_text_parameters() {
     // A failing batch leaves the text values as they were.
     let e = t.modify(&[
         (label, ParameterEdit::TextValue("a".into())),
-        (k, ParameterEdit::Expression("if(label == 'a'; 1 / 0; 1)".into())),
+        (
+            k,
+            ParameterEdit::Expression("if(label == 'a'; 1 / 0; 1)".into()),
+        ),
     ]);
     assert!(e.is_err());
     assert_eq!(t.text_value(label).unwrap(), "b");

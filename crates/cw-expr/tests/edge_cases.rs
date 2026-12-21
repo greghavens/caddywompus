@@ -319,7 +319,10 @@ fn successful_rename_rewrites_references() {
     let w = t.add("w", "10", "mm", "").unwrap();
     let h = t.add("h", "w * 2 + max(w; 1)", "mm", "").unwrap();
     t.rename(w, "width").unwrap();
-    assert_eq!(t.get(h).unwrap().expression(), "width * 2 + max(width; 1 mm)");
+    assert_eq!(
+        t.get(h).unwrap().expression(),
+        "width * 2 + max(width; 1 mm)"
+    );
     t.set_expression(w, "20").unwrap();
     close(t.value(h).unwrap(), 6.0);
 }
@@ -398,5 +401,12 @@ fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
     }
     close(t.value(ratio).unwrap(), 27.0);
     // The recompiled program is kept: the next recompute with n = 3 is plain evaluation.
-    close(t.get(ratio).unwrap().compiled().evaluate(t.values()).unwrap(), 27.0);
+    close(
+        t.get(ratio)
+            .unwrap()
+            .compiled()
+            .evaluate(t.values())
+            .unwrap(),
+        27.0,
+    );
 }
