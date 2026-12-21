@@ -4,7 +4,8 @@
 
 mod common;
 
-use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane};
+use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
+use cw_geom::{Circle3D, Curve3D};
 use cw_topology::{
     CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
     TopologyError, TopologyParts, VertexId, validity,
@@ -518,4 +519,146 @@ fn box_corner_is_manifold() {
             "vertex {index} should be manifold"
         );
     }
+}
+
+#[test]
+fn bowtie_loop_is_self_intersecting() {
+    // A planar face whose outer loop crosses itself: the segments
+    // (2,0)-(0,2) and (2,2)-(0,0) intersect at (1,1).
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let a = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(2.0, 0.0, 0.0));
+    let c = topo.add_vertex(p3(0.0, 2.0, 0.0));
+    let d = topo.add_vertex(p3(2.0, 2.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), a, b)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(2.0, 0.0, 0.0), p3(0.0, 2.0, 0.0)), b, c)
+        .unwrap();
+    let e2 = topo
+        .add_edge(line(p3(0.0, 2.0, 0.0), p3(2.0, 2.0, 0.0)), c, d)
+        .unwrap();
+    let e3 = topo
+        .add_edge(line(p3(2.0, 2.0, 0.0), p3(0.0, 0.0, 0.0)), d, a)
+        .unwrap();
+    topo.add_coedge(e0, loop_id, true).unwrap();
+    topo.add_coedge(e1, loop_id, true).unwrap();
+    topo.add_coedge(e2, loop_id, true).unwrap();
+    topo.add_coedge(e3, loop_id, true).unwrap();
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::SelfIntersectingLoop {
+            index: loop_id.index()
+        }]
+    );
+}
+
+#[test]
+fn circular_hole_inside_square_is_problem_free() {
+    // A full-circle co-edge as a hole of a square face: the curved edge is
+    // tessellated, so the hole is a real 32-gon that lies strictly inside
+    // the outer square, wound opposite to it. Before the tessellation the
+    // circle projected to a single point and the planar checks were skipped
+    // as degenerate.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let hole = topo.add_loop(face).unwrap();
+    // The outer square, counter-clockwise seen from +z.
+    let s0 = topo.add_vertex(p3(-2.0, -2.0, 0.0));
+    let s1 = topo.add_vertex(p3(2.0, -2.0, 0.0));
+    let s2 = topo.add_vertex(p3(2.0, 2.0, 0.0));
+    let s3 = topo.add_vertex(p3(-2.0, 2.0, 0.0));
+    let e0 = topo
+        .add_edge(line(p3(-2.0, -2.0, 0.0), p3(2.0, -2.0, 0.0)), s0, s1)
+        .unwrap();
+    let e1 = topo
+        .add_edge(line(p3(2.0, -2.0, 0.0), p3(2.0, 2.0, 0.0)), s1, s2)
+        .unwrap();
+    let e2 = topo
+        .add_edge(line(p3(2.0, 2.0, 0.0), p3(-2.0, 2.0, 0.0)), s2, s3)
+        .unwrap();
+    let e3 = topo
+        .add_edge(line(p3(-2.0, 2.0, 0.0), p3(-2.0, -2.0, 0.0)), s3, s0)
+        .unwrap();
+    topo.add_coedge(e0, outer, true).unwrap();
+    topo.add_coedge(e1, outer, true).unwrap();
+    topo.add_coedge(e2, outer, true).unwrap();
+    topo.add_coedge(e3, outer, true).unwrap();
+    // The hole: one backward co-edge on a unit circle, wound clockwise.
+    let hv = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let circle = Curve3D::Circle(
+        Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+    );
+    let he = topo.add_edge(circle, hv, hv).unwrap();
+    topo.add_coedge(he, hole, false).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn overlapping_holes_are_reported() {
+    // Two circular holes of one planar face whose discs overlap: holes must
+    // be disjoint. Both are strictly inside the outer square and wound
+    // opposite to it, so the only problem is the hole-hole intersection.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let outer = topo.add_loop(face).unwrap();
+    let hole_a = topo.add_loop(face).unwrap();
+    let hole_b = topo.add_loop(face).unwrap();
+    // The outer square ±3, counter-clockwise seen from +z.
+    let corners = [
+        p3(-3.0, -3.0, 0.0),
+        p3(3.0, -3.0, 0.0),
+        p3(3.0, 3.0, 0.0),
+        p3(-3.0, 3.0, 0.0),
+    ];
+    let mut prev = topo.add_vertex(corners[0]);
+    let first = prev;
+    let mut edge_ids = Vec::new();
+    for i in 1..4 {
+        let next = topo.add_vertex(corners[i]);
+        let e = topo
+            .add_edge(line(corners[i - 1], corners[i]), prev, next)
+            .unwrap();
+        edge_ids.push(e);
+        prev = next;
+    }
+    let closing = topo.add_edge(line(corners[3], corners[0]), prev, first).unwrap();
+    edge_ids.push(closing);
+    for e in edge_ids {
+        topo.add_coedge(e, outer, true).unwrap();
+    }
+    // Two unit circles centred at (+-0.75, 0): they overlap, each lies
+    // strictly inside the square. Both wound clockwise (backward co-edges).
+    for cx in [0.75, -0.75] {
+        let hv = topo.add_vertex(p3(cx + 1.0, 0.0, 0.0));
+        let circle = Curve3D::Circle(
+            Circle3D::create_by_center(p3(cx, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+        );
+        let e = topo.add_edge(circle, hv, hv).unwrap();
+        let loop_id = if cx > 0.0 { hole_a } else { hole_b };
+        topo.add_coedge(e, loop_id, false).unwrap();
+    }
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::HolesIntersecting {
+            first: hole_a.index(),
+            second: hole_b.index(),
+        }]
+    );
 }

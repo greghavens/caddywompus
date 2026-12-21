@@ -68,12 +68,17 @@ fn cylinder_seam_is_valid() {
 
 #[test]
 fn seam_on_non_periodic_surface_is_rejected() {
-    // the same topology on a plane: the seam is inconsistent co-edges
+    // the same topology on a plane: the seam is inconsistent co-edges, and
+    // the rim circles project onto the plane as full circles the seam loop
+    // revisits, so the loop also crosses itself in projection
     let topo = cylinder_with_seam(unit_z_plane());
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::InconsistentCoedges { index: 0 }]
+        vec![
+            TopologyError::InconsistentCoedges { index: 0 },
+            TopologyError::SelfIntersectingLoop { index: 0 },
+        ]
     );
 }
 

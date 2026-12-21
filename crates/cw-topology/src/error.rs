@@ -159,6 +159,22 @@ pub enum TopologyError {
         /// Raw index of the outer loop.
         outer: u32,
     },
+    /// A loop of a planar face crosses or touches itself: two non-adjacent
+    /// boundary segments intersect in the face plane (a bowtie, or a wire
+    /// revisiting a vertex). No kernel identifier: the kernel's self-
+    /// intersection checks are body-level.
+    SelfIntersectingLoop {
+        /// Raw index of the loop.
+        index: u32,
+    },
+    /// Two inner loops (holes) of one planar face intersect or one is nested
+    /// in the other: holes must be disjoint. No kernel identifier.
+    HolesIntersecting {
+        /// Raw index of one hole.
+        first: u32,
+        /// Raw index of the other hole.
+        second: u32,
+    },
     /// A query on a body without geometry ("Body has no geometry").
     BodyHasNoGeometry {
         /// Raw index of the body.
@@ -207,7 +223,9 @@ impl TopologyError {
             | Self::BodyHasNoGeometry { .. }
             | Self::DanglingReference { .. }
             | Self::HierarchyMismatch { .. }
-            | Self::NonManifoldVertex { .. } => None,
+            | Self::NonManifoldVertex { .. }
+            | Self::SelfIntersectingLoop { .. }
+            | Self::HolesIntersecting { .. } => None,
         }
     }
 }
@@ -262,6 +280,12 @@ impl fmt::Display for TopologyError {
             }
             Self::InnerLoopOutsideOuter { inner, outer } => {
                 write!(f, "inner loop {inner} is not inside outer loop {outer}")
+            }
+            Self::SelfIntersectingLoop { index } => {
+                write!(f, "loop {index} crosses or touches itself")
+            }
+            Self::HolesIntersecting { first, second } => {
+                write!(f, "holes {first} and {second} intersect")
             }
             Self::BodyHasNoGeometry { index } => {
                 write!(f, "body {index} has no geometry")

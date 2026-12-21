@@ -100,3 +100,50 @@ pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         || (o3 == 0 && between(c.0, d.0, a.0) && between(c.1, d.1, a.1))
         || (o4 == 0 && between(c.0, d.0, b.0) && between(c.1, d.1, b.1))
 }
+
+/// True when a closed polygon crosses or touches itself: two non-adjacent
+/// edges intersect, including at a shared point (a wire that revisits a
+/// vertex self-touches). Adjacent edges only meet at their shared junction.
+#[must_use]
+pub fn polygon_self_intersects(points: &[Pt]) -> bool {
+    let n = points.len();
+    if n < 4 {
+        return false;
+    }
+    for i in 0..n {
+        for j in i + 2..n {
+            // The first and last edges are adjacent: they share point 0.
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            let c = points[j];
+            let d = points[(j + 1) % n];
+            if segments_intersect(a, b, c, d) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when two closed polygons intersect: any edge pair crosses or touches,
+/// or one polygon's vertices sit inside the other (a hole nested in another
+/// hole, or coincident loops).
+#[must_use]
+pub fn polygons_intersect(a: &[Pt], b: &[Pt]) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    for i in 0..a.len() {
+        let (a0, a1) = (a[i], a[(i + 1) % a.len()]);
+        for j in 0..b.len() {
+            let (b0, b1) = (b[j], b[(j + 1) % b.len()]);
+            if segments_intersect(a0, a1, b0, b1) {
+                return true;
+            }
+        }
+    }
+    a.iter().any(|&p| point_in_polygon(p, b)) || b.iter().any(|&p| point_in_polygon(p, a))
+}

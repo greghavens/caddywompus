@@ -19,16 +19,19 @@
 //!   chain vertex-to-vertex under the global point tolerance, cyclically
 //!   (`INCONSISTENT_COEDGES`).
 //! - **Faces**: a face without loops is outcome code 33. On a planar face,
-//!   every inner loop must lie strictly inside the outer loop and must not
-//!   cross or touch it, and inner and outer loops must wind in opposite
-//!   directions (`INCONSISTENT_ORIENTATION`); the containment rules need
-//!   p-curves on non-planar faces and are skipped there (deferred to the
-//!   construction round).
+//!   every loop must be simple (no two non-adjacent boundary segments
+//!   crossing or touching), every inner loop must lie strictly inside the
+//!   outer loop and must not cross or touch it, inner and outer loops must
+//!   wind in opposite directions (`INCONSISTENT_ORIENTATION`), and holes must
+//!   be disjoint from each other. Boundaries are sampled from the edge curves
+//!   (a fixed-resolution tessellation for curved edges); the containment
+//!   rules need p-curves on non-planar faces and are skipped there (deferred
+//!   to the construction round).
 //! - **Shells**: a shell marked closed must have no boundary edge (an edge
 //!   with a single co-edge reachable from its faces), `SHEET_NOT_CLOSED`.
 
-use cw_geom::Surface;
-use cw_math::eval::SurfaceEvaluator;
+use cw_geom::{Curve3D, Surface};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 
 use crate::entities::TopologyParts;
 use crate::error::{EntityKind, TopologyError};
@@ -529,7 +532,24 @@ fn check_faces(topo: &Topology) -> Vec<TopologyError> {
         }
         check_repeated_edges(topo, face_index as u32, &face.loops, &mut problems);
         if let Surface::Plane(plane) = &face.surface {
-            check_planar_loops(topo, plane, &face.loops, &mut problems);
+            // A face with repeated edges across loops (code 41) is
+            // structurally invalid; its loop geometry is not meaningful
+            // enough to check. Only this face's repeats suppress the check.
+            let has_repeats = problems.iter().any(|p| {
+                matches!(
+                    p,
+                    TopologyError::RepeatedEdgeOnFace { face, .. } if *face == face_index as u32
+                )
+            });
+            // A seam loop (one edge used twice in the loop, the periodic-surface
+            // seam model) is never a simple planar polygon, so the simplicity,
+            // containment and winding rules do not apply to it. A seam on a
+            // planar face is already reported by the edge checks (a plane is
+            // not periodic in U), so skipping the geometry check loses nothing.
+            let has_seam = face.loops.iter().any(|&l| loop_has_seam(topo, l));
+            if !has_repeats && !has_seam {
+                check_planar_loops(topo, plane, &face.loops, &mut problems);
+            }
         }
     }
     problems
@@ -566,7 +586,11 @@ fn check_repeated_edges(
     }
 }
 
-/// Planar containment and winding of a face's loops.
+/// Planar containment and winding of a face's loops, plus boundary
+/// self-intersection and hole-hole intersection. Every loop (outer and
+/// inner) is checked against itself; every pair of inner loops against each
+/// other. The winding and containment checks need a non-degenerate outer
+/// projection; the self-intersection checks do not.
 fn check_planar_loops(
     topo: &Topology,
     plane: &cw_geom::Plane,
@@ -577,12 +601,23 @@ fn check_planar_loops(
         return;
     };
     let outer_points = loop_points(topo, outer, plane);
+    if planar::polygon_self_intersects(&outer_points) {
+        problems.push(TopologyError::SelfIntersectingLoop {
+            index: outer.index(),
+        });
+    }
     let outer_area = planar::signed_area(&outer_points);
     if outer_area.abs() < AREA_EPS {
         return; // degenerate projection; nothing to check
     }
+    let mut inner_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
     for &inner in &loops[1..] {
         let inner_points = loop_points(topo, inner, plane);
+        if planar::polygon_self_intersects(&inner_points) {
+            problems.push(TopologyError::SelfIntersectingLoop {
+                index: inner.index(),
+            });
+        }
         let inner_area = planar::signed_area(&inner_points);
         if inner_area.abs() >= AREA_EPS && inner_area.signum() == outer_area.signum() {
             problems.push(TopologyError::InconsistentOrientation {
@@ -594,6 +629,18 @@ fn check_planar_loops(
                 inner: inner.index(),
                 outer: outer.index(),
             });
+        }
+        inner_polys.push((inner, inner_points));
+    }
+    // Holes must be disjoint: none may cross, touch or nest in another.
+    for i in 0..inner_polys.len() {
+        for j in i + 1..inner_polys.len() {
+            if planar::polygons_intersect(&inner_polys[i].1, &inner_polys[j].1) {
+                problems.push(TopologyError::HolesIntersecting {
+                    first: inner_polys[i].0.index(),
+                    second: inner_polys[j].0.index(),
+                });
+            }
         }
     }
 }
@@ -621,8 +668,13 @@ fn loop_inside_outer(outer: &[planar::Pt], inner: &[planar::Pt]) -> bool {
     true
 }
 
-/// The loop's junction points projected onto the plane: the start point of
-/// every co-edge, in loop order.
+/// The loop's boundary points projected onto the plane, in loop order: every
+/// co-edge contributes its edge's curve, sampled along the traversal
+/// direction. Curved edges contribute a tessellation of the curve; straight,
+/// unbounded, degenerate or unevaluable edges contribute their single
+/// junction vertex (the start vertex's point when forward, the end vertex's
+/// when backward). The tessellation is a fixed-resolution structural
+/// approximation: exact trimmed-curve evaluation is deferred.
 fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<planar::Pt> {
     let mut points = Vec::new();
     if let Some(loop_) = topo.loop_(id) {
@@ -633,13 +685,69 @@ fn loop_points(topo: &Topology, id: LoopId, plane: &cw_geom::Plane) -> Vec<plana
             let Some(edge) = topo.edge(c.edge) else {
                 continue;
             };
-            let vertex = if c.forward { edge.start } else { edge.end };
-            if let Some(v) = topo.vertex(vertex) {
-                points.push(planar::project(plane, v.point));
+            match tessellate_edge(edge, c.forward, plane) {
+                Some(sampled) => points.extend(sampled),
+                None => {
+                    let vertex = if c.forward { edge.start } else { edge.end };
+                    if let Some(v) = topo.vertex(vertex) {
+                        points.push(planar::project(plane, v.point));
+                    }
+                }
             }
         }
     }
     points
+}
+
+/// Chord segments per tessellated curved edge. A fixed, generous resolution
+/// for the structural checks; see [`loop_points`].
+const TESSELLATION_SEGMENTS: usize = 32;
+
+/// The edge's curve tessellated into chord points on the plane, in traversal
+/// order, or `None` when the edge is not a curved type, is degenerate (a
+/// pole's curve is a stand-in), its parameter range is unbounded, or
+/// evaluation fails — the caller then falls back to the junction vertex.
+/// Periodic curves sample `TESSELLATION_SEGMENTS` distinct points (the curve
+/// closes on itself); bounded arcs sample both ends.
+fn tessellate_edge(
+    edge: &crate::entities::Edge,
+    forward: bool,
+    plane: &cw_geom::Plane,
+) -> Option<Vec<planar::Pt>> {
+    let curved = matches!(
+        edge.curve,
+        Curve3D::Circle(_)
+            | Curve3D::Ellipse(_)
+            | Curve3D::Arc(_)
+            | Curve3D::EllipticalArc(_)
+            | Curve3D::Nurbs(_)
+    );
+    if !curved || edge.is_degenerate() {
+        return None;
+    }
+    let range = edge.curve.parameter_range();
+    if !range.is_bounded() {
+        return None;
+    }
+    let span = range.end - range.start;
+    let periodic = edge.curve.is_periodic();
+    let count = if periodic {
+        TESSELLATION_SEGMENTS
+    } else {
+        TESSELLATION_SEGMENTS + 1
+    };
+    let mut sampled = Vec::with_capacity(count);
+    for i in 0..count {
+        let t = range.start + span * (i as f64) / (TESSELLATION_SEGMENTS as f64);
+        let Ok(point) = edge.curve.point_at(t) else {
+            return None;
+        };
+        sampled.push(planar::project(plane, point));
+    }
+    if !forward {
+        sampled.reverse();
+    }
+    Some(sampled)
 }
 
 /// Shells marked closed must have no boundary edge reachable from their faces.
