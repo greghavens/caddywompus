@@ -2,7 +2,9 @@
 //! commit records, plus the commit-chain walk.
 
 use cw_c3d::layout::{self, ChunkRef, Commit, Header, Section};
-use cw_c3d::{ARENA_START, COMMIT_FLAG_RESTORED, Error, FLAG_STORED, HEADER_SIZE, inflate_bound};
+use cw_c3d::{
+    ARENA_START, COMMIT_FLAG_RESTORED, COMMIT_MAGIC, Error, FLAG_STORED, HEADER_SIZE, inflate_bound,
+};
 
 fn header() -> Header {
     Header {
@@ -141,7 +143,7 @@ fn commit_round_trip() {
         vec!["blob/body"],
         0,
     );
-    let record = layout::encode_commit(&c);
+    let (record, digest) = layout::encode_commit(&c).unwrap();
     let data = image(&[&record]);
     let (parsed, end) = layout::parse_commit(&data, ARENA_START).unwrap();
     assert_eq!(end as usize, HEADER_SIZE + record.len());
@@ -154,17 +156,20 @@ fn commit_round_trip() {
     assert_eq!(parsed.sections.len(), 2);
     assert_eq!(parsed.sections["index/main"].refs, refs);
     assert_eq!(parsed.blob_refs, vec!["blob/body".to_string()]);
+    assert_eq!(parsed.hash, digest);
     assert_eq!(
         parsed.hash,
         *blake3::hash(&record[..record.len() - 32]).as_bytes()
     );
+    // The record starts with the framing magic.
+    assert_eq!(&record[..COMMIT_MAGIC.len()], COMMIT_MAGIC);
 }
 
 #[test]
 fn commit_bad_hash() {
     let mut c = commit(vec![("index/main", vec![])], vec![], 0);
     c.message = "a message long enough to flip".to_string();
-    let mut record = layout::encode_commit(&c);
+    let mut record = layout::encode_commit(&c).unwrap().0;
     // Flip a byte inside the message, keeping it valid UTF-8 ('a' -> '`'), so the hash is
     // what fails.
     let at = record
@@ -182,7 +187,7 @@ fn commit_bad_hash() {
 #[test]
 fn commit_truncated() {
     let c = commit(vec![("index/main", vec![])], vec![], 0);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     for cut in [0usize, 1, 8, record.len() / 2, record.len() - 1] {
         let data = image(&[&record[..cut]]);
         let result = layout::parse_commit(&data, ARENA_START);
@@ -192,9 +197,13 @@ fn commit_truncated() {
 
 #[test]
 fn commit_bad_flags_and_counts() {
-    // Unknown commit flag bits.
-    let c = commit(vec![], vec![], 1 << 16);
-    let record = layout::encode_commit(&c);
+    // Unknown commit flag bits: the encoder rejects them (below), so place a valid record
+    // and patch its flag word. The reader checks flags before the hash, so no reseal needed.
+    let c = commit(vec![], vec![], 0);
+    let mut record = layout::encode_commit(&c).unwrap().0;
+    // magic(8) parent(8) seq(8) wall(8) tool_len(1) tool msg_len(4) msg, then flags(4).
+    let flags_at = 8 + 8 + 8 + 8 + 1 + c.tool.len() + 4 + c.message.len();
+    record[flags_at..flags_at + 4].copy_from_slice(&(1u32 << 16).to_le_bytes());
     let data = image(&[&record]);
     assert!(matches!(
         layout::parse_commit(&data, ARENA_START),
@@ -203,17 +212,61 @@ fn commit_bad_flags_and_counts() {
             flags: 65_536
         })
     ));
+    // The encoder rejects unknown flags as well.
+    let c = commit(vec![], vec![], 1 << 16);
+    assert!(matches!(
+        layout::encode_commit(&c),
+        Err(Error::BadFlags {
+            what: "commit",
+            flags: 65_536
+        })
+    ));
     // Known flags pass.
     let c = commit(vec![], vec![], COMMIT_FLAG_RESTORED);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&record]);
     assert!(layout::parse_commit(&data, ARENA_START).is_ok());
+}
+
+/// A zero save counter is rejected by the encoder and by the reader.
+#[test]
+fn commit_zero_seq() {
+    let mut c = commit(vec![], vec![], 0);
+    c.seq = 0;
+    assert!(matches!(
+        layout::encode_commit(&c),
+        Err(Error::Corrupt("commit save counter is zero"))
+    ));
+    // A placed record patched to seq 0 (re-sealed) is rejected too.
+    c.seq = 1;
+    let mut record = layout::encode_commit(&c).unwrap().0;
+    record[16..24].copy_from_slice(&0u64.to_le_bytes());
+    let body_len = record.len() - 32;
+    let digest = *blake3::hash(&record[..body_len]).as_bytes();
+    record[body_len..].copy_from_slice(&digest);
+    let data = image(&[&record]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::Corrupt("commit save counter is zero"))
+    ));
+}
+
+/// A record position without the framing magic is rejected before any other decode.
+#[test]
+fn commit_missing_magic() {
+    let junk = vec![0u8; 64];
+    let data = image(&[&junk]);
+    assert!(matches!(
+        layout::parse_commit(&data, ARENA_START),
+        Err(Error::Corrupt("commit record magic"))
+    ));
 }
 
 /// A hand-built record with two identical section ids.
 #[test]
 fn commit_duplicate_section() {
     let mut rec = Vec::new();
+    rec.extend_from_slice(&COMMIT_MAGIC);
     rec.extend_from_slice(&0u64.to_le_bytes()); // parent
     rec.extend_from_slice(&1u64.to_le_bytes()); // seq
     rec.extend_from_slice(&0u64.to_le_bytes()); // wall
@@ -227,7 +280,8 @@ fn commit_duplicate_section() {
         rec.extend_from_slice(&0u32.to_le_bytes());
     }
     rec.extend_from_slice(&0u32.to_le_bytes()); // blob reference count
-    rec.extend_from_slice(blake3::hash(&rec).as_bytes());
+    let hash = blake3::hash(&rec);
+    rec.extend_from_slice(hash.as_bytes());
     let data = image(&[&rec]);
     assert!(matches!(
         layout::parse_commit(&data, ARENA_START),
@@ -240,7 +294,7 @@ fn commit_duplicate_section() {
 fn commit_chunk_out_of_range() {
     let bad = chunk_ref(0xAA, ARENA_START + 100_000, 100, 100, 0);
     let c = commit(vec![("index/main", vec![bad])], vec![], 0);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&record]);
     assert!(matches!(
         layout::parse_commit(&data, ARENA_START),
@@ -259,7 +313,7 @@ fn commit_chunk_flag_strictness() {
 
     let bad = chunk_ref(0xAA, ARENA_START, 10, 20, FLAG_STORED);
     let c = commit(vec![("index/main", vec![bad])], vec![], 0);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&chunk, &record]);
     assert!(matches!(
         layout::parse_commit(&data, rec_off),
@@ -268,7 +322,7 @@ fn commit_chunk_flag_strictness() {
 
     let bad = chunk_ref(0xAA, ARENA_START, 10, 10, 1 << 3);
     let c = commit(vec![("index/main", vec![bad])], vec![], 0);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&chunk, &record]);
     assert!(matches!(
         layout::parse_commit(&data, rec_off),
@@ -286,7 +340,7 @@ fn commit_declared_size_past_bound() {
     let rec_off = ARENA_START + chunk.len() as u64;
     let bad = chunk_ref(0xAA, ARENA_START, 10, inflate_bound(10) as u64 + 1, 0);
     let c = commit(vec![("index/main", vec![bad])], vec![], 0);
-    let record = layout::encode_commit(&c);
+    let record = layout::encode_commit(&c).unwrap().0;
     let data = image(&[&chunk, &record]);
     assert!(matches!(
         layout::parse_commit(&data, rec_off),
@@ -299,14 +353,14 @@ fn commit_declared_size_past_bound() {
 /// The chain walk catches a cycle between two records.
 #[test]
 fn chain_cycle() {
-    let a = layout::encode_commit(&commit(vec![], vec![], 0));
-    let b = layout::encode_commit(&commit(vec![], vec![], 0));
+    let a = layout::encode_commit(&commit(vec![], vec![], 0)).unwrap().0;
+    let b = layout::encode_commit(&commit(vec![], vec![], 0)).unwrap().0;
     let mut data = image(&[&a, &b]);
     let b_off = (ARENA_START + a.len() as u64) as usize;
-    // A points at B, B points back at A.
-    data[ARENA_START as usize..ARENA_START as usize + 8]
+    // A points at B, B points back at A (the parent field is at record bytes [8, 16)).
+    data[ARENA_START as usize + 8..ARENA_START as usize + 16]
         .copy_from_slice(&(ARENA_START + a.len() as u64).to_le_bytes());
-    data[b_off..b_off + 8].copy_from_slice(&ARENA_START.to_le_bytes());
+    data[b_off + 8..b_off + 16].copy_from_slice(&ARENA_START.to_le_bytes());
     // Reseal both hashes.
     for (start, rec) in [(ARENA_START as usize, &a), (b_off, &b)] {
         let hash = blake3::hash(&data[start..start + rec.len() - 32]);
@@ -321,14 +375,20 @@ fn chain_cycle() {
 /// The chain walk returns offsets oldest first for a linear history.
 #[test]
 fn chain_order() {
-    let rec1 = layout::encode_commit(&commit(vec![], vec![], 0));
-    let rec2 = layout::encode_commit(&commit(vec![], vec![], 0));
-    let rec3 = layout::encode_commit(&commit(vec![], vec![], 0));
+    let mut c1 = commit(vec![], vec![], 0);
+    c1.seq = 1;
+    let mut c2 = commit(vec![], vec![], 0);
+    c2.seq = 2;
+    let mut c3 = commit(vec![], vec![], 0);
+    c3.seq = 3;
+    let rec1 = layout::encode_commit(&c1).unwrap().0;
+    let rec2 = layout::encode_commit(&c2).unwrap().0;
+    let rec3 = layout::encode_commit(&c3).unwrap().0;
     let mut data = image(&[&rec1, &rec2, &rec3]);
     let off2 = ARENA_START + rec1.len() as u64;
     let off3 = off2 + rec2.len() as u64;
-    data[off2 as usize..off2 as usize + 8].copy_from_slice(&ARENA_START.to_le_bytes());
-    data[off3 as usize..off3 as usize + 8].copy_from_slice(&off2.to_le_bytes());
+    data[off2 as usize + 8..off2 as usize + 16].copy_from_slice(&ARENA_START.to_le_bytes());
+    data[off3 as usize + 8..off3 as usize + 16].copy_from_slice(&off2.to_le_bytes());
     for (start, rec) in [(off2 as usize, &rec2), (off3 as usize, &rec3)] {
         let hash = blake3::hash(&data[start..start + rec.len() - 32]);
         data[start + rec.len() - 32..start + rec.len()].copy_from_slice(hash.as_bytes());
@@ -337,10 +397,147 @@ fn chain_order() {
     assert_eq!(offsets, vec![ARENA_START, off2, off3]);
 }
 
+/// The chain walk rejects a parent record that extends past its child's start: the child is
+/// placed *before* the parent in the arena, so the parent's end is past the child's offset.
+#[test]
+fn chain_parent_extends_past_child() {
+    let mut child = commit(vec![], vec![], 0);
+    child.seq = 2;
+    let mut parent = commit(vec![], vec![], 0);
+    parent.seq = 1;
+    let rec_child = layout::encode_commit(&child).unwrap().0;
+    let rec_parent = layout::encode_commit(&parent).unwrap().0;
+    // Child first, parent after: the child's parent pointer points forwards, so the walk
+    // reaches the parent, whose end is past the child's offset.
+    let parent_off = ARENA_START + rec_child.len() as u64;
+    let mut data = image(&[&rec_child, &rec_parent]);
+    // rec_child.parent = parent_off (the parent record follows it in the arena);
+    // rec_parent stays a root (parent 0).
+    data[ARENA_START as usize + 8..ARENA_START as usize + 16]
+        .copy_from_slice(&parent_off.to_le_bytes());
+    let hash =
+        blake3::hash(&data[ARENA_START as usize..ARENA_START as usize + rec_child.len() - 32]);
+    data[ARENA_START as usize + rec_child.len() - 32..ARENA_START as usize + rec_child.len()]
+        .copy_from_slice(hash.as_bytes());
+    assert!(matches!(
+        layout::chain(&data, ARENA_START),
+        Err(Error::BadHeader("commit parent extends past its child"))
+    ));
+}
+
+/// The chain walk rejects a save counter that does not strictly increase from root to head.
+#[test]
+fn chain_seq_not_monotonic() {
+    let mut c1 = commit(vec![], vec![], 0);
+    c1.seq = 2;
+    let mut c2 = commit(vec![], vec![], 0);
+    c2.seq = 1;
+    let rec1 = layout::encode_commit(&c1).unwrap().0;
+    let rec2 = layout::encode_commit(&c2).unwrap().0;
+    let mut data = image(&[&rec1, &rec2]);
+    let off2 = ARENA_START + rec1.len() as u64;
+    data[off2 as usize + 8..off2 as usize + 16].copy_from_slice(&ARENA_START.to_le_bytes());
+    let hash = blake3::hash(&data[off2 as usize..off2 as usize + rec2.len() - 32]);
+    data[off2 as usize + rec2.len() - 32..off2 as usize + rec2.len()]
+        .copy_from_slice(hash.as_bytes());
+    assert!(matches!(
+        layout::chain(&data, off2),
+        Err(Error::Corrupt("commit save counter is not monotonic"))
+    ));
+}
+
+/// A chunk reference that ends inside (or past) its owning record is rejected by the chain
+/// walk: chunks never live inside commit metadata.
+#[test]
+fn chain_chunk_ref_inside_owning_record() {
+    let bad = chunk_ref(0xAA, ARENA_START, 100, 100, 0);
+    let c = commit(vec![("index/main", vec![bad])], vec![], 0);
+    let record = layout::encode_commit(&c).unwrap().0;
+    // Pad so the reference is inside the file image: only the record-extent rule fails.
+    let mut data = image(&[&record]);
+    data.resize(data.len() + 512, 0);
+    assert!(matches!(
+        layout::chain(&data, ARENA_START),
+        Err(Error::OffsetOutOfRange {
+            what: "chunk beyond the commit's arena extent",
+            ..
+        })
+    ));
+}
+
 /// The expansion bound: 32768x plus slack, saturating.
 #[test]
 fn inflate_bound_sanity() {
     assert_eq!(inflate_bound(0), 1024);
     assert_eq!(inflate_bound(1), 33_792);
     assert_eq!(inflate_bound(usize::MAX), usize::MAX);
+}
+
+/// A two-record history: rec1 (seq 1, root) at the arena start, rec2 (seq 2) chained to it.
+/// Returns the image plus the two record offsets.
+fn two_record_chain() -> (Vec<u8>, u64, u64) {
+    let mut c1 = commit(vec![], vec![], 0);
+    c1.seq = 1;
+    let mut c2 = commit(vec![], vec![], 0);
+    c2.seq = 2;
+    let rec1 = layout::encode_commit(&c1).unwrap().0;
+    let rec2 = layout::encode_commit(&c2).unwrap().0;
+    let mut data = image(&[&rec1, &rec2]);
+    let off2 = ARENA_START + rec1.len() as u64;
+    // The parent field sits at record bytes [8, 16), right after the magic.
+    data[off2 as usize + 8..off2 as usize + 16].copy_from_slice(&ARENA_START.to_le_bytes());
+    let hash = blake3::hash(&data[off2 as usize..off2 as usize + rec2.len() - 32]);
+    data[off2 as usize + rec2.len() - 32..off2 as usize + rec2.len()]
+        .copy_from_slice(hash.as_bytes());
+    (data, ARENA_START, off2)
+}
+
+/// A torn hint falls back to the arena scan: the newest record whose whole chain verifies
+/// wins, so a head whose record is damaged recovers the commit below it.
+#[test]
+fn open_chain_torn_hint() {
+    let (mut data, off1, off2) = two_record_chain();
+    // Damage rec2's body without resealing: its hash no longer verifies.
+    data[off2 as usize + 16] ^= 0xFF;
+    let (head, commits) = layout::open_chain(&data, off2).unwrap();
+    assert_eq!(head, off1);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].offset, off1);
+}
+
+/// A zero hint with arena bytes recovers the newest verifiable record by scanning.
+#[test]
+fn open_chain_zero_hint() {
+    let (data, off1, off2) = two_record_chain();
+    let (head, commits) = layout::open_chain(&data, 0).unwrap();
+    assert_eq!(head, off2);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].offset, off1);
+    assert_eq!(commits[1].offset, off2);
+}
+
+/// A file with no hint and nothing appended past the header holds no commits.
+#[test]
+fn open_chain_no_commits() {
+    let data = image(&[]);
+    assert!(matches!(
+        layout::open_chain(&data, 0),
+        Err(Error::BadHeader(msg)) if msg == "no commit record found"
+    ));
+}
+
+/// When the scan finds nothing verifiable, the hint chain's own error surfaces.
+#[test]
+fn open_chain_surfaces_hint_error() {
+    let (mut data, _off1, off2) = two_record_chain();
+    // Damage the only record in the arena: rec1 is what the scan would find, but it is
+    // intact; damage rec2 (the hint) and rec1 stays the fallback. To exercise the
+    // hint-error path, damage every record instead.
+    data[off2 as usize + 16] ^= 0xFF;
+    data[ARENA_START as usize + 16] ^= 0xFF;
+    // Both records damaged: the scan finds no candidate, so the hint's error wins.
+    assert!(matches!(
+        layout::open_chain(&data, off2),
+        Err(Error::BadHash("commit record"))
+    ));
 }
