@@ -279,6 +279,22 @@ impl FeatureHealthState {
     }
 }
 
+/// The extent bindings of a feature (§4.1/§5.2): the start extent and the two side
+/// extents are stored explicitly — one `Option<ExtentId>` cannot retain a start extent
+/// and two independent end extents (finding 4). The bindings name the extents by role;
+/// the owning component's extent arena holds the definitions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtentBindings {
+    /// The start extent (`setFromEntityStart`, the offset-start and profile-plane starts,
+    /// §4.5/§8); `None` when the feature has none.
+    pub start: Option<ExtentId>,
+    /// Side one's extent (`extentOne` / `setOneSideExtent`, §5.2).
+    pub side_one: Option<ExtentId>,
+    /// Side two's extent (`extentTwo` / `setTwoSidesExtent`, §5.2); `None` for a
+    /// one-sided feature.
+    pub side_two: Option<ExtentId>,
+}
+
 /// The base of every feature class (§3.1). Concrete classes add their own members; the
 /// members here are the settled base ones.
 #[derive(Clone, Debug)]
@@ -633,5 +649,27 @@ mod tests {
         assert!(!FeatureHealthState::SuppressedFeatureHealthState.carries_message());
         assert!(!FeatureHealthState::RolledBackFeatureHealthState.carries_message());
         assert!(!FeatureHealthState::UnknownFeatureHealthState.carries_message());
+    }
+
+    #[test]
+    fn extent_bindings_hold_start_and_two_sides_independently() {
+        // Finding 4: the start extent and the two side extents are stored explicitly —
+        // one `Option<ExtentId>` cannot retain all three.
+        let bindings = ExtentBindings {
+            start: Some(ExtentId(0)),
+            side_one: Some(ExtentId(1)),
+            side_two: Some(ExtentId(2)),
+        };
+        assert_eq!(bindings.start, Some(ExtentId(0)));
+        assert_eq!(bindings.side_one, Some(ExtentId(1)));
+        assert_eq!(bindings.side_two, Some(ExtentId(2)));
+        // A one-sided feature: start and side one, no side two.
+        let one_sided = ExtentBindings {
+            side_one: Some(ExtentId(3)),
+            ..ExtentBindings::default()
+        };
+        assert_eq!(one_sided.start, None);
+        assert_eq!(one_sided.side_two, None);
+        assert_eq!(ExtentBindings::default(), ExtentBindings::default());
     }
 }

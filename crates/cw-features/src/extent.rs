@@ -91,6 +91,36 @@ impl ExtentEntity {
     }
 }
 
+/// The typed identity of a geometry entity an extent references (finding 4): the
+/// geometry layer's own id for the exact entity, retained with its class context, so two
+/// different target faces produce distinct stored inputs. `ExtentEntity` stays the class
+/// tag used for validation; the identity adds the typed reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GeometryIdentity {
+    /// A BRep face, by the topology layer's face id.
+    Face(cw_topology::FaceId),
+    /// A BRep body, by the topology layer's body id.
+    Body(cw_topology::BodyId),
+    /// A BRep vertex, by the topology layer's vertex id.
+    Vertex(cw_topology::VertexId),
+    /// A construction plane, by the foundation's opaque plane id (the geometry layer owns
+    /// the plane; m-z §8).
+    Plane(PlaneId),
+}
+
+impl GeometryIdentity {
+    /// The entity class this identity belongs to.
+    #[must_use]
+    pub const fn class(self) -> ExtentEntity {
+        match self {
+            Self::Face(_) => ExtentEntity::BRepFace,
+            Self::Body(_) => ExtentEntity::BRepBody,
+            Self::Vertex(_) => ExtentEntity::BRepVertex,
+            Self::Plane(_) => ExtentEntity::ConstructionPlane,
+        }
+    }
+}
+
 /// A `ValueInput`: a real (in the internal unit of the member — cm for lengths) or an
 /// expression string evaluated through `cw-expr` (§1.7).
 #[derive(Clone, Debug, PartialEq)]
@@ -169,9 +199,11 @@ pub trait ExtentOwner {
     fn set_extrude_flip(&mut self, flip: bool);
 
     /// The owner's parameter with this role, when it has one. The roles the spec pins:
-    /// `"TaperAngle"` (the extrude's taper, read by `SymmetricExtentDefinition.taperAngle`)
-    /// and `"Side1Offset"` / `"Side2Offset"` (the extrude's side offsets, read by
-    /// `ToEntityExtentDefinition.offset`, chosen by the side flag; m-z §15, §24.6).
+    /// `"TaperAngle"` (the extrude's taper, read by `SymmetricExtentDefinition.taperAngle`),
+    /// `"Side1Offset"` / `"Side2Offset"` (the extrude's side offsets, read by
+    /// `ToEntityExtentDefinition.offset`, chosen by the side flag; m-z §15, §24.6), and the
+    /// attached distance roles `"AlongDistance"`, `"AgainstDistance"`, `"HoleDepth"` (read
+    /// by `DistanceExtentDefinition.distance`, in that order; §24.6, finding 4).
     fn param_by_role(&self, role: &str) -> Option<ParamId>;
 }
 
@@ -194,6 +226,8 @@ pub enum ExtentKindData {
     /// plus an offset.
     FromEntityStart {
         entity: Option<ExtentEntity>,
+        /// The retained typed identity of the entity (finding 4): the exact plane or face.
+        identity: Option<GeometryIdentity>,
         offset: Option<ValueInput>,
     },
     /// `OffsetStartDefinition` (m-z §8): a start plane offset from the profile plane.
@@ -213,6 +247,9 @@ pub enum ExtentKindData {
     /// `ToEntityExtentDefinition` (m-z §15).
     ToEntity {
         entity: Option<ExtentEntity>,
+        /// The retained typed identity of the entity (finding 4): the exact face, body,
+        /// vertex or plane. `Profile` entities carry no typed identity in the foundation.
+        identity: Option<GeometryIdentity>,
         offset: Option<ValueInput>,
         is_chained: bool,
         /// The side flag: false picks the side-one offset parameter, true the side-two.
@@ -449,7 +486,12 @@ impl ExtentDefinition {
     pub fn distance(&self, owner: Option<&dyn ExtentOwner>) -> Result<BaseMember, FeatureError> {
         match &self.kind {
             ExtentKindData::Distance { distance, .. } => match (&self.parent, distance) {
-                (Some(_), _) => self.owner_base_member(owner, "Distance"),
+                // The attached distance roles (§24.6): the owning feature's parameter is
+                // looked up by the roles it can carry, not a generic "Distance".
+                (Some(_), _) => self.owner_base_member_roles(
+                    owner,
+                    &["AlongDistance", "AgainstDistance", "HoleDepth"],
+                ),
                 (None, Some(v)) if v.as_real() == Some(-2.0) => Ok(BaseMember::Null), // fixture G
                 (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
                 (None, None) => Ok(BaseMember::Null),
@@ -485,6 +527,9 @@ impl ExtentDefinition {
             parent: None,
             kind: ExtentKindData::FromEntityStart {
                 entity: Some(entity),
+                // The typed identity is retained through its setter (finding 4); a fresh
+                // definition carries the class tag only.
+                identity: None,
                 offset: Some(offset),
             },
         })
@@ -530,8 +575,55 @@ impl ExtentDefinition {
             return Err(FeatureError::InvalidArgument("entity"));
         }
         match &mut self.kind {
-            ExtentKindData::FromEntityStart { entity: e, .. } => {
+            ExtentKindData::FromEntityStart {
+                entity: e,
+                identity,
+                ..
+            } => {
                 *e = Some(entity);
+                // A class change drops a typed identity that no longer matches (finding 4).
+                if identity.is_some_and(|i| i.class() != entity) {
+                    *identity = None;
+                }
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "FromEntityStart member on a non-FromEntityStart extent",
+            )),
+        }
+    }
+
+    /// `FromEntityStartDefinition`'s retained typed identity (finding 4): the exact
+    /// construction plane or face the start entity names.
+    pub fn from_entity_start_identity(&self) -> Result<Option<GeometryIdentity>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::FromEntityStart { identity, .. } => Ok(*identity),
+            _ => Err(FeatureError::InternalValidation(
+                "FromEntityStart member on a non-FromEntityStart extent",
+            )),
+        }
+    }
+
+    /// `FromEntityStartDefinition`'s typed identity setter (finding 4): `None` clears the
+    /// retained identity; a typed identity must match the stored entity's class and be a
+    /// start-entity class (§4.5).
+    pub fn set_from_entity_start_identity(
+        &mut self,
+        identity: Option<GeometryIdentity>,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::FromEntityStart {
+                entity,
+                identity: i,
+                ..
+            } => {
+                if let Some(id) = identity {
+                    let class = id.class();
+                    if *entity != Some(class) || !class.is_start_entity() {
+                        return Err(FeatureError::InvalidArgument("identity"));
+                    }
+                }
+                *i = identity;
                 Ok(())
             }
             _ => Err(FeatureError::InternalValidation(
@@ -809,6 +901,9 @@ impl ExtentDefinition {
             parent: None,
             kind: ExtentKindData::ToEntity {
                 entity: Some(entity),
+                // The typed identity is retained through its setter (finding 4); a fresh
+                // definition carries the class tag only.
+                identity: None,
                 // Stored as given: null stays null, no zero ValueInput substitution.
                 offset,
                 is_chained,
@@ -844,8 +939,55 @@ impl ExtentDefinition {
             ));
         }
         match &mut self.kind {
-            ExtentKindData::ToEntity { entity: e, .. } => {
+            ExtentKindData::ToEntity {
+                entity: e,
+                identity,
+                ..
+            } => {
                 *e = Some(entity);
+                // A class change drops a typed identity that no longer matches (finding 4).
+                if identity.is_some_and(|i| i.class() != entity) {
+                    *identity = None;
+                }
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition`'s retained typed identity (finding 4): the exact face,
+    /// body, vertex or plane the entity names. A `Profile` entity carries no typed
+    /// identity in the foundation.
+    pub fn to_entity_identity(&self) -> Result<Option<GeometryIdentity>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity { identity, .. } => Ok(*identity),
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition`'s typed identity setter (finding 4): `None` clears the
+    /// retained identity; a typed identity must match the stored entity's class (one of
+    /// the five accepted classes; m-z §15).
+    pub fn set_to_entity_identity(
+        &mut self,
+        identity: Option<GeometryIdentity>,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity {
+                entity,
+                identity: i,
+                ..
+            } => {
+                if let Some(id) = identity {
+                    if *entity != Some(id.class()) {
+                        return Err(FeatureError::InvalidArgument("identity"));
+                    }
+                }
+                *i = identity;
                 Ok(())
             }
             _ => Err(FeatureError::InternalValidation(
@@ -1159,6 +1301,30 @@ impl ExtentDefinition {
                 "owner has no such parameter",
             )),
         }
+    }
+
+    /// Resolves an attached `Base` member through the owner's parameter registry, trying
+    /// the roles in order (the attached distance roles: `AlongDistance`,
+    /// `AgainstDistance`, `HoleDepth` — finding 4); code 2 when the owner has none of
+    /// them.
+    fn owner_base_member_roles(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+        roles: &[&'static str],
+    ) -> Result<BaseMember, FeatureError> {
+        let Some(o) = owner else {
+            return Err(FeatureError::InternalValidation(
+                "attached extent has no owner",
+            ));
+        };
+        for role in roles {
+            if let Some(id) = o.param_by_role(role) {
+                return Ok(BaseMember::Attached(id));
+            }
+        }
+        Err(FeatureError::InternalValidation(
+            "owner has no such parameter",
+        ))
     }
 }
 
@@ -1475,6 +1641,127 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn geometry_identity_distinguishes_two_target_faces() {
+        // Finding 4: two different target faces produce distinct stored inputs.
+        let mut one =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+        let mut two =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+        one.set_to_entity_identity(Some(GeometryIdentity::Face(cw_topology::FaceId::new(0))))
+            .unwrap();
+        two.set_to_entity_identity(Some(GeometryIdentity::Face(cw_topology::FaceId::new(1))))
+            .unwrap();
+        assert_ne!(
+            one.to_entity_identity().unwrap(),
+            two.to_entity_identity().unwrap()
+        );
+        // The class context is retained with the identity.
+        assert_eq!(
+            one.to_entity_identity().unwrap().unwrap().class(),
+            ExtentEntity::BRepFace
+        );
+        // A fresh definition carries the class tag only.
+        assert!(
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None)
+                .unwrap()
+                .to_entity_identity()
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn identity_setters_reject_class_mismatches() {
+        let mut def =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+        // A body identity on a face entity mismatches the class.
+        let err = def
+            .set_to_entity_identity(Some(GeometryIdentity::Body(cw_topology::BodyId::new(0))))
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        // Setting the entity class drops a now-stale identity.
+        def.set_to_entity_identity(Some(GeometryIdentity::Face(cw_topology::FaceId::new(2))))
+            .unwrap();
+        def.set_to_entity_entity(Some(ExtentEntity::BRepBody))
+            .unwrap();
+        assert!(def.to_entity_identity().unwrap().is_none());
+        // FromEntityStart: only plane or face identities are accepted (§4.5).
+        let mut start = ExtentDefinition::create_from_entity_start(
+            Some(ExtentEntity::BRepFace),
+            Some(ValueInput::Real(0.2)),
+        )
+        .unwrap();
+        let err = start
+            .set_from_entity_start_identity(Some(GeometryIdentity::Vertex(
+                cw_topology::VertexId::new(0),
+            )))
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        start
+            .set_from_entity_start_identity(Some(GeometryIdentity::Face(cw_topology::FaceId::new(
+                3,
+            ))))
+            .unwrap();
+        assert_eq!(
+            start.from_entity_start_identity().unwrap(),
+            Some(GeometryIdentity::Face(cw_topology::FaceId::new(3)))
+        );
+        // A plane identity needs a construction-plane entity.
+        let mut plane = ExtentDefinition::create_from_entity_start(
+            Some(ExtentEntity::ConstructionPlane),
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+        let err = plane
+            .set_from_entity_start_identity(Some(GeometryIdentity::Face(cw_topology::FaceId::new(
+                4,
+            ))))
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        plane
+            .set_from_entity_start_identity(Some(GeometryIdentity::Plane(PlaneId(5))))
+            .unwrap();
+        assert!(plane.from_entity_start_identity().unwrap().is_some());
+    }
+
+    #[test]
+    fn attached_distance_getter_resolves_the_extreme_roles() {
+        // Finding 4: the attached distance getter reads AlongDistance, AgainstDistance or
+        // HoleDepth — not a generic "Distance".
+        let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
+        def.parent = Some(FeatureId(0));
+        let along = MockOwner::new(FeatureClass::Extrude).with_param("AlongDistance", ParamId(1));
+        assert_eq!(
+            def.distance(Some(&along)).unwrap(),
+            BaseMember::Attached(ParamId(1))
+        );
+        let against =
+            MockOwner::new(FeatureClass::Extrude).with_param("AgainstDistance", ParamId(2));
+        assert_eq!(
+            def.distance(Some(&against)).unwrap(),
+            BaseMember::Attached(ParamId(2))
+        );
+        let hole = MockOwner::new(FeatureClass::Hole).with_param("HoleDepth", ParamId(3));
+        assert_eq!(
+            def.distance(Some(&hole)).unwrap(),
+            BaseMember::Attached(ParamId(3))
+        );
+        // The old generic role no longer resolves.
+        let generic = MockOwner::new(FeatureClass::Extrude).with_param("Distance", ParamId(4));
+        let err = def.distance(Some(&generic)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        // None of the roles: code 2.
+        let empty = MockOwner::new(FeatureClass::Extrude);
+        assert_eq!(
+            def.distance(Some(&empty)).unwrap_err().code(),
             crate::error::FeatureErrorCode::InternalValidationError
         );
     }
