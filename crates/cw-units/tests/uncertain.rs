@@ -14,7 +14,11 @@ fn unconfirmed_unit_spellings() {
     assert_eq!(names::FAHRENHEIT_NAME, "fahrenheit");
     assert_eq!(names::HORSEPOWER_NAME, "horsepower");
     assert_eq!(names::STERADIAN_NAME, "steradian");
+    assert_eq!(names::OUNCE_MASS, "ouncemass");
+    assert_eq!(names::TON_FORCE, "tonforce");
     assert!(parse_unit("nmi").is_ok());
+    // The degree sign is accepted as an alternative spelling of the degree.
+    assert_eq!(parse_unit("°").unwrap().to_string(), "deg");
 }
 
 #[test]

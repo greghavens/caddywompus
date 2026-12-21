@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use cw_units::{ComplexUnit, DisplaySettings, UnitContext, parse_unit, resolve_name};
 
-use crate::ast::NodeKind;
+use crate::ast::{NodeId, NodeKind};
 use crate::compile::{
     CompileOptions, Expected, Expression, Variable, VariableKind, VariableResolver,
 };
@@ -14,12 +14,17 @@ use crate::error::{
     PARAMETER_REFERENCED_BY_OTHER_PARAMETER_ERROR,
 };
 use crate::functions::{Constant, Function, KEYWORDS};
+use crate::lexer::char_index;
+use crate::parser::parse;
 use crate::policy;
 use crate::text::literal_text_to_expression;
 use crate::vm::VariableValues;
 
 /// Index of a parameter in a [`ParameterTable`]; stable for the parameter's lifetime.
 pub type ParamId = u32;
+
+/// Marks a parameter without an edit in a batch.
+const NO_EDIT: u32 = u32::MAX;
 
 /// Who owns a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,6 +78,14 @@ impl ParameterError {
             ParameterError::Referenced => PARAMETER_REFERENCED_BY_OTHER_PARAMETER_ERROR,
             _ => 3,
         }
+    }
+
+    /// The API error code of a batch edit that fails (`Design.modifyParameters`): the whole
+    /// batch is submitted as one change request, and a failing request is reported as a bad
+    /// API call (3) whatever the cause, cyclic references included.
+    #[must_use]
+    pub const fn batch_api_code(&self) -> i32 {
+        3
     }
 }
 
@@ -594,7 +607,15 @@ impl ParameterTable {
     /// # Errors
     /// The first failing edit's error; nothing changes.
     pub fn modify(&mut self, edits: &[(ParamId, ParameterEdit)]) -> Result<(), ParameterError> {
-        // 1. New expression texts.
+        if edits.is_empty() {
+            // An empty batch changes no parameter but still runs its one recompute.
+            self.recompute_all();
+            return Ok(());
+        }
+        let n = self.slots.len();
+        // 1. New expression texts. `edit_of[id]` is the index of the parameter's new text in
+        //    `texts`; a later edit of the same parameter replaces an earlier one.
+        let mut edit_of: Vec<u32> = vec![NO_EDIT; n];
         let mut texts: Vec<(ParamId, String)> = Vec::with_capacity(edits.len());
         for (id, edit) in edits {
             let p = self.get_or(*id)?;
@@ -613,32 +634,33 @@ impl ParameterTable {
                     return Err(ParameterError::NotText);
                 }
             };
-            match texts.iter_mut().find(|(i, _)| i == id) {
-                Some(e) => e.1 = text,
-                None => texts.push((*id, text)),
+            match edit_of[*id as usize] {
+                NO_EDIT => {
+                    edit_of[*id as usize] = texts.len() as u32;
+                    texts.push((*id, text));
+                }
+                k => texts[k as usize].1 = text,
             }
         }
-        // 2. Compile against current values to get the new references.
-        let n = self.slots.len();
-        let mut deps: Vec<Vec<ParamId>> = self
-            .slots
-            .iter()
-            .map(|s| s.as_ref().map(|p| p.deps.clone()).unwrap_or_default())
-            .collect();
-        {
-            let scope = self.scope();
-            for (id, text) in &texts {
-                let p = self.get_or(*id)?;
-                let e = self.compile(&p.name, p.unit, text, &scope)?;
-                deps[*id as usize] = e.variables().iter().map(|v| v.id).collect();
-            }
+        // 2. The references of the new texts, read from their names. Types and units are
+        //    checked in step 4 against the new values: a unit can depend on the value of
+        //    another parameter edited in the same batch (`(3 cm)^n`).
+        let mut new_deps: Vec<Vec<ParamId>> = Vec::with_capacity(texts.len());
+        for (id, text) in &texts {
+            new_deps.push(self.references_in(*id, text)?);
         }
+        let deps_of = |i: usize| match edit_of[i] {
+            NO_EDIT => self.slots[i]
+                .as_ref()
+                .map_or(&[][..], |p| p.deps.as_slice()),
+            k => new_deps[k as usize].as_slice(),
+        };
         // 3. Order with the new references; a parameter left out is on a cycle.
-        let order = topo_order(&self.slots, &deps).map_err(|cyclic| {
+        let order = topo_order(&self.slots, deps_of).map_err(|cyclic| {
             let named = texts
                 .iter()
                 .map(|(i, _)| *i)
-                .find(|&i| on_cycle(i, &deps))
+                .find(|&i| on_cycle(i, n, deps_of))
                 .or_else(|| cyclic.first().copied())
                 .unwrap_or(0);
             let name = self.slots[named as usize]
@@ -656,12 +678,22 @@ impl ParameterTable {
             affected[*id as usize] = true;
         }
         for &id in &order {
-            if !affected[id as usize] && deps[id as usize].iter().any(|d| affected[*d as usize]) {
+            if !affected[id as usize] && deps_of(id as usize).iter().any(|d| affected[*d as usize])
+            {
                 affected[id as usize] = true;
             }
         }
         let mut values = self.values.clone();
-        let mut tvals = self.texts.clone();
+        // Text values are copied only when a text parameter can change.
+        let mut tvals: Option<Vec<Option<String>>> = order
+            .iter()
+            .any(|&id| {
+                affected[id as usize]
+                    && self.slots[id as usize]
+                        .as_ref()
+                        .is_some_and(|p| p.unit == ParameterUnit::Text)
+            })
+            .then(|| self.texts.clone());
         let mut compiled: Vec<(ParamId, Expression)> = Vec::new();
         for &id in &order {
             if !affected[id as usize] {
@@ -670,51 +702,89 @@ impl ParameterTable {
             let p = self.slots[id as usize]
                 .as_ref()
                 .ok_or(ParameterError::NotFound)?;
-            let text = texts
-                .iter()
-                .find(|(i, _)| *i == id)
-                .map_or(p.expression.as_str(), |(_, t)| t.as_str());
-            let scope = Scope {
-                table: self,
-                values: &values,
-                texts: &tvals,
+            let edited = edit_of[id as usize] != NO_EDIT;
+            let (v, t, e) = {
+                let scope = Scope {
+                    table: self,
+                    values: &values,
+                    texts: tvals.as_deref().unwrap_or(&self.texts),
+                };
+                if !edited && !p.compiled.has_value_dependent_unit() {
+                    // Units cannot have changed: re-evaluate the stored program.
+                    let (v, t) = self.evaluate_into(&p.compiled, p.unit, &scope)?;
+                    (v, t, None)
+                } else {
+                    let text = match edit_of[id as usize] {
+                        NO_EDIT => p.expression.as_str(),
+                        k => texts[k as usize].1.as_str(),
+                    };
+                    let e = self.compile(&p.name, p.unit, text, &scope)?;
+                    let (v, t) = self.evaluate_into(&e, p.unit, &scope)?;
+                    (v, t, Some(e))
+                }
             };
-            let edited = texts.iter().any(|(i, _)| *i == id);
-            if !edited && !p.compiled.has_value_dependent_unit() {
-                // Units cannot have changed: re-evaluate the stored program.
-                let (v, t) = self.evaluate_into(&p.compiled, p.unit, &scope)?;
-                values[id as usize] = v;
-                tvals[id as usize] = t;
-                continue;
-            }
-            let e = self.compile(&p.name, p.unit, text, &scope)?;
-            let (v, t) = self.evaluate_into(&e, p.unit, &scope)?;
             values[id as usize] = v;
-            tvals[id as usize] = t;
-            compiled.push((id, e));
+            if let Some(tv) = tvals.as_mut() {
+                tv[id as usize] = t;
+            }
+            if let Some(e) = e {
+                compiled.push((id, e));
+            }
         }
         // 5. Commit.
         for (id, e) in compiled {
+            let k = edit_of[id as usize];
             let p = self.slots[id as usize]
                 .as_mut()
                 .ok_or(ParameterError::NotFound)?;
-            if let Some((_, t)) = texts.iter().find(|(i, _)| *i == id) {
-                p.expression.clone_from(t);
+            if k != NO_EDIT {
+                p.expression.clone_from(&texts[k as usize].1);
             }
             p.deps = e.variables().iter().map(|v| v.id).collect();
             p.compiled = e;
         }
         self.values = values;
-        self.texts = tvals;
+        if let Some(tv) = tvals {
+            self.texts = tv;
+        }
         self.order = order;
         Ok(())
+    }
+
+    /// The parameters a new expression of `id` references, read from the names in it.
+    ///
+    /// # Errors
+    /// Parse errors; [`ErrorKind::SameVariableUsed`] when it names `id` itself.
+    fn references_in(&self, id: ParamId, text: &str) -> Result<Vec<ParamId>, ExprError> {
+        let ast = parse(text)?;
+        let mut out = Vec::new();
+        for (i, node) in ast.nodes().iter().enumerate() {
+            if node.kind != NodeKind::Name {
+                continue;
+            }
+            let name = ast.text(i as NodeId);
+            if let Some(&r) = self.by_name.get(name) {
+                if r == id {
+                    return Err(ExprError::named(
+                        ErrorKind::SameVariableUsed,
+                        char_index(text, node.start as usize),
+                        name,
+                    ));
+                }
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Renames a parameter and rewrites every expression that references it.
     ///
     /// # Errors
     /// [`ParameterError::NotFound`], [`ParameterError::InvalidName`],
-    /// [`ParameterError::DuplicateName`].
+    /// [`ParameterError::DuplicateName`], or the error of a rewritten expression that no longer
+    /// compiles. Nothing changes on error.
     pub fn rename(&mut self, id: ParamId, new_name: &str) -> Result<(), ParameterError> {
         let old = self.get_or(id)?.name.clone();
         if old == new_name {
@@ -749,12 +819,30 @@ impl ParameterTable {
         self.by_name.remove(&old);
         self.by_name.insert(new_name.to_owned(), id);
         new_name.clone_into(&mut self.slot_mut(id)?.name);
-        for (d, text) in rewritten {
-            let p = self.get_or(d)?;
+        // Compile every rewritten expression before changing any of them; on failure the
+        // rename is undone and nothing changes.
+        let mut compiled = Vec::with_capacity(rewritten.len());
+        let mut failure = None;
+        {
             let scope = self.scope();
-            let e = self
-                .compile(&p.name, p.unit, &text, &scope)
-                .map_err(ParameterError::Expression)?;
+            for (d, text) in &rewritten {
+                let p = self.get_or(*d)?;
+                match self.compile(&p.name, p.unit, text, &scope) {
+                    Ok(e) => compiled.push(e),
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(e) = failure {
+            self.by_name.remove(new_name);
+            self.by_name.insert(old.clone(), id);
+            self.slot_mut(id)?.name = old;
+            return Err(ParameterError::Expression(e));
+        }
+        for ((d, text), e) in rewritten.into_iter().zip(compiled) {
             let p = self.slot_mut(d)?;
             p.expression = text;
             p.compiled = e;
@@ -794,10 +882,24 @@ impl ParameterTable {
                 continue;
             };
             match p.unit {
-                ParameterUnit::Number(_) => match p.compiled.evaluate(self.values.as_slice()) {
-                    Ok(v) => self.values[id as usize] = v,
-                    Err(_) => failures += 1,
-                },
+                ParameterUnit::Number(_) => {
+                    let r = if p.compiled.is_bytecode() {
+                        // Numbers only: no text values needed, no allocation.
+                        p.compiled.evaluate(self.values.as_slice())
+                    } else {
+                        // A number computed from text (`if(label == 'a'; 1; 2)`).
+                        let scope = Scope {
+                            table: self,
+                            values: &self.values,
+                            texts: &self.texts,
+                        };
+                        p.compiled.evaluate(&scope)
+                    };
+                    match r {
+                        Ok(v) => self.values[id as usize] = v,
+                        Err(_) => failures += 1,
+                    }
+                }
                 ParameterUnit::Text => {
                     let r = {
                         let scope = Scope {
@@ -840,35 +942,36 @@ impl ParameterTable {
     }
 }
 
-/// Whether `id` reaches itself through references.
-fn on_cycle(id: ParamId, deps: &[Vec<ParamId>]) -> bool {
-    let mut seen = vec![false; deps.len()];
-    let mut stack: Vec<ParamId> = deps[id as usize].clone();
+/// Whether `id` reaches itself through references; `deps(i)` gives the references of `i` and
+/// `n` is the number of slots.
+fn on_cycle<'a>(id: ParamId, n: usize, deps: impl Fn(usize) -> &'a [ParamId]) -> bool {
+    let mut seen = vec![false; n];
+    let mut stack: Vec<ParamId> = deps(id as usize).to_vec();
     while let Some(x) = stack.pop() {
         if x == id {
             return true;
         }
         if !core::mem::replace(&mut seen[x as usize], true) {
-            stack.extend_from_slice(&deps[x as usize]);
+            stack.extend_from_slice(deps(x as usize));
         }
     }
     false
 }
 
-/// Kahn's algorithm over the live slots. On a cycle, returns the ids that could not be
-/// ordered.
-fn topo_order(
+/// Kahn's algorithm over the live slots; `deps(i)` gives the references of `i`. On a cycle,
+/// returns the ids that could not be ordered.
+fn topo_order<'a>(
     slots: &[Option<Parameter>],
-    deps: &[Vec<ParamId>],
+    deps: impl Fn(usize) -> &'a [ParamId],
 ) -> Result<Vec<ParamId>, Vec<ParamId>> {
     let n = slots.len();
     let mut indegree = vec![0u32; n];
     let mut users: Vec<Vec<ParamId>> = vec![Vec::new(); n];
-    for (i, d) in deps.iter().enumerate() {
-        if slots[i].is_none() {
+    for (i, slot) in slots.iter().enumerate() {
+        if slot.is_none() {
             continue;
         }
-        for &x in d {
+        for &x in deps(i) {
             indegree[i] += 1;
             users[x as usize].push(i as ParamId);
         }
@@ -879,9 +982,9 @@ fn topo_order(
     // Process in id order for a stable result.
     queue.reverse();
     let mut order = Vec::with_capacity(n);
+    let mut ready = Vec::new();
     while let Some(i) = queue.pop() {
         order.push(i);
-        let mut ready = Vec::new();
         for &u in &users[i as usize] {
             indegree[u as usize] -= 1;
             if indegree[u as usize] == 0 {
@@ -889,7 +992,7 @@ fn topo_order(
             }
         }
         ready.sort_unstable_by(|a, b| b.cmp(a));
-        queue.extend(ready);
+        queue.append(&mut ready);
     }
     let live = slots.iter().filter(|s| s.is_some()).count();
     if order.len() == live {

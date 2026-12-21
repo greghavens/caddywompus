@@ -85,9 +85,25 @@ pub fn standardize_expression<S: VariableResolver + VariableValues + ?Sized>(
     context: &UnitContext,
     scope: &S,
 ) -> Result<String, ExprError> {
+    // Empty text is refused before anything else, units included.
+    if expression.is_empty() {
+        return Err(ExprError::new(ErrorKind::ExpressionIsEmpty));
+    }
     let e = compile_for(expression, units, context, scope)?;
     if e.result_type() != ResultType::Text {
         e.evaluate(scope)?;
     }
     Ok(e.standardized())
+}
+
+/// The API error code of a failed [`standardize_expression`] call: 3 (a bad API call) for
+/// empty text, 6 (`ExpressionError`) for every other failure, blank text included (blank text
+/// reaches the parser, which fails on it).
+#[must_use]
+pub fn standardize_error_code(expression: &str, error: &ExprError) -> i32 {
+    if expression.is_empty() {
+        crate::error::STANDARDIZE_EMPTY_ERROR_CODE
+    } else {
+        error.api_code()
+    }
 }

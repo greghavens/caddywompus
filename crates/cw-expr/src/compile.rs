@@ -181,6 +181,9 @@ pub(crate) struct Ann {
     pub unit_operand: Option<ComplexUnit>,
     /// Exponent a dimensioned power was computed with, when it is not a constant.
     pub pow_guard: Option<f64>,
+    /// A literal in an offset unit (Celsius, Fahrenheit) read as a difference, without the
+    /// offset, because it is part of a compound unit (`10 C / s`).
+    pub no_offset: bool,
 }
 
 const UNTYPED: Ann = Ann {
@@ -190,7 +193,20 @@ const UNTYPED: Ann = Ann {
     var: None,
     unit_operand: None,
     pow_guard: None,
+    no_offset: false,
 };
+
+impl Ann {
+    /// The internal value of a number literal written as `v` (sign included).
+    #[inline]
+    pub(crate) fn literal_value(&self, v: f64) -> f64 {
+        match self.literal_unit {
+            Some(u) if self.no_offset => v * u.conversion_factor(),
+            Some(u) => u.to_internal(v),
+            None => v,
+        }
+    }
+}
 
 /// A compiled expression: the syntax tree, per-node types and units, and (for numeric and
 /// boolean expressions without text) a bytecode program that evaluates without allocation.
@@ -220,7 +236,7 @@ fn factor_unit(f: UnitFactor) -> ComplexUnit {
 }
 
 /// Raises a unit to a real power; `None` when a resulting exponent is not a whole number.
-pub(crate) fn unit_powf(u: &ComplexUnit, n: f64) -> Option<ComplexUnit> {
+fn unit_powf(u: &ComplexUnit, n: f64) -> Option<ComplexUnit> {
     let mut out = ComplexUnit::UNITLESS;
     for f in u.factors() {
         let p = f64::from(f.power) * n;
@@ -233,6 +249,58 @@ pub(crate) fn unit_powf(u: &ComplexUnit, n: f64) -> Option<ComplexUnit> {
         }
     }
     Some(out)
+}
+
+/// The unit with the factors of each simple unit merged into one, keeping the first factor's
+/// prefix and spelling (`cm * mm` becomes `cm^2`). Only the label changes: values are kept in
+/// internal units, so the unit of a result decides display and checks, not the value.
+fn merge_same_units(u: &ComplexUnit) -> Option<ComplexUnit> {
+    let mut merged: [Option<(UnitFactor, i32)>; cw_units::MAX_FACTORS] =
+        [None; cw_units::MAX_FACTORS];
+    let mut n = 0;
+    for f in u.factors() {
+        match merged[..n]
+            .iter_mut()
+            .flatten()
+            .find(|(g, _)| g.unit == f.unit)
+        {
+            Some((_, p)) => *p += i32::from(f.power),
+            None => {
+                *merged.get_mut(n)? = Some((*f, i32::from(f.power)));
+                n += 1;
+            }
+        }
+    }
+    let mut out = ComplexUnit::UNITLESS;
+    for &(f, p) in merged[..n].iter().flatten() {
+        if p != 0 {
+            let power = i8::try_from(p).ok()?;
+            out.push(UnitFactor { power, ..f }).ok()?;
+        }
+    }
+    Some(out)
+}
+
+/// Raises a unit to a real power, for `sqrt`, `pow` and `^`: factor by factor when every
+/// resulting power is whole, else after merging the factors of each simple unit
+/// (`sqrt(4 cm * 1 mm)` is in cm), else in the context's default unit of the resulting
+/// dimension. `None` when a resulting dimension exponent is not whole or no unit fits.
+pub(crate) fn unit_powf_in(u: &ComplexUnit, n: f64, ctx: &UnitContext) -> Option<ComplexUnit> {
+    if let Some(r) = unit_powf(u, n) {
+        return Some(r);
+    }
+    if let Some(r) = merge_same_units(u).and_then(|m| unit_powf(&m, n)) {
+        return Some(r);
+    }
+    let mut dims = u.dimensions();
+    for d in &mut dims.0 {
+        let p = f64::from(*d) * n;
+        if p.fract() != 0.0 || p.abs() > 127.0 {
+            return None;
+        }
+        *d = p as _;
+    }
+    ctx.default_for(&dims)
 }
 
 struct Compiler<'a, R: VariableResolver + ?Sized> {
@@ -344,6 +412,24 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 bare: false,
             },
         );
+    }
+
+    /// A literal written in an offset unit (`10 C`) that is multiplied or divided by a
+    /// dimensioned operand forms a compound unit (`10 C / s`), in which the unit is a
+    /// difference: its offset does not apply.
+    fn mark_offset_literal_in_compound(&mut self, id: NodeId, other_dimensioned: bool) {
+        if !other_dimensioned || !policy::OFFSET_LITERAL_IN_COMPOUND_IS_DIFFERENCE {
+            return;
+        }
+        if matches!(
+            self.ast.node(id).kind,
+            NodeKind::Number { unit: Some(_), .. }
+        ) && self.ann[id as usize]
+            .literal_unit
+            .is_some_and(|u| u.offset() != 0.0)
+        {
+            self.ann[id as usize].no_offset = true;
+        }
     }
 
     /// Makes two numeric operands dimensionally equivalent. Returns the common unit (the left
@@ -491,7 +577,8 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
         let n = self
             .exponent_value(exp)
             .ok_or_else(|| self.err(ErrorKind::UnitsDontEval, exp))?;
-        let unit = unit_powf(&ub, n).ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
+        let unit = unit_powf_in(&ub, n, &self.opts.context)
+            .ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
         if !constant {
             self.ann[id as usize].pow_guard = Some(n);
         }
@@ -610,6 +697,9 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     None if da && db => ComplexUnit::UNITLESS,
                     None => return Err(self.err(ErrorKind::UnitsDontEval, id)),
                 };
+                for (side, other_dimensioned) in [(lhs, !db), (rhs, !da)] {
+                    self.mark_offset_literal_in_compound(side, other_dimensioned);
+                }
                 Ok(Ty::Num {
                     unit,
                     bare: ba && bb,
@@ -685,8 +775,8 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                         bare,
                     });
                 }
-                let unit =
-                    unit_powf(&u, 0.5).ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
+                let unit = unit_powf_in(&u, 0.5, &self.opts.context)
+                    .ok_or_else(|| self.err(ErrorKind::UnitsDontEval, id))?;
                 Ok(Ty::Num { unit, bare: false })
             }
             Function::Pow => self.power(id, args[0], args[1]),
@@ -826,7 +916,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 value, negative, ..
             } => {
                 let v = if negative { -value } else { value };
-                let c = ann.literal_unit.map_or(v, |u| u.to_internal(v));
+                let c = ann.literal_value(v);
                 self.emit_op(Op::Const(c), 1);
             }
             NodeKind::Constant(c) => self.emit_op(Op::Const(c.value()), 1),
@@ -877,16 +967,17 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 self.emit_op(Op::RoundIn(r, f, o), 0);
             }
             Function::Max | Function::Min => {
-                for &a in args {
-                    self.emit(a);
-                }
-                let n = args.len() as u32;
+                // Reduced pairwise, so any number of arguments needs only two stack slots more.
                 let op = if func == Function::Max {
-                    Op::Max(n)
+                    Op::Max
                 } else {
-                    Op::Min(n)
+                    Op::Min
                 };
-                self.emit_op(op, 1 - n as isize);
+                self.emit(args[0]);
+                for &a in &args[1..] {
+                    self.emit(a);
+                    self.emit_op(op, -1);
+                }
             }
             Function::If => {
                 self.emit(args[0]);

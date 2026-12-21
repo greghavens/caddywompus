@@ -572,12 +572,18 @@ impl UnitsFormatter {
                 None => super::find_unit_group(tag),
             };
             let unit_id = self.default_unit(g).unwrap_or(g | 1);
-            let symbol = self.default_symbol(unit_id).unwrap_or(unit_id | 0x10_0000);
+            let explicit = self.default_symbol(unit_id);
+            let symbol = explicit.unwrap_or(unit_id | 0x10_0000);
+            // An explicitly chosen default symbol must be a parse symbol (a catalog symbol or
+            // an override). The kind-1 fallback stands for the unit itself.
+            if explicit.is_some() && self.symbol_parsing_string(symbol).is_err() {
+                return Err(1);
+            }
             let Some(idx) = unit_index(symbol & 0xfffff) else {
                 return Err(1);
             };
             let q = evaluate(&[Tok::Number(*v), Tok::Unit(idx)]).map_err(|()| 2)?;
-            if q.tag == *tag {
+            if q.tag == wide_tag {
                 return Ok(q.value);
             }
         }
@@ -630,14 +636,19 @@ impl UnitsFormatter {
         Ok(n)
     }
 
-    /// Length of a number at the start of `s` (negative sign when `allow_sign`, native digits with group
-    /// separators, decimal separator, exponent). An `e`/`E` is an exponent only when no longer
-    /// unit symbol starts there.
+    /// Length of a number at the start of `s` (negative or positive sign when `allow_sign`,
+    /// native digits with group separators, decimal separator, exponent). An `e`/`E` is an
+    /// exponent only when no longer unit symbol starts there.
     fn number_prefix_len(&self, s: &str, allow_sign: bool) -> usize {
         let mut i = 0usize;
         let neg = self.negative_sign.as_str();
-        if allow_sign && !neg.is_empty() && s.starts_with(neg) {
-            i += neg.len();
+        let pos = self.positive_sign.as_str();
+        if allow_sign {
+            if !neg.is_empty() && s.starts_with(neg) {
+                i += neg.len();
+            } else if !pos.is_empty() && s.starts_with(pos) {
+                i += pos.len();
+            }
         }
         let mut digits = 0usize;
         let mut seen_decimal = false;
@@ -735,6 +746,8 @@ impl UnitsFormatter {
         if !neg.is_empty() && s.starts_with(neg) {
             buf.write_char('-').ok()?;
             i += neg.len();
+        } else if !self.positive_sign.is_empty() && s.starts_with(self.positive_sign.as_str()) {
+            i += self.positive_sign.len();
         }
         let mut in_exp = false;
         while i < s.len() {
@@ -916,7 +929,7 @@ fn symbol_index() -> &'static SymbolIndex {
 #[derive(Debug, Clone, Copy)]
 struct Quantity {
     value: f64,
-    tag: DimTag,
+    tag: WideTag,
     has_unit: bool,
 }
 
@@ -925,7 +938,7 @@ struct Quantity {
 #[derive(Debug, Clone, Copy)]
 struct UnitAcc {
     factor: f64,
-    tag: DimTag,
+    tag: WideTag,
     lone: Option<u16>,
 }
 
@@ -992,7 +1005,7 @@ fn evaluate(toks: &[Tok]) -> Result<Quantity, ()> {
         } else {
             Quantity {
                 value: n,
-                tag: DIMENSIONLESS_TAG,
+                tag: [0; 7],
                 has_unit: false,
             }
         };
@@ -1048,7 +1061,7 @@ fn read_unit_expr(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
                 let t = read_unit_term(c)?;
                 acc = UnitAcc {
                     factor: acc.factor * t.factor,
-                    tag: add_tag(&acc.tag, &t.tag, 1),
+                    tag: add_tag(&acc.tag, &t.tag, 1)?,
                     lone: None,
                 };
             }
@@ -1057,7 +1070,7 @@ fn read_unit_expr(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
                 let t = read_unit_term(c)?;
                 acc = UnitAcc {
                     factor: acc.factor / t.factor,
-                    tag: add_tag(&acc.tag, &t.tag, -1),
+                    tag: add_tag(&acc.tag, &t.tag, -1)?,
                     lone: None,
                 };
             }
@@ -1072,7 +1085,7 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
             let row = &unit_rows()[i as usize];
             UnitAcc {
                 factor: row.factor,
-                tag: row.tag,
+                tag: widen(&row.tag),
                 lone: Some(i),
             }
         }
@@ -1116,10 +1129,11 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
     if power < 0 {
         f = 1.0 / f;
     }
-    let mut tag = [0i8; 7];
+    let mut tag = [0i32; 7];
     for (t, b) in tag.iter_mut().zip(base.tag) {
-        *t = b.saturating_mul(power as i8);
+        *t = b.checked_mul(power).ok_or(())?;
     }
+    check_tag(&tag)?;
     Ok(UnitAcc {
         factor: f,
         tag,
@@ -1127,12 +1141,33 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
     })
 }
 
-fn add_tag(a: &DimTag, b: &DimTag, sign: i8) -> DimTag {
+/// A dimension tag accumulated while parsing. Its components are wider than a stored tag so an
+/// intermediate exponent never wraps or saturates into a false match.
+type WideTag = [i32; 7];
+
+/// Largest exponent magnitude an intermediate tag may reach; beyond it the parse fails.
+const MAX_TAG_EXPONENT: i32 = i16::MAX as i32;
+
+#[inline]
+fn widen(t: &DimTag) -> WideTag {
+    t.map(i32::from)
+}
+
+fn check_tag(t: &WideTag) -> Result<(), ()> {
+    if t.iter().all(|x| x.abs() <= MAX_TAG_EXPONENT) {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn add_tag(a: &WideTag, b: &WideTag, sign: i32) -> Result<WideTag, ()> {
     let mut r = *a;
     for (x, y) in r.iter_mut().zip(b) {
-        *x = x.saturating_add(y.saturating_mul(sign));
+        *x += y * sign;
     }
-    r
+    check_tag(&r)?;
+    Ok(r)
 }
 
 fn push_tok(out: &mut [Tok; MAX_TOKENS], n: &mut usize, t: Tok) -> Result<(), i32> {

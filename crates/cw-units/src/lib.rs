@@ -49,4 +49,6 @@ pub use error::{
 pub use parse::{lookup_spelling, parse_unit, resolve_name};
 pub use prefix::Prefix;
 pub use simple::{SIMPLE_UNITS, SimpleUnit, SimpleUnitDef};
-pub use system::{DistanceUnits, ForceUnits, MassUnits, UnitContext, UnitSystem};
+pub use system::{
+    DistanceUnits, ForceUnits, MassUnits, UnitContext, UnitSystem, force_unit_string,
+};

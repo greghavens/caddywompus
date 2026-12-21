@@ -65,10 +65,18 @@ fn unit_sym(unit: SimpleUnit, spelling: Spelling) -> Tok {
 /// Whether the text at `rest` (after optional whitespace) starts an operand other than a
 /// signed one.
 fn operand_follows(rest: &str) -> bool {
-    match rest.trim_start().chars().next() {
-        Some(c) => {
-            c.is_ascii_digit() || c == '.' || c == '(' || c == '\'' || policy::is_name_start(c)
+    let rest = rest.trim_start();
+    match rest.chars().next() {
+        Some(c) if policy::is_name_start(c) => {
+            // `and` / `or` are operators, not operands (`50% and true`).
+            let word_len: usize = rest
+                .chars()
+                .take_while(|&c| policy::is_name_continue(c))
+                .map(char::len_utf8)
+                .sum();
+            !matches!(&rest[..word_len], "and" | "or")
         }
+        Some(c) => c.is_ascii_digit() || c == '.' || c == '(' || c == '\'',
         None => false,
     }
 }

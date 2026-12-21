@@ -142,10 +142,32 @@ fn units_dont_eval() {
     assert_eq!(kind("'a' * 2", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("1 mm and 1", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("if(1 mm; 1; 2)", ""), ErrorKind::UnitsDontEval);
-    assert_eq!(
-        kind("1 m*kg*s*A*K*mole*cd*N*Pa", ""),
-        ErrorKind::UnitsDontEval
-    );
+    // More distinct factors than a unit can hold.
+    let factors = [
+        "m",
+        "km",
+        "cm",
+        "mm",
+        "nm",
+        "pm",
+        "fm",
+        "am",
+        "dm",
+        "dam",
+        "hm",
+        "Mm",
+        "Gm",
+        "Tm",
+        "Pm",
+        "Em",
+        "micrometer",
+        "kg",
+        "s",
+        "A",
+    ];
+    assert!(factors.len() > cw_units::MAX_FACTORS);
+    let product = format!("1 {}", factors.join("*"));
+    assert_eq!(kind(&product, ""), ErrorKind::UnitsDontEval);
 }
 
 #[test]

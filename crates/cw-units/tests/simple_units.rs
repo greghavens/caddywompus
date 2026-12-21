@@ -243,6 +243,10 @@ fn micro_has_no_short_form() {
     assert!(resolve_name("um").is_none());
     assert!(resolve_name("µm").is_none());
     assert!(resolve_name("micron").is_some());
+    // The short slot of micro holds `micro` again, so the canonical text `microm` parses.
+    let f = resolve_name("microm").unwrap();
+    assert_eq!((f.unit, f.prefix), (SimpleUnit::Meter, Some(Prefix::Micro)));
+    assert!(resolve_name("micros").is_some());
 }
 
 #[test]

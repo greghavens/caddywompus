@@ -66,7 +66,10 @@ pub fn split_curly_braces(text: &str) -> Result<Vec<TextPart>, ExprError> {
                             closed = true;
                             break;
                         }
-                        if d == '\'' || d == '"' {
+                        // `"` right after a number is the inch symbol, as in the lexer.
+                        if d == '\''
+                            || (d == '"' && !policy::double_quote_is_inch(ends_with_number(&expr)))
+                        {
                             quote = Some(d);
                         }
                         expr.push(d);
@@ -91,6 +94,13 @@ pub fn split_curly_braces(text: &str) -> Result<Vec<TextPart>, ExprError> {
         parts.push(TextPart::Literal(lit));
     }
     Ok(parts)
+}
+
+/// Whether expression text, as far as it has been read, ends with a number literal.
+fn ends_with_number(expr: &str) -> bool {
+    crate::lexer::tokenize(expr).is_ok_and(|toks| {
+        toks.len() >= 2 && matches!(toks[toks.len() - 2].tok, crate::lexer::Tok::Num(_))
+    })
 }
 
 /// Converts curly-brace text to a text expression: literal parts become quoted text, each

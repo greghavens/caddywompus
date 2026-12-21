@@ -68,8 +68,9 @@ pub fn is_name_continue(c: char) -> bool {
 pub const MAX_NESTING: u32 = 256;
 
 /// Maximum height of the syntax tree (a chain of `n` binary operators is `n + 1` high); taller
-/// input fails to parse. This bounds the recursion of every later pass over the tree.
-pub const MAX_TREE_DEPTH: u32 = 1024;
+/// input fails to parse. This bounds the recursion of every later pass over the tree; the
+/// bound keeps an unoptimized build within a 2 MiB thread stack.
+pub const MAX_TREE_DEPTH: u32 = 384;
 
 // ---------------------------------------------------------------------------------------------
 // Functions and units
@@ -137,7 +138,9 @@ pub fn values_equal(a: f64, b: f64) -> bool {
     a == b
 }
 
-/// Whether a non-finite result (infinity, NaN) is an error.
+/// Whether a non-finite value (infinity, NaN) is an error. Every intermediate value is
+/// checked, not only the result, so `max(1; sqrt(-1))` and `if(sqrt(-1) > 0; 1; 2)` fail too
+/// (a branch of `if` that is not taken is not evaluated).
 pub const NON_FINITE_IS_ERROR: bool = true;
 
 /// Whether an `if` evaluates only the chosen branch (so an error in the other branch, such as a
@@ -152,6 +155,11 @@ pub const IF_EVALUATES_CHOSEN_BRANCH_ONLY: bool = true;
 pub fn offset_unit_reads_whole_value(unit: &ComplexUnit) -> bool {
     unit.offset() != 0.0
 }
+
+/// Whether a number written in an offset unit (Celsius, Fahrenheit) that is multiplied or
+/// divided by a dimensioned operand is read as a temperature difference, so that `10 C / s`
+/// is 10 K/s (a compound unit carries no offset) rather than 283.15 K/s.
+pub const OFFSET_LITERAL_IN_COMPOUND_IS_DIFFERENCE: bool = true;
 
 /// Relative distance, in units of `f64::EPSILON`, within which a value converted to the
 /// rounding unit is snapped to the nearest multiple of one half before `floor`, `ceil` or
@@ -241,10 +249,7 @@ pub fn value_expression(internal: f64, unit: &ComplexUnit, out: &mut String) {
     use core::fmt::Write as _;
     let v = unit.from_internal(internal);
     let _ = write!(out, "{v}");
-    if !unit.is_unitless() {
-        out.push(' ');
-        let _ = unit.write_canonical(out);
-    }
+    crate::format::write_unit_after_number(out, unit);
 }
 
 /// The unit text that makes a parameter a text parameter.

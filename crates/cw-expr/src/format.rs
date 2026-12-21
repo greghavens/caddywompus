@@ -28,6 +28,21 @@ pub fn write_standard_number(out: &mut String, v: f64) {
     format_value_in(v, &ComplexUnit::UNITLESS, &opts, &settings, out);
 }
 
+/// Writes the unit of a number literal after the number so that the text parses back to the
+/// same quantity: ` mm`, ` m / s`, and ` / s` for a unit with only a denominator (canonical
+/// unit text writes that unit as `1 / s`, and `5 1 / s` would not parse).
+pub fn write_unit_after_number(out: &mut String, unit: &ComplexUnit) {
+    if unit.is_unitless() {
+        return;
+    }
+    let start = out.len();
+    out.push(' ');
+    let _ = unit.write_canonical(out);
+    if out[start..].starts_with(" 1 / ") {
+        out.replace_range(start..start + 3, " ");
+    }
+}
+
 /// Writes text as a quoted literal, escaping the quote and the escape character.
 pub fn write_text_literal(out: &mut String, s: &str) {
     out.push(policy::STANDARD_QUOTE);
@@ -68,8 +83,7 @@ impl Expression {
                 }
                 write_standard_number(out, *value);
                 if let Some(u) = ann.literal_unit {
-                    out.push(' ');
-                    let _ = u.write_canonical(out);
+                    write_unit_after_number(out, &u);
                 }
             }
             NodeKind::Constant(c) => out.push_str(c.name()),

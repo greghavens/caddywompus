@@ -697,3 +697,106 @@ fn parse_edge_cases_match_fusion() {
     assert_eq!(f.parse("", METER), Err(ErrorCode::ParseFailure));
     assert_eq!(f.parse("-5", METER).unwrap(), -5.0);
 }
+
+#[test]
+fn carbon_per_energy_conversion_partition() {
+    // Within each tag class every pair converts; across the classes every pair fails with 4.
+    let units: Vec<(u32, [i8; 7])> = material::group(0x4d000)
+        .unwrap()
+        .units()
+        .map(|u| (u.id(), u.tag()))
+        .collect();
+    assert_eq!(units.len(), 10);
+    for &(a, ta) in &units {
+        for &(b, tb) in &units {
+            let r = UnitsConverter::convert_raw(1.0, a, b, true);
+            if ta == tb {
+                assert_eq!(r.0, ErrorCode::Ok, "{a:#x} -> {b:#x}");
+            } else {
+                assert_eq!(r, (ErrorCode::Incompatible, 0.0), "{a:#x} -> {b:#x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn configured_positive_sign_round_trips() {
+    let mut f = UnitsFormatter::default();
+    f.set_positive_sign("+");
+    f.set_default_symbol(METER, (2 << 20) | METER);
+    let mut s = String::new();
+    f.format(2.0, METER, 0, &mut s).unwrap();
+    assert_eq!(s, "+2.00 m");
+    assert_eq!(f.parse(&s, METER).unwrap(), 2.0);
+    assert_eq!(f.parse("+1.5e+2 m", METER).unwrap(), 150.0);
+}
+
+#[test]
+fn general_format_with_large_precision() {
+    let mut f = UnitsFormatter::default();
+    f.set_numeric_format(NumberFormat::GeneralLower);
+    f.set_number_decimal_precision(80);
+    // `%g` picks the exponent form when the exponent is below -4.
+    assert_eq!(fmt(&f, 2f64.powi(-20)), "9.5367431640625e-07");
+    f.set_number_decimal_precision(100);
+    // 100 significant digits of the exact double nearest 1e-100, exponent form.
+    assert_eq!(
+        fmt(&f, 1e-100),
+        "1.00000000000000001999189980260288361964776078853415942018260300593659569925554346761767628861329299e-100"
+    );
+}
+
+#[test]
+fn explicit_default_symbol_must_be_a_parse_symbol() {
+    let mut f = UnitsFormatter::default();
+    assert_eq!(f.parse("5", METER).unwrap(), 5.0);
+    // Kind 99 of the metre does not exist.
+    f.set_default_symbol(METER, (99 << 20) | METER);
+    assert_eq!(f.parse("5", METER), Err(ErrorCode::ParseFailure));
+    // An override makes it a parse symbol.
+    f.set_symbol_parsing_string((99 << 20) | METER, "mtr");
+    assert_eq!(f.parse("5", METER).unwrap(), 5.0);
+}
+
+#[test]
+fn parsed_dimensions_never_saturate() {
+    let f = UnitsFormatter::default();
+    // Length power 16*8 - 9*14 = 2 is an area, not a length.
+    assert_eq!(
+        f.parse("1 (m^16)^8/(m^9)^14", METER),
+        Err(ErrorCode::ParseFailure)
+    );
+    assert_eq!(f.parse("1 (m^16)^8/(m^9)^14", 0x3001).unwrap(), 1.0);
+}
+
+#[test]
+fn long_numbers_parse() {
+    let f = UnitsFormatter::default();
+    let text = format!("{}1 m", "0".repeat(300));
+    assert_eq!(f.parse(&text, METER).unwrap(), 1.0);
+}
+
+#[test]
+fn bounded_buffer_has_no_hidden_cap() {
+    let mut f = UnitsFormatter::default();
+    f.set_positive_sign(&"+".repeat(1100));
+    let mut buf = [0u8; 1200];
+    assert_eq!(f.format_number_bounded(1.0, 0, &mut buf), Some(1104));
+    assert_eq!(buf[1104], 0);
+    let mut exact = [0u8; 1105];
+    assert_eq!(f.format_number_bounded(1.0, 0, &mut exact), Some(1104));
+    let mut short = [0u8; 1104];
+    assert_eq!(f.format_number_bounded(1.0, 0, &mut short), None);
+}
+
+#[test]
+fn catalog_key_symbols_display_and_parse_as_their_key() {
+    let mut f = UnitsFormatter::default();
+    let survey_foot = 0x201c;
+    let sym = (2 << 20) | survey_foot;
+    f.set_default_symbol(survey_foot, sym);
+    let mut s = String::new();
+    f.format(1.0, survey_foot, 0, &mut s).unwrap();
+    assert_eq!(s, "1.00 ft_US_Survey");
+    assert_eq!(f.parse(&s, survey_foot).unwrap(), 1.0);
+}

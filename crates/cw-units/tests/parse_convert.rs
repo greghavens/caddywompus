@@ -181,9 +181,50 @@ fn empty_unit_string_is_unitless() {
 
 #[test]
 fn too_many_factors() {
-    let s = "m*kg*s*A*K*mole*cd*rad*sr";
-    assert_eq!(parse_unit(s), Err(UnitError::TooComplex));
-    assert!(parse_unit("m*kg*s*A*K*mole*cd*rad").is_ok());
+    // Sixteen distinct factors fit; a seventeenth does not.
+    let sixteen = "m*kg*s*A*K*mole*cd*rad*sr*N*Pa*J*W*V*ohm*Hz";
+    assert_eq!(
+        parse_unit(sixteen).unwrap().factors().len(),
+        cw_units::MAX_FACTORS
+    );
+    let s = format!("{sixteen}*lm");
+    assert_eq!(parse_unit(&s), Err(UnitError::TooComplex));
+    assert!(parse_unit("m*kg*s*A*K*mole*cd*rad*sr").is_ok());
+}
+
+#[test]
+fn power_overflow_is_an_error_not_a_panic() {
+    // A power of -128 would overflow when the unit is inverted.
+    assert_eq!(parse_unit("m^-128"), Err(UnitError::TooComplex));
+    assert_eq!(parse_unit("1/(m^-128)"), Err(UnitError::TooComplex));
+    assert_eq!(parse_unit("1/(m^-127)").unwrap().to_string(), "m^127");
+    assert_eq!(parse_unit("(m^2)^2147483647"), Err(UnitError::TooComplex));
+    assert_eq!(parse_unit("(m^2)^-2147483648"), Err(UnitError::TooComplex));
+    assert_eq!(parse_unit("m^127*m"), Err(UnitError::TooComplex));
+    assert_eq!(parse_unit("m^99999999999"), Err(UnitError::TooComplex));
+}
+
+#[test]
+fn failed_operations_leave_the_unit_unchanged() {
+    let mut u = parse_unit("m^127").unwrap();
+    let before = u;
+    assert_eq!(
+        u.multiply_by(&parse_unit("s*m").unwrap()),
+        Err(UnitError::TooComplex)
+    );
+    assert_eq!(u, before);
+    assert_eq!(u.powi(2), Err(UnitError::TooComplex));
+    assert_eq!(u, before);
+}
+
+#[test]
+fn large_exponents_never_alias_dimensions() {
+    // Length powers 128 and 127 differ although each factor fits.
+    assert_eq!(
+        convert(1.0, "cm^127*mm", "cm^127", None),
+        Err(UnitError::UnitMismatch)
+    );
+    assert!(convert(1.0, "cm^127*mm", "cm^127*m", None).is_ok());
 }
 
 #[test]
@@ -211,6 +252,22 @@ fn canonical_unit_text() {
     assert_eq!(fmt_units("kg/(m*s)"), "kg / (m * s)");
     assert_eq!(fmt_units("1/s"), "1 / s");
     assert_eq!(fmt_units("micrometer"), "microm");
+    // Canonical text parses back to the same unit.
+    for s in [
+        "micrometer",
+        "kilonewton*meter/second^2",
+        "millimeter^3",
+        "MPa",
+        "1/microsecond",
+    ] {
+        let canonical = fmt_units(s);
+        assert!(
+            parse_unit(&canonical)
+                .unwrap()
+                .is_equivalent(&parse_unit(s).unwrap()),
+            "{s} -> {canonical}"
+        );
+    }
     assert_eq!(fmt_units(""), "");
     let mut out = String::new();
     assert!(format_units("bogus", &mut out).is_err());
@@ -313,6 +370,33 @@ fn api_unit_enums() {
         );
     }
     assert_eq!(ForceUnits::from_api(7), None);
+}
+
+#[test]
+fn force_unit_string_resolves_the_default() {
+    use cw_units::force_unit_string;
+    assert_eq!(force_unit_string(0, Some(ForceUnits::Newton)), Ok("N"));
+    assert_eq!(force_unit_string(0, Some(ForceUnits::Pound)), Ok("lbforce"));
+    assert_eq!(force_unit_string(5, None), Ok("ounceforce"));
+    for bad in [
+        force_unit_string(0, None),
+        force_unit_string(1, Some(ForceUnits::Newton)),
+        force_unit_string(7, None),
+        force_unit_string(-1, None),
+    ] {
+        assert_eq!(bad.unwrap_err().api_code(), 2);
+    }
+}
+
+#[test]
+fn api_error_codes() {
+    assert_eq!(
+        convert(1.0, "mm", "deg", None).unwrap_err().api_code(),
+        cw_units::EXPRESSION_ERROR_CODE
+    );
+    assert_eq!(convert(1.0, "bogus", "mm", None).unwrap_err().api_code(), 6);
+    let mut out = String::new();
+    assert_eq!(format_units("bogus", &mut out).unwrap_err().api_code(), 6);
 }
 
 #[test]

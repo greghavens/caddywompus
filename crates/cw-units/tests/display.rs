@@ -166,21 +166,21 @@ fn decimal_comma_and_leading_zero() {
 fn default_length_units_follow_display_preferences() {
     let ctx = UnitContext::for_system(UnitSystem::InchOunce);
     let abbr = DisplaySettings::default();
-    assert_eq!(default_length_units(&ctx, &abbr), "in");
+    assert_eq!(default_length_units(&ctx, &abbr).unwrap(), "in");
     let named = DisplaySettings {
         display_abbreviated: false,
         ..abbr
     };
-    assert_eq!(default_length_units(&ctx, &named), "inch");
+    assert_eq!(default_length_units(&ctx, &named).unwrap(), "inch");
     let sym = DisplaySettings {
         display_symbol: true,
         ..abbr
     };
-    assert_eq!(default_length_units(&ctx, &sym), "\"");
+    assert_eq!(default_length_units(&ctx, &sym).unwrap(), "\"");
     let mm = UnitContext::for_system(UnitSystem::MillimeterGram);
-    assert_eq!(default_length_units(&mm, &abbr), "mm");
-    assert_eq!(default_length_units(&mm, &named), "millimeter");
-    assert_eq!(default_length_units(&mm, &sym), "mm");
+    assert_eq!(default_length_units(&mm, &abbr).unwrap(), "mm");
+    assert_eq!(default_length_units(&mm, &named).unwrap(), "millimeter");
+    assert_eq!(default_length_units(&mm, &sym).unwrap(), "mm");
 }
 
 #[test]
@@ -213,32 +213,185 @@ fn format_internal_value_ignores_precision_preferences() {
         ..DisplaySettings::default()
     };
     let mut out = String::new();
+    // General precision forced to 7, trailing zeros hidden.
     format_internal_value(2.54, "in", true, &user, &ctx, &mut out).unwrap();
-    assert_eq!(out, "1.000 in");
+    assert_eq!(out, "1 in");
     out.clear();
     format_internal_value(2.54, "in", false, &user, &ctx, &mut out).unwrap();
-    assert_eq!(out, "1.000");
+    assert_eq!(out, "1");
+    out.clear();
+    format_internal_value(1.0, "in", true, &user, &ctx, &mut out).unwrap();
+    assert_eq!(out, "0.3937008 in");
+    out.clear();
+    // The minimum precision preference still applies once zeros are hidden.
+    let min2 = DisplaySettings {
+        minimum_precision: 2,
+        ..user
+    };
+    format_internal_value(2.54, "mm", true, &min2, &ctx, &mut out).unwrap();
+    assert_eq!(out, "25.40 mm");
+    out.clear();
+    format_internal_value(2.54, "DefaultDistance", true, &user, &ctx, &mut out).unwrap();
+    assert_eq!(out, "1 in");
     out.clear();
     assert!(format_internal_value(2.54, "zz", true, &user, &ctx, &mut out).is_err());
 }
 
 #[test]
+fn format_internal_value_empty_units_prints_bare_number() {
+    let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
+    let s = DisplaySettings::default();
+    let bare = |v: f64| {
+        let mut out = String::new();
+        format_internal_value(v, "", true, &s, &ctx, &mut out).unwrap();
+        out
+    };
+    // C `%.17g`.
+    assert_eq!(bare(0.1), "0.10000000000000001");
+    assert_eq!(bare(2.54), "2.54");
+    assert_eq!(bare(-1.5), "-1.5");
+    assert_eq!(bare(0.0), "0");
+    assert_eq!(bare(1e20), "1e+20");
+    assert_eq!(bare(1.0 / 3.0), "0.33333333333333331");
+    assert_eq!(bare(123456789012345678.0), "1.2345678901234568e+17");
+    assert_eq!(bare(1e-5), "1.0000000000000001e-05");
+    assert_eq!(bare(f64::NAN), "nan");
+    assert_eq!(bare(-f64::NAN), "-nan");
+    assert_eq!(bare(f64::INFINITY), "inf");
+    assert_eq!(bare(f64::NEG_INFINITY), "-inf");
+}
+
+#[test]
 #[ignore = "needs differential confirmation"]
-fn format_internal_value_precision_matches_fusion() {
-    // Record formatInternalValue(2.54, "in"), (2.54, "mm") and (2.54) in a millimetre design,
-    // with and without units, and compare with the fixed precision used here.
+fn format_internal_value_angle_precision_matches_fusion() {
+    // formatInternalValue forces the general precision only. Record
+    // formatInternalValue(0.5, "deg") with angular precision 1 and compare: this port keeps the
+    // angular preference ("28.6 deg"); a forced precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
     let mut out = String::new();
     format_internal_value(
-        2.54,
-        "DefaultDistance",
+        0.5,
+        "deg",
         true,
         &DisplaySettings::default(),
         &ctx,
         &mut out,
     )
     .unwrap();
-    assert_eq!(out, "25.400 mm");
+    assert_eq!(out, "28.6 deg");
+}
+
+#[test]
+fn format_value_rejects_precision_below_minus_one() {
+    let ctx = UnitContext::default();
+    let s = DisplaySettings::default();
+    let mut out = String::new();
+    for opts in [
+        FormatOptions {
+            precision: -2,
+            ..FormatOptions::default()
+        },
+        FormatOptions {
+            minimum_precision: -2,
+            ..FormatOptions::default()
+        },
+    ] {
+        let e = format_value(1.0, "cm", &opts, &s, &ctx, &mut out).unwrap_err();
+        assert_eq!(e, cw_units::UnitError::InvalidArgument);
+        assert_eq!(e.api_code(), 3);
+        assert!(out.is_empty());
+    }
+}
+
+#[test]
+fn explicit_precision_replaces_general_precision_only() {
+    let ctx = UnitContext::default();
+    let s = DisplaySettings {
+        general_precision: 4,
+        angular_precision: 1,
+        ..DisplaySettings::default()
+    };
+    let opts = FormatOptions {
+        precision: 3,
+        ..FormatOptions::default()
+    };
+    assert_eq!(fv(1.0, "cm", opts, &s, &ctx), "1.000 cm");
+    assert_eq!(
+        fv(core::f64::consts::FRAC_PI_4, "deg", opts, &s, &ctx),
+        "45.0 deg"
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn explicit_precision_on_angles_matches_fusion() {
+    // Record formatValue(pi/4, "deg", 3) with angular precision 1. This port follows the
+    // settings-copy rule (only the general precision is replaced) and gives "45.0 deg"; if
+    // Fusion gives "45.000 deg", the explicit precision also reaches angles.
+    let s = DisplaySettings {
+        angular_precision: 1,
+        ..DisplaySettings::default()
+    };
+    let opts = FormatOptions {
+        precision: 3,
+        ..FormatOptions::default()
+    };
+    assert_eq!(
+        fv(
+            core::f64::consts::FRAC_PI_4,
+            "deg",
+            opts,
+            &s,
+            &UnitContext::default()
+        ),
+        "45.0 deg"
+    );
+}
+
+#[test]
+fn non_finite_values_skip_special_layouts() {
+    let ctx = UnitContext::for_system(UnitSystem::InchOunce);
+    let frac = DisplaySettings {
+        length_display: FootAndInchDisplay::Fractional,
+        ..DisplaySettings::default()
+    };
+    assert_eq!(
+        fv(f64::INFINITY, "in", FormatOptions::default(), &frac, &ctx),
+        "inf in"
+    );
+    let arch = DisplaySettings {
+        length_display: FootAndInchDisplay::Architectural,
+        ..DisplaySettings::default()
+    };
+    assert_eq!(
+        fv(f64::NAN, "in", FormatOptions::default(), &arch, &ctx),
+        "NaN in"
+    );
+}
+
+#[test]
+fn huge_scientific_thresholds_do_not_overflow() {
+    let s = DisplaySettings {
+        scientific_notation: true,
+        scientific_below_digits: u32::MAX,
+        ..DisplaySettings::default()
+    };
+    assert!(!cw_units::display::uses_scientific(0.5, &s));
+    let s = DisplaySettings {
+        scientific_below_digits: 2_147_483_648,
+        ..s
+    };
+    assert!(!cw_units::display::uses_scientific(0.5, &s));
+}
+
+#[test]
+fn default_length_units_needs_a_length_unit() {
+    let ctx = UnitContext {
+        length: cw_units::ComplexUnit::UNITLESS,
+        ..UnitContext::default()
+    };
+    let e = default_length_units(&ctx, &DisplaySettings::default()).unwrap_err();
+    assert_eq!(e.api_code(), 2);
 }
 
 #[test]

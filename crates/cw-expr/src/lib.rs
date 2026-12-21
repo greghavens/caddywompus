@@ -45,7 +45,8 @@ pub mod text;
 mod vm;
 
 pub use api::{
-    evaluate_expression, expected_from_units, is_valid_expression, standardize_expression,
+    evaluate_expression, expected_from_units, is_valid_expression, standardize_error_code,
+    standardize_expression,
 };
 pub use ast::{Ast, BinOp, Node, NodeId, NodeKind, NumericDetails};
 pub use compile::{

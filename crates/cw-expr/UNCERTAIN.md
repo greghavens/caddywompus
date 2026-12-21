@@ -70,9 +70,11 @@ and each has a test in `tests/uncertain.rs` marked
     is a condition (non-zero is true). `policy::BOOLEANS_AS_NUMBERS`,
     `policy::NUMBERS_AS_CONDITIONS`; test `booleans_and_conditions`.
 23. **Equality** of numbers is exact. `policy::values_equal`; test `exact_equality`.
-24. **Non-finite results** (division by zero, a function outside its domain) are errors; `if`
-    evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
-    `policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY`; test `non_finite_results`.
+24. **Non-finite values** (division by zero, a function outside its domain) are errors, and
+    every intermediate value is checked, so `max(1; sqrt(-1))` and `if(sqrt(-1) > 0; 1; 2)`
+    fail too; `if` evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
+    `policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY`; tests `non_finite_results`,
+    `non_finite_intermediate_values`.
 25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
     when compiled; evaluating after `n` changed is a units error until recompiled (the
     parameter table recompiles). Compiler `power`; test `variable_exponent_of_a_length`.
@@ -81,6 +83,16 @@ and each has a test in `tests/uncertain.rs` marked
     (`-20 C` is 253.15 K); an implicit Celsius or Fahrenheit unit applies once to a whole bare
     sub-expression (`20 + 5` expected in Celsius is 25 °C). Parser `negate`,
     `policy::offset_unit_reads_whole_value`; test `temperatures_are_absolute`.
+26a. **Temperatures inside compound units.** A number written in Celsius or Fahrenheit that
+    is multiplied or divided by a dimensioned operand is a temperature difference: `10 C / s`
+    is 10 K/s, not 283.15 K/s (a compound unit carries no offset). A dimensionless factor
+    keeps the offset (`2 * 10 C`). `policy::OFFSET_LITERAL_IN_COMPOUND_IS_DIFFERENCE`; test
+    `offset_literal_in_a_compound_unit`.
+26b. **Rounding ignores conversion noise.** Before `floor`, `ceil` or `round` act in a unit
+    other than the internal one, a value within 8 machine epsilons (relative) of a multiple of
+    one half is snapped to it, so `floor(43 mm)` is 43 mm although 4.3 cm converts back to
+    42.99999999999999 mm. `policy::snap_for_rounding`, `policy::ROUNDING_SNAP_EPSILONS`;
+    test `rounding_ignores_conversion_noise`.
 
 ## Text
 
@@ -97,16 +109,22 @@ and each has a test in `tests/uncertain.rs` marked
 30. **Canonical text layout** (`standardizeExpression`): one space around binary operators,
     `; ` between arguments, numbers with 7 decimals and trailing zeros hidden, canonical unit
     abbreviations, the implicit unit attached to the left operand of a product (`2 mm * 3`),
-    ` = ` in equations. `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
+    ` = ` in equations, and a unit with only a denominator written after its number as `5 / s`.
+    An implicit unit applied to a whole sub-expression rather than to a literal (an offset unit
+    on `20 + 5`, a unit on a constant such as `PI * 2` expected in mm) is not written, so such
+    text re-reads the same only with the same expected unit.
+    `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
     `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
 
 ## Parameters
 
 31. **Bare numbers in a parameter** are read in the parameter's own unit, not the document's
-    default unit of that type. `policy::parameter_bare_number_unit`; test
+    default unit of that type. The documented setter behavior names the document default,
+    while the add call suggests the given unit; this follows the latter.
+    `policy::parameter_bare_number_unit`; test
     `parameter_bare_number_unit`.
 32. **Expression written by the value setter**: the value in the parameter's unit with the
-    shortest text that reads back exactly, a space and the canonical unit (`1 in`,
+    shortest text that reads back exactly, a space and the canonical unit (`1 in`, `5 / s`,
     `25.4 mm`). `policy::value_expression`; test `value_setter_expression_text`.
 
 ## Not implemented
@@ -116,3 +134,5 @@ and each has a test in `tests/uncertain.rs` marked
 - Re-formatting a value in the style the user typed (the per-literal precision and scientific
   hints are captured in `NumericDetails` but canonical text does not use them yet).
 - The design-configuration name carried by a failed parse result.
+- Parameter ownership: model parameters owned by features, deletion blocked by active
+  configuration rules, and the user-parameter CSV import and export belong to the design layer.

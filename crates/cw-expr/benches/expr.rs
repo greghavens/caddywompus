@@ -4,7 +4,8 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use cw_expr::{
-    CompileOptions, Expected, Expression, NoVariables, ParameterTable, evaluate_expression, parse,
+    CompileOptions, Expected, Expression, NoVariables, ParameterEdit, ParameterTable,
+    evaluate_expression, parse,
 };
 use cw_units::{UnitContext, UnitSystem, parse_unit};
 
@@ -74,6 +75,27 @@ fn bench_table(c: &mut Criterion) {
         b.iter(|| {
             flip = !flip;
             t.set_expression(first, if flip { "2" } else { "1" })
+        })
+    });
+
+    // One batch that edits 1000 independent parameters.
+    let mut t = ParameterTable::new(UnitContext::for_system(UnitSystem::MillimeterGram));
+    let ids: Vec<_> = (0..1000)
+        .map(|i| t.add(&format!("q{i}"), "1", "mm", "").unwrap())
+        .collect();
+    let edits_a: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, ParameterEdit::Value(0.2)))
+        .collect();
+    let edits_b: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, ParameterEdit::Value(0.1)))
+        .collect();
+    let mut flip = false;
+    c.bench_function("modify batch of 1000 independent parameters", |b| {
+        b.iter(|| {
+            flip = !flip;
+            t.modify(if flip { &edits_a } else { &edits_b })
         })
     });
 }

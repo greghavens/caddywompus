@@ -69,8 +69,10 @@ pub(crate) enum Op {
     RoundIn(Rounding, f64, f64),
     /// `x * factor + offset`: reads a dimensionless value in a unit.
     Affine(f64, f64),
-    Max(u32),
-    Min(u32),
+    /// The larger of the top two values (the first one when they are equal or unordered).
+    Max,
+    /// The smaller of the top two values (the first one when they are equal or unordered).
+    Min,
     Random,
     JumpIfFalse(u32),
     Jump(u32),
@@ -162,6 +164,20 @@ pub(crate) fn apply_binary(op: Op, a: f64, b: f64) -> f64 {
         Op::Ne => from_bool(!policy::values_equal(a, b)),
         Op::And => from_bool(truthy(a) && truthy(b)),
         Op::Or => from_bool(truthy(a) || truthy(b)),
+        Op::Max => {
+            if b > a {
+                b
+            } else {
+                a
+            }
+        }
+        Op::Min => {
+            if b < a {
+                b
+            } else {
+                a
+            }
+        }
         _ => f64::NAN,
     }
 }
@@ -251,30 +267,6 @@ pub(crate) fn run<V: VariableValues + ?Sized>(
                 }
                 stack[sp - 1] = stack[sp - 1].powf(n);
             }
-            Op::Max(n) => {
-                let n = n as usize;
-                let base = sp - n;
-                let mut m = stack[base];
-                for &v in &stack[base + 1..sp] {
-                    if v > m {
-                        m = v;
-                    }
-                }
-                sp = base + 1;
-                stack[base] = m;
-            }
-            Op::Min(n) => {
-                let n = n as usize;
-                let base = sp - n;
-                let mut m = stack[base];
-                for &v in &stack[base + 1..sp] {
-                    if v < m {
-                        m = v;
-                    }
-                }
-                sp = base + 1;
-                stack[base] = m;
-            }
             Op::Random => {
                 stack[sp] = next_random();
                 sp += 1;
@@ -284,12 +276,21 @@ pub(crate) fn run<V: VariableValues + ?Sized>(
                 if !truthy(stack[sp]) {
                     pc = t as usize;
                 }
+                continue;
             }
-            Op::Jump(t) => pc = t as usize,
+            Op::Jump(t) => {
+                pc = t as usize;
+                continue;
+            }
             _ => {
                 sp -= 1;
                 stack[sp - 1] = apply_binary(op, stack[sp - 1], stack[sp]);
             }
+        }
+        // A non-finite intermediate fails the whole evaluation, so a later comparison, `max`,
+        // `min` or condition cannot hide it.
+        if policy::NON_FINITE_IS_ERROR && !stack[sp - 1].is_finite() {
+            return Err(ErrorKind::NonFiniteResult);
         }
     }
     Ok(stack[0])

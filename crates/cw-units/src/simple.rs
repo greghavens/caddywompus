@@ -190,7 +190,7 @@ simple_units! {
     /// Ounce-force.
     OunceForce = ("ounceforce", "ounceforce", None, Force, 27.801385095, 0.0, false),
     /// Ounce (mass).
-    OunceMass = ("ouncemass", "ouncemass", None, Mass, 0.028349523125, 0.0, false),
+    OunceMass = (names::OUNCE_MASS, names::OUNCE_MASS, None, Mass, 0.028349523125, 0.0, false),
     /// US fluid ounce.
     OunceVolume = ("fl_oz", "fl_oz", None, Volume, 29.5735295625, 0.0, false),
     /// Pound per square foot.
@@ -228,7 +228,7 @@ simple_units! {
     /// Tesla.
     Tesla = ("tesla", "T", None, MagneticField, 1.0, 0.0, true),
     /// Ton-force (short ton).
-    TonForce = ("tonforce", "tonforce", None, Force, 889644.3230521, 0.0, false),
+    TonForce = (names::TON_FORCE, names::TON_FORCE, None, Force, 889644.3230521, 0.0, false),
     /// Ton (short ton, mass).
     TonMass = ("tonmass", "tonmass", None, Mass, 907.18474, 0.0, false),
     /// Volt.
@@ -258,6 +258,10 @@ pub mod names {
     pub const HORSEPOWER_NAME: &str = "horsepower";
     /// Name of the steradian (its symbol is `sr`).
     pub const STERADIAN_NAME: &str = "steradian";
+    /// Name and symbol of the ounce (mass).
+    pub const OUNCE_MASS: &str = "ouncemass";
+    /// Name and symbol of the ton-force (the ounce-force is confirmed as `ounceforce`).
+    pub const TON_FORCE: &str = "tonforce";
 }
 
 impl SimpleUnit {

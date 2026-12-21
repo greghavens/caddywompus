@@ -243,6 +243,9 @@ fn value_setter_expression_text() {
     t.set_value(b, 2.54).unwrap();
     assert_eq!(t.get(a).unwrap().expression(), "1 in");
     assert_eq!(t.get(b).unwrap().expression(), "25.4 mm");
+    // A unit with only a denominator: the value 5 on a "1/s" parameter is written "5 / s".
+    let r = t.add_value("rate", 5.0, "1/s", "").unwrap();
+    assert_eq!(t.get(r).unwrap().expression(), "5 / s");
 }
 
 #[test]
@@ -306,4 +309,40 @@ fn text_comparisons() {
     // "if('a' == 'a'; 1; 2)" is 1; "'a' < 'b'" does not evaluate.
     assert_eq!(ev("if('a' == 'a'; 1; 2)", "").unwrap(), 1.0);
     assert_eq!(kind("'a' < 'b'", ""), ErrorKind::UnitsDontEval);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn offset_literal_in_a_compound_unit() {
+    // evaluateExpression("10 C / s", "C/s") : 10 here (10 K/s, a rate of change: the Celsius
+    // offset does not apply inside a compound unit), not 283.15. "2 * 10 C" keeps the
+    // offset (a dimensionless factor does not form a compound unit).
+    close(ev("10 C / s", "C/s").unwrap(), 10.0);
+    close(ev("-10 C / s", "C/s").unwrap(), -10.0);
+    close(ev("2 * 10 C", "C").unwrap(), 2.0 * 283.15);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn rounding_ignores_conversion_noise() {
+    // evaluateExpression("floor(43 mm)", "mm") : 4.3 here (43 mm); a plain round trip through
+    // centimetres would give 42.99999999999999 mm and floor to 42 mm.
+    // "ceil(3 mm)" 3 mm, "round(2.5 mm)" 3 mm, "floor(0.7 in)" 0 in.
+    close(ev("floor(43 mm)", "mm").unwrap(), 4.3);
+    close(ev("ceil(3 mm)", "mm").unwrap(), 0.3);
+    close(ev("round(2.5 mm)", "mm").unwrap(), 0.3);
+    assert_eq!(ev("floor(0.7 in)", "in").unwrap(), 0.0);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_finite_intermediate_values() {
+    // "max(1; sqrt(-1))" and "if(sqrt(-1) > 0; 1; 2)" fail here like "sqrt(-1)" itself; a
+    // comparison or max does not hide the invalid value.
+    assert_eq!(kind("max(1; sqrt(-1))", ""), ErrorKind::NonFiniteResult);
+    assert_eq!(
+        kind("if(sqrt(-1) > 0; 1; 2)", ""),
+        ErrorKind::NonFiniteResult
+    );
+    assert_eq!(kind("sign(1 / 0)", ""), ErrorKind::NonFiniteResult);
 }

@@ -3,6 +3,7 @@
 
 use crate::complex::ComplexUnit;
 use crate::dims::Dimensions;
+use crate::error::UnitError;
 use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
@@ -271,11 +272,30 @@ impl ForceUnits {
     }
 
     /// The unit string reported for the force unit: the unit's abbreviation (`N`, `dyne`,
-    /// `lbforce`, `ounceforce`, `tonforce`).
+    /// `lbforce`, `ounceforce`, `tonforce`). `None` for `Default` and `Unknown`, which name no
+    /// unit by themselves (see [`force_unit_string`]).
     #[must_use]
     pub fn unit_string(self) -> Option<&'static str> {
         self.unit().map(SimpleUnit::abbreviation)
     }
+}
+
+/// The unit string for a force-unit API value (`getForceUnitString`): `Default` (0) resolves
+/// to `active`, the active unit system's force unit; 2 to 6 give their unit's abbreviation.
+///
+/// # Errors
+/// [`UnitError::Internal`] (API code 2) for `Unknown` (1), a value outside 0..=6, or `Default`
+/// when there is no active force unit.
+pub fn force_unit_string(
+    api_value: i32,
+    active: Option<ForceUnits>,
+) -> Result<&'static str, UnitError> {
+    let f = match ForceUnits::from_api(api_value) {
+        Some(ForceUnits::Default) => active.ok_or(UnitError::Internal)?,
+        Some(f) => f,
+        None => return Err(UnitError::Internal),
+    };
+    f.unit_string().ok_or(UnitError::Internal)
 }
 
 /// Default unit strings of the simulation unit systems, per quantity:

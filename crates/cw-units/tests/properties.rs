@@ -1,7 +1,7 @@
 //! Property tests for invariants of both unit engines.
 
 use cw_units::material::{self, UnitsConverter, UnitsFormatter, math};
-use cw_units::{ComplexUnit, Conversion, SimpleUnit, convert_units, parse_unit};
+use cw_units::{ComplexUnit, Conversion, SIMPLE_UNITS, SimpleUnit, convert_units, parse_unit};
 use proptest::prelude::*;
 
 fn simple_unit() -> impl Strategy<Value = SimpleUnit> {
@@ -31,6 +31,49 @@ proptest! {
         } else {
             prop_assert!(convert_units(v, &ua, &ub).is_err());
         }
+    }
+
+    #[test]
+    fn conversion_follows_the_table(a in simple_unit(), b in simple_unit(), v in -1e6f64..1e6) {
+        // Compatibility is decided by the quantity (no two quantities share a dimension), and
+        // the value by the table entries, independently of the complex-unit code.
+        let (da, db) = (&SIMPLE_UNITS[a as usize], &SIMPLE_UNITS[b as usize]);
+        let r = convert_units(v, &ComplexUnit::simple(a), &ComplexUnit::simple(b));
+        if da.quantity == db.quantity {
+            let expected = ((v * da.conversion + da.offset) - db.offset) / db.conversion;
+            prop_assert_eq!(r.unwrap().to_bits(), expected.to_bits());
+        } else {
+            prop_assert!(r.is_err(), "{a:?} -> {b:?}");
+        }
+    }
+
+    #[test]
+    fn structured_unit_strings_never_panic(
+        parts in proptest::collection::vec(
+            (simple_unit(), any::<i64>(), any::<bool>(), any::<bool>()),
+            1..6,
+        )
+    ) {
+        let mut text = String::new();
+        for (i, (u, p, paren, div)) in parts.iter().enumerate() {
+            if i > 0 {
+                text.push_str(if *div { "/" } else { "*" });
+            }
+            let name = u.abbreviation();
+            if *paren {
+                text.push_str(&format!("({name}^{p})^{}", p.wrapping_mul(3)));
+            } else {
+                text.push_str(&format!("{name}^{p}"));
+            }
+        }
+        if let Ok(u) = parse_unit(&text) {
+            let mut inv = u;
+            inv.invert();
+            let _ = inv.dimensions();
+            let _ = u.to_string();
+        }
+        let f = UnitsFormatter::default();
+        let _ = f.parse(&format!("1 {text}"), 0x2001);
     }
 
     #[test]

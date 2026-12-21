@@ -55,10 +55,18 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
 
     pub fn eval(&self, id: NodeId) -> Result<Val, ExprError> {
         let v = self.eval_inner(id)?;
-        Ok(match (self.ann[id as usize].wrap, v) {
+        let v = match (self.ann[id as usize].wrap, v) {
             (Some(u), v) => Val::Num(v.num() * u.conversion_factor() + u.offset()),
             (None, v) => v,
-        })
+        };
+        // As in the bytecode machine, a non-finite intermediate fails the evaluation.
+        if policy::NON_FINITE_IS_ERROR
+            && let Val::Num(x) = v
+            && !x.is_finite()
+        {
+            return Err(self.err(ErrorKind::NonFiniteResult, id));
+        }
+        Ok(v)
     }
 
     fn text_of(&self, id: NodeId, v: Val) -> String {
@@ -91,7 +99,7 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
                 value, negative, ..
             } => {
                 let v = if *negative { -*value } else { *value };
-                Val::Num(ann.literal_unit.map_or(v, |u| u.to_internal(v)))
+                Val::Num(ann.literal_value(v))
             }
             NodeKind::Constant(c) => Val::Num(c.value()),
             NodeKind::Bool(b) => Val::Bool(*b),
