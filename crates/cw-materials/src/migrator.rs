@@ -265,7 +265,8 @@ pub trait WorkerProcess {
     fn wait_finished(&mut self, timeout_ms: u64) -> bool;
     /// `QProcess::kill`.
     fn kill(&mut self);
-    /// All standard output and standard error.
+    /// All standard output and standard error, bounded per stream by the implementation's
+    /// capture limit.
     fn read_all(&mut self) -> (String, String);
     /// The exit code, when the process ended normally.
     fn exit_code(&self) -> Option<i32>;
@@ -306,12 +307,45 @@ pub fn run_worker(
     code
 }
 
-/// A [`WorkerProcess`] over `std::process::Child`.
+/// Upper bound on the captured text kept per stream. Readers keep draining beyond this (so a
+/// chatty child is never blocked on a full pipe buffer) but retain only the first bytes.
+const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
+
+/// Read a pipe to EOF on a background thread, retaining at most `cap` bytes. Draining past the
+/// bound is what stops a chatty child from blocking on a full pipe buffer.
+fn drain_pipe<R>(mut reader: R, cap: usize) -> std::thread::JoinHandle<String>
+where
+    R: std::io::Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut captured: Vec<u8> = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(cap.saturating_sub(captured.len()));
+                    captured.extend_from_slice(&buf[..take]);
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&captured).into_owned()
+    })
+}
+
+/// A [`WorkerProcess`] over `std::process::Child`. Standard output and error are drained
+/// concurrently by reader threads started in [`WorkerProcess::start`], so a worker that fills
+/// either pipe buffer does not stall waiting for a reader; captured text is bounded per stream
+/// (see [`MAX_CAPTURED_STREAM_BYTES`]). Each `start` finishes the previous invocation and
+/// resets the exit status, and `kill` reaps the child so it cannot linger as a zombie.
 #[derive(Debug)]
 pub struct StdWorker {
     child: Option<std::process::Child>,
     status: Option<std::process::ExitStatus>,
     working_dir: Option<std::path::PathBuf>,
+    stdout: Option<std::thread::JoinHandle<String>>,
+    stderr: Option<std::thread::JoinHandle<String>>,
 }
 
 impl StdWorker {
@@ -322,7 +356,23 @@ impl StdWorker {
             child: None,
             status: None,
             working_dir: None,
+            stdout: None,
+            stderr: None,
         }
+    }
+
+    /// Finish the previous invocation so a reused wrapper starts from clean state: drop the
+    /// previous capture handles (the detached drain threads exit once the previous child's
+    /// pipes close) and reap the previous child. After a full [`run_worker`] the child was
+    /// already waited, so the reap is an immediate no-op; this only matters when the wrapper is
+    /// reused without a complete prior run.
+    fn finish_previous(&mut self) {
+        self.stdout = None;
+        self.stderr = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
+        }
+        self.status = None;
     }
 }
 
@@ -335,6 +385,8 @@ impl Default for StdWorker {
 impl WorkerProcess for StdWorker {
     fn start(&mut self, program: &str, args: &[String]) -> std::io::Result<()> {
         use std::process::{Command, Stdio};
+        // Reset the previous invocation so the exit status never leaks across reuses.
+        self.finish_previous();
         let mut command = Command::new(program);
         command
             .args(args)
@@ -343,7 +395,19 @@ impl WorkerProcess for StdWorker {
         if let Some(dir) = &self.working_dir {
             command.current_dir(dir);
         }
-        self.child = Some(command.spawn()?);
+        let mut child = command.spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| drain_pipe(pipe, MAX_CAPTURED_STREAM_BYTES));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|pipe| drain_pipe(pipe, MAX_CAPTURED_STREAM_BYTES));
+        self.stdout = stdout;
+        self.stderr = stderr;
+        self.child = Some(child);
+        self.status = None;
         Ok(())
     }
     fn set_working_directory(&mut self, dir: &str) {
@@ -371,24 +435,28 @@ impl WorkerProcess for StdWorker {
         }
     }
     fn kill(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if child.kill().is_ok() {
+            // Reap the killed child so it cannot linger as a zombie, and record its status.
+            if let Ok(status) = child.wait() {
+                self.status = Some(status);
+            }
         }
     }
     fn read_all(&mut self) -> (String, String) {
-        let Some(child) = self.child.as_mut() else {
-            return (String::new(), String::new());
-        };
-        let mut out = String::new();
-        let mut err = String::new();
-        use std::io::Read;
-        if let Some(mut stdout) = child.stdout.take() {
-            let _ = stdout.read_to_string(&mut out);
-        }
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut err);
-        }
-        (out, err)
+        let stdout = self
+            .stdout
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        (stdout, stderr)
     }
     fn exit_code(&self) -> Option<i32> {
         self.status.as_ref().and_then(|s| s.code())
@@ -1373,5 +1441,63 @@ mod tests {
             env.0.logs
         );
         assert_eq!(HISTORY_FAILURE_LINE.len(), 35);
+    }
+
+    #[test]
+    fn std_worker_drains_large_output_concurrently() {
+        // A child that writes far more than the pipe buffer only completes if its output is
+        // drained while the child is still running. Draining only after waiting (the old
+        // behaviour) lets the child block on a full pipe and the wait time out instead.
+        let script = "i=0; while [ $i -lt 14000 ]; do printf '0123456789abcdefghijklmnopqrstuvwxyz'; i=$((i+1)); done";
+        let mut worker = StdWorker::new();
+        worker
+            .start("sh", &["-c".to_string(), script.to_string()])
+            .expect("spawn sh");
+        // 14000 * 36 bytes ≈ 504 KiB, past any pipe buffer, and under the capture bound.
+        assert!(
+            worker.wait_finished(10_000),
+            "chatty child must not stall the wait"
+        );
+        let (stdout, _) = worker.read_all();
+        assert_eq!(stdout.len(), 14000 * 36);
+        assert_eq!(worker.exit_code(), Some(0));
+    }
+
+    #[test]
+    fn std_worker_start_resets_previous_status() {
+        let mut worker = StdWorker::new();
+        worker
+            .start("sh", &["-c".to_string(), "exit 0".to_string()])
+            .expect("spawn");
+        assert!(worker.wait_finished(10_000));
+        worker.read_all();
+        assert_eq!(worker.exit_code(), Some(0));
+        // Reusing the wrapper must not carry the previous exit status into the next run.
+        worker
+            .start("sh", &["-c".to_string(), "exit 3".to_string()])
+            .expect("spawn again");
+        assert_eq!(worker.exit_code(), None, "status must reset on start");
+        assert!(worker.wait_finished(10_000));
+        worker.read_all();
+        assert_eq!(worker.exit_code(), Some(3));
+    }
+
+    #[test]
+    fn std_worker_kill_reaps_the_child() {
+        let mut worker = StdWorker::new();
+        worker
+            .start("sh", &["-c".to_string(), "sleep 5".to_string()])
+            .expect("spawn");
+        // The child is still running, so a short wait times out.
+        assert!(!worker.wait_finished(500));
+        // Kill must not hang: it kills and reaps, so read_all returns and the wrapper can be
+        // reused afterwards.
+        worker.kill();
+        let (_, _) = worker.read_all();
+        worker
+            .start("sh", &["-c".to_string(), "exit 0".to_string()])
+            .expect("spawn after kill");
+        assert!(worker.wait_finished(10_000));
+        assert_eq!(worker.exit_code(), Some(0));
     }
 }
