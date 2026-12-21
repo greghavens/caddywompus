@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{line, p3, parts_from, unit_circle, unit_z_plane};
+use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane};
 use cw_topology::{
     CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
     TopologyError, TopologyParts, VertexId, validity,
@@ -438,4 +438,84 @@ fn loop_without_edges_is_outcome_code_43() {
             .spec_identifier()
             .is_some_and(|id| id.contains("43"))
     );
+}
+
+#[test]
+fn non_manifold_vertex_is_detected() {
+    // Two triangular faces meeting only at vertex v: they share no edge, so
+    // the co-edges around v form two disconnected fans.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+
+    let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let a = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let b = topo.add_vertex(p3(0.0, 1.0, 0.0));
+    let c = topo.add_vertex(p3(-1.0, 0.0, 0.0));
+    let d = topo.add_vertex(p3(0.0, -1.0, 0.0));
+
+    let face_a = topo.add_face(unit_z_plane(), shell).unwrap();
+    let face_b = topo.add_face(unit_z_plane(), shell).unwrap();
+
+    let e_va = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, a)
+        .unwrap();
+    let e_ab = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)), a, b)
+        .unwrap();
+    let e_bv = topo
+        .add_edge(line(p3(0.0, 1.0, 0.0), p3(0.0, 0.0, 0.0)), b, v)
+        .unwrap();
+    let e_vc = topo
+        .add_edge(line(p3(0.0, 0.0, 0.0), p3(-1.0, 0.0, 0.0)), v, c)
+        .unwrap();
+    let e_cd = topo
+        .add_edge(line(p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, 0.0)), c, d)
+        .unwrap();
+    let e_dv = topo
+        .add_edge(line(p3(0.0, -1.0, 0.0), p3(0.0, 0.0, 0.0)), d, v)
+        .unwrap();
+
+    let loop_a = topo.add_loop(face_a).unwrap();
+    topo.add_coedge(e_va, loop_a, true).unwrap();
+    topo.add_coedge(e_ab, loop_a, true).unwrap();
+    topo.add_coedge(e_bv, loop_a, true).unwrap();
+    let loop_b = topo.add_loop(face_b).unwrap();
+    topo.add_coedge(e_vc, loop_b, true).unwrap();
+    topo.add_coedge(e_cd, loop_b, true).unwrap();
+    topo.add_coedge(e_dv, loop_b, true).unwrap();
+
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::NonManifoldVertex { index: v.index() }),
+        "{problems:?}"
+    );
+    // the other corners are ordinary boundary vertices
+    for other in [a, b, c, d] {
+        assert!(
+            validity::vertex_fan_is_manifold(&topo, other.index() as usize),
+            "vertex {} should be manifold",
+            other.index()
+        );
+    }
+}
+
+#[test]
+fn box_corner_is_manifold() {
+    // every box corner is a single fan, so no vertex is reported non-manifold
+    let topo = build_box().topo;
+    let problems = validity::check(&topo);
+    assert!(
+        !problems
+            .iter()
+            .any(|p| matches!(p, TopologyError::NonManifoldVertex { .. })),
+        "{problems:?}"
+    );
+    for index in 0..topo.parts().vertices.len() {
+        assert!(
+            validity::vertex_fan_is_manifold(&topo, index),
+            "vertex {index} should be manifold"
+        );
+    }
 }

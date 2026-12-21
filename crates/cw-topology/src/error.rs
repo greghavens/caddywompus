@@ -91,6 +91,14 @@ pub enum TopologyError {
         /// Raw index of the edge.
         index: u32,
     },
+    /// The co-edges incident to a vertex do not form one fan: two
+    /// disconnected fans (faces meeting at the vertex without sharing an
+    /// edge) or a branching fan. An ordinary manifold vertex has one cycle
+    /// (interior) or one path (sheet boundary).
+    NonManifoldVertex {
+        /// Raw index of the vertex.
+        index: u32,
+    },
     /// A shell marked closed has a boundary edge (an edge with a single
     /// co-edge reachable from its faces). Kernel identifier `SHEET_NOT_CLOSED`.
     SheetNotClosed {
@@ -198,7 +206,8 @@ impl TopologyError {
             | Self::DegenerateEdgeOnRegularSurface { .. }
             | Self::BodyHasNoGeometry { .. }
             | Self::DanglingReference { .. }
-            | Self::HierarchyMismatch { .. } => None,
+            | Self::HierarchyMismatch { .. }
+            | Self::NonManifoldVertex { .. } => None,
         }
     }
 }
@@ -217,6 +226,12 @@ impl fmt::Display for TopologyError {
             }
             Self::NonManifoldEdge { index } => {
                 write!(f, "non-manifold edge {index}")
+            }
+            Self::NonManifoldVertex { index } => {
+                write!(
+                    f,
+                    "non-manifold vertex {index}: its incident faces do not form one fan"
+                )
             }
             Self::SheetNotClosed { index } => {
                 write!(f, "shell {index} is marked closed but has a boundary edge")

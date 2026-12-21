@@ -45,10 +45,143 @@ pub fn check(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     problems.extend(check_references(topo));
     problems.extend(check_edges(topo));
+    problems.extend(check_vertices(topo));
     problems.extend(check_loops(topo));
     problems.extend(check_faces(topo));
     problems.extend(check_shells(topo));
     problems
+}
+
+/// The vertex fans: the co-edges incident to each vertex must form one fan —
+/// a single cycle at an interior vertex or a single path at a sheet boundary.
+/// Two disconnected fans (faces meeting at the vertex without sharing an
+/// edge) or a branching fan are non-manifold.
+fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
+    let mut problems = Vec::new();
+    for index in 0..topo.parts().vertices.len() {
+        if !vertex_fan_is_manifold(topo, index) {
+            problems.push(TopologyError::NonManifoldVertex {
+                index: index as u32,
+            });
+        }
+    }
+    problems
+}
+
+/// Whether the co-edges incident to vertex `index` form one fan. Fan
+/// neighbours are linked two ways: across a shared edge (the two co-edges of
+/// one edge) and across consecutive co-edges of one face's loop that meet at
+/// the vertex. A vertex with no incident co-edges is trivially fine; any
+/// other vertex must be one connected fan in which no co-edge has more than
+/// two neighbours — one cycle for an interior vertex, one path at a sheet
+/// boundary.
+#[must_use]
+pub fn vertex_fan_is_manifold(topo: &Topology, index: usize) -> bool {
+    let parts = topo.parts();
+    if parts.vertices.get(index).is_none() {
+        return true; // dangling vertex ids are reported elsewhere
+    }
+    let v = crate::ids::VertexId::new(index as u32);
+    // The incident co-edge slots, with their edges resolved.
+    let mut incident: Vec<usize> = Vec::new();
+    for (slot, coedge) in parts.coedges.iter().enumerate() {
+        let Some(edge) = parts.edges.get(coedge.edge.index() as usize) else {
+            continue; // dangling edge; reported elsewhere
+        };
+        let (start, end) = if coedge.forward {
+            (edge.start, edge.end)
+        } else {
+            (edge.end, edge.start)
+        };
+        if start == v || end == v {
+            incident.push(slot);
+        }
+    }
+    if incident.is_empty() {
+        return true;
+    }
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); parts.coedges.len()];
+    // Two co-edges on the same edge are neighbours in the fan.
+    let mut by_edge: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for &slot in &incident {
+        by_edge
+            .entry(parts.coedges[slot].edge.index())
+            .or_default()
+            .push(slot);
+    }
+    for slots in by_edge.values() {
+        for i in 0..slots.len() {
+            for j in i + 1..slots.len() {
+                link_fan(&mut adjacency, slots[i], slots[j]);
+            }
+        }
+    }
+    // Consecutive co-edges of one face's loop that meet at the vertex are
+    // neighbours too. Only co-edges that genuinely belong to the loop count.
+    for (loop_index, loop_) in parts.loops.iter().enumerate() {
+        let id = crate::ids::LoopId::new(loop_index as u32);
+        let n = loop_.coedges.len();
+        if n < 2 {
+            continue;
+        }
+        for i in 0..n {
+            let Some(a) = parts.coedges.get(loop_.coedges[i].index() as usize) else {
+                continue;
+            };
+            let Some(b) = parts
+                .coedges
+                .get(loop_.coedges[(i + 1) % n].index() as usize)
+            else {
+                continue;
+            };
+            if a.in_loop != id || b.in_loop != id {
+                continue;
+            }
+            let Some(a_edge) = parts.edges.get(a.edge.index() as usize) else {
+                continue;
+            };
+            let Some(b_edge) = parts.edges.get(b.edge.index() as usize) else {
+                continue;
+            };
+            let a_end = if a.forward { a_edge.end } else { a_edge.start };
+            let b_start = if b.forward { b_edge.start } else { b_edge.end };
+            if a_end == v && b_start == v {
+                link_fan(
+                    &mut adjacency,
+                    loop_.coedges[i].index() as usize,
+                    loop_.coedges[(i + 1) % n].index() as usize,
+                );
+            }
+        }
+    }
+    // One connected fan, and no co-edge with more than two neighbours.
+    let mut seen = vec![false; parts.coedges.len()];
+    let mut components = 0;
+    for &start in &incident {
+        if !seen[start] {
+            components += 1;
+            let mut stack = vec![start];
+            seen[start] = true;
+            while let Some(slot) = stack.pop() {
+                for &neighbour in &adjacency[slot] {
+                    if !seen[neighbour] {
+                        seen[neighbour] = true;
+                        stack.push(neighbour);
+                    }
+                }
+            }
+        }
+    }
+    components == 1 && incident.iter().all(|&slot| adjacency[slot].len() <= 2)
+}
+
+/// Links two fan neighbours, deduplicating and ignoring self-links.
+fn link_fan(adjacency: &mut [Vec<usize>], a: usize, b: usize) {
+    if a != b && !adjacency[a].contains(&b) {
+        adjacency[a].push(b);
+        adjacency[b].push(a);
+    }
 }
 
 /// Every reference inside the topology resolves.
