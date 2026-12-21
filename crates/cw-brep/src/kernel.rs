@@ -3380,8 +3380,19 @@ pub fn imprint_overlap_bodies(
         split_two.push(imprint_face(face, &cuts_two[fi])?);
     }
 
-    let (topo_one, face_ids_one) = imprint_body(one.topology(), &x, &split_one)?;
-    let (topo_two, face_ids_two) = imprint_body(two.topology(), &y, &split_two)?;
+    // A face-less operand (a wire body) has nothing to split: it rides
+    // through as the copied, transformed topology, unchanged (§8 copies both
+    // bodies; there are no faces to imprint).
+    let (topo_one, face_ids_one) = if x.faces.is_empty() {
+        (one.topology().clone(), Vec::new())
+    } else {
+        imprint_body(one.topology(), &x, &split_one)?
+    };
+    let (topo_two, face_ids_two) = if y.faces.is_empty() {
+        (two.topology().clone(), Vec::new())
+    } else {
+        imprint_body(two.topology(), &y, &split_two)?
+    };
 
     let mut faces_one: Vec<FaceId> = Vec::with_capacity(pairs.len());
     let mut faces_two: Vec<FaceId> = Vec::with_capacity(pairs.len());
@@ -4053,5 +4064,47 @@ mod tests {
         assert_eq!(out.parts().faces.len(), 42);
         assert_eq!(out.parts().shells.len(), 1);
         assert!(out.parts().shells[0].closed);
+    }
+
+    /// A face-less operand (a wire body) rides through unchanged (§8 copies
+    /// both bodies; there are no faces to imprint): its edges and vertices
+    /// survive, and all four arrays are empty.
+    #[test]
+    fn imprint_wire_body_passes_through_unchanged() {
+        let wire_curve = Curve3D::Line(
+            Line3D::create(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+                .expect("a valid segment"),
+        );
+        let wire = build_wire_from_curves(&[wire_curve], false).expect("the wire builds");
+        let box_body = build_box(
+            &OrientedBoundingBox3::new(
+                Point3::ORIGIN,
+                Vector3::X,
+                Vector3::Y,
+                2.0,
+                2.0,
+                2.0,
+            )
+            .expect("valid box"),
+        )
+        .expect("the box builds");
+        let wire_edges_before = wire.edges().len();
+
+        let (one, two, faces_one, faces_two, edges_one, edges_two) =
+            imprint_overlap_bodies(&wire, &box_body, false, 0.0)
+                .expect("the imprint builds");
+
+        // The wire keeps its geometry; the box keeps its six faces.
+        assert_eq!(one.edges().len(), wire_edges_before);
+        assert_eq!(one.topology().parts().faces.len(), 0);
+        assert_eq!(two.faces().len(), 6);
+        // Nothing overlaps a face-less operand: every array is empty.
+        assert!(faces_one.is_empty());
+        assert!(faces_two.is_empty());
+        assert!(edges_one.is_empty());
+        assert!(edges_two.is_empty());
+        // The inputs are never modified.
+        assert_eq!(wire.edges().len(), wire_edges_before);
+        assert_eq!(box_body.faces().len(), 6);
     }
 }
