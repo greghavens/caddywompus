@@ -96,6 +96,20 @@ impl SolveErrorCode {
         }
     }
 
+    /// String key of the observable failure class (F8: `NaSketch10::errorCode` returns a
+    /// string; the exact key strings inside the solver library are unverified, so the keys
+    /// are the crate-assigned class names — U-SOL-3).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "Ok",
+            Self::NonConvergent => "NonConvergent",
+            Self::SingularSystem => "SingularSystem",
+            Self::NullSystem => "NullSystem",
+            Self::InvalidHandle => "InvalidHandle",
+        }
+    }
+
     fn from_error(e: &VcssError) -> Self {
         match e {
             VcssError::NonConvergent { .. } => Self::NonConvergent,
@@ -241,12 +255,27 @@ impl SketchConstraintSolver {
     }
 
     /// `drag`: drags a body to the target pose while the rest of the system follows.
+    /// The code and the message are always updated together (F8: the drag path used to
+    /// update the code and leave the message stale).
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> bool {
-        self.error_code = match self.system.drag(body, target) {
-            Ok(_) => SolveErrorCode::Ok,
-            Err(e) => SolveErrorCode::from_error(&e),
-        };
+        match self.system.drag(body, target) {
+            Ok(_) => {
+                self.error_code = SolveErrorCode::Ok;
+                self.error_message.clear();
+            }
+            Err(e) => {
+                self.error_code = SolveErrorCode::from_error(&e);
+                self.error_message = e.to_string();
+            }
+        }
         self.error_code == SolveErrorCode::Ok
+    }
+
+    /// String-valued diagnostic: the key of the observable failure class (F8 — the
+    /// `errorCode` accessor returns a string; keys are crate-assigned, U-SOL-3).
+    #[must_use]
+    pub fn error_key(&self) -> &'static str {
+        self.error_code.as_str()
     }
 
     /// `checkFullyConstrained`.

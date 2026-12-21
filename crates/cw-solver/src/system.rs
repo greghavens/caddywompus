@@ -144,7 +144,9 @@ impl VcssSystem {
             transcripting: false,
             transcript_mgr: None,
             transcript: Vec::new(),
-            version: String::new(),
+            // F12 (verified): `VCSSystem::versionNumber` is a static getter returning the
+            // build string `187.0.0.65535` — the crate default is that string.
+            version: "187.0.0.65535".to_string(),
             auto_constraining: false,
             interrupt_tester: false,
             need_check_overconstraint: false,
@@ -212,6 +214,8 @@ impl VcssSystem {
             group.iter_mut().filter(|&&mut i| i > body).for_each(|i| *i -= 1);
         }
         self.groups.retain(|g| !g.is_empty());
+        // F8: mutations are journaled.
+        self.journal(format!("delete_rbody(body={body})"));
         Ok(())
     }
 
@@ -248,7 +252,10 @@ impl VcssSystem {
             geom1: g.geom1,
             geom2: g.geom2,
         };
+        let kind = c.kind_name();
         self.constraints.push((h.clone(), c));
+        // F8: mutations are journaled — the VCS replay reads mutation records.
+        self.journal(format!("add_constraint(handle={}): {}", h.id, kind));
         Ok(h)
     }
 
@@ -259,6 +266,8 @@ impl VcssSystem {
         if self.constraints.len() == before {
             return Err(VcssError::InvalidHandle);
         }
+        // F8: mutations are journaled.
+        self.journal(format!("delete_constraint(handle={handle})"));
         Ok(())
     }
 
@@ -300,6 +309,8 @@ impl VcssSystem {
             _ => {}
         }
         h.change_value = true;
+        // F8: mutations are journaled.
+        self.journal(format!("change_value(handle={id}): value={value}"));
         Ok(())
     }
 
@@ -887,20 +898,30 @@ impl VcssSystem {
     /// `explode`: moves every free body radially away from the system centroid by
     /// `explode_factor × (position − centroid)`.
     pub fn explode(&mut self, factor: f64) {
-        self.journal("explode");
         if self.bodies.is_empty() {
+            self.journal(format!("explode({factor}): no bodies"));
             return;
         }
         let n = self.bodies.len() as f64;
         let cx: f64 = self.bodies.iter().map(|b| b.x).sum::<f64>() / n;
         let cy: f64 = self.bodies.iter().map(|b| b.y).sum::<f64>() / n;
-        for b in self.bodies.iter_mut() {
+        let mut moved: Vec<usize> = Vec::new();
+        for (i, b) in self.bodies.iter_mut().enumerate() {
             if b.grounded || b.externally_positioned {
                 continue;
             }
             b.x += factor * (b.x - cx);
             b.y += factor * (b.y - cy);
+            moved.push(i);
         }
+        // F8: structured record — call name plus the arguments and the affected bodies
+        // (the verified replay reads handles and arguments from journal records).
+        let ids = if moved.is_empty() {
+            "none".to_string()
+        } else {
+            moved.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+        };
+        self.journal(format!("explode({factor}): moved bodies {ids}"));
     }
 
     /// `setExplodeFactor`.
@@ -1463,9 +1484,10 @@ impl VcssSystem {
         &self.transcript
     }
 
-    /// `versionNumber`. UNCERTAIN (U-SOL-8): the solver library carries the version-like
-    /// strings `187.0.0.65535` and `6.1.4.0` with unconfirmed roles; the crate stores
-    /// whatever the host sets and returns it unchanged.
+    /// `versionNumber`. Verified (F12): the static getter returns the literal
+    /// `187.0.0.65535`, which is the crate default. The host-settable round trip through
+    /// the setter is a crate convention; the role of the second version-like string
+    /// `6.1.4.0` stays open (U-SOL-8).
     #[must_use]
     pub fn version_number(&self) -> &str {
         &self.version
@@ -1476,9 +1498,9 @@ impl VcssSystem {
         self.version = v.into();
     }
 
-    fn journal(&mut self, call: &str) {
+    fn journal(&mut self, record: impl Into<String>) {
         if self.transcripting {
-            self.transcript.push(call.to_string());
+            self.transcript.push(record.into());
         }
     }
 }
@@ -2349,7 +2371,11 @@ mod tests {
         s.activate_transcripting(true);
         s.solve().unwrap();
         s.explode(0.5);
-        assert_eq!(s.transcript(), &["solve", "explode"]);
+        // F8: structured records — call name plus arguments/affected bodies.
+        let t = s.transcript();
+        assert_eq!(t.len(), 2);
+        assert!(t[0].starts_with("solve"), "{}", t[0]);
+        assert!(t[1].starts_with("explode") && t[1].contains('1'), "{t:?}");
         s.activate_transcripting(false);
         s.solve().unwrap();
         assert_eq!(s.transcript().len(), 2);

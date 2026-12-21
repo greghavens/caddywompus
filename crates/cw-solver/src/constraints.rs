@@ -163,6 +163,24 @@ impl Constraint2D {
         matches!(self, Self::AngleVecVec { .. }) && row == 0
     }
 
+    /// Export-family name of this variant, used in transcript records (F8: journal records
+    /// carry the call identity). Exhaustive: adding a variant forces an update here.
+    #[must_use]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::DistPtPt { .. } => "DistPtPt",
+            Self::DistPtLn { .. } => "DistPtLn",
+            Self::AngleVecVec { .. } => "AngleVecVec",
+            Self::EqualRadii { .. } => "EqualRadii",
+            Self::MatePtPt { .. } => "MatePtPt",
+            Self::Perpendicular { .. } => "Perpendicular",
+            Self::Parallel { .. } => "Parallel",
+            Self::TangencyCirCir { .. } => "TangencyCirCir",
+            Self::PointOnLine { .. } => "PointOnLine",
+            Self::SymmetryPtPtLn { .. } => "SymmetryPtPtLn",
+        }
+    }
+
     /// Every body index the constraint evaluates against. This covers the `geom` pair plus
     /// the per-variant body fields (`point_body`, `line1_body`, `line2_body`), which the
     /// system uses for deletion, renumbering and status queries.
