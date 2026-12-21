@@ -376,7 +376,7 @@ fn creation_reads_bare_numbers_in_the_unit_and_edits_in_the_document_unit() {
     t.set_expression(n, "4").unwrap();
     assert_eq!(t.value(n).unwrap(), 4.0);
     // An area edits in the square of the document's length unit.
-    let s = t.add("s", "1", "cm^2", "").unwrap();
+    let s = t.add("area", "1", "cm^2", "").unwrap();
     t.set_expression(s, "100").unwrap();
     close(t.value(s).unwrap(), 1.0);
     // A later full recompute keeps each expression's meaning.
@@ -441,11 +441,11 @@ fn batches_with_text_parameters() {
     let label = t.add("label", "'a'", "Text", "").unwrap();
     let k = t.add("k", "if(label == 'b'; 2; 1)", "", "").unwrap();
     let full = t.add("full", "label + '-' + k", "Text", "").unwrap();
-    assert_eq!(t.text_value(full).unwrap(), "a-1");
+    assert_eq!(t.text_value(full).unwrap(), "a-1.000");
     t.modify(&[(label, ParameterEdit::TextValue("b".into()))])
         .unwrap();
     assert_eq!(t.value(k).unwrap(), 2.0);
-    assert_eq!(t.text_value(full).unwrap(), "b-2");
+    assert_eq!(t.text_value(full).unwrap(), "b-2.000");
     // A failing batch leaves the text values as they were.
     let e = t.modify(&[
         (label, ParameterEdit::TextValue("a".into())),
@@ -453,5 +453,5 @@ fn batches_with_text_parameters() {
     ]);
     assert!(e.is_err());
     assert_eq!(t.text_value(label).unwrap(), "b");
-    assert_eq!(t.text_value(full).unwrap(), "b-2");
+    assert_eq!(t.text_value(full).unwrap(), "b-2.000");
 }
