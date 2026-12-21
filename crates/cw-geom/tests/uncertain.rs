@@ -1138,6 +1138,22 @@ fn polyline_projection_and_strokes() {
     assert!(near3(out[0], p3(0.0, 0.0, 0.0)));
     assert!(near3(out[1], p3(1.0, 0.0, 0.0)));
     assert!(near3(out[2], p3(1.0, 1.0, 0.0)));
+    // A reverse span visits the interior vertices in reverse order (the stroke follows the
+    // polyline back). Four vertices so the span straddles two interior vertices.
+    let pl4 = Polyline3D::create(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+        p3(2.0, 1.0, 0.0),
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    pl4.strokes(3.0, 0.0, 1e-6, &mut out).unwrap();
+    assert_eq!(out.len(), 4);
+    assert!(near3(out[0], p3(2.0, 1.0, 0.0)));
+    assert!(near3(out[1], p3(1.0, 1.0, 0.0)));
+    assert!(near3(out[2], p3(1.0, 0.0, 0.0)));
+    assert!(near3(out[3], p3(0.0, 0.0, 0.0)));
 }
 
 /// Item 43.

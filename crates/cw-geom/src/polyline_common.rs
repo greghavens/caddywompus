@@ -276,9 +276,20 @@ macro_rules! polyline_common {
                 );
                 out.clear();
                 out.push(self.point_at(from)?);
-                for (i, &k) in self.knots.iter().enumerate().skip(1) {
-                    if (from < k && k < to) || (to < k && k < from) {
-                        out.push(self.points[i]);
+                // Interior vertices strictly between the endpoints, visited in the direction
+                // of travel: a forward stroke ascends the knot indices, a reverse stroke
+                // descends them (the stroke follows the polyline back, never across it).
+                if from <= to {
+                    for (i, &k) in self.knots.iter().enumerate().skip(1) {
+                        if from < k && k < to {
+                            out.push(self.points[i]);
+                        }
+                    }
+                } else {
+                    for (i, &k) in self.knots.iter().enumerate().rev().skip(1) {
+                        if to < k && k < from {
+                            out.push(self.points[i]);
+                        }
                     }
                 }
                 if from != to {

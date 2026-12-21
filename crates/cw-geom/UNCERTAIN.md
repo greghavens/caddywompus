@@ -247,7 +247,8 @@ ignored pending differential confirmation of that path.
     closest polyline point — the projection onto each non-degenerate segment, clamped to the
     segment, with the smallest parameter winning ties (a fully degenerate polyline fails).
     `getStrokes` outputs the exact polyline: both end points and every vertex strictly
-    between them. Fusion's `getParameterAtPoint` and `getStrokes` on a polyline are untested.
+    between them, in the direction of travel (a reverse span visits the interior vertices in
+    reverse order). Fusion's `getParameterAtPoint` and `getStrokes` on a polyline are untested.
     Where: `polyline_common`. Test: `polyline_projection_and_strokes`.
 42. **Tracer enclosed components and isolated contacts**: a section component lying entirely
     inside one grid cell is found by probing the centre and the four quarter centres of every
