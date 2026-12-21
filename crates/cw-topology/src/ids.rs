@@ -26,13 +26,6 @@ macro_rules! entity_id {
                 self.0
             }
         }
-
-        impl From<usize> for $name {
-            #[inline]
-            fn from(value: usize) -> Self {
-                Self(value as u32)
-            }
-        }
     };
 }
 

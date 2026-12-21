@@ -72,7 +72,7 @@ impl Topology {
         let mut edge_coedges = vec![Vec::new(); self.parts.edges.len()];
         for (index, coedge) in self.parts.coedges.iter().enumerate() {
             if let Some(slot) = edge_coedges.get_mut(coedge.edge.index() as usize) {
-                slot.push(CoEdgeId::new(index as u32));
+                slot.push(CoEdgeId::new(arena_slot(index)));
             }
         }
         self.edge_coedges = edge_coedges;
@@ -89,8 +89,9 @@ impl Topology {
 
     /// Adds a vertex; infallible.
     pub fn add_vertex(&mut self, point: Point3) -> VertexId {
+        let id = VertexId::new(arena_slot(self.parts.vertices.len()));
         self.parts.vertices.push(Vertex { point });
-        VertexId::new((self.parts.vertices.len() - 1) as u32)
+        id
     }
 
     /// Adds an edge with the given curve and end vertices. Fails when a vertex
@@ -109,15 +110,17 @@ impl Topology {
                 });
             }
         }
+        let id = EdgeId::new(arena_slot(self.parts.edges.len()));
         self.parts.edges.push(Edge { curve, start, end });
         self.edge_coedges.push(Vec::new());
-        Ok(EdgeId::new((self.parts.edges.len() - 1) as u32))
+        Ok(id)
     }
 
     /// Adds a body; infallible.
     pub fn add_body(&mut self) -> BodyId {
+        let id = BodyId::new(arena_slot(self.parts.bodies.len()));
         self.parts.bodies.push(Body { lumps: Vec::new() });
-        BodyId::new((self.parts.bodies.len() - 1) as u32)
+        id
     }
 
     /// Adds a lump to a body. Fails when the body is missing.
@@ -128,12 +131,13 @@ impl Topology {
                 index: body.index(),
             },
         )?;
-        slot.lumps.push(LumpId::new(self.parts.lumps.len() as u32));
+        let id = LumpId::new(arena_slot(self.parts.lumps.len()));
+        slot.lumps.push(id);
         self.parts.lumps.push(Lump {
             shells: Vec::new(),
             body,
         });
-        Ok(LumpId::new((self.parts.lumps.len() - 1) as u32))
+        Ok(id)
     }
 
     /// Adds a shell to a lump. Fails when the lump is missing.
@@ -144,15 +148,15 @@ impl Topology {
                 index: lump.index(),
             },
         )?;
-        slot.shells
-            .push(ShellId::new(self.parts.shells.len() as u32));
+        let id = ShellId::new(arena_slot(self.parts.shells.len()));
+        slot.shells.push(id);
         self.parts.shells.push(Shell {
             faces: Vec::new(),
             lump,
             closed,
             void: false,
         });
-        Ok(ShellId::new((self.parts.shells.len() - 1) as u32))
+        Ok(id)
     }
 
     /// Adds a face to a shell with the given surface. Fails when the shell is
@@ -169,13 +173,14 @@ impl Topology {
                 index: shell.index(),
             },
         )?;
-        slot.faces.push(FaceId::new(self.parts.faces.len() as u32));
+        let id = FaceId::new(arena_slot(self.parts.faces.len()));
+        slot.faces.push(id);
         self.parts.faces.push(Face {
             surface,
             shell,
             loops: Vec::new(),
         });
-        Ok(FaceId::new((self.parts.faces.len() - 1) as u32))
+        Ok(id)
     }
 
     /// Adds an empty loop to a face. Fails when the face is missing.
@@ -186,12 +191,13 @@ impl Topology {
                 index: face.index(),
             },
         )?;
-        slot.loops.push(LoopId::new(self.parts.loops.len() as u32));
+        let id = LoopId::new(arena_slot(self.parts.loops.len()));
+        slot.loops.push(id);
         self.parts.loops.push(Loop {
             face,
             coedges: Vec::new(),
         });
-        Ok(LoopId::new((self.parts.loops.len() - 1) as u32))
+        Ok(id)
     }
 
     /// Adds a co-edge using an edge in a loop, and appends it to the loop's
@@ -215,9 +221,8 @@ impl Topology {
                 index: in_loop.index(),
             },
         )?;
-        loop_slot
-            .coedges
-            .push(CoEdgeId::new(self.parts.coedges.len() as u32));
+        let id = CoEdgeId::new(arena_slot(self.parts.coedges.len()));
+        loop_slot.coedges.push(id);
         self.parts.coedges.push(CoEdge {
             edge,
             in_loop,
@@ -231,9 +236,8 @@ impl Topology {
             self.edge_coedges.push(Vec::new());
         }
         // Sound: edge.index() < edges.len() <= edge_coedges.len().
-        self.edge_coedges[edge.index() as usize]
-            .push(CoEdgeId::new((self.parts.coedges.len() - 1) as u32));
-        Ok(CoEdgeId::new((self.parts.coedges.len() - 1) as u32))
+        self.edge_coedges[edge.index() as usize].push(id);
+        Ok(id)
     }
 
     // ----- accessors -----
@@ -410,5 +414,32 @@ impl Topology {
             }
         }
         faces
+    }
+}
+
+/// The `u32` slot of a collection index for an entity id. Ids are `u32`
+/// indices into the arena collections, so an index past `u32::MAX` cannot be
+/// represented: the truncating cast would silently map it onto an existing
+/// entity (2³² onto 0). Reject it before any entity or adjacency list
+/// changes.
+fn arena_slot(slot: usize) -> u32 {
+    u32::try_from(slot).unwrap_or_else(|_| {
+        panic!(
+            "collection index {slot} does not fit a u32 entity id (max {})",
+            u32::MAX
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arena_slot;
+
+    #[test]
+    fn oversized_slots_are_rejected_instead_of_wrapping() {
+        // The last representable slot converts; the first one past it is
+        // rejected instead of wrapping onto entity zero.
+        assert_eq!(arena_slot(u32::MAX as usize), u32::MAX);
+        assert!(std::panic::catch_unwind(|| arena_slot(u32::MAX as usize + 1)).is_err());
     }
 }
