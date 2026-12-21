@@ -6,7 +6,7 @@
 //! Wine) when the register rows are resolved. Run with
 //! `cargo test -p cw-mesh -- --ignored`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cw_mesh::mesh_data::PolygonFace;
 use cw_mesh::readers::{ImportFormat, add_mesh_file};
@@ -30,11 +30,10 @@ fn triangle_body() -> MeshBody {
     body
 }
 
-fn scratch_dir() -> PathBuf {
-    let dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new("target").to_path_buf())
-        .join("cw-mesh-uncertain");
+/// A per-test scratch directory under the system temp dir (as in the reader
+/// unit tests); each caller removes it when done.
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("cw_mesh_uncertain").join(tag);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -52,11 +51,12 @@ fn import_failure_error_texts_are_crate_own() {
     assert!(err.message().contains("missing.stl"));
 
     // An .stl that passes neither content test: code 2.
-    let dir = scratch_dir();
+    let dir = scratch_dir("import_failure");
     let junk = dir.join("junk.stl");
     std::fs::write(&junk, b"not a mesh at all").unwrap();
     let err = add_mesh_file(junk.to_str().unwrap(), ImportFormat::Stl, 10.0).expect_err("fails");
     assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ fn import_failure_error_texts_are_crate_own() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn format_is_decided_by_extension_only() {
-    let dir = scratch_dir();
+    let dir = scratch_dir("format_by_extension");
     // A real ASCII STL renamed to .obj: the OBJ reader is selected, and STL
     // content has no `v`/`f` statements, so the OBJ reader finds no geometry.
     let misnamed = dir.join("misnamed.obj");
@@ -84,6 +84,7 @@ fn format_is_decided_by_extension_only() {
         .add(Some(unknown.to_str().unwrap()), 0, None)
         .expect_err("unsupported extension");
     assert_eq!(err.code(), GenericErrorCode::BadApiCallError);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +191,7 @@ const UNIT_MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[test]
 #[ignore = "needs differential confirmation"]
 fn tmf_build_items_and_components_pinned() {
-    let dir = scratch_dir();
+    let dir = scratch_dir("tmf_components");
     // The component object expands recursively: its two references each
     // yield one body, in document order.
     let file = dir.join("components.3mf");
@@ -209,6 +210,7 @@ fn tmf_build_items_and_components_pinned() {
     let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Tmf, 10.0).expect("reads");
     assert_eq!(bodies.len(), 3, "leaf first, then the two component bodies");
     assert_eq!(bodies[0].name(), "leaf");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -216,7 +218,7 @@ fn tmf_build_items_and_components_pinned() {
 fn tmf_micron_unit_is_100x_too_large() {
     // The native unit table maps micron to x0.1 mm, so 1000 um becomes
     // 10 cm instead of 0.1 cm: the quirk is reproduced here [N].
-    let dir = scratch_dir();
+    let dir = scratch_dir("tmf_micron");
     let file = dir.join("micron.3mf");
     std::fs::write(&file, make_3mf(UNIT_MODEL)).unwrap();
     let bodies = add_mesh_file(file.to_str().unwrap(), ImportFormat::Tmf, 10.0).expect("reads");
@@ -227,6 +229,7 @@ fn tmf_micron_unit_is_100x_too_large() {
         "expected the 100x quirk, got {}",
         coords[0][0]
     );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +239,7 @@ fn tmf_micron_unit_is_100x_too_large() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn obj_groups_in_file_order() {
-    let dir = scratch_dir();
+    let dir = scratch_dir("obj_groups");
     let file = dir.join("groups.obj");
     std::fs::write(
         &file,
@@ -249,6 +252,7 @@ fn obj_groups_in_file_order() {
     assert_eq!(bodies.len(), 2, "one body per o/g group");
     assert_eq!(bodies[0].name(), "first");
     assert_eq!(bodies[1].name(), "second");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -408,7 +412,7 @@ fn texture_image_is_a_placeholder() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn obj_texture_coordinates_are_dropped() {
-    let dir = scratch_dir();
+    let dir = scratch_dir("obj_tex");
     let file = dir.join("tex.obj");
     std::fs::write(
         &file,
@@ -420,6 +424,7 @@ fn obj_texture_coordinates_are_dropped() {
     // only: no texture-coordinate array exists on the import path.
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].mesh().node_count(), 3);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // ---------------------------------------------------------------------------
