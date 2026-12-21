@@ -860,12 +860,14 @@ impl Sketch {
                     _ => return Err(SketchError::MirrorInput("unsupported_mirror_line")),
                 };
                 // A mirrorLine that does not reduce to a line in the sketch plane: a
-                // non-finite, zero-length or off-plane line cannot serve as the axis.
+                // non-finite, zero-length or off-plane line cannot serve as the axis. The
+                // off-plane test follows the curve-family is2D tolerance (a mirror line must
+                // be a 2D line).
                 if !all_finite(line.start())
                     || !all_finite(line.end())
                     || line.is_zero_length()
-                    || line.start().z.abs() > crate::entity::IS_2D_TOLERANCE
-                    || line.end().z.abs() > crate::entity::IS_2D_TOLERANCE
+                    || line.start().z.abs() > crate::entity::IS_2D_CURVE_TOLERANCE
+                    || line.end().z.abs() > crate::entity::IS_2D_CURVE_TOLERANCE
                 {
                     return Err(SketchError::MirrorInput("unreducible_mirror_line"));
                 }

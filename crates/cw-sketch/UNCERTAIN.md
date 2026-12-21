@@ -4,10 +4,18 @@ Each item below is the choice the crate makes where the XLayer bodies leave a be
 Each has a test in `tests/uncertain.rs` marked `#[ignore = "needs differential confirmation"]`
 that states what to compare against Fusion.
 
-1. **The `is2D` epsilon.** The per-type `is2D` test (sketch-space z == 0 within tolerance, and
-   the control-point test for splines) uses a point-plane tolerance of `1e-7`. The exact
-   epsilon lives in the geometry kernel, not in the XLayer bodies, which only show the test
-   being applied. Isolated in `entity::IS_2D_TOLERANCE`; test `is2d_epsilon`.
+1. **The `is2D` epsilon.** The point epsilon is verified: the geometry kernel's
+   `Point3D::is3D` body reads `1e-6 < |z|`, so a point is 2D when its sketch-space
+   z is within `1e-6` of zero, boundary inclusive — `entity::IS_2D_POINT_TOLERANCE`, covered by
+   the active unit tests in `entity.rs`. The curve/spline epsilon is a coplanarity test against
+   the runtime `getResabs()` value, whose exact magnitude is not visible in the bodies; the
+   recorded fixture pins a line as 2D through z = 1.01e-6 and false at z = 1e-5 (the sketch
+   feature map). The crate uses `entity::IS_2D_CURVE_TOLERANCE = 1.01e-6` (inclusive) — the
+   tightest value consistent with the record; the band between the two recorded values is
+   unrecorded. Splines test their control points (the kernel's `Spline3D::is3D` inspects
+   control points for every spline, fixed splines included — a fixed spline's curve is its
+   NURBS and its stored fit points are inert data). Isolated in `entity.rs`; test
+   `is2d_epsilon`.
 2. **Legacy text `is2D` is identity equality.** Legacy text tests its placement matrix against
    the identity with exact equality (no tolerance); multi-line and path text instead test plane
    coplanarity with the sketch X-Y plane. Exact equality is the reading of the body, but the

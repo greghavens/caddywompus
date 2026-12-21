@@ -27,27 +27,48 @@ fn curve_of(s: &Sketch, id: cw_sketch::EntityId) -> &cw_sketch::SketchCurve {
     }
 }
 
-/// Compare: a point just outside the sketch plane (z past the tolerance) in Fusion's `is2D`
-/// report. The crate uses `1e-7`; the kernel's exact epsilon is not visible in the bodies.
+/// Compare: Fusion's `is2D` reports at z values across the kernel's tolerance band. The point
+/// epsilon is verified — the kernel's `Point3D::is3D` is `1e-6 < |z|` (active unit tests in
+/// `entity.rs` cover it); the curve epsilon is a coplanarity test against the runtime
+/// `getResabs()` value, whose exact magnitude is not visible in the bodies. The crate uses
+/// `IS_2D_CURVE_TOLERANCE = 1.01e-6` (inclusive), anchored on the recorded fixture: a line is
+/// 2D through z = 1.01e-6 and false at z = 1e-5. Compare Fusion's is2D report at each probe;
+/// if any probe differs, update the constant.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn is2d_epsilon() {
-    let tol = cw_sketch::entity::IS_2D_TOLERANCE;
+    let zs = [0.0, 1e-6, 1.01e-6, 2e-6, 1e-5];
     let mut s = sketch();
-    s.add_line_by_two_points(
-        Some(PointArg::Raw(Point3::new(0.0, 0.0, tol))),
-        Some(PointArg::Raw(Point3::new(1.0, 0.0, tol * 2.0))),
-    )
-    .unwrap();
-    // The projected origin comes first; then the line's two input points, in input order.
-    let flags: Vec<(f64, bool)> = s
+    for &z in &zs {
+        // The fixture's shape: from an in-plane A to (3,3,z); the endpoints retain z.
+        s.add_line_by_two_points(
+            Some(PointArg::Raw(Point3::new(0.0, 0.0, 0.0))),
+            Some(PointArg::Raw(Point3::new(3.0, 3.0, z))),
+        )
+        .unwrap();
+    }
+    // Each line: 2D through the curve tolerance (inclusive), false above it.
+    let lines: Vec<bool> = s
         .iter()
         .filter_map(|e| match e {
-            SketchEntity::Point(p) => Some((p.geometry().z, p.is2d())),
+            SketchEntity::Curve(c) => Some(c.is2d()),
             _ => None,
         })
         .collect();
-    assert_eq!(flags, vec![(0.0, true), (tol, true), (tol * 2.0, false)]);
+    assert_eq!(lines, vec![true, true, true, false, false]);
+    // The end points' is2D follows the point tolerance (1e-6, kernel-verified): only the
+    // z = 1e-6 end is 2D.
+    let ends: Vec<(f64, bool)> = s
+        .iter()
+        .filter_map(|e| match e {
+            SketchEntity::Point(p) if p.geometry().z != 0.0 => Some((p.geometry().z, p.is2d())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![(1e-6, true), (1.01e-6, false), (2e-6, false), (1e-5, false)]
+    );
 }
 
 /// Compare: which SketchPoint Fusion's midpoint constraint references after
