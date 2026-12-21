@@ -231,6 +231,20 @@ macro_rules! ruled_evaluator {
                 Some(std::f64::consts::TAU)
             }
 
+            // Closedness as reported by the differential harness (v3 run): a ruled surface
+            // gives `isClosedInU = false`, `isClosedInV = true`. These are reported
+            // independently of this parameterisation's periodicity (`u` is the angle, which is
+            // periodic), so they are fixed here rather than derived from `period_u`/`period_v`.
+            #[inline]
+            fn is_closed_in_u(&self) -> bool {
+                false
+            }
+
+            #[inline]
+            fn is_closed_in_v(&self) -> bool {
+                true
+            }
+
             #[inline]
             fn singularities_u(&self) -> Singularities {
                 self.core.singularities_u()
@@ -956,7 +970,8 @@ mod tests {
         assert!((uv.x - 1.5 * std::f64::consts::PI).abs() < 1e-15 && uv.y == 1.5);
         let r = c.parametric_range();
         assert_eq!((r.min.x, r.max.x, r.min.y, r.max.y), (0.0, TAU, 0.0, 0.0));
-        assert!(c.is_closed_in_u() && !c.is_closed_in_v());
+        // Differential harness (v3): a cylinder reports isClosedInU = false, isClosedInV = true.
+        assert!(!c.is_closed_in_u() && c.is_closed_in_v());
         let k = c.curvature(Point2::new(0.3, 0.0)).unwrap();
         assert!((k.max_curvature - 0.5).abs() < 1e-15 && k.min_curvature.abs() < 1e-15);
         assert_eq!(

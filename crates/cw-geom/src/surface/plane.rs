@@ -59,11 +59,26 @@ impl Frame3 {
     }
 }
 
-/// `(u, v)` as the geometry library derives them from a normal given as is.
+/// `(u, v)` as the geometry library derives them from a normal given as is. The normal is
+/// normalised first (scaled normals give the same frame); `w` is the world axis least parallel
+/// to it — the one minimising `|n · axis|`, ties going to the higher index (Z > Y > X); then
+/// `u = unit(w × n)` and `v = n × u`, so `u × v = n` (right-handed). Confirmed by the
+/// differential harness for all six axis normals and a tilted normal.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
-    let u = normalized_guarded3(normal.arbitrary_perpendicular());
-    let v = normalized_guarded3(normal.cross(u));
+    let n = normalized_guarded3(normal);
+    let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+    let mut w = Vector3::X;
+    let mut best = ax;
+    if ay <= best {
+        w = Vector3::Y;
+        best = ay;
+    }
+    if az <= best {
+        w = Vector3::Z;
+    }
+    let u = normalized_guarded3(w.cross(n));
+    let v = normalized_guarded3(n.cross(u));
     (u, v)
 }
 

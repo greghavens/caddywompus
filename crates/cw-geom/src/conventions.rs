@@ -191,8 +191,10 @@ pub const SURFACE_ANGLE_START: f64 = 0.0;
 pub const SPHERE_LATITUDE_RANGE: (f64, f64) = (-FRAC_PI_2, FRAC_PI_2);
 
 /// Reference direction (parameter `u = 0`, the seam) of a surface of revolution with the
-/// given unit axis: the arbitrary perpendicular of the axis, normalised (the same rule as a
-/// plane's U direction and a circle's parameter origin).
+/// given unit axis: the arbitrary perpendicular of the axis, normalised — the same choice as
+/// the circle parameter origin (item 13, still pending differential confirmation). Note this is
+/// *not* the least-parallel-axis rule the plane's U direction uses (confirmed by the harness);
+/// the two agree on every axis normal but can differ for oblique axes.
 #[inline]
 #[must_use]
 pub fn surface_reference_direction(axis: Vector3) -> Vector3 {

@@ -362,11 +362,15 @@ fn batch_evaluation() {
 
 #[test]
 fn plane_rules() {
-    // U is the arbitrary perpendicular of the normal, V = normal × U.
+    // U is the unit cross of the least-parallel world axis with the (unit) normal, V = N × U.
+    // All six axis normals, as confirmed by the differential harness.
     let cases = [
         (v3(0.0, 0.0, 1.0), Vector3::X, Vector3::Y),
         (v3(0.0, 0.0, -1.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)),
         (v3(1.0, 0.0, 0.0), Vector3::Y, Vector3::Z),
+        (v3(-1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), Vector3::Z),
+        (v3(0.0, 1.0, 0.0), v3(-1.0, 0.0, 0.0), Vector3::Z),
+        (v3(0.0, -1.0, 0.0), Vector3::X, Vector3::Z),
     ];
     for (n, u, v) in cases {
         let p = Plane::create(Point3::ORIGIN, n).unwrap();
@@ -455,9 +459,16 @@ fn surface_ranges_and_anomalies() {
         if *t != SurfaceType::Plane {
             let pu = a.periodicity_u.unwrap();
             assert_eq!((pu.period, pu.start), (TAU, 0.0));
-            assert!(s.is_closed_in_u());
         }
-        assert_eq!(s.is_closed_in_v(), *t == SurfaceType::Torus);
+        // Closedness follows the differential harness (v3 run): V is the periodic direction
+        // for every periodic surface, so `isClosedInV` is true for everything but the plane,
+        // and `isClosedInU` is true only for the torus. These are reported independently of
+        // the periodicity above (a cylinder is periodic in `u` yet reports `isClosedInU =
+        // false`).
+        let closed_u = *t == SurfaceType::Torus;
+        let closed_v = *t != SurfaceType::Plane;
+        assert_eq!(s.is_closed_in_u(), closed_u);
+        assert_eq!(s.is_closed_in_v(), closed_v);
     }
     let sphere = &surfaces[3].0;
     let r = sphere.parametric_range();
