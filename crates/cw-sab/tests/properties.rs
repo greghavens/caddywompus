@@ -113,6 +113,41 @@ fn stream() -> impl Strategy<Value = RawStream> {
     })
 }
 
+/// Make generated records valid where the reader checks structure: subtype blocks balance
+/// inside each record, and with `entities` = `Some(n)` every pointer is -1 or below `n`.
+fn make_valid(records: &mut [RawRecord], entities: Option<usize>) {
+    const POINTER: u8 = 5;
+    const OPEN: u8 = 8;
+    const CLOSE: u8 = 9;
+    for r in records {
+        let mut depth = 0usize;
+        for field in &mut r.fields {
+            match field.kind {
+                OPEN => depth += 1,
+                CLOSE if depth == 0 => {
+                    field.kind = OPEN;
+                    depth += 1;
+                }
+                CLOSE => depth -= 1,
+                POINTER => {
+                    if let Some(n) = entities {
+                        field.int = field.int.rem_euclid(n as i64 + 1) - 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = Raw {
+            kind: CLOSE,
+            int: 0,
+            bits: [0; 3],
+            bytes: Vec::new(),
+            form: StrForm::Short,
+        };
+        r.fields.extend(std::iter::repeat_n(close, depth));
+    }
+}
+
 fn write_records(w: &mut Writer, records: &[RawRecord]) {
     for r in records {
         w.record(
@@ -150,7 +185,13 @@ proptest! {
     }
 
     #[test]
-    fn streams_round_trip((format, entities, history) in stream(), units in any::<u64>()) {
+    fn streams_round_trip((format, mut entities, mut history) in stream(), units in any::<u64>()) {
+        let entity_count = entities.len() + history.as_ref().map_or(0, |(_, after)| after.len());
+        make_valid(&mut entities, Some(entity_count));
+        if let Some((hist, after)) = &mut history {
+            make_valid(hist, None);
+            make_valid(after, Some(entity_count));
+        }
         let header = Header {
             magic: Magic::for_format(format),
             units: f64::from_bits(units),

@@ -32,13 +32,11 @@ impl Writer {
 
     /// A writer whose buffer starts with `header`, in the header's format.
     pub fn for_header(header: &Header<'_>) -> Result<Self> {
-        let mut w = Self::with_buffer(
-            Vec::with_capacity(header.encoded_len()),
-            header
-                .magic
-                .format()
-                .ok_or(SabError::new(ErrorKind::BadMagic, 0))?,
-        );
+        let format = header
+            .magic
+            .format()
+            .ok_or(SabError::new(ErrorKind::BadMagic, 0))?;
+        let mut w = Self::with_buffer(Vec::with_capacity(header.encoded_len()), format);
         w.header(header)?;
         Ok(w)
     }
@@ -66,6 +64,11 @@ impl Writer {
     /// The buffer.
     pub fn into_inner(self) -> Vec<u8> {
         self.out
+    }
+
+    /// Drops everything written after the first `len` bytes.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.out.truncate(len);
     }
 
     /// Writes a header. Its magic must stand for this writer's format.
@@ -222,7 +225,8 @@ impl Writer {
     }
 
     /// Writes an entity type name: one sub-identifier per leading part, then an identifier for
-    /// the last part (`["ATTRIB_CUSTOM", "attrib"]` for `ATTRIB_CUSTOM-attrib`).
+    /// the last part (`["ATTRIB_CUSTOM", "attrib"]` for `ATTRIB_CUSTOM-attrib`). On error
+    /// nothing is written.
     pub fn type_name<'n, I>(&mut self, parts: I) -> Result<()>
     where
         I: IntoIterator<Item = &'n [u8]>,
@@ -231,13 +235,17 @@ impl Writer {
         if parts.peek().is_none() {
             return Err(self.error(ErrorKind::MissingTypeName));
         }
+        let start = self.out.len();
         while let Some(part) = parts.next() {
             let t = if parts.peek().is_some() {
                 Token::SubIdent(part)
             } else {
                 Token::Ident(part)
             };
-            self.token(&t)?;
+            if let Err(e) = self.token(&t) {
+                self.out.truncate(start);
+                return Err(e);
+            }
         }
         Ok(())
     }

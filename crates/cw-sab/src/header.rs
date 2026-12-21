@@ -43,6 +43,23 @@ pub fn history_units(kernel_version: &[u8]) -> f64 {
     }
 }
 
+/// The header version (the save version divided by 100) for a kernel version string: the major
+/// version times 100 (22600 for `ASM 226.3.0.65535 OSX`, 22700 for `ASM 227.3.1.65535 NT`),
+/// or [`FUSION_VERSION`] when the string does not start with `ASM ` and a major version.
+pub fn version_for_kernel(kernel_version: &[u8]) -> i64 {
+    let Some(rest) = kernel_version.strip_prefix(b"ASM ") else {
+        return FUSION_VERSION;
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 9 || rest.get(digits) != Some(&b'.') {
+        return FUSION_VERSION;
+    }
+    let major = rest[..digits]
+        .iter()
+        .fold(0i64, |v, d| v * 10 + i64::from(d - b'0'));
+    major * 100
+}
+
 /// The header that opens every stream: magic, four raw integers, then three string tokens and
 /// three double tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,9 +90,10 @@ pub struct Header<'a> {
 }
 
 impl<'a> Header<'a> {
-    /// A header as Fusion writes it: `ASM BinaryFile4`, version [`FUSION_VERSION`], record
-    /// count 0, flags with revision [`FUSION_FORMAT_REVISION`] and the history bit, product id
-    /// [`FUSION_PRODUCT_ID`], and units [`FUSION_UNITS`] (or [`history_units`] with history).
+    /// A header as Fusion writes it: `ASM BinaryFile4`, the version of the kernel named by
+    /// `kernel_version` ([`version_for_kernel`]), record count 0, flags with revision
+    /// [`FUSION_FORMAT_REVISION`] and the history bit, product id [`FUSION_PRODUCT_ID`], and
+    /// units [`FUSION_UNITS`] (or [`history_units`] with history).
     pub fn fusion(
         kernel_version: &'a str,
         save_date: &'a str,
@@ -89,7 +107,7 @@ impl<'a> Header<'a> {
         };
         Self {
             magic: Magic::ASM4,
-            version: FUSION_VERSION,
+            version: version_for_kernel(kernel_version.as_bytes()),
             record_count: 0,
             entity_count,
             flags: FUSION_FORMAT_REVISION << 1 | i64::from(history),
@@ -131,9 +149,11 @@ impl<'a> Header<'a> {
     }
 
     /// The full save version: `version` × 100 plus the format revision (2270002 for a
-    /// 227.x stream at revision 2).
+    /// 227.x stream at revision 2). Saturates for a version too large to scale.
     pub const fn full_version(&self) -> i64 {
-        self.version * 100 + self.format_revision()
+        self.version
+            .saturating_mul(100)
+            .saturating_add(self.format_revision())
     }
 
     /// Parses the header at the start of `data`; returns it with the offset of the first byte

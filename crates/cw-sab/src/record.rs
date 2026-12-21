@@ -19,7 +19,7 @@ use std::fmt;
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Format, Magic};
 use crate::header::Header;
-use crate::read::Tokenizer;
+use crate::read::{Tokenizer, int_value};
 use crate::token::{Token, tag};
 use crate::write::Writer;
 
@@ -277,6 +277,10 @@ pub struct Items<'a> {
     section: Section,
     next_entity: usize,
     next_history: usize,
+    /// The largest pointer value in an entity record so far, with its offset.
+    max_pointer: (i64, usize),
+    /// The smallest pointer value in an entity record so far, with its offset.
+    min_pointer: (i64, usize),
     done: bool,
 }
 
@@ -290,6 +294,8 @@ impl<'a> Items<'a> {
             section: Section::Entities,
             next_entity: 0,
             next_history: 0,
+            max_pointer: (-1, 0),
+            min_pointer: (-1, 0),
             done: false,
         }
     }
@@ -316,26 +322,64 @@ impl<'a> Items<'a> {
         }
         let name = &data[start..self.t.offset()];
         if name.first() == Some(&tag::SUB_IDENT) {
+            let in_history = self.section == Section::History;
+            let misplaced = |what| Err(SabError::new(ErrorKind::Misplaced(what), start));
             if name == self.markers.get(self.markers.end) {
                 self.done = true;
+                if in_history {
+                    return misplaced("end marker inside the history section");
+                }
                 if !self.t.is_empty() {
                     return Err(SabError::new(ErrorKind::TrailingData, self.t.offset()));
                 }
                 return Ok(Item::End(start));
             }
             if name == self.markers.get(self.markers.begin_history) {
+                if in_history {
+                    return misplaced("history section opened inside the history section");
+                }
                 self.section = Section::History;
                 return Ok(Item::Marker(Marker::BeginHistory, start));
             }
             if name == self.markers.get(self.markers.end_history) {
+                if !in_history {
+                    return misplaced("history section closed outside the history section");
+                }
                 self.section = Section::Entities;
                 return Ok(Item::Marker(Marker::EndHistory, start));
             }
         }
         let name_len = name.len();
+        // Subtype blocks nest inside one record; entity pointers are checked against the
+        // final record count once the whole stream has been read.
+        let entities = self.section == Section::Entities;
+        let mut depth = 0u32;
         loop {
+            let at = self.t.offset();
             match self.t.skip_token()? {
-                Some(tag::END_RECORD) => break,
+                Some(tag::END_RECORD) if depth == 0 => break,
+                Some(tag::END_RECORD) => {
+                    return Err(SabError::new(
+                        ErrorKind::Misplaced("record ends inside a subtype block"),
+                        at,
+                    ));
+                }
+                Some(tag::SUBTYPE_OPEN) => depth += 1,
+                Some(tag::SUBTYPE_CLOSE) => {
+                    depth = depth.checked_sub(1).ok_or(SabError::new(
+                        ErrorKind::Misplaced("subtype block closed but not open"),
+                        at,
+                    ))?;
+                }
+                Some(tag::POINTER) if entities => {
+                    let p = int_value(&data[at + 1..self.t.offset()], self.t.format());
+                    if p > self.max_pointer.0 {
+                        self.max_pointer = (p, at);
+                    }
+                    if p < self.min_pointer.0 {
+                        self.min_pointer = (p, at);
+                    }
+                }
                 Some(_) => {}
                 None => return Err(SabError::new(ErrorKind::UnexpectedEof, self.t.offset())),
             }
@@ -391,7 +435,11 @@ pub struct SabFile<'a> {
 }
 
 impl<'a> SabFile<'a> {
-    /// Parses and checks the stream in `data`.
+    /// Parses and checks the stream in `data`: the header, then records, history markers and
+    /// the end marker, with nothing after it. Subtype blocks must open and close inside one
+    /// record, history markers must alternate (and the end marker must be outside the history
+    /// section), and every pointer in an entity record must be -1 or the index of an entity
+    /// record.
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let (header, body_start) = Header::parse(data)?;
         let format = header.format();
@@ -407,6 +455,15 @@ impl<'a> SabFile<'a> {
             }
         }
         let end_offset = end_offset.ok_or(SabError::new(ErrorKind::UnexpectedEof, data.len()))?;
+        // Pointers in entity records are -1 (null) or the index of an entity record.
+        let (max, max_at) = items.max_pointer;
+        if usize::try_from(max).is_ok_and(|max| max >= items.next_entity) {
+            return Err(SabError::new(ErrorKind::PointerOutOfRange(max), max_at));
+        }
+        let (min, min_at) = items.min_pointer;
+        if min < -1 {
+            return Err(SabError::new(ErrorKind::PointerOutOfRange(min), min_at));
+        }
         Ok(Self {
             data,
             header,
@@ -525,14 +582,36 @@ impl<'a> RecordIndex<'a> {
 }
 
 impl Writer {
-    /// Writes a record: its type name, its field tokens and the end-of-record token.
+    /// Writes a record: its type name, its field tokens and the end-of-record token. The
+    /// fields must not contain an end-of-record token. On error nothing is written.
     pub fn record<'n, 't, N, F>(&mut self, type_name: N, fields: F) -> Result<()>
     where
         N: IntoIterator<Item = &'n [u8]>,
         F: IntoIterator<Item = Token<'t>>,
     {
+        let start = self.len();
+        let result = self.record_inner(type_name, fields);
+        if result.is_err() {
+            self.truncate(start);
+        }
+        result
+    }
+
+    fn record_inner<'n, 't, N, F>(&mut self, type_name: N, fields: F) -> Result<()>
+    where
+        N: IntoIterator<Item = &'n [u8]>,
+        F: IntoIterator<Item = Token<'t>>,
+    {
         self.type_name(type_name)?;
-        self.tokens(fields)?;
+        for field in fields {
+            if matches!(field, Token::EndRecord) {
+                return Err(SabError::new(
+                    ErrorKind::Misplaced("end-of-record token among the fields"),
+                    self.len(),
+                ));
+            }
+            self.token(&field)?;
+        }
         self.token(&Token::EndRecord)
     }
 
@@ -541,9 +620,14 @@ impl Writer {
         self.type_name(marker.parts(magic))
     }
 
-    /// Writes an item as it was read: a record's bytes are copied unchanged.
+    /// Writes an item as it was read: a record's bytes are copied unchanged. The record must
+    /// come from a stream of this writer's format.
     pub fn item(&mut self, item: &Item<'_>, magic: Magic) -> Result<()> {
         match item {
+            Item::Record(r) if r.format() != self.format() => Err(SabError::new(
+                ErrorKind::Misplaced("record of another integer width or byte order"),
+                self.len(),
+            )),
             Item::Record(r) => {
                 self.raw(r.bytes());
                 Ok(())

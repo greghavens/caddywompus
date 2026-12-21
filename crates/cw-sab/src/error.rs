@@ -23,6 +23,8 @@ pub enum ErrorKind {
     MissingTypeName,
     /// Bytes follow the end marker.
     TrailingData,
+    /// A pointer in an entity record is neither -1 (null) nor the index of an entity record.
+    PointerOutOfRange(i64),
     /// An integer does not fit the stream's integer width.
     IntegerOutOfRange(i64),
     /// A string or name is too long for the form chosen for it.
@@ -32,8 +34,9 @@ pub enum ErrorKind {
         /// The length that was asked for.
         len: usize,
     },
-    /// A token is not valid where the writer was asked to put it (for example a field token
-    /// after the end marker).
+    /// A token or marker is not valid where it was found or where the writer was asked to put
+    /// it (for example an unbalanced subtype block, a history marker out of turn, or an
+    /// end-of-record token among a record's fields).
     Misplaced(&'static str),
     /// The underlying writer failed.
     Io(io::ErrorKind),
@@ -67,6 +70,9 @@ impl fmt::Display for SabError {
             }
             ErrorKind::MissingTypeName => f.write_str("record has no complete type name")?,
             ErrorKind::TrailingData => f.write_str("data after the end marker")?,
+            ErrorKind::PointerOutOfRange(p) => {
+                write!(f, "pointer {p} does not refer to an entity record")?;
+            }
             ErrorKind::IntegerOutOfRange(v) => {
                 write!(f, "integer {v} does not fit the stream's integer width")?;
             }

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bb2f5dcd61b03df5278804acd63696d8604d8de5d7b9d5419b4041384377bcf6 # shrinks to (format, entities, history) = (Format { width: 4, endian: Little }, [RawRecord { name: [[97]], fields: [Raw { kind: 8, int: 0, bits: [0, 0, 0], bytes: [], form: Short }] }], None), units = 0

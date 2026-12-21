@@ -7,7 +7,7 @@ use crate::token::{Str, StrForm, Token, tag};
 /// Reads tokens from a byte slice without copying or allocating.
 ///
 /// Strings and names in the returned tokens borrow from the slice. The tokenizer stops at the
-/// end of the slice; it does not interpret records or markers (see [`crate::Records`] for
+/// end of the slice; it does not interpret records or markers (see [`crate::Items`] for
 /// that). As an [`Iterator`] it yields `Err` once and then ends.
 #[derive(Debug, Clone)]
 pub struct Tokenizer<'a> {
@@ -231,6 +231,12 @@ impl<'a> Tokenizer<'a> {
         }
         self.next_token().map(|_| Some(t))
     }
+}
+
+/// The signed integer encoded in `bytes` (4 or 8 bytes, as [`Format::width`]) in `format`'s
+/// byte order.
+pub(crate) fn int_value(bytes: &[u8], format: Format) -> i64 {
+    Tokenizer::new(bytes, format).raw_int().unwrap_or(0)
 }
 
 impl<'a> Iterator for Tokenizer<'a> {
