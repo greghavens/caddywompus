@@ -90,9 +90,8 @@ pub fn standardize_expression<S: VariableResolver + VariableValues + ?Sized>(
         return Err(ExprError::new(ErrorKind::ExpressionIsEmpty));
     }
     let e = compile_for(expression, units, context, scope)?;
-    if e.result_type() != ResultType::Text {
-        e.evaluate(scope)?;
-    }
+    // An expression that does not evaluate fails, text expressions included.
+    e.evaluate_value(scope, &cw_units::DisplaySettings::default())?;
     Ok(e.standardized())
 }
 
