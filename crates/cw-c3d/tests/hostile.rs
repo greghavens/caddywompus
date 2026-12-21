@@ -9,11 +9,21 @@ use cw_c3d::{Container, FileView};
 use proptest::prelude::*;
 
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
-fn scratch(name: &str) -> PathBuf {
+fn scratch_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     let dir = PathBuf::from(home).join("tmp/fusion-re/cw-c3d-hostile");
     let _ = fs::create_dir_all(&dir);
-    let path = dir.join(name);
+    dir
+}
+
+/// Unique scratch path: tests in this binary run in parallel and several of them call the
+/// same fixture builder, so a shared name would race (one test deleting the file another
+/// test is writing).
+fn scratch(name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = scratch_dir().join(format!("{}-{n}.{name}", std::process::id()));
     let _ = fs::remove_file(&path);
     path
 }
