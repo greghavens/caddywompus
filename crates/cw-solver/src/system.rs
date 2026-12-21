@@ -99,7 +99,9 @@ pub struct VcssSystem {
     tol: VcsMathTol,
     next_handle: usize,
     next_body: usize,
-    groups: Vec<Vec<usize>>,
+    /// N5: groups live in stable slots — `groups[id]` is `None` once deleted, and a
+    /// slot is never reused or shifted, so a surviving group keeps its id for life.
+    groups: Vec<Option<Vec<usize>>>,
     next_group: usize,
     solve_count: u64,
     light_solve_armed: bool,
@@ -222,14 +224,16 @@ impl VcssSystem {
             h.geom1 = g.geom1;
             h.geom2 = g.geom2;
         }
-        for group in &mut self.groups {
+        for group in self.groups.iter_mut().flatten() {
             group.retain(|&i| i != body);
             group
                 .iter_mut()
                 .filter(|&&mut i| i > body)
                 .for_each(|i| *i -= 1);
         }
-        self.groups.retain(|g| !g.is_empty());
+        // N5: a group left empty by the deletion keeps its slot (empty membership is a
+        // legal group state — `create_group(vec![])` makes one directly); dropping the
+        // slot would shift every surviving group id.
         // N4: the remaining body-indexed state shifts with the renumbering.
         self.changed_since_init.retain(|&i| i != body);
         self.changed_since_init
@@ -1552,27 +1556,35 @@ impl VcssSystem {
 
     // ------------------------------------------------------------ groups/misc
 
-    /// `createGroup`.
+    /// `createGroup`. The id is the stable slot index; it is never reused after a
+    /// delete (N5).
     pub fn create_group(&mut self, bodies: Vec<usize>) -> usize {
         let id = self.next_group;
         self.next_group += 1;
-        self.groups.push(bodies);
+        self.groups.push(Some(bodies));
         id
     }
 
-    /// `deleteGroup`.
+    /// `deleteGroup`. The slot is emptied but kept: surviving group ids do not shift
+    /// (N5). A second delete of the same id — or any id that never existed — is
+    /// `InvalidHandle`.
     pub fn delete_group(&mut self, id: usize) -> Result<(), VcssError> {
-        if self.groups.get(id).is_none() {
-            return Err(VcssError::InvalidHandle);
+        match self.groups.get_mut(id) {
+            Some(slot @ Some(_)) => {
+                *slot = None;
+                Ok(())
+            }
+            _ => Err(VcssError::InvalidHandle),
         }
-        self.groups.remove(id);
-        Ok(())
     }
 
-    /// The body indices of a group.
+    /// The body indices of a group; `None` for a deleted or nonexistent id.
     #[must_use]
     pub fn group_bodies(&self, id: usize) -> Option<&[usize]> {
-        self.groups.get(id).map(Vec::as_slice)
+        self.groups
+            .get(id)
+            .and_then(Option::as_ref)
+            .map(Vec::as_slice)
     }
 
     /// `setTol` / `linTol` / `angTol`.
@@ -2650,15 +2662,44 @@ mod tests {
         let hc = s.handle(h.id).unwrap();
         assert_eq!(hc.geom1, None);
         assert_eq!(hc.geom2, None);
-        // The groups cache was updated in the same operation.
+        // The groups cache was updated in the same operation. The group emptied by the
+        // deletion keeps its slot with an empty membership (N5: slots are stable).
         assert_eq!(s.group_bodies(gid), Some([0, 1].as_slice()));
-        assert_eq!(s.group_bodies(empty_gid), None);
+        assert_eq!(s.group_bodies(empty_gid), Some(<&[usize]>::default()));
         // The surviving constraint still evaluates without panicking.
         let mut rows = Vec::new();
         let c = &s.constraints[0].1;
         let pose = crate::constraints::pose_fn(&s.bodies, &s.radii);
         c.residuals(0, pose, &mut rows);
         assert!(rows.iter().all(|r| r.is_finite()));
+    }
+
+    #[test]
+    fn group_ids_survive_deletions() {
+        // N5: the dispatch vector — groups 0=[0], 1=[1]; deleting body 0 used to drop
+        // the (now empty) group 0 and shift group 1 into its slot, so group_bodies(1)
+        // returned None even though group 1 still existed.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.add_body(RigidBody::new(1, 1.0, 0.0, 0.0));
+        let g0 = s.create_group(vec![0]);
+        let g1 = s.create_group(vec![1]);
+        assert_eq!(g0, 0);
+        assert_eq!(g1, 1);
+        s.delete_rbody(0).unwrap();
+        // Group 1 kept its id and now addresses the renumbered body 0.
+        assert_eq!(s.group_bodies(g1), Some([0].as_slice()));
+        // The emptied group 0 keeps its slot with an empty membership.
+        assert_eq!(s.group_bodies(g0), Some(<&[usize]>::default()));
+        // Deleting group 0 empties its slot without moving group 1.
+        s.delete_group(g0).unwrap();
+        assert_eq!(s.group_bodies(g0), None);
+        assert_eq!(s.group_bodies(g1), Some([0].as_slice()));
+        // A second delete of the same id is InvalidHandle.
+        assert_eq!(s.delete_group(g0), Err(VcssError::InvalidHandle));
+        // A new group takes a fresh slot; deleted ids are never reused.
+        let g2 = s.create_group(vec![0]);
+        assert_eq!(g2, 2);
     }
 
     #[test]
