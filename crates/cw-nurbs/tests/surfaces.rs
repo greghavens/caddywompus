@@ -1028,3 +1028,49 @@ fn reverse_reports_unrepresentable_knot_layouts() {
     ok.reverse(Direction::U).unwrap();
     assert_eq!(ok, original);
 }
+
+#[test]
+fn reverse_rejects_a_collapsed_active_span() {
+    // Re-review finding 2 (surface path): the same degree-1 layout along U — 0 and 1 both
+    // mirror onto 1e20 with a legal multiplicity two, so validity passes, but the active
+    // span [0, 1] mirrors to zero width. The U-direction reversal is refused with
+    // `invalid argument knots` and the surface is left unchanged.
+    let mut s = NurbsSurface::create(
+        1,
+        1,
+        3,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ],
+        &[-65536.0, 0.0, 1.0, 1e20, 2e20],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(s.knots_u(), &[-65536.0, 0.0, 1.0, 1e20, 2e20]);
+    assert!(matches!(
+        s.reverse(Direction::U),
+        Err(NurbsError::InvalidArgument("knots"))
+    ));
+    assert_eq!(s.knots_u(), &[-65536.0, 0.0, 1.0, 1e20, 2e20]);
+    // The control points are untouched too.
+    assert_eq!(
+        s.control_points(),
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ]
+    );
+}

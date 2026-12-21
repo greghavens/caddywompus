@@ -1454,6 +1454,29 @@ fn reverse_reports_unrepresentable_knot_layouts() {
 }
 
 #[test]
+fn reverse_rejects_a_collapsed_active_span() {
+    // Re-review finding 2: degree 1, knots [-65536, 0, 1, 1e20, 2e20]. Both 0 and 1 mirror
+    // onto 1e20, and the resulting multiplicity two is legal, so the mirrored vector passes
+    // validity — but the active span [0, 1] mirrors to zero width, silently dropping the
+    // polynomial piece it carried (the active span count drops 2 → 1). The reversal is
+    // refused with `invalid argument knots` before any mutation, and the curve is unchanged.
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)];
+    let mut c =
+        NurbsCurve3::create_non_rational(&pts, 1, &[-65536.0, 0.0, 1.0, 1e20, 2e20], false)
+            .unwrap();
+    // Two active spans before: the interior knot 1 separates them.
+    assert_eq!(c.span_of(0.5), 1);
+    assert_eq!(c.span_of(1e19), 2);
+    assert!(matches!(
+        c.reverse(),
+        Err(NurbsError::InvalidArgument("knots"))
+    ));
+    assert_eq!(c.knots(), &[-65536.0, 0.0, 1.0, 1e20, 2e20]);
+    assert_eq!(c.span_of(0.5), 1);
+    assert_eq!(c.span_of(1e19), 2);
+}
+
+#[test]
 fn span_of_and_eval_span_use_the_mapped_parameter() {
     // Review finding 6: span_of maps the parameter into the range but discards the mapped
     // value, so eval_span must receive map_parameter(t), not t itself.
