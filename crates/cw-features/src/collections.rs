@@ -4,11 +4,14 @@
 //! - `item(index)` is zero-based; the index is compared **unsigned**, so a negative
 //!   `i32::MIN`-style index (e.g. `SIZE_MAX` arriving as a wrapped value) is out of range →
 //!   `None` + code 3.
-//! - A list slot with no live feature → code 2 (`EmptySlot`).
+//! - The index space is the collection's **live view** (finding 7): the recorded feature
+//!   entries in creation order, tombstones skipped. `count()` is the live view's length, so
+//!   `item(i)` resolves for every `i` below it that is not a broken entry.
+//! - A broken entry — a recorded id whose feature is no longer live — → code 2
+//!   (`EmptySlot`), reserved for exactly that case.
 //! - `itemByName(name)` returns `None` + code 3 for a null name; otherwise the first exact
 //!   case-sensitive match in collection order. An unknown or empty name returns `None`
-//!   **without** an error; a dead slot met before a match returns code 2.
-//! - `count()` is always the live count.
+//!   **without** an error; a broken entry met before a match returns code 2.
 //! - `copyTo(target)` takes the header-only template, loops `i < count()` **re-reading
 //!   `count()` each pass** (the target's list may grow during the loop).
 //!
@@ -38,25 +41,35 @@ pub enum CollectionKind {
 }
 
 impl CollectionKind {
-    /// Resolves a zero-based index to a slot, recording the settled failure when the index
-    /// is out of range. Returns `None` when the lookup failed (out of range).
+    /// Resolves a zero-based index against the collection's live view: the `Some(_)`
+    /// entries in slot order, tombstones skipped (finding 7 — the arena keeps its
+    /// tombstones for handle stability; the collection indexes the recorded entries).
+    /// A broken entry (its feature is no longer live) records code 2; an out-of-range
+    /// index records code 3. Returns `None` when the lookup failed.
     pub fn item(
         self,
         slots: &[Option<FeatureId>],
         live: impl Fn(FeatureId) -> bool,
         index: usize,
     ) -> Result<Option<&FeatureId>, FeatureError> {
-        match slots.get(index) {
-            None => Err(FeatureError::BadIndex),
-            Some(None) => Err(FeatureError::EmptySlot),
-            Some(Some(id)) if live(*id) => Ok(Some(id)),
-            Some(Some(_)) => Err(FeatureError::EmptySlot),
+        // Every recorded entry occupies one index, live or broken; tombstones occupy
+        // none.
+        for (seen, slot) in slots.iter().filter_map(Option::as_ref).enumerate() {
+            if seen == index {
+                return if live(*slot) {
+                    Ok(Some(slot))
+                } else {
+                    Err(FeatureError::EmptySlot)
+                };
+            }
         }
+        Err(FeatureError::BadIndex)
     }
 
-    /// Resolves a name lookup against the live feature names in slot order. Returns
-    /// `Ok(Some(id))` on the first exact case-sensitive match, `Ok(None)` for an unknown or
-    /// empty name (no error), and `Err` for a dead slot met before a match.
+    /// Resolves a name lookup against the live view's recorded entries, in slot order
+    /// (tombstones skipped, finding 7). Returns `Ok(Some(id))` on the first exact
+    /// case-sensitive match, `Ok(None)` for an unknown or empty name (no error), and
+    /// `Err` for a broken entry met before a match.
     pub fn by_name(
         self,
         slots: &[Option<FeatureId>],
@@ -64,12 +77,12 @@ impl CollectionKind {
         live: impl Fn(FeatureId) -> bool,
         name: &str,
     ) -> Result<Option<FeatureId>, FeatureError> {
-        for slot in slots {
-            match slot {
-                None => return Err(FeatureError::EmptySlot),
-                Some(id) if !live(*id) => return Err(FeatureError::EmptySlot),
-                Some(id) if name_of(*id) == name => return Ok(Some(*id)),
-                Some(_) => {}
+        for slot in slots.iter().filter_map(Option::as_ref) {
+            if !live(*slot) {
+                return Err(FeatureError::EmptySlot);
+            }
+            if name_of(*slot) == name {
+                return Ok(Some(*slot));
             }
         }
         Ok(None)
@@ -116,14 +129,12 @@ impl<'a> TypedCollection<'a> {
         self.slots
     }
 
-    /// The number of **live** features in the collection.
+    /// The number of entries in the collection's live view: the recorded feature ids in
+    /// creation order, tombstones skipped (finding 7 — `item(i)` resolves for every `i`
+    /// below `count()` that is not a broken entry, which reports code 2).
     #[must_use]
     pub fn count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter_map(|s| *s)
-            .filter(|id| (self.live)(*id))
-            .count()
+        self.slots.iter().filter(|s| s.is_some()).count()
     }
 
     /// `item(index)`: zero-based, unsigned-compared. `Err` carries the failure the call
@@ -211,14 +222,53 @@ mod tests {
     }
 
     #[test]
-    fn dead_slot_before_match_records_code_2() {
-        let slots = [None, Some(FeatureId(ComponentId::NULL, 7))];
-        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
+    fn tombstones_drop_out_of_the_index_space() {
+        // Finding 7: add two features and delete the first — the surviving feature is
+        // reachable through the tombstone: count() stays 1, item(0) and itemByName reach
+        // it, and the index above the live view is out of range (code 3).
+        let slots = [None, Some(FeatureId(ComponentId::NULL, 1))];
+        fn named(id: FeatureId) -> String {
+            format!("Extrude{}", id.index() + 1)
+        }
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, named);
+        assert_eq!(coll.count(), 1);
+        assert_eq!(coll.item(0).unwrap(), Some(FeatureId(ComponentId::NULL, 1)));
+        assert_eq!(
+            coll.item(1).unwrap_err().code(),
+            crate::error::FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            coll.item_by_name("Extrude2").unwrap(),
+            Some(FeatureId(ComponentId::NULL, 1))
+        );
+    }
+
+    #[test]
+    fn broken_entry_before_match_records_code_2() {
+        // Finding 7: EmptySlot is reserved for the broken entry — a recorded id whose
+        // feature is no longer live. Tombstones are skipped, not errors.
+        let slots = [
+            None,
+            Some(FeatureId(ComponentId::NULL, 7)),
+            Some(FeatureId(ComponentId::NULL, 8)),
+        ];
+        fn dead(id: FeatureId) -> bool {
+            id.index() != 7
+        }
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, dead, name_of);
         let err = coll.item_by_name("anything").unwrap_err();
         assert_eq!(
             err.code(),
             crate::error::FeatureErrorCode::InternalValidationError
         );
+        // The broken entry occupies index 0 of the live view; item() reaches it and
+        // records code 2, the entry after it resolves.
+        assert_eq!(
+            coll.item(0).unwrap_err().code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(coll.count(), 2);
+        assert!(coll.item(1).is_ok());
     }
 
     #[test]
