@@ -152,3 +152,19 @@ pub fn output_properties(periodic: bool, closed: bool, rational: bool) -> NurbsS
 /// Whether a curve is rational: it was created with weights (`createRational`, or `set` with
 /// `isRational`), even if all weights are equal.
 pub const RATIONAL_MEANS_HAS_WEIGHTS: bool = true;
+
+/// Whether conic conversions ([`crate::convert`]) produce knots over `[0, 1]` (`true`) or over
+/// the arc's angular range `[start_angle, end_angle]` (`false`).
+///
+/// Fusion's `asNurbsCurve` output (degree, knots, weights) for arcs, circles and ellipses is
+/// not confirmed. This crate builds the standard rational quadratic form: one segment per
+/// started quarter turn, interior knots of multiplicity 2, middle weights `cos(Δθ / 2)`.
+pub const CONIC_KNOTS_NORMALISED: bool = true;
+
+/// Knot values of a polyline converted to a degree-1 curve: the vertex index (`0, 1, ...,
+/// n − 1`), matching the expected polyline parameterisation, with both ends doubled.
+#[inline]
+#[must_use]
+pub fn polyline_knot(index: usize) -> f64 {
+    index as f64
+}

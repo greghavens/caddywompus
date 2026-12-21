@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 pub mod basis;
+pub mod convert;
 pub mod curve;
 mod curve_eval;
 pub mod eval;
