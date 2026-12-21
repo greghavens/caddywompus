@@ -10,9 +10,10 @@
 #![warn(missing_docs)]
 
 pub mod basis;
+mod candidates;
 pub mod convert;
 pub mod curve;
-mod curve_eval;
+pub mod curve_eval;
 pub mod error;
 pub mod eval;
 pub mod point;

@@ -6,7 +6,10 @@ use cw_math::eval::{
 use cw_math::{Interval, Point2, Point3, Vector3};
 
 use crate::basis::find_span_hinted;
-use crate::curve::wrap;
+use crate::candidates::Candidates;
+use crate::curve_eval::{
+    PROJECTION_HIT_TOLERANCE, PROJECTION_MAX_LEVELS, PROJECTION_SAMPLE_BUDGET,
+};
 use crate::surface::{Direction, NurbsSurface};
 
 /// Samples per knot span and direction used to seed the closest-point search.
@@ -16,7 +19,7 @@ fn samples_per_span(degree: usize) -> usize {
 }
 
 /// Number of best grid samples refined by Newton iteration.
-const PROJECTION_CANDIDATES: usize = 3;
+const PROJECTION_CANDIDATES: usize = 8;
 
 /// Maximum Newton iterations of the surface projection.
 const PROJECTION_MAX_ITERATIONS: usize = 50;
@@ -28,58 +31,81 @@ fn v3(a: [f64; 3]) -> Vector3 {
 
 impl NurbsSurface {
     #[inline]
-    fn dist2(&self, u: f64, v: f64, q: [f64; 3]) -> f64 {
-        let s = self.eval_mapped(u, v, 0)[0][0];
+    fn dist2(&self, su: usize, sv: usize, u: f64, v: f64, q: [f64; 3]) -> f64 {
+        let s = self.eval_spans(su, sv, u, v, 0)[0][0];
         (0..3).map(|i| (s[i] - q[i]).powi(2)).sum()
     }
 
-    #[inline]
-    fn keep_in_range(&self, u: f64, v: f64) -> (f64, f64) {
-        let (ur, vr) = (self.u_range(), self.v_range());
-        let u = if self.is_periodic_u() {
-            wrap(u, ur.start, ur.length())
-        } else {
-            ur.clamp(u)
-        };
-        let v = if self.is_periodic_v() {
-            wrap(v, vr.start, vr.length())
-        } else {
-            vr.clamp(v)
-        };
-        (u, v)
-    }
-
-    /// Newton iteration on the closest-point conditions `(S − q)·Su = 0`, `(S − q)·Sv = 0`,
-    /// with gradient-descent fallback and step halving so the distance never increases.
-    fn refine_projection(&self, q: [f64; 3], u0: f64, v0: f64) -> (f64, f64, f64) {
+    /// Projected Newton iteration on the closest-point conditions `(S − q)·Su = 0`,
+    /// `(S − q)·Sv = 0` inside one knot-span patch (its own polynomial piece, box-constrained
+    /// to the patch), with a gradient fallback and step halving so the distance never
+    /// increases. Returns `(u, v, distance²)`.
+    fn refine_projection(
+        &self,
+        q: [f64; 3],
+        u0: f64,
+        v0: f64,
+        su_span: usize,
+        sv_span: usize,
+        max_step: (f64, f64),
+    ) -> (f64, f64, f64) {
+        let (ku, kv) = (self.knots_u(), self.knots_v());
+        let ur = Interval::new(ku[su_span], ku[su_span + 1]);
+        let vr = Interval::new(kv[sv_span], kv[sv_span + 1]);
         let (mut u, mut v) = (u0, v0);
-        let mut d2 = self.dist2(u, v, q);
+        let mut d2 = self.dist2(su_span, sv_span, u, v, q);
         for _ in 0..PROJECTION_MAX_ITERATIONS {
-            let s = self.eval_mapped(u, v, 2);
+            let s = self.eval_spans(su_span, sv_span, u, v, 2);
             let r = v3(s[0][0]) - v3(q);
             let (su, sv) = (v3(s[1][0]), v3(s[0][1]));
             let (suu, suv, svv) = (v3(s[2][0]), v3(s[1][1]), v3(s[0][2]));
-            let gu = r.dot(su);
-            let gv = r.dot(sv);
+            let mut gu = r.dot(su);
+            let mut gv = r.dot(sv);
+            // Directions blocked by the patch boundary (descent would leave the box).
+            let fix_u = (u <= ur.start && gu > 0.0) || (u >= ur.end && gu < 0.0);
+            let fix_v = (v <= vr.start && gv > 0.0) || (v >= vr.end && gv < 0.0);
+            if fix_u {
+                gu = 0.0;
+            }
+            if fix_v {
+                gv = 0.0;
+            }
             if gu == 0.0 && gv == 0.0 {
                 break;
             }
             let a = su.dot(su) + r.dot(suu);
-            let b = su.dot(sv) + r.dot(suv);
+            let b = if fix_u || fix_v {
+                0.0
+            } else {
+                su.dot(sv) + r.dot(suv)
+            };
             let c = sv.dot(sv) + r.dot(svv);
             let det = a * c - b * b;
-            let (mut du, mut dv) = if a > 0.0 && det > 0.0 {
+            let newton_ok = (fix_u || a > 0.0) && (fix_v || c > 0.0) && det > 0.0
+                || (fix_u && c > 0.0)
+                || (fix_v && a > 0.0);
+            let (mut du, mut dv) = if newton_ok && !(fix_u || fix_v) {
                 ((-gu * c + gv * b) / det, (-gv * a + gu * b) / det)
+            } else if newton_ok {
+                (
+                    if fix_u { 0.0 } else { -gu / a },
+                    if fix_v { 0.0 } else { -gv / c },
+                )
             } else {
                 // Gradient step scaled by the first fundamental form's diagonal.
                 let e = su.dot(su).max(f64::MIN_POSITIVE);
                 let g = sv.dot(sv).max(f64::MIN_POSITIVE);
                 (-gu / e, -gv / g)
             };
+            // Trust region: at most one sampling cell per iteration, so the iteration stays in
+            // the basin of the sample it started from.
+            let scale = (max_step.0 / du.abs()).min(max_step.1 / dv.abs()).min(1.0);
+            du *= scale;
+            dv *= scale;
             let mut moved = false;
-            for _ in 0..30 {
-                let (nu, nv) = self.keep_in_range(u + du, v + dv);
-                let nd2 = self.dist2(nu, nv, q);
+            for _ in 0..40 {
+                let (nu, nv) = (ur.clamp(u + du), vr.clamp(v + dv));
+                let nd2 = self.dist2(su_span, sv_span, nu, nv, q);
                 if nd2 <= d2 {
                     moved = nu != u || nv != v;
                     u = nu;
@@ -99,16 +125,13 @@ impl NurbsSurface {
         (u, v, d2)
     }
 
-    /// Parameters of the surface point closest to `q`: samples every pair of knot spans on a
-    /// small grid, refines the best candidates by Newton iteration and returns the closest
-    /// (ties: the first found, in U-major sample order). Allocation-free.
-    #[must_use]
-    pub fn closest_parameters(&self, q: Point3) -> Point2 {
-        let q = [q.x, q.y, q.z];
+    /// One projection pass with `mu × mv` samples per knot-span patch. Returns
+    /// `(distance², u, v)`.
+    fn projection_pass(&self, q: [f64; 3], mu: usize, mv: usize) -> (f64, f64, f64) {
         let (pu, pv) = (self.degree_u(), self.degree_v());
         let (ku, kv) = (self.knots_u(), self.knots_v());
-        let (mu, mv) = (samples_per_span(pu), samples_per_span(pv));
-        let mut best = [(f64::INFINITY, 0.0f64, 0.0f64); PROJECTION_CANDIDATES];
+        let mut best: Candidates<(f64, f64, usize, usize), PROJECTION_CANDIDATES> =
+            Candidates::new((0.0, 0.0, 0, 0));
         for si in pu..self.control_point_count_u() {
             let (ua, ub) = (ku[si], ku[si + 1]);
             if ua >= ub {
@@ -131,30 +154,60 @@ impl NurbsSurface {
                         } else {
                             va + (vb - va) * (j as f64 / mv as f64)
                         };
-                        let d2 = self.dist2(u, v, q);
-                        if d2 < best[PROJECTION_CANDIDATES - 1].0 {
-                            let mut k = PROJECTION_CANDIDATES - 1;
-                            while k > 0 && d2 < best[k - 1].0 {
-                                best[k] = best[k - 1];
-                                k -= 1;
-                            }
-                            best[k] = (d2, u, v);
-                        }
+                        let d2 = self.dist2(si, sj, u, v, q);
+                        let (ru, rv) = (1.5 * (ub - ua) / mu as f64, 1.5 * (vb - va) / mv as f64);
+                        best.offer(d2, (u, v, si, sj), |&(ou, ov, oi, oj)| {
+                            oi == si && oj == sj && (ou - u).abs() <= ru && (ov - v).abs() <= rv
+                        });
                     }
                 }
             }
         }
-        let mut result = (f64::INFINITY, best[0].1, best[0].2);
-        for &(d2, u, v) in &best {
-            if !d2.is_finite() {
-                continue;
-            }
-            let (ru, rv, rd2) = self.refine_projection(q, u, v);
+        let mut result = (f64::INFINITY, ku[pu], kv[pv]);
+        for &(_, (u, v, si, sj)) in best.as_slice() {
+            let cell = (
+                (ku[si + 1] - ku[si]) / mu as f64,
+                (kv[sj + 1] - kv[sj]) / mv as f64,
+            );
+            let (ru, rv, rd2) = self.refine_projection(q, u, v, si, sj, cell);
             if rd2 < result.0 {
                 result = (rd2, ru, rv);
             }
         }
-        Point2::new(result.1, result.2)
+        result
+    }
+
+    /// Parameters of the surface point closest to `q`.
+    ///
+    /// Samples every knot-span patch on a small grid (`degree + 2` per direction), refines the
+    /// best candidates (the best sample of each separate region) by projected Newton iteration
+    /// inside their patches, and repeats with doubled sampling (up to
+    /// [`PROJECTION_MAX_LEVELS`] times, within [`PROJECTION_SAMPLE_BUDGET`]) until a pass finds
+    /// the point on the surface. Allocation-free.
+    #[must_use]
+    pub fn closest_parameters(&self, q: Point3) -> Point2 {
+        let q = [q.x, q.y, q.z];
+        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+        let hit = (PROJECTION_HIT_TOLERANCE * (1.0 + qn)).powi(2);
+        let (mut mu, mut mv) = (
+            samples_per_span(self.degree_u()),
+            samples_per_span(self.degree_v()),
+        );
+        let mut best = self.projection_pass(q, mu, mv);
+        let patches = (self.control_point_count_u() - self.degree_u())
+            * (self.control_point_count_v() - self.degree_v());
+        for _ in 0..PROJECTION_MAX_LEVELS {
+            if best.0 <= hit || (2 * mu + 1) * (2 * mv + 1) * patches > PROJECTION_SAMPLE_BUDGET {
+                break;
+            }
+            mu *= 2;
+            mv *= 2;
+            let next = self.projection_pass(q, mu, mv);
+            if next.0 < best.0 {
+                best = next;
+            }
+        }
+        Point2::new(best.1, best.2)
     }
 
     fn to_derivatives(s: [[[f64; 3]; 4]; 4]) -> SurfaceDerivatives {

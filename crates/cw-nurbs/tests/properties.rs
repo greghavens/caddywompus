@@ -19,7 +19,11 @@ fn same_curve(a: &NurbsCurve3, b: &NurbsCurve3, tol: f64) -> bool {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig {
+        cases: 128,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn partition_of_unity(p in 1usize..=8, extra in 0usize..6, f in 0.0f64..=1.0) {

@@ -7,7 +7,8 @@ use cw_math::eval::{
 use cw_math::{EuclideanVector, Interval};
 
 use crate::basis::find_span_hinted;
-use crate::curve::{NurbsCurve, wrap};
+use crate::candidates::Candidates;
+use crate::curve::NurbsCurve;
 use crate::point::ControlPoint;
 
 /// Samples per knot span used to seed the closest-point search: `2 · (degree + 1)`, at least
@@ -18,7 +19,20 @@ fn samples_per_span(degree: usize) -> usize {
 }
 
 /// Number of best samples refined by Newton iteration in the closest-point search.
-const PROJECTION_CANDIDATES: usize = 3;
+const PROJECTION_CANDIDATES: usize = 8;
+
+/// Relative distance below which a projection pass counts as having found the point on the
+/// curve (scaled by `1 + |q|`).
+pub(crate) const PROJECTION_HIT_TOLERANCE: f64 = 1e-12;
+
+/// Maximum number of sampling refinements (each doubles the samples per span) after the first
+/// projection pass.
+pub const PROJECTION_MAX_LEVELS: usize = 4;
+
+/// Largest number of samples one projection pass may take. A refinement level that would
+/// exceed it is not run, which bounds the cost of projecting points that are off very large
+/// curves or surfaces.
+pub const PROJECTION_SAMPLE_BUDGET: usize = 1 << 16;
 
 /// Maximum Newton iterations of the closest-point refinement.
 const PROJECTION_MAX_ITERATIONS: usize = 50;
@@ -56,100 +70,117 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Ok(())
     }
 
-    /// Squared distance from `q` to the curve point at a mapped parameter.
+    /// Squared distance from `q` to the point at `t` of the polynomial piece of `span`.
     #[inline]
-    fn dist2(&self, t: f64, q: [f64; 3]) -> f64 {
-        let c = self.eval_mapped(t, 0)[0];
+    fn dist2(&self, span: usize, t: f64, q: [f64; 3]) -> f64 {
+        let c = self.eval_span(span, t, 0)[0];
         (0..3).map(|i| (c[i] - q[i]) * (c[i] - q[i])).sum()
     }
 
-    /// Newton refinement of the closest parameter, with step halving so the distance never
-    /// increases. Returns `(t, distance²)`.
-    fn refine_projection(&self, q: [f64; 3], t0: f64) -> (f64, f64) {
-        let r = self.parameter_range();
-        let periodic = self.is_periodic();
+    /// Newton refinement of the closest parameter inside one knot span (the span's own
+    /// polynomial piece is used, so the derivatives are the one-sided ones at its ends), with
+    /// step halving so the distance never increases. Returns `(t, distance²)`.
+    fn refine_projection(&self, q: [f64; 3], t0: f64, span: usize, max_step: f64) -> (f64, f64) {
+        let knots = self.knots();
+        let r = Interval::new(knots[span], knots[span + 1]);
         let mut t = t0;
-        let mut d2 = self.dist2(t, q);
+        let mut d2 = self.dist2(span, t, q);
         for _ in 0..PROJECTION_MAX_ITERATIONS {
-            let c = self.eval_mapped(t, 2);
+            let c = self.eval_span(span, t, 2);
             let diff = [c[0][0] - q[0], c[0][1] - q[1], c[0][2] - q[2]];
             let f: f64 = (0..3).map(|i| diff[i] * c[1][i]).sum();
             let fp: f64 = (0..3).map(|i| c[1][i] * c[1][i] + diff[i] * c[2][i]).sum();
-            if fp.is_nan() || fp <= 0.0 || f == 0.0 {
+            if f == 0.0 {
                 break;
             }
-            let mut step = -f / fp;
-            let mut improved = false;
-            for _ in 0..30 {
-                let mut next = t + step;
-                next = if periodic {
-                    wrap(next, r.start, r.end - r.start)
-                } else {
-                    r.clamp(next)
-                };
-                let nd2 = self.dist2(next, q);
+            // Newton where the second-order model is convex, otherwise a gradient step.
+            let mut step = if fp > 0.0 {
+                -f / fp
+            } else {
+                let s2: f64 = (0..3).map(|i| c[1][i] * c[1][i]).sum();
+                if s2 > 0.0 { -f / s2 } else { break }
+            };
+            // Trust region: at most one sampling cell per iteration, so the iteration stays in
+            // the basin of the sample it started from.
+            step = step.clamp(-max_step, max_step);
+            let mut moved = false;
+            for _ in 0..40 {
+                let next = r.clamp(t + step);
+                let nd2 = self.dist2(span, next, q);
                 if nd2 <= d2 {
-                    let moved = (next - t).abs();
+                    moved = next != t;
                     t = next;
                     d2 = nd2;
-                    improved = moved > 0.0;
                     break;
                 }
                 step *= 0.5;
             }
-            if !improved || step.abs() <= 4.0 * f64::EPSILON * t.abs().max(1.0) {
+            if !moved || step.abs() <= 4.0 * f64::EPSILON * t.abs().max(1.0) {
                 break;
             }
         }
         (t, d2)
     }
 
-    /// Parameter of the curve point closest to `q` (Cartesian coordinates, `z = 0` in 2D):
-    /// samples every knot span, refines the best candidates by Newton iteration and returns
-    /// the closest. Ties go to the smaller parameter. Allocation-free.
-    #[must_use]
-    pub fn closest_parameter(&self, q: P) -> f64 {
-        let q = q.xyz();
+    /// One projection pass with `m` samples per knot span: the best samples are refined by
+    /// Newton iteration. Returns `(distance², t)`.
+    fn projection_pass(&self, q: [f64; 3], m: usize) -> (f64, f64) {
         let p = self.degree();
         let n = self.control_point_count();
         let knots = self.knots();
-        let m = samples_per_span(p);
-        let mut best = [(f64::INFINITY, 0.0f64); PROJECTION_CANDIDATES];
+        let mut best: Candidates<(f64, usize), PROJECTION_CANDIDATES> = Candidates::new((0.0, 0));
         for s in p..n {
             let (a, b) = (knots[s], knots[s + 1]);
             if a >= b {
                 continue;
             }
+            let reach = 1.5 * (b - a) / m as f64;
             for i in 0..=m {
                 let t = if i == m {
                     b
                 } else {
                     a + (b - a) * (i as f64 / m as f64)
                 };
-                let d2 = self.dist2(t, q);
-                // Insert into the sorted candidate list (strictly better only, so ties keep
-                // the smaller parameter).
-                if d2 < best[PROJECTION_CANDIDATES - 1].0 {
-                    let mut k = PROJECTION_CANDIDATES - 1;
-                    while k > 0 && d2 < best[k - 1].0 {
-                        best[k] = best[k - 1];
-                        k -= 1;
-                    }
-                    best[k] = (d2, t);
-                }
+                let d2 = self.dist2(s, t, q);
+                best.offer(d2, (t, s), |&(o, os)| os == s && (o - t).abs() <= reach);
             }
         }
-        let mut result = (f64::INFINITY, best[0].1);
-        for &(d2, t) in &best {
-            if !d2.is_finite() {
-                continue;
-            }
-            let (rt, rd2) = self.refine_projection(q, t);
+        let mut result = (f64::INFINITY, knots[p]);
+        for &(_, (t, span)) in best.as_slice() {
+            let cell = (knots[span + 1] - knots[span]) / m as f64;
+            let (rt, rd2) = self.refine_projection(q, t, span, cell);
             if rd2 < result.0 || (rd2 == result.0 && rt < result.1) {
                 result = (rd2, rt);
             }
         }
-        result.1
+        result
+    }
+
+    /// Parameter of the curve point closest to `q` (Cartesian coordinates, `z = 0` in 2D).
+    ///
+    /// Samples every knot span (`2 · (degree + 1)` samples per span), refines the best
+    /// candidates (the best sample of each separate region) by Newton iteration inside their
+    /// spans, and repeats with doubled sampling (up to [`PROJECTION_MAX_LEVELS`] times, within
+    /// [`PROJECTION_SAMPLE_BUDGET`]) until a pass finds the point on the curve. Ties go to the smaller parameter. Allocation-free.
+    #[must_use]
+    pub fn closest_parameter(&self, q: P) -> f64 {
+        let q = q.xyz();
+        let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+        let hit = (PROJECTION_HIT_TOLERANCE * (1.0 + qn)).powi(2);
+        let mut m = samples_per_span(self.degree());
+        let mut best = self.projection_pass(q, m);
+        let spans = self.control_point_count() - self.degree();
+        for _ in 0..PROJECTION_MAX_LEVELS {
+            if best.0 <= hit || (2 * m + 1) * spans > PROJECTION_SAMPLE_BUDGET {
+                break;
+            }
+            m *= 2;
+            let next = self.projection_pass(q, m);
+            if next.0 < best.0 {
+                best = next;
+            }
+        }
+        best.1
     }
 
     /// Breakpoints (distinct knot values) strictly inside `(lo, hi)`, in increasing order,
