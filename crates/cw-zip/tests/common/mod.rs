@@ -2,6 +2,10 @@
 //!
 //! The samples are never part of the repository: set `CW_TEST_F3D_DIR` to a directory that
 //! contains `.f3d` files (searched recursively). Tests that need them skip when it is unset.
+//!
+//! Cargo runs test binaries from the package root, so a relative `CW_TEST_F3D_DIR` resolves
+//! against it; when that path does not exist, the path is tried against the workspace root as
+//! well, which is where sample directories usually live.
 
 #![allow(dead_code)]
 
@@ -19,6 +23,11 @@ pub fn samples() -> Option<(PathBuf, Vec<PathBuf>)> {
         return None;
     };
     let root = PathBuf::from(root);
+    let root = if root.exists() {
+        root
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(root)
+    };
     let mut found = Vec::new();
     collect(&root, &mut found);
     found.sort();

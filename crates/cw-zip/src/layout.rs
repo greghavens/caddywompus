@@ -11,6 +11,11 @@
 //! Sub-assets appear in the same order in every group. Inside a group (nested folders of one
 //! sub-asset, files of one sub-asset) Fusion's order varies between saves of similar documents
 //! and follows no visible rule, so [`member_order`] keeps the caller's order there.
+//!
+//! One exception: members strictly inside an `OGS.BlobFolder` (the geometry cache) come last
+//! in their class, after every other sub-asset's members. Every sample archive shows this,
+//! including those where the OGS members belong to the first sub-asset; why Fusion writes them
+//! last is not known.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -63,14 +68,24 @@ fn first_component(name: &str) -> &str {
     name.split('/').next().unwrap_or(name)
 }
 
+const OGS_BLOB_FOLDER: &str = "/OGS.BlobFolder/";
+
+/// True for members strictly inside an `OGS.BlobFolder` — the folder entry itself
+/// (`X/OGS.BlobFolder/`) is not included. Fusion writes these last in their class.
+fn inside_ogs_blob_folder(name: &str) -> bool {
+    name.find(OGS_BLOB_FOLDER)
+        .is_some_and(|i| !name[i + OGS_BLOB_FOLDER.len()..].is_empty())
+}
+
 /// The order in which Fusion writes the members called `names`: a permutation of
 /// `0..names.len()`, giving for each output position the index of the member to write there.
 ///
 /// Members are sorted by [`MemberClass`]; inside a class by sub-asset or, for top-level files,
 /// by [`TOP_LEVEL_FILE_ORDER`]; members that tie keep their order in `names`. Sub-assets are
 /// ranked by the order of their folder entries (`Name/`) in `names`; sub-assets without a folder
-/// entry (never the case in Fusion archives) follow, by name. Applying the order twice changes
-/// nothing.
+/// entry (never the case in Fusion archives) follow, by name. Members strictly inside an
+/// `OGS.BlobFolder` sort last in their class (see the module docs). Applying the order twice
+/// changes nothing.
 #[must_use]
 pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
     let mut ranks: HashMap<&str, usize> = HashMap::new();
@@ -92,7 +107,7 @@ pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
         let next = ranks.len();
         ranks.insert(sub_asset, next);
     }
-    let keys: Vec<(MemberClass, usize)> = names
+    let keys: Vec<(MemberClass, bool, usize)> = names
         .iter()
         .map(|name| {
             let name = name.as_ref();
@@ -105,7 +120,7 @@ pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
             } else {
                 ranks[first_component(name)]
             };
-            (class, rank)
+            (class, inside_ogs_blob_folder(name), rank)
         })
         .collect();
     let mut order: Vec<usize> = (0..names.len()).collect();

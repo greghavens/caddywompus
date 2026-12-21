@@ -11,7 +11,7 @@ use cw_zip::format::{
 };
 use cw_zip::{
     ArchiveBuilder, Deflater, Inflater, MemberClass, Method, SeekArchive, WriterOptions,
-    ZipArchive, ZipWriter, classify, member_order, method_for_size,
+    ZipArchive, ZipWriter, ZstdDeflater, classify, member_order, method_for_size,
 };
 
 /// The options shared by every entry of `archive`, or a description of the first entry that
@@ -48,11 +48,16 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
     Ok(options)
 }
 
-/// Rewrite `archive` entry by entry, recompressing every file.
+/// Rewrite `archive` entry by entry, recompressing every file. Zstd members are recompressed
+/// with [`ZstdDeflater::default`] and copied back through [`ZipWriter::add_raw_file`], the
+/// same way Fusion's re-save path does it; every other member goes through `add_file`, which
+/// picks Stored or Deflated by size.
 fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
     let mut writer = ZipWriter::new(Vec::with_capacity(archive.data().len()), options);
     let mut inflater = Inflater::new();
+    let mut deflater = ZstdDeflater::default();
     let mut data = Vec::new();
+    let mut packed = Vec::new();
     for e in archive.entries() {
         let name = e.name().expect("ASCII name");
         if e.is_dir() {
@@ -60,7 +65,16 @@ fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
         } else {
             data.clear();
             archive.read_into(e, &mut inflater, &mut data).unwrap();
-            writer.add_file(name, &data).unwrap();
+            match e.method() {
+                Some(Method::Zstd) => {
+                    packed.clear();
+                    deflater.compress_into(&data, &mut packed).unwrap();
+                    writer
+                        .add_raw_file(name, Method::Zstd, e.crc32(), data.len() as u64, &packed)
+                        .unwrap();
+                }
+                _ => writer.add_file(name, &data).unwrap(),
+            }
         }
     }
     writer.finish().unwrap()
@@ -127,7 +141,7 @@ fn builder_restores_fusion_member_order() {
     let Some((root, paths)) = samples() else {
         return;
     };
-    let mut identical = 0;
+    let (mut identical, mut skipped) = (0, 0);
     for path in &paths {
         let bytes = fs::read(path).unwrap();
         let archive = ZipArchive::new(&bytes).unwrap();
@@ -142,6 +156,22 @@ fn builder_restores_fusion_member_order() {
             "{}: member order",
             short(&root, path)
         );
+
+        // ArchiveBuilder picks Stored or Deflated by size and cannot emit zstd members, so
+        // its byte comparison only applies to samples without them; the order assertions above
+        // still run for every sample.
+        if archive
+            .entries()
+            .iter()
+            .any(|e| e.method() == Some(Method::Zstd))
+        {
+            eprintln!(
+                "{}: skipped for the builder comparison (ArchiveBuilder cannot emit zstd)",
+                short(&root, path)
+            );
+            skipped += 1;
+            continue;
+        }
 
         // Feed the folders (in their order, which is not rule-based inside a sub-asset), then
         // the files with the groups reversed: classes last-to-first, sub-assets
@@ -186,7 +216,7 @@ fn builder_restores_fusion_member_order() {
         identical += 1;
     }
     eprintln!(
-        "byte-identical through the builder: {identical} / {} samples",
+        "byte-identical through the builder: {identical} / {} samples ({skipped} skipped: they hold zstd members)",
         paths.len()
     );
 }
@@ -224,8 +254,49 @@ fn every_deflated_member_matches_zlib_level_6() {
         }
     }
     eprintln!("deflated members identical after recompression: {matching} / {deflated}");
-    assert!(deflated > 0);
+    // The 2707 corpus holds no Deflated members at all (everything past a few bytes is zstd
+    // or Stored), so the count can be zero here; the per-member check above still applies to
+    // any corpus that does hold them.
     assert_eq!(matching, deflated);
+}
+
+#[test]
+fn every_zstd_member_recompresses_byte_identically() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let (mut zstd_members, mut matching) = (0, 0);
+    let mut deflater = ZstdDeflater::default();
+    let mut inflater = Inflater::new();
+    let (mut plain, mut packed) = (Vec::new(), Vec::new());
+    for path in &paths {
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        for e in archive.entries() {
+            if e.method() != Some(Method::Zstd) {
+                continue;
+            }
+            zstd_members += 1;
+            plain.clear();
+            packed.clear();
+            archive.read_into(e, &mut inflater, &mut plain).unwrap();
+            deflater.compress_into(&plain, &mut packed).unwrap();
+            if packed == archive.raw_data(e).unwrap() {
+                matching += 1;
+            } else {
+                eprintln!(
+                    "{}: {:?} recompresses differently",
+                    short(&root, path),
+                    e.name()
+                );
+            }
+        }
+    }
+    eprintln!(
+        "zstd members identical after recompression: {matching} / {zstd_members}"
+    );
+    assert!(zstd_members > 0);
+    assert_eq!(matching, zstd_members);
 }
 
 #[test]
@@ -263,7 +334,16 @@ fn every_sample_has_fusion_header_fields() {
             } else {
                 seen_file = true;
                 assert_eq!(e.version_needed(), VERSION_NEEDED_FILE, "{at} {name}");
-                assert_eq!(e.method(), Some(method_for_size(e.size())), "{at} {name}");
+                match e.method() {
+                    // Zstd members are covered by their own recompression test; here only the
+                    // automatic Stored/Deflated choice is checked.
+                    Some(Method::Zstd) => {}
+                    _ => assert_eq!(
+                        e.method(),
+                        Some(method_for_size(e.size())),
+                        "{at} {name}"
+                    ),
+                }
                 assert_eq!(e.external_attributes() & 0xffff, 0, "{at} {name}");
             }
             // Every folder that holds a member has its own entry.
