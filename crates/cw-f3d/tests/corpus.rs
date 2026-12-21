@@ -469,7 +469,8 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                     let owner = design
                         .record_by_id(r.record_id.ok_or("reference outside records")?)
                         .ok_or("no owner record")?;
-                    let name = cw_f3d::BlobName::parse(b.file_name).ok_or("bad configuration name")?;
+                    let name =
+                        cw_f3d::BlobName::parse(b.file_name).ok_or("bad configuration name")?;
                     let want_root: &[u8] = match name.extension {
                         "dsgcfg" => b"DesignConfigurationTableSerializerTrigger",
                         "dsgcfgrule" => b"DesignConfigurationRuleSerializerTrigger",
@@ -477,7 +478,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                             return Err(format!(
                                 "unexpected configuration extension {}",
                                 name.extension
-                            ))
+                            ));
                         }
                     };
                     if owner.root_name() != want_root {
@@ -520,7 +521,12 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     // their previews come later in archive order, so the small rule picks the active
     // small.png and the big rule the active big.png.
     let want = active.preview_member();
-    let want_big = Some(format!("{}/{}/{}", active.folder(), PREVIEWS_FOLDER, BIG_PREVIEW));
+    let want_big = Some(format!(
+        "{}/{}/{}",
+        active.folder(),
+        PREVIEWS_FOLDER,
+        BIG_PREVIEW
+    ));
     for set in [PreviewPatterns::Shell, PreviewPatterns::InApp] {
         if doc.preview_member(set, PreviewSize::Small) != want {
             return Err(format!(

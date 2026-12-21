@@ -1092,7 +1092,7 @@ fn blob_name_issue(b: &BlobPart<'_>, data: &[u8]) -> Option<String> {
         BlobKind::Body | BlobKind::BodyHistory => (BODY_PREFIX, true),
         BlobKind::Protein => (PROTEIN_PREFIX, false),
         BlobKind::Physmat | BlobKind::Image | BlobKind::DesignConfiguration | BlobKind::Other => {
-            return None
+            return None;
         }
     };
     let name = BlobName::parse(b.file_name);

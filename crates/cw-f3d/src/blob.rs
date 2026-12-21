@@ -212,11 +212,17 @@ mod tests {
             Some(BlobKind::Image)
         );
         assert_eq!(
-            BlobKind::classify(DESIGN_CONFIGURATION_FOLDER, "DesignConfigurationTable.a.dsgcfg"),
+            BlobKind::classify(
+                DESIGN_CONFIGURATION_FOLDER,
+                "DesignConfigurationTable.a.dsgcfg"
+            ),
             Some(BlobKind::DesignConfiguration)
         );
         assert_eq!(
-            BlobKind::classify(DESIGN_CONFIGURATION_FOLDER, "DesignConfigurationRule.a.dsgcfgrule"),
+            BlobKind::classify(
+                DESIGN_CONFIGURATION_FOLDER,
+                "DesignConfigurationRule.a.dsgcfgrule"
+            ),
             Some(BlobKind::DesignConfiguration)
         );
         assert_eq!(

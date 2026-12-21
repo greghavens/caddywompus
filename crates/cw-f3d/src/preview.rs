@@ -905,10 +905,7 @@ mod tests {
         put_chunk(&mut odd, b"tEXt", b"x");
         idats(&mut odd);
         let issues = Png::parse(&odd).unwrap().preview_layout_issues();
-        assert!(
-            issues.iter().any(|i| i.contains("tEXt")),
-            "{issues:?}"
-        );
+        assert!(issues.iter().any(|i| i.contains("tEXt")), "{issues:?}");
     }
 
     #[test]
