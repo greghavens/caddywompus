@@ -72,10 +72,16 @@ fn square_root_of_mixed_prefixes() {
     assert_eq!(kind("sqrt(1 cm * 1 kg)", ""), ErrorKind::UnitsDontEval);
     // A compound result with no single default unit is built from the base defaults:
     // sqrt(1 m * 1 in / s^2) is sqrt(254) cm/s, in mm/s in a millimetre document.
-    close(ev("sqrt(1 m * 1 in / s^2)", "m/s").unwrap(), 254.0f64.sqrt());
+    close(
+        ev("sqrt(1 m * 1 in / s^2)", "m/s").unwrap(),
+        254.0f64.sqrt(),
+    );
     let e = compile_any("sqrt(1 m * 1 in / s^2)");
     assert!(e.unit().unwrap().is_identical(&common::u("mm/s")));
-    close(ev("pow(1 m * 1 in * 1 kg^2; 0.5)", "m*kg").unwrap(), 254.0f64.sqrt());
+    close(
+        ev("pow(1 m * 1 in * 1 kg^2; 0.5)", "m*kg").unwrap(),
+        254.0f64.sqrt(),
+    );
 }
 
 #[test]
