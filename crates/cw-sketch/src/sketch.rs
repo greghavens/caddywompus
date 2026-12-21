@@ -43,25 +43,57 @@ pub enum PointArg {
     Handle(SketchPointHandle),
 }
 
-/// A handle to a SketchPoint in another (or the same) sketch. The position is the point's
-/// sketch-space location captured when the handle was taken.
+/// A handle to a SketchPoint in another (or the same) sketch. The handle's identity is the
+/// owning sketch plus the point's entity id; the position is the point's sketch-space location
+/// captured when the handle was taken and is never authoritative — resolution reads the point's
+/// live geometry at use time, the way the reference reads the native point's coordinates
+/// (X14:62841–62855).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchPointHandle {
     /// The sketch owning the point.
-    pub sketch: SketchId,
+    sketch: SketchId,
     /// The point's entity id in its owning sketch.
-    pub id: EntityId,
-    /// The point's sketch-space position.
-    pub point: Point3,
+    id: EntityId,
+    /// The point's sketch-space position captured when the handle was taken.
+    point: Point3,
+}
+
+impl SketchPointHandle {
+    /// A handle to the SketchPoint `id` in the sketch `sketch`, capturing its
+    /// sketch-space position `point` at capture time.
+    #[must_use]
+    pub fn new(sketch: SketchId, id: EntityId, point: Point3) -> Self {
+        Self { sketch, id, point }
+    }
+
+    /// The sketch owning the point.
+    #[must_use]
+    pub fn sketch(&self) -> SketchId {
+        self.sketch
+    }
+
+    /// The point's entity id in its owning sketch.
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    /// The point's sketch-space position captured when the handle was taken.
+    #[must_use]
+    pub fn point(&self) -> Point3 {
+        self.point
+    }
 }
 
 impl PointArg {
-    /// The sketch-space position of this input.
+    /// The sketch-space position of this input. For a handle this is the position captured
+    /// when the handle was taken — resolution reads the live point's current geometry, so
+    /// this snapshot is informational only.
     #[must_use]
     pub fn position(&self) -> Point3 {
         match self {
             Self::Raw(p) => *p,
-            Self::Handle(h) => h.point,
+            Self::Handle(h) => h.point(),
         }
     }
 
@@ -70,7 +102,7 @@ impl PointArg {
     pub fn owner(&self) -> Option<SketchId> {
         match self {
             Self::Raw(_) => None,
-            Self::Handle(h) => Some(h.sketch),
+            Self::Handle(h) => Some(h.sketch()),
         }
     }
 }
@@ -162,7 +194,7 @@ impl ForeignStyle {
 /// A sketch owned by a component. Entities are stored in creation order; the origin point is
 /// always present as automatically added, invisible reference geometry (the sketch always
 /// projects the origin).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Sketch {
     id: SketchId,
     name: String,
@@ -171,6 +203,22 @@ pub struct Sketch {
     pub(crate) entities: Vec<SketchEntity>,
     pub(crate) constraints: Vec<GeometricConstraint>,
     next_id: EntityId,
+}
+
+impl Clone for Sketch {
+    /// A clone is an independent sketch: it takes a fresh id from the same process-wide
+    /// counter, so handles captured from one copy are foreign to the other and the two never
+    /// share sketch (or point) identity.
+    fn clone(&self) -> Self {
+        Self {
+            id: NEXT_SKETCH_ID.fetch_add(1, Ordering::Relaxed),
+            name: self.name.clone(),
+            placement: self.placement,
+            entities: self.entities.clone(),
+            constraints: self.constraints.clone(),
+            next_id: self.next_id,
+        }
+    }
 }
 
 impl Sketch {
@@ -375,7 +423,11 @@ impl Sketch {
 
     /// Validate-and-resolve one non-null point-like input: the owning-sketch check for
     /// handles, in the style verified per creator. Raw inputs are used as-is — no placement
-    /// inverse is applied (§2.2).
+    /// inverse is applied (§2.2). A same-sketch handle resolves to the live SketchPoint's
+    /// current geometry (X14:62841–62855 reads the native point's coordinates); a handle
+    /// naming a deleted id or a non-point entity does not resolve — the reference's resolver
+    /// fails such inputs, and the crate maps the failure onto the invalid-parameter family
+    /// (the exact creator-side error for a dangling handle is unverified).
     pub(crate) fn resolve_owned(
         &self,
         name: &'static str,
@@ -388,7 +440,10 @@ impl Sketch {
                 if h.sketch != self.id {
                     return Err(foreign.error(name));
                 }
-                Ok((h.point, Some(h.id)))
+                match self.entity_by_id(h.id) {
+                    Some(SketchEntity::Point(p)) => Ok((p.geometry(), Some(h.id))),
+                    _ => Err(SketchError::InvalidParameter(name)),
+                }
             }
         }
     }
@@ -1751,11 +1806,11 @@ mod tests {
     }
 
     fn foreign_handle(sketch_id: SketchId) -> PointArg {
-        PointArg::Handle(SketchPointHandle {
-            sketch: sketch_id,
-            id: 1,
-            point: Point3::new(1.0, 0.0, 0.0),
-        })
+        PointArg::Handle(SketchPointHandle::new(
+            sketch_id,
+            1,
+            Point3::new(1.0, 0.0, 0.0),
+        ))
     }
 
     fn curve_line(s: &Sketch, id: EntityId) -> SketchLine {
@@ -2012,6 +2067,81 @@ mod tests {
 
         // Every failure left the sketch untouched.
         assert_eq!(s.entity_count(), 1);
+    }
+
+    #[test]
+    fn handle_resolution_is_live_and_clones_are_independent() {
+        // Live resolution (X14:62841–62855 reads the native point's coordinates): the
+        // handle's captured position is not authoritative — resolution reads the SketchPoint's
+        // current geometry.
+        let mut s = sketch();
+        let origin_id = s.points().entity_id(0).expect("projected origin");
+        let handle = SketchPointHandle::new(s.id(), origin_id, Point3::ORIGIN);
+        // Simulate the solver moving the point away from the captured snapshot (there is no
+        // public setter; the point's live geometry is what resolution must read), and capture a
+        // second handle with a deliberately wrong position: both must resolve to the live
+        // position.
+        if let Some(SketchEntity::Point(p)) = s.entities.iter_mut().find(|e| e.id() == origin_id) {
+            p.point = Point3::new(2.0, 0.0, 0.0);
+        }
+        let lying_handle = SketchPointHandle::new(s.id(), origin_id, Point3::new(9.0, 9.0, 9.0));
+        let line = s
+            .add_line_by_two_points(Some(PointArg::Handle(handle)), Some(raw(3.0, 0.0)))
+            .unwrap();
+        let start = curve_line(&s, line).start();
+        assert!(start.is_equal_to(Point3::new(2.0, 0.0, 0.0)));
+        let refs = point_refs_of(&s, line);
+        assert_eq!(refs[0], origin_id); // the shared handle's point
+        assert_ne!(refs[1], origin_id); // the raw end's fresh point
+        let lying = s
+            .add_line_by_two_points(Some(PointArg::Handle(lying_handle)), Some(raw(4.0, 0.0)))
+            .unwrap();
+        assert!(
+            curve_line(&s, lying)
+                .start()
+                .is_equal_to(Point3::new(2.0, 0.0, 0.0))
+        );
+
+        // A deleted id and a curve id do not resolve as points (the reference's resolver fails
+        // such inputs; the crate maps the failure onto the invalid-parameter family).
+        s.delete_entity(origin_id);
+        assert_eq!(
+            s.add_line_by_two_points(Some(PointArg::Handle(handle)), Some(raw(1.0, 0.0)))
+                .unwrap_err(),
+            SketchError::InvalidParameter("startPoint")
+        );
+        let circle = s
+            .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
+            .unwrap();
+        let circle_handle = SketchPointHandle::new(s.id(), circle, Point3::ORIGIN);
+        assert_eq!(
+            s.add_line_by_two_points(Some(PointArg::Handle(circle_handle)), Some(raw(1.0, 0.0)))
+                .unwrap_err(),
+            SketchError::InvalidParameter("startPoint")
+        );
+
+        // Clones are independent sketches: a fresh id from the same counter, so handles
+        // captured from one copy are foreign to the other.
+        let mut clone = s.clone();
+        assert_ne!(clone.id(), s.id());
+        let foreign = SketchPointHandle::new(s.id(), origin_id, Point3::ORIGIN);
+        let err = clone
+            .add_line_by_two_points(Some(PointArg::Handle(foreign)), Some(raw(1.0, 0.0)))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SketchError::InternalValidation("pStartPoint->sketch() == mSketch")
+        );
+        // Mutating the clone leaves the original untouched (distinct entity stores).
+        // Original store: origin(0, deleted), two line endpoint points, two lines, the
+        // circle's centre point and the circle — 6 entities after the circle.
+        let clone_before = clone.entity_count();
+        assert_eq!(clone_before, 6);
+        clone
+            .add_line_by_two_points(Some(raw(5.0, 5.0)), Some(raw(6.0, 6.0)))
+            .unwrap();
+        assert_eq!(clone.entity_count(), clone_before + 3); // line + 2 fresh endpoints
+        assert_eq!(s.entity_count(), 6); // untouched by the clone's mutation
     }
 
     #[test]

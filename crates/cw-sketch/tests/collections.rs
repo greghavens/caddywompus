@@ -17,11 +17,11 @@ fn raw(x: f64, y: f64) -> PointArg {
 }
 
 fn origin_handle(s: &Sketch) -> PointArg {
-    PointArg::Handle(SketchPointHandle {
-        sketch: s.id(),
-        id: s.points().entity_id(0).expect("projected origin"),
-        point: Point3::ORIGIN,
-    })
+    PointArg::Handle(SketchPointHandle::new(
+        s.id(),
+        s.points().entity_id(0).expect("projected origin"),
+        Point3::ORIGIN,
+    ))
 }
 
 #[test]

@@ -91,11 +91,7 @@ fn midpoint_constraint_target() {
             _ => None,
         })
         .expect("caller point");
-    let handle = SketchPointHandle {
-        sketch: s.id(),
-        id: caller,
-        point: Point3::new(1.0, 0.0, 0.0),
-    };
+    let handle = SketchPointHandle::new(s.id(), caller, Point3::new(1.0, 0.0, 0.0));
     s.add_line_by_midpoint(Some(PointArg::Handle(handle)), Some(raw(3.0, 0.0)))
         .unwrap();
     let constrained = s
