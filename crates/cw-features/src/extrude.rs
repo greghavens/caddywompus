@@ -1680,20 +1680,29 @@ impl<'a> ExtrudeFeature<'a> {
     /// the compute layer has run).
     #[must_use]
     pub fn start_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
-        self.comp.computed(self.id).map(|c| c.start_faces.as_slice())
+        self.comp
+            .computed(self.id)
+            .map(|c| c.start_faces.as_slice())
+            .filter(|faces| !faces.is_empty())
     }
 
     /// `endFaces` (get): caps opposite the start. Null if there are none.
     #[must_use]
     pub fn end_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
-        self.comp.computed(self.id).map(|c| c.end_faces.as_slice())
+        self.comp
+            .computed(self.id)
+            .map(|c| c.end_faces.as_slice())
+            .filter(|faces| !faces.is_empty())
     }
 
     /// `sideFaces` (get): every face of the feature that is not a start or end cap (§5.3;
     /// the geometry fixtures are U-EX9).
     #[must_use]
     pub fn side_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
-        self.comp.computed(self.id).map(|c| c.side_faces.as_slice())
+        self.comp
+            .computed(self.id)
+            .map(|c| c.side_faces.as_slice())
+            .filter(|faces| !faces.is_empty())
     }
 
     // ----- internals -----
