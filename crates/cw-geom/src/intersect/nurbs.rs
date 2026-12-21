@@ -10,22 +10,23 @@
 //! overlap: it contributes no points of its own, and the remaining pieces report their usual
 //! points ([`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING)).
 //!
-//! A line and a NURBS surface are intersected by contouring the two independent components of
-//! `(S − o) × d` over the parameter domain: adaptive knot-span subdivision bounds each
-//! component by the hull of its residual coefficients (the residual is a convex combination of
-//! them, so the hull contains it), marching squares on the quiet leaves gives the zero contour
-//! of each component, their crossings seed a 2×2 Newton iteration on the cross-product system,
-//! and the four parameter-domain boundary edges are scanned with the unit line direction, so a
-//! boundary root is found in either line orientation. A converged point is accepted when its
-//! perpendicular residual with the unit direction is within [`INTERSECTION_TOLERANCE`]. A
-//! contained line makes the Jacobian singular everywhere along it, so every seed is rejected
-//! and nothing is reported, matching
+//! A line and a NURBS surface are intersected by knot-span subdivision: the parameter domain
+//! is split into knot-span cells, each component of `(S − o) × d` is bounded over a cell by
+//! the convex hull of the functionals of the cell's active control block (a B-spline basis is
+//! nonzero on a knot span only over that span's control block, so the component is a convex
+//! combination of the block's values), cells whose bounds exclude zero are dropped, and
+//! survivors are split at midpoints until they are leaves, whose corners are contoured to seed
+//! a 2×2 Newton iteration on the cross-product system. The parameter-domain boundary edges are
+//! swept explicitly, so a boundary root is found in either line orientation. A converged point
+//! is accepted when its perpendicular residual with the unit direction is within
+//! [`INTERSECTION_TOLERANCE`]. A contained line makes the Jacobian singular everywhere along
+//! it, so every seed is rejected and nothing is reported, matching
 //! [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING); a tangency is
 //! singular at its contact point and is not reported (UNCERTAIN items 23 and 24).
 
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Interval, Point2, Point3, Vector3};
-use cw_nurbs::{Homogeneous, NurbsCurve3};
+use cw_nurbs::{Homogeneous, NurbsCurve3, NurbsSurface};
 
 use crate::conventions::INTERSECTION_TOLERANCE;
 use crate::intersect::hits::PointHits;
@@ -35,8 +36,14 @@ use crate::surface::{Plane, Surface};
 
 const TOL: f64 = INTERSECTION_TOLERANCE;
 
-/// Contour grid points per parameter direction of a line and NURBS surface.
-const SURFACE_GRID_POINTS: usize = 33;
+/// A subdivision cell stops refining once it is narrower than this fraction of its direction's
+/// parameter range, or once the leaf cap bounds the total work when the bounds stay
+/// conservative over a whole region.
+const SURFACE_SPLIT_REL: f64 = 1e-12;
+const SURFACE_MAX_LEAVES: usize = 100_000;
+
+/// Samples per parameter-domain boundary edge of the explicit boundary sweep.
+const SURFACE_EDGE_SAMPLES: usize = 256;
 
 /// The Bézier decomposition of `c` with each piece's knot span `[lo, hi]`, in the order
 /// [`NurbsCurve3::bezier_segments`] emits the polygons (which join the curve at its distinct
@@ -139,7 +146,7 @@ pub(crate) fn line_nurbs_curve(line: &LineRef, c: &NurbsCurve3, cands: &mut Cand
         let mut on_line = true;
         for h in poly.iter() {
             let w = h[3];
-            if !(w > 0.0) || !w.is_finite() {
+            if w <= 0.0 || !w.is_finite() {
                 on_line = false;
                 break;
             }
@@ -203,7 +210,7 @@ pub(crate) fn plane_nurbs_curve(plane: &Plane, c: &NurbsCurve3) -> PointHits {
         let mut on_plane = true;
         for h in poly.iter() {
             let w = h[3];
-            if !(w > 0.0) || !w.is_finite() {
+            if w <= 0.0 || !w.is_finite() {
                 on_plane = false;
                 break;
             }
@@ -266,78 +273,6 @@ fn sign_of(x: f64) -> i32 {
     if x < 0.0 { -1 } else { 1 }
 }
 
-/// `n` points evenly spaced from `a` to `b`, inclusive.
-fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
-    (0..n)
-        .map(|i| a + (b - a) * (i as f64) / (n - 1) as f64)
-        .collect()
-}
-
-/// The zero contour of `grid` over the parameter grid, by marching squares with linear
-/// interpolation: one segment per pair of edge crossings of a cell, saddles paired by the sign
-/// at the cell centre (the tracer's rule).
-fn contour_segments(grid: &[f64], us: &[f64], vs: &[f64]) -> Vec<(Point2, Point2)> {
-    let nv = vs.len();
-    let mut out = Vec::new();
-    let g = |i: usize, j: usize| grid[i * nv + j];
-    // The crossing of the edge from `fa` at parameter `a` to `fb` at parameter `b`.
-    let cross = |fa: f64, fb: f64, a: f64, b: f64| a + (b - a) * fa / (fa - fb);
-    for i in 0..us.len() - 1 {
-        for j in 0..nv - 1 {
-            let (f00, f10, f11, f01) = (g(i, j), g(i + 1, j), g(i + 1, j + 1), g(i, j + 1));
-            // Bottom, right, top and left edge crossings of the cell.
-            let bottom = (sign_of(f00) != sign_of(f10))
-                .then(|| Point2::new(cross(f00, f10, us[i], us[i + 1]), vs[j]));
-            let right = (sign_of(f10) != sign_of(f11))
-                .then(|| Point2::new(us[i + 1], cross(f10, f11, vs[j], vs[j + 1])));
-            let top = (sign_of(f01) != sign_of(f11))
-                .then(|| Point2::new(cross(f01, f11, us[i], us[i + 1]), vs[j + 1]));
-            let left = (sign_of(f00) != sign_of(f01))
-                .then(|| Point2::new(us[i], cross(f00, f01, vs[j], vs[j + 1])));
-            let present: Vec<Point2> = [bottom, right, top, left].into_iter().flatten().collect();
-            match present.len() {
-                2 => out.push((present[0], present[1])),
-                4 => {
-                    let (bottom, right, top, left) =
-                        (bottom.unwrap(), right.unwrap(), top.unwrap(), left.unwrap());
-                    let centre = 0.5 * (f00 + f10 + f11 + f01);
-                    if sign_of(centre) == sign_of(f00) {
-                        out.push((bottom, right));
-                        out.push((top, left));
-                    } else {
-                        out.push((bottom, left));
-                        out.push((top, right));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// The crossing of the segments `a0a1` and `b0b1` (endpoints included), if any.
-///
-/// The parallelism test is relative to the segment scales: the denominator is the area of the
-/// parallelogram spanned by the two directions, so comparing it with the product of the
-/// directions' lengths keeps a crossing visible however the parameter domain is rescaled.
-fn seg_intersect(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> Option<Point2> {
-    let r = a1 - a0;
-    let s = b1 - b0;
-    let den = r.cross(s);
-    if den.abs() <= 1e-15 * r.length() * s.length() {
-        return None;
-    }
-    let q = b0 - a0;
-    let t = q.cross(s) / den;
-    let u = q.cross(r) / den;
-    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
-        Some(a0 + r * t)
-    } else {
-        None
-    }
-}
-
 /// Newton-polishes the seed `uv` onto the line through the surface, returning the surface
 /// point when the iteration converges to a point on the line within tolerance.
 ///
@@ -391,8 +326,153 @@ fn newton_on_line(
     }
 }
 
+/// The index of the knot span containing `x` in a direction of degree `p`: the largest `i` in
+/// `[p, knots.len() − 1 − p]` with `knots[i] <= x`, so `[knots[i], knots[i + 1]]` is the span
+/// interval and the basis is nonzero over the control block around `i`.
+fn span_index(knots: &[f64], p: usize, x: f64) -> usize {
+    let mut lo = p;
+    let mut hi = knots.len() - 1 - p;
+    while lo < hi {
+        let mid = lo + (hi - lo + 1).div_ceil(2);
+        if knots[mid] <= x {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// The conservative bound of one residual component over the parameter cell
+/// `[u0, u1] × [v0, v1]`: a B-spline basis is nonzero on the cell only over the control block
+/// around the cell's spans (widened by one control point on each side for the endpoint knot
+/// conventions), and the basis products sum to one, so the component is a convex combination
+/// of the block's coefficients — the block's min and max bound it.
+fn cell_bound(coeffs: &[f64], s: &NurbsSurface, u0: f64, u1: f64, v0: f64, v1: f64) -> (f64, f64) {
+    let (du, dv) = (s.degree_u(), s.degree_v());
+    let (ku, kv) = (s.knots_u(), s.knots_v());
+    let (ncu, ncv) = (s.control_point_count_u(), s.control_point_count_v());
+    let a0 = span_index(ku, du, u0).saturating_sub(du + 1);
+    let a1 = (span_index(ku, du, u1) + 1).min(ncu - 1);
+    let b0 = span_index(kv, dv, v0).saturating_sub(dv + 1);
+    let b1 = (span_index(kv, dv, v1) + 1).min(ncv - 1);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for i in a0..=a1 {
+        for j in b0..=b1 {
+            let c = coeffs[i * ncv + j];
+            lo = lo.min(c);
+            hi = hi.max(c);
+        }
+    }
+    (lo, hi)
+}
+
+/// The coefficients of one cross-product component over the control grid: the component of
+/// `(S − o) × d` times the weight is the polynomial `Σ c_ij B_i(u) B_j(v)` with these `c`, so
+/// its roots on a cell are the roots of the component (the weight is positive).
+fn comp_coeffs(hw: &[Homogeneous], o: Point3, d: Vector3, comp: usize) -> Vec<f64> {
+    hw.iter()
+        .map(|h| {
+            let v = Vector3::new(h[0] - o.x * h[3], h[1] - o.y * h[3], h[2] - o.z * h[3]);
+            cross_comps(v, d)[comp]
+        })
+        .collect()
+}
+
+/// The two selected residual components at `uv`, or `None` when the evaluation fails.
+fn residual_at(
+    surface: &Surface,
+    line: &LineRef,
+    axes: (usize, usize),
+    uv: Point2,
+) -> Option<[f64; 2]> {
+    let dd = surface.evaluate(uv, 0).ok()?;
+    let c = cross_comps(dd.point - line.origin, line.dir);
+    Some([c[axes.0], c[axes.1]])
+}
+
+/// Seeds Newton from the sign changes of both components along the four edges of the leaf
+/// cell `cell = [u0, u1, v0, v1]`, by linear interpolation of the corner residuals (the
+/// marching-squares rule of the removed contour grid, per leaf).
+fn contour_leaf(
+    surface: &Surface,
+    line: &LineRef,
+    axes: (usize, usize),
+    cell: [f64; 4],
+    seeds: &mut Vec<Point2>,
+) {
+    let [u0, u1, v0, v1] = cell;
+    let uvs = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+    let mut corner = [[0.0; 2]; 4];
+    for (k, &(u, v)) in uvs.iter().enumerate() {
+        match residual_at(surface, line, axes, Point2::new(u, v)) {
+            Some(c) => corner[k] = c,
+            None => return,
+        }
+    }
+    // Edges in order: bottom, right, top, left.
+    for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        for comp in 0..2 {
+            let (fa, fb) = (corner[i][comp], corner[j][comp]);
+            if sign_of(fa) != sign_of(fb) {
+                let t = fa / (fa - fb);
+                let (ua, va) = uvs[i];
+                let (ub, vb) = uvs[j];
+                seeds.push(Point2::new(ua + (ub - ua) * t, va + (vb - va) * t));
+            }
+        }
+    }
+}
+
+/// The explicit boundary sweep of one parameter-domain edge: the residual along the edge is
+/// scanned on a fine grid and every sign change seeds Newton at its interpolated crossing.
+/// The contour's zero-positive sign convention hides a root that lies on an edge of the
+/// parameter domain, so the edges are processed on their own; a component that vanishes along
+/// the whole edge produces no sign change and gives no localisation, leaving the seeds to the
+/// other component (or reporting nothing when both vanish, an overlap).
+fn sweep_edge(
+    surface: &Surface,
+    line: &LineRef,
+    axes: (usize, usize),
+    fix_u: Option<f64>,
+    fix_v: Option<f64>,
+    span: Interval,
+    seeds: &mut Vec<Point2>,
+) {
+    let mut prev: Option<(f64, [f64; 2])> = None;
+    for k in 0..=SURFACE_EDGE_SAMPLES {
+        let t = span.start + (span.end - span.start) * (k as f64) / SURFACE_EDGE_SAMPLES as f64;
+        let uv = match (fix_u, fix_v) {
+            (Some(u), None) => Point2::new(u, t),
+            (None, Some(v)) => Point2::new(t, v),
+            _ => return,
+        };
+        let Some(cur) = residual_at(surface, line, axes, uv) else {
+            prev = None;
+            continue;
+        };
+        if let Some((pt, p)) = prev {
+            for comp in 0..2 {
+                if sign_of(p[comp]) != sign_of(cur[comp]) {
+                    let f = p[comp] / (p[comp] - cur[comp]);
+                    let tp = pt + (t - pt) * f;
+                    seeds.push(match fix_u {
+                        Some(u) => Point2::new(u, tp),
+                        None => Point2::new(tp, fix_v.unwrap_or(t)),
+                    });
+                }
+            }
+        }
+        prev = Some((t, cur));
+    }
+}
+
 /// Points where `line` meets the NURBS surface, in ascending line parameter.
 pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits {
+    let Surface::Nurbs(s) = surface else {
+        return PointHits::new();
+    };
     let (o, d) = (line.origin, line.dir);
     // The two cross-product components with the largest minor of `d`: (x, y) has minor d.z,
     // (x, z) has −d.y and (y, z) has d.x.
@@ -403,36 +483,76 @@ pub(crate) fn line_nurbs_surface(line: &LineRef, surface: &Surface) -> PointHits
     } else {
         (1, 2)
     };
-    let ur = surface.u_range();
-    let vr = surface.v_range();
-    let us = linspace(ur.start, ur.end, SURFACE_GRID_POINTS);
-    let vs = linspace(vr.start, vr.end, SURFACE_GRID_POINTS);
-    let nv = vs.len();
-    let mut ga = vec![0.0; us.len() * nv];
-    let mut gb = vec![0.0; us.len() * nv];
-    for (i, &u) in us.iter().enumerate() {
-        for (j, &v) in vs.iter().enumerate() {
-            let Ok(dd) = surface.evaluate(Point2::new(u, v), 0) else {
-                return PointHits::new();
-            };
-            let c = cross_comps(dd.point - o, d);
-            ga[i * nv + j] = c[axes.0];
-            gb[i * nv + j] = c[axes.1];
+    let du = s.degree_u();
+    let dv = s.degree_v();
+    let ku = s.knots_u();
+    let kv = s.knots_v();
+    let coeffs = [
+        comp_coeffs(s.homogeneous_points(), o, d, axes.0),
+        comp_coeffs(s.homogeneous_points(), o, d, axes.1),
+    ];
+    let ur = s.u_range();
+    let vr = s.v_range();
+    let eps_u = (ur.end - ur.start) * SURFACE_SPLIT_REL;
+    let eps_v = (vr.end - vr.start) * SURFACE_SPLIT_REL;
+
+    // The explicit boundary sweep first: edges of the parameter domain, when the direction is
+    // not periodic.
+    let mut seeds: Vec<Point2> = Vec::new();
+    if s.period_u().is_none() {
+        sweep_edge(surface, line, axes, Some(ur.start), None, vr, &mut seeds);
+        sweep_edge(surface, line, axes, Some(ur.end), None, vr, &mut seeds);
+    }
+    if s.period_v().is_none() {
+        sweep_edge(surface, line, axes, None, Some(vr.start), ur, &mut seeds);
+        sweep_edge(surface, line, axes, None, Some(vr.end), ur, &mut seeds);
+    }
+
+    // Knot-span cells, refined by midpoint bisection while both component bounds keep zero;
+    // a cell whose bounds exclude zero for either component has no root and is dropped.
+    let mut stack: Vec<[f64; 4]> = Vec::new();
+    for i in du..ku.len() - 1 - du {
+        if ku[i] >= ku[i + 1] {
+            continue;
+        }
+        for j in dv..kv.len() - 1 - dv {
+            if kv[j] >= kv[j + 1] {
+                continue;
+            }
+            stack.push([ku[i], ku[i + 1], kv[j], kv[j + 1]]);
         }
     }
-    let segs_a = contour_segments(&ga, &us, &vs);
-    let segs_b = contour_segments(&gb, &us, &vs);
+    let mut leaves = 0usize;
+    while let Some([u0, u1, v0, v1]) = stack.pop() {
+        let (a0, a1) = cell_bound(&coeffs[0], s, u0, u1, v0, v1);
+        let (b0, b1) = cell_bound(&coeffs[1], s, u0, u1, v0, v1);
+        let excludes = a0 > 0.0 || a1 < 0.0 || b0 > 0.0 || b1 < 0.0;
+        let tiny = u1 - u0 <= eps_u && v1 - v0 <= eps_v;
+        if excludes {
+            // The bound contains the component's true range, so neither component vanishes
+            // on the cell: no root to find.
+            continue;
+        }
+        if tiny || leaves >= SURFACE_MAX_LEAVES {
+            leaves += 1;
+            contour_leaf(surface, line, axes, [u0, u1, v0, v1], &mut seeds);
+        } else {
+            let um = 0.5 * (u0 + u1);
+            let vm = 0.5 * (v0 + v1);
+            stack.push([u0, um, v0, vm]);
+            stack.push([um, u1, v0, vm]);
+            stack.push([u0, um, vm, v1]);
+            stack.push([um, u1, vm, v1]);
+        }
+    }
+
     // Contour crossings seed the Newton iteration; converged points on the line are kept.
     let mut hits: Vec<(f64, Point3)> = Vec::new();
-    for &(a0, a1) in segs_a.iter() {
-        for &(b0, b1) in segs_b.iter() {
-            if let Some(uv) = seg_intersect(a0, a1, b0, b1)
-                && let Some(p) = newton_on_line(surface, line, axes, uv, ur, vr)
-            {
-                let t = (p - o).dot(d) / d.length_squared();
-                if line.point_in_range(t).is_some() {
-                    hits.push((t, p));
-                }
+    for uv in seeds.iter() {
+        if let Some(p) = newton_on_line(surface, line, axes, *uv, ur, vr) {
+            let t = (p - o).dot(d) / d.length_squared();
+            if line.point_in_range(t).is_some() {
+                hits.push((t, p));
             }
         }
     }
