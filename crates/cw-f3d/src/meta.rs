@@ -332,6 +332,44 @@ impl MetaStream {
 pub struct TypeHierarchy {
     parents: Vec<Option<usize>>,
     dangling: Vec<usize>,
+    cyclic: Vec<usize>,
+}
+
+/// The types whose chain of parents runs into a loop (in a loop or leading to one), ascending.
+fn find_cyclic(parents: &[Option<usize>]) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Unvisited,
+        OnPath,
+        Acyclic,
+        Cyclic,
+    }
+    let mut state = vec![State::Unvisited; parents.len()];
+    let mut path = Vec::new();
+    for start in 0..parents.len() {
+        let mut current = Some(start);
+        // Walk up until reaching a type whose fate is known, the top, or the walk itself.
+        let outcome = loop {
+            let Some(i) = current else {
+                break State::Acyclic;
+            };
+            match state[i] {
+                State::Unvisited => {
+                    state[i] = State::OnPath;
+                    path.push(i);
+                    current = parents[i];
+                }
+                State::OnPath => break State::Cyclic,
+                known => break known,
+            }
+        };
+        for i in path.drain(..) {
+            state[i] = outcome;
+        }
+    }
+    (0..parents.len())
+        .filter(|&i| state[i] == State::Cyclic)
+        .collect()
 }
 
 impl TypeHierarchy {
@@ -365,8 +403,20 @@ impl TypeHierarchy {
                 }
                 p
             })
-            .collect();
-        Ok(Self { parents, dangling })
+            .collect::<Vec<_>>();
+        let cyclic = find_cyclic(&parents);
+        Ok(Self {
+            parents,
+            dangling,
+            cyclic,
+        })
+    }
+
+    /// Types whose chain of parents loops (none in a well-formed table, whose chains all end
+    /// at a type with an empty parent id), ascending.
+    #[must_use]
+    pub fn cyclic(&self) -> &[usize] {
+        &self.cyclic
     }
 
     /// The parent of type `index`; `None` for a root or a parent missing from the table.
@@ -462,8 +512,29 @@ mod tests {
         assert_eq!(h.ancestors(0).collect::<Vec<_>>(), [2, 1]);
         assert!(h.is_ancestor(1, 0));
         assert!(h.dangling().is_empty());
+        assert!(h.cyclic().is_empty());
         assert_eq!(m.object_types().unwrap()[&3], 2);
         assert_eq!(m.secondary_entry(0).unwrap().offset, 20);
         assert_eq!(m.primary_position(5), Some(2));
+    }
+
+    #[test]
+    fn parent_loops_are_found() {
+        let t = |id: &str, parent: &str| TypeEntry {
+            id: id.into(),
+            parent: parent.into(),
+            ..TypeEntry::default()
+        };
+        // 0 is a root, 1 and 2 form a loop, 3 hangs below the loop, 4 is its own parent.
+        let types = [
+            t("a", ""),
+            t("b", "c"),
+            t("c", "b"),
+            t("d", "b"),
+            t("e", "e"),
+        ];
+        let h = TypeHierarchy::new(&types).unwrap();
+        assert_eq!(h.cyclic(), [1, 2, 3, 4]);
+        assert!(h.ancestors(3).count() <= types.len());
     }
 }

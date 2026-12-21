@@ -23,7 +23,7 @@ use crate::blob::{BlobReference, scan_blob_references};
 use crate::codec::{Reader, put_narrow_bytes, put_u64};
 use crate::error::{F3dError, Result};
 use crate::meta::{IndexEntry, MetaHeader, MetaStream, TypeEntry, TypeHierarchy};
-use crate::schema::{TAG_BASE, base_section_type, tag_for_type, type_for_tag};
+use crate::schema::{TAG_BASE, base_section_type, tag_for_type, tag_names_type, type_for_tag};
 
 const BULK: &str = "BulkStream.dat";
 
@@ -94,7 +94,9 @@ fn parse_tag(text: &[u8]) -> Option<u32> {
 }
 
 fn write_header(out: &mut Vec<u8>, type_index: u32, id: u64, root_name: &[u8]) -> Result<()> {
-    let tag = tag_for_type(type_index);
+    let tag = tag_for_type(type_index).ok_or_else(|| {
+        F3dError::invalid(BULK, None, format!("type index {type_index} too large"))
+    })?;
     put_narrow_bytes(out, tag.to_string().as_bytes(), BULK)?;
     put_u64(out, id);
     put_narrow_bytes(out, root_name, BULK)
@@ -208,7 +210,9 @@ impl RecordData<'_> {
     /// Encoded length of the record.
     #[must_use]
     pub fn encoded_len(&self) -> usize {
-        let header = |ty: u32, root: &[u8]| 4 + digits(tag_for_type(ty)) + 8 + 4 + root.len();
+        let header = |ty: u32, root: &[u8]| {
+            4 + digits(u64::from(TAG_BASE) + u64::from(ty)) + 8 + 4 + root.len()
+        };
         header(self.type_index, &self.root_name)
             + self.body.len()
             + self
@@ -234,7 +238,7 @@ impl RecordData<'_> {
     }
 }
 
-const fn digits(mut n: u32) -> usize {
+const fn digits(mut n: u64) -> usize {
     let mut d = 1;
     while n >= 10 {
         n /= 10;
@@ -257,6 +261,10 @@ struct Frame {
 pub enum Rule {
     /// Every parent id in the type table names a listed type.
     ParentsListed,
+    /// No chain of parent ids loops: every chain ends at a type with an empty parent id.
+    HierarchyAcyclic,
+    /// The segment has records, and the first (smallest) object id is 0, a root.
+    FirstObject,
     /// The object ids of each type are strictly ascending.
     ObjectsAscending,
     /// Every object id is listed under exactly one type, and the ids listed in the type table
@@ -341,16 +349,39 @@ impl<'a> Design<'a> {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Invalid`] when ids are not ascending, a type index is out of range,
-    /// `next_object_id` is not above every id, or a record's base section disagrees with the
-    /// module rule ([`base_section_type`]).
+    /// [`F3dError::Invalid`] when the type table names an unlisted parent or has a parent
+    /// loop, there are no records or the first is not object 0 with a root name, ids are not
+    /// ascending, a type index is out of range, `next_object_id` is not above every id, or a
+    /// record's base section disagrees with the module rule ([`base_section_type`]) or does not
+    /// repeat the record's root name. A segment built without error satisfies [`Self::check`].
     pub fn build(
         header: MetaHeader,
         mut types: Vec<TypeEntry>,
         records: &[RecordData<'_>],
         next_object_id: u64,
     ) -> Result<Design<'static>> {
+        let invalid = |detail: String| F3dError::invalid(BULK, None, detail);
         let hierarchy = TypeHierarchy::new(&types)?;
+        if let Some(&i) = hierarchy.dangling().first() {
+            return Err(invalid(format!(
+                "type {} names unlisted parent {}",
+                types[i].id, types[i].parent
+            )));
+        }
+        if let Some(&i) = hierarchy.cyclic().first() {
+            return Err(invalid(format!(
+                "the parent chain of type {} loops",
+                types[i].id
+            )));
+        }
+        match records.first() {
+            Some(first) if first.id == 0 && !first.root_name.is_empty() => {}
+            _ => {
+                return Err(invalid(
+                    "the first record must be object 0, a root".to_owned(),
+                ));
+            }
+        }
         for t in &mut types {
             t.objects.clear();
         }
@@ -375,6 +406,15 @@ impl<'a> Design<'a> {
             if expected != actual {
                 return bad(format!(
                     "record {}: base section of type {actual:?}, the module rule gives {expected:?}",
+                    r.id
+                ));
+            }
+            if r.section
+                .as_ref()
+                .is_some_and(|s| s.root_name != r.root_name)
+            {
+                return bad(format!(
+                    "record {}: the base section does not repeat the root name",
                     r.id
                 ));
             }
@@ -458,10 +498,26 @@ impl<'a> Design<'a> {
     }
 
     /// Allocate a new object id, continuing from the trailer.
-    pub const fn allocate_object_id(&mut self) -> u64 {
+    ///
+    /// # Errors
+    ///
+    /// [`F3dError::Invalid`], leaving the trailer unchanged, when the trailer is not above
+    /// every object id (allocating it could reuse an id) or the id space is exhausted.
+    pub fn allocate_object_id(&mut self) -> Result<u64> {
         let id = self.meta.next_object_id;
-        self.meta.next_object_id += 1;
-        id
+        if let Some(max) = self.meta.primary.last().map(|e| e.id)
+            && id <= max
+        {
+            return Err(F3dError::invalid(
+                "MetaStream.dat",
+                None,
+                format!("next object id {id} is not above object {max}"),
+            ));
+        }
+        self.meta.next_object_id = id
+            .checked_add(1)
+            .ok_or_else(|| F3dError::invalid("MetaStream.dat", None, "object ids are exhausted"))?;
+        Ok(id)
     }
 
     /// Record number `index` (in id order).
@@ -606,6 +662,24 @@ impl<'a> Design<'a> {
                 ),
             );
         }
+        if let Some(&i) = self.hierarchy.cyclic().first() {
+            report(
+                Rule::HierarchyAcyclic,
+                format!("the parent chain of type {} loops", types[i].id),
+            );
+        }
+        match meta.primary.first() {
+            None => report(Rule::FirstObject, "the segment has no records".into()),
+            Some(e) if e.id != 0 || meta.roots.first() != Some(&0) => report(
+                Rule::FirstObject,
+                format!(
+                    "first object {}, first root {:?}; both must be object 0",
+                    e.id,
+                    meta.roots.first()
+                ),
+            ),
+            Some(_) => {}
+        }
         for t in types {
             if t.objects.windows(2).any(|w| w[0] >= w[1]) {
                 report(
@@ -647,7 +721,7 @@ impl<'a> Design<'a> {
                         );
                         continue;
                     };
-                    if r.header.tag != tag_for_type(ty as u32) || !r.header.tag_is_canonical() {
+                    if !tag_names_type(r.header.tag, ty) || !r.header.tag_is_canonical() {
                         report(
                             Rule::Tags,
                             format!(
@@ -709,7 +783,7 @@ impl<'a> Design<'a> {
                 ),
             ),
             (Some(want), Some(s)) => {
-                if s.header.tag != tag_for_type(want as u32)
+                if !tag_names_type(s.header.tag, want)
                     || !s.header.tag_is_canonical()
                     || s.header.id != r.id()
                     || s.header.root_name != r.root_name()
@@ -717,12 +791,12 @@ impl<'a> Design<'a> {
                     report(
                         Rule::SecondaryIndex,
                         format!(
-                            "object {}: section tag {}, id {}, root {:?}; expected tag {}",
+                            "object {}: section tag {}, id {}, root {:?}; expected type index {}",
                             r.id(),
                             s.header.tag,
                             s.header.id,
                             String::from_utf8_lossy(s.header.root_name),
-                            tag_for_type(want as u32)
+                            want
                         ),
                     );
                 }
@@ -877,6 +951,57 @@ mod tests {
         let mut recs = records();
         recs[1].section = None;
         assert!(Design::build(MetaHeader::design(1), types(), &recs, 7).is_err());
+        // The section must repeat the record's root name.
+        let mut recs = records();
+        recs[1].section.as_mut().unwrap().root_name = Cow::Borrowed(b"X");
+        assert!(Design::build(MetaHeader::design(1), types(), &recs, 7).is_err());
+        // Object 0 must come first and be a root.
+        assert!(Design::build(MetaHeader::design(1), types(), &[], 7).is_err());
+        assert!(Design::build(MetaHeader::design(1), types(), &records()[1..], 7).is_err());
+        let mut recs = records();
+        recs[0].root_name = Cow::Borrowed(b"");
+        assert!(Design::build(MetaHeader::design(1), types(), &recs, 7).is_err());
+        // The type table must be closed under parents and free of loops.
+        let mut t = types();
+        t[0].parent = "missing".into();
+        assert!(Design::build(MetaHeader::design(1), t, &records(), 7).is_err());
+        let mut t = types();
+        t[0].parent = "app".into();
+        assert!(Design::build(MetaHeader::design(1), t, &records(), 7).is_err());
+        // A type index whose tag would not fit in 32 bits is an error, not a panic.
+        let mut recs = records();
+        recs[1].type_index = u32::MAX;
+        assert!(recs[1].encoded_len() > 0);
+        assert!(Design::build(MetaHeader::design(1), types(), &recs, 7).is_err());
+    }
+
+    #[test]
+    fn allocation_continues_from_the_trailer_and_never_reuses_ids() {
+        let mut d = Design::build(MetaHeader::design(1), types(), &records(), 7).unwrap();
+        assert_eq!(d.allocate_object_id().unwrap(), 7);
+        assert_eq!(d.next_object_id(), 8);
+        let mut meta = d.meta().clone();
+        meta.next_object_id = 4;
+        let mut stale = Design::from_parts(meta, Cow::Borrowed(d.bulk())).unwrap();
+        assert!(stale.allocate_object_id().is_err());
+        assert_eq!(stale.next_object_id(), 4);
+        let mut meta = d.meta().clone();
+        meta.next_object_id = u64::MAX;
+        let mut full = Design::from_parts(meta, Cow::Borrowed(d.bulk())).unwrap();
+        assert!(full.allocate_object_id().is_err());
+        assert_eq!(full.next_object_id(), u64::MAX);
+    }
+
+    #[test]
+    fn check_reports_loops_and_a_wrong_first_object() {
+        let d = Design::build(MetaHeader::design(1), types(), &records(), 7).unwrap();
+        let mut meta = d.meta().clone();
+        meta.types[0].parent = "app".into();
+        meta.roots = vec![4];
+        let broken = Design::from_parts(meta, Cow::Borrowed(d.bulk())).unwrap();
+        let rules: Vec<Rule> = broken.check().iter().map(|i| i.rule).collect();
+        assert!(rules.contains(&Rule::HierarchyAcyclic), "{rules:?}");
+        assert!(rules.contains(&Rule::FirstObject), "{rules:?}");
     }
 
     #[test]

@@ -495,7 +495,8 @@ fn edits_persist_and_leave_other_members_unchanged() {
         let next = doc
             .design_mut(&folder, "Design1")
             .map_err(s)?
-            .allocate_object_id();
+            .allocate_object_id()
+            .map_err(s)?;
         let saved = doc.save(&SaveOptions::default()).map_err(s)?;
         let again = F3dDocument::open(&saved).map_err(s)?;
         if again.manifest().map_err(s)?.original_file_name != Some("Edited.f3d".into()) {

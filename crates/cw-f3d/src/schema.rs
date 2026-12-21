@@ -6,10 +6,17 @@ use crate::meta::{TypeEntry, TypeHierarchy};
 /// Record tags are this value plus the zero-based index of the type in the type table.
 pub const TAG_BASE: u32 = 256;
 
-/// The record tag of type number `type_index`.
+/// The record tag of type number `type_index`, when it fits in 32 bits (tags are read as
+/// 32-bit numbers, so a table can have at most `u32::MAX - TAG_BASE + 1` types).
 #[must_use]
-pub const fn tag_for_type(type_index: u32) -> u32 {
-    TAG_BASE + type_index
+pub const fn tag_for_type(type_index: u32) -> Option<u32> {
+    TAG_BASE.checked_add(type_index)
+}
+
+/// Whether `tag` is the tag of type number `type_index`.
+#[must_use]
+pub fn tag_names_type(tag: u32, type_index: usize) -> bool {
+    type_for_tag(tag).is_some_and(|t| t as usize == type_index)
 }
 
 /// The type index a record tag names, when the tag is not below [`TAG_BASE`].
@@ -83,7 +90,10 @@ mod tests {
 
     #[test]
     fn tags_are_offset_indexes() {
-        assert_eq!(tag_for_type(129), 385);
+        assert_eq!(tag_for_type(129), Some(385));
+        assert_eq!(tag_for_type(u32::MAX), None);
+        assert!(tag_names_type(385, 129));
+        assert!(!tag_names_type(255, usize::MAX));
         assert_eq!(type_for_tag(385), Some(129));
         assert_eq!(type_for_tag(255), None);
     }

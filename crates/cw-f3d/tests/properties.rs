@@ -147,7 +147,12 @@ fn segment() -> impl Strategy<Value = (Vec<TypeEntry>, Vec<RecordData<'static>>,
             );
             (Just(types), records, 1u64..100)
         })
-        .prop_map(|(types, records, extra)| {
+        .prop_map(|(types, mut records, extra)| {
+            // Object 0 always exists and is a root.
+            let first = records
+                .entry(0)
+                .or_insert_with(|| (0, None, Vec::new(), Vec::new()));
+            first.1.get_or_insert_with(|| "AssetSettings".to_owned());
             let hierarchy = TypeHierarchy::new(&types).unwrap();
             let max = records.keys().last().copied().unwrap_or(0);
             let records = records
