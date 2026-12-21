@@ -61,7 +61,6 @@ fn gpu_singular_threshold_contraction() {
     #[cfg(not(any(feature = "cuda", feature = "wgpu")))]
     {
         eprintln!("gpu_singular_threshold_contraction: skipping — built without a GPU feature");
-        return;
     }
     #[cfg(any(feature = "cuda", feature = "wgpu"))]
     {
