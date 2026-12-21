@@ -51,7 +51,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
    set (it appears only in the dispatch scope); the crate stores origin + three axes as a 4×4
    placement, axes normalised, non-perpendicular axes accepted. Compare: the Fusion type's
    member set and normalisation. Isolated in `coordinate_system`; test
-   `coordinate_system provisional`.
+   `coordinate_system_provisional_member_set`.
 
 ## TemporaryBRepManager (§8)
 
@@ -70,9 +70,9 @@ Section references are to the B-Rep construction feature map (§ numbers).
     to the axis is projected or rejected is open (§8 table; §17 #30). Compare: a tilted
     direction on `createEllipticalCylinderOrCone`. Isolated in
     `manager::create_elliptical_cylinder_or_cone`; test `elliptical_axis_projection`.
-13. **Ruled-surface matching.** The matching rule between two wires with different edge counts
-    is open (§8 table; §17 #30). Compare: ruled surfaces from 2-edge and 3-edge wires.
-    Isolated in `manager::create_ruled_surface`; test `ruled_matching_rule`.
+<!-- Item 13 (ruled-surface matching) merged into item 27: the matching rule
+     between wires with different edge counts is recorded there, with the
+     tests that pin it. The number is left unused. -->
 14. **Outline tolerance clamping.** `createProjectedBodyOutline` passes `tolerance` unchanged
     (settled, §8 round 3); the negative-means-default rule (1/1000 of the bbox diagonal) and the
     1e-6 threshold live in the kernel call (`SMI_APPROX_OUTLINE::set_tolerance`). The recorded
