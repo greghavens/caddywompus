@@ -73,7 +73,7 @@ impl CoordinateSystem3D {
     /// A copy of this system.
     #[must_use]
     pub fn copy(&self) -> CoordinateSystem3D {
-        Clone::clone(self)
+        *self
     }
 }
 
@@ -107,13 +107,10 @@ mod tests {
 
     #[test]
     fn rejects_zero_axis() {
-        assert!(CoordinateSystem3D::create(
-            Point3::ORIGIN,
-            Vector3::ZERO,
-            Vector3::Y,
-            Vector3::Z
-        )
-        .is_err());
+        assert!(
+            CoordinateSystem3D::create(Point3::ORIGIN, Vector3::ZERO, Vector3::Y, Vector3::Z)
+                .is_err()
+        );
     }
 
     #[test]

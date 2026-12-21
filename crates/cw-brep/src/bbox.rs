@@ -97,7 +97,7 @@ impl BoundingBox3D {
     /// A copy of this box.
     #[must_use]
     pub fn copy(&self) -> BoundingBox3D {
-        Clone::clone(self)
+        *self
     }
 
     /// The underlying storage (read-only).
@@ -238,7 +238,7 @@ impl OrientedBoundingBox3D {
     /// A copy of this box.
     #[must_use]
     pub fn copy(&self) -> OrientedBoundingBox3D {
-        Clone::clone(self)
+        *self
     }
 
     /// The underlying storage (read-only).
@@ -283,7 +283,8 @@ mod tests {
     #[test]
     fn box3d_touching_boxes_intersect() {
         let a = BoundingBox3D::create(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
-        let touching = BoundingBox3D::create(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0));
+        let touching =
+            BoundingBox3D::create(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 1.0, 1.0));
         assert!(a.intersects(&touching));
         let apart = BoundingBox3D::create(Point3::new(2.0, 0.0, 0.0), Point3::new(3.0, 1.0, 1.0));
         assert!(!a.intersects(&apart));
@@ -359,15 +360,9 @@ mod tests {
 
     #[test]
     fn obb_setters() {
-        let mut b = OrientedBoundingBox3D::create(
-            Point3::ORIGIN,
-            Vector3::X,
-            Vector3::Y,
-            1.0,
-            1.0,
-            1.0,
-        )
-        .unwrap();
+        let mut b =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0, 1.0, 1.0)
+                .unwrap();
         assert!(b.set_center_point(Point3::new(4.0, 5.0, 6.0)));
         assert_eq!(b.center_point(), Point3::new(4.0, 5.0, 6.0));
         assert!(b.set_length(0.0).is_ok());
