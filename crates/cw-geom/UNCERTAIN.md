@@ -29,9 +29,12 @@ needed and remove the `#[ignore]`.
    every angle reflects onto `[−π/2, π/2]` by the triangle wave of period `2π` (beyond the
    recorded values this rule is derived, not confirmed; the elliptical cone follows the same
    rule, but only its "sign rule as for Cone" is recorded), the setter takes the absolute value
-   first, and the slope derives from the normalised angle. Where: `cone_half_angle_is_valid`,
-   `cone_half_angle_reflect`. Tests: `cone_half_angle_range` (recorded values) and
-   `cone_half_angle_reflection_beyond_records` (ignored pin).
+   first, and the slope derives from the normalised angle. A NaN angle is accepted as an
+   argument but makes the cone unevaluable: evaluation fails with `NonFinite` and intersections
+   report no hits (current choice). Where: `cone_half_angle_is_valid`, `cone_half_angle_reflect`,
+   `RuledCore::evaluate`, `plane_cone`. Tests: `cone_half_angle_range` (recorded values),
+   `cone_half_angle_reflection_beyond_records` and
+   `cone_nan_half_angle_is_accepted_but_unevaluable` (ignored pins).
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
 8. **Non-finite inputs (NaN, infinity) are rejected** by every factory and setter with the
