@@ -677,14 +677,21 @@ fn put_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&chunk_crc(*kind, data).to_be_bytes());
 }
 
-/// A PNG stream in the stored preview layout: `IHDR` from `header`, `zlib_data` split into
-/// `IDAT` chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), then `IEND`.
+/// A PNG stream in the stored preview layout: `IHDR` from `header`, the constant `eXIf` and
+/// `oFFs` chunks every stored preview carries, `zlib_data` split into `IDAT` chunks of
+/// [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), then `IEND`.
 #[must_use]
 pub fn write_png(header: ImageHeader, zlib_data: &[u8]) -> Vec<u8> {
     let n = zlib_data.len().div_ceil(IDAT_CHUNK_SIZE).max(1);
-    let mut out = Vec::with_capacity(8 + 25 + zlib_data.len() + 12 * n + 12);
+    let mut out = Vec::with_capacity(
+        8 + 25 + 12 + PREVIEW_EXIF.len() + 12 + PREVIEW_OFFSETS.len() + zlib_data.len() + 12 * n
+            + 12,
+    );
     out.extend_from_slice(&PNG_SIGNATURE);
     put_chunk(&mut out, b"IHDR", &header.to_bytes());
+    // The two chunks every stored preview carries between the header and the image data.
+    put_chunk(&mut out, b"eXIf", &PREVIEW_EXIF);
+    put_chunk(&mut out, b"oFFs", &PREVIEW_OFFSETS);
     if zlib_data.is_empty() {
         put_chunk(&mut out, b"IDAT", &[]);
     }
@@ -838,7 +845,9 @@ mod tests {
         assert_eq!(parsed.to_preview_layout(), png);
         assert!(Png::parse(&png[..png.len() - 1]).is_err());
         let mut bad = png.clone();
-        bad[40] ^= 1;
+        // The first byte of the first IDAT's data: 8 signature + 25 IHDR + 26 eXIf + 21 oFFs
+        // + 8 chunk header. The chunk CRC covers it, so the stream no longer parses.
+        bad[88] ^= 1;
         assert!(Png::parse(&bad).is_err());
     }
 
@@ -996,7 +1005,8 @@ mod tests {
         // the length plus the four-byte CRC would otherwise wrap and mis-slice the data.
         let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
         let mut forged = png.clone();
-        forged[33..37].copy_from_slice(&u32::MAX.to_be_bytes()); // the first IDAT length
+        // The first IDAT's length: 8 signature + 25 IHDR + 26 eXIf + 21 oFFs.
+        forged[80..84].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(matches!(
             Png::parse(&forged),
             Err(F3dError::Truncated { .. })
