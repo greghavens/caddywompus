@@ -200,6 +200,11 @@ fn plane_cylinder(plane: &Plane, n: Vector3, surface: &Surface, core: &RuledCore
 
 fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits, GeomError> {
     let mut out = SurfaceHits::new();
+    if !core.ka.is_finite() || !core.kb.is_finite() {
+        // An accepted non-finite half-angle (NaN) makes the cone unevaluable: no section can
+        // be computed. Current choice: report no hits (UNCERTAIN item 6).
+        return Ok(out);
+    }
     let f = &core.frame;
     // Map the cone onto a circular cone of radius `a` by scaling local y by a/b.
     let ratio = if core.is_circular() {
@@ -900,10 +905,10 @@ mod tests {
         let meridian = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
         let h = meridian.intersect_with_surface(&cone).unwrap();
         assert_eq!(h.len(), 2, "{h:?}");
-        assert!(h.iter().all(|hit| matches!(
-            hit,
-            SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))
-        )));
+        assert!(
+            h.iter()
+                .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))))
+        );
         // Off-axis parallel to the axis: two generator lines, as for the cylinder.
         let side = Plane::create(p(0.5, 0.0, 0.0), Vector3::X).unwrap();
         assert_eq!(side.intersect_with_surface(&cone).unwrap().len(), 2);

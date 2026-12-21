@@ -517,12 +517,16 @@ fn surface_derivatives() {
 #[test]
 fn surface_setters() {
     let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
+    // The setter takes the absolute value of its argument (recorded: assigning −1 reads back
+    // +1) and stores the normalised angle, so assigning −π/4 reads back +π/4.
     c.set_half_angle(-FRAC_PI_4).unwrap();
-    close(c.v_range().end, 1.0, 1e-15);
-    close3(c.apex(), p3(0.0, 0.0, 1.0));
-    // Half-angle validation was removed (Fusion stores any value), so no setter rejection to pin.
+    close(c.half_angle(), FRAC_PI_4, 1e-15);
+    close(c.v_range().start, -1.0, 1e-15);
+    assert_eq!(c.v_range().end, f64::INFINITY);
+    close3(c.apex(), p3(0.0, 0.0, -1.0));
+    // Half-angle validation was removed (Fusion accepts any value), so no setter rejection to pin.
     c.set_radius(2.0).unwrap();
-    assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, -FRAC_PI_4));
+    assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, FRAC_PI_4));
     let mut e =
         EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.5).unwrap();
     e.set_axes(Vector3::X, Vector3::Y).unwrap();

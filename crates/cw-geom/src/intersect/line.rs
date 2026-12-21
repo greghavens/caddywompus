@@ -231,7 +231,9 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
                 }
                 let l = l0 + d * s0;
                 ruled_cylinder_candidates(l, d, a, b, &mut cands);
-            } else {
+            } else if core.ka.is_finite() && core.kb.is_finite() {
+                // A non-finite slope (an accepted NaN half-angle) makes the cone unevaluable:
+                // no candidates. Current choice (UNCERTAIN item 6).
                 // Closest approach to the apex; x² + q²·y² = (a + ka·z)², q = a/b (1 for a
                 // circular cone).
                 s0 = -(l0 - Vector3::new(0.0, 0.0, core.apex_v())).dot(d);

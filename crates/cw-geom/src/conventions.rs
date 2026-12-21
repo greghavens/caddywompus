@@ -5,7 +5,7 @@
 //! is listed in plain words in the crate's `UNCERTAIN.md` and has an ignored test in
 //! `tests/uncertain.rs` that pins the current behaviour.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cw_math::{Point2, Point3, Tolerance, Vector3};
 
@@ -217,14 +217,38 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
 /// True when `half_angle` is a valid cone half-angle. Fusion's facade performs no half-angle
-/// validation at all (decompiled verdict: the value is stored verbatim, including `0`, angles
-/// beyond `π/2` and NaN), so every half-angle is accepted. A zero half-angle is the cylinder of
-/// item 17 (a cylinder is a zero-half-angle cone), so `0` must be accepted. Current choice:
-/// accept all values.
+/// validation at all (decompiled verdict: any value is accepted, including `0`, angles beyond
+/// `π/2` and NaN). A zero half-angle is the cylinder of the same radii (a cylinder is a
+/// zero-half-angle cone), so `0` must be accepted. Current choice: accept all values; the
+/// stored angle is normalised by [`cone_half_angle_reflect`].
 #[inline]
 #[must_use]
 pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {
     true
+}
+
+/// Normalises a cone half-angle to its canonical representative in `[−π/2, π/2]` (the
+/// triangle wave of period `2π`): recorded factory readbacks are `0 → 0`, `−1 → −1`,
+/// `2 → π−2` and `±π/2 → ±π/2`. The half-angle setter takes the absolute value of its
+/// argument first (recorded: `−1 → +1`) and then applies this reflection. Non-finite inputs
+/// (including NaN, which the acceptance above lets through) pass through unchanged and make
+/// the cone unevaluable: the slope `tan` of the stored angle is then non-finite and
+/// evaluation fails. Current choice: the reflection rule derived from the recorded
+/// readbacks (UNCERTAIN item 6).
+#[inline]
+#[must_use]
+pub fn cone_half_angle_reflect(half_angle: f64) -> f64 {
+    if !half_angle.is_finite() {
+        return half_angle;
+    }
+    let mut x = half_angle;
+    while x > FRAC_PI_2 {
+        x = PI - x;
+    }
+    while x < -FRAC_PI_2 {
+        x = -PI - x;
+    }
+    x
 }
 
 /// Whether a torus whose minor radius exceeds its major radius (a self-intersecting spindle

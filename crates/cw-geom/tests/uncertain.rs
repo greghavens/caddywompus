@@ -19,7 +19,7 @@ use cw_geom::{
     EllipticalArc2D, EllipticalCone, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Polyline3D,
     Sphere, Surface, SurfaceIntersection, Torus,
 };
-use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
 use cw_math::{Interval, Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
 
 fn p2(x: f64, y: f64) -> Point2 {
@@ -132,14 +132,101 @@ fn arc_angles_round_trip() {
 /// Item 6.
 #[test]
 fn cone_half_angle_range() {
-    // Fusion performs no half-angle validation: every value is accepted and stored verbatim.
-    for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, f64::NAN] {
+    // Fusion performs no half-angle validation: every value is accepted.
+    for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
         assert!(cone_half_angle_is_valid(h));
-        let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).unwrap();
-        assert!(c.half_angle() == h || (h.is_nan() && c.half_angle().is_nan()));
+        assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).is_ok());
     }
-    assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -1.5).is_ok());
     assert!(EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0).is_ok());
+    // Recorded factory readbacks: 0 and −1 round-trip, 2 returns π−2, both ±π/2 round-trip.
+    for (input, readback) in [
+        (0.0, 0.0),
+        (-1.0, -1.0),
+        (2.0, PI - 2.0),
+        (FRAC_PI_2, FRAC_PI_2),
+        (-FRAC_PI_2, -FRAC_PI_2),
+    ] {
+        let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, input).unwrap();
+        assert!(c.half_angle() == readback, "{input} read back {readback}");
+    }
+    // The slope comes from the normalised angle: `2` reads back the positive π−2, so the cone
+    // widens towards +axis (apex at negative z), not the negative slope tan(2).
+    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 2.0).unwrap();
+    assert!(c.apex().z < 0.0, "{:?}", c.apex());
+    // Recorded setter readbacks: assigning −1, 0, 2 yields 1, 0, π−2 (absolute value first).
+    let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 2.0, 0.5).unwrap();
+    for (input, readback) in [(-1.0, 1.0), (0.0, 0.0), (2.0, PI - 2.0)] {
+        c.set_half_angle(input).unwrap();
+        assert!(c.half_angle() == readback, "{input} read back {readback}");
+    }
+}
+
+/// Item 6 (derived rule beyond the recorded readbacks): any angle reflects onto `[−π/2, π/2]`
+/// by the triangle wave of period 2π, the setter takes the absolute value first, and the
+/// elliptical cone follows the same rule (its setter is not recorded).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_half_angle_reflection_beyond_records() {
+    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 5.0).unwrap();
+    assert!(
+        (c.half_angle() - (5.0 - TAU)).abs() < 1e-15,
+        "{}",
+        c.half_angle()
+    );
+    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -5.0).unwrap();
+    assert!(
+        (c.half_angle() - (TAU - 5.0)).abs() < 1e-15,
+        "{}",
+        c.half_angle()
+    );
+    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 3.0).unwrap();
+    assert!(
+        (c.half_angle() - (PI - 3.0)).abs() < 1e-15,
+        "{}",
+        c.half_angle()
+    );
+    let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.5).unwrap();
+    c.set_half_angle(-5.0).unwrap();
+    assert!(
+        (c.half_angle() - (5.0 - TAU)).abs() < 1e-15,
+        "{}",
+        c.half_angle()
+    );
+    let e = EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 2.0).unwrap();
+    assert!(
+        (e.half_angle() - (PI - 2.0)).abs() < 1e-15,
+        "{}",
+        e.half_angle()
+    );
+}
+
+/// Item 6 (evaluability): a NaN half-angle is accepted as an argument but makes the cone
+/// unevaluable — current choice: evaluation fails with `NonFinite` and intersections report
+/// no hits. The pin must distinguish argument acceptance from evaluability.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_nan_half_angle_is_accepted_but_unevaluable() {
+    let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, f64::NAN).unwrap();
+    assert!(c.half_angle().is_nan());
+    let surf = Surface::Cone(c);
+    assert!(matches!(
+        surf.evaluate(p2(0.0, 0.0), 0),
+        Err(EvalError::NonFinite)
+    ));
+    assert!(matches!(
+        surf.parameter_at_point(p3(0.5, 0.0, 1.0)),
+        Err(EvalError::NonFinite)
+    ));
+    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    assert!(xy.intersect_with_surface(&surf).unwrap().is_empty());
+    let e = Surface::EllipticalCone(
+        EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, f64::NAN).unwrap(),
+    );
+    assert!(matches!(
+        e.evaluate(p2(0.0, 0.0), 0),
+        Err(EvalError::NonFinite)
+    ));
+    assert!(xy.intersect_with_surface(&e).unwrap().is_empty());
 }
 
 /// Item 7.

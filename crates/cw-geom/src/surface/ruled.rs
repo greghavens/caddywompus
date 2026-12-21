@@ -19,7 +19,7 @@ use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluat
 use cw_math::{Interval, Matrix4, Point2, Point3, Tolerance, Vector3};
 
 use crate::conic::ellipse_closest_angle;
-use crate::conventions::cone_half_angle_is_valid;
+use crate::conventions::{cone_half_angle_is_valid, cone_half_angle_reflect};
 use crate::error::{GeomError, invalid};
 use crate::surface::frame::{Frame, angle_range, refine_closest_uv, wrap};
 use crate::types::SurfaceType;
@@ -67,6 +67,12 @@ impl RuledCore {
 
     #[inline]
     pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
+        // A non-finite slope (a NaN half-angle is accepted by the facade) makes the surface
+        // unevaluable: every derived value would be non-finite, so fail instead of
+        // returning NaN points inside `Ok`.
+        if !self.ka.is_finite() || !self.kb.is_finite() {
+            return Err(EvalError::NonFinite);
+        }
         check_uv(
             angle_range(),
             self.v_range(),
@@ -104,6 +110,10 @@ impl RuledCore {
     ) -> Result<Point2, EvalError> {
         let l = self.frame.local_point(p);
         if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
+            return Err(EvalError::NonFinite);
+        }
+        if !self.ka.is_finite() || !self.kb.is_finite() {
+            // As `evaluate`: a non-finite slope makes the surface unevaluable.
             return Err(EvalError::NonFinite);
         }
         if !self.is_cone() {
@@ -470,7 +480,10 @@ impl Cone {
         if !cone_half_angle_is_valid(half_angle) {
             return invalid("invalid argument halfAngle");
         }
-        let k = half_angle.tan();
+        // The factory stores the half-angle normalised to `[−π/2, π/2]` (recorded: `2` reads
+        // back `π−2`); the slope is derived from the normalised angle.
+        let h = cone_half_angle_reflect(half_angle);
+        let k = h.tan();
         Ok(Self {
             core: RuledCore {
                 frame: Frame::from_axis(origin, z),
@@ -479,7 +492,7 @@ impl Cone {
                 ka: k,
                 kb: k,
             },
-            half_angle,
+            half_angle: h,
         })
     }
 
@@ -535,8 +548,11 @@ impl Cone {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument value");
         }
-        self.half_angle = value;
-        self.core.ka = value.tan();
+        // The setter takes the absolute value of the argument first (recorded: assigning
+        // `−1` reads back `+1`) and then normalises like the factory.
+        let h = cone_half_angle_reflect(value.abs());
+        self.half_angle = h;
+        self.core.ka = h.tan();
         self.core.kb = self.core.ka;
         Ok(())
     }
@@ -789,7 +805,9 @@ impl EllipticalCone {
         if !cone_half_angle_is_valid(half_angle) {
             return invalid("invalid argument halfAngle");
         }
-        let k = half_angle.tan();
+        // As `Cone::create`: the normalised half-angle carries the slope.
+        let h = cone_half_angle_reflect(half_angle);
+        let k = h.tan();
         Ok(Self {
             core: RuledCore {
                 frame: Frame::from_axes(origin, z, x),
@@ -798,7 +816,7 @@ impl EllipticalCone {
                 ka: k,
                 kb: k * minor_radius / major_radius,
             },
-            half_angle,
+            half_angle: h,
         })
     }
 
@@ -890,8 +908,10 @@ impl EllipticalCone {
         if !cone_half_angle_is_valid(value) {
             return invalid("invalid argument value");
         }
-        self.half_angle = value;
-        self.core.ka = value.tan();
+        // As `Cone::set_half_angle`: absolute value first (recorded), then normalise.
+        let h = cone_half_angle_reflect(value.abs());
+        self.half_angle = h;
+        self.core.ka = h.tan();
         self.core.kb = self.core.ka * self.core.b / self.core.a;
         Ok(())
     }
