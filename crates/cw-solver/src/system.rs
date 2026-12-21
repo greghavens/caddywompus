@@ -211,7 +211,10 @@ impl VcssSystem {
         }
         for group in &mut self.groups {
             group.retain(|&i| i != body);
-            group.iter_mut().filter(|&&mut i| i > body).for_each(|i| *i -= 1);
+            group
+                .iter_mut()
+                .filter(|&&mut i| i > body)
+                .for_each(|i| *i -= 1);
         }
         self.groups.retain(|g| !g.is_empty());
         // F8: mutations are journaled.
@@ -533,7 +536,14 @@ impl VcssSystem {
     /// internal). The verified assembly-side wrapper passes restore on; the pinned
     /// signature keeps that default.
     pub fn min_movement_solve_for_equal_cons(&mut self, disturbance_tolerance: f64) -> bool {
-        self.min_movement_solve_for_equal_cons_with(&[], &[], true, &[], disturbance_tolerance, true)
+        self.min_movement_solve_for_equal_cons_with(
+            &[],
+            &[],
+            true,
+            &[],
+            disturbance_tolerance,
+            true,
+        )
     }
 
     /// The equal-constraint replay entry carrying all six verified inputs (F9).
@@ -810,8 +820,7 @@ impl VcssSystem {
                         // the difference so the central difference sees the slope, not
                         // the cut.
                         let two_pi = 2.0 * std::f64::consts::PI;
-                        d = (d + std::f64::consts::PI).rem_euclid(two_pi)
-                            - std::f64::consts::PI;
+                        d = (d + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
                     }
                     jac[row * n + vi] = d / (2.0 * h);
                 }
@@ -1028,7 +1037,11 @@ impl VcssSystem {
         let ids = if moved.is_empty() {
             "none".to_string()
         } else {
-            moved.iter().map(usize::to_string).collect::<Vec<_>>().join(",")
+            moved
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
         };
         self.journal(format!("explode({factor}): moved bodies {ids}"));
     }
@@ -1903,7 +1916,8 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         let report = s.solve().unwrap();
         assert!(report.converged);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
@@ -1922,7 +1936,8 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         s.solve().unwrap();
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         // The mate coincides the two bodies; where they meet depends on the solver's
@@ -1947,7 +1962,8 @@ mod tests {
             value: 2.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         s.solve().unwrap();
         let b0 = s.body(0).unwrap();
         assert_eq!((b0.x, b0.y), (1.0, 1.0));
@@ -1971,7 +1987,8 @@ mod tests {
             value: -5.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         assert!(s.min_movement_solve(0.0002, true));
     }
 
@@ -1985,7 +2002,8 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         s.drag(1, (7.0, 7.0, 0.0)).unwrap();
         let b1 = s.body(1).unwrap();
         assert_eq!((b1.x, b1.y), (7.0, 7.0));
@@ -2015,7 +2033,8 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         let report = s.solve1body(1).unwrap();
         assert!(report.converged);
         let b1 = s.body(1).unwrap();
@@ -2054,7 +2073,8 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         assert!(u.solve().is_err());
     }
 
@@ -2076,7 +2096,8 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         assert!(s.drag(1, (7.0, 7.0, 0.0)).is_err());
         assert!(!s.body(1).unwrap().externally_positioned);
     }
@@ -2093,7 +2114,8 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         s.drag(1, (7.0, 7.0, 0.0)).unwrap();
         assert!(
             s.changed_geometries().contains(&1),
@@ -2128,7 +2150,8 @@ mod tests {
                     value,
                     signed: false,
                     dir: Local::pt(1.0, 0.0),
-                }).unwrap();
+                })
+                .unwrap();
             }
             // Pin body 2 in place; bodies 0 and 1 absorb the constraint error.
             s.prioritized_drag(2, (10.0, 10.0, 0.0)).unwrap();
@@ -2179,7 +2202,8 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         assert!(!s.is_fully_constrained());
         s.add_constraint(Constraint2D::AngleVecVec {
             geom: GeomPair {
@@ -2189,7 +2213,8 @@ mod tests {
             dir1: Local::pt(1.0, 0.0),
             dir2: Local::pt(1.0, 0.0),
             value: 0.0,
-        }).unwrap();
+        })
+        .unwrap();
         assert!(s.is_fully_constrained());
     }
 
@@ -2213,7 +2238,8 @@ mod tests {
             dir1: Local::pt(1.0, 0.0),
             dir2: Local::pt(1.0, 0.0),
             value,
-        }).unwrap();
+        })
+        .unwrap();
         assert!(s.is_constraint_met());
         let before = s.body(1).unwrap().angle;
         s.solve().unwrap();
@@ -2238,7 +2264,8 @@ mod tests {
             },
             local1: Local::pt(0.0, 0.0),
             local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         let groups = s.form_rigid_set();
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| g == &vec![0, 1]));
@@ -2248,14 +2275,16 @@ mod tests {
     #[test]
     fn delete_rbody_drops_its_constraints() {
         let mut s = two_bodies();
-        let h = s.add_constraint(Constraint2D::MatePtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
-            },
-            local1: Local::pt(0.0, 0.0),
-            local2: Local::pt(0.0, 0.0),
-        }).unwrap();
+        let h = s
+            .add_constraint(Constraint2D::MatePtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+            })
+            .unwrap();
         s.delete_rbody(0).unwrap();
         assert!(s.handle(h.id).is_none());
         assert_eq!(s.bodies.len(), 1);
@@ -2270,17 +2299,19 @@ mod tests {
         s.add_body(RigidBody::new(0, 9.0, 9.0, 0.0)); // deleted; not referenced
         s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
         s.add_body(RigidBody::new(2, 4.0, 0.0, 0.0));
-        let h = s.add_constraint(Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(1),
-                geom2: Some(2),
-            },
-            local1: Local::pt(0.0, 0.0),
-            local2: Local::pt(0.0, 0.0),
-            value: 1.0,
-            signed: false,
-            dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        let h = s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(1),
+                    geom2: Some(2),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 1.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
         s.delete_rbody(0).unwrap();
         assert_eq!(s.bodies.len(), 2);
         let hc = s.handle(h.id).unwrap();
@@ -2376,8 +2407,8 @@ mod tests {
         assert!(matches!(out_of_range_field, VcssError::InvalidHandle));
         // A valid constraint is still accepted, and a DistPtLn whose stored pair is
         // metadata (unused by evaluation) passes on its explicit fields alone.
-        assert!(s
-            .add_constraint(Constraint2D::DistPtPt {
+        assert!(
+            s.add_constraint(Constraint2D::DistPtPt {
                 geom: GeomPair {
                     geom1: Some(0),
                     geom2: Some(1),
@@ -2388,9 +2419,10 @@ mod tests {
                 signed: false,
                 dir: Local::pt(1.0, 0.0),
             })
-            .is_ok());
-        assert!(s
-            .add_constraint(Constraint2D::DistPtLn {
+            .is_ok()
+        );
+        assert!(
+            s.add_constraint(Constraint2D::DistPtLn {
                 geom: GeomPair {
                     geom1: None,
                     geom2: None,
@@ -2403,7 +2435,8 @@ mod tests {
                 line2_body: 1,
                 value: 1.0,
             })
-            .is_ok());
+            .is_ok()
+        );
         assert_eq!(s.constraints.len(), 2);
     }
 
@@ -2469,7 +2502,8 @@ mod tests {
             value: 2.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         // Snapshot body 1, then move it: it counts as changed.
         s.body_mut(1).unwrap().cache_body_state();
         s.body_mut(1).unwrap().set_transform(9.0, 0.0, 0.0);
@@ -2506,17 +2540,19 @@ mod tests {
     #[test]
     fn change_value_moves_the_target() {
         let mut s = two_bodies();
-        let h = s.add_constraint(Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
-            },
-            local1: Local::pt(0.0, 0.0),
-            local2: Local::pt(0.0, 0.0),
-            value: 5.0,
-            signed: false,
-            dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        let h = s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 5.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
         s.change_value(h.id, 8.0).unwrap();
         s.solve().unwrap();
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
@@ -2529,17 +2565,19 @@ mod tests {
     #[test]
     fn inactive_constraints_do_not_drive_solves_or_rank() {
         let mut s = two_bodies();
-        let h = s.add_constraint(Constraint2D::DistPtPt {
-            geom: GeomPair {
-                geom1: Some(0),
-                geom2: Some(1),
-            },
-            local1: Local::pt(0.0, 0.0),
-            local2: Local::pt(0.0, 0.0),
-            value: 10.0,
-            signed: false,
-            dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        let h = s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 10.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
         s.set_handle_active(h.id, false).unwrap();
         let before = (
             s.body(0).unwrap().x,
@@ -2619,7 +2657,8 @@ mod tests {
             value: 10.0,
             signed: false,
             dir: Local::pt(1.0, 0.0),
-        }).unwrap();
+        })
+        .unwrap();
         // `f64::max` skips NaN, so a plain fold reported 0.0 and "converged"; the
         // NaN-propagating maximum must reject the invalid geometry.
         assert!(s.solve().is_err(), "NaN residual reported as convergence");

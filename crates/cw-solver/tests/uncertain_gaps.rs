@@ -7,7 +7,7 @@
 //! without updating it fails to compile, which forces the gap list and
 //! `UNCERTAIN.md` to be re-checked.
 
-use cw_solver::constraints::{pose_fn, Constraint2D, GeomPair, Local};
+use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
 
 fn geom() -> GeomPair {

@@ -307,8 +307,8 @@ impl Constraint2D {
                 // across the branch cut.
                 let a = cross.atan2(dot) - *value;
                 let two_pi = 2.0 * std::f64::consts::PI;
-                out[row_offset] = (a + std::f64::consts::PI).rem_euclid(two_pi)
-                    - std::f64::consts::PI;
+                out[row_offset] =
+                    (a + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
             }
             Self::EqualRadii { geom } => {
                 let (_, _, _, r1) = pose(geom.geom1.unwrap());

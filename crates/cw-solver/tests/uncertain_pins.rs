@@ -97,10 +97,7 @@ fn pin_abort_resets_phase_and_keeps_system() {
     // The aborted solve leaves the constraint unsatisfied and its handle
     // status reflects the failure (the abort boundary resets statuses).
     assert!(!s.system().is_constraint_met());
-    assert_eq!(
-        s.system().handle(h.id).unwrap().status,
-        ConStatus::Unsolved
-    );
+    assert_eq!(s.system().handle(h.id).unwrap().status, ConStatus::Unsolved);
 }
 
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
@@ -207,7 +204,11 @@ fn pin_transcript_records_structured_calls() {
     // Call names are verified; the record shape (name + arguments) is the
     // crate convention for what VCS replay reads.
     assert!(t[0].starts_with("solve"), "{}", t[0]);
-    assert!(t.iter().any(|e| e.starts_with("explode") && e.contains('1')), "{t:?}");
+    assert!(
+        t.iter()
+            .any(|e| e.starts_with("explode") && e.contains('1')),
+        "{t:?}"
+    );
     assert_eq!(t.len(), 2);
 }
 
@@ -247,7 +248,10 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
     let mut s = two_body_solver(10.0);
     assert!(s.solve());
     assert_eq!(s.phase(), SolvePhase::CLEAN);
-    assert_eq!(s.solve_transitions(), &[SolvePhase::ENTRY, SolvePhase::CLEAN]);
+    assert_eq!(
+        s.solve_transitions(),
+        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+    );
 
     // Multi-constraint path: its own entry → entered → epilogue sequence.
     let mut m = two_body_solver(10.0);
@@ -267,7 +271,11 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
             offset: 1
         }
     );
-    assert!(m.solve_transitions().iter().all(|p| *p != SolvePhase::OFFSET));
+    assert!(
+        m.solve_transitions()
+            .iter()
+            .all(|p| *p != SolvePhase::OFFSET)
+    );
 
     // A failed single-constraint solve passes the abort boundary (1,0,0) but the
     // epilogue still ends at CLEAN.

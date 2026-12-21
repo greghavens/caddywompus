@@ -7,7 +7,7 @@
 //! ignored pins in `uncertain_pins.rs` / `uncertain_gaps.rs` cover the
 //! Fusion-unknown conventions registered in `UNCERTAIN.md`.
 
-use cw_solver::constraints::{pose_fn, Constraint2D, GeomPair, Local};
+use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
 use cw_solver::rigid::{DofMode, RigidBody};
 use cw_solver::tol::VcsMathTol;
 use cw_solver::{ConStatus, SketchConstraintSolver, SolvePhase, VcssSystem};
@@ -288,12 +288,14 @@ fn f8_transcript_records_mutations_and_arguments() {
     sys.change_value(h.id, 6.0).unwrap();
     let t = sys.transcript();
     assert!(
-        t.iter()
-            .any(|e| e.starts_with("add_constraint") && e.contains(&format!("handle={}", h.id)) && e.contains("DistPtPt")),
+        t.iter().any(|e| e.starts_with("add_constraint")
+            && e.contains(&format!("handle={}", h.id))
+            && e.contains("DistPtPt")),
         "{t:?}"
     );
     assert!(
-        t.iter().any(|e| e.starts_with("change_value") && e.contains("value=6")),
+        t.iter()
+            .any(|e| e.starts_with("change_value") && e.contains("value=6")),
         "{t:?}"
     );
 }
