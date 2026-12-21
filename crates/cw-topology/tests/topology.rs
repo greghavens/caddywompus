@@ -5,7 +5,10 @@
 mod common;
 
 use common::{line, p3, unit_z_plane};
-use cw_topology::{CoEdge, Edge, EdgeId, FaceId, Loop, Topology, traversal};
+use cw_topology::{
+    Body, BodyId, CoEdge, Edge, EdgeId, Face, FaceId, Loop, Lump, LumpId, Shell, ShellId, Topology,
+    TopologyParts, traversal,
+};
 
 /// The minimal ladder: body → lump → open shell → one face with one loop.
 fn ladder(topo: &mut Topology) -> (cw_topology::FaceId, cw_topology::LoopId) {
@@ -82,5 +85,45 @@ fn rebuild_index_picks_up_coedges_appended_through_parts_mut() {
         traversal::adjacent_faces(&topo, face0),
         vec![face1],
         "rebuild_index missed co-edges appended via parts_mut"
+    );
+}
+
+#[test]
+fn body_faces_dedups_repeated_lumps_and_shells() {
+    // Malformed parts: the body lists the same lump three times and the lump
+    // lists the same shell twice. Without deduplication the expansion would
+    // emit the shell's faces once per repetition (6x here, cubic in the
+    // nesting on adversarial input); with it, each face appears once, in
+    // first-occurrence order.
+    let body = BodyId::new(0);
+    let lump = LumpId::new(0);
+    let shell = ShellId::new(0);
+    let parts = TopologyParts {
+        bodies: vec![Body {
+            lumps: vec![lump, lump, lump],
+        }],
+        lumps: vec![Lump {
+            shells: vec![shell, shell],
+            body,
+        }],
+        shells: vec![Shell {
+            faces: vec![FaceId::new(0), FaceId::new(1), FaceId::new(2)],
+            lump,
+            closed: false,
+            void: false,
+        }],
+        faces: (0..3)
+            .map(|i| Face {
+                surface: unit_z_plane(),
+                shell,
+                loops: Vec::new(),
+            })
+            .collect(),
+        ..TopologyParts::default()
+    };
+    let topo = Topology::from_parts(parts);
+    assert_eq!(
+        topo.body_faces(body),
+        vec![FaceId::new(0), FaceId::new(1), FaceId::new(2)]
     );
 }

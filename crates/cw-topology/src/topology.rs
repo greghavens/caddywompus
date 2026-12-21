@@ -9,6 +9,8 @@
 //! file reader produces) without validating them, for a later
 //! [`validity::check`](crate::validity::check) pass.
 
+use std::collections::HashSet;
+
 use cw_geom::Curve3D;
 use cw_math::Point3;
 
@@ -399,13 +401,25 @@ impl Topology {
     }
 
     /// The faces of a body (lumps to shells to faces), in kernel order.
+    ///
+    /// Repeated lump or shell ids in malformed parts would emit the same
+    /// faces many times (cubic output on adversarial input); the first
+    /// occurrence of each is kept. Faces are emitted as stored.
     #[must_use]
     pub fn body_faces(&self, body: BodyId) -> Vec<FaceId> {
         let mut faces = Vec::new();
         if let Some(part) = self.body(body) {
+            let mut seen_lumps = HashSet::new();
+            let mut seen_shells = HashSet::new();
             for &lump in &part.lumps {
+                if !seen_lumps.insert(lump) {
+                    continue;
+                }
                 if let Some(lump) = self.lump(lump) {
                     for &shell in &lump.shells {
+                        if !seen_shells.insert(shell) {
+                            continue;
+                        }
                         if let Some(shell) = self.shell(shell) {
                             faces.extend_from_slice(&shell.faces);
                         }
