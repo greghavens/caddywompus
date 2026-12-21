@@ -582,8 +582,19 @@ pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> Str
             return candidate;
         }
     }
-    // The 8,192-counter fallback: the original builds a name from a random UUID.
-    format!("{base} ({}uuid)", taken.len())
+    // The 8,192-counter fallback: the original builds a name from a random UUID (the
+    // shape stays in CF-11). The candidate is checked against `taken` (finding 15):
+    // if it is already occupied, the number advances and the candidate regenerates —
+    // the fallback can never return an occupied name. Terminates because `taken` is
+    // finite: every occupied candidate carries a distinct number.
+    let mut number = taken.len();
+    loop {
+        let candidate = format!("{base} ({number}uuid)");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
 }
 
 #[cfg(test)]
@@ -695,6 +706,29 @@ mod tests {
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (1)");
         taken.insert("Extrude1 (1)".to_owned());
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (2)");
+    }
+
+    #[test]
+    fn the_exhausted_name_fallback_never_returns_an_occupied_name() {
+        // Finding 15: base + all 8,192 numbered candidates, plus the fallback-shaped
+        // string "{base} (8194uuid)" as the 8,194th entry — the fallback candidate
+        // computed from taken.len() is exactly that occupied string. The fallback must
+        // advance past it instead of returning it.
+        let mut taken = HashSet::new();
+        taken.insert("Extrude1".to_owned());
+        for i in 1..=8_192u32 {
+            taken.insert(format!("Extrude1 ({i})"));
+        }
+        taken.insert("Extrude1 (8194uuid)".to_owned());
+        assert_eq!(taken.len(), 8_194);
+        let name = unique_name("Extrude1", &taken);
+        assert!(
+            !taken.contains(&name),
+            "the fallback returned an occupied name"
+        );
+        // The format stays in CF-11; uniqueness is asserted independently here.
+        assert!(name.starts_with("Extrude1 ("));
+        assert!(name.ends_with("uuid)"));
     }
 
     #[test]
