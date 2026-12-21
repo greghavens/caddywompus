@@ -355,11 +355,21 @@ pub fn matmul4(a: &[f64], b: &[f64], dst: &mut [f64]) {
 /// rows, which autovectorizes; rows split across rayon workers for large `m`.
 ///
 /// # Panics
-/// When `a.len() != m * k`, `b.len() != k * n` or `dst.len() != m * n`.
+/// When `a.len() != m * k`, `b.len() != k * n` or `dst.len() != m * n`, or when a dimension
+/// product overflows `usize`. A zero-width result (`n == 0`) is valid and computes nothing.
 pub fn gemm(a: &[f64], b: &[f64], dst: &mut [f64], m: usize, n: usize, k: usize) {
-    assert_eq!(a.len(), m * k, "gemm: a length must be m * k");
-    assert_eq!(b.len(), k * n, "gemm: b length must be k * n");
-    assert_eq!(dst.len(), m * n, "gemm: dst length must be m * n");
+    // Checked products: a wrapped `m * k` could equal `a.len()` by coincidence and pass the
+    // checks below, leaving the inner loops reading cells no slice actually covers.
+    let mk = m.checked_mul(k).expect("gemm: dimensions overflow");
+    let kn = k.checked_mul(n).expect("gemm: dimensions overflow");
+    let mn = m.checked_mul(n).expect("gemm: dimensions overflow");
+    assert_eq!(a.len(), mk, "gemm: a length must be m * k");
+    assert_eq!(b.len(), kn, "gemm: b length must be k * n");
+    assert_eq!(dst.len(), mn, "gemm: dst length must be m * n");
+    if n == 0 {
+        // Zero-width result: nothing to compute, and `par_chunks_mut(0)` would panic.
+        return;
+    }
     if m < SERIAL_MAX {
         for i in 0..m {
             gemm_row(a, b, &mut dst[i * n..(i + 1) * n], i, k);

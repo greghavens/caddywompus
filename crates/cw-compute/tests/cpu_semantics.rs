@@ -549,6 +549,28 @@ fn gemm_4x4_matches_matrix4_product() {
     assert!(matrix_cells_equal(&dst, &expect.as_array(), TOL));
 }
 
+/// `gemm` with a zero-width result (`n = 0`) succeeds on the rayon path instead of panicking
+/// in `par_chunks_mut(0)`.
+#[test]
+fn gemm_zero_width_batch_succeeds() {
+    const M: usize = 5000; // above `SERIAL_MAX`, so the parallel path would run
+    const K: usize = 4;
+    let a = vec![1.0f64; M * K];
+    let b: Vec<f64> = Vec::new(); // k * n = 0
+    let mut dst: Vec<f64> = Vec::new(); // m * n = 0
+    cpu::gemm(&a, &b, &mut dst, M, 0, K);
+    assert!(dst.is_empty());
+}
+
+/// Dimension products that wrap `usize` are rejected instead of passing the length checks by
+/// coincidence.
+#[test]
+#[should_panic(expected = "gemm: dimensions overflow")]
+fn gemm_wrapping_dimensions_are_rejected() {
+    // m * k = 2^32 * 2^32 = 2^64 wraps to 0, which would match an empty `a`.
+    cpu::gemm(&[], &[], &mut [], 1 << 32, 1, 1 << 32);
+}
+
 /// `Point3` default is used by the transform tests; make sure it exists as expected.
 #[test]
 fn point3_default_is_origin() {
