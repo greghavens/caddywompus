@@ -304,6 +304,16 @@ ignored pending differential confirmation of that path.
     transverse corner contact, and in which directions, is untested. Where:
     `line_nurbs_surface` (boundary sweep). Tests:
     `corner_contact_hit_is_direction_dependent` (ignored pin).
+46. **Fine refinement cannot merge crossings across a periodic seam**: the coarse pass keys
+    crossing nodes by grid line and remaps the seam cell's far edge onto the first line, so a
+    section crossing a periodic seam traces as one loop. The fine pass keys nodes by exact
+    parameter bits, and seam-equivalent parameters differ by one period, so fine crossings on
+    the two sides of a seam stay distinct nodes. If refinement propagates into the seam cell,
+    such a section can come back as an open chain ending at the seam, and the open-chain
+    boundary check rejects it with an error instead of tracing it. Fusion's treatment of a
+    seam-crossing periodic section is untested; no pin is added because the failure mode is a
+    loud `InternalValidation` and no fixture drives fine refinement onto a seam yet. Where:
+    `trace_section` (fine-pass node keys, open-chain boundary check).
 
 ## Not yet provided
 
