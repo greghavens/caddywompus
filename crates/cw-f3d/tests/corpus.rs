@@ -321,48 +321,70 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         let blobs = sub.blobs();
         let mut proteins = 0;
         for b in &blobs {
-            let r = refs
-                .iter()
-                .find(|r| r.name == b.file_name)
-                .ok_or(format!("{} is not referenced", b.path))?;
-            let owner = design
-                .record_by_id(r.record_id.ok_or("reference outside records")?)
-                .ok_or("no owner record")?;
-            let owner_type = &design.types()[owner.type_index().unwrap() as usize].id;
             let data = sub.blob_data(b).map_err(s)?;
             match b.kind {
-                BlobKind::Body | BlobKind::BodyHistory => {
-                    let want = if b.kind == BlobKind::Body {
-                        BODY_OWNER
-                    } else {
-                        BODY_HISTORY_OWNER
-                    };
-                    if *owner_type != want {
-                        return Err(format!("{} referenced by type {owner_type}", b.path));
+                BlobKind::Physmat => {
+                    // The physical-material member is referenced by no record of any sample.
+                    if !data.starts_with(b"BMAP") {
+                        return Err(format!("{} has no BMAP magic", b.path));
                     }
-                    let name = cw_f3d::BlobName::parse(b.file_name).ok_or("bad body name")?;
-                    if name.prefix != "BREP" || name.guid != name.guid.to_ascii_lowercase() {
-                        return Err(format!("unexpected body part name {}", b.file_name));
+                    if refs.iter().any(|r| r.name == b.file_name) {
+                        return Err(format!("{} is referenced", b.path));
                     }
-                    let sab = sub.body(b).map_err(s)?;
-                    if sab.header().has_history() != (b.kind == BlobKind::BodyHistory) {
-                        return Err(format!("{}: history flag does not match", b.path));
-                    }
-                    if sab.to_vec().map_err(|e| e.to_string())? != data {
-                        return Err(format!("{}: body does not re-encode identically", b.path));
-                    }
-                    totals.bodies += 1;
                 }
-                BlobKind::Protein => {
-                    if owner.root_name() != b"ProteinAssetManager" {
-                        return Err(format!("{} not referenced by the material root", b.path));
+                BlobKind::Body | BlobKind::BodyHistory | BlobKind::Protein => {
+                    let r = refs
+                        .iter()
+                        .find(|r| r.name == b.file_name)
+                        .ok_or(format!("{} is not referenced", b.path))?;
+                    let owner = design
+                        .record_by_id(r.record_id.ok_or("reference outside records")?)
+                        .ok_or("no owner record")?;
+                    let owner_type = &design.types()[owner.type_index().unwrap() as usize].id;
+                    match b.kind {
+                        BlobKind::Body | BlobKind::BodyHistory => {
+                            let want = if b.kind == BlobKind::Body {
+                                BODY_OWNER
+                            } else {
+                                BODY_HISTORY_OWNER
+                            };
+                            if *owner_type != want {
+                                return Err(format!("{} referenced by type {owner_type}", b.path));
+                            }
+                            let name =
+                                cw_f3d::BlobName::parse(b.file_name).ok_or("bad body name")?;
+                            if name.prefix != "BREP" || name.guid != name.guid.to_ascii_lowercase()
+                            {
+                                return Err(format!("unexpected body part name {}", b.file_name));
+                            }
+                            let sab = sub.body(b).map_err(s)?;
+                            if sab.header().has_history() != (b.kind == BlobKind::BodyHistory) {
+                                return Err(format!("{}: history flag does not match", b.path));
+                            }
+                            if sab.to_vec().map_err(|e| e.to_string())? != data {
+                                return Err(format!(
+                                    "{}: body does not re-encode identically",
+                                    b.path
+                                ));
+                            }
+                            totals.bodies += 1;
+                        }
+                        BlobKind::Protein => {
+                            if owner.root_name() != b"ProteinAssetManager" {
+                                return Err(format!(
+                                    "{} not referenced by the material root",
+                                    b.path
+                                ));
+                            }
+                            let package = open_protein(data).map_err(s)?;
+                            for e in package.entries() {
+                                package.read(e).map_err(|e| e.to_string())?;
+                            }
+                            proteins += 1;
+                            totals.proteins += 1;
+                        }
+                        _ => unreachable!("kind handled by the outer match"),
                     }
-                    let package = open_protein(data).map_err(s)?;
-                    for e in package.entries() {
-                        package.read(e).map_err(|e| e.to_string())?;
-                    }
-                    proteins += 1;
-                    totals.proteins += 1;
                 }
                 BlobKind::Image | BlobKind::Other => {
                     return Err(format!("unexpected blob part {}", b.path));

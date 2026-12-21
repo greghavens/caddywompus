@@ -1,6 +1,8 @@
-//! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`) and images, each
-//! stored as its own member in a `*.BlobParts` folder of a sub-asset and referenced by file name
-//! from exactly one record of that sub-asset's `BulkStream.dat`.
+//! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`), the
+//! physical-material member (`PersistMembers.physmat`) and images, each stored as its own
+//! member in a `*.BlobParts` folder of a sub-asset. Every kind except the physical-material
+//! member is referenced by file name from exactly one record of the sub-asset's
+//! `BulkStream.dat`; no known document references the physical-material member.
 
 use cw_sab::SabFile;
 use cw_zip::ZipArchive;
@@ -27,6 +29,10 @@ pub enum BlobKind {
     BodyHistory,
     /// A material package (`.protein`), itself a ZIP archive; kept as opaque bytes.
     Protein,
+    /// The physical-material member (`PersistMembers.physmat` of [`PROTEIN_FOLDER`]): the
+    /// magic `BMAP` and the material identities and names of the sub-asset. No known
+    /// document references it by file name from a record.
+    Physmat,
     /// An image (any member of [`IMAGES_FOLDER`]).
     Image,
     /// Any other member of a `*.BlobParts` folder.
@@ -46,6 +52,7 @@ impl BlobKind {
             (BREPS_FOLDER, "smb") => Self::Body,
             (BREPS_FOLDER, "smbh") => Self::BodyHistory,
             (PROTEIN_FOLDER, "protein") => Self::Protein,
+            (PROTEIN_FOLDER, "physmat") => Self::Physmat,
             (IMAGES_FOLDER, _) => Self::Image,
             _ => Self::Other,
         })
@@ -187,6 +194,10 @@ mod tests {
         assert_eq!(
             BlobKind::classify(PROTEIN_FOLDER, "a.protein"),
             Some(BlobKind::Protein)
+        );
+        assert_eq!(
+            BlobKind::classify(PROTEIN_FOLDER, "PersistMembers.physmat"),
+            Some(BlobKind::Physmat)
         );
         assert_eq!(
             BlobKind::classify(IMAGES_FOLDER, "a.png"),

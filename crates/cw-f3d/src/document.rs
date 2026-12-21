@@ -1069,7 +1069,7 @@ fn blob_name_issue(b: &BlobPart<'_>, data: &[u8]) -> Option<String> {
     let (prefix, lower_case) = match b.kind {
         BlobKind::Body | BlobKind::BodyHistory => (BODY_PREFIX, true),
         BlobKind::Protein => (PROTEIN_PREFIX, false),
-        BlobKind::Image | BlobKind::Other => return None,
+        BlobKind::Physmat | BlobKind::Image | BlobKind::Other => return None,
     };
     let name = BlobName::parse(b.file_name);
     if !name.is_some_and(|n| {
@@ -1352,7 +1352,9 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         let names: HashSet<&str> = blobs.iter().map(|b| b.file_name).collect();
         for b in &blobs {
             let n = references.get(b.file_name).copied().unwrap_or(0);
-            if n != 1 {
+            // The physical-material member is referenced by no known document, so the
+            // reference rule does not apply to it.
+            if b.kind != BlobKind::Physmat && n != 1 {
                 report(
                     DocumentRule::BlobReferences,
                     b.path,
