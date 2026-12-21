@@ -127,40 +127,136 @@ impl NurbsSurface {
 
     /// One projection pass with `mu × mv` samples per knot-span patch. Returns
     /// `(distance², u, v)`.
-    fn projection_pass(&self, q: [f64; 3], mu: usize, mv: usize) -> (f64, f64, f64) {
+    /// Fast path for points on the surface: starts Newton at the Greville abscissae of the
+    /// nearest control point and returns the result when it lands on the surface.
+    fn greville_guess(&self, q: [f64; 3], mu: usize, mv: usize, hit: f64) -> Option<Point2> {
         let (pu, pv) = (self.degree_u(), self.degree_v());
+        let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
+        let (ku, kv) = (self.knots_u(), self.knots_v());
+        let mut nearest = (f64::INFINITY, 0);
+        for (k, p) in self.control_points().iter().enumerate() {
+            let d2 = (p.x - q[0]).powi(2) + (p.y - q[1]).powi(2) + (p.z - q[2]).powi(2);
+            if d2 < nearest.0 {
+                nearest = (d2, k);
+            }
+        }
+        let (i, j) = (nearest.1 / cv, nearest.1 % cv);
+        let u =
+            NurbsSurface::u_range(self).clamp(ku[i + 1..=i + pu].iter().sum::<f64>() / pu as f64);
+        let v =
+            NurbsSurface::v_range(self).clamp(kv[j + 1..=j + pv].iter().sum::<f64>() / pv as f64);
+        let si = crate::basis::find_span(pu, ku, cu, u);
+        let sj = crate::basis::find_span(pv, kv, cv, v);
+        let cell = (
+            (ku[si + 1] - ku[si]) / mu as f64,
+            (kv[sj + 1] - kv[sj]) / mv as f64,
+        );
+        let (ru, rv, d2) = self.refine_projection(q, u, v, si, sj, cell);
+        (d2 <= hit).then(|| Point2::new(ru, rv))
+    }
+
+    /// Squared distance from `q` to the bounding box of the control points of patch
+    /// `(si, sj)`: a lower bound of the distance to the patch (convex hull property), and the
+    /// squared distance to the nearest of those control points (used to pick a first patch).
+    fn patch_bound(&self, si: usize, sj: usize, q: [f64; 3]) -> (f64, f64) {
+        let (pu, pv) = (self.degree_u(), self.degree_v());
+        let cv = self.control_point_count_v();
+        let pts = self.control_points();
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut near = f64::INFINITY;
+        for i in si - pu..=si {
+            for p in &pts[i * cv + sj - pv..=i * cv + sj] {
+                let c = [p.x, p.y, p.z];
+                near = near.min((0..3).map(|k| (c[k] - q[k]).powi(2)).sum());
+                for k in 0..3 {
+                    lo[k] = lo[k].min(c[k]);
+                    hi[k] = hi[k].max(c[k]);
+                }
+            }
+        }
+        let bound = (0..3)
+            .map(|k| {
+                let d = (lo[k] - q[k]).max(q[k] - hi[k]).max(0.0);
+                d * d
+            })
+            .sum();
+        (bound, near)
+    }
+
+    /// Samples one patch on an `mu × mv` grid into `best`; returns the smallest sample
+    /// distance².
+    #[allow(clippy::too_many_arguments)]
+    fn sample_patch(
+        &self,
+        q: [f64; 3],
+        si: usize,
+        sj: usize,
+        mu: usize,
+        mv: usize,
+        best: &mut Candidates<(f64, f64, usize, usize), PROJECTION_CANDIDATES>,
+    ) -> f64 {
+        let (ku, kv) = (self.knots_u(), self.knots_v());
+        let (ua, ub) = (ku[si], ku[si + 1]);
+        let (va, vb) = (kv[sj], kv[sj + 1]);
+        let (ru, rv) = (1.5 * (ub - ua) / mu as f64, 1.5 * (vb - va) / mv as f64);
+        let mut min = f64::INFINITY;
+        for i in 0..=mu {
+            let u = if i == mu {
+                ub
+            } else {
+                ua + (ub - ua) * (i as f64 / mu as f64)
+            };
+            for j in 0..=mv {
+                let v = if j == mv {
+                    vb
+                } else {
+                    va + (vb - va) * (j as f64 / mv as f64)
+                };
+                let d2 = self.dist2(si, sj, u, v, q);
+                min = min.min(d2);
+                best.offer(d2, (u, v, si, sj), |&(ou, ov, oi, oj)| {
+                    oi == si && oj == sj && (ou - u).abs() <= ru && (ov - v).abs() <= rv
+                });
+            }
+        }
+        min
+    }
+
+    /// One projection pass with `mu × mv` samples per knot-span patch. Patches whose control
+    /// points lie farther than `bound` (a distance² already achieved) or than the best sample
+    /// so far are skipped. Returns `(distance², u, v)`.
+    fn projection_pass(&self, q: [f64; 3], mu: usize, mv: usize, bound: f64) -> (f64, f64, f64) {
+        let (pu, pv) = (self.degree_u(), self.degree_v());
+        let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
         let (ku, kv) = (self.knots_u(), self.knots_v());
         let mut best: Candidates<(f64, f64, usize, usize), PROJECTION_CANDIDATES> =
             Candidates::new((0.0, 0.0, 0, 0));
-        for si in pu..self.control_point_count_u() {
-            let (ua, ub) = (ku[si], ku[si + 1]);
-            if ua >= ub {
-                continue;
-            }
-            for i in 0..=mu {
-                let u = if i == mu {
-                    ub
-                } else {
-                    ua + (ub - ua) * (i as f64 / mu as f64)
-                };
-                for sj in pv..self.control_point_count_v() {
-                    let (va, vb) = (kv[sj], kv[sj + 1]);
-                    if va >= vb {
-                        continue;
-                    }
-                    for j in 0..=mv {
-                        let v = if j == mv {
-                            vb
-                        } else {
-                            va + (vb - va) * (j as f64 / mv as f64)
-                        };
-                        let d2 = self.dist2(si, sj, u, v, q);
-                        let (ru, rv) = (1.5 * (ub - ua) / mu as f64, 1.5 * (vb - va) / mv as f64);
-                        best.offer(d2, (u, v, si, sj), |&(ou, ov, oi, oj)| {
-                            oi == si && oj == sj && (ou - u).abs() <= ru && (ov - v).abs() <= rv
-                        });
+        // Start with the patch whose control points come closest, so pruning bites early.
+        let mut first = ((f64::INFINITY, f64::INFINITY), pu, pv);
+        for si in pu..cu {
+            for sj in pv..cv {
+                if ku[si] < ku[si + 1] && kv[sj] < kv[sj + 1] {
+                    let lb = self.patch_bound(si, sj, q);
+                    if lb.0 < first.0.0 || (lb.0 == first.0.0 && lb.1 < first.0.1) {
+                        first = (lb, si, sj);
                     }
                 }
+            }
+        }
+        let mut limit = bound.min(self.sample_patch(q, first.1, first.2, mu, mv, &mut best));
+        for si in pu..cu {
+            if ku[si] >= ku[si + 1] {
+                continue;
+            }
+            for sj in pv..cv {
+                if kv[sj] >= kv[sj + 1] || (si, sj) == (first.1, first.2) {
+                    continue;
+                }
+                if self.patch_bound(si, sj, q).0 > limit {
+                    continue;
+                }
+                limit = limit.min(self.sample_patch(q, si, sj, mu, mv, &mut best));
             }
         }
         let mut result = (f64::INFINITY, ku[pu], kv[pv]);
@@ -193,7 +289,10 @@ impl NurbsSurface {
             samples_per_span(self.degree_u()),
             samples_per_span(self.degree_v()),
         );
-        let mut best = self.projection_pass(q, mu, mv);
+        if let Some(uv) = self.greville_guess(q, mu, mv, hit) {
+            return uv;
+        }
+        let mut best = self.projection_pass(q, mu, mv, f64::INFINITY);
         let patches = (self.control_point_count_u() - self.degree_u())
             * (self.control_point_count_v() - self.degree_v());
         for _ in 0..PROJECTION_MAX_LEVELS {
@@ -202,7 +301,7 @@ impl NurbsSurface {
             }
             mu *= 2;
             mv *= 2;
-            let next = self.projection_pass(q, mu, mv);
+            let next = self.projection_pass(q, mu, mv, best.0);
             if next.0 < best.0 {
                 best = next;
             }

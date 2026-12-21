@@ -122,19 +122,63 @@ impl<P: ControlPoint> NurbsCurve<P> {
         (t, d2)
     }
 
-    /// One projection pass with `m` samples per knot span: the best samples are refined by
-    /// Newton iteration. Returns `(distance², t)`.
-    fn projection_pass(&self, q: [f64; 3], m: usize) -> (f64, f64) {
+    /// Fast path for points on the curve: starts Newton at the Greville abscissa of the
+    /// nearest control point and returns the result when it lands on the curve.
+    fn greville_guess(&self, q: [f64; 3], m: usize, hit: f64) -> Option<f64> {
         let p = self.degree();
         let n = self.control_point_count();
         let knots = self.knots();
-        let mut best: Candidates<(f64, usize), PROJECTION_CANDIDATES> = Candidates::new((0.0, 0));
-        for s in p..n {
-            let (a, b) = (knots[s], knots[s + 1]);
-            if a >= b {
-                continue;
+        let mut nearest = (f64::INFINITY, 0);
+        for (i, pt) in self.control_points().iter().enumerate() {
+            let c = pt.xyz();
+            let d2: f64 = (0..3).map(|k| (c[k] - q[k]).powi(2)).sum();
+            if d2 < nearest.0 {
+                nearest = (d2, i);
             }
+        }
+        let i = nearest.1;
+        let r = self.parameter_range();
+        let g = r.clamp(knots[i + 1..=i + p].iter().sum::<f64>() / p as f64);
+        let span = crate::basis::find_span(p, knots, n, g);
+        let cell = (knots[span + 1] - knots[span]) / m as f64;
+        let (t, d2) = self.refine_projection(q, g, span, cell);
+        (d2 <= hit).then_some(t)
+    }
+
+    /// One projection pass with `m` samples per knot span: the best samples are refined by
+    /// Newton iteration. Returns `(distance², t)`.
+    fn projection_pass(&self, q: [f64; 3], m: usize, bound: f64) -> (f64, f64) {
+        let p = self.degree();
+        let n = self.control_point_count();
+        let knots = self.knots();
+        let pts = self.control_points();
+        let mut best: Candidates<(f64, usize), PROJECTION_CANDIDATES> = Candidates::new((0.0, 0));
+        // Lower bound of the distance² to span `s`: the box of its control points.
+        // Also returns the distance² to the nearest of those points (to pick a first span).
+        let span_bound = |s: usize| -> (f64, f64) {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            let mut near = f64::INFINITY;
+            for pt in &pts[s - p..=s] {
+                let c = pt.xyz();
+                near = near.min((0..3).map(|k| (c[k] - q[k]).powi(2)).sum());
+                for k in 0..3 {
+                    lo[k] = lo[k].min(c[k]);
+                    hi[k] = hi[k].max(c[k]);
+                }
+            }
+            let bound = (0..3)
+                .map(|k| {
+                    let d = (lo[k] - q[k]).max(q[k] - hi[k]).max(0.0);
+                    d * d
+                })
+                .sum();
+            (bound, near)
+        };
+        let sample_span = |s: usize, best: &mut Candidates<(f64, usize), PROJECTION_CANDIDATES>| {
+            let (a, b) = (knots[s], knots[s + 1]);
             let reach = 1.5 * (b - a) / m as f64;
+            let mut min = f64::INFINITY;
             for i in 0..=m {
                 let t = if i == m {
                     b
@@ -142,8 +186,27 @@ impl<P: ControlPoint> NurbsCurve<P> {
                     a + (b - a) * (i as f64 / m as f64)
                 };
                 let d2 = self.dist2(s, t, q);
+                min = min.min(d2);
                 best.offer(d2, (t, s), |&(o, os)| os == s && (o - t).abs() <= reach);
             }
+            min
+        };
+        // Start with the span whose control points come closest, so pruning bites early.
+        let mut first = ((f64::INFINITY, f64::INFINITY), p);
+        for s in p..n {
+            if knots[s] < knots[s + 1] {
+                let lb = span_bound(s);
+                if lb.0 < first.0.0 || (lb.0 == first.0.0 && lb.1 < first.0.1) {
+                    first = (lb, s);
+                }
+            }
+        }
+        let mut limit = bound.min(sample_span(first.1, &mut best));
+        for s in p..n {
+            if knots[s] >= knots[s + 1] || s == first.1 || span_bound(s).0 > limit {
+                continue;
+            }
+            limit = limit.min(sample_span(s, &mut best));
         }
         let mut result = (f64::INFINITY, knots[p]);
         for &(_, (t, span)) in best.as_slice() {
@@ -168,14 +231,17 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
         let hit = (PROJECTION_HIT_TOLERANCE * (1.0 + qn)).powi(2);
         let mut m = samples_per_span(self.degree());
-        let mut best = self.projection_pass(q, m);
+        if let Some(t) = self.greville_guess(q, m, hit) {
+            return t;
+        }
+        let mut best = self.projection_pass(q, m, f64::INFINITY);
         let spans = self.control_point_count() - self.degree();
         for _ in 0..PROJECTION_MAX_LEVELS {
             if best.0 <= hit || (2 * m + 1) * spans > PROJECTION_SAMPLE_BUDGET {
                 break;
             }
             m *= 2;
-            let next = self.projection_pass(q, m);
+            let next = self.projection_pass(q, m, best.0);
             if next.0 < best.0 {
                 best = next;
             }
