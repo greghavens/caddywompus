@@ -317,8 +317,20 @@ fn bare_number_with_a_compound_expected_unit() {
 #[test]
 fn parentheses_do_not_change_a_compound_temperature() {
     // Whatever the offset rule is, writing the literal in parentheses must not change it.
-    close(ev("(10 C) / s", "C/s").unwrap(), ev("10 C / s", "C/s").unwrap());
-    close(ev("((10 C)) / s", "C/s").unwrap(), ev("10 C / s", "C/s").unwrap());
-    close(ev("(-10 C) / s", "C/s").unwrap(), ev("-10 C / s", "C/s").unwrap());
-    close(ev("1 / s * (10 C)", "C/s").unwrap(), ev("1 / s * 10 C", "C/s").unwrap());
+    close(
+        ev("(10 C) / s", "C/s").unwrap(),
+        ev("10 C / s", "C/s").unwrap(),
+    );
+    close(
+        ev("((10 C)) / s", "C/s").unwrap(),
+        ev("10 C / s", "C/s").unwrap(),
+    );
+    close(
+        ev("(-10 C) / s", "C/s").unwrap(),
+        ev("-10 C / s", "C/s").unwrap(),
+    );
+    close(
+        ev("1 / s * (10 C)", "C/s").unwrap(),
+        ev("1 / s * 10 C", "C/s").unwrap(),
+    );
 }
