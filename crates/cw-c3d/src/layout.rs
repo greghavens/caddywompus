@@ -2,16 +2,19 @@
 //! commit records.
 //!
 //! Every decode is bounds-checked against the whole file image: offsets and lengths inside a
-//! commit record are hints, the bytes actually present are the bound (design §8). All integers
-//! are little-endian.
+//! commit record are hints, the bytes actually present are the bound. All integers are
+//! little-endian. Every commit record starts with [`crate::COMMIT_MAGIC`] and is closed by a
+//! BLAKE3 hash of its own bytes, which makes records independently discoverable: a reader
+//! whose header hint is torn can scan the arena for the last commit whose hash verifies
+//! (see [`open_chain`]).
 
 use std::collections::{BTreeMap, HashSet};
 
 use crate::error::{Error, Result};
 use crate::{
-    ARENA_START, COMMIT_FLAG_COMPACTED, COMMIT_FLAG_RESTORED, FLAG_STORED, FORMAT_VERSION,
-    HEADER_SIZE, MAGIC, MAX_BLOB_REFS, MAX_COMMIT_DEPTH, MAX_MESSAGE_LEN, MAX_REFS_PER_SECTION,
-    MAX_SECTION_ID_LEN, MAX_SECTIONS,
+    ARENA_START, COMMIT_FLAG_COMPACTED, COMMIT_FLAG_RESTORED, COMMIT_MAGIC, FLAG_STORED,
+    FORMAT_VERSION, HEADER_SIZE, MAGIC, MAX_BLOB_REFS, MAX_COMMIT_DEPTH, MAX_MESSAGE_LEN,
+    MAX_REFS_PER_SECTION, MAX_SECTION_ID_LEN, MAX_SECTIONS, MAX_TOOL_LEN,
 };
 
 /// The fixed 256-byte header.
@@ -35,7 +38,7 @@ pub struct Header {
 
 /// One chunk's reference in a commit record: content hash plus where and how the compressed
 /// bytes live in the arena.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChunkRef {
     /// BLAKE3 hash of the uncompressed content (the dedup key and the integrity check).
     pub hash: [u8; 32],
@@ -141,8 +144,35 @@ fn utf8(s: &[u8], what: &'static str) -> Result<String> {
     String::from_utf8(s.to_vec()).map_err(|_| Error::Corrupt(what))
 }
 
-/// Decode and check the fixed header at the start of `data`.
+/// Decode and check the fixed header at the start of `data`, including the range of the
+/// latest-commit hint.
+///
+/// # Errors
+///
+/// [`Error::InvalidMagic`], [`Error::UnsupportedVersion`], [`Error::BadHeader`],
+/// [`Error::BadFlags`] or [`Error::Truncated`] for a structurally wrong header;
+/// [`Error::OffsetOutOfRange`] when the hint points past the end of `data`. A caller that
+/// wants to recover from a torn hint uses [`parse_header_core`] plus [`open_chain`].
 pub fn parse_header(data: &[u8]) -> Result<Header> {
+    let header = parse_header_core(data)?;
+    if header.latest_commit != 0 && header.latest_commit >= data.len() as u64 {
+        return Err(Error::OffsetOutOfRange {
+            what: "latest-commit offset",
+            offset: header.latest_commit,
+            span: 1,
+            file_len: data.len() as u64,
+        });
+    }
+    Ok(header)
+}
+
+/// Decode and check the fixed header, leaving the hint's range to the caller: the hint may
+/// be torn, and [`open_chain`] recovers the head from the arena scan instead.
+///
+/// # Errors
+///
+/// As [`parse_header`], minus the hint range check.
+pub(crate) fn parse_header_core(data: &[u8]) -> Result<Header> {
     if data.len() < HEADER_SIZE {
         return Err(Error::Truncated("header"));
     }
@@ -173,18 +203,8 @@ pub fn parse_header(data: &[u8]) -> Result<Header> {
             flags: u64::from(flags),
         });
     }
-    if latest_commit != 0 {
-        if latest_commit < ARENA_START {
-            return Err(Error::BadHeader("latest-commit offset before the arena"));
-        }
-        if latest_commit >= data.len() as u64 {
-            return Err(Error::OffsetOutOfRange {
-                what: "latest-commit offset",
-                offset: latest_commit,
-                span: 1,
-                file_len: data.len() as u64,
-            });
-        }
+    if latest_commit != 0 && latest_commit < ARENA_START {
+        return Err(Error::BadHeader("latest-commit offset before the arena"));
     }
     Ok(Header {
         format_version,
@@ -275,11 +295,23 @@ fn read_chunk_ref(r: &mut Reader<'_>, file_len: u64) -> Result<ChunkRef> {
     })
 }
 
+/// The error marker for "the arena holds no commit record": callers distinguish a fresh
+/// file from a damaged one by this exact message.
+pub(crate) const NO_COMMITS: &str = "no commit record found";
+
 /// Decode and hash-verify the commit record at `offset`. Returns the record and the offset
 /// just past it.
+///
+/// # Errors
+///
+/// [`Error::Truncated`] if the record does not fit, [`Error::BadHash`] if the trailing hash
+/// does not verify, [`Error::Corrupt`] for a missing record magic or a zero save counter,
+/// [`Error::BadHeader`]/[`Error::BadFlags`] for unknown flags, [`Error::TooMany`] for counts
+/// past their bounds or past what the remaining bytes can hold, [`Error::OffsetOutOfRange`]
+/// for a record inside the header or chunk references outside the file image.
 pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
     let file_len = data.len() as u64;
-    if offset >= file_len {
+    if offset < ARENA_START || offset >= file_len {
         return Err(Error::OffsetOutOfRange {
             what: "commit record",
             offset,
@@ -288,8 +320,14 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
         });
     }
     let mut r = Reader::at(data, offset as usize);
+    if r.bytes(COMMIT_MAGIC.len(), "commit magic")? != COMMIT_MAGIC {
+        return Err(Error::Corrupt("commit record magic"));
+    }
     let parent = r.u64("parent offset")?;
     let seq = r.u64("save counter")?;
+    if seq == 0 {
+        return Err(Error::Corrupt("commit save counter is zero"));
+    }
     let wall_ms = r.u64("wall time")?;
     let tool_len = usize::from(r.u8("tool stamp length")?);
     let tool = utf8(r.bytes(tool_len, "tool stamp")?, "tool stamp is not UTF-8")?;
@@ -312,12 +350,23 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
             flags: u64::from(flags),
         });
     }
+    // Every count is bounded twice: by the format's absolute bound and by what the bytes
+    // still in the record can hold, so a forged count never reserves a vector larger than
+    // the record itself can justify (each entry costs at least its fixed prefix).
+    let room = |pos: usize, entry_min: u64| (file_len - pos as u64) / entry_min;
     let section_count = r.u32("section count")?;
     if section_count > MAX_SECTIONS {
         return Err(Error::TooMany {
             what: "sections",
             found: u64::from(section_count),
             max: u64::from(MAX_SECTIONS),
+        });
+    }
+    if u64::from(section_count) > room(r.pos, 6) {
+        return Err(Error::TooMany {
+            what: "sections",
+            found: u64::from(section_count),
+            max: room(r.pos, 6),
         });
     }
     let mut sections = BTreeMap::new();
@@ -342,6 +391,13 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
                 max: u64::from(MAX_REFS_PER_SECTION),
             });
         }
+        if u64::from(ref_count) > room(r.pos, 57) {
+            return Err(Error::TooMany {
+                what: "chunk references",
+                found: u64::from(ref_count),
+                max: room(r.pos, 57),
+            });
+        }
         let mut refs = Vec::with_capacity(ref_count.min(4096) as usize);
         for _ in 0..ref_count {
             refs.push(read_chunk_ref(&mut r, file_len)?);
@@ -354,6 +410,13 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
             what: "blob references",
             found: u64::from(blob_ref_count),
             max: u64::from(MAX_BLOB_REFS),
+        });
+    }
+    if u64::from(blob_ref_count) > room(r.pos, 2) {
+        return Err(Error::TooMany {
+            what: "blob references",
+            found: u64::from(blob_ref_count),
+            max: room(r.pos, 2),
         });
     }
     let mut blob_refs = Vec::with_capacity(blob_ref_count.min(4096) as usize);
@@ -397,28 +460,80 @@ pub fn parse_commit(data: &[u8], offset: u64) -> Result<(Commit, u64)> {
     ))
 }
 
-/// Encode a commit record, closing it with the BLAKE3 hash of its own bytes.
+/// Encode a commit record: magic, body, then the BLAKE3 hash of everything before it.
+/// Returns the record and its digest, so a writer never hashes the record twice.
 ///
-/// Length prefixes that cannot hold a field are truncated consistently with their bytes, so a
-/// misconfigured caller still produces a well-aligned (if lossy) record; this crate's writer
-/// keeps every field within the format's bounds.
-pub fn encode_commit(commit: &Commit) -> Vec<u8> {
+/// The record is validated against the same limits the reader enforces (section, reference
+/// and blob-reference counts, name lengths, flags and a non-zero save counter), so the
+/// writer cannot produce a record its own reader would reject.
+///
+/// # Errors
+///
+/// [`Error::BadName`] for an over-long tool stamp, message, section id or blob id;
+/// [`Error::TooMany`] for counts past [`crate::MAX_SECTIONS`], [`crate::MAX_REFS_PER_SECTION`]
+/// or [`crate::MAX_BLOB_REFS`]; [`Error::BadFlags`] for unknown commit flags;
+/// [`Error::Corrupt`] for a zero save counter.
+pub fn encode_commit(commit: &Commit) -> Result<(Vec<u8>, [u8; 32])> {
+    if commit.seq == 0 {
+        return Err(Error::Corrupt("commit save counter is zero"));
+    }
+    if commit.tool.len() > MAX_TOOL_LEN {
+        return Err(Error::BadName("tool stamp too long"));
+    }
+    if commit.message.len() > MAX_MESSAGE_LEN {
+        return Err(Error::BadName("save message too long"));
+    }
+    if commit.flags & !(COMMIT_FLAG_COMPACTED | COMMIT_FLAG_RESTORED) != 0 {
+        return Err(Error::BadFlags {
+            what: "commit",
+            flags: u64::from(commit.flags),
+        });
+    }
+    if commit.sections.len() > MAX_SECTIONS as usize {
+        return Err(Error::TooMany {
+            what: "sections",
+            found: commit.sections.len() as u64,
+            max: u64::from(MAX_SECTIONS),
+        });
+    }
+    for (id, section) in &commit.sections {
+        if id.len() > MAX_SECTION_ID_LEN {
+            return Err(Error::BadName("section id too long"));
+        }
+        if section.refs.len() > MAX_REFS_PER_SECTION as usize {
+            return Err(Error::TooMany {
+                what: "chunk references",
+                found: section.refs.len() as u64,
+                max: u64::from(MAX_REFS_PER_SECTION),
+            });
+        }
+    }
+    if commit.blob_refs.len() > MAX_BLOB_REFS as usize {
+        return Err(Error::TooMany {
+            what: "blob references",
+            found: commit.blob_refs.len() as u64,
+            max: u64::from(MAX_BLOB_REFS),
+        });
+    }
+    for id in &commit.blob_refs {
+        if id.len() > MAX_SECTION_ID_LEN {
+            return Err(Error::BadName("blob reference id too long"));
+        }
+    }
     let mut out = Vec::new();
+    out.extend_from_slice(&COMMIT_MAGIC);
     out.extend_from_slice(&commit.parent.to_le_bytes());
     out.extend_from_slice(&commit.seq.to_le_bytes());
     out.extend_from_slice(&commit.wall_ms.to_le_bytes());
-    let tool_len = commit.tool.len().min(u8::MAX as usize);
-    out.push(tool_len as u8);
-    out.extend_from_slice(&commit.tool.as_bytes()[..tool_len]);
-    let msg_len = commit.message.len().min(u32::MAX as usize);
-    out.extend_from_slice(&(msg_len as u32).to_le_bytes());
-    out.extend_from_slice(&commit.message.as_bytes()[..msg_len]);
+    out.push(commit.tool.len() as u8);
+    out.extend_from_slice(commit.tool.as_bytes());
+    out.extend_from_slice(&(commit.message.len() as u32).to_le_bytes());
+    out.extend_from_slice(commit.message.as_bytes());
     out.extend_from_slice(&commit.flags.to_le_bytes());
     out.extend_from_slice(&(commit.sections.len() as u32).to_le_bytes());
     for (id, section) in &commit.sections {
-        let id_len = id.len().min(u16::MAX as usize);
-        out.extend_from_slice(&(id_len as u16).to_le_bytes());
-        out.extend_from_slice(&id.as_bytes()[..id_len]);
+        out.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        out.extend_from_slice(id.as_bytes());
         out.extend_from_slice(&(section.refs.len() as u32).to_le_bytes());
         for r in &section.refs {
             write_chunk_ref(&mut out, r);
@@ -426,19 +541,29 @@ pub fn encode_commit(commit: &Commit) -> Vec<u8> {
     }
     out.extend_from_slice(&(commit.blob_refs.len() as u32).to_le_bytes());
     for id in &commit.blob_refs {
-        let id_len = id.len().min(u16::MAX as usize);
-        out.extend_from_slice(&(id_len as u16).to_le_bytes());
-        out.extend_from_slice(&id.as_bytes()[..id_len]);
+        out.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        out.extend_from_slice(id.as_bytes());
     }
-    out.extend_from_slice(blake3::hash(&out).as_bytes());
-    out
+    let digest = *blake3::hash(&out).as_bytes();
+    out.extend_from_slice(&digest);
+    Ok((out, digest))
 }
 
-/// Walk the parent chain from `head` toward the root; returns record offsets, oldest first.
+/// Walk the parent chain from `head` toward the root, decoding each record exactly once.
+/// Returns the commits oldest first, with ordinals assigned.
 ///
-/// Catches cycles and chains longer than [`crate::MAX_COMMIT_DEPTH`].
-pub fn chain_offsets(data: &[u8], head: u64) -> Result<Vec<u64>> {
-    let mut offsets = Vec::new();
+/// Catches cycles and chains longer than [`crate::MAX_COMMIT_DEPTH`], and validates the
+/// append-order invariants a torn or forged file can violate: a parent must start inside the
+/// arena and end before its child begins; the save counter must strictly increase from the
+/// root to the head; and every chunk reference must end before the record that owns it
+/// (chunks never live inside commit metadata).
+///
+/// # Errors
+///
+/// [`Error::Corrupt`] for a cycle or a non-monotonic save counter, [`Error::TooMany`] past
+/// [`crate::MAX_COMMIT_DEPTH`], plus the errors of [`parse_commit`].
+pub fn chain(data: &[u8], head: u64) -> Result<Vec<Commit>> {
+    let mut commits = Vec::new();
     let mut seen = HashSet::new();
     let mut cur = head;
     loop {
@@ -446,19 +571,105 @@ pub fn chain_offsets(data: &[u8], head: u64) -> Result<Vec<u64>> {
             return Err(Error::Corrupt("commit chain cycle"));
         }
         let (commit, _) = parse_commit(data, cur)?;
-        offsets.push(cur);
-        if offsets.len() > MAX_COMMIT_DEPTH {
+        let next_parent = commit.parent;
+        commits.push(commit);
+        if commits.len() > MAX_COMMIT_DEPTH {
             return Err(Error::TooMany {
                 what: "commit depth",
-                found: offsets.len() as u64,
+                found: commits.len() as u64,
                 max: MAX_COMMIT_DEPTH as u64,
             });
         }
-        if commit.parent == 0 {
+        if next_parent == 0 {
             break;
         }
-        cur = commit.parent;
+        cur = next_parent;
     }
-    offsets.reverse();
-    Ok(offsets)
+    commits.reverse();
+    for (i, commit) in commits.iter().enumerate() {
+        for section in commit.sections.values() {
+            for r in &section.refs {
+                if r.offset
+                    .checked_add(r.comp_len)
+                    .is_none_or(|end| end > commit.offset)
+                {
+                    return Err(Error::OffsetOutOfRange {
+                        what: "chunk beyond the commit's arena extent",
+                        offset: r.offset,
+                        span: r.comp_len,
+                        file_len: commit.offset,
+                    });
+                }
+            }
+        }
+        if let Some(prev) = i.checked_sub(1).map(|j| &commits[j]) {
+            if prev.end > commit.offset {
+                return Err(Error::BadHeader("commit parent extends past its child"));
+            }
+            if prev.seq >= commit.seq {
+                return Err(Error::Corrupt("commit save counter is not monotonic"));
+            }
+        }
+    }
+    for (i, commit) in commits.iter_mut().enumerate() {
+        commit.ordinal = i + 1;
+    }
+    Ok(commits)
+}
+
+/// Walk the parent chain from `head` toward the root; returns record offsets, oldest first.
+///
+/// # Errors
+///
+/// As [`chain`].
+pub fn chain_offsets(data: &[u8], head: u64) -> Result<Vec<u64>> {
+    Ok(chain(data, head)?.into_iter().map(|c| c.offset).collect())
+}
+
+/// Resolve the file's head commit, recovering a torn or stale hint.
+///
+/// The hint is tried first: when it points at a record whose whole chain verifies, it is
+/// the head and the scan is skipped. Otherwise the arena is scanned for
+/// [`crate::COMMIT_MAGIC`]-framed records; the newest candidate whose whole chain verifies
+/// (hash, bounds, append order) wins. Returns the head's offset and the full chain,
+/// oldest first.
+///
+/// # Errors
+///
+/// The error of the hint's chain walk when the scan finds nothing better (a corrupt record
+/// surfaces as its hash error); [`Error::BadHeader`] when no commit record exists.
+pub fn open_chain(data: &[u8], hint: u64) -> Result<(u64, Vec<Commit>)> {
+    let mut hint_err = None;
+    if hint != 0 {
+        match chain(data, hint) {
+            Ok(commits) => return Ok((hint, commits)),
+            Err(e) => hint_err = Some(e),
+        }
+    }
+    let mut verified = Vec::new();
+    let mut pos = ARENA_START as usize;
+    while pos < data.len() {
+        let Some(rel) = data[pos..]
+            .windows(COMMIT_MAGIC.len())
+            .position(|w| w == COMMIT_MAGIC)
+        else {
+            break;
+        };
+        pos += rel;
+        if parse_commit(data, pos as u64).is_ok() {
+            verified.push(pos as u64);
+        }
+        pos += COMMIT_MAGIC.len();
+    }
+    verified.sort_unstable();
+    let mut last_err = None;
+    for off in verified.into_iter().rev() {
+        match chain(data, off) {
+            Ok(commits) => return Ok((off, commits)),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err
+        .or(hint_err)
+        .unwrap_or(Error::BadHeader(NO_COMMITS)))
 }
