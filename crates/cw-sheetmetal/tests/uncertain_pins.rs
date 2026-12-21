@@ -587,3 +587,205 @@ fn lofted_facet_parameter_modeling() {
         feature.set_facet_control_by_facet_number(Some(ValueInput::Expression("2 * 4".to_owned())));
     assert!(feature.facet_control_parameter().is_none());
 }
+
+/// SM-28: the Undefined-type add rejection literal is unverified (the modeled candidate
+/// sits in the HemFeature string region) and the hem naming convention is flange
+/// analogy — no hem-name measurement exists.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hem_undefined_type_literal_and_naming() {
+    use cw_sheetmetal::enums::BendPositionTypes;
+    use cw_sheetmetal::hem::{HemFeatureInput, HemFeatures};
+
+    // Undefined type → add fails with the modeled literal (code 3).
+    let mut features = HemFeatures::new();
+    let err = features
+        .add(features.create_hem_feature_input())
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Unsupported Hem Feature Definition Type");
+
+    // Naming by flange analogy: first plain, nth "Hem{n}" (unmeasured).
+    let mut input = HemFeatureInput::new();
+    assert!(
+        input
+            .set_flat_hem(
+                Some(EdgeId::new(7)),
+                Some(ValueInput::Real(2.0)),
+                false,
+                BendPositionTypes::StartEdge
+            )
+            .unwrap()
+    );
+    let first = features.add(input).unwrap();
+    assert_eq!(first.name(), "Hem");
+    let mut second = HemFeatureInput::new();
+    assert!(
+        second
+            .set_flat_hem(
+                Some(EdgeId::new(7)),
+                Some(ValueInput::Real(2.0)),
+                false,
+                BendPositionTypes::StartEdge
+            )
+            .unwrap()
+    );
+    let second = features.add(second).unwrap();
+    assert_eq!(second.name(), "Hem2");
+}
+
+/// SM-29: the null-value literals on the `set*Hem` path are modeled with the add-path
+/// "Invalid … distance" family; only the flat bend-position and rolled radius setter
+/// literals were verified, and "Invalid edge." has ambiguous attribution.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hem_null_value_literal_attribution() {
+    use cw_sheetmetal::enums::BendPositionTypes;
+    use cw_sheetmetal::hem::HemFeatureInput;
+
+    let mut input = HemFeatureInput::new();
+    // Flat null length → the modeled "Invalid … distance" family.
+    let err = input
+        .set_flat_hem(
+            Some(EdgeId::new(7)),
+            None,
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid length distance");
+
+    // Rolled null radius: the verified setter literal is "Invalid radius argument"
+    // (180b05268); the model uses the distance family instead.
+    let err = input
+        .set_rolled_hem(
+            Some(EdgeId::new(7)),
+            None,
+            Some(ValueInput::Real(1.0)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid radius distance");
+
+    // The verified flat bend-position literal (180b05170).
+    let err = input
+        .set_flat_hem(
+            Some(EdgeId::new(7)),
+            Some(ValueInput::Real(2.0)),
+            false,
+            cw_sheetmetal::enums::BendPositionTypes::Outside,
+        )
+        .unwrap_err();
+    assert_eq!(err.message(), "Invalid bendPositionType argument");
+}
+
+/// SM-30: the per-type hem definition members are read-only ModelParameters (`d<N>`,
+/// registry-owned) in Fusion; this crate models them as typed getters throwing the
+/// verified "This hem feature is not a … hem" guard. The raw `hemEdge` internal-error
+/// path (code 2) is unrepresentable.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hem_definition_member_modeling() {
+    use cw_sheetmetal::enums::{BendPositionTypes, HemFeatureDefinitionTypes};
+    use cw_sheetmetal::hem::{HemFeatureInput, HemFeatures};
+
+    let mut features = HemFeatures::new();
+    let mut input = HemFeatureInput::new();
+    assert!(
+        input
+            .set_flat_hem(
+                Some(EdgeId::new(7)),
+                Some(ValueInput::Real(2.0)),
+                false,
+                BendPositionTypes::StartEdge
+            )
+            .unwrap()
+    );
+    let mut feature = features.add(input).unwrap();
+
+    // The typed getters throw the verified guard literals on another type.
+    let definition = feature.definition_mut();
+    assert_eq!(definition.flat_length().unwrap(), &ValueInput::Real(2.0));
+    assert_eq!(
+        definition.open_gap().unwrap_err().message(),
+        "This hem feature is not an open hem"
+    );
+
+    // The members are stored values, not ModelParameters: no d<N> name exists.
+    // hemEdge get/set applies immediately (no timeline roll-back, no internal-error path).
+    assert!(definition.set_hem_edge(EdgeId::new(3)));
+    assert_eq!(definition.hem_edge(), EdgeId::new(3));
+
+    // A redefine replaces the members (kept: hemEdge).
+    assert!(
+        feature
+            .redefine_as_double_hem(
+                Some(ValueInput::Real(0.2)),
+                Some(ValueInput::Real(3.0)),
+                Some(ValueInput::Real(0.5)),
+                false,
+                BendPositionTypes::StartEdge
+            )
+            .unwrap()
+    );
+    assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Double);
+    assert_eq!(feature.definition().hem_edge(), EdgeId::new(3));
+}
+
+/// SM-31 (map U-70): the hem redefine members apply immediately in this standalone
+/// model (no timeline roll-back). Whether a failed redefine leaves the old type and
+/// parameters unchanged, and whether the redefine path retains the input's parameter
+/// names, are unverified.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hem_redefine_residue_u70() {
+    use cw_sheetmetal::enums::{BendPositionTypes, HemFeatureDefinitionTypes};
+    use cw_sheetmetal::hem::{HemFeatureInput, HemFeatures};
+
+    let mut features = HemFeatures::new();
+    let mut input = HemFeatureInput::new();
+    assert!(
+        input
+            .set_flat_hem(
+                Some(EdgeId::new(7)),
+                Some(ValueInput::Real(2.0)),
+                false,
+                BendPositionTypes::StartEdge
+            )
+            .unwrap()
+    );
+    let mut feature = features.add(input).unwrap();
+
+    // Modeled: a failed call changes nothing (checks run before storing).
+    let err = feature
+        .redefine_as_open_hem(
+            None,
+            Some(ValueInput::Real(0.2)),
+            false,
+            BendPositionTypes::StartEdge,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
+    assert_eq!(
+        feature.definition().flat_length().unwrap(),
+        &ValueInput::Real(2.0)
+    );
+
+    // A successful redefine replaces type, parameters, flip and bend position, and
+    // keeps hemEdge.
+    assert!(
+        feature
+            .redefine_as_rolled_hem(
+                Some(ValueInput::Real(0.5)),
+                Some(ValueInput::Real(1.0)),
+                true,
+                BendPositionTypes::TangentToSide
+            )
+            .unwrap()
+    );
+    assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Rolled);
+    assert_eq!(feature.definition().hem_edge(), EdgeId::new(7));
+    assert!(feature.definition().is_flipped());
+}

@@ -275,3 +275,46 @@ what the kernel does with the stored facet control when DieForm is the U-69 resi
 **Needs:** oracle confirmation of the `d<N>` name/role of the facet parameter, the
 DieForm facet-setter outcome on a live feature, and the expression-value parameter text.
 **Pin:** `lofted_facet_parameter_modeling`.
+
+### SM-28 — hem Undefined-type add literal and naming convention
+§8.1 confirms an input whose type is still Undefined fails `add`, but the add-path
+literal was not captured; the modeled candidate "Unsupported Hem Feature Definition
+Type" (`180b04550`) sits in the HemFeature string region. Hem naming is modeled by
+flange analogy (first plain `Hem`, nth `Hem{n}`); no hem-name measurement exists.
+**Modeled:** `add` fails with code 3 and the candidate literal; naming by flange analogy.
+**Needs:** oracle capture of the Undefined-input add-path message and of a second
+hem's timeline name.
+**Pin:** `hem_undefined_type_literal_and_naming`.
+
+### SM-29 — hem null-value literal attribution
+The verified `set*Hem`-path literals are the flat bend-position check ("Invalid
+bendPositionType argument", `180b05170`) and the rolled radius check ("Invalid radius
+argument", `180b05268`); the open/teardrop/rope/double setters expose no literal. The
+add path carries the "Invalid length/gap/radius/angle/setback distance" family
+(`180b05488`–`180b054e8`), and "Invalid edge." (`180b05378`) has ambiguous attribution.
+**Modeled:** every setter rejects null values with the "Invalid … distance" family —
+including the rolled null radius, where the verified setter literal says "Invalid radius
+argument" — and the add path re-checks with the same family.
+**Needs:** oracle capture of each setter's null-value and null-edge literals.
+**Pin:** `hem_null_value_literal_attribution`.
+
+### SM-30 — hem definition members are ModelParameters
+The per-type definition members (§8.4) are read-only ModelParameters (named `d<N>`,
+registry-owned); this crate has no ModelParameter registry. The raw `hemEdge` setter's
+internal-error path ("InternalValidationError : hemEdge", code 2) is unrepresentable in
+the typed model.
+**Modeled:** the members are typed getters throwing the verified "This hem feature is
+not a … hem" guard on another type; `hemEdge` is get/set without the internal-error path.
+**Needs:** oracle confirmation of the hem members' `d<N>` names/roles and of the live
+`hemEdge` edit behavior.
+**Pin:** `hem_definition_member_modeling`.
+
+### SM-31 — hem redefine residue (map U-70)
+Fusion edits an existing hem through an edit request with a timeline roll-back; this
+standalone model has no timeline, so the redefine methods apply immediately. Whether a
+failed redefine leaves the old type and parameters unchanged, and whether the redefine
+path retains the input's parameter names (`d<N>`), are unverified (map U-70).
+**Modeled:** a failed call changes nothing (checks run before storing); a successful
+redefine replaces type, parameters, flip and bend position and keeps `hemEdge`.
+**Needs:** oracle measurement of the failed-redefine state and the parameter-name fate.
+**Pin:** `hem_redefine_residue_u70`.
