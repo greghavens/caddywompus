@@ -109,6 +109,30 @@ impl SketchError {
                 "startPoint" => "Invalid parameter startPoint",
                 "endPoint" => "Invalid parameter endPoint",
                 "centerPoint" => "Invalid parameter centerPoint",
+                // The §8 creators' null-argument strings (verified verbatim at the throw
+                // sites quoted per creator in `creators.rs`).
+                "controlPoints" => "Invalid parameter controlPoints",
+                "fitPoints" => "Invalid parameter fitPoints",
+                "in controlPoints" => "Invalid parameter in controlPoints",
+                "in fitPoints" => "Invalid parameter in fitPoints",
+                "firstCurve" => "Invalid parameter firstCurve",
+                "firstCurvePoint" => "Invalid parameter firstCurvePoint",
+                "secondCurve" => "Invalid parameter secondCurve",
+                "secondCurvePoint" => "Invalid parameter secondCurvePoint",
+                "edgeCount" => "Invalid parameter edgeCount",
+                "radius" => "Invalid parameter radius",
+                "pointOne" => "Invalid parameter pointOne",
+                "pointTwo" => "Invalid parameter pointTwo",
+                "pointThree" => "Invalid parameter pointThree",
+                "cornerPoint" => "Invalid parameter cornerPoint",
+                "firstLine" => "Invalid parameter firstLine",
+                "firstLinePoint" => "Invalid parameter firstLinePoint",
+                "secondLine" => "Invalid parameter secondLine",
+                "secondLinePoint" => "Invalid parameter secondLinePoint",
+                "firstEntity" => "Invalid parameter firstEntity",
+                "firstEntityPoint" => "Invalid parameter firstEntityPoint",
+                "secondEntity" => "Invalid parameter secondEntity",
+                "secondEntityPoint" => "Invalid parameter secondEntityPoint",
                 _ => "Invalid parameter",
             },
             Self::NotOnSketch(name) => match *name {
@@ -117,18 +141,51 @@ impl SketchError {
                 "startPoint" => "startPoint is not on this sketch",
                 "endPoint" => "endPoint is not on this sketch",
                 "centerPoint" => "centerPoint is not on this sketch",
+                // The blend creators' curve checks (X14:92346/:92357) and the polygon
+                // point checks (X14:106582/:106610, :107026).
+                "firstCurve" => "firstCurve is not on this sketch",
+                "secondCurve" => "secondCurve is not on this sketch",
+                "pointOne" => "pointOne is not on this sketch",
+                "pointTwo" => "pointTwo is not on this sketch",
                 _ => "point is not on this sketch",
             },
             Self::InvalidName => "invalid argument name",
             Self::BadIndex => "Bad index parameter",
             Self::InvalidArgument(name) => match *name {
-                // Verified verbatim at X14:46541 (circle centre) and :46548 (radius).
+                // Verified verbatim at X14:46541 (circle centre) and :46548 (radius); the
+                // ellipse-arc creators log the same string for a null centre point
+                // (X14:84155/:84497 via the shared extractor).
                 "centerPoint" => "invalid argument centerPoint",
                 "radius" => "invalid argument radius",
                 "normal" => "invalid argument normal",
                 "angle" => "invalid argument angle",
+                // The §8 curve creators' argument strings, verified verbatim at the throw
+                // sites quoted per creator in `creators.rs`: ellipse-arc axes and sweep
+                // (X14:84155/:84158/:84200, :84488 region), endpoints (:84530/:84542/
+                // :84553), conic rho (X14:52255) and apex (the shared extractor builds
+                // "invalid argument <name>"), control-point-spline degree (X14:56669
+                // region).
+                "majorAxis" => "invalid argument majorAxis",
+                "minorAxis" => "invalid argument minorAxis",
+                "sweepAngle" => "invalid argument sweepAngle",
+                "startPoint" => "invalid argument startPoint",
+                "endPoint" => "invalid argument endPoint",
+                "apexPoint" => "invalid argument apexPoint",
+                "degree" => "invalid argument degree",
+                "rhoValue" => "invalid argument rhoValue",
+                // The circle creators' null arguments (verified verbatim at
+                // X14:46932/:46940/:46948 for three points and :47884/:47892 for two).
+                "pointOne" => "invalid argument pointOne",
+                "pointTwo" => "invalid argument pointTwo",
+                "pointThree" => "invalid argument pointThree",
+                // The fixed-spline NURBS check logs a CAPITAL-I string, unlike the
+                // dominant lowercase spelling (X14:96540; the retired fitted-spline
+                // route logs the same string at X14:92940).
+                "nurbsCurve" => "Invalid argument nurbsCurve",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
+                // The ellipse creator (X14:80935–81260) logs the same bare string for
+                // every failure arm.
                 _ => "invalid argument value",
             },
             Self::InvalidGeometry(ctx) => match *ctx {
@@ -145,6 +202,29 @@ impl SketchError {
                 "arc_normal_plane" => {
                     "Normal is not perpendicular to the plane on which the input points lie"
                 }
+                // The §8 creators' geometry-precondition strings, verified verbatim at the
+                // throw sites quoted per creator in `creators.rs`.
+                "chamfer_same_sketch" => {
+                    "Invalid arguments, provided lines should be in same sketch"
+                }
+                "point_on_first_line" => "Point on first line is invalid",
+                "point_on_second_line" => "Point on second line is invalid",
+                "chamfer_distance_range" => {
+                    "Invalid parameter distance, Keep parameter distance within range"
+                }
+                "chamfer_angle_range" => "Invalid parameter angle, Keep parameter angle within range",
+                "invalid_input_points" => "Invalid input points",
+                "control_point_not_on_same_sketch" => "control point not on same sketch",
+                "fillet_failed" => "Failed to create fillet.",
+                "blend_failed" => "Failed to create blend curve geometry",
+                "blend_curves_must_differ" => "firstCurve and secondCurve must be different curves",
+                "first_curve_not_open" => "firstCurve must be an open curve",
+                "second_curve_not_open" => "secondCurve must be an open curve",
+                "fit_points_length" => "fitPoitns lenth less than 1",
+                "control_points_length" => "controlPoints length less than 1",
+                "center_point_not_on_plane" => "centerPoint is not on the sketch plane",
+                "point_one_not_on_plane" => "pointOne is not on the sketch plane",
+                "point_two_not_on_plane" => "pointTwo is not on the sketch plane",
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -209,6 +289,104 @@ impl SketchError {
                 }
                 "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)" => {
                     "InternalValidationError : SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)"
+                }
+                // The circle creators' resolution and foreign conditions (verified
+                // verbatim at X14:46996/:47007/:47018/:47936/:47947 and
+                // :47031/:47044/:47057/:47960/:47973).
+                "SketchCurves::getAcGePoint3D(pointOne, acgePointOne, &point3DOne)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointOne, acgePointOne, &point3DOne)"
+                }
+                "SketchCurves::getAcGePoint3D(pointTwo, acgePointTwo, &point3DTwo)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointTwo, acgePointTwo, &point3DTwo)"
+                }
+                "SketchCurves::getAcGePoint3D(pointThree, acgePointThree, &point3DThree)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointThree, acgePointThree, &point3DThree)"
+                }
+                "point3DOne->sketch() == mSketch" => {
+                    "InternalValidationError : point3DOne->sketch() == mSketch"
+                }
+                "point3DTwo->sketch() == mSketch" => {
+                    "InternalValidationError : point3DTwo->sketch() == mSketch"
+                }
+                "point3DThree->sketch() == mSketch" => {
+                    "InternalValidationError : point3DThree->sketch() == mSketch"
+                }
+                // The §8 creators' internal conditions, verified verbatim at the throw
+                // sites quoted per creator in `creators.rs`.
+                "skLine1" => "InternalValidationError : skLine1",
+                "fusionLine1" => "InternalValidationError : fusionLine1",
+                "skLine2" => "InternalValidationError : skLine2",
+                "fusionLine2" => "InternalValidationError : fusionLine2",
+                "mSketch1" => "InternalValidationError : mSketch1",
+                "mSketch2" => "InternalValidationError : mSketch2",
+                "xlCurveOne" => "InternalValidationError : xlCurveOne",
+                "xlCurveTwo" => "InternalValidationError : xlCurveTwo",
+                "curveOne" => "InternalValidationError : curveOne",
+                "curveTwo" => "InternalValidationError : curveTwo",
+                "xlNurbsCurve" => "InternalValidationError : xlNurbsCurve",
+                "computeSuccess" => "InternalValidationError : computeSuccess",
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(firstLinePoint, pointOnFirstLine)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(firstLinePoint, pointOnFirstLine)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(secondLinePoint, pointOnSecondLine)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(secondLinePoint, pointOnSecondLine)"
+                }
+                "pPointOne->sketch() == mSketch" => {
+                    "InternalValidationError : pPointOne->sketch() == mSketch"
+                }
+                "pPointTwo->sketch() == mSketch" => {
+                    "InternalValidationError : pPointTwo->sketch() == mSketch"
+                }
+                "pCornerPoint->sketch() == mSketch" => {
+                    "InternalValidationError : pCornerPoint->sketch() == mSketch"
+                }
+                "pPoint->sketch() == mSketch" => {
+                    "InternalValidationError : pPoint->sketch() == mSketch"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(pointOne, acPointOne, &pPointOne)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(pointOne, acPointOne, &pPointOne)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(pointTwo, acPointTwo, &pPointTwo)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(pointTwo, acPointTwo, &pPointTwo)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(cornerPoint, acCornerPoint, &pCornerPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(cornerPoint, acCornerPoint, &pCornerPoint)"
+                }
+                "SketchCurves::getAcGePoint3D(pointOne, gePtOne, &ptOne)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointOne, gePtOne, &ptOne)"
+                }
+                "SketchCurves::getAcGePoint3D(pointTwo, gePtTwo, &ptTwo)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(pointTwo, gePtTwo, &ptTwo)"
+                }
+                "SketchCurves::getAcGePoint3D(firstEntityPoint, pointOnCompareCurve, &point1)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(firstEntityPoint, pointOnCompareCurve, &point1)"
+                }
+                "SketchCurves::getAcGePoint3D(secondEntityPoint, pointOnCandidateCurve, &point2)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(secondEntityPoint, pointOnCandidateCurve, &point2)"
+                }
+                "SketchCurves::getAcGePoint3D(firstCurvePoint, pickPt1)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(firstCurvePoint, pickPt1)"
+                }
+                "SketchCurves::getAcGePoint3D(secondCurvePoint, pickPt2)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(secondCurvePoint, pickPt2)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(0).get(), first)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(0).get(), first)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(points->count() - 1).get(), last)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(points->item(points->count() - 1).get(), last)"
+                }
+                "Xl::Fusion::SketchCurves::getAcGePoint3D(item.get(), acPoint, &pPoint)" => {
+                    "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(item.get(), acPoint, &pPoint)"
+                }
+                "Fusion::SketchCurves::getAcGePoint3D(controlPoints[0], first)" => {
+                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(controlPoints[0], first)"
+                }
+                "Fusion::SketchCurves::getAcGePoint3D(controlPoints[controlPoints_size - 1], last)" => {
+                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(controlPoints[controlPoints_size - 1], last)"
+                }
+                "Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)" => {
+                    "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)"
                 }
                 _ => "InternalValidationError",
             },
