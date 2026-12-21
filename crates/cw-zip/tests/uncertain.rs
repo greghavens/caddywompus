@@ -1,11 +1,13 @@
 //! Behaviors chosen without confirmation against the current Fusion build. Each test states
 //! what the crate does today and what to compare in a differential run; see `UNCERTAIN.md`.
 
+use std::io::Read;
+
 use cw_zip::format::{DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE};
 use cw_zip::layout::TOP_LEVEL_FILE_ORDER;
 use cw_zip::{
-    ArchiveBuilder, DEFAULT_FLAGS, DEFLATE_LEVEL, MEM_LEVEL, Method, STORED_MAX_SIZE, WINDOW_BITS,
-    method_for_size,
+    ArchiveBuilder, DEFAULT_FLAGS, DEFLATE_LEVEL, Inflater, MEM_LEVEL, Method, STORED_MAX_SIZE,
+    WINDOW_BITS, WriterOptions, ZipArchive, ZipError, ZipWriter, ZstdDeflater, method_for_size,
 };
 
 #[test]
@@ -97,7 +99,8 @@ fn names_outside_ascii() {
 #[ignore = "needs differential confirmation"]
 fn zstd_version_needed() {
     // Save a design with the current build and read the version needed of its zstd members:
-    // expected 20 as in every sample entry, though APPNOTE asks for 6.3 for method 93.
+    // expected 20 as in every sample entry. APPNOTE's version-needed table does not list
+    // Zstandard, so it does not pin a version for method 93.
     let mut w = cw_zip::ZipWriter::new(Vec::new(), cw_zip::WriterOptions::default());
     w.add_file_with_method("m", b"data", Method::Zstd).unwrap();
     let bytes = w.finish().unwrap();
@@ -137,4 +140,139 @@ fn ogs_member_order_rule() {
             "A/OGS.BlobFolder/g.b",
         ]
     );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn concatenated_frames_accepted() {
+    // libzstd concatenates frames and skips skippable frames natively, and both read paths
+    // mirror that; every sample member is a single frame. Confirm whether Fusion's readers
+    // accept members with more than one frame or a skippable frame.
+    let mut member = Vec::new();
+    ZstdDeflater::default()
+        .compress_into(b"one", &mut member)
+        .unwrap();
+    ZstdDeflater::default()
+        .compress_into(b"two", &mut member)
+        .unwrap();
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_raw_file("m", Method::Zstd, crc32fast::hash(b"onetwo"), 6, &member)
+        .unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let mut out = Vec::new();
+    archive
+        .read_into(&archive.entries()[0], &mut Inflater::new(), &mut out)
+        .unwrap();
+    assert_eq!(out, b"onetwo");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn mandatory_data_descriptor() {
+    // APPNOTE section 4.3.9.1 makes the data descriptor mandatory when bit 3 is set; the
+    // readers never parse it and accept its absence while the central directory is
+    // well-formed. Confirm whether Fusion's readers reject an entry whose descriptor is
+    // missing.
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_file("m", b"data").unwrap();
+    let mut bytes = w.finish().unwrap();
+    // Set bit 3 in the local header (fixed part, offset 6) and in the single entry's
+    // central header (fixed part, offset 8); the descriptor itself is never written.
+    bytes[6..8].copy_from_slice(&0x0008u16.to_le_bytes());
+    let n = bytes.len();
+    let cd = u32::from_le_bytes(bytes[n - 22 + 16..n - 22 + 20].try_into().unwrap()) as usize;
+    bytes[cd + 8..cd + 10].copy_from_slice(&0x0008u16.to_le_bytes());
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let e = &archive.entries()[0];
+    assert!(e.has_data_descriptor());
+    let mut out = Vec::new();
+    archive
+        .read_into(e, &mut Inflater::new(), &mut out)
+        .unwrap();
+    assert_eq!(out, b"data");
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn empty_file_zstd_member() {
+    // Explicitly compressed empty files get a zstd frame rather than stored zero bytes;
+    // APPNOTE section 4.3.8 reads as forbidding file data for zero-byte entries. The
+    // samples hold no empty files. Confirm what Fusion does with them.
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_file_with_method("m", b"", Method::Zstd).unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let e = &archive.entries()[0];
+    assert_eq!(e.method(), Some(Method::Zstd));
+    assert_eq!(e.size(), 0);
+    assert!(
+        e.compressed_size() > 0,
+        "an empty frame, not stored zero bytes"
+    );
+    let mut out = Vec::new();
+    archive
+        .read_into(e, &mut Inflater::new(), &mut out)
+        .unwrap();
+    assert!(out.is_empty());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn streaming_window_cap() {
+    // The whole-member inflater checks every frame's declared window before decoding; the
+    // streaming reader's decode context relies on WindowLogMax alone, and libzstd's
+    // single-pass shortcut allocates a frame declaring its content size without the cap
+    // whenever the caller's buffer fits the declared size. Confirm what Fusion's readers
+    // bound on a streaming read of such a frame.
+    let plain = vec![b'y'; 1000];
+    let real = {
+        let mut out = Vec::new();
+        ZstdDeflater::default()
+            .compress_into(&plain, &mut out)
+            .unwrap();
+        out
+    };
+    assert_eq!(real[4] & 0x20, 0, "input must not be single-segment");
+    // windowLog 28, above the 128 MiB cap, with an honest content-size field.
+    let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x84, 0x90];
+    frame.extend_from_slice(&1000u32.to_le_bytes());
+    frame.extend_from_slice(&real[6..]);
+
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_raw_file(
+        "m",
+        Method::Zstd,
+        crc32fast::hash(&plain),
+        plain.len() as u64,
+        &frame,
+    )
+    .unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let e = &archive.entries()[0];
+
+    // The whole-member path checks the header first and rejects it.
+    let mut out = Vec::new();
+    let err = archive
+        .read_into(e, &mut Inflater::new(), &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::Corrupt("invalid zstd data")),
+        "{err:?}"
+    );
+
+    // A streaming read whose buffer is smaller than the declared content size cannot take
+    // the shortcut: the context's cap applies and the frame is rejected.
+    let mut reader = archive.reader(e).unwrap();
+    let mut small = [0u8; 64];
+    let mapped = ZipError::from(reader.read(&mut small).unwrap_err());
+    assert!(matches!(mapped, ZipError::Io(_)), "{mapped:?}");
+
+    // A buffer fitting the declared content size takes the shortcut: the window is
+    // allocated from the frame header without the cap, and the frame decodes.
+    let mut reader = archive.reader(e).unwrap();
+    let mut big = vec![0u8; 4096];
+    let n = reader.read(&mut big).unwrap();
+    assert_eq!(&big[..n], &plain[..]);
 }

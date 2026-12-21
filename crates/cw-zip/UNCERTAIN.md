@@ -42,13 +42,15 @@ function, and each has a test in `tests/uncertain.rs` marked
    known. Isolated in `write::check_name` and `WriterOptions::flags`; test
    `names_outside_ascii`.
 7. **Version needed for zstd entries.** Every zstd member of every sample records version
-   needed 20, but APPNOTE — which added method 93 to the ZIP format — asks for version 6.3.
-   The writer matches the observed 20 (`format::VERSION_NEEDED_FILE`, used for every file
-   whatever the method); test `zstd_version_needed`.
+   needed 20. APPNOTE's version-needed table does not list Zstandard at all, so it does not
+   pin a version for method 93; the samples are the only evidence. The writer matches the
+   observed 20 (`format::VERSION_NEEDED_FILE`, used for every file whatever the method);
+   test `zstd_version_needed`.
 8. **Stored versus zstd cut-off.** The samples store members of up to 4 bytes and zstd-
    compress members of 60 bytes and up; no member is between 5 and 59 bytes, so the cut-off
-   could be anywhere in that interval. 117 zstd members expand when compressed, so the
-   decision is a pure size cut-off, not a ratio check. The writer has no auto-zstd path
+   could be anywhere in that interval. 117 zstd members expand when compressed, which rules
+   out a policy that stores a member whenever compression would expand it, but not every
+   other rule that fits the size band. The writer has no auto-zstd path
    (`write::method_for_size` returns only Stored or Deflated), so no constant is baked in;
    test `zstd_stored_cutoff`.
 9. **OGS member order.** Members strictly inside an `OGS.BlobFolder` (the geometry cache) are
@@ -57,3 +59,26 @@ function, and each has a test in `tests/uncertain.rs` marked
    last is not known, and a depth-based alternative (deeper paths last) is not tested against
    the samples, which contain no deep non-OGS entries. Isolated in
    `layout::inside_ogs_blob_folder` and `layout::member_order`; test `ogs_member_order_rule`.
+10. **Concatenated and skippable frames.** A member may hold more than one frame, with
+    skippable frames (RFC 8878 section 3.1.2) between them: libzstd concatenates frames and
+    skips them natively, and both read paths mirror that. Every sample member is a single
+    frame, so whether Fusion's readers accept such members — or its writer can produce them
+    — is not confirmed. Isolated in `zstd::check_frame_boundary` and the streaming reader's
+    frame handling; test `concatenated_frames_accepted`.
+11. **Missing data descriptors.** When bit 3 is set, APPNOTE section 4.3.9.1 makes a data
+    descriptor mandatory, but the readers never parse it and never require it: an entry whose
+    descriptor is missing is read from the central directory's sizes and CRC alone. No sample
+    sets bit 3, so nothing pins the strictness. Isolated in `read::Entry::data_range`; test
+    `mandatory_data_descriptor`.
+12. **Empty members compressed explicitly.** `ZipWriter::add_file_with_method` with
+    `Method::Zstd` on an empty file emits a zstd frame for it rather than storing zero bytes;
+    APPNOTE section 4.3.8 reads as forbidding file data for zero-byte entries. The samples
+    hold no empty files, so whether Fusion stores them, emits a frame or refuses is not known.
+    Isolated in the zstd arm of `write::add_file_with_method`; test `empty_file_zstd_member`.
+13. **Window cap on the streaming path.** The whole-member inflater checks every frame's
+    declared window before the decoder reads it, but the streaming reader's decode context
+    relies on libzstd's `WindowLogMax` alone: the single-pass shortcut — which fires when a
+    frame declares its content size and the caller's buffer fits it — allocates the declared
+    window without consulting the cap, so a streaming read of such a frame can allocate above
+    the cap. The samples' members are far below it. Isolated in the decode context built in
+    `read::EntryReader::new`; test `streaming_window_cap`.
