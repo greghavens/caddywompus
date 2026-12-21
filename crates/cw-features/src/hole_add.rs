@@ -105,8 +105,10 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
 
     // The hole state is stored on parametric designs only: a direct feature has no
     // timeline object, so its setters return false without raising an error (§5.4
-    // check 4 pattern). U-HO4: creation records the fastener key and the tap type
-    // only — no table lookup happens on the API path.
+    // check 4 pattern). U-HO4: the clearance path records the fastener key and
+    // the tap type only — no table lookup happens on it. The tapped path
+    // additionally creates the hidden thread below, which does look the
+    // designation up in the thread tables.
     if comp.is_parametric_component() {
         let state = HoleState {
             tap_type: input.tap_type(),
@@ -122,6 +124,13 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
             thread_offset: input.thread_offset().cloned(),
         };
         comp.set_hole_state(id, state);
+
+        // §6.2: the tapped hole owns a hidden thread feature, created
+        // automatically and without a timeline node (§14.3); the compute seam
+        // reads the thread's minor diameter through it. An unresolvable
+        // designation leaves the hole without its thread — the hole addition
+        // itself still succeeds (UNCERTAIN.md CF-38).
+        crate::thread_add::add_hidden_thread_for_hole(comp, id);
     }
 
     Ok(id)

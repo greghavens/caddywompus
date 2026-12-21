@@ -242,3 +242,136 @@ feature at creation or only exist for the conversion path is unconfirmed.
 **Needs:** differential run of the counterbore/countersink factories with all
 arguments, plus the conversion path's parameter allocation.
 **Pin:** `counterbore_countersink_factories_carry_only_the_diameter`.
+
+### CF-28 — ThreadFace is a three-fact topology placeholder
+The crate has no face/topology model yet, so §14.1 `ThreadInfoInput`'s face
+argument is represented by `ThreadFace`, carrying the three facts the settled
+add-time checks consume: cylindrical, outside sense, axial length. The real
+face representation (and the topology checks that need it — inside/outside
+sense versus the thread gender, partial-length bounds against the axial
+length) is not modelled; the uniformity checks that the placeholder can
+express (non-cylindrical face, mixed hole/cylinder collection) fail with code 3.
+**Needs:** the topology seam plus differential confirmation of the real face
+argument and the sense/gender and length-bound checks.
+**Pin:** `thread_face_is_a_topology_placeholder`.
+
+### CF-29 — the "returns null" header divergence on lookup failure
+The §14.1 header signs `ThreadInfo::create` as returning null when the
+family, size, designation or entry cannot be resolved; the modelled path fails
+with code 3 (`RequestFailedRuntime`) instead of a null object. Which shape the
+real API takes on an unresolvable key is unsettled.
+**Needs:** differential run of `create` with unresolvable keys (unknown family,
+unknown designation, unknown class).
+**Pin:** `thread_info_lookup_fails_with_code3`.
+
+### CF-30 — tapered recommend echoes the designation into the class
+For tapered threads the §14.2 text says a success with an empty class fails
+with code 2, but the fixture-backed model echoes the designation into the
+class: all six tapered families succeeded at diameter 1 with
+designation == class. The model keeps the fixture behaviour.
+**Needs:** differential run of `recommendThreadData` on the tapered families
+with the spec-text reading, to settle which shape wins.
+**Pin:** `recommend_tapered_echoes_designation_as_class`.
+
+### CF-31 — a null class becomes the empty string
+§14.1 accepts a null `threadClass` and the modelled boundary converts it to
+the empty string (the model's argument type has no null variant, so the null
+cannot be passed at all); an empty class then resolves through the gender-bit
+fallback (CF-36). Whether the real API distinguishes null from "" at the
+boundary is unsettled.
+**Needs:** differential run passing a real null class versus "".
+**Pin:** `null_class_becomes_the_empty_string`.
+
+### CF-32 — a size-name input defaults to the coarse-series designation
+When the input names a size instead of one of its designations, `create`
+resolves the coarse series: the largest effective pitch among the
+non-obsolete designations of that size (M6 → M6x1, M10 → M10x1.5). The M6x1 /
+M10x1.5 defaults are inferred from the creation test and the M10 fixture, not
+settled by the spec.
+**Needs:** differential confirmation of the coarse default for several sizes
+and families.
+**Pin:** `size_name_defaults_to_coarse_designation`.
+
+### CF-33 — the redefine re-resolution rule
+`redefine` re-resolves the info against the tables with new key strings: a
+successful redefine replaces the stored resolution (the standalone form
+returns false, the owner form marks a recompute), and an unresolvable key
+fails with code 3 leaving the previous resolution intact. Whether the real
+API keeps the old resolution on failure or clears it is unsettled.
+**Needs:** differential run of `redefine` with unresolvable keys on both the
+standalone and owner paths.
+**Pin:** `redefine_failure_keeps_previous_resolution`.
+
+### CF-34 — duplicate designations within one family: first in table order wins
+Two designations appear under two sizes of the same family: '1 9/16-6 UN'
+under '1.5' (obsolete) and '1.5625' in ANSI Unified Screw Threads, and
+'M330x6' under '330.0' and '340.0' in GB Metric profile. `create` walks the
+family's sizes in storage order and the first size carrying the designation
+wins — even when the first occurrence is obsolete. The table ambiguity and the
+tie-break are both unsettled.
+**Needs:** differential confirmation of the tie-break, and clarification of
+the duplicated table entries.
+**Pin:** `duplicate_designation_first_size_wins`.
+
+### CF-35 — the empty face list fails with code 3
+`ThreadFeatureInput::new` with an empty face list fails with code 3
+(`NullArgument`); the §14.3 text does not settle what an empty collection
+does (null, empty thread, or the uniformity error). The modelled choice is the
+code-3 failure.
+**Needs:** differential run of `createInput` with an empty face collection.
+**Pin:** `empty_face_list_fails_code3`.
+
+### CF-36 — the gender-bit fallback when the class matches no entry
+Entry resolution matches the class string exactly first; when no entry of the
+designation carries the class (or the class is empty), the first entry whose
+gender bit matches (internal 1, external 2) wins in table order. The fallback
+order is a modelled choice, not settled by the spec.
+**Needs:** differential confirmation with a class matching no entry, and with
+multiple gender-matching entries.
+**Pin:** `class_mismatch_falls_back_to_first_gender_match`.
+
+### CF-37 — the tapped record carries no family key: first family wins
+A tapped hole's stored record carries only the designation string
+(`setToTappedHole(key, designation)`), so the hidden-thread path resolves the
+family by scanning the table: the first family within the mode whose
+designation table carries the string wins. 'M6x1' lives in three straight
+families (ANSI Metric M Profile, GB Metric profile, ISO Metric profile) and
+the ANSI family is first in table order; 'Rc 1/4' lives in four tapered
+families and BSP Taper Internal is first. Whether the real path keys the
+family elsewhere (e.g. the fastener key) is unsettled.
+**Needs:** differential confirmation of the hidden thread's family for a
+multi-family designation, and of whether the fastener key participates.
+**Pin:** `tapped_designation_resolves_to_first_family`.
+
+### CF-38 — an unresolvable tapped designation leaves the hole threadless
+The hidden thread is created best-effort: when the tapped record's designation
+resolves to no family (e.g. the hole.rs doc example's "M6x1.0" form, which the
+tables do not carry), the hole addition still succeeds and the hole owns no
+thread; `compute_hole` then fails with code 2 ("tapped hole without its hidden
+thread"). Whether the real API fails the hole creation instead, or resolves
+".0"-suffixed designations, is unsettled.
+**Needs:** differential confirmation of tapped-hole creation with an
+unresolvable designation, and of the ".0" suffix form.
+**Pin:** `unresolvable_tapped_designation_leaves_hole_threadless`.
+
+### CF-40 — the cosmetic straight readback generalizes beyond NPT
+The settled fixture (M–Z §22.1, run 20261221T152827Z) covers a cosmetic NPT
+thread on a tapped bore: the add succeeds with health 0, but the attached
+info reports isTapered=false. The model applies the
+`cosmetic_straight_readback` flag to every cosmetic tapered add, not only
+NPT; whether the real path restricts the straight readback to the NPT family
+(or to pipe threads generally) is unsettled — no fixture covers a cosmetic
+tapered add of another family (e.g. BSP Taper Internal).
+**Needs:** differential confirmation of a cosmetic tapered add of a non-NPT
+tapered family.
+**Pin:** `cosmetic_tapered_readback_straight`.
+
+### CF-41 — the empty hub library id display name is a placeholder
+The settled fixture (M–Z §22.1, run 20261221T145731Z) confirms the hub
+library lookup shape: the empty library id has a public-library display
+name, and an unknown display-name lookup raises code 3. The fixture never
+gives the string itself and the library is not modelled:
+`get_hub_library_display_name("")` returns the empty string as a
+placeholder. The unknown-id code 3 is fixture-confirmed.
+**Needs:** the real public-library display-name string.
+**Pin:** `empty_hub_id_display_name`.

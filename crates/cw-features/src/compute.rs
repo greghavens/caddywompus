@@ -579,3 +579,108 @@ fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
     Plane::create(origin, normal)
         .map_err(|_| FeatureError::InternalValidation("prism: invalid plane"))
 }
+
+/// Settles the cut of a hole feature (§6, U-HO9): the bore cylinder plus the
+/// drill-tip cone appended beyond the cylinder depth.
+///
+/// The settled shape (U-HO9, RE-VERIFIED):
+///
+/// - the **cylinder** has radius `r` and the `HoleDepth` parameter's value as its
+///   height. For a tapped hole (`HoleTapType::Tapped` / `TaperTapped`) the radius is
+///   the internal thread's minor radius (`MinorDia / 2` — the M6×1 6H straight tap
+///   cuts at 0.25175 cm, not at the `HoleDiameter` parameter); for every other tap
+///   type it is the `HoleDiameter` parameter's value over two;
+/// - the **tip cone** carries the `TipAngle` parameter's included angle (the 118°
+///   default, §6.2): its height is `r / tan(angle / 2)` and it is appended beyond
+///   the cylinder depth (the cut total is cylinder + cone).
+///
+/// The face grouping of a hole cut is a capture item (`UNCERTAIN.md`): the result
+/// carries the settled cut volume only.
+///
+/// # Errors
+/// Code 2 (`InternalValidation`) when the hole has no stored state, the feature is
+/// not live, a settled parameter is missing or does not evaluate, a tapped hole has
+/// no hidden thread, the depth or the tip angle is not positive, or the radius is
+/// not positive.
+pub(crate) fn compute_hole(
+    comp: &Component,
+    hole_id: crate::feature::FeatureId,
+) -> Result<Computed, FeatureError> {
+    use crate::hole::HoleTapType;
+
+    let state = comp
+        .hole_state(hole_id)
+        .cloned()
+        .ok_or(FeatureError::InternalValidation(
+            "compute of a hole without hole state",
+        ))?;
+    let context = UnitContext::for_system(UnitSystem::CentimeterGram);
+
+    let depth = role_param_value(comp, hole_id, "HoleDepth", &context)?;
+    if depth.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Err(FeatureError::InternalValidation(
+            "hole compute: the settled depth is not positive",
+        ));
+    }
+    let radius = match state.tap_type {
+        HoleTapType::Tapped | HoleTapType::TaperTapped => {
+            // The tapped cut runs at the thread's minor radius (U-HO9): the hidden
+            // thread the hole owns carries the resolved info.
+            let thread = crate::thread::tapped_thread(comp, hole_id).ok_or(
+                FeatureError::InternalValidation("tapped hole without its hidden thread"),
+            )?;
+            thread.thread_info().minor_diameter() / 2.0
+        }
+        HoleTapType::Simple | HoleTapType::Clearance => {
+            role_param_value(comp, hole_id, "HoleDiameter", &context)? / 2.0
+        }
+    };
+    if radius.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Err(FeatureError::InternalValidation(
+            "hole compute: the settled radius is not positive",
+        ));
+    }
+    let tip_angle = role_param_value(comp, hole_id, "TipAngle", &context)?;
+    if tip_angle.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Err(FeatureError::InternalValidation(
+            "hole compute: the tip angle is not positive",
+        ));
+    }
+
+    let cylinder = std::f64::consts::PI * radius * radius * depth;
+    let cone_height = radius / (tip_angle / 2.0).tan();
+    let cone = std::f64::consts::PI * radius * radius * cone_height / 3.0;
+    Ok(Computed {
+        volume: cylinder + cone,
+        radii: Vec::new(),
+        start_faces: Vec::new(),
+        end_faces: Vec::new(),
+        side_faces: Vec::new(),
+        topology: None,
+    })
+}
+
+/// One role parameter of a feature's value in the internal unit (the hole compute
+/// seam resolves `HoleDepth`, `HoleDiameter` and `TipAngle` by role).
+fn role_param_value(
+    comp: &Component,
+    id: crate::feature::FeatureId,
+    role: &str,
+    context: &UnitContext,
+) -> Result<f64, FeatureError> {
+    let feature = comp.feature(id).ok_or(FeatureError::InternalValidation(
+        "hole compute: the feature is not live",
+    ))?;
+    let pid = feature
+        .parameters()
+        .iter()
+        .copied()
+        .find(|pid| comp.param(*pid).is_some_and(|p| p.role() == role))
+        .ok_or(FeatureError::InternalValidation(
+            "hole compute: the feature carries no such parameter",
+        ))?;
+    let param = comp.param(pid).ok_or(FeatureError::InternalValidation(
+        "hole compute: the parameter is not live",
+    ))?;
+    param.value(context)
+}

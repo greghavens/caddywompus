@@ -730,3 +730,223 @@ fn counterbore_countersink_factories_carry_only_the_diameter() {
     let input = HoleFeatureInput::create_countersink_input(ValueInput::Real(1.0), true).unwrap();
     assert_eq!(input.hole_type(), HoleTypes::CountersinkHoleType);
 }
+
+// Thread pins (CF-28..CF-38)
+
+use cw_features::thread::{
+    ThreadDataQuery, ThreadFace, ThreadFeatureInput, ThreadInfo, tapped_thread, tapped_thread_info,
+};
+
+/// CF-28: the face representation is a three-fact placeholder
+/// (cylindrical, outside sense, axial length); the settled uniformity checks
+/// consume those facts, while the sense-vs-gender and length-bound checks are
+/// not modelled.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thread_face_is_a_topology_placeholder() {
+    let face = ThreadFace::new(true, false, 2.5);
+    assert!(face.is_cylindrical());
+    assert!(!face.outside_sense());
+    assert!((face.axial_length_cm() - 2.5).abs() < f64::EPSILON);
+
+    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
+    // A non-cylindrical face fails with code 3.
+    let flat = ThreadFace::new(false, false, 2.5);
+    let err = ThreadFeatureInput::new(vec![flat], info.clone()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // A mixed hole/cylinder collection fails with code 3.
+    let inside = ThreadFace::new(true, false, 2.5);
+    let outside = ThreadFace::new(true, true, 2.5);
+    let err = ThreadFeatureInput::new(vec![inside, outside], info).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-29: the header "returns null" divergence — an unresolvable key fails
+/// with code 3 instead of yielding a null object.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thread_info_lookup_fails_with_code3() {
+    let err = ThreadInfo::create(false, true, "No Such Family", "6.0", "6H", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = ThreadInfo::create(
+        false,
+        true,
+        "ISO Metric profile",
+        "No Such Designation",
+        "6H",
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-30: the fixture-backed model echoes the designation into the class for
+/// tapered recommendations (the spec text would fail an empty class with code 2).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn recommend_tapered_echoes_designation_as_class() {
+    let query = ThreadDataQuery::create(true);
+    let (designation, class) = query
+        .recommend_thread_data(1.0, true, "NPT")
+        .expect("tapered recommendation succeeds");
+    assert!(!designation.is_empty());
+    assert_eq!(designation, class);
+}
+
+/// CF-31: a null class becomes the empty string at the boundary (the model
+/// cannot pass null at all); the empty class then resolves via the fallback.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn null_class_becomes_the_empty_string() {
+    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "", true).unwrap();
+    // The resolved entry's class reads back, not the empty input.
+    assert_eq!(info.thread_class(), "6H");
+    assert!((info.major_diameter() - 1.0198).abs() < 1e-9);
+}
+
+/// CF-32: a size-name input defaults to the coarse-series designation — the
+/// largest effective pitch among the non-obsolete designations of that size.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn size_name_defaults_to_coarse_designation() {
+    let m10 = ThreadInfo::create(false, true, "ISO Metric profile", "10.0", "6H", true).unwrap();
+    assert_eq!(m10.thread_designation(), "M10x1.5");
+    let m6 = ThreadInfo::create(false, true, "ISO Metric profile", "6.0", "6H", true).unwrap();
+    assert_eq!(m6.thread_designation(), "M6x1");
+}
+
+/// CF-33: redefine replaces the resolution on success (the standalone form
+/// returns false); an unresolvable key fails with code 3 leaving the previous
+/// resolution intact.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn redefine_failure_keeps_previous_resolution() {
+    let mut info =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "6H", true).unwrap();
+    let mut comp = Component::new();
+    assert!(
+        !info
+            .redefine(&mut comp, "ISO Metric profile", "M6x1", "6H")
+            .unwrap()
+    );
+    // M6x1 internal 6H: major 6.147 mm → 0.6147 cm.
+    assert!((info.major_diameter() - 0.6147).abs() < 1e-9);
+    let err = info
+        .redefine(&mut comp, "ISO Metric profile", "No Such Designation", "6H")
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!((info.major_diameter() - 0.6147).abs() < 1e-9);
+}
+
+/// CF-34: a designation duplicated across two sizes of one family resolves to
+/// the first size in storage order — even when that first occurrence is
+/// obsolete ('1 9/16-6 UN' under '1.5' (obsolete) and '1.5625' in ANSI Unified).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn duplicate_designation_first_size_wins() {
+    let info = ThreadInfo::create(
+        false,
+        true,
+        "ANSI Unified Screw Threads",
+        "1 9/16-6 UN",
+        "2B",
+        true,
+    )
+    .unwrap();
+    assert_eq!(info.thread_size(), "1.5");
+}
+
+/// CF-35: the empty face list fails with code 3 (the real behaviour — null,
+/// empty thread, or the uniformity error — is unsettled).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn empty_face_list_fails_code3() {
+    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
+    let err = ThreadFeatureInput::new(vec![], info).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-36: a class matching no entry falls back to the first gender-matching
+/// entry in table order (M10x1.5 internal: the entries are 6g, 6H, 4g6g; the
+/// first internal entry is 6H).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn class_mismatch_falls_back_to_first_gender_match() {
+    let info =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "9H", true).unwrap();
+    assert_eq!(info.thread_class(), "6H");
+}
+
+/// CF-37: the tapped record carries no family key; the hidden-thread path
+/// resolves the family by table order — 'M6x1' lives in ANSI Metric M Profile,
+/// GB Metric profile and ISO Metric profile, and the first wins.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn tapped_designation_resolves_to_first_family() {
+    let mut comp = Component::new();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input.set_to_tapped_hole("M6", "M6x1").unwrap();
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    let thread = tapped_thread(&comp, id).expect("the tapped hole owns its hidden thread");
+    assert_eq!(thread.thread_info().thread_type(), "ANSI Metric M Profile");
+}
+
+/// CF-38: an unresolvable tapped designation leaves the hole threadless — the
+/// hole addition still succeeds, and the compute seam fails with code 2. The
+/// hole.rs doc example's "M6x1.0" form is exactly such a designation (the
+/// tables carry "M6x1", not "M6x1.0").
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unresolvable_tapped_designation_leaves_hole_threadless() {
+    let mut comp = Component::new();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input.set_to_tapped_hole("M6", "M6x1.0").unwrap();
+    let id = HoleFeatures::add(&mut comp, &input).expect("the hole addition succeeds");
+    assert!(tapped_thread(&comp, id).is_none());
+    let err = tapped_thread_info(&comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+}
+
+/// CF-40: the cosmetic straight readback is settled for NPT (M–Z §22.1);
+/// whether it generalizes to the other tapered families (BSP and friends)
+/// is unsettled. The modelled behaviour: the flag applies to every cosmetic
+/// tapered add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cosmetic_tapered_readback_straight() {
+    let info = ThreadInfo::create(true, true, "BSP Taper Internal", "Rc 1/4", "", true).unwrap();
+    let input =
+        ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 2.0)], info).expect("uniform");
+    let mut comp = Component::new();
+    cw_features::thread::ThreadFeatures::add(&mut comp, &input).expect("cosmetic add");
+    let thread = cw_features::thread::ThreadFeatures::new(&comp)
+        .item(0)
+        .unwrap();
+    assert!(!thread.is_tapered());
+    assert!(!thread.thread_info().is_tapered());
+}
+
+/// CF-41: the empty hub library id yields the public-library display name —
+/// the fixture confirms the shape but not the string; the model returns the
+/// empty string as a placeholder. An unknown id fails with code 3
+/// (fixture-confirmed).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn empty_hub_id_display_name() {
+    let q = ThreadDataQuery::create(false);
+    assert_eq!(q.get_hub_library_display_name("").unwrap(), "");
+    let err = q
+        .get_hub_library_display_name("no-such-library")
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}

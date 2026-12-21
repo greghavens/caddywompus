@@ -37,6 +37,7 @@ use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureI
 use crate::hole::HoleState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
+use crate::thread::ThreadState;
 
 /// Process-wide component id allocator (finding 2): component ids are unique across
 /// components, so every owner-qualified handle names exactly one component. Ids start
@@ -145,6 +146,10 @@ pub struct Component {
     /// The stored hole state (§6.3), indexed by [`FeatureId`]; `None` for features that
     /// are not holes or that have been deleted.
     hole_states: Vec<Option<HoleState>>,
+    /// The stored thread state (§14.3), indexed by [`FeatureId`]: a tapped hole's hidden
+    /// thread (no timeline node) and standalone thread features. `None` for features that
+    /// are not threads or that have been deleted.
+    thread_states: Vec<Option<ThreadState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -175,6 +180,7 @@ impl Component {
             profiles: Vec::new(),
             extrude_states: Vec::new(),
             hole_states: Vec::new(),
+            thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
         }
@@ -224,6 +230,32 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
     ) -> FeatureId {
+        self.add_feature_impl(class, roles, true)
+    }
+
+    /// Adds a feature of `class` **without a timeline node** (§14.3: the hole-owned
+    /// thread is not in the timeline because the hole feature represents it). The
+    /// feature is otherwise a full feature — it gets the default name, the creation
+    /// sequence number and the role parameters of `roles` (the `"0"` placeholder
+    /// expressions, §24.6) — but it carries no timeline slot, so it is not a
+    /// parametric feature (`is_parametric` false, the roll-back gate always fails) and
+    /// it never appears in the timeline. Direct designs use this path as well.
+    pub fn add_feature_without_timeline(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+    ) -> FeatureId {
+        self.add_feature_impl(class, roles, false)
+    }
+
+    /// The shared add body: name allocation, optional timeline node, parameter
+    /// allocation in the §24.6 source order and the feature record.
+    fn add_feature_impl(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+        with_timeline: bool,
+    ) -> FeatureId {
         // The default name: display value + the per-class running number (finding 14:
         // the counter is checked, so exhaustion reports before it is written).
         let class_slot = class.index();
@@ -243,8 +275,8 @@ impl Component {
         // after the insertion shifts with it, so the new node is the node immediately
         // after the marker and the nodes it passed stay behind it (finding 1); with no
         // rollback active the node goes at the end. A direct feature gets no timeline
-        // object.
-        let timeline_slot = if self.parametric {
+        // object. A timeline-less feature (§14.3 hole-owned thread) gets none either.
+        let timeline_slot = if with_timeline && self.parametric {
             let at = match self.marker {
                 Some(m) => m.min(self.timeline.len()),
                 None => self.timeline.len(),
@@ -526,6 +558,43 @@ impl Component {
         self.hole_states[idx] = Some(state);
     }
 
+    /// The stored thread state of a live thread feature (§14.3), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn thread_state(&self, id: FeatureId) -> Option<&ThreadState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.thread_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored thread state of a live thread feature. Foreign handles
+    /// resolve to nothing here (finding 2).
+    pub fn thread_state_mut(&mut self, id: FeatureId) -> Option<&mut ThreadState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.thread_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the thread state of a thread feature (the thread `add` path allocates the
+    /// state; the table is parallel to the feature arena, `None` for non-threads). A
+    /// foreign handle stores nothing here (finding 2).
+    pub fn set_thread_state(&mut self, id: FeatureId, state: ThreadState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.thread_states.len() <= idx {
+            self.thread_states.resize(idx + 1, None);
+        }
+        self.thread_states[idx] = Some(state);
+    }
+
     /// The settled compute result of a live extrude feature, when the compute layer has
     /// run for it. Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -550,6 +619,25 @@ impl Component {
             ));
         };
         let result = crate::compute::compute_extrude(self, &state)?;
+        let idx = id.index() as usize;
+        if self.computed.len() <= idx {
+            self.computed.resize(idx + 1, None);
+        }
+        self.computed[idx] = Some(result.clone());
+        Ok(result)
+    }
+
+    /// Runs the hole compute layer for a feature (§6 + U-HO9 dispatch): settles the
+    /// cut volume — the bore cylinder plus the drill-tip cone — and stores the
+    /// result. Fails with code 2 when the feature has no stored hole state, and with
+    /// the compute layer's own error when the settled shape cannot be built.
+    pub fn compute_hole(&mut self, id: FeatureId) -> Result<Computed, FeatureError> {
+        if self.hole_state(id).is_none() {
+            return Err(FeatureError::InternalValidation(
+                "compute of a feature without hole state",
+            ));
+        }
+        let result = crate::compute::compute_hole(self, id)?;
         let idx = id.index() as usize;
         if self.computed.len() <= idx {
             self.computed.resize(idx + 1, None);
@@ -706,6 +794,15 @@ impl Component {
         }
         // The extrude-family tables lose the feature with it.
         if let Some(slot) = self.extrude_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The hole and thread tables lose the feature with it too (§6.3, §14.3): a
+        // deleted hole takes its stored hole state and a deleted thread takes its
+        // stored thread state (the ownership records go with them).
+        if let Some(slot) = self.hole_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        if let Some(slot) = self.thread_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

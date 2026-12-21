@@ -43,6 +43,8 @@ pub mod hole_tables;
 pub mod parameter;
 pub mod primitives;
 pub mod rollback;
+pub mod thread;
+pub mod thread_add;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
 pub use collections::{CollectionKind, TypedCollection, copy_to};
@@ -65,8 +67,8 @@ pub use hole::{
     SketchPoint, SketchRef, TappedRecord, redefine_hole_clearance_info,
 };
 pub use hole_tables::{
-    family_index_by_name, ThreadDesignationData, ThreadEntryData, ThreadFamilyData, THREAD_DESIGNS,
-    THREAD_ENTRIES, THREAD_FAMILIES, THREAD_FAMILY_SIZES, THREAD_SIZES,
+    THREAD_DESIGNS, THREAD_ENTRIES, THREAD_FAMILIES, THREAD_FAMILY_SIZES, THREAD_SIZES,
+    ThreadDesignationData, ThreadEntryData, ThreadFamilyData, family_index_by_name,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use primitives::{

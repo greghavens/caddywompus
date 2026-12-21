@@ -1555,6 +1555,65 @@ mod tests {
     }
 
     #[test]
+    fn a_tapped_hole_owns_its_hidden_thread() {
+        // §6.2: the tapped hole creates its hidden thread automatically; the
+        // thread has no timeline node (§14.3) and the compute seam reads its
+        // minor diameter through it. "M6x1" internal 6H: minor 5.035 mm →
+        // 0.5035 cm (the empty class resolves via the gender-bit fallback).
+        let mut comp = Component::new();
+        let mut input = sketch_point_input(0.0);
+        input.set_all_extent(ExtentDirection::Positive).unwrap();
+        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        let id = HoleFeatures::add(&mut comp, &input).unwrap();
+
+        let thread = crate::thread::tapped_thread(&comp, id).expect("the hidden thread");
+        assert!(!thread.thread_info().is_tapered());
+        assert!((thread.thread_info().minor_diameter() - 0.5035).abs() < 1e-9);
+        // No timeline node for the hole-owned thread.
+        assert!(
+            comp.feature(thread.id())
+                .unwrap()
+                .timeline_object()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn u_ho9_straight_tap_cut_volume() {
+        // U-HO9: ISO M6x1 6H unmodeled straight tap, depth 1.5 cm, no
+        // setLengthAndOffset. The cut runs at the thread's minor radius
+        // (5.035 mm → 0.5035 cm, /2) plus the 118° drill-tip cone. The
+        // fixture's 0.3087015535595463 cm³ matches within 1 ulp — the fixture
+        // rounds the minor diameter, the table stores 5.035 mm. The box volume
+        // (31.69129844644 cm³) is not modelled: the crate has no body volumes.
+        // The builder's fallback stores length 1.0 cm and offset 0.0 on the
+        // hidden thread (§6.2: no stored pair → 1.0/0.0), full length false.
+        let mut comp = Component::new();
+        let mut input = sketch_point_input(0.0);
+        input.set_distance_extent(ValueInput::Real(1.5)).unwrap();
+        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        let id = HoleFeatures::add(&mut comp, &input).unwrap();
+
+        let computed = comp.compute_hole(id).unwrap();
+        assert!((computed.volume - 0.3087015535595463).abs() < 1e-12);
+
+        let thread = crate::thread::tapped_thread(&comp, id).expect("the hidden thread");
+        let state = thread.state().expect("hidden thread state");
+        assert!(!state.is_full_length);
+        assert_eq!(state.thread_length, Some(ValueInput::Real(1.0)));
+        assert_eq!(state.thread_offset, Some(ValueInput::Real(0.0)));
+        // The fixture's role order: ThreadOffset then ThreadDepth.
+        let roles: Vec<&str> = comp
+            .feature(thread.id())
+            .unwrap()
+            .parameters()
+            .iter()
+            .map(|pid| comp.param(*pid).unwrap().role())
+            .collect();
+        assert_eq!(roles, ["ThreadOffset", "ThreadDepth"]);
+    }
+
+    #[test]
     fn the_full_length_setter_accepts_only_true() {
         // §6.2: only true can be set (false is code 3); setting true does not
         // clear the stored length/offset, and the getters never check the flag.
