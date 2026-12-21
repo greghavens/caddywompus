@@ -222,7 +222,7 @@ fn reverse_keeps_the_parameter_range() {
     let mut c =
         NurbsCurve3::create_non_rational(&pts, 2, &[0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 3.0], false)
             .unwrap();
-    c.reverse();
+    c.reverse().unwrap();
     assert_eq!(c.knots(), &[0.0, 0.0, 0.0, 2.0, 3.0, 3.0, 3.0]);
     assert_eq!(policy::reversed_knot(0.0, 3.0, 1.0), 2.0);
 }

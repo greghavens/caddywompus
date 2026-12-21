@@ -155,8 +155,10 @@ pub const EXTRACT_REVERSED_RANGE_FAILS: bool = true;
 /// `[start, end]`: `start + end − k`, so the range is preserved.
 ///
 /// When `start + end` overflows (ranges near the largest finite value) the mirror is formed
-/// as `start + (end − k)` instead, with the range ends mapped exactly onto each other, so the
-/// result stays finite.
+/// as `start + (end − k)` instead, with the range ends mapped exactly onto each other. An
+/// exterior knot can still overflow either form (a knot far outside the range mirrors far
+/// outside it), so callers must validate the mirrored knot vector before installing it (see
+/// [`NurbsCurve::reverse`](crate::NurbsCurve::reverse)).
 #[inline]
 #[must_use]
 pub fn reversed_knot(start: f64, end: f64, k: f64) -> f64 {

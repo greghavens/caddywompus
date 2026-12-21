@@ -91,13 +91,13 @@ proptest! {
     #[test]
     fn reversal_round_trip(c in arb_curve()) {
         let mut d = c.clone();
-        d.reverse();
+        d.reverse().unwrap();
         let r = c.parameter_range();
         for t in samples(&c, 20) {
             let mirrored = r.start + r.end - t;
             prop_assert!(dist(c.point_at(t).unwrap(), d.point_at(mirrored).unwrap()) < 1e-10);
         }
-        d.reverse();
+        d.reverse().unwrap();
         prop_assert!(same_curve(&c, &d, 0.0) || same_curve(&c, &d, 1e-12));
     }
 
@@ -164,8 +164,8 @@ proptest! {
     #[test]
     fn surface_reverse_round_trip(s in arb_surface()) {
         let mut r = s.clone();
-        r.reverse(Direction::V);
-        r.reverse(Direction::V);
+        r.reverse(Direction::V).unwrap();
+        r.reverse(Direction::V).unwrap();
         for i in 0..=4 {
             for j in 0..=4 {
                 let uv = Point2::new(i as f64 / 4.0, j as f64 / 4.0);
@@ -212,7 +212,7 @@ proptest! {
         let mut ele = c.clone();
         ele.elevate_degree(by).unwrap();
         let mut rev = c.clone();
-        rev.reverse();
+        rev.reverse().unwrap();
         for s in samples(&c, 40) {
             let p = c.point_at(s).unwrap();
             prop_assert!(dist(p, ins.point_at(s).unwrap()) < 1e-9);

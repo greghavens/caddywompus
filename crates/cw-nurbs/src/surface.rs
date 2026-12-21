@@ -849,7 +849,11 @@ impl NurbsSurface {
 
     /// Reverses direction `dir` in place (control-point order flipped, knots mirrored over
     /// the range), keeping the shape.
-    pub fn reverse(&mut self, dir: Direction) {
+    ///
+    /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
+    /// vector (mirroring can carry an exterior knot out of the finite range or collapse
+    /// distinct knots onto one another) and leaves the surface unchanged.
+    pub fn reverse(&mut self, dir: Direction) -> Result<(), NurbsError> {
         let r = self.range(dir);
         let periodic = self.periodic(dir);
         let lines: Vec<Spline> = self
@@ -857,7 +861,12 @@ impl NurbsSurface {
             .into_iter()
             .map(|l| l.reversed(|k| crate::policy::reversed_knot(r.start, r.end, k)))
             .collect();
+        let first = &lines[0];
+        if !knot_vector_is_valid(&first.knots, first.degree, first.cps.len()) {
+            return invalid("knots");
+        }
         *self = self.with_lines(dir, lines, periodic);
+        Ok(())
     }
 
     /// The same surface with U and V swapped.

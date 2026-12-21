@@ -354,14 +354,14 @@ fn extract_reverse_transpose() {
     assert!(s.extract(0.5, 0.4, 0.0, 1.0).is_err());
 
     let mut r = s.clone();
-    r.reverse(Direction::U);
+    r.reverse(Direction::U).unwrap();
     let t = s.transposed();
     for (u, v) in grid() {
         let p = s.point_at(Point2::new(u, v)).unwrap();
         assert!(p.distance_to(r.point_at(Point2::new(1.0 - u, v)).unwrap()) < 1e-12);
         assert!(p.distance_to(t.point_at(Point2::new(v, u)).unwrap()) < 1e-12);
     }
-    r.reverse(Direction::U);
+    r.reverse(Direction::U).unwrap();
     assert_eq!(r, s);
     assert_eq!(t.transposed(), s);
 }
@@ -918,4 +918,59 @@ fn projective_subnormal_weights_dehomogenise_component_wise() {
     // The constant plane at (1, 0, 0) evaluates exactly: the blended weight is subnormal.
     let p = s.point_at(Point2::new(0.5, 0.5)).unwrap();
     assert_eq!(p, Point3::new(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn reverse_reports_unrepresentable_knot_layouts() {
+    // The curve fix's mechanism on a surface: the U-direction reversal mirrors an exterior
+    // knot out of the finite range, which is refused with `invalid argument knots` and the
+    // surface is left unchanged.
+    let mut s = NurbsSurface::create(
+        2,
+        1,
+        3,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ],
+        &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert!(matches!(
+        s.reverse(Direction::U),
+        Err(NurbsError::InvalidArgument("knots"))
+    ));
+    assert_eq!(s.knots_u(), &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307]);
+    // A representable reversal still works: two reversals restore the surface exactly.
+    let mut ok = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let original = ok.clone();
+    ok.reverse(Direction::U).unwrap();
+    ok.reverse(Direction::U).unwrap();
+    assert_eq!(ok, original);
 }

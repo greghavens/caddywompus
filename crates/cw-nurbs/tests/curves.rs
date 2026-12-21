@@ -404,7 +404,7 @@ fn extract_and_split() {
 fn reverse_keeps_shape_and_range() {
     let c = example_curve();
     let mut r = c.clone();
-    r.reverse();
+    r.reverse().unwrap();
     assert_eq!(r.parameter_range(), c.parameter_range());
     assert_eq!(
         r.knots(),
@@ -414,7 +414,7 @@ fn reverse_keeps_shape_and_range() {
         let t = 5.0 * i as f64 / 50.0;
         assert!(dist(c.point_at(t).unwrap(), r.point_at(5.0 - t).unwrap()) < 1e-12);
     }
-    r.reverse();
+    r.reverse().unwrap();
     assert_eq!(r, c);
 }
 
@@ -616,7 +616,7 @@ fn unclamped_and_periodic_editing() {
     assert!(!e.is_periodic());
     assert!(e.is_closed());
     let mut rev = periodic.clone();
-    rev.reverse();
+    rev.reverse().unwrap();
     assert!(rev.is_periodic());
     for i in 0..=40 {
         let t = 3.0 + 0.1 * i as f64;
@@ -650,7 +650,7 @@ fn editing_guards_do_not_overflow() {
         false,
     )
     .unwrap();
-    big.reverse();
+    big.reverse().unwrap();
     assert_eq!(big.knots(), &[1e308, 1e308, 1.1e308, 1.1e308]);
     assert!(dist(big.point_at(1e308).unwrap(), p3(1.0, 0.0, 0.0)) < 1e-15);
 }
@@ -1332,4 +1332,46 @@ fn eval_span_checks_its_indices() {
     let lo = jump.eval_span(1, 0.5, 0).unwrap();
     let hi = jump.eval_span(3, 0.5, 0).unwrap();
     assert_ne!(lo[0], hi[0]);
+}
+
+#[test]
+fn reverse_reports_unrepresentable_knot_layouts() {
+    // Review finding 5: mirroring over the parameter range can carry an exterior knot out of
+    // the finite range (degree-2 fixture: -9e307 mirrors to 2.1e308, which rounds to
+    // infinity, and the infinite knot then zeroes a blossom contribution, making evaluation
+    // return NaN), or round distinct knots onto one another past the multiplicity limit
+    // (degree-1 fixture: the knots 0 and 1 both mirror to 1e20, which would silently drop a
+    // span). Both layouts are refused with `invalid argument knots` and the curve is left
+    // unchanged.
+    let pts = [p3(0.0, 0.0, 0.0), p3(1.0, 1.0, 0.0), p3(2.0, 0.0, 0.0)];
+    let mut c = NurbsCurve3::create_non_rational(
+        &pts,
+        2,
+        &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307],
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        c.reverse(),
+        Err(NurbsError::InvalidArgument("knots"))
+    ));
+    assert_eq!(c.knots(), &[-1e308, -9e307, 5e307, 6e307, 6.5e307, 7e307]);
+    // The unreversed curve evaluates to finite values.
+    assert!(
+        c.eval_mapped(5.5e307, 1)
+            .iter()
+            .all(|row| row.iter().all(|x| x.is_finite()))
+    );
+
+    let pts2 = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)];
+    let mut c2 =
+        NurbsCurve3::create_non_rational(&pts2, 1, &[0.0, 0.0, 1.0, 1e20, 1e20], false).unwrap();
+    // Two polygons before the reversal: the interior knot 1 spans its own piece.
+    assert_ne!(c2.span_of(0.5), c2.span_of(1e19));
+    assert!(matches!(
+        c2.reverse(),
+        Err(NurbsError::InvalidArgument("knots"))
+    ));
+    assert_eq!(c2.knots(), &[0.0, 0.0, 1.0, 1e20, 1e20]);
+    assert_ne!(c2.span_of(0.5), c2.span_of(1e19));
 }

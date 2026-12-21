@@ -503,7 +503,12 @@ impl<P: ControlPoint> NurbsCurve<P> {
 
     /// Fusion's `reverse`: flips the parameter direction in place, keeping the shape and the
     /// parameter range (each knot `k` becomes [`reversed_knot`]`(start, end, k)`).
-    pub fn reverse(&mut self) {
+    ///
+    /// Errors with `invalid argument knots` when the mirrored knot vector is not a valid knot
+    /// vector — mirroring can carry an exterior knot out of the finite range, or round
+    /// distinct knots onto one another past the multiplicity limit, which would silently drop
+    /// a span — and leaves the curve unchanged.
+    pub fn reverse(&mut self) -> Result<(), NurbsError> {
         let r = self.parameter_range();
         let knots: Vec<f64> = self
             .knots
@@ -511,12 +516,16 @@ impl<P: ControlPoint> NurbsCurve<P> {
             .rev()
             .map(|&k| reversed_knot(r.start, r.end, k))
             .collect();
+        if !knot_vector_is_valid(&knots, self.degree, self.points.len()) {
+            return invalid("knots");
+        }
         self.knots = knots;
         self.points.reverse();
         if let Some(w) = &mut self.weights {
             w.reverse();
         }
         self.hw.reverse();
+        Ok(())
     }
 
     /// Fusion's `transformBy`: transforms the curve by `m` in place.
