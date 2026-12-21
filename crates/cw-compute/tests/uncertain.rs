@@ -18,8 +18,15 @@ fn min_distance_non_finite_convention() {
         b[3 * i] = f64::INFINITY;
     }
     let m = cpu::min_distance(&a, &b).expect("non-empty batch");
-    assert_eq!(m.index, 0, "first pair wins when every distance is infinite");
-    assert!(m.distance.is_infinite(), "distance stays inf, got {}", m.distance);
+    assert_eq!(
+        m.index, 0,
+        "first pair wins when every distance is infinite"
+    );
+    assert!(
+        m.distance.is_infinite(),
+        "distance stays inf, got {}",
+        m.distance
+    );
 
     // All squared distances NaN: inf - inf per pair. The first pair still wins.
     let mut a2 = vec![0.0f64; 3 * 5000];
@@ -28,7 +35,11 @@ fn min_distance_non_finite_convention() {
     }
     let m2 = cpu::min_distance(&a2, &b).expect("non-empty batch");
     assert_eq!(m2.index, 0, "NaN never replaces the winner");
-    assert!(m2.distance.is_nan(), "distance stays NaN, got {}", m2.distance);
+    assert!(
+        m2.distance.is_nan(),
+        "distance stays NaN, got {}",
+        m2.distance
+    );
 
     // A NaN candidate never replaces a finite winner.
     let a3 = vec![0.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -88,8 +99,8 @@ fn gpu_singular_threshold_contraction() {
         let expect_singular = cpu::inverse3(&mats, &mut expect);
 
         let mut got = vec![f64::NAN; mats.len()];
-        let got_singular = cw_compute::gpu::inverse3(client, &mats, &mut got)
-            .expect("gpu inverse3");
+        let got_singular =
+            cw_compute::gpu::inverse3(client, &mats, &mut got).expect("gpu inverse3");
 
         assert_eq!(
             got_singular, expect_singular,

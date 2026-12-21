@@ -499,7 +499,11 @@ pub fn transform_vectors(
         0,
         "transform_vectors: src not a multiple of 3"
     );
-    assert_eq!(dst.len(), src.len(), "transform_vectors: dst length differs");
+    assert_eq!(
+        dst.len(),
+        src.len(),
+        "transform_vectors: dst length differs"
+    );
     let n = src.len() / 3;
     if n == 0 {
         return Ok(());
@@ -1076,7 +1080,7 @@ pub fn preload_cuda_libs() {
 
 #[cfg(test)]
 mod tests {
-    use super::{grid, THREADS};
+    use super::{THREADS, grid};
     use cubecl::prelude::CubeCount;
 
     /// The dispatch grid must cover every element while staying within the per-dimension
