@@ -2498,9 +2498,89 @@ mod tests {
             s.parametric_solve(),
             Err(VcssError::InvalidHandle)
         ));
-        // Valid chain: converges like a normal solve once the cycle is gone.
+        // Valid chain with a REAL equation (P-F4: the old valid case had zero
+        // equations, so the dependency order had nothing to distribute): body 0
+        // depends on body 1, and the distance row pulls the pair from distance 5
+        // to distance 10. The solve must converge on the constraint, not merely
+        // return ok over an empty problem.
         s.body_mut(1).unwrap().parametric_dependency1 = None;
-        assert!(s.parametric_solve().is_ok());
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 10.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap();
+        s.parametric_solve().unwrap();
+        assert!(
+            s.is_constraint_met(),
+            "parametric solve left the distance unsatisfied"
+        );
+        let (x0, y0) = (s.body(0).unwrap().x, s.body(0).unwrap().y);
+        let (x1, y1) = (s.body(1).unwrap().x, s.body(1).unwrap().y);
+        let d = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        assert!((d - 10.0).abs() < 1e-6, "final distance {d}");
+    }
+
+    #[test]
+    fn parametric_dependency_order_changes_the_step_distribution() {
+        // P-F4: the dependency order must feed the solve like the priority weights
+        // do. Two dependency graphs that order the bodies differently, over the
+        // same conflicting distance system, must land on different poses.
+        let solve_with_chain = |dep1: Option<usize>, dep2: Option<usize>| {
+            let mut s = VcssSystem::new();
+            for (i, pos) in [(0.0, 0.0), (1.0, 0.0), (10.0, 10.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut b = RigidBody::new(i, pos.0, pos.1, 0.0);
+                b.parametric_dependency1 = if i == 1 {
+                    dep1
+                } else if i == 2 {
+                    dep2
+                } else {
+                    None
+                };
+                s.add_body(b);
+            }
+            for (g1, g2, value) in [(0, 1, 3.0), (0, 2, 3.0)] {
+                s.add_constraint(Constraint2D::DistPtPt {
+                    geom: GeomPair {
+                        geom1: Some(g1),
+                        geom2: Some(g2),
+                    },
+                    local1: Local::pt(0.0, 0.0),
+                    local2: Local::pt(0.0, 0.0),
+                    value,
+                    signed: false,
+                    dir: Local::pt(1.0, 0.0),
+                })
+                .unwrap();
+            }
+            s.parametric_solve().map(|_| {
+                (
+                    s.body(0).unwrap().x,
+                    s.body(0).unwrap().y,
+                    s.body(1).unwrap().x,
+                    s.body(1).unwrap().y,
+                    s.body(2).unwrap().x,
+                    s.body(2).unwrap().y,
+                )
+            })
+        };
+        // Chain 0 -> 1 -> 2 (order [0, 1, 2]) vs 0 -> 1, 0 -> 2 (order [0, 2, 1]):
+        // the hub keeps the first position in both, the two leaves swap weights, so
+        // the constraint error distributes differently. (A hub-at-last-position
+        // ordering diverges under the weighted iteration — see the verdict report;
+        // this fixture keeps both orders contractive.)
+        let first = solve_with_chain(Some(0), None).unwrap();
+        let second = solve_with_chain(Some(0), Some(1)).unwrap();
+        assert_ne!(first, second, "parametric order had no observable effect");
     }
 
     #[test]
