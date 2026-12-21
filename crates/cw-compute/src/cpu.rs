@@ -579,6 +579,10 @@ pub fn pair_distances(a: &[f64], b: &[f64], dst: &mut [f64]) {
 /// Minimum Euclidean distance over `n` pairs of 3D points and the index of the pair achieving
 /// it (smallest index wins ties).
 ///
+/// Non-finite distances follow the fold semantics on every path: a NaN candidate never
+/// replaces the running winner, and when every squared distance is infinite the first pair
+/// (index 0) wins with distance `inf`. See `UNCERTAIN.md` — not yet confirmed against Fusion.
+///
 /// # Errors
 /// [`ComputeError::InvalidInput`] when the batch is empty.
 ///
@@ -604,17 +608,23 @@ pub fn min_distance(a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
             acc
         }
     };
+    // Both paths seed from the first candidate, never from a sentinel: a sentinel would
+    // survive when every squared distance is infinite (no candidate ever beats it), while
+    // `best(0)` makes the all-infinite and all-NaN cases agree with the serial fold.
+    let head = best(0);
     let (best_sq, best_index) = if n < SERIAL_MAX {
-        let mut acc = best(0);
+        let mut acc = head;
         for i in 1..n {
             acc = pick(acc, best(i));
         }
         acc
     } else {
-        (0..n)
+        (1..n)
             .into_par_iter()
-            .fold(|| (f64::MAX, usize::MAX), |acc, i| pick(acc, best(i)))
-            .reduce(|| (f64::MAX, usize::MAX), pick)
+            .fold(|| head, |acc, i| pick(acc, best(i)))
+            // `n >= SERIAL_MAX` here, so the iterator is never empty.
+            .reduce_with(pick)
+            .expect("min_distance: non-empty batch")
     };
     Ok(MinPair {
         index: best_index,

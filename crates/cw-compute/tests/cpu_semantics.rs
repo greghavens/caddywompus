@@ -428,6 +428,31 @@ fn min_distance_empty_batch_is_invalid_input() {
     assert!(matches!(err, ComputeError::InvalidInput(_)), "got {err:?}");
 }
 
+/// The parallel `min_distance` path seeds from the first candidate, never from a sentinel:
+/// when every squared distance is infinite (or NaN) index 0 wins, exactly as the serial fold
+/// does. A `(f64::MAX, usize::MAX)` identity would instead survive both cases.
+#[test]
+fn min_distance_non_finite_matches_serial_convention() {
+    const N: usize = 5000; // above SERIAL_MAX, so the rayon path runs
+    // Every pair at infinite distance: b - a = inf - 0 = inf for each pair.
+    let a = vec![0.0f64; 3 * N];
+    let mut b = vec![0.0f64; 3 * N];
+    for i in 0..N {
+        b[3 * i] = f64::INFINITY;
+    }
+    let m = cpu::min_distance(&a, &b).unwrap();
+    assert_eq!(m.index, 0);
+    assert!(m.distance.is_infinite(), "got {}", m.distance);
+    // Every pair at NaN distance: inf - inf. The first pair still wins (NaN never replaces).
+    let mut a2 = vec![0.0f64; 3 * N];
+    for i in 0..N {
+        a2[3 * i] = f64::INFINITY;
+    }
+    let m2 = cpu::min_distance(&a2, &b).unwrap();
+    assert_eq!(m2.index, 0);
+    assert!(m2.distance.is_nan(), "got {}", m2.distance);
+}
+
 /// The rayon path (`n >= SERIAL_MAX`) agrees with the serial path on a large batch.
 #[test]
 fn large_batches_agree_with_small_batches() {
