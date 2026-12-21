@@ -112,9 +112,7 @@ impl Parser<'_> {
         let after_operator = self.i > 0 && is_operator(&self.toks[self.i - 1].tok);
         match self.peek() {
             Tok::End if self.open > 0 => self.err_here(ErrorKind::AbruptTermination),
-            t if *t == Tok::End || is_operator(t) => {
-                self.err_here(ErrorKind::IncompleteExpression)
-            }
+            t if *t == Tok::End || is_operator(t) => self.err_here(ErrorKind::IncompleteExpression),
             Tok::RParen | Tok::Semi | Tok::Comma | Tok::RBrace if after_operator => {
                 self.err_here(ErrorKind::IncompleteExpression)
             }
