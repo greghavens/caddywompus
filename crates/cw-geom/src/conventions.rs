@@ -216,12 +216,15 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 /// flags of `param_anomaly` carrying the information that the range is unbounded.
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
-/// True when `half_angle` is a valid cone half-angle. Current choice: finite with
-/// `0 < |halfAngle| < π/2`.
+/// True when `half_angle` is a valid cone half-angle. Fusion's facade performs no half-angle
+/// validation at all (decompiled verdict: the value is stored verbatim, including `0`, angles
+/// beyond `π/2` and NaN), so every half-angle is accepted. A zero half-angle is the cylinder of
+/// item 17 (a cylinder is a zero-half-angle cone), so `0` must be accepted. Current choice:
+/// accept all values.
 #[inline]
 #[must_use]
-pub fn cone_half_angle_is_valid(half_angle: f64) -> bool {
-    half_angle.is_finite() && half_angle != 0.0 && half_angle.abs() < FRAC_PI_2
+pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {
+    true
 }
 
 /// Whether a torus whose minor radius exceeds its major radius (a self-intersecting spindle
@@ -341,8 +344,10 @@ mod tests {
         assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
-        assert!(!cone_half_angle_is_valid(0.0));
-        assert!(!cone_half_angle_is_valid(FRAC_PI_2));
+        // Fusion performs no half-angle validation: every value is accepted.
+        assert!(cone_half_angle_is_valid(0.0));
+        assert!(cone_half_angle_is_valid(FRAC_PI_2));
+        assert!(cone_half_angle_is_valid(f64::NAN));
         assert!(line_points_are_valid(
             Point3::ORIGIN,
             Point3::new(1.0, 0.0, 0.0)

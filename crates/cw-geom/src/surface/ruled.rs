@@ -1014,10 +1014,8 @@ mod tests {
         // A point beyond the apex projects onto the apex.
         let uv = c.parameter_at_point(Point3::new(0.0, 0.0, -5.0)).unwrap();
         assert!((uv.y + 1.0).abs() < 1e-15);
-        assert_eq!(
-            Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument halfAngle")
-        );
+        // Fusion performs no half-angle validation: a zero half-angle (a cylinder) is accepted.
+        assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
             Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),
             GeomError::InvalidArgument("invalid argment radius")

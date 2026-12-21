@@ -23,8 +23,9 @@ needed and remove the `#[ignore]`.
 5. **Arc angles are stored and returned as given** (not normalised to `[0, 2π)`), also for
    clockwise 2D arcs. Where: the `Arc2D`/`Arc3D`/elliptical-arc constructors. Test:
    `arc_angles_round_trip`.
-6. **Cone half-angles must satisfy `0 < |halfAngle| < π/2`.** Where:
-   `cone_half_angle_is_valid`. Test: `cone_half_angle_range`.
+6. **Cone half-angles are accepted without validation** (Fusion stores any value verbatim,
+   including `0`, angles beyond `π/2` and NaN; a zero half-angle is the cylinder of item 17).
+   Where: `cone_half_angle_is_valid`. Test: `cone_half_angle_range`.
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
 8. **Non-finite inputs (NaN, infinity) are rejected** by every factory and setter with the
@@ -64,7 +65,9 @@ needed and remove the `#[ignore]`.
 
 17. **Angular surface parameters run over `[0, 2π]` with the seam along the reference
     direction**, and the reference direction of a surface built from an axis is the arbitrary
-    perpendicular of the axis. Where: `SURFACE_ANGLE_START`, `surface_reference_direction`.
+    perpendicular of the axis. Fusion's angular domain is `[−π, π]` with the seam at `±π`,
+    i.e. opposite the reference direction (angle 0 is the reference direction); our `[0, 2π]`
+    choice diverges and is kept. Where: `SURFACE_ANGLE_START`, `surface_reference_direction`.
     Test: `surface_seams`.
 18. **Which parameter is which**: for cylinders and cones `u` is the angle around the axis and
     `v` the signed distance along the axis (not along the slant); for spheres `u` is the
@@ -72,8 +75,10 @@ needed and remove the `#[ignore]`.
     around the tube, starting on the outer equator. The normals point outward. Where: the
     surface modules, `SPHERE_LATITUDE_RANGE`, `SPHERE_AXIS`. Test: `surface_parameter_roles`.
 19. **Cones are bounded at the apex**: the `v` range is `[apex, +∞)` for a cone widening along
-    its axis and `(−∞, apex]` for a narrowing one, with the apex as the singular value. Where:
-    `RuledCore::v_range`. Test: `cone_range_is_half_bounded`.
+    its axis and `(−∞, apex]` for a narrowing one, with the apex as the singular value; a
+    cylinder (zero half-angle) skips the half-bounding. Confirmed by decompilation
+    (`AcGeImpCone::set` sets the axial envelope accordingly). Where: `RuledCore::v_range`.
+    Test: `cone_range_is_half_bounded`.
 20. **Elliptical cones**: the half-angle applies to the major radius and the minor radius
     scales in proportion (similar cross-sections). Where: `EllipticalCone::create`. Test:
     `elliptical_cone_scaling`.
@@ -105,11 +110,15 @@ needed and remove the `#[ignore]`.
     that tolerance at their midpoint. A secant passing within tolerance of a tangent (for
     example a line `5e-11` cm inside a unit circle) therefore gives one point although its two
     crossings are about `2e-5` cm apart; likewise a plane within tolerance of a sphere's pole
-    gives the touching point, not a tiny circle. Where: `INTERSECTION_TOLERANCE`. Test:
+    gives the touching point, not a tiny circle. Confirmed by differential run (tangent
+    line→circle gives exactly one point). Where: `INTERSECTION_TOLERANCE`. Test:
     `tangency_gives_one_point`.
 25. **Order of results**: points along a line in ascending line parameter, points on a curve
     cut by a plane in ascending curve parameter, torus circles outer (or `+` side) first,
-    cylinder lines in the order of the trace line. Test: `intersection_order`.
+    cylinder lines in the order of the trace line. For a line cutting a curve
+    (`intersectWithCurve`) Fusion reports hits in curve-parameter order (angle 0 first, CCW),
+    while `intersectWithSurface` keeps line order; cw-geom reports line order on both paths,
+    so the curve path diverges and is pinned as-is. Test: `intersection_order`.
 26. **`Plane.intersectWithPlane` origin**: the point of the intersection line closest to this
     plane's origin, with the unnormalised direction `n1 × n2`. Where:
     `Plane::intersect_with_plane`. Test: `plane_plane_line_origin`.
@@ -140,6 +149,11 @@ needed and remove the `#[ignore]`.
     `CONIC_NURBS_IS_PERIODIC`. Test: `as_nurbs_curve_layout`.
 
 ## Cone sections
+
+The geometry layer has no facade-level plane-cone section (decompiled verdict: the only
+`intersectWithPlane` implementations are curve level), so the four conventions below are
+cw-geom output-format choices with no Fusion counterpart in the geometry layer; they stay
+ignored as internal conventions rather than differential-pending items.
 
 32. **Cone-section cap extent**: a parabolic or hyperbolic cone section is cut off in the
     mapped space the section is computed in — for an elliptical cone, the space where the

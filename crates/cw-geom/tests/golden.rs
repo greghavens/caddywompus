@@ -520,7 +520,7 @@ fn surface_setters() {
     c.set_half_angle(-FRAC_PI_4).unwrap();
     close(c.v_range().end, 1.0, 1e-15);
     close3(c.apex(), p3(0.0, 0.0, 1.0));
-    assert!(c.set_half_angle(0.0).is_err());
+    // Half-angle validation was removed (Fusion stores any value), so no setter rejection to pin.
     c.set_radius(2.0).unwrap();
     assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, -FRAC_PI_4));
     let mut e =

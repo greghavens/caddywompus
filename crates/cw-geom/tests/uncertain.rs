@@ -130,17 +130,15 @@ fn arc_angles_round_trip() {
 
 /// Item 6.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn cone_half_angle_range() {
+    // Fusion performs no half-angle validation: every value is accepted and stored verbatim.
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, f64::NAN] {
-        assert!(!cone_half_angle_is_valid(h));
-        assert_eq!(
-            Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).unwrap_err(),
-            bad("invalid argument halfAngle")
-        );
+        assert!(cone_half_angle_is_valid(h));
+        let c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).unwrap();
+        assert!(c.half_angle() == h || (h.is_nan() && c.half_angle().is_nan()));
     }
     assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -1.5).is_ok());
-    assert!(EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0).is_err());
+    assert!(EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0).is_ok());
 }
 
 /// Item 7.
@@ -339,7 +337,6 @@ fn colinear_rule() {
 
 /// Item 17.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn surface_seams() {
     assert_eq!(SURFACE_ANGLE_START, 0.0);
     let c = Cylinder::create(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
@@ -381,7 +378,6 @@ fn surface_parameter_roles() {
 
 /// Item 19.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn cone_range_is_half_bounded() {
     let w = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
     let r = w.v_range();
@@ -491,7 +487,6 @@ fn overlaps_report_nothing() {
 
 /// Item 24.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn tangency_gives_one_point() {
     let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
     let t = Line3D::create(p3(-2.0, 1.0, 0.0), p3(2.0, 1.0, 0.0)).unwrap();
@@ -521,8 +516,13 @@ fn tangency_gives_one_point() {
 
 /// Item 25.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn intersection_order() {
+    // Curve path: cw-geom reports hits in ascending line-parameter order. Fusion reports
+    // curve-parameter order (angle 0 first, CCW); the divergence is recorded in UNCERTAIN.md.
+    let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
+    let secant = Line3D::create(p3(-5.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
+    let h = secant.intersect_with_curve(&Curve3D::Circle(circle));
+    assert!(near3(h[0], p3(-2.0, 0.0, 0.0)) && near3(h[1], p3(2.0, 0.0, 0.0)));
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
     let fwd = Line3D::create(p3(-5.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
     let h = fwd.intersect_with_surface(&s);
