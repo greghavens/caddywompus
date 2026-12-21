@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use cw_geom::{
-    Circle3D, Cone, Curve3D, Cylinder, Line3D, Plane, Sphere, Surface, Torus,
-    conventions::circle_reference_direction,
+    Circle3D, Cone, Curve3D, Cylinder, Ellipse3D, EllipticalCone, EllipticalCylinder, Line3D,
+    Plane, Sphere, Surface, Torus, conventions::circle_reference_direction,
 };
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
@@ -539,6 +539,211 @@ pub fn build_cylinder_or_cone(
         point_one.x - point_one_radius * sx + (delta.x - dr * sx).min(0.0),
         point_one.y - point_one_radius * sy + (delta.y - dr * sy).min(0.0),
         point_one.z - point_one_radius * sz + (delta.z - dr * sz).min(0.0),
+    );
+    let extent = BoundingBox3::new(min, max);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The temporary solid of §8 `createEllipticalCylinderOrCone`: the elliptical solid
+/// between the two end ellipses. The recorded rule (§8 table): the minor radius at point
+/// two is derived so that minor/major is the same as at point one. An elliptical
+/// cylinder when the two major radii are equal, an elliptical cone otherwise; the
+/// topology mirrors the circular primitive (side, bottom, top; closed elliptical end
+/// edges shared with the planar disk faces) — the elliptical topology itself is not
+/// recorded, and the pointed case (second major radius 0) is not recorded either: the
+/// end-ellipse factory rejects a zero major radius (code 3), so no pole is built.
+///
+/// `major_axis_direction` is passed through unchanged; the surface and curve factories
+/// check it against the axis under the global tolerance and reject a tilted direction
+/// (code 3). Whether Fusion projects or rejects is open (`UNCERTAIN.md` item 12).
+///
+/// The extent is the exact box of the solid: the frustum is the convex hull of its two
+/// homothetic parallel end ellipses, so the support along each world axis is the larger
+/// of the two end-ellipse supports, `w·c + sqrt(a²(w·M)² + b²(w·Y)²)` for the unit
+/// major axis `M` and the in-plane perpendicular `Y`. The vertex-sampling rule cannot
+/// apply: the closed elliptical edges carry one vertex each.
+///
+/// # Errors
+/// The surface and curve factories' own rejections, propagated through
+/// `From<GeomError>`: a non-finite or tolerance-zero axis (coincident or sub-tolerance
+/// points), a tilted `major_axis_direction`, and the radius rules of each factory (the
+/// cylinder admits radii ≥ 0, the cone strictly positive; the end-ellipse factory also
+/// requires minor ≤ major, so a minor larger than the major fails at the edges).
+pub fn build_elliptical_cylinder_or_cone(
+    point_one: Point3,
+    major_radius_one: f64,
+    minor_radius_one: f64,
+    point_two: Point3,
+    major_radius_two: f64,
+    major_axis_direction: Vector3,
+) -> Result<BRepBody, BRepError> {
+    let delta = point_two - point_one;
+    let sep = delta.length();
+    let axis = delta.normalized();
+    // The recorded derivation: the minor radius at point two keeps the minor/major
+    // ratio of point one. A zero major radius one divides by zero; the factories
+    // reject the resulting non-finite radius with code 2.
+    let minor_radius_two = major_radius_two * (minor_radius_one / major_radius_one);
+
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    // A solid: one lump with one closed exterior shell.
+    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+
+    // The outward normals of the two end disks.
+    let normal_bottom = -axis;
+    let normal_top = axis;
+
+    // The end curves: full ellipses, each a closed edge with the parameter-0 point
+    // (on the major axis) as its single vertex.
+    let ellipse_bottom = Ellipse3D::create(
+        point_one,
+        normal_bottom,
+        major_axis_direction,
+        major_radius_one,
+        minor_radius_one,
+    )?;
+    let ellipse_top = Ellipse3D::create(
+        point_two,
+        normal_top,
+        major_axis_direction,
+        major_radius_two,
+        minor_radius_two,
+    )?;
+    let v_bottom = topo.add_vertex(point_one + major_radius_one * ellipse_bottom.major_axis());
+    let v_top = topo.add_vertex(point_two + major_radius_two * ellipse_top.major_axis());
+    let edge_bottom = topo
+        .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
+        .expect("the vertex was just added");
+    let edge_top = topo
+        .add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
+        .expect("the vertex was just added");
+
+    // The side surface: an elliptical cylinder when the major radii are equal, an
+    // elliptical cone otherwise. The half-angle is atan of the major-radius slope; the
+    // proportional minor slope follows (ka, kb of the elliptical cone), so the surface
+    // passes through both end ellipses.
+    let side_surface = if major_radius_one == major_radius_two {
+        Surface::EllipticalCylinder(EllipticalCylinder::create(
+            point_one,
+            axis,
+            major_axis_direction,
+            major_radius_one,
+            minor_radius_one,
+        )?)
+    } else {
+        let half_angle = ((major_radius_two - major_radius_one) / sep).atan();
+        Surface::EllipticalCone(EllipticalCone::create(
+            point_one,
+            axis,
+            major_axis_direction,
+            major_radius_one,
+            minor_radius_one,
+            half_angle,
+        )?)
+    };
+
+    // The faces in the circular primitive's recorded order: side, bottom, top. The
+    // side loops run each end edge forward; the disk loops run it opposed, as the two
+    // faces of a closed shell crossing a shared edge require.
+    let side = topo
+        .add_face(side_surface, shell)
+        .expect("the shell exists");
+    let side_bottom_loop = topo.add_loop(side).expect("the face exists");
+    topo.add_coedge(edge_bottom, side_bottom_loop, true)
+        .expect("the edge and loop exist");
+    let side_top_loop = topo.add_loop(side).expect("the face exists");
+    topo.add_coedge(edge_top, side_top_loop, true)
+        .expect("the edge and loop exist");
+
+    let bottom = topo
+        .add_face(
+            Surface::Plane(Plane::create(point_one, normal_bottom)?),
+            shell,
+        )
+        .expect("the shell exists");
+    let bottom_loop = topo.add_loop(bottom).expect("the face exists");
+    topo.add_coedge(edge_bottom, bottom_loop, false)
+        .expect("the edge and loop exist");
+    let top = topo
+        .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
+        .expect("the shell exists");
+    let top_loop = topo.add_loop(top).expect("the face exists");
+    topo.add_coedge(edge_top, top_loop, false)
+        .expect("the edge and loop exist");
+
+    // The exact extent: the support along each world axis is the larger (or smaller)
+    // of the two end-ellipse supports. `m` is the unit major axis, `y` the unit
+    // in-plane perpendicular; the support of an end ellipse along a direction `w` is
+    // w·c + sqrt(a²(w·m)² + b²(w·y)²), and the extent's lower bound is the negated
+    // support along the opposite direction (the same sqrt term).
+    let m = ellipse_bottom.major_axis();
+    let y = axis.cross(m).normalized();
+    let (mx, my, mz) = (m.x, m.y, m.z);
+    let (yx, yy, yz) = (y.x, y.y, y.z);
+    let support = |center: Point3, a: f64, b: f64, wx: f64, wy: f64, wz: f64| -> f64 {
+        let cm = wx * mx + wy * my + wz * mz;
+        let cy = wx * yx + wy * yy + wz * yz;
+        center.x * wx + center.y * wy + center.z * wz + (a * a * cm * cm + b * b * cy * cy).sqrt()
+    };
+    let back = |center: Point3, a: f64, b: f64, wx: f64, wy: f64, wz: f64| -> f64 {
+        let cm = wx * mx + wy * my + wz * mz;
+        let cy = wx * yx + wy * yy + wz * yz;
+        -(center.x * wx + center.y * wy + center.z * wz)
+            + (a * a * cm * cm + b * b * cy * cy).sqrt()
+    };
+    let max = Point3::new(
+        support(point_one, major_radius_one, minor_radius_one, 1.0, 0.0, 0.0).max(support(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            1.0,
+            0.0,
+            0.0,
+        )),
+        support(point_one, major_radius_one, minor_radius_one, 0.0, 1.0, 0.0).max(support(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            0.0,
+            1.0,
+            0.0,
+        )),
+        support(point_one, major_radius_one, minor_radius_one, 0.0, 0.0, 1.0).max(support(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            0.0,
+            0.0,
+            1.0,
+        )),
+    );
+    let min = Point3::new(
+        -(back(point_one, major_radius_one, minor_radius_one, 1.0, 0.0, 0.0).max(back(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            1.0,
+            0.0,
+            0.0,
+        ))),
+        -(back(point_one, major_radius_one, minor_radius_one, 0.0, 1.0, 0.0).max(back(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            0.0,
+            1.0,
+            0.0,
+        ))),
+        -(back(point_one, major_radius_one, minor_radius_one, 0.0, 0.0, 1.0).max(back(
+            point_two,
+            major_radius_two,
+            minor_radius_two,
+            0.0,
+            0.0,
+            1.0,
+        ))),
     );
     let extent = BoundingBox3::new(min, max);
     Ok(BRepBody::from_topology(topo, extent))

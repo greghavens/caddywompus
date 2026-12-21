@@ -87,3 +87,69 @@ fn create_cylinder_or_cone_sub_tolerance_separation() {
         cw_brep::error::GenericErrorCode::BadApiCallError
     );
 }
+
+/// Elliptical major-axis projection (register item 12): §8 says `majorAxisDirection`
+/// "should be perpendicular to the axis" without recording whether a tilted direction is
+/// projected or rejected. The crate passes the direction through unchanged; the geometry
+/// factories check it against the axis under the global tolerance and reject (code 3).
+/// Compare against Fusion: a tilted direction on `createEllipticalCylinderOrCone` — a
+/// built solid (projected) or a rejection.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn elliptical_axis_projection() {
+    let err = TemporaryBRepManager::get()
+        .create_elliptical_cylinder_or_cone(
+            Point3::ORIGIN,
+            2.0,
+            1.0,
+            Point3::new(0.0, 0.0, 2.0),
+            2.0,
+            Vector3::new(1.0, 0.0, 1.0),
+        )
+        .expect_err("the crate rejects the tilted direction");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+}
+
+/// Elliptical radius edge cases (register item 23): §8 lists no radius rules for
+/// `createEllipticalCylinderOrCone` and no pointed variant. The crate builds the end
+/// ellipses first, so every invalid radius raises code 3 from the ellipse factory; a
+/// second major radius of 0 fails instead of tapering to a point. Compare against
+/// Fusion: the same radius edge cases and the pointed case.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn elliptical_unrecorded_radius_cases() {
+    let mgr = TemporaryBRepManager::get();
+    // major2 = 0: no pointed elliptical cone.
+    let err = mgr
+        .create_elliptical_cylinder_or_cone(
+            Point3::ORIGIN,
+            2.0,
+            1.0,
+            Point3::new(0.0, 0.0, 2.0),
+            0.0,
+            Vector3::X,
+        )
+        .expect_err("the crate rejects major2 = 0");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+    // minor > major fails the ellipse factory.
+    let err = mgr
+        .create_elliptical_cylinder_or_cone(
+            Point3::ORIGIN,
+            1.0,
+            2.0,
+            Point3::new(0.0, 0.0, 2.0),
+            1.0,
+            Vector3::X,
+        )
+        .expect_err("the crate rejects minor > major");
+    assert_eq!(
+        err.code(),
+        cw_brep::error::GenericErrorCode::BadApiCallError
+    );
+}

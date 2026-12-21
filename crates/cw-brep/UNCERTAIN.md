@@ -122,6 +122,17 @@ Section references are to the B-Rep construction feature map (§ numbers).
     `manager::create_cylinder_or_cone`; test
     `create_cylinder_or_cone_sub_tolerance_separation`.
 
+23. **Elliptical radius edge cases.** §8 lists no radius rules for
+    `createEllipticalCylinderOrCone` (unlike the circular primitive's recorded code-2
+    rejections), and no pointed variant for a zero second major radius. The crate builds
+    the end ellipses first, so every invalid radius — non-finite, ≤ 0, or a minor larger
+    than the major — raises code 3 from the ellipse factory; a second major radius of 0
+    fails instead of tapering to a point, and coincident points fail with the
+    tolerance-zero axis (code 3). Compare: the radius edge cases and the pointed case on
+    `createEllipticalCylinderOrCone`. Isolated in
+    `kernel::build_elliptical_cylinder_or_cone`; test
+    `elliptical_unrecorded_radius_cases`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
 19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;

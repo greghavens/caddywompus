@@ -272,6 +272,52 @@ impl TemporaryBRepManager {
         kernel::build_cylinder_or_cone(point_one, point_one_radius, point_two, point_two_radius)
             .map(Some)
     }
+
+    /// `createEllipticalCylinderOrCone(pointOne, pointOneMajorRadius,
+    /// pointOneMinorRadius, pointTwo, pointTwoMajorRadius, majorAxisDirection)` (§8):
+    /// the temporary elliptical solid between the two end ellipses. The recorded rule:
+    /// the minor radius at point two is derived so that minor/major is the same as at
+    /// point one; `majorAxisDirection` should be perpendicular to the axis — whether a
+    /// tilted direction is projected or rejected is open (`UNCERTAIN.md` item 12); the
+    /// crate passes it through and the geometry factories reject it (code 3).
+    ///
+    /// The radius rules are not recorded for this method (unlike the circular
+    /// primitive); the crate delegates them to the geometry factories. The end
+    /// ellipses are built first, so every invalid radius — non-finite, ≤ 0, or a
+    /// minor larger than the major — raises code 3 from the ellipse factory, and a
+    /// second major radius of 0 has no pointed-cone counterpart here
+    /// (`UNCERTAIN.md` item 23). Non-finite points map to a validation failure for
+    /// `pointOne`/`pointTwo` (code 3), as for the circular primitive. Coincident or
+    /// sub-tolerance points leave a tolerance-zero axis, which the factories reject
+    /// (code 3).
+    ///
+    /// # Errors
+    /// A validation failure for `pointOne` or `pointTwo` (code 3) for a non-finite
+    /// point; the factories' own rejections propagated through `From<GeomError>`.
+    pub fn create_elliptical_cylinder_or_cone(
+        &self,
+        point_one: Point3,
+        point_one_major_radius: f64,
+        point_one_minor_radius: f64,
+        point_two: Point3,
+        point_two_major_radius: f64,
+        major_axis_direction: Vector3,
+    ) -> Result<BRepBody, BRepError> {
+        if !point_one.x.is_finite() || !point_one.y.is_finite() || !point_one.z.is_finite() {
+            return Err(BRepError::validation("pointOne"));
+        }
+        if !point_two.x.is_finite() || !point_two.y.is_finite() || !point_two.z.is_finite() {
+            return Err(BRepError::validation("pointTwo"));
+        }
+        kernel::build_elliptical_cylinder_or_cone(
+            point_one,
+            point_one_major_radius,
+            point_one_minor_radius,
+            point_two,
+            point_two_major_radius,
+            major_axis_direction,
+        )
+    }
 }
 
 // The manager methods of §8 are added step by step (booleanOperation, the primitive
@@ -1211,6 +1257,211 @@ mod tests {
             )
             .expect_err("pointTwo fails");
         assert_eq!(err.message(), "a validation failure for `pointTwo`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn create_elliptical_cylinder_or_cone_builds_the_analogous_solid() {
+        // The elliptical analogue of the circular primitive: face order side, bottom,
+        // top; the side has two single-co-edge loops; the closed elliptical end edges
+        // are shared with the planar disk faces. The elliptical topology itself is not
+        // recorded — it mirrors the recorded circular order.
+        let body = TemporaryBRepManager::get()
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                2.0,
+                Vector3::X,
+            )
+            .expect("the elliptical solid builds");
+        assert!(body.is_transient() && body.is_temporary());
+        assert_eq!(body.faces().len(), 3);
+        let faces: Vec<_> = body
+            .faces()
+            .iter()
+            .map(|f| body.face(*f).expect("the face resolves"))
+            .collect();
+        match &faces[0].surface {
+            Surface::EllipticalCylinder(ec) => {
+                assert_eq!(ec.major_radius(), 2.0);
+                assert_eq!(ec.minor_radius(), 1.0);
+                assert_eq!(ec.major_axis(), Vector3::X);
+            }
+            _ => panic!("the first face is the elliptical cylinder side"),
+        }
+        assert!(matches!(&faces[1].surface, Surface::Plane(_)));
+        assert!(matches!(&faces[2].surface, Surface::Plane(_)));
+        // The side: two loops, each a single co-edge on a closed elliptical edge; each
+        // edge is shared with one disk face.
+        let side = faces[0];
+        assert_eq!(side.loops.len(), 2);
+        let side_edges: Vec<_> = side
+            .loops
+            .iter()
+            .map(|&l| {
+                let c = body
+                    .topology()
+                    .coedge(body.loop_(l).unwrap().coedges[0])
+                    .unwrap();
+                c.edge
+            })
+            .collect();
+        assert_ne!(side_edges[0], side_edges[1]);
+        for &e in &side_edges {
+            let edge = body.edge(e).expect("the edge resolves");
+            assert!(edge.is_closed(), "the end edges are closed ellipses");
+            let uses = body
+                .coedges()
+                .iter()
+                .filter(|&&c| body.topology().coedge(c).is_some_and(|co| co.edge == e))
+                .count();
+            assert_eq!(uses, 2, "each end edge is shared by side and disk");
+            match &edge.curve {
+                Curve3D::Ellipse(el) => {
+                    assert!(el.major_radius() > el.minor_radius());
+                }
+                _ => panic!("the end edges are ellipses"),
+            }
+        }
+        // Two vertices (one per closed ellipse) and the exact extent: the cross-section
+        // spans x ∈ [−2, 2], y ∈ [−1, 1].
+        assert_eq!(body.vertices().len(), 2);
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(-2.0, -1.0, 0.0));
+        assert_eq!(bb.max, Point3::new(2.0, 1.0, 2.0));
+        assert!(
+            body.topology()
+                .is_solid(body.body_id())
+                .expect("the solid query succeeds")
+        );
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_elliptical_cylinder_or_cone_derives_the_minor_radius() {
+        // The recorded derivation (§8 table): the minor radius at point two keeps the
+        // minor/major ratio of point one. major 2 → 4 with minor 1 at separation 2
+        // gives minor 2 at the top, and the side is an elliptical cone.
+        let body = TemporaryBRepManager::get()
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                4.0,
+                Vector3::X,
+            )
+            .expect("the elliptical frustum builds");
+        let side = body.face(body.faces()[0]).expect("the face resolves");
+        match &side.surface {
+            Surface::EllipticalCone(ec) => {
+                assert_eq!(ec.major_radius(), 2.0);
+                assert_eq!(ec.minor_radius(), 1.0);
+                // The major-radius slope: atan((4 − 2) / 2).
+                assert!((ec.half_angle() - 1.0f64.atan()).abs() < 1e-15);
+            }
+            _ => panic!("the frustum side is an elliptical cone"),
+        }
+        // The derived minor radius shows up on the top end edge.
+        let top = body
+            .edges()
+            .iter()
+            .filter_map(|e| body.edge(*e))
+            .find_map(|edge| match &edge.curve {
+                Curve3D::Ellipse(el) if el.get_data().0.z == 2.0 => Some(el),
+                _ => None,
+            })
+            .expect("the top ellipse edge");
+        assert_eq!(top.major_radius(), 4.0);
+        assert_eq!(top.minor_radius(), 2.0, "minor2 = 4 · (1 / 2)");
+        // The extent: the top ellipse dominates, x ∈ [−4, 4], y ∈ [−2, 2].
+        let bb = body.bounding_box();
+        assert_eq!(bb.min, Point3::new(-4.0, -2.0, 0.0));
+        assert_eq!(bb.max, Point3::new(4.0, 2.0, 2.0));
+        assert!(body.validate().is_empty());
+    }
+
+    #[test]
+    fn create_elliptical_cylinder_or_cone_rejects_a_tilted_major_axis() {
+        // The factories check the direction against the axis under the global
+        // tolerance and reject rather than project (UNCERTAIN.md item 12: whether
+        // Fusion projects or rejects is open).
+        let err = TemporaryBRepManager::get()
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                2.0,
+                Vector3::new(1.0, 0.0, 1.0),
+            )
+            .expect_err("the tilted direction fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "invalid argument majorAxis");
+    }
+
+    #[test]
+    fn create_elliptical_cylinder_or_cone_radius_edge_cases_delegate_to_the_factories() {
+        // Not recorded (§8 lists no radius rules for this method, unlike the circular
+        // primitive): the crate builds the end ellipses first, so every invalid radius
+        // raises code 3 from the ellipse factory (UNCERTAIN.md item 23).
+        let mgr = TemporaryBRepManager::get();
+        // A second major radius of 0 has no pointed-cone counterpart.
+        let err = mgr
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                0.0,
+                Vector3::X,
+            )
+            .expect_err("major2 = 0 fails");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "invalid argument majorRadius");
+        // A minor larger than the major fails the ellipse factory.
+        let err = mgr
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                1.0,
+                2.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+                Vector3::X,
+            )
+            .expect_err("minor > major fails");
+        assert_eq!(err.message(), "invalid argument minorRadius");
+        // A non-positive or non-finite first major radius fails the same factory.
+        for r1 in [0.0, -1.0, f64::NAN] {
+            let err = mgr
+                .create_elliptical_cylinder_or_cone(
+                    Point3::ORIGIN,
+                    r1,
+                    1.0,
+                    Point3::new(0.0, 0.0, 2.0),
+                    2.0,
+                    Vector3::X,
+                )
+                .expect_err("major1 fails");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::BadApiCallError,
+                "r1 {r1}"
+            );
+        }
+        // Coincident points leave a tolerance-zero axis, which the factories reject.
+        let err = mgr
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::ORIGIN,
+                2.0,
+                Vector3::X,
+            )
+            .expect_err("coincident points fail");
         assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
     }
 }
