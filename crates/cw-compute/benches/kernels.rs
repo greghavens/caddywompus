@@ -40,15 +40,27 @@ const SERIAL_BATCH_THRESHOLD: usize = 4096;
 const GPU_BATCH_THRESHOLD: usize = 65_536;
 
 /// Deterministic pseudo-random cells in [-1, 1] (xorshift64*, no `rand` dependency).
+///
+/// Each call advances a per-process counter, so successive calls draw different streams:
+/// restarting the same seed every call would feed every sample identical values. The stream
+/// itself stays deterministic for a given call order, so runs remain reproducible.
 fn data(n: usize) -> Vec<f64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALL: AtomicU64 = AtomicU64::new(0);
+    // xorshift64* is stuck at the zero state; mixing the counter keeps it off zero.
+    let mut rng = 0x9E37_79B9_7F4A_7C15_u64 ^ CALL.fetch_add(1, Ordering::Relaxed);
+    if rng == 0 {
+        rng = 1;
+    }
     let mut out = Vec::with_capacity(n);
-    let mut rng = 0x9E37_79B9_7F4A_7C15_u64;
     for _ in 0..n {
         rng ^= rng >> 12;
         rng ^= rng << 25;
         rng ^= rng >> 27;
         let u = rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        out.push(u as f64 / u32::MAX as f64 * 2.0 - 1.0);
+        // The sample is 64 bits: normalise by u64::MAX, not u32::MAX (which would blow the
+        // range up to ~1e19).
+        out.push(u as f64 / u64::MAX as f64 * 2.0 - 1.0);
     }
     out
 }
