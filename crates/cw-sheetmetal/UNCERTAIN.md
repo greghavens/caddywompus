@@ -469,3 +469,47 @@ literals are recorded at the factory/setter/add doc sites.
 bend lines at known positions, computed bend geometry) and persistent-token
 resolution through recompute (§23 items 5, 18).
 **Pin:** `fold_geometry_checks_unmodeled`.
+
+### SM-44 — unfold/refold naming and grouping
+Naming for unfolds and refolds is unmeasured; the model applies the flange/hem
+convention (first plain `Unfold`/`Refold`, nth `Unfold{n}`/`Refold{n}`). The
+timeline group name a user sees is not established by the internal
+`UnfoldRefoldGroupModeName` (180ae9340): U-45 and the U-73 residue ask whether
+the group exists as soon as unfold is added (§22.1), whether custom group
+nesting (`UnfoldInsideOtherGroup`) and command restriction (`CommandsInsideUnfold`)
+behave as documented, and how the pairing (`UnfoldFeature.refoldFeature`, often
+grouped rather than guaranteed; `RefoldFeature.unfoldFeature` never null)
+survives suppression and reopening. The model stands the pairing in with an
+explicit link (`UnfoldFeatures::link_refold`) for the group mechanism.
+**Needs:** a measured unfold fixture (default names, the group name in the
+timeline, pairing after suppression/reopen).
+**Pin:** `unfold_refold_naming_and_grouping`.
+
+### SM-45 — unfold geometry checks and compute failures unmodeled
+The unfold's geometric half is unmodeled: the stationary-face setter's body-type
+and planarity checks ("The stationary face for unfold must be planar.", `0x35`;
+"Stationary face must be on a sheet metal body", `0xe0`), the bendFaces setter's
+per-face cylindrical/body/context checks ("Each bend face for unfold must be
+cylindrical (inner or outer bend wall on sheet metal).", `0x3c`; "All bend faces
+must be on the same sheet metal body.", `0x9f`), `setUnfoldBends`' per-face
+check, the add path's per-face literals ("Each bend face must belong to the same
+component as this unfold input (including assembly context).", "Each bend face
+must be associated with a valid body.", `0xf4`; "Each bend face must be on a
+sheet metal body.", `0xf6`; "Invalid bend face", `0xec`; "One or more bend faces
+are invalid for unfold (a face must be a cylindrical inner or outer bend wall on
+the same sheet metal body as the stationary face)."), the feature
+`bendFaces` expansion to full groups
+(`Na::SheetMetalUtil::expandBendFacesToFullGroups`), and the compute failures
+(`UNFOLD_FEATURE_NO_STATIONARY_FACE`, `UNFOLD_FEATURE_BENDFACE_REF_LOST`,
+`UNFOLD_ERROR`, `UNFOLD_COLLISION`, `UNFOLD_NO_BENDS_FOR_STATIONARAY`,
+`NoStationaryEntity`, `RefoldComputeError`, the birthday < 75 inverted
+alignment transform, and the refold solver on a body copy) all need real bodies.
+**Modeled:** arbitrary face ids pass the factory, setters and `add`; the
+modelable §13.5 steps (the plain-membership candidate split with the
+mark_deformable direction, the unfold-all discard, the refold birthday = 0 when
+unassociated, `hasValidInputsForRefold`'s REFOLD_NO_BODY_INPUT →
+REFOLD_NO_TARGET_COMPONENT order) are free functions; the verified literals are
+recorded at the factory/setter/add doc sites.
+**Needs:** a measured unfold fixture (sheet-metal body, planar stationary face,
+known bend faces, computed flat layout) and refold pairing through recompute.
+**Pin:** `unfold_geometry_checks_unmodeled`.

@@ -116,6 +116,9 @@ pub mod failure {
     pub const REFOLD_NO_VALID_INPUT: &str = "REFOLD_NO_VALID_INPUT";
     /// Refold: no body input (§13.4, §13.5).
     pub const REFOLD_NO_BODY_INPUT: &str = "REFOLD_NO_BODY_INPUT";
+    /// Refold: no target component resolves (§13.5, `hasValidInputsForRefold`
+    /// 181903940).
+    pub const REFOLD_NO_TARGET_COMPONENT: &str = "REFOLD_NO_TARGET_COMPONENT";
     /// Flat pattern: the compute failed (§16.4).
     pub const FLATPATTERN_ERROR: &str = "FLATPATTERN_ERROR";
     /// Flat pattern: the unfolded result interferes with itself (§16.4).

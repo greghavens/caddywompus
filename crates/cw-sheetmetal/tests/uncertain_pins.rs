@@ -1215,3 +1215,114 @@ fn fold_geometry_checks_unmodeled() {
     };
     assert_eq!(fold_validate_inputs(&values), None);
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unfold_refold_naming_and_grouping() {
+    // SM-44: naming and grouping. The modeled convention is the flange/hem one
+    // (first plain, nth name+count) for both unfolds and refolds; the timeline
+    // group name a user sees (`UnfoldRefoldGroupModeName`, 180ae9340, is the
+    // internal grouping mode) is not established by it (U-45, U-73 residue).
+    // The pairing is modeled with an explicit link standing in for the group
+    // mechanism (§13.4: the two features are created together in a group).
+    use cw_sheetmetal::unfold::{RefoldFeatures, UnfoldFeatures};
+    use cw_topology::FaceId;
+
+    let mut unfolds = UnfoldFeatures::new();
+    let mut input = unfolds.create_input(Some(FaceId::new(7))).unwrap();
+    input.set_bend_faces(vec![FaceId::new(1)]);
+    let first = unfolds.add(input).unwrap();
+    assert_eq!(first.name(), "Unfold");
+    let mut input = unfolds.create_input(Some(FaceId::new(8))).unwrap();
+    input.set_bend_faces(vec![FaceId::new(2)]);
+    let second = unfolds.add(input).unwrap();
+    assert_eq!(second.name(), "Unfold2");
+
+    let mut refolds = RefoldFeatures::new();
+    let rinput = refolds.create_input(Some(&first)).unwrap();
+    let refold = refolds.add(rinput).unwrap();
+    assert_eq!(refold.name(), "Refold");
+    // RefoldFeature.unfoldFeature is never null (§13.4).
+    assert_eq!(refold.unfold_feature_id(), first.id());
+    // The pairing link stands in for the group mechanism.
+    assert!(unfolds.link_refold(0, refold.id()));
+    assert_eq!(
+        unfolds.item(0).unwrap().refold_feature_id(),
+        Some(refold.id())
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unfold_geometry_checks_unmodeled() {
+    // SM-45: the geometric half is unmodeled — the stationary-face planarity
+    // and body checks, the per-face cylindrical/bend-wall/body/context checks
+    // of the bendFaces setter, `setUnfoldBends` and the add path, and the
+    // compute failures (`UNFOLD_*`, `NoStationaryEntity`, `RefoldComputeError`)
+    // need real bodies. Arbitrary face ids pass everywhere; the modelable
+    // §13.5 steps behave as modeled.
+    use cw_sheetmetal::unfold::{
+        UnfoldFeatures, refold_unfold_birthday, refold_validate_inputs,
+        unfold_effective_bend_faces, unfold_split_candidates,
+    };
+    use cw_topology::FaceId;
+
+    let mut features = UnfoldFeatures::new();
+    let mut input = features.create_input(Some(FaceId::new(999))).unwrap();
+    // The input's setters accept arbitrary ids (geometric checks unmodeled).
+    assert!(input.set_stationary_face(Some(FaceId::new(1))).unwrap());
+    assert!(input.set_bend_faces(vec![FaceId::new(2), FaceId::new(3)]));
+    let feature = features.add(input).unwrap();
+    assert_eq!(feature.bend_faces(), &[FaceId::new(2), FaceId::new(3)]);
+
+    // setUnfoldBends: empty + all-off fails with the verified literal before
+    // anything changes (U-72); all=true clears the selection.
+    let err = feature
+        .clone()
+        .set_unfold_bends(false, vec![])
+        .expect_err("empty list fails");
+    assert_eq!(
+        err.message(),
+        "When isUnfoldAllBends is false, at least one bend face must be provided"
+    );
+    let mut feature = feature;
+    assert!(
+        feature
+            .set_unfold_bends(true, vec![FaceId::new(5)])
+            .unwrap()
+    );
+    assert!(feature.is_unfold_all_bends());
+    assert!(feature.bend_faces().is_empty());
+
+    // The add path refuses an empty selection with all-off (U-44).
+    let input = features.create_input(Some(FaceId::new(1))).unwrap();
+    let err = features.add(input).expect_err("empty selection fails");
+    assert_eq!(
+        err.message(),
+        "At least one bend face must be specified, or isUnfoldAllBends must be set to true"
+    );
+
+    // §13.5: the split is plain membership (order/duplicates irrelevant,
+    // non-candidates silently ignored), the all-on discard, and the refold
+    // birthday/validation facts.
+    let candidates = [FaceId::new(1), FaceId::new(2), FaceId::new(3)];
+    let selection = [FaceId::new(3), FaceId::new(9)];
+    assert_eq!(
+        unfold_split_candidates(&candidates, &selection, false),
+        vec![FaceId::new(1), FaceId::new(2)]
+    );
+    assert!(unfold_split_candidates(&candidates, &selection, true).is_empty());
+    assert!(unfold_effective_bend_faces(&candidates, true).is_empty());
+    assert_eq!(unfold_effective_bend_faces(&candidates, false).len(), 3);
+    assert_eq!(refold_unfold_birthday(None), 0);
+    assert_eq!(refold_unfold_birthday(Some(42)), 42);
+    assert_eq!(
+        refold_validate_inputs(true, false),
+        Some("REFOLD_NO_BODY_INPUT")
+    );
+    assert_eq!(
+        refold_validate_inputs(false, true),
+        Some("REFOLD_NO_TARGET_COMPONENT")
+    );
+    assert_eq!(refold_validate_inputs(false, false), None);
+}
