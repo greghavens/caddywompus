@@ -17,8 +17,10 @@
 //!   (U-GEN1: enumeration is in creation order);
 //! - [`clearance`]: the clearance-hole tables and lookup (§6.5–6.8): the fits enum, the
 //!   fastener-parameter lookup and the `ClearanceHoleInfo` key model;
-//! - [`hole`]: the hole family model (§6): tap types, the per-feature hole state and
-//!   the hole-owned `ClearanceHoleInfo.redefine` path.
+//! - [`hole`]: the hole family model (§6): tap types, the per-feature hole state,
+//!   the [`hole::HoleFeatureInput`]/[`hole::HoleFeature`]/[`hole::HoleFeatures`]
+//!   family and the hole-owned `ClearanceHoleInfo.redefine` path;
+//! - [`hole_add`]: the `HoleFeatures::add` creation routine (§6.1).
 //!
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
@@ -34,6 +36,7 @@ pub mod extrude;
 pub mod extrude_add;
 pub mod feature;
 pub mod hole;
+pub mod hole_add;
 pub mod parameter;
 pub mod primitives;
 pub mod rollback;
@@ -52,6 +55,11 @@ pub use extent::{
 pub use feature::{
     ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList,
     unique_name,
+};
+pub use hole::{
+    HOLE_DEFAULT_TIP_ANGLE, HoleEdgePositions, HoleFeature, HoleFeatureInput, HoleFeatures,
+    HolePositionDefinition, HoleState, HoleTapType, HoleTypes, PlanarEntity, PositionPoint,
+    SketchPoint, SketchRef, TappedRecord, redefine_hole_clearance_info,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use primitives::{

@@ -204,3 +204,41 @@ models `"redefine hole clearance info"`: the edit leaves one undo-log entry and 
 geometry unchanged.
 **Needs:** capture of the undo label of the clearance-info redefine request.
 **Pin:** `hole_redefine_undo_label`.
+
+### CF-25 — the hole compute seam: cuts, orientations and vertex resolution
+The hole lane stops at the stored model: the creation routine records the state, the
+extent definition and the parameters, but no hole **cut** is computed. cw-topology has
+no boolean/cut operations (only `validity::check`), so the cut is an UNCERTAIN seam
+until the topology lane lands them. Three related gaps ride with it: (1) the
+face-target extent (`OneSideToExtentDefinition`) stores the entity class and the
+match-shape flag but no typed identity/direction hint — the compute input of the cut;
+(2) sketch-point orientation comes from the sketch normal, which the geometry layer
+must supply (the hole layer carries only the opaque `SketchRef`); (3) a
+`PositionPoint::Vertex` resolves to a world point only through the geometry layer,
+and the geometry-derived position definitions (`AtCenter`, `OnEdge`,
+`PlaneAndOffsets`) report no world point from `first_world_point` until then.
+**Needs:** the topology boolean seam plus a geometry-layer orientation/vertex
+resolver; differential confirmation of the face-target edit (U-HO2 B) through the cut.
+**Pin:** `hole_face_target_extent_stored_uncomputed`.
+
+### CF-26 — the untested U-HO2 combinations
+U-HO2 settles two corners: multi-point + negative all-extent → code 2 at creation (C)
+and single point + positive through → healthy `AllExtentDefinition` (D). The two
+other combinations are not fixture-covered: multi-point + positive through, and
+single point + negative through. The crate models both as succeeding (only the
+multi-point + negative combination fails): the creation check is exactly the fixture
+pair, nothing more.
+**Needs:** oracle runs of the two uncovered combinations.
+**Pin:** `the_uncovered_u_ho2_combinations_succeed`.
+
+### CF-27 — the counterbore/countersink factory arguments are not modelled
+§6.1 signs the factories `createCounterboreInput(holeDiameter, counterboreDiameter,
+counterboreDepth)` and `createCountersinkInput(holeDiameter, countersinkDiameter,
+countersinkAngle)`, but the modelled factories carry only the hole diameter: the
+counterbore/countersink parameters are on-demand roles (`CBDepth`/`CBDiameter`,
+`CSDiameter`/`CSAngle`) allocated when the type converts (§6.3, U-GEN4/B), and the
+input exposes no setter for them yet. Whether the extra factory arguments seed the
+feature at creation or only exist for the conversion path is unconfirmed.
+**Needs:** differential run of the counterbore/countersink factories with all
+arguments, plus the conversion path's parameter allocation.
+**Pin:** `counterbore_countersink_factories_carry_only_the_diameter`.

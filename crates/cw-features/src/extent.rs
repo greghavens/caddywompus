@@ -332,6 +332,16 @@ impl ExtentDefinition {
     // AllExtentDefinition (§4.2)
     // ---------------------------------------------------------------------
 
+    /// Builds a hole `AllExtentDefinition` (§4.2) carrying the through-all
+    /// direction. The class is hole-only; extrude uses `ThroughAllExtentDefinition`.
+    #[must_use]
+    pub const fn create_all(direction: ExtentDirection) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::All { direction },
+        }
+    }
+
     /// `AllExtentDefinition.direction`: the through-all direction relative to the sketch
     /// or face normal. The class is used for **hole** through-all extents only; extrude
     /// uses `ThroughAllExtentDefinition` instead. Reached through a feature of another

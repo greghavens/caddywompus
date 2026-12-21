@@ -5,7 +5,10 @@
 //! an item: unpin the test, fix the model if refuted, update `UNCERTAIN.md`.
 
 use cw_features::clearance::ClearanceHoleFits;
-use cw_features::hole::{HoleState, redefine_hole_clearance_info};
+use cw_features::hole::{
+    HoleFeatureInput, HoleFeatures, HolePositionDefinition, HoleState, HoleTypes, SketchPoint,
+    SketchRef, redefine_hole_clearance_info,
+};
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
     FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
@@ -625,4 +628,105 @@ fn hole_redefine_undo_label() {
     // The modeled label: one undo-log entry for the edit, geometry unchanged.
     assert_eq!(comp.undo_log().len(), 1);
     assert_eq!(comp.undo_log()[0], "redefine hole clearance info");
+}
+
+/// CF-25: the face-target extent stores its entity class and the match-shape flag as
+/// an `OneSideToExtentDefinition`; the cut itself is the UNCERTAIN seam (cw-topology
+/// has no boolean ops yet), and sketch-point orientation / vertex resolution ride with
+/// the geometry layer.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hole_face_target_extent_stored_uncomputed() {
+    let mut comp = Component::new();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input
+        .set_one_side_to_extent(
+            cw_features::extent::GeometryIdentity::Face(cw_topology::FaceId::new(0)),
+            true,
+        )
+        .unwrap();
+    HoleFeatures::add(&mut comp, &input).unwrap();
+    let view = HoleFeatures::new(&comp).item(0).unwrap();
+    let def = view.extent_definition().expect("extent definition");
+    assert_eq!(
+        def.one_side_to(),
+        Some((Some(ExtentEntity::BRepFace), true)),
+        "the entity class and the match-shape flag round-trip"
+    );
+    // The model stops here: there is no hole-cut API yet (cw-topology has no
+    // boolean operations), so the face-target edit is stored, not computed.
+}
+
+/// CF-26: the two U-HO2 combinations the fixtures do not cover — multi-point +
+/// positive through, and single point + negative through — are modelled as succeeding;
+/// only the fixture pair (multi-point + negative) fails with code 2.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn the_uncovered_u_ho2_combinations_succeed() {
+    // Multi-point + positive through.
+    let mut comp = Component::new();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoints {
+            points: vec![
+                SketchPoint::new(Point3::new(-1.0, 0.0, 2.0), SketchRef::new(0)),
+                SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+                SketchPoint::new(Point3::new(1.0, 0.0, 2.0), SketchRef::new(0)),
+            ],
+        })
+        .unwrap();
+    input
+        .set_all_extent(cw_features::ExtentDirection::Positive)
+        .unwrap();
+    assert!(HoleFeatures::add(&mut comp, &input).is_ok());
+
+    // Single point + negative through.
+    let mut comp = Component::new();
+    let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    input
+        .set_all_extent(cw_features::ExtentDirection::Negative)
+        .unwrap();
+    assert!(HoleFeatures::add(&mut comp, &input).is_ok());
+}
+
+/// CF-27: the counterbore/countersink factories carry only the hole diameter — the
+/// feature keeps the three base roles (HoleDepth, HoleDiameter, TipAngle) and the
+/// counterbore/countersink parameters are on-demand roles that allocate at the type
+/// conversion (§6.3, U-GEN4/B), not at creation.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn counterbore_countersink_factories_carry_only_the_diameter() {
+    let mut comp = Component::new();
+    let mut input =
+        HoleFeatureInput::create_counterbore_input(ValueInput::Real(1.0), true).unwrap();
+    assert_eq!(input.hole_type(), HoleTypes::CounterboreHoleType);
+    assert_eq!(input.diameter(), Some(&ValueInput::Real(1.0)));
+    input
+        .set_position(HolePositionDefinition::SketchPoint {
+            sketch_point: SketchPoint::new(Point3::new(0.0, 0.0, 2.0), SketchRef::new(0)),
+        })
+        .unwrap();
+    let id = HoleFeatures::add(&mut comp, &input).unwrap();
+    let roles: Vec<&str> = comp
+        .feature(id)
+        .unwrap()
+        .parameters()
+        .iter()
+        .map(|pid| comp.param(*pid).unwrap().role())
+        .collect();
+    assert_eq!(roles, vec!["HoleDepth", "HoleDiameter", "TipAngle"]);
+
+    // The countersink factory: same shape, CountersinkHoleType.
+    let input = HoleFeatureInput::create_countersink_input(ValueInput::Real(1.0), true).unwrap();
+    assert_eq!(input.hole_type(), HoleTypes::CountersinkHoleType);
 }
