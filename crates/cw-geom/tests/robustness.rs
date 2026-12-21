@@ -60,12 +60,12 @@ fn far_line_origins_keep_their_hits() {
 fn nearly_coplanar_line_crosses_a_circle_twice() {
     // Rising 1e-11 per cm, the line stays within the point tolerance of the circle's plane
     // across the whole circle, so it meets it at both crossings, not only where it pierces
-    // the plane.
+    // the plane. Hits come in curve-parameter order (angle 0 first).
     let circle =
         Curve3D::Circle(Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
     let l = InfiniteLine3D::create(p3(-5.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 1e-11)).unwrap();
     let h = l.intersect_with_curve(&circle);
-    hits_are(&h, &[p3(-1.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)], 1e-10);
+    hits_are(&h, &[p3(1.0, 0.0, 0.0), p3(-1.0, 0.0, 0.0)], 1e-10);
 }
 
 #[test]

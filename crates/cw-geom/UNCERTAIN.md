@@ -117,8 +117,9 @@ needed and remove the `#[ignore]`.
     cut by a plane in ascending curve parameter, torus circles outer (or `+` side) first,
     cylinder lines in the order of the trace line. For a line cutting a curve
     (`intersectWithCurve`) Fusion reports hits in curve-parameter order (angle 0 first, CCW),
-    while `intersectWithSurface` keeps line order; cw-geom reports line order on both paths,
-    so the curve path diverges and is pinned as-is. Test: `intersection_order`.
+    while `intersectWithSurface` keeps line order; cw-geom reproduces both: the curve path
+    re-orders accepted hits by their curve parameter, the surface path keeps line order.
+    Confirmed by differential run. Test: `intersection_order`.
 26. **`Plane.intersectWithPlane` origin**: the point of the intersection line closest to this
     plane's origin, with the unnormalised direction `n1 × n2`. Where:
     `Plane::intersect_with_plane`. Test: `plane_plane_line_origin`.

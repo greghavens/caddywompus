@@ -518,12 +518,21 @@ fn tangency_gives_one_point() {
 /// Item 25.
 #[test]
 fn intersection_order() {
-    // Curve path: cw-geom reports hits in ascending line-parameter order. Fusion reports
-    // curve-parameter order (angle 0 first, CCW); the divergence is recorded in UNCERTAIN.md.
+    // Curve path: Fusion reports hits in curve-parameter order (angle 0 first, CCW), which
+    // cw-geom now reproduces. Decompiled fixtures: secant (−5→+5 along X) × circle r2@origin
+    // → [(2,0,0), (−2,0,0)]; circle r1@(−3,0,0) → [(−2,·), (−4,·)]; circle r1@(3,0,0) →
+    // [(4,·), (2,·)].
     let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
     let secant = Line3D::create(p3(-5.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
     let h = secant.intersect_with_curve(&Curve3D::Circle(circle));
-    assert!(near3(h[0], p3(-2.0, 0.0, 0.0)) && near3(h[1], p3(2.0, 0.0, 0.0)));
+    assert!(near3(h[0], p3(2.0, 0.0, 0.0)) && near3(h[1], p3(-2.0, 0.0, 0.0)));
+    let c1 = Circle3D::create_by_center(p3(-3.0, 0.0, 0.0), Vector3::Z, 1.0).unwrap();
+    let h = secant.intersect_with_curve(&Curve3D::Circle(c1));
+    assert!(near3(h[0], p3(-2.0, 0.0, 0.0)) && near3(h[1], p3(-4.0, 0.0, 0.0)));
+    let c2 = Circle3D::create_by_center(p3(3.0, 0.0, 0.0), Vector3::Z, 1.0).unwrap();
+    let h = secant.intersect_with_curve(&Curve3D::Circle(c2));
+    assert!(near3(h[0], p3(4.0, 0.0, 0.0)) && near3(h[1], p3(2.0, 0.0, 0.0)));
+    // Surface path: Line×surface keeps LINE order (the two API paths differ in Fusion).
     let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
     let fwd = Line3D::create(p3(-5.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
     let h = fwd.intersect_with_surface(&s);

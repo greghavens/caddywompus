@@ -91,7 +91,10 @@ fn points(line: &LineRef, params: &Params) -> PointHits {
     out
 }
 
-/// Points where `line` meets the bounded curve `curve`.
+/// Points where `line` meets the bounded curve `curve`. Fusion's `intersectWithCurve` reports
+/// hits in curve-parameter order (decompiled verdict: angle 0 first, counter-clockwise on a
+/// circle), so the accepted line parameters are re-ordered by the curve parameter of the hit;
+/// hits without a resolvable curve parameter keep their line order.
 pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
     let mut cands = Cands::new();
     if let Some(other) = LineRef::of(curve) {
@@ -117,7 +120,18 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
         Some(p) => distance_to_curve(curve, p),
         None => f64::INFINITY,
     });
-    points(line, &params)
+    let mut out = points(line, &params);
+    out.as_mut_slice().sort_by(|a, b| {
+        let (pa, pb) = (
+            curve.parameter_at_point(*a).ok(),
+            curve.parameter_at_point(*b).ok(),
+        );
+        match (pa, pb) {
+            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+            _ => std::cmp::Ordering::Equal,
+        }
+    });
+    out
 }
 
 /// Candidate line parameters where the line meets the conic's full curve.
@@ -303,8 +317,9 @@ fn ruled_cylinder_candidates(l: Vector3, d: Vector3, a: f64, b: f64, cands: &mut
 }
 
 impl Line3D {
-    /// Points where this segment meets `curve` (bounded on both sides), in ascending order
-    /// along this segment. Parallel lines and overlapping geometry give no points (see
+    /// Points where this segment meets `curve` (bounded on both sides), in curve-parameter
+    /// order (Fusion's `intersectWithCurve` reports hits by the curve parameter, not the
+    /// line parameter). Parallel lines and overlapping geometry give no points (see
     /// [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING)); a tangency
     /// gives one point.
     #[must_use]
@@ -320,8 +335,9 @@ impl Line3D {
 }
 
 impl InfiniteLine3D {
-    /// Points where this line meets `curve` (bounded where the curve is), in ascending
-    /// parameter order along this line. Rules as [`Line3D::intersect_with_curve`].
+    /// Points where this line meets `curve` (bounded where the curve is), in curve-parameter
+    /// order (Fusion's `intersectWithCurve` reports hits by the curve parameter, not the
+    /// line parameter). Rules as [`Line3D::intersect_with_curve`].
     #[must_use]
     pub fn intersect_with_curve(&self, curve: &Curve3D) -> PointHits {
         line_curve(&LineRef::infinite(self), curve)
@@ -377,7 +393,8 @@ mod tests {
         let l = Line3D::create(p(-2.0, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
         let h = l.intersect_with_curve(&Curve3D::Circle(c));
         assert_eq!(h.len(), 2);
-        assert!(close(h[0], p(-1.0, 0.0, 0.0)) && close(h[1], p(1.0, 0.0, 0.0)));
+        // Curve-parameter order: angle 0 (1,0,0) first, then angle π (−1,0,0).
+        assert!(close(h[0], p(1.0, 0.0, 0.0)) && close(h[1], p(-1.0, 0.0, 0.0)));
         // Tangent.
         let t = Line3D::create(p(-2.0, 1.0, 0.0), p(2.0, 1.0, 0.0)).unwrap();
         let h = t.intersect_with_curve(&Curve3D::Circle(c));
@@ -395,7 +412,8 @@ mod tests {
         let e = Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
         let h = l.intersect_with_curve(&Curve3D::Ellipse(e));
         assert_eq!(h.len(), 2);
-        assert!(close(h[0], p(-2.0, 0.0, 0.0)) && close(h[1], p(2.0, 0.0, 0.0)));
+        // Curve-parameter order: eccentric angle 0 (2,0,0) first, then π (−2,0,0).
+        assert!(close(h[0], p(2.0, 0.0, 0.0)) && close(h[1], p(-2.0, 0.0, 0.0)));
     }
 
     #[test]
