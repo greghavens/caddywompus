@@ -32,3 +32,9 @@ workspace = true
 [[example]]
 name = "proto"
 required-features = ["cuda", "wgpu"]
+
+# Criterion benches bring their own entry point (criterion_main!); the default libtest
+# harness would fight it.
+[[bench]]
+name = "kernels"
+harness = false
