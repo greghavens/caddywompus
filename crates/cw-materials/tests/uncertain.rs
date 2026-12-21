@@ -7,7 +7,7 @@
 
 mod common;
 
-use cw_materials::{migrator, schema, spd, xmlcars};
+use cw_materials::{migrator, spd, xmlcars};
 use std::fs;
 
 use common::{samples, short};
@@ -318,37 +318,7 @@ fn worker_exit_code_never_changes_migrator_exit() {
     assert_eq!(env.copies.len(), 1);
 }
 
-/// U-AL-8: the settled stored-choice mapping holds (codes 0..=7 in declaration order, 10 is
-/// sweep, 11 is tartan); codes 8 and 9 exist among the twelve codes but their identifier
-/// spellings are not recorded, so the function returns `None` for them.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn gradient_type_identifiers_codes_8_and_9_unrecorded() {
-    let settled: &[(i64, &str)] = &[
-        (0, "gradient_type_box"),
-        (1, "gradient_type_4corner"),
-        (2, "gradient_type_diagonal"),
-        (3, "gradient_type_pong"),
-        (4, "gradient_type_radial"),
-        (5, "gradient_type_spiral"),
-        (6, "gradient_type_sweep"),
-        (7, "gradient_type_tartan"),
-        (10, "gradient_type_sweep"),
-        (11, "gradient_type_tartan"),
-    ];
-    for &(code, identifier) in settled {
-        assert_eq!(
-            schema::gradient_type_identifier(code),
-            Some(identifier),
-            "code {code}"
-        );
-    }
-    assert_eq!(schema::gradient_type_identifier(8), None);
-    assert_eq!(schema::gradient_type_identifier(9), None);
-}
-
-/// U-AL-12: the sidecar reader exposes `ID`, `UUID` and `Updated` only — a `Status`
-/// attribute is silently ignored and no writer exists yet. Which process changes `Updated`
+/// U-AL-12: the sidecar reader exposes `ID`, `UUID` and `Updated` only — a `Status` attribute is silently ignored and no writer exists yet. Which process changes `Updated`
 /// and `Status` is unconfirmed.
 #[test]
 #[ignore = "needs differential confirmation"]

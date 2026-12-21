@@ -129,12 +129,13 @@ Pin: `only_two_verbatim_log_lines_are_known`.
 
 ## U-AL-8 — gradient conversion to the ten shader modes (§6.2, §6)
 
-Stored `gradient_type` choices are settled: codes 0..=7 map to the eight static identifiers
-in declaration order, code 10 is sweep, code 11 is tartan
-(`schema::gradient_type_identifier`). Codes 8 and 9 exist among the twelve codes but their
-identifier spellings are not recorded, and the conversion from stored choices to the ten
-shader modes stays open.
-Pin: `gradient_type_identifiers_codes_8_and_9_unrecorded`.
+Stored `gradient_type` choices are settled: the appearance store's `GradientSchema.xml`
+`ChoiceValue` declarations give all twelve codes (0 = 4corner, 1 = box, 2 = diagonal,
+3 = lighting, 4 = linear — the declared `Choice` default, 5 = mapped, 6 = normal,
+7 = pong, 8 = radial, 9 = spiral, 10 = sweep, 11 = tartan); `schema::gradient_type_identifier`
+now maps from those declarations rather than the baker's list of eight strings. The
+conversion from stored choices to the ten shader modes stays open; no shader-mode surface
+exists in this crate yet, so there is nothing to pin until one does.
 
 ## U-AL-12 — which process changes `Updated` and `Status` (§8.3)
 

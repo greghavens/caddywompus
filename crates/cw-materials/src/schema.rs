@@ -507,24 +507,26 @@ pub fn choice_to_integer(property: &str, identifier: &str) -> Option<i64> {
         .map(|entry| entry.1)
 }
 
-/// Stored integer to choice identifier for `gradient_type`: the declarations use contiguous
-/// values from zero in declaration order (section 6.2); the eight static identifier strings
-/// cover codes 0..=7 and code 10 is sweep, 11 is tartan (settled). Codes 8 and 9 exist in the
-/// twelve codes but their identifier spellings are not recorded (U-AL-8).
+/// Stored integer to choice identifier for `gradient_type`: the mapping is the
+/// `ChoiceValue` declaration order of the appearance store's `GradientSchema.xml`
+/// (§6.2), whose `Choice` default is `gradient_type_linear` (code 4). All twelve
+/// declared codes are recorded: 0 is 4corner, 1 box, 2 diagonal, 3 lighting,
+/// 4 linear, 5 mapped, 6 normal, 7 pong, 8 radial, 9 spiral, 10 sweep, 11 tartan.
+/// Codes outside 0..=11 have no identifier. The eight identifiers the baker can
+/// emit are a separate concern and are not filtered here.
 #[must_use]
 pub fn gradient_type_identifier(code: i64) -> Option<&'static str> {
-    const GRADIENT_TYPES: &[&str] = &[
-        "gradient_type_box",
-        "gradient_type_4corner",
-        "gradient_type_diagonal",
-        "gradient_type_pong",
-        "gradient_type_radial",
-        "gradient_type_spiral",
-        "gradient_type_sweep",
-        "gradient_type_tartan",
-    ];
     match code {
-        0..=7 => GRADIENT_TYPES.get(usize::try_from(code).ok()?).copied(),
+        0 => Some("gradient_type_4corner"),
+        1 => Some("gradient_type_box"),
+        2 => Some("gradient_type_diagonal"),
+        3 => Some("gradient_type_lighting"),
+        4 => Some("gradient_type_linear"),
+        5 => Some("gradient_type_mapped"),
+        6 => Some("gradient_type_normal"),
+        7 => Some("gradient_type_pong"),
+        8 => Some("gradient_type_radial"),
+        9 => Some("gradient_type_spiral"),
         10 => Some("gradient_type_sweep"),
         11 => Some("gradient_type_tartan"),
         _ => None,
@@ -566,6 +568,36 @@ mod tests {
             None
         );
         assert_eq!(choice_to_integer("metal_type", "metal_unknown"), None);
+    }
+
+    #[test]
+    fn gradient_type_identifier_matches_the_declaration() {
+        // The appearance store's GradientSchema.xml declares the ChoiceValue order; the
+        // Choice default is gradient_type_linear (code 4). Code 4 must not be radial (the
+        // old baker-list mapping got it wrong), and codes outside 0..=11 have no identifier.
+        let declared: &[(i64, &str)] = &[
+            (0, "gradient_type_4corner"),
+            (1, "gradient_type_box"),
+            (2, "gradient_type_diagonal"),
+            (3, "gradient_type_lighting"),
+            (4, "gradient_type_linear"),
+            (5, "gradient_type_mapped"),
+            (6, "gradient_type_normal"),
+            (7, "gradient_type_pong"),
+            (8, "gradient_type_radial"),
+            (9, "gradient_type_spiral"),
+            (10, "gradient_type_sweep"),
+            (11, "gradient_type_tartan"),
+        ];
+        for &(code, identifier) in declared {
+            assert_eq!(
+                gradient_type_identifier(code),
+                Some(identifier),
+                "code {code}"
+            );
+        }
+        assert_eq!(gradient_type_identifier(12), None);
+        assert_eq!(gradient_type_identifier(-1), None);
     }
 
     #[test]
