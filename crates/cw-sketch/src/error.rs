@@ -62,11 +62,11 @@ pub enum SketchError {
     /// A geometry precondition failed (non-perpendicular vectors, zero length, …): message varies
     /// per call site, code [`SketchErrorCode::BadApiCallError`].
     InvalidGeometry(&'static str),
-    /// A mirror input check failed (§6.6: empty array, null entry, wrong entry type, foreign
-    /// entry, foreign/unsupported/unreducible mirrorLine, mirrorLine also listed among the
-    /// entities). Every check fails the whole call with code 3 and an empty result; the exact
-    /// per-check message strings are not individually verified and are registered in
-    /// `UNCERTAIN.md` — `message` reports the generic form.
+    /// A mirror input check failed (§6.6: empty array, null mirrorLine, null entry, wrong
+    /// entry type, foreign entry, unsupported/unreducible/foreign mirrorLine, mirrorLine also
+    /// listed among the entities). Every check fails the whole call with code 3 and an empty
+    /// result; each check's message is the verified verbatim string from its decompiled call
+    /// site (X14:28575–:28853).
     MirrorInput(&'static str),
     /// An internal check failed: message `"InternalValidationError : <cond>"`, code
     /// [`SketchErrorCode::InternalValidationError`]. The condition string is reproduced verbatim
@@ -133,9 +133,21 @@ impl SketchError {
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {
-                // The null-argument pattern is the layer-wide convention; the empty-input
-                // check's exact string is not individually verified (UNCERTAIN register).
-                "null_mirror_line" => "Invalid parameter mirrorLine",
+                // Verified verbatim at X14:28575, :28583, :28624, :28639, :28656, :28702,
+                // :28716, :28818 and :28853.
+                "empty_input" => "sketchEntities must contain at least one entity",
+                "null_mirror_line" => "Bad mirrorLine parameter",
+                "null_entry" => "Null entity in sketchEntities",
+                "not_point_or_curve" => {
+                    "sketchEntities must contain only SketchPoints and SketchCurves"
+                }
+                "foreign_entry" => "All entities in sketchEntities must belong to this sketch",
+                "unsupported_mirror_line" => {
+                    "mirrorLine must be a SketchLine, linear BRepEdge, planar BRepFace, ConstructionAxis, or ConstructionPlane"
+                }
+                "unreducible_mirror_line" => "mirrorLine could not be projected to this sketch",
+                "foreign_mirror_line" => "mirrorLine SketchLine must belong to this sketch",
+                "mirror_line_in_entities" => "mirrorLine cannot also appear in sketchEntities",
                 _ => "invalid mirror input",
             },
             Self::InternalValidation(cond) => match *cond {
@@ -241,6 +253,21 @@ mod tests {
         // shared type-filtered lookup and the Sketches name lookup).
         assert_eq!(SketchError::BadIndex.message(), "Bad index parameter");
         assert_eq!(SketchError::InvalidName.message(), "invalid argument name");
+        // The mirror checks log their own strings (verified at X14:28575–:28853); the
+        // null-axis message is the check-specific "Bad mirrorLine parameter", not the
+        // layer-wide null-argument pattern.
+        assert_eq!(
+            SketchError::MirrorInput("null_mirror_line").message(),
+            "Bad mirrorLine parameter"
+        );
+        assert_eq!(
+            SketchError::MirrorInput("null_entry").message(),
+            "Null entity in sketchEntities"
+        );
+        assert_eq!(
+            SketchError::MirrorInput("empty_input").message(),
+            "sketchEntities must contain at least one entity"
+        );
     }
 
     #[test]
@@ -255,7 +282,7 @@ mod tests {
         );
         assert_eq!(
             SketchError::MirrorInput("null_entry").to_string(),
-            "invalid mirror input (code 3)"
+            "Null entity in sketchEntities (code 3)"
         );
     }
 }

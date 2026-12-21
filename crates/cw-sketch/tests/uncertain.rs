@@ -327,40 +327,48 @@ fn mirror_symmetry_attaches_to_curves() {
 }
 
 /// Compare: Fusion's per-check mirror failure messages (§6.6). Every check fails with code 3
-/// and an empty result; only the null-mirrorLine message is individually verified (the
-/// layer-wide null-argument pattern), the others report the generic form.
+/// and an empty result; the per-check strings are verified verbatim at X14:28575–:28853. The
+/// body validates the entries in input order (X14:28618–28658) before resolving the axis
+/// (:28690), so a simultaneous entry-and-axis fault reports the entry error.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn mirror_check_codes_and_messages() {
     let mut s = sketch();
     let line = s
         .add_line_by_two_points(Some(raw(-1.0, 0.0)), Some(raw(-1.0, 1.0)))
         .unwrap();
-    let axis = MirrorLineArg::Line(
-        s.add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
-            .unwrap(),
-    );
+    let axis_id = s
+        .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+        .unwrap();
+    let axis = MirrorLineArg::Line(axis_id);
 
     // 1. empty array — checked before the null mirrorLine.
     let err = s.mirror(&[], None).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "invalid mirror input");
+    assert_eq!(
+        err.message(),
+        "sketchEntities must contain at least one entity"
+    );
 
-    // 2. null mirrorLine — the verified null-argument message.
+    // 2. null mirrorLine — the check-specific message, not the layer-wide null-argument
+    // pattern.
     let err = s.mirror(&[MirrorInput::Null], None).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "Invalid parameter mirrorLine");
+    assert_eq!(err.message(), "Bad mirrorLine parameter");
 
     // 3. null entry.
     let err = s.mirror(&[MirrorInput::Null], Some(axis)).unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
-    assert_eq!(err.message(), "invalid mirror input");
+    assert_eq!(err.message(), "Null entity in sketchEntities");
 
     // 5. foreign entry.
     let err = s
         .mirror(&[MirrorInput::Foreign(99, 0)], Some(axis))
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "All entities in sketchEntities must belong to this sketch"
+    );
 
     // 6. foreign mirrorLine.
     let err = s
@@ -370,12 +378,57 @@ fn mirror_check_codes_and_messages() {
         )
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "mirrorLine SketchLine must belong to this sketch"
+    );
+
+    // 7. unsupported mirrorLine type.
+    let err = s
+        .mirror(
+            &[MirrorInput::Entity(line)],
+            Some(MirrorLineArg::Unsupported),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "mirrorLine must be a SketchLine, linear BRepEdge, planar BRepFace, ConstructionAxis, or ConstructionPlane"
+    );
 
     // 8. unreducible mirrorLine.
+    let err = s
+        .mirror(
+            &[MirrorInput::Entity(line)],
+            Some(MirrorLineArg::Unreducible),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "mirrorLine could not be projected to this sketch"
+    );
+
+    // 8b. precedence: the entries are validated before the axis, so a null entry with an
+    // unreducible axis reports the entry error.
     let err = s
         .mirror(&[MirrorInput::Null], Some(MirrorLineArg::Unreducible))
         .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Null entity in sketchEntities");
+
+    // 9. mirrorLine also among the entities.
+    let err = s
+        .mirror(
+            &[MirrorInput::Entity(line), MirrorInput::Entity(axis_id)],
+            Some(axis),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "mirrorLine cannot also appear in sketchEntities"
+    );
 
     // Every failure leaves the sketch untouched.
     assert_eq!(s.entity_count(), 7); // origin + line + axis, each with its points

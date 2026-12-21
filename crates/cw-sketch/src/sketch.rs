@@ -77,9 +77,8 @@ impl PointArg {
 
 /// A point-like input in a mirror call (§6.6). The body does not skip bad entries; every
 /// variant below fails the whole call with code 3 and an empty result (checked in this order:
-/// empty array, null mirrorLine, null entry, non-point/curve entry, foreign entry, foreign
-/// mirrorLine, unsupported mirrorLine type, unreducible mirrorLine, mirrorLine among the
-/// entities).
+/// empty array, null mirrorLine, null entry, non-point/curve entry, foreign entry, unsupported
+/// mirrorLine type, unreducible mirrorLine, foreign mirrorLine, mirrorLine among the entities).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MirrorInput {
     /// An entity of this sketch. Resolves at call time: a SketchPoint or SketchCurve is
@@ -102,9 +101,11 @@ pub enum MirrorLineArg {
     /// An object type the mirror request does not support.
     Unsupported,
     /// A projectable non-sketch source (linear BRepEdge, ConstructionAxis, …): its projection
-    /// onto the sketch plane is used. The crate takes the projected line (a point and a
-    /// direction in sketch space) and adds a fresh axis line to the sketch — the side effect
-    /// every call has for non-SketchLine sources; the axis line is not returned.
+    /// onto the sketch plane is used. The direction is projected onto the plane (a direction
+    /// normal to the plane projects to a point and is unreducible); the crate takes the
+    /// projected line (a point and a direction in sketch space) and adds a fresh axis line to
+    /// the sketch — the side effect every call has for non-SketchLine sources; the axis line
+    /// is not returned.
     Projected {
         /// A point on the projected line, sketch space.
         point: Point3,
@@ -639,9 +640,11 @@ impl Sketch {
     ///
     /// 1. empty array; 2. null mirrorLine; 3. a null entry; 4. an entry that is neither a
     ///    SketchPoint nor a SketchCurve (a SketchText is rejected); 5. an entry from another
-    ///    sketch; 6. a SketchLine mirrorLine from another sketch; 7. a mirrorLine of an
-    ///    unsupported type; 8. a mirrorLine that cannot be projected or does not reduce to a
-    ///    line in the sketch plane; 9. a mirrorLine that also appears in `sketchEntities`.
+    ///    sketch — the body validates the entries in input order (X14:28618–28658) before it
+    ///    resolves the axis; 6. a mirrorLine of an unsupported type; 7. a mirrorLine that
+    ///    cannot be projected or does not reduce to a line in the sketch plane; 8. a
+    ///    SketchLine mirrorLine from another sketch; 9. a mirrorLine that also appears in
+    ///    `sketchEntities`.
     ///
     /// Copies get fresh flags (not the source's flags — the exact values are DT, registered).
     /// A SymmetryConstraint is added between each original and its mirror (for lines the
@@ -661,53 +664,8 @@ impl Sketch {
         }
         let mirror_line = mirror_line.ok_or(SketchError::MirrorInput("null_mirror_line"))?;
 
-        // Resolve the mirror axis first for checks 6–9, then the entries for checks 3–5.
-        // (The body's order interleaves them; the observable outcome — which error wins when
-        // several inputs are bad — follows the listed order.)
-        let (axis_point, axis_dir) = match mirror_line {
-            MirrorLineArg::Line(id) => {
-                // Unsupported type: the mirrorLine must be a SketchLine.
-                let curve = match self.entity_by_id(id) {
-                    Some(SketchEntity::Curve(c)) => c,
-                    _ => return Err(SketchError::MirrorInput("unsupported_mirror_line")),
-                };
-                // Foreign SketchLine check: the crate stores entities in one sketch, so a
-                // foreign line arrives as MirrorLineArg::Foreign; a Line id resolving to a
-                // non-line curve is the unsupported-type failure.
-                let line = match &curve.curve {
-                    CurveGeometry::Line(l) => *l,
-                    _ => return Err(SketchError::MirrorInput("unsupported_mirror_line")),
-                };
-                // A mirrorLine that does not reduce to a line in the sketch plane: a
-                // zero-length or off-plane line cannot serve as the axis.
-                if line.is_zero_length()
-                    || line.start().z.abs() > crate::entity::IS_2D_TOLERANCE
-                    || line.end().z.abs() > crate::entity::IS_2D_TOLERANCE
-                {
-                    return Err(SketchError::MirrorInput("unreducible_mirror_line"));
-                }
-                let dir = line.direction();
-                let dir = dir.normalized();
-                (line.start(), dir)
-            }
-            MirrorLineArg::Foreign(_) => {
-                return Err(SketchError::MirrorInput("foreign_mirror_line"));
-            }
-            MirrorLineArg::Unsupported => {
-                return Err(SketchError::MirrorInput("unsupported_mirror_line"));
-            }
-            MirrorLineArg::Projected { point, direction } => {
-                if direction.is_zero_length() {
-                    return Err(SketchError::MirrorInput("unreducible_mirror_line"));
-                }
-                (point, direction.normalized())
-            }
-            MirrorLineArg::Unreducible => {
-                return Err(SketchError::MirrorInput("unreducible_mirror_line"));
-            }
-        };
-
-        // Entries: null, type and sketch checks (§6.6 order).
+        // Entries first (X14:28618–28658): the body validates every entry in input order
+        // before it resolves the axis at :28690, so a null entry beats a bad axis.
         let mut sources: Vec<SketchEntity> = Vec::with_capacity(entities.len());
         for entry in entities {
             match entry {
@@ -729,7 +687,66 @@ impl Sketch {
             }
         }
 
-        // mirrorLine also among the entities.
+        // Then resolve the mirror axis (X14:28690 onward: type, projection, sketch
+        // ownership).
+        let (axis_point, axis_dir) = match mirror_line {
+            MirrorLineArg::Line(id) => {
+                // Unsupported type: the mirrorLine must be a SketchLine.
+                let curve = match self.entity_by_id(id) {
+                    Some(SketchEntity::Curve(c)) => c,
+                    _ => return Err(SketchError::MirrorInput("unsupported_mirror_line")),
+                };
+                // Foreign SketchLine check: the crate stores entities in one sketch, so a
+                // foreign line arrives as MirrorLineArg::Foreign; a Line id resolving to a
+                // non-line curve is the unsupported-type failure.
+                let line = match &curve.curve {
+                    CurveGeometry::Line(l) => *l,
+                    _ => return Err(SketchError::MirrorInput("unsupported_mirror_line")),
+                };
+                // A mirrorLine that does not reduce to a line in the sketch plane: a
+                // non-finite, zero-length or off-plane line cannot serve as the axis.
+                if !all_finite(line.start())
+                    || !all_finite(line.end())
+                    || line.is_zero_length()
+                    || line.start().z.abs() > crate::entity::IS_2D_TOLERANCE
+                    || line.end().z.abs() > crate::entity::IS_2D_TOLERANCE
+                {
+                    return Err(SketchError::MirrorInput("unreducible_mirror_line"));
+                }
+                let dir = line.direction();
+                let dir = dir.normalized();
+                (line.start(), dir)
+            }
+            MirrorLineArg::Foreign(_) => {
+                return Err(SketchError::MirrorInput("foreign_mirror_line"));
+            }
+            MirrorLineArg::Unsupported => {
+                return Err(SketchError::MirrorInput("unsupported_mirror_line"));
+            }
+            MirrorLineArg::Projected { point, direction } => {
+                // The axis is the source's projection onto the sketch plane: a direction
+                // normal to the plane projects to a point and cannot reduce to a line
+                // (X14:28716 "mirrorLine could not be projected to this sketch"). A
+                // non-finite input cannot reduce either.
+                if !all_finite(point)
+                    || !direction.x.is_finite()
+                    || !direction.y.is_finite()
+                    || !direction.z.is_finite()
+                {
+                    return Err(SketchError::MirrorInput("unreducible_mirror_line"));
+                }
+                let projected = Vector3::new(direction.x, direction.y, 0.0);
+                if projected.is_zero_length() {
+                    return Err(SketchError::MirrorInput("unreducible_mirror_line"));
+                }
+                (point, projected.normalized())
+            }
+            MirrorLineArg::Unreducible => {
+                return Err(SketchError::MirrorInput("unreducible_mirror_line"));
+            }
+        };
+
+        // mirrorLine also among the entities (X14:28853, after the axis is resolved).
         if let MirrorLineArg::Line(id) = mirror_line
             && sources.iter().any(|e| e.id() == id)
         {
@@ -749,18 +766,29 @@ impl Sketch {
                 Vec::new(),
             );
         }
+        // A repeated input entity mirrors again but shares the first mirror's auxiliary
+        // points (§22.1: repeating a line returns two mirrored lines and just one pair of
+        // endpoints).
+        let mut aux_by_source: Vec<(EntityId, Vec<EntityId>)> = Vec::new();
         for src in &sources {
             let (mirror, aux_positions) = mirror_entity(src, axis_point, axis_dir);
             // The mirrored curve references fresh mirrored points (§6.6 auxiliary points:
             // line endpoints, arc/circle centres); each position becomes a fresh SketchPoint.
             // The order of the auxiliary points among themselves is U-88; this crate groups
             // them per source, in input order.
-            let mut point_refs = Vec::with_capacity(aux_positions.len());
-            for p in aux_positions {
-                let pid = self.add_raw_point(p);
-                point_refs.push(pid);
-                auxiliary.push(pid);
-            }
+            let point_refs = match aux_by_source.iter().find(|(id, _)| *id == src.id()) {
+                Some((_, ids)) => ids.clone(),
+                None => {
+                    let mut ids = Vec::with_capacity(aux_positions.len());
+                    for p in aux_positions {
+                        let pid = self.add_raw_point(p);
+                        ids.push(pid);
+                        auxiliary.push(pid);
+                    }
+                    aux_by_source.push((src.id(), ids.clone()));
+                    ids
+                }
+            };
             let mut mirror = mirror;
             let id = self.alloc();
             mirror.set_id(id);
@@ -2040,6 +2068,70 @@ mod tests {
         );
         // Every failure left the sketch untouched.
         assert_eq!(s.entity_count(), count_before + 1); // only the pushed text remains added
+    }
+
+    /// §22.1: a repeated input line mirrors again but shares the first mirror's auxiliary
+    /// points — two mirrored lines and ONE endpoint pair, not two pairs.
+    #[test]
+    fn mirror_repeated_line_shares_auxiliary_points() {
+        let mut s = sketch();
+        let a = s
+            .add_line_by_two_points(Some(raw(0.0, 1.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        let axis = s
+            .add_line_by_two_points(Some(raw(-5.0, 0.0)), Some(raw(5.0, 0.0)))
+            .unwrap();
+
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(a), MirrorInput::Entity(a)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        // Two mirrored lines plus the shared endpoint pair (the aux points are NOT repeated
+        // per source): 2 curves + 2 points.
+        assert_eq!(out.len(), 4);
+        // Both mirrors reference the same two point entities.
+        let refs_of = |id: EntityId| -> Vec<EntityId> {
+            match s.entity_by_id(id).unwrap() {
+                SketchEntity::Curve(c) => c.point_refs.clone(),
+                _ => panic!("expected a curve"),
+            }
+        };
+        let m0 = refs_of(out[0]);
+        let m1 = refs_of(out[1]);
+        assert_eq!(m0.len(), 2);
+        assert_eq!(m0, m1);
+        // The shared points are the only auxiliary points created.
+        assert!(
+            out[2..]
+                .iter()
+                .all(|id| matches!(s.entity_by_id(*id).unwrap(), SketchEntity::Point(_)))
+        );
+    }
+
+    /// A projected axis normal to the sketch plane projects to a point and cannot reduce to
+    /// a line; the call fails instead of reflecting through a zero normal.
+    #[test]
+    fn mirror_zero_axis_is_rejected() {
+        let mut s = sketch();
+        let a = s
+            .add_line_by_two_points(Some(raw(0.0, 1.0)), Some(raw(1.0, 1.0)))
+            .unwrap();
+        let before = s.entity_count();
+
+        let err = s
+            .mirror(
+                &[MirrorInput::Entity(a)],
+                Some(MirrorLineArg::Projected {
+                    point: Point3::ORIGIN,
+                    direction: Vector3::Z,
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::MirrorInput("unreducible_mirror_line"));
+        // The sketch is untouched: no axis line, no mirror, no auxiliary points.
+        assert_eq!(s.entity_count(), before);
     }
 
     #[test]
