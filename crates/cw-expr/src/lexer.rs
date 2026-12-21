@@ -137,6 +137,10 @@ fn scan_number(s: &str) -> usize {
 
 /// Tokenizes an expression. The last token is always [`Tok::End`].
 pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, ExprError> {
+    // Token spans are 32-bit byte offsets; longer text cannot be represented.
+    if u32::try_from(src.len()).is_err() {
+        return Err(ExprError::at(ErrorKind::FailedToParse, 0));
+    }
     let mut toks: Vec<Token> = Vec::with_capacity(src.len() / 2 + 2);
     let mut pos = 0usize;
     let bytes = src.as_bytes();
