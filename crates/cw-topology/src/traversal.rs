@@ -55,7 +55,11 @@ pub fn coedge_partner(topo: &Topology, id: CoEdgeId) -> Option<CoEdgeId> {
 }
 
 /// The faces next to `face` across its edges, in traversal order, deduplicated
-/// and excluding the face itself.
+/// and excluding the face itself. Every co-edge of the face's loops contributes
+/// all the edge's other co-edges, so a non-manifold edge (more than two uses)
+/// contributes every face using it, not just the first partner; the same set of
+/// faces is reachable from every seed. A neighbour whose co-edge, loop or face
+/// dangles is skipped.
 #[must_use]
 pub fn adjacent_faces(topo: &Topology, face: FaceId) -> Vec<FaceId> {
     let mut result = Vec::new();
@@ -64,17 +68,20 @@ pub fn adjacent_faces(topo: &Topology, face: FaceId) -> Vec<FaceId> {
     };
     for &loop_id in &part.loops {
         for &coedge in topo.loop_coedges(loop_id) {
-            let Some(partner) = coedge_partner(topo, coedge) else {
+            let Some(edge) = topo.coedge(coedge).map(|c| c.edge) else {
                 continue;
             };
-            if let Some(neighbor) = topo
-                .coedge(partner)
-                .and_then(|c| topo.loop_(c.in_loop))
-                .map(|l| l.face)
-                && neighbor != face
-                && !result.contains(&neighbor)
-            {
-                result.push(neighbor);
+            for &other in topo.edge_coedges(edge) {
+                if let Some(neighbor) = topo
+                    .coedge(other)
+                    .and_then(|c| topo.loop_(c.in_loop))
+                    .map(|l| l.face)
+                    .filter(|&n| topo.face(n).is_some())
+                    && neighbor != face
+                    && !result.contains(&neighbor)
+                {
+                    result.push(neighbor);
+                }
             }
         }
     }
