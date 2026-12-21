@@ -1,8 +1,9 @@
 # Unconfirmed behavior in cw-sketch
 
-Each item below is the choice the crate makes where the XLayer bodies leave a behaviour open.
-Each has a test in `tests/uncertain.rs` marked `#[ignore = "needs differential confirmation"]`
-that states what to compare against Fusion.
+Each item below is the choice the crate makes where the XLayer bodies leave a behaviour open, or
+a divergence it registers. Items whose behaviour is verified have active regressions; the
+remaining choices are pinned by tests marked `#[ignore = "needs differential confirmation"]`
+that state what to compare against Fusion.
 
 1. **The `is2D` epsilon.** The point epsilon is verified: the geometry kernel's
    `Point3D::is3D` body reads `1e-6 < |z|`, so a point is 2D when its sketch-space
@@ -22,31 +23,40 @@ that states what to compare against Fusion.
    kernel may compare with a tolerance. Isolated in the text branch of `SketchEntity::is2D`;
    pinned by the ignored unit test `legacy_text_is2d_identity_equality` in `entity.rs` (the
    public API cannot construct text entities).
-3. **U-39 — which point the midpoint constraint constrains.** `addByMidpoint` submits a
-   midpoint request and a geometric-constraint request for the pair (a point, the new line)
-   with internal code `0x1000` (the code `GeometricConstraints.addMidPoint` uses). Which point
-   object is constrained — the caller's `SketchPoint` or the newly created middle point — is DT.
-   The crate constrains the point at the midpoint's location: the caller's point when the input
-   was a handle, a fresh point at the midpoint otherwise. Isolated in the midpoint branch of
-   `Sketch::add_line_by_midpoint`; test `midpoint_constraint_target`.
-4. **U-41 — an off-circle endPoint.** `SketchArcs::addByCenterStartEnd` with an endPoint not on
-   the circle creates a new point on the arc; where exactly is U-41. The crate projects the
-   input along the centre→end ray to the radius, and the passed point is not shared by the
-   arc. Isolated in the off-circle branch of `Sketch::add_arc_by_center_start_end`; test
-   `arc_end_off_circle_projection`.
+3. **U-39 — which point the midpoint constraint constrains. RESOLVED (verified).** The
+   branch condition (X14:105403) keys on the midPoint input's SketchPoint backing: raw input
+   → `SKs::AddMidPointRequest` makes a point at the line's middle and constrains it to the new
+   line (NaSketch10's own body); a SketchPoint input → the body itself constrains the
+   caller's point (:105483–105497). Both branches create a MidPoint constraint with internal
+   code `0x1000` (the code `GeometricConstraints.addMidPoint` uses). The crate matches: it
+   constrains the point at the midpoint's location — the caller's point when the input was a
+   handle, a fresh point otherwise. Active regression `midpoint_constraint_target` in
+   `tests/uncertain.rs`.
+4. **U-41 — an off-circle endPoint. RESOLVED (verified).** The body builds the circle from
+   (centre, normal, |start − centre|), takes its closest point to the given end — the radial
+   projection along the centre→end ray — and shares the caller's `SketchPoint` only when the
+   computed point equals the given one within the tolerance (X14:42140–42150); otherwise a
+   fresh point is created at the projected position. The crate matches. Active regression
+   `arc_end_off_circle_projection` in `tests/uncertain.rs`.
 5. **U-88 — the order of mirror auxiliary points.** `mirror` returns the direct mirrors in
    input order, then every auxiliary `SketchPoint` it created (line endpoints, arc/circle
-   centres). The order of the auxiliary points among themselves is U-88; the crate groups them
-   per source entity, in input order. Mirror of a spline creates no auxiliary points (the
-   crate reflects the control polygon without adding points — registered divergence). Isolated
-   in `Sketch::mirror`; tests `mirror_auxiliary_order` and `mirror_spline_no_auxiliary`.
+   centres, spline fit points, and so on). The order of the auxiliary points among themselves
+   is U-88; the crate groups them per source entity, in input order. The per-kind auxiliary
+   behaviour is verified (§6.6): a control-point spline mirror creates no auxiliary points (it
+   carries no fit points; the crate reflects the control polygon without adding points), while
+   a fitted spline's mirror returns the reflected fit points as auxiliary points — the crate
+   matches both. Isolated in `Sketch::mirror`; test `mirror_auxiliary_order` (the open order)
+   and the ignored in-crate pin `mirror_spline_no_auxiliary` in `sketch.rs` (the public API has
+   no spline creator).
 6. **U-32 — the order of split/trim results and the constraint kinds.** `split` returns the
    original (shortened) and the new curve; which comes first is U-32 (the crate returns the
    original first). `trim` returns the kept portions; their order is U-32 (the crate follows
-   the boundary order along the curve). The constraints `split`/`trim` submit at the new
-   boundary are coincident, tangent or smooth — which kind is U-32 (the crate adds a
-   Coincident constraint). Isolated in `Sketch::split` and `Sketch::trim`; test
-   `split_result_order_and_constraint`.
+   the boundary order along the curve — for a middle cut, the piece at the lower parameter
+   first). The constraints `split`/`trim` submit at the new boundary are coincident, tangent or
+   smooth — which kind is U-32 (the crate adds Coincident constraints; for a middle cut, each
+   kept piece's cut end is tied to the cutter that produced it). Isolated in `Sketch::split`
+   and `Sketch::trim`; tests `split_result_order_and_constraint` and
+   `trim_result_order_and_constraint`.
 7. **Spline splits are a divergence.** Splitting a spline does not keep the original in
    Fusion — two new splines replace it — but the crate builds no splines, so a spline split
    returns an empty result. Isolated in the spline branch of `Sketch::split`; pinned by the
@@ -64,14 +74,27 @@ that states what to compare against Fusion.
     constraints attach to the endpoint `SketchPoint`s; the crate models the pair at entity
     level — the constraint references the original curve and its mirror. Isolated in the
     constraint push in `Sketch::mirror`; test `mirror_symmetry_attaches_to_curves`.
-11. **Mirror check message strings.** Every §6.6 mirror check fails the whole call with code 3
-    (`BadApiCallError`) and an empty result, but the exact per-check message strings are not
-    individually verified; only the null-mirrorLine message (`"Invalid parameter mirrorLine"`)
-    follows the layer-wide null-argument pattern. The other checks report the generic
-    `"invalid mirror input"` through `SketchError::MirrorInput`. Isolated in
-    `SketchError::message`; test `mirror_check_codes_and_messages`.
-12. **Unverified internal condition literals.** The `getAcGePoint3D` conversion checks report
-    condition strings assembled from the decompiled call (`Xl::Fusion::SketchCurves::
-    getAcGePoint3D(...)`); the literal the kernel logs for these is registered here rather than
-    verified. Isolated in the `InternalValidation` arms of `SketchError::message`; test
-    `get_ac_ge_point3d_condition_literals`.
+11. **Mirror check message strings. RESOLVED (verified).** Every §6.6 mirror check fails the
+    whole call with code 3 (`BadApiCallError`) and an empty result, and the per-check strings
+    are verified verbatim (X14:28575–28853): the null-mirrorLine message is the check-specific
+    `"Bad mirrorLine parameter"` — not the layer-wide null-argument pattern — and each other
+    check reports its own string through `SketchError::MirrorInput`. The body validates the
+    entries in input order before resolving the axis, so a simultaneous entry-and-axis fault
+    reports the entry error. Isolated in `SketchError::message`; active regression
+    `mirror_check_codes_and_messages` in `tests/uncertain.rs`.
+12. **The `getAcGePoint3D` conversion literals. RESOLVED (verified).** The literals the kernel
+    logs are verified verbatim per creator: the line creators carry the `Xl::Fusion::` prefix
+    (`getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)` and siblings; X14:105164/
+    :105196, :105718/:105742), the arc and circle creators omit it and use per-creator
+    variable names (`SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)` etc.;
+    X14:41961/:41989/:42017, :42507/:42535, :46588). Isolated in the `InternalValidation` arms
+    of `SketchError::message`; active regression `get_ac_ge_point3d_condition_literals` drives
+    a real creator path (a handle naming a deleted point) in `tests/uncertain.rs`.
+13. **Spline trims are a divergence.** `trim` computes boundaries from intersections with line
+    and circle curves only: a spline target never finds a boundary, so it is deleted with an
+    empty result (the no-intersections case), and a spline as a cutter is ignored. Fusion
+    computes spline boundaries and rebuilds the trimmed spline. Isolated in `Sketch::trim` and
+    `Sketch::boundaries_for`; pinned by the ignored in-crate test `spline_trim_is_divergence`
+    in `sketch.rs` (the public API has no spline creator). The related active test
+    `trim_new_kinds_deletes_original_and_returns_empty` covers the ellipse, elliptical-arc and
+    conic targets; the arc-target divergence is registered separately (item 8).

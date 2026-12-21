@@ -177,7 +177,9 @@ impl SketchError {
                 }
                 "requestData" => "InternalValidationError : requestData",
                 "sketch" => "InternalValidationError : sketch",
-                // Modelled conditions without a verified literal (UNCERTAIN register).
+                // The line creators' conversion conditions (verified verbatim at
+                // X14:105164/:105196 for the midpoint creator, :105718/:105742 for the
+                // two-point creator).
                 "getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)" => {
                     "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
                 }
@@ -189,6 +191,24 @@ impl SketchError {
                 }
                 "getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)" => {
                     "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)"
+                }
+                // The arc/circle creators log the same condition without the
+                // `Xl::Fusion::` prefix and with per-creator variable names (verified
+                // verbatim at X14:41961/:41989/:42017, :42507/:42535, :46588).
+                "SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)"
+                }
+                "SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)"
+                }
+                "SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)"
+                }
+                "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
+                }
+                "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)" => {
+                    "InternalValidationError : SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)"
                 }
                 _ => "InternalValidationError",
             },

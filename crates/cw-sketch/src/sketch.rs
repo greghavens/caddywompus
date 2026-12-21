@@ -426,11 +426,14 @@ impl Sketch {
     /// inverse is applied (§2.2). A same-sketch handle resolves to the live SketchPoint's
     /// current geometry (X14:62841–62855 reads the native point's coordinates); a handle
     /// naming a deleted id or a non-point entity does not resolve — the reference's resolver
-    /// fails such inputs, and the crate maps the failure onto the invalid-parameter family
-    /// (the exact creator-side error for a dangling handle is unverified).
+    /// fails such inputs and the creator logs its `getAcGePoint3D` conversion condition
+    /// (code 2), whose literal form is verified per creator (X14:105164/:105196,
+    /// :105718/:105742, :41961/:41989/:42017, :42507/:42535, :46588). `cond` is the
+    /// `InternalValidation` condition for this creator's conversion check.
     pub(crate) fn resolve_owned(
         &self,
         name: &'static str,
+        cond: &'static str,
         arg: PointArg,
         foreign: ForeignStyle,
     ) -> Result<(Point3, Option<EntityId>), SketchError> {
@@ -442,7 +445,7 @@ impl Sketch {
                 }
                 match self.entity_by_id(h.id) {
                     Some(SketchEntity::Point(p)) => Ok((p.geometry(), Some(h.id))),
-                    _ => Err(SketchError::InvalidParameter(name)),
+                    _ => Err(SketchError::InternalValidation(cond)),
                 }
             }
         }
@@ -494,11 +497,14 @@ impl Sketch {
     ///
     /// The body then submits a midpoint request and a geometric-constraint request for the
     /// pair (a point, the new line) with internal code `0x1000` (the code
-    /// `GeometricConstraints.addMidPoint` uses), so a MidPoint constraint is created. Which
-    /// point object is constrained (the caller's SketchPoint or the new middle point) is DT:
-    /// this crate constrains the point at the midpoint's location — the caller's point when
-    /// the input was a handle, a fresh point otherwise (the midpoint-request branch is
-    /// registered in `UNCERTAIN.md`).
+    /// `GeometricConstraints.addMidPoint` uses), so a MidPoint constraint is created. The
+    /// branch condition is traced (X14:105403): the context slot holds the midPoint input's
+    /// SketchPoint backing (null for a raw Point3D). Raw input → `SKs::AddMidPointRequest`,
+    /// which makes a sketch point at the line's middle and constrains it to the new line
+    /// (NaSketch10's own body); handle input → the body itself constrains the caller's
+    /// SketchPoint to the new line (:105483–105497). The crate matches: it constrains the
+    /// point at the midpoint's location — the caller's point when the input was a handle, a
+    /// fresh point otherwise.
     pub fn add_line_by_midpoint(
         &mut self,
         mid_point: Option<PointArg>,
@@ -507,9 +513,18 @@ impl Sketch {
         // Nulls first (X14:105114–105127), then the ownership checks (:105182/:105209).
         let mid_arg = Self::require_point("midPoint", mid_point)?;
         let second_arg = Self::require_point("secondPoint", second_point)?;
-        let (mid, _) = self.resolve_owned("midPoint", mid_arg, ForeignStyle::NotOnSketch)?;
-        let (second, second_shared) =
-            self.resolve_owned("secondPoint", second_arg, ForeignStyle::NotOnSketch)?;
+        let (mid, _) = self.resolve_owned(
+            "midPoint",
+            "getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)",
+            mid_arg,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (second, second_shared) = self.resolve_owned(
+            "secondPoint",
+            "getAcGePoint3D(secondPoint, acSecondPoint, &pSecondPoint)",
+            second_arg,
+            ForeignStyle::NotOnSketch,
+        )?;
         // Endpoints: (2·mid − second, second). The reflected endpoint is always a fresh
         // point; the second endpoint shares the input point when it was a handle.
         let reflected = Point3::new(
@@ -552,9 +567,18 @@ impl Sketch {
         // Nulls first (X14:105660–105673), then the ownership checks (:105731/:105755).
         let start_arg = Self::require_point("startPoint", start_point)?;
         let end_arg = Self::require_point("endPoint", end_point)?;
-        let (start, start_shared) =
-            self.resolve_owned("startPoint", start_arg, ForeignStyle::Internal)?;
-        let (end, end_shared) = self.resolve_owned("endPoint", end_arg, ForeignStyle::Internal)?;
+        let (start, start_shared) = self.resolve_owned(
+            "startPoint",
+            "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)",
+            start_arg,
+            ForeignStyle::Internal,
+        )?;
+        let (end, end_shared) = self.resolve_owned(
+            "endPoint",
+            "getAcGePoint3D(endPoint, acEndPoint, &pEndPoint)",
+            end_arg,
+            ForeignStyle::Internal,
+        )?;
         let start_id = self.point_for(start_shared, start);
         let end_id = self.point_for(end_shared, end);
         let line = SketchLine::new(start, end);
@@ -582,8 +606,12 @@ impl Sketch {
         if radius.is_nan() || radius <= 0.0 {
             return Err(SketchError::InvalidArgument("radius"));
         }
-        let (center, center_shared) =
-            self.resolve_owned("centerPoint", center_arg, ForeignStyle::CircleCenter)?;
+        let (center, center_shared) = self.resolve_owned(
+            "centerPoint",
+            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
+            center_arg,
+            ForeignStyle::CircleCenter,
+        )?;
         let circle = Circle3D::create_by_center(center, Vector3::Z, radius)
             .map_err(|_| SketchError::InvalidGeometry("circle"))?;
         let center_id = self.point_for(center_shared, center);
@@ -620,10 +648,18 @@ impl Sketch {
         // the ownership checks (:42520/:42548).
         let center_arg = center_point.ok_or(SketchError::InvalidArgument(""))?;
         let start_arg = start_point.ok_or(SketchError::InvalidArgument(""))?;
-        let (center, center_shared) =
-            self.resolve_owned("centerPoint", center_arg, ForeignStyle::Sweep)?;
-        let (start, start_shared) =
-            self.resolve_owned("startPoint", start_arg, ForeignStyle::Sweep)?;
+        let (center, center_shared) = self.resolve_owned(
+            "centerPoint",
+            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)",
+            center_arg,
+            ForeignStyle::Sweep,
+        )?;
+        let (start, start_shared) = self.resolve_owned(
+            "startPoint",
+            "SketchCurves::getAcGePoint3D(startPoint, acgeStartPt, &startPt)",
+            start_arg,
+            ForeignStyle::Sweep,
+        )?;
         let radius = start.distance_to(center);
         if radius <= 0.0 {
             // start == centre: no radius. Not individually verified — registered.
@@ -686,9 +722,12 @@ impl Sketch {
     /// parallel to the plane's normal (:42126). The tolerances come from `getResabs`
     /// (:42035–42038) — the kernel's global tolerance.
     ///
-    /// If endPoint is not on the circle, a new point on the arc is created; where exactly is
-    /// U-41 — this crate projects it along the centre→end ray to the radius, and the passed
-    /// point is not shared by the arc. The point refs are stored in geometric order
+    /// If endPoint is not on the circle, the body builds the circle from (centre, normal,
+    /// |start − centre|), takes its closest point to the given end — the radial projection
+    /// along the centre→end ray — and shares the caller's SketchPoint only when the computed
+    /// point equals the given one within the tolerance (X14:42140–42150); otherwise the
+    /// passed point is not shared and a fresh point is created at the projected position. The
+    /// crate models exactly that. The point refs are stored in geometric order
     /// `[centre, stored start, stored end]` along the arc's own CCW traversal, so a
     /// clockwise input's refs follow the swap (§8.3); the fresh points are created in the
     /// request's input order — centre, given start, arc end (X14:42160–42206).
@@ -704,12 +743,24 @@ impl Sketch {
         let center_arg = Self::require_point("centerPoint", center_point)?;
         let start_arg = Self::require_point("startPoint", start_point)?;
         let end_arg = Self::require_point("endPoint", end_point)?;
-        let (center, center_shared) =
-            self.resolve_owned("centerPoint", center_arg, ForeignStyle::NotOnSketch)?;
-        let (start, start_shared) =
-            self.resolve_owned("startPoint", start_arg, ForeignStyle::NotOnSketch)?;
-        let (end, end_shared) =
-            self.resolve_owned("endPoint", end_arg, ForeignStyle::NotOnSketch)?;
+        let (center, center_shared) = self.resolve_owned(
+            "centerPoint",
+            "SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)",
+            center_arg,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (start, start_shared) = self.resolve_owned(
+            "startPoint",
+            "SketchCurves::getAcGePoint3D(startPoint, geStartPt, &startPt)",
+            start_arg,
+            ForeignStyle::NotOnSketch,
+        )?;
+        let (end, end_shared) = self.resolve_owned(
+            "endPoint",
+            "SketchCurves::getAcGePoint3D(endPoint, geEndPt, &endPt)",
+            end_arg,
+            ForeignStyle::NotOnSketch,
+        )?;
         let tol = Tolerance::GLOBAL;
         // Pairwise coincident points (:42046–42060) and codirectional start/end rays from
         // the centre (:42061–42076) both log "Input points do not create a valid arc". The
@@ -750,8 +801,9 @@ impl Sketch {
         let (end_position, end_shared) = if end_on_circle {
             (end, end_shared)
         } else {
-            // U-41 model: project along the centre→end ray; the passed point is not shared.
-            // The coincident check above keeps `end − centre` away from zero.
+            // The body's closest point on the circle (X14:42140–42150): the radial
+            // projection along the centre→end ray; the passed point is not shared. The
+            // coincident check above keeps `end − centre` away from zero.
             let offset = end - center;
             (center + offset.normalized() * radius, None)
         };
@@ -2104,13 +2156,16 @@ mod tests {
                 .is_equal_to(Point3::new(2.0, 0.0, 0.0))
         );
 
-        // A deleted id and a curve id do not resolve as points (the reference's resolver fails
-        // such inputs; the crate maps the failure onto the invalid-parameter family).
+        // A deleted id and a curve id do not resolve as points: the reference's resolver
+        // fails such inputs and the creator logs its getAcGePoint3D conversion condition
+        // (code 2, the verified two-point-line literal).
         s.delete_entity(origin_id);
         assert_eq!(
             s.add_line_by_two_points(Some(PointArg::Handle(handle)), Some(raw(1.0, 0.0)))
                 .unwrap_err(),
-            SketchError::InvalidParameter("startPoint")
+            SketchError::InternalValidation(
+                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+            )
         );
         let circle = s
             .add_circle_by_center_radius(Some(raw(0.0, 0.0)), 1.0)
@@ -2119,7 +2174,9 @@ mod tests {
         assert_eq!(
             s.add_line_by_two_points(Some(PointArg::Handle(circle_handle)), Some(raw(1.0, 0.0)))
                 .unwrap_err(),
-            SketchError::InvalidParameter("startPoint")
+            SketchError::InternalValidation(
+                "getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+            )
         );
 
         // Clones are independent sketches: a fresh id from the same counter, so handles
@@ -2798,6 +2855,56 @@ mod tests {
         )));
     }
 
+    /// Registered: spline mirror auxiliary points (U-88). The crate mirrors a control-point
+    /// spline without creating auxiliary points — it carries no fit points, so the mirror is
+    /// the reflected curve alone (§6.6 lists spline fit points among the auxiliary points; a
+    /// fitted spline's mirror returns the reflected fit points instead). Confirm whether
+    /// Fusion's mirror of a control-point spline creates no auxiliary points.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn mirror_spline_no_auxiliary() {
+        let mut s = sketch();
+        let spline = s.push_curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: 3,
+                control_points: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(2.0, 0.0, 0.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            },
+            Vec::new(),
+        );
+        let axis = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        let before = s.entity_count();
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(spline)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        // The mirror alone: no auxiliary SketchPoints, so the result is one entity and the
+        // sketch grows by exactly the mirrored curve.
+        assert_eq!(out.len(), 1);
+        assert_eq!(s.entity_count(), before + 1);
+        // The mirror is the reflected control polygon about the y axis.
+        match s.entity_by_id(out[0]).unwrap() {
+            SketchEntity::Curve(c) => match &c.curve {
+                CurveGeometry::ControlPointSpline { control_points, .. } => {
+                    assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
+                    assert_eq!(control_points[1], Point3::new(-1.0, 1.0, 0.0));
+                    assert_eq!(control_points[2], Point3::new(-2.0, 0.0, 0.0));
+                }
+                _ => panic!("not a control-point spline"),
+            },
+            _ => panic!("not a curve"),
+        }
+    }
+
     #[test]
     fn split_line_shortens_original_and_returns_both() {
         let mut s = sketch();
@@ -3360,6 +3467,59 @@ mod tests {
             );
             assert!(s.entity_by_id(id).is_none());
         }
+    }
+
+    /// Registered divergence (trim, splines — UNCERTAIN register item 13): the boundary
+    /// computation ignores splines, both as targets (a spline never finds a boundary, so it
+    /// falls into the no-intersections case) and as cutters. Fusion computes spline boundaries
+    /// and rebuilds the trimmed spline. The public API has no spline creator, so this is
+    /// pinned inside the crate.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn spline_trim_is_divergence() {
+        // A spline target with a crossing line: deleted, empty result.
+        let mut s = sketch();
+        let spline = s.push_curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: 3,
+                control_points: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(2.0, 0.0, 0.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            },
+            Vec::new(),
+        );
+        s.add_line_by_two_points(Some(raw(1.0, -1.0)), Some(raw(1.0, 2.0)))
+            .unwrap();
+        let out = s.trim(spline, Point3::new(1.0, 0.5, 0.0), true).unwrap();
+        assert!(out.is_empty());
+        assert!(s.entity_by_id(spline).is_none());
+
+        // A spline as cutter: ignored by the boundary computation, so a line bounded only by
+        // the spline has no intersections and is deleted (empty result).
+        let mut s = sketch();
+        let line = s
+            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+            .unwrap();
+        s.push_curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: 3,
+                control_points: vec![
+                    Point3::new(1.0, -1.0, 0.0),
+                    Point3::new(1.0, 0.5, 0.0),
+                    Point3::new(1.0, 2.0, 0.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            },
+            Vec::new(),
+        );
+        let out = s.trim(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+        assert!(out.is_empty());
+        assert!(s.entity_by_id(line).is_none());
     }
 
     #[test]

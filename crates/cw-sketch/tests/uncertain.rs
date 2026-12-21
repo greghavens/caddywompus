@@ -1,10 +1,12 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
-//! against Fusion confirms it.
+//! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12) are
+//! active regressions here.
 //!
-//! Two choices are pinned by ignored unit tests inside the crate instead, because the public
-//! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`) and the
-//! spline-split divergence (item 7, `sketch.rs`).
+//! Four choices are pinned by ignored unit tests inside the crate instead, because the public
+//! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`), the
+//! spline-split divergence (item 7, `sketch.rs`), the spline-mirror auxiliary-point rule
+//! (item 5, `sketch.rs`) and the spline-trim divergence (item 13, `sketch.rs`).
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_sketch::{
@@ -71,11 +73,12 @@ fn is2d_epsilon() {
     );
 }
 
-/// Compare: which SketchPoint Fusion's midpoint constraint references after
-/// `SketchLines::addByMidpoint` — the caller's point (handle input) or a fresh point at the
-/// midpoint (raw input). The crate constrains the point at the midpoint's location.
+/// The midpoint constraint target is verified (U-39 resolved): the branch condition
+/// (X14:105403) keys on the midPoint input's SketchPoint backing. Raw input → the reference's
+/// midpoint request makes a point at the line's middle and constrains it to the new line; a
+/// SketchPoint input → the body constrains the caller's point (:105483–105497). Both branches
+/// create a MidPoint constraint (internal code `0x1000`); the crate matches.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn midpoint_constraint_target() {
     // Raw midpoint: the constrained point is fresh and is not one of the line's endpoints.
     let mut s = sketch();
@@ -126,13 +129,12 @@ fn midpoint_constraint_target() {
     assert_eq!(constrained, caller);
 }
 
-/// Compare: Fusion's arc when `SketchArcs::addByCenterStartEnd` receives an endPoint off the
-/// circle (U-41). The dispatch submits the arc's closest point to the given end as the third
-/// point data, never sharing the passed point (X14:42140–42206); the crate models that point
-/// as the projection along the centre→end ray to the radius and creates a fresh SketchPoint
-/// there. Whether Fusion's point lands at exactly that position is the unconfirmed part.
+/// The off-circle projection is verified: the body builds the circle from (centre, normal,
+/// |start − centre|), takes its closest point to the given end — the radial projection along
+/// the centre→end ray — and shares the caller's SketchPoint only when the computed point
+/// equals the given one within the tolerance (X14:42140–42150); otherwise a fresh point is
+/// created at the projected position. The crate matches.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn arc_end_off_circle_projection() {
     let mut s = sketch();
     let id = s
@@ -247,6 +249,55 @@ fn split_result_order_and_constraint() {
         |c| matches!(c, GeometricConstraint::Coincident { first, second }
             if *first == line && *second == out[1])
     ));
+}
+
+/// Compare: the order of the pieces `trim` returns and the constraint kinds it creates for a
+/// middle cut (U-32). The crate removes the segment nearest the pick, returns the kept pieces
+/// in boundary order (the piece at the lower parameter first), and ties each kept piece's cut
+/// end to the cutter that produced it with a Coincident constraint. Compare Fusion's result
+/// order and constraint kinds; if they differ, update the crate and this pin.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn trim_result_order_and_constraint() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+        .unwrap();
+    let cutter_a = s
+        .add_line_by_two_points(Some(raw(0.5, -1.0)), Some(raw(0.5, 1.0)))
+        .unwrap();
+    let cutter_b = s
+        .add_line_by_two_points(Some(raw(1.5, -1.0)), Some(raw(1.5, 1.0)))
+        .unwrap();
+    // The pick lies between the two crossings: the middle segment is removed.
+    let out = s.trim(line, Point3::new(1.0, 0.0, 0.0), true).unwrap();
+    // Two new pieces in boundary order: the lower-parameter piece first, original deleted.
+    assert_eq!(out.len(), 2);
+    assert!(!out.contains(&line));
+    let (left_start, left_end) = match curve_of(&s, out[0]).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert_eq!(left_start, Point3::new(0.0, 0.0, 0.0));
+    assert!((left_end.x - 0.5).abs() < 1e-12);
+    let (right_start, right_end) = match curve_of(&s, out[1]).geometry() {
+        CurveGeometry::Line(l) => (l.start(), l.end()),
+        _ => panic!("not a line"),
+    };
+    assert!((right_start.x - 1.5).abs() < 1e-12);
+    assert_eq!(right_end, Point3::new(4.0, 0.0, 0.0));
+    assert!(s.entity_by_id(line).is_none());
+    // Each kept piece's cut end lies on the cutter that produced it.
+    assert!(s.constraints().iter().any(|c| matches!(
+        c,
+        GeometricConstraint::Coincident { first, second }
+            if *first == out[0] && *second == cutter_a
+    )));
+    assert!(s.constraints().iter().any(|c| matches!(
+        c,
+        GeometricConstraint::Coincident { first, second }
+            if *first == out[1] && *second == cutter_b
+    )));
 }
 
 /// Compare: Fusion's trim of an arc target. The crate does not compute arc boundaries, so
@@ -459,16 +510,62 @@ fn mirror_check_codes_and_messages() {
     assert_eq!(s.entity_count(), 7); // origin + line + axis, each with its points
 }
 
-/// Compare: the literal Fusion logs for the `getAcGePoint3D` conversion checks. The crate
-/// assembles the condition from the decompiled call; the kernel's literal is registered.
+/// The `getAcGePoint3D` conversion literals are verified verbatim per creator (X14:105164/
+/// :105196, :105718/:105742, :41961/:41989/:42017, :42507/:42535, :46588). Drive the real
+/// creator path: a handle naming a deleted point does not resolve, and the creator logs its
+/// conversion condition (code 2) with its own literal form.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn get_ac_ge_point3d_condition_literals() {
-    let err = SketchError::InternalValidation("getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)");
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(1.0, 0.0)))
+        .unwrap();
+    let start_id = curve_of(&s, line).point_refs()[0];
+    let handle = SketchPointHandle::new(s.id(), start_id, Point3::ORIGIN);
+    s.delete_entity(start_id);
+    let err = s
+        .add_line_by_two_points(Some(PointArg::Handle(handle)), Some(raw(2.0, 0.0)))
+        .unwrap_err();
     assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
     assert_eq!(
         err.message(),
+        "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(startPoint, acStartPoint, &pStartPoint)"
+    );
+
+    // The arc creator logs the same condition without the `Xl::Fusion::` prefix and with
+    // per-creator variable names.
+    let mut s = sketch();
+    let seed = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(0.5, 0.0)))
+        .unwrap();
+    let centre_id = curve_of(&s, seed).point_refs()[0];
+    let centre_handle = SketchPointHandle::new(s.id(), centre_id, Point3::ORIGIN);
+    s.delete_entity(centre_id);
+    let err = s
+        .add_arc_by_center_start_end(
+            Some(PointArg::Handle(centre_handle)),
+            Some(raw(1.0, 0.0)),
+            Some(raw(0.0, 1.0)),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.message(),
+        "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, geCenterPt, &centerPt)"
+    );
+
+    // The remaining creators' arms keep their verified literals.
+    assert_eq!(
+        SketchError::InternalValidation("getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)")
+            .message(),
         "InternalValidationError : Xl::Fusion::SketchCurves::getAcGePoint3D(midPoint, acMidPoint, &pMidPoint)"
+    );
+    assert_eq!(
+        SketchError::InternalValidation(
+            "SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
+        )
+        .message(),
+        "InternalValidationError : SketchCurves::getAcGePoint3D(centerPoint, acgeCenter, &center)"
     );
     // The verified two-point-line ownership conditions keep their verbatim strings.
     assert_eq!(
