@@ -1,0 +1,266 @@
+//! Behaviour choices that are not yet confirmed against Fusion.
+//!
+//! Every choice this crate makes where Fusion's exact behaviour is not confirmed lives here,
+//! as one named function or constant, so a differential test can settle it in one place. Each
+//! is listed in plain words in the crate's `UNCERTAIN.md` and has an ignored test in
+//! `tests/uncertain.rs` that pins the current behaviour.
+
+use std::f64::consts::{FRAC_PI_2, TAU};
+
+use cw_math::{Point2, Point3, Tolerance, Vector3};
+
+/// Whether a line segment whose start and end points coincide (under the global point
+/// tolerance) is rejected. Current choice: rejected.
+pub const LINE_REJECTS_COINCIDENT_POINTS: bool = true;
+
+/// True when `start` and `end` can define a line segment (see
+/// [`LINE_REJECTS_COINCIDENT_POINTS`]). Non-finite coordinates are always rejected.
+#[inline]
+#[must_use]
+pub fn line_points_are_valid<P: PointLike>(start: P, end: P) -> bool {
+    if !start.finite() || !end.finite() {
+        return false;
+    }
+    !(LINE_REJECTS_COINCIDENT_POINTS && start.equal_under_global(end))
+}
+
+/// True when `radius` is a valid radius of a circle, arc or sphere. Current choice: finite and
+/// strictly positive (zero is rejected).
+#[inline]
+#[must_use]
+pub fn curve_radius_is_valid(radius: f64) -> bool {
+    radius.is_finite() && radius > 0.0
+}
+
+/// True when the radii can define an ellipse or elliptical arc. Current choice: both finite
+/// and strictly positive, and the minor radius not larger than the major radius (equal radii
+/// are allowed). Returns `Err(true)` when the major radius is at fault and `Err(false)` when
+/// the minor radius is.
+///
+/// # Errors
+/// As described.
+#[inline]
+pub fn ellipse_radii_are_valid(major: f64, minor: f64) -> Result<(), bool> {
+    if !(major.is_finite() && major > 0.0) {
+        return Err(true);
+    }
+    if !(minor.is_finite() && minor > 0.0) || minor > major {
+        return Err(false);
+    }
+    Ok(())
+}
+
+/// Tolerance of `EllipticalArc2D.isCircular`: the radii are equal when they differ by at most
+/// this many cm (the global point tolerance).
+pub const IS_CIRCULAR_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
+
+/// Angular sweep of an arc from `start` to `end`, counter-clockwise, in `[0, 2π]`.
+///
+/// `end − start` is reduced modulo 2π; a non-zero difference that is a whole multiple of 2π
+/// gives a full turn (2π), and equal angles give 0, which the factories reject (see
+/// [`arc_sweep_is_valid`]). The stored angles are kept as given (they are not normalised).
+#[inline]
+#[must_use]
+pub fn arc_sweep(start: f64, end: f64) -> f64 {
+    let d = end - start;
+    let s = d.rem_euclid(TAU);
+    if s == 0.0 && d != 0.0 { TAU } else { s }
+}
+
+/// True when an arc with this sweep is accepted. Current choice: a zero sweep (equal start
+/// and end angles) is rejected, as are non-finite angles.
+#[inline]
+#[must_use]
+pub fn arc_sweep_is_valid(sweep: f64) -> bool {
+    sweep.is_finite() && sweep > 0.0
+}
+
+/// Parameter range of a 2D arc or elliptical arc.
+///
+/// Counter-clockwise arcs use the angle itself: `[start, start + sweep]`. A clockwise arc is
+/// evaluated in a mirrored frame (second axis negated), where an angle `a` becomes `−a`, so its
+/// range is `[−start, −start + sweep]` with `sweep` the clockwise sweep from start to end.
+#[inline]
+#[must_use]
+pub fn arc2d_parameter_range(start: f64, end: f64, clockwise: bool) -> (f64, f64) {
+    if clockwise {
+        (-start, -start + arc_sweep(-start, -end))
+    } else {
+        (start, start + arc_sweep(start, end))
+    }
+}
+
+/// Start and end angles (radians from +X, in `[0, 2π)`) stored by `Arc2D.createByThreePoints`
+/// for the given centre and end points. Current choice: each is `atan2` of the end point seen
+/// from the centre, reduced to `[0, 2π)`.
+#[inline]
+#[must_use]
+pub fn three_point_arc2d_angles(center: Point2, start: Point2, end: Point2) -> (f64, f64) {
+    let a = (start.y - center.y).atan2(start.x - center.x);
+    let b = (end.y - center.y).atan2(end.x - center.x);
+    (normalize_angle(a), normalize_angle(b))
+}
+
+/// Reference direction of an `Arc3D` built from three points. Current choice: the unit vector
+/// from the centre to the first point, with a start angle of 0 and an end angle equal to the
+/// sweep.
+#[inline]
+#[must_use]
+pub fn three_point_arc3d_reference(center: Point3, first: Point3) -> Vector3 {
+    (first - center).normalized()
+}
+
+/// Reference direction (parameter 0) of a `Circle3D` built from three points. Current choice:
+/// the arbitrary perpendicular of the normal, as for a circle built from a centre and normal
+/// (so the first point is not at parameter 0 in general).
+#[inline]
+#[must_use]
+pub fn three_point_circle3d_reference(normal: Vector3) -> Vector3 {
+    normal.arbitrary_perpendicular().normalized()
+}
+
+/// Reduces an angle to `[0, 2π)`.
+#[inline]
+#[must_use]
+pub fn normalize_angle(a: f64) -> f64 {
+    let r = a.rem_euclid(TAU);
+    if r >= TAU { 0.0 } else { r }
+}
+
+/// Whether `Line3D.asInfiniteLine` normalises the direction. Current choice: no, the direction
+/// is `end − start` as is.
+pub const AS_INFINITE_LINE_NORMALIZES: bool = false;
+
+// ----- surfaces -----
+
+/// Start of the principal period of every angular surface parameter (the U angle around the
+/// axis of cylinders, cones, spheres and tori, and the V tube angle of tori). Current choice:
+/// 0, so the range is `[0, 2π]` and the seam lies along the reference direction.
+pub const SURFACE_ANGLE_START: f64 = 0.0;
+
+/// Range of the latitude parameter (V) of a sphere: `[−π/2, π/2]`, the poles being the
+/// singular values.
+pub const SPHERE_LATITUDE_RANGE: (f64, f64) = (-FRAC_PI_2, FRAC_PI_2);
+
+/// Reference direction (parameter `u = 0`, the seam) of a surface of revolution with the
+/// given unit axis: the arbitrary perpendicular of the axis, normalised (the same rule as a
+/// plane's U direction and a circle's parameter origin).
+#[inline]
+#[must_use]
+pub fn surface_reference_direction(axis: Vector3) -> Vector3 {
+    axis.arbitrary_perpendicular().normalized()
+}
+
+/// Axis of a sphere's parameterisation (a sphere has no axis input): +Z, with the reference
+/// direction from [`surface_reference_direction`] (+X).
+pub const SPHERE_AXIS: Vector3 = Vector3::Z;
+
+/// Whether the plane evaluator uses the unit `uDirection`/`vDirection` (true) or the stored,
+/// possibly non-unit, vectors given to `createUsingDirections` (false). Current choice: unit.
+pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
+
+/// True when `half_angle` is a valid cone half-angle. Current choice: finite with
+/// `0 < |halfAngle| < π/2`.
+#[inline]
+#[must_use]
+pub fn cone_half_angle_is_valid(half_angle: f64) -> bool {
+    half_angle.is_finite() && half_angle != 0.0 && half_angle.abs() < FRAC_PI_2
+}
+
+/// Whether a torus whose minor radius exceeds its major radius (a self-intersecting spindle
+/// torus) is accepted. Current choice: accepted.
+pub const TORUS_ALLOWS_SPINDLE: bool = true;
+
+// ----- transforms -----
+
+/// Relative tolerance of the similarity test used by `transformBy` on circular and elliptical
+/// geometry: the columns of the linear part must have equal lengths and be pairwise orthogonal
+/// within this fraction of the scale. A matrix that fails it (non-uniform scale or shear) is
+/// rejected with `invalid argument matrix`.
+pub const UNIFORM_SCALE_RELATIVE_TOLERANCE: f64 = 1e-10;
+
+// ----- intersections -----
+
+/// Distance (cm) within which an intersection point is accepted and two intersection points
+/// are merged into one (tangency): the global point tolerance.
+pub const INTERSECTION_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
+
+/// Whether overlapping (coincident) geometry reports nothing (true) for intersections that
+/// return points. Current choice: nothing is reported for the overlapping part.
+pub const OVERLAP_REPORTS_NOTHING: bool = true;
+
+// ----- point helper trait -----
+
+/// Minimal point operations the validation helpers need, for both dimensions.
+pub trait PointLike: Copy {
+    /// All coordinates are finite.
+    fn finite(self) -> bool;
+    /// Equal under the global point tolerance.
+    fn equal_under_global(self, other: Self) -> bool;
+}
+
+impl PointLike for Point2 {
+    #[inline]
+    fn finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+    #[inline]
+    fn equal_under_global(self, other: Self) -> bool {
+        self.is_equal_to(other)
+    }
+}
+
+impl PointLike for Point3 {
+    #[inline]
+    fn finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+    #[inline]
+    fn equal_under_global(self, other: Self) -> bool {
+        self.is_equal_to(other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    #[test]
+    fn sweeps() {
+        assert_eq!(arc_sweep(0.0, PI), PI);
+        assert_eq!(arc_sweep(0.0, TAU), TAU);
+        assert_eq!(arc_sweep(0.0, -TAU), TAU);
+        assert_eq!(arc_sweep(1.0, 1.0), 0.0);
+        assert!((arc_sweep(1.5 * PI, 0.5 * PI) - PI).abs() < 1e-15);
+        assert!((arc_sweep(0.0, -0.5 * PI) - 1.5 * PI).abs() < 1e-15);
+        assert!(!arc_sweep_is_valid(0.0));
+        assert!(!arc_sweep_is_valid(f64::NAN));
+        let (a, b) = arc2d_parameter_range(0.0, -0.5 * PI, true);
+        assert_eq!(a, 0.0);
+        assert!((b - 0.5 * PI).abs() < 1e-15);
+    }
+
+    #[test]
+    fn validity() {
+        assert!(curve_radius_is_valid(1.0));
+        assert!(!curve_radius_is_valid(0.0));
+        assert!(!curve_radius_is_valid(f64::INFINITY));
+        assert_eq!(ellipse_radii_are_valid(2.0, 1.0), Ok(()));
+        assert_eq!(ellipse_radii_are_valid(1.0, 1.0), Ok(()));
+        assert_eq!(ellipse_radii_are_valid(1.0, 2.0), Err(false));
+        assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
+        assert!(cone_half_angle_is_valid(0.3));
+        assert!(cone_half_angle_is_valid(-0.3));
+        assert!(!cone_half_angle_is_valid(0.0));
+        assert!(!cone_half_angle_is_valid(FRAC_PI_2));
+        assert!(line_points_are_valid(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)));
+        assert!(!line_points_are_valid(Point3::ORIGIN, Point3::new(1e-11, 0.0, 0.0)));
+        assert!(!line_points_are_valid(
+            Point2::ORIGIN,
+            Point2::new(f64::NAN, 0.0)
+        ));
+        assert_eq!(normalize_angle(-0.5 * PI), 1.5 * PI);
+        assert_eq!(normalize_angle(TAU), 0.0);
+    }
+}
