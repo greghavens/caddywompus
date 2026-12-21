@@ -461,8 +461,14 @@ impl NurbsSurface {
         (0..=m).all(|i| {
             let s = other.start + other.length() * (i as f64 / m as f64);
             let (a, b) = match dir {
-                Direction::U => (self.eval_mapped(ur.start, s, 0), self.eval_mapped(ur.end, s, 0)),
-                Direction::V => (self.eval_mapped(s, vr.start, 0), self.eval_mapped(s, vr.end, 0)),
+                Direction::U => (
+                    self.eval_mapped(ur.start, s, 0),
+                    self.eval_mapped(ur.end, s, 0),
+                ),
+                Direction::V => (
+                    self.eval_mapped(s, vr.start, 0),
+                    self.eval_mapped(s, vr.end, 0),
+                ),
             };
             let d2: f64 = (0..3).map(|k| (a[0][0][k] - b[0][0][k]).powi(2)).sum();
             d2 <= tol * tol

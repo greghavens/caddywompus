@@ -5,6 +5,14 @@
 //! geometry alike. These are editing operations (they allocate their results); evaluation
 //! lives in `eval` and never allocates.
 
+// The algorithms below follow the published index-based formulations closely; rewriting
+// their loops as iterators would obscure the correspondence.
+#![allow(
+    clippy::needless_range_loop,
+    clippy::manual_memcpy,
+    clippy::explicit_counter_loop
+)]
+
 use crate::basis::knot_multiplicity;
 use crate::point::{Homogeneous, blend, norm4, scale, sub};
 
@@ -110,9 +118,14 @@ impl Spline {
                 let (iu, ju) = (i as usize, j as usize);
                 let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
                 let alfj = (u - knots[ju - t]) / (knots[ju + ord] - knots[ju - t]);
-                temp[ii as usize] = scale(1.0 / alfi, sub(pw[iu], scale(1.0 - alfi, temp[(ii - 1) as usize])));
-                temp[jj as usize] =
-                    scale(1.0 / (1.0 - alfj), sub(pw[ju], scale(alfj, temp[(jj + 1) as usize])));
+                temp[ii as usize] = scale(
+                    1.0 / alfi,
+                    sub(pw[iu], scale(1.0 - alfi, temp[(ii - 1) as usize])),
+                );
+                temp[jj as usize] = scale(
+                    1.0 / (1.0 - alfj),
+                    sub(pw[ju], scale(alfj, temp[(jj + 1) as usize])),
+                );
                 i += 1;
                 ii += 1;
                 j -= 1;
@@ -123,7 +136,11 @@ impl Spline {
             } else {
                 let iu = i as usize;
                 let alfi = (u - knots[iu]) / (knots[iu + ord + t] - knots[iu]);
-                let cand = blend(alfi, temp[(ii + t as isize + 1) as usize], temp[(ii - 1) as usize]);
+                let cand = blend(
+                    alfi,
+                    temp[(ii + t as isize + 1) as usize],
+                    temp[(ii - 1) as usize],
+                );
                 norm4(sub(pw[iu], cand)) <= tol
             };
             if !removable {
@@ -321,8 +338,16 @@ impl Spline {
             let ub = u[b];
             let oldr = r;
             r = p as isize - mul as isize;
-            let lbz = if oldr > 0 { ((oldr + 2) / 2) as usize } else { 1 };
-            let rbz = if r > 0 { ph - ((r + 1) / 2) as usize } else { ph };
+            let lbz = if oldr > 0 {
+                ((oldr + 2) / 2) as usize
+            } else {
+                1
+            };
+            let rbz = if r > 0 {
+                ph - ((r + 1) / 2) as usize
+            } else {
+                ph
+            };
             if r > 0 {
                 let numer = ub - ua;
                 let mut k = p;

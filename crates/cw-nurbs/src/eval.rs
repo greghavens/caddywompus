@@ -70,7 +70,11 @@ pub(crate) fn curve_hders(
 
 /// Cartesian derivatives from homogeneous ones (quotient rule for rational geometry).
 #[inline]
-pub(crate) fn rational_curve_ders(h: &[Homogeneous; 4], order: usize, rational: bool) -> [[f64; 3]; 4] {
+pub(crate) fn rational_curve_ders(
+    h: &[Homogeneous; 4],
+    order: usize,
+    rational: bool,
+) -> [[f64; 3]; 4] {
     let mut c = [[0.0; 3]; 4];
     if !rational {
         for k in 0..=order.min(3) {

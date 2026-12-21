@@ -33,7 +33,13 @@ pub fn polyline<P: ControlPoint>(points: &[P]) -> Result<NurbsCurve<P>, NurbsErr
         knots.push(polyline_knot(i));
     }
     knots.push(polyline_knot(n - 1));
-    Ok(NurbsCurve::from_parts(1, points.to_vec(), None, knots, false))
+    Ok(NurbsCurve::from_parts(
+        1,
+        points.to_vec(),
+        None,
+        knots,
+        false,
+    ))
 }
 
 /// The elliptical arc `center + a·cos θ·x_axis + b·sin θ·y_axis` for `θ` from `start_angle`
@@ -131,7 +137,15 @@ pub fn circular_arc<P: ControlPoint>(
     if !(radius.is_finite() && radius > 0.0) {
         return invalid("radius");
     }
-    elliptical_arc(center, x_axis, y_axis, radius, radius, start_angle, end_angle)
+    elliptical_arc(
+        center,
+        x_axis,
+        y_axis,
+        radius,
+        radius,
+        start_angle,
+        end_angle,
+    )
 }
 
 /// A full circle (angle `0` to `2π`, four segments), closed but not periodic.

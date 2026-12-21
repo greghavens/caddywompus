@@ -15,9 +15,7 @@ mod sealed {
 ///
 /// The NURBS algorithms work on homogeneous 4-vectors; this trait converts between the point
 /// types and that representation. It is sealed (implemented only for the two point types).
-pub trait ControlPoint:
-    EuclideanPoint + Default + Send + Sync + sealed::Sealed + 'static
-{
+pub trait ControlPoint: EuclideanPoint + Default + Send + Sync + sealed::Sealed + 'static {
     /// The matrix type that transforms this point ([`Matrix3`] for 2D, [`Matrix4`] for 3D).
     type Matrix;
 
@@ -106,7 +104,12 @@ impl ControlPoint for Point3 {
 /// `a + s·b`, component-wise.
 #[inline(always)]
 pub(crate) fn axpy(a: Homogeneous, s: f64, b: Homogeneous) -> Homogeneous {
-    [a[0] + s * b[0], a[1] + s * b[1], a[2] + s * b[2], a[3] + s * b[3]]
+    [
+        a[0] + s * b[0],
+        a[1] + s * b[1],
+        a[2] + s * b[2],
+        a[3] + s * b[3],
+    ]
 }
 
 /// `s·a + (1 − s)·b`.

@@ -1,7 +1,7 @@
 //! [`SurfaceEvaluator`] implementation for NURBS surfaces.
 
 use cw_math::eval::{
-    Singularities, SurfaceDerivatives, SurfaceEvaluator, check_batch, check_uv, EvalError,
+    EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator, check_batch, check_uv,
 };
 use cw_math::{Interval, Point2, Point3, Vector3};
 

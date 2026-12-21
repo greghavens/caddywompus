@@ -75,7 +75,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             let diff = [c[0][0] - q[0], c[0][1] - q[1], c[0][2] - q[2]];
             let f: f64 = (0..3).map(|i| diff[i] * c[1][i]).sum();
             let fp: f64 = (0..3).map(|i| c[1][i] * c[1][i] + diff[i] * c[2][i]).sum();
-            if !(fp > 0.0) || f == 0.0 {
+            if fp.is_nan() || fp <= 0.0 || f == 0.0 {
                 break;
             }
             let mut step = -f / fp;
@@ -202,11 +202,7 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
     }
 
     #[inline]
-    fn evaluate(
-        &self,
-        t: f64,
-        order: usize,
-    ) -> Result<CurveDerivatives<P, P::Vector>, EvalError> {
+    fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<P, P::Vector>, EvalError> {
         check_parameter(self.parameter_range(), self.period(), t)?;
         let t = self.map_parameter(t);
         Ok(Self::to_derivatives(self.eval_mapped(t, order)))
