@@ -487,7 +487,15 @@ impl Plane {
             Surface::Sphere(s) => Ok(plane_sphere(self, n, s)),
             Surface::Cylinder(c) => Ok(plane_cylinder(self, n, surface, c.core())),
             Surface::EllipticalCylinder(c) => Ok(plane_cylinder(self, n, surface, c.core())),
+            // A zero half-angle evaluates as a cylinder (ka = 0). Its sections take the
+            // cylinder path: the cone path's infinite apex would give a NaN residual.
+            Surface::Cone(c) if c.core().ka == 0.0 => {
+                Ok(plane_cylinder(self, n, surface, c.core()))
+            }
             Surface::Cone(c) => plane_cone(self, n, c.core()),
+            Surface::EllipticalCone(c) if c.core().ka == 0.0 => {
+                Ok(plane_cylinder(self, n, surface, c.core()))
+            }
             Surface::EllipticalCone(c) => plane_cone(self, n, c.core()),
             Surface::Torus(t) => plane_torus(self, n, t),
             Surface::Nurbs(_) => {
@@ -871,6 +879,51 @@ mod tests {
         assert!(
             h.iter()
                 .all(|hit| matches!(hit, SurfaceIntersection::Curve(Curve3D::Nurbs(_))))
+        );
+    }
+
+    /// A zero half-angle cone evaluates as a cylinder, so its plane sections are the
+    /// cylinder sections: the perpendicular cut is a circle of the cone radius and a plane
+    /// through the axis gives two generators. (The cone path alone computes an infinite
+    /// apex and a NaN residual, losing every section.)
+    #[test]
+    fn zero_angle_cone_sections_are_cylinder_sections() {
+        let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).unwrap());
+        let h = xy(0.0).intersect_with_surface(&cone).unwrap();
+        match h.as_slice() {
+            [SurfaceIntersection::Curve(Curve3D::Circle(c))] => {
+                assert!((c.radius() - 1.0).abs() < 1e-14, "{c:?}");
+                assert!(close(c.center(), p(0.0, 0.0, 0.0)), "{c:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let meridian = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
+        let h = meridian.intersect_with_surface(&cone).unwrap();
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert!(h.iter().all(|hit| matches!(
+            hit,
+            SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))
+        )));
+        // Off-axis parallel to the axis: two generator lines, as for the cylinder.
+        let side = Plane::create(p(0.5, 0.0, 0.0), Vector3::X).unwrap();
+        assert_eq!(side.intersect_with_surface(&cone).unwrap().len(), 2);
+        // The elliptical zero-angle cone is the elliptical cylinder with the same radii.
+        let ek = Surface::EllipticalCone(
+            EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0).unwrap(),
+        );
+        let h = xy(0.0).intersect_with_surface(&ek).unwrap();
+        match h.as_slice() {
+            [SurfaceIntersection::Curve(Curve3D::Ellipse(e))] => {
+                assert!((e.major_radius() - 2.0).abs() < 1e-14, "{e:?}");
+                assert!((e.minor_radius() - 1.0).abs() < 1e-14, "{e:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let ek_meridian = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
+        assert_eq!(
+            ek_meridian.intersect_with_surface(&ek).unwrap().len(),
+            2,
+            "elliptical zero-angle cone through-axis cut"
         );
     }
 }
