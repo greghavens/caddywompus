@@ -5,17 +5,16 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 
 use cw_sab::SabFile;
-use cw_zip::{
-    DosDateTime, Entry, Method, WRITABLE_FLAGS, WriterOptions, ZipArchive, ZipWriter, member_order,
-};
+use cw_zip::{DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order};
 
-use crate::blob::{BlobKind, parse_body};
+use crate::blob::{BODY_PREFIX, BlobKind, BlobName, PROTEIN_PREFIX, parse_body};
+use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
-use crate::manifest::{ACTIVE_SUFFIX, Manifest, SubAssetManifest, segment_folder};
+use crate::manifest::{ACTIVE_SUFFIX, Manifest, SubAssetManifest, asset_folder, segment_folder};
 use crate::preview::{
     PREVIEWS_FOLDER, Png, PreviewPatterns, PreviewSize, SMALL_PREVIEW, select_preview,
 };
@@ -77,11 +76,31 @@ struct Member<'a> {
     /// The typed part was (possibly) changed and must be re-encoded.
     dirty: bool,
     removed: bool,
+    /// The bytes [`F3dDocument::save`] would write for a member with a pending typed edit,
+    /// once asked for; cleared by every edit.
+    encoded: OnceCell<Vec<u8>>,
 }
 
-impl Member<'_> {
+impl<'a> Member<'a> {
+    fn new(name: &str, entry: Option<usize>, data: OnceCell<Cow<'a, [u8]>>) -> Self {
+        Self {
+            name: name.to_owned(),
+            entry,
+            data,
+            part: OnceCell::new(),
+            dirty: entry.is_none(),
+            removed: false,
+            encoded: OnceCell::new(),
+        }
+    }
+
     fn is_dir(&self) -> bool {
         self.name.ends_with('/')
+    }
+
+    /// Whether the typed part holds edits that only saving encodes.
+    fn pending(&self) -> bool {
+        self.dirty && self.part.get().is_some()
     }
 }
 
@@ -120,6 +139,15 @@ pub enum DocumentRule {
     BlobReferences,
     /// A stored preview has the preview PNG layout.
     PreviewLayout,
+    /// `Properties.dat` holds valid JSON (or none), and `ComponentReferenceData.json` is an
+    /// object of reference objects with string members.
+    Json,
+    /// A module version table names each module once.
+    ModuleTable,
+    /// Body parts are named `BREP.<lower-case GUID>.smb` or `.smbh` and carry modelling history
+    /// exactly when they are `.smbh`; material packages are named
+    /// `ProteinAsset.<GUID>.protein`.
+    BlobNames,
 }
 
 /// A violated document rule.
@@ -153,6 +181,9 @@ pub struct F3dDocument<'a> {
     archive: Option<ZipArchive<'a>>,
     options: WriterOptions,
     members: Vec<Member<'a>>,
+    /// Position in `members` of each live member, by name (the first, for a name an opened
+    /// archive repeats).
+    by_name: HashMap<String, usize>,
     layout_changed: bool,
 }
 
@@ -171,9 +202,13 @@ impl Default for F3dDocument<'_> {
     }
 }
 
+/// The general-purpose ZIP flags a save keeps from the opened archive: only the UTF-8 name flag
+/// (bit 11). The others (encryption, data descriptor, deflate options, ...) describe how the
+/// input was written, not what the writer produces.
+const KEPT_FLAGS: u16 = 0x0800;
+
 /// The settings shared by the entries of `archive`, taken from its first directory and file
-/// entries. Of the general-purpose flags only those the writer honours are kept: a flag such
-/// as "data descriptor follows" describes how the input was written, not the output.
+/// entries, with the flags reduced to [`KEPT_FLAGS`].
 fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
     let entries = archive.entries();
     let defaults = WriterOptions::default();
@@ -188,7 +223,7 @@ fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
         modified: entries.first().map_or(defaults.modified, Entry::modified),
         flags: entries
             .first()
-            .map_or(defaults.flags, |e| e.flags() & WRITABLE_FLAGS),
+            .map_or(defaults.flags, |e| e.flags() & KEPT_FLAGS),
         directory_mode: mode(true, defaults.directory_mode),
         file_mode: mode(false, defaults.file_mode),
     }
@@ -202,6 +237,7 @@ impl<'a> F3dDocument<'a> {
             archive: None,
             options: WriterOptions::default(),
             members: Vec::new(),
+            by_name: HashMap::new(),
             layout_changed: true,
         }
     }
@@ -222,20 +258,18 @@ impl<'a> F3dDocument<'a> {
                 let name = e.name().ok_or_else(|| {
                     F3dError::invalid("archive", None, "member name is not UTF-8")
                 })?;
-                Ok(Member {
-                    name: name.to_owned(),
-                    entry: Some(i),
-                    data: OnceCell::new(),
-                    part: OnceCell::new(),
-                    dirty: false,
-                    removed: false,
-                })
+                Ok(Member::new(name, Some(i), OnceCell::new()))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<Member<'a>>>>()?;
+        let mut by_name = HashMap::with_capacity(members.len());
+        for (i, m) in members.iter().enumerate() {
+            by_name.entry(m.name.clone()).or_insert(i);
+        }
         Ok(Self {
             options: archive_options(&archive),
             archive: Some(archive),
             members,
+            by_name,
             layout_changed: false,
         })
     }
@@ -266,9 +300,7 @@ impl<'a> F3dDocument<'a> {
     }
 
     fn index_of(&self, name: &str) -> Option<usize> {
-        self.members
-            .iter()
-            .position(|m| !m.removed && m.name == name)
+        self.by_name.get(name).copied()
     }
 
     fn entry(&self, m: &Member<'a>) -> Option<&Entry<'a>> {
@@ -306,16 +338,56 @@ impl<'a> F3dDocument<'a> {
         self.entry(&self.members[i])?.method()
     }
 
-    /// The uncompressed data of member `name` (read on first access, then kept).
+    /// The uncompressed data of member `name` (read on first access, then kept): the bytes
+    /// [`Self::save`] writes for it. For a typed part with pending edits these are its current
+    /// encoding, made on first access after the edit.
     ///
     /// # Errors
     ///
-    /// [`F3dError::MissingMember`], or [`F3dError::Zip`] when the member cannot be extracted.
+    /// [`F3dError::MissingMember`], [`F3dError::Zip`] when the member cannot be extracted, or
+    /// the encoding error of an edited part.
     pub fn member_data(&self, name: &str) -> Result<&[u8]> {
         let i = self
             .index_of(name)
             .ok_or_else(|| F3dError::MissingMember(name.to_owned()))?;
-        self.data_at(i)
+        let m = &self.members[i];
+        if let Some(bytes) = m.encoded.get() {
+            return Ok(bytes);
+        }
+        match self.encoded_part(i, false)? {
+            Some(bytes) => Ok(m.encoded.get_or_init(|| bytes)),
+            None => self.data_at(i),
+        }
+    }
+
+    /// At most the first `n` bytes of member `name`, read without inflating (or keeping) the
+    /// rest when the member is not held yet.
+    fn member_prefix(&self, name: &str, n: usize) -> Result<Cow<'_, [u8]>> {
+        let i = self
+            .index_of(name)
+            .ok_or_else(|| F3dError::MissingMember(name.to_owned()))?;
+        let m = &self.members[i];
+        if m.data.get().is_some() || m.encoded.get().is_some() || m.entry.is_none() {
+            let all = self.member_data(name)?;
+            return Ok(Cow::Borrowed(&all[..n.min(all.len())]));
+        }
+        let (Some(archive), Some(e)) = (self.archive.as_ref(), self.entry(m)) else {
+            return Ok(Cow::Borrowed(&[]));
+        };
+        let mut out = Vec::with_capacity(n);
+        archive
+            .reader(e)?
+            .take(n as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| F3dError::invalid("archive", None, format!("{name}: {e}")))?;
+        Ok(Cow::Owned(out))
+    }
+
+    /// Forget every cached encoding of pending edits (called by every edit).
+    fn edited(&mut self) {
+        for m in &mut self.members {
+            m.encoded.take();
+        }
     }
 
     fn load_part(&self, i: usize) -> Result<Part<'a>> {
@@ -364,6 +436,7 @@ impl<'a> F3dDocument<'a> {
 
     fn part_mut(&mut self, i: usize) -> Result<&mut Part<'a>> {
         self.part(i)?;
+        self.edited();
         let m = &mut self.members[i];
         m.dirty = true;
         Ok(m.part.get_mut().expect("loaded above"))
@@ -473,10 +546,23 @@ impl<'a> F3dDocument<'a> {
         self.sub_assets().into_iter().find(|s| s.folder == folder)
     }
 
-    /// The active sub-asset: the one whose folder name ends with `[Active]`.
+    /// The active sub-asset: the folder the manifest names (its first asset name with
+    /// `[Active]` appended) when the manifest can be read and that folder exists, otherwise the
+    /// first folder whose name ends with `[Active]`.
     #[must_use]
     pub fn active_sub_asset(&self) -> Option<SubAsset<'_, 'a>> {
-        self.sub_assets().into_iter().find(SubAsset::is_active)
+        let sub_assets = self.sub_assets();
+        let named = self
+            .manifest()
+            .ok()
+            .and_then(Manifest::active_asset_name)
+            .map(|name| asset_folder(&name.to_string_lossy(), true));
+        if let Some(folder) = named
+            && let Some(s) = sub_assets.iter().find(|s| s.folder == folder)
+        {
+            return Some(*s);
+        }
+        sub_assets.into_iter().find(SubAsset::is_active)
     }
 
     /// The member Fusion shows as the document thumbnail, picked with `patterns` for `size`
@@ -558,22 +644,55 @@ impl<'a> F3dDocument<'a> {
 
     fn push_member(&mut self, name: &str) -> usize {
         self.layout_changed = true;
-        self.members.push(Member {
-            name: name.to_owned(),
-            entry: None,
-            data: OnceCell::from(Cow::Owned(Vec::new())),
-            part: OnceCell::new(),
-            dirty: true,
-            removed: false,
-        });
-        self.members.len() - 1
+        let i = self.members.len();
+        self.members.push(Member::new(
+            name,
+            None,
+            OnceCell::from(Cow::Owned(Vec::new())),
+        ));
+        self.by_name.insert(name.to_owned(), i);
+        i
     }
 
     fn set_part(&mut self, name: &str, part: Part<'a>) {
+        self.edited();
         let i = self.insert_member(name);
         let m = &mut self.members[i];
         m.part = OnceCell::from(part);
         m.dirty = true;
+    }
+
+    /// Before one stream of a segment is replaced or removed, store the current bytes of the
+    /// other stream when they exist only in an edited design (so that no edit is lost and no
+    /// placeholder is written), and drop the parsed design, which no longer matches.
+    fn detach_design(&mut self, stream: &str) -> Result<()> {
+        let kind = part_kind(stream);
+        let meta_name = match kind {
+            Some(PartKind::Design) => stream.to_owned(),
+            Some(PartKind::Bulk) => sibling(stream, META_STREAM),
+            _ => return Ok(()),
+        };
+        let Some(j) = self.index_of(&meta_name) else {
+            return Ok(());
+        };
+        if self.members[j].pending() {
+            if kind == Some(PartKind::Bulk) {
+                let meta = self.encoded_part(j, false)?.unwrap_or_default();
+                let m = &mut self.members[j];
+                m.entry = None;
+                m.data = OnceCell::from(Cow::Owned(meta));
+            } else if let Some(b) = self.index_of(&sibling(stream, BULK_STREAM))
+                && let Some(bulk) = self.encoded_part(b, false)?
+            {
+                let m = &mut self.members[b];
+                m.entry = None;
+                m.data = OnceCell::from(Cow::Owned(bulk));
+            }
+        }
+        let m = &mut self.members[j];
+        m.part = OnceCell::new();
+        m.dirty = false;
+        Ok(())
     }
 
     /// Set (or add) the document manifest.
@@ -612,22 +731,24 @@ impl<'a> F3dDocument<'a> {
     /// Set (or add) member `name` with `data` as its content: a blob part, a preview or any
     /// other file. Missing parent folders are added. Setting a typed part's member replaces
     /// the parsed part.
-    pub fn set_member(&mut self, name: &str, data: Vec<u8>) {
+    ///
+    /// Setting one stream of a design segment keeps the other: if the design had pending edits
+    /// (or was given with [`Self::set_design`]), the other stream is stored as those edits
+    /// encode it, and the design is parsed again from the two streams on next access.
+    ///
+    /// # Errors
+    ///
+    /// The encoding error of an edited design whose other stream had to be stored.
+    pub fn set_member(&mut self, name: &str, data: Vec<u8>) -> Result<()> {
+        self.edited();
+        self.detach_design(name)?;
         let i = self.insert_member(name);
         let m = &mut self.members[i];
         m.entry = None;
         m.data = OnceCell::from(Cow::Owned(data));
         m.part = OnceCell::new();
         m.dirty = false;
-        if part_kind(name) == Some(PartKind::Bulk) {
-            let meta = sibling(name, META_STREAM);
-            if let Some(j) = self.index_of(&meta) {
-                // The design must be re-read with the new records.
-                let m = &mut self.members[j];
-                m.part = OnceCell::new();
-                m.dirty = false;
-            }
-        }
+        Ok(())
     }
 
     /// Add a folder entry (`name` must end with `/`), with its missing parents.
@@ -636,16 +757,28 @@ impl<'a> F3dDocument<'a> {
     }
 
     /// Remove member `name` (a folder entry removes only that entry). Returns whether it
-    /// existed.
-    pub fn remove_member(&mut self, name: &str) -> bool {
-        match self.index_of(name) {
-            Some(i) => {
-                self.members[i].removed = true;
-                self.layout_changed = true;
-                true
-            }
-            None => false,
+    /// existed. Removing one stream of a design segment keeps the other as described for
+    /// [`Self::set_member`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::set_member`].
+    pub fn remove_member(&mut self, name: &str) -> Result<bool> {
+        let Some(i) = self.index_of(name) else {
+            return Ok(false);
+        };
+        self.edited();
+        self.detach_design(name)?;
+        self.members[i].removed = true;
+        self.layout_changed = true;
+        self.by_name.remove(name);
+        // A name an opened archive repeats stays visible through its next occurrence.
+        if let Some(next) = (i + 1..self.members.len())
+            .find(|&k| !self.members[k].removed && self.members[k].name == name)
+        {
+            self.by_name.insert(name.to_owned(), next);
         }
+        Ok(true)
     }
 
     /// Check every document rule ([`DocumentRule`]), parsing every typed part. An empty list
@@ -667,8 +800,31 @@ impl<'a> F3dDocument<'a> {
                 None
             }
         };
-        if let Err(e) = self.properties() {
-            report(DocumentRule::Readable, PROPERTIES_MEMBER, e.to_string());
+        match self.properties() {
+            Err(e) => report(DocumentRule::Readable, PROPERTIES_MEMBER, e.to_string()),
+            Ok(p) => {
+                if let Err(e) = p.value() {
+                    report(DocumentRule::Json, PROPERTIES_MEMBER, e.to_string());
+                }
+            }
+        }
+        match self.component_reference_data() {
+            Err(e) => report(DocumentRule::Readable, REFERENCES_MEMBER, e.to_string()),
+            Ok(Some(r)) => {
+                if let Err(e) = r.references() {
+                    report(DocumentRule::Json, REFERENCES_MEMBER, e.to_string());
+                }
+            }
+            Ok(None) => {}
+        }
+        if let Some(m) = manifest
+            && let Some(module) = duplicate_module(&m.modules)
+        {
+            report(
+                DocumentRule::ModuleTable,
+                MANIFEST_MEMBER,
+                format!("module {module} is listed twice"),
+            );
         }
         let sub_assets = self.sub_assets();
         if let Some(m) = manifest {
@@ -737,9 +893,29 @@ impl<'a> F3dDocument<'a> {
             Part::Properties(p) => p.to_vec()?,
             Part::References(p) => p.to_vec(),
             Part::SubAssetManifest(p) => p.to_vec()?,
+            // An edit of the index alone (for example the next-id trailer) leaves the records
+            // as stored; they are then copied rather than compressed again.
+            Part::Design(d) if want && !reencode && self.stored_data_equals(i, d.bulk())? => {
+                return Ok(None);
+            }
             Part::Design(d) if want => d.bulk().to_vec(),
             Part::Design(d) => d.meta_bytes()?,
         }))
+    }
+
+    /// Whether member `i` is unchanged from the opened archive and holds exactly `data`.
+    fn stored_data_equals(&self, i: usize, data: &[u8]) -> Result<bool> {
+        let m = &self.members[i];
+        match self.entry(m) {
+            Some(e) if e.size() == data.len() as u64 && e.crc32() == crc32fast::hash(data) => {
+                match (m.data.get(), self.archive.as_ref()) {
+                    (Some(stored), _) => Ok(**stored == *data),
+                    (None, Some(archive)) => Ok(*archive.read(e)? == *data),
+                    (None, None) => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
     }
 
     fn write_members<W: Write>(&self, out: W, options: &SaveOptions) -> Result<W> {
@@ -780,7 +956,12 @@ impl<'a> F3dDocument<'a> {
                     writer.add_raw_file(&m.name, method, e.crc32(), e.size(), raw)?;
                 }
                 _ => {
-                    let data = self.read_member(i)?;
+                    // Borrow the data when it is already held; otherwise read it without
+                    // keeping it.
+                    let data = match m.data.get() {
+                        Some(d) => Cow::Borrowed(&**d),
+                        None => self.read_member(i)?,
+                    };
                     writer.add_file(&m.name, &data)?;
                 }
             }
@@ -811,18 +992,24 @@ impl<'a> F3dDocument<'a> {
         self.write_members(Vec::with_capacity(capacity), options)
     }
 
-    /// Parse every typed part, every body part and every preview, reporting the first error.
-    /// Useful to load a document completely up front.
+    /// Parse every typed part (the JSON of the properties and component references
+    /// included), every segment the sub-asset manifests list, every body part and every
+    /// preview, reporting the first error. Useful to load a document completely up front.
     ///
     /// # Errors
     ///
     /// The first parse error.
     pub fn parse_all(&self) -> Result<()> {
         self.manifest()?;
-        self.properties()?;
-        self.component_reference_data()?;
+        self.properties()?.value()?;
+        if let Some(r) = self.component_reference_data()? {
+            r.references()?;
+        }
         for s in self.sub_assets() {
-            s.manifest()?;
+            // Every segment the manifest lists, and every stored one.
+            for seg in &s.manifest()?.segments {
+                s.design_in(&seg.folder())?;
+            }
             for seg in s.segment_folders() {
                 s.design_in(seg)?;
             }
@@ -838,6 +1025,10 @@ impl<'a> F3dDocument<'a> {
         Ok(())
     }
 }
+
+/// How many leading bytes of a body part are read to check its header (more are read when the
+/// header does not fit).
+const BODY_HEADER_PREFIX: usize = 4096;
 
 /// The rule [`F3dDocument::preview`] uses: the application's own patterns, small size.
 ///
@@ -860,6 +1051,48 @@ pub fn save_order<S: AsRef<str>>(names: &[S], layout_changed: bool) -> Vec<usize
     } else {
         (0..names.len()).collect()
     }
+}
+
+/// A module a version table lists more than once, if any.
+fn duplicate_module(modules: &ModuleVersions) -> Option<&NarrowString> {
+    let mut seen = HashSet::new();
+    modules
+        .0
+        .iter()
+        .map(|m| &m.module)
+        .find(|&name| !seen.insert(name))
+}
+
+/// What is wrong with the name (or, for a body, the history flag) of blob part `b`, if
+/// anything.
+fn blob_name_issue(b: &BlobPart<'_>, data: &[u8]) -> Option<String> {
+    let (prefix, lower_case) = match b.kind {
+        BlobKind::Body | BlobKind::BodyHistory => (BODY_PREFIX, true),
+        BlobKind::Protein => (PROTEIN_PREFIX, false),
+        BlobKind::Image | BlobKind::Other => return None,
+    };
+    let name = BlobName::parse(b.file_name);
+    if !name.is_some_and(|n| {
+        n.prefix == prefix && (!lower_case || !n.guid.bytes().any(|c| c.is_ascii_uppercase()))
+    }) {
+        return Some(format!(
+            "{} is not named {prefix}.<guid>.<extension>",
+            b.file_name
+        ));
+    }
+    if b.kind.is_body() {
+        match cw_sab::Header::parse(data) {
+            Err(e) => return Some(format!("body header: {e}")),
+            Ok((h, _)) if h.has_history() != (b.kind == BlobKind::BodyHistory) => {
+                return Some(format!(
+                    "history flag {} does not match the extension",
+                    h.has_history()
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    None
 }
 
 fn sibling(name: &str, file: &str) -> String {
@@ -983,28 +1216,30 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     /// The blob parts, in archive order.
     #[must_use]
     pub fn blobs(&self) -> Vec<BlobPart<'d>> {
+        self.blob_parts().collect()
+    }
+
+    fn blob_parts(&self) -> impl Iterator<Item = BlobPart<'d>> + 'd {
         let prefix = self.folder.len() + 1;
-        self.members()
-            .filter_map(|(_, path)| {
-                let (folder, file_name) = path[prefix..].split_once('/')?;
-                if file_name.is_empty() || file_name.contains('/') {
-                    return None;
-                }
-                let kind = BlobKind::classify(folder, file_name)?;
-                Some(BlobPart {
-                    path,
-                    folder,
-                    file_name,
-                    kind,
-                })
+        self.members().filter_map(move |(_, path)| {
+            let (folder, file_name) = path[prefix..].split_once('/')?;
+            if file_name.is_empty() || file_name.contains('/') {
+                return None;
+            }
+            let kind = BlobKind::classify(folder, file_name)?;
+            Some(BlobPart {
+                path,
+                folder,
+                file_name,
+                kind,
             })
-            .collect()
+        })
     }
 
     /// The blob part whose file name is `file_name`.
     #[must_use]
     pub fn blob(&self, file_name: &str) -> Option<BlobPart<'d>> {
-        self.blobs().into_iter().find(|b| b.file_name == file_name)
+        self.blob_parts().find(|b| b.file_name == file_name)
     }
 
     /// The bytes of a blob part.
@@ -1029,9 +1264,8 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     #[must_use]
     pub fn preview_member(&self) -> Option<&'d str> {
         let want = format!("{}/{PREVIEWS_FOLDER}/{SMALL_PREVIEW}", self.folder);
-        self.members()
-            .find(|(_, name)| *name == want)
-            .map(|(_, name)| name)
+        let i = self.doc.index_of(&want)?;
+        Some(self.doc.members[i].name.as_str())
     }
 
     /// The bytes of the stored small preview, if present.
@@ -1065,6 +1299,13 @@ impl<'d, 'a> SubAsset<'d, 'a> {
                     DocumentRule::SubAssetNames,
                     folder,
                     format!("manifest names the asset {}", sm.name),
+                );
+            }
+            if let Some(module) = duplicate_module(&sm.modules) {
+                report(
+                    DocumentRule::ModuleTable,
+                    folder,
+                    format!("module {module} is listed twice"),
                 );
             }
             for seg in &sm.segments {
@@ -1117,6 +1358,28 @@ impl<'d, 'a> SubAsset<'d, 'a> {
                     b.path,
                     format!("referenced {n} times"),
                 );
+            }
+            let data = if b.kind.is_body() {
+                match self.doc.member_prefix(b.path, BODY_HEADER_PREFIX) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        report(DocumentRule::Readable, b.path, e.to_string());
+                        continue;
+                    }
+                }
+            } else {
+                Cow::Borrowed(&[][..])
+            };
+            let mut issue = blob_name_issue(b, &data);
+            if issue.is_some() && data.len() == BODY_HEADER_PREFIX {
+                // The header may be longer than the prefix read: decide on the whole part.
+                match self.blob_data(b) {
+                    Ok(all) => issue = blob_name_issue(b, all),
+                    Err(e) => issue = Some(e.to_string()),
+                }
+            }
+            if let Some(issue) = issue {
+                report(DocumentRule::BlobNames, b.path, issue);
             }
         }
         for name in references.keys() {

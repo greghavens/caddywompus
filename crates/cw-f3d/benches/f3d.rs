@@ -115,13 +115,15 @@ fn synthetic() -> Vec<u8> {
     );
     doc.set_design(FOLDER, "Design1", design);
     for name in &bodies {
-        doc.set_member(&format!("{FOLDER}/Breps.BlobParts/{name}"), body_part());
+        doc.set_member(&format!("{FOLDER}/Breps.BlobParts/{name}"), body_part())
+            .unwrap();
     }
     let pixels: Vec<u8> = (0..256 * 256 * 4u32).map(|i| (i / 1024) as u8).collect();
     doc.set_member(
         &format!("{FOLDER}/Previews/small.png"),
         encode_rgba8(256, 256, &pixels).unwrap(),
-    );
+    )
+    .unwrap();
     doc.save(&SaveOptions::default()).unwrap()
 }
 

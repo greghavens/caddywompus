@@ -1,6 +1,7 @@
 //! `Properties.dat` (document properties) and `ComponentReferenceData.json` (external component
 //! references).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
@@ -194,18 +195,37 @@ impl ComponentReferenceData {
     ///
     /// The formatting Fusion uses for a non-empty object (member order, whitespace) is not
     /// confirmed; see [`reference_json`].
-    #[must_use]
-    pub fn from_references(references: &[ComponentReference]) -> Self {
-        Self {
-            json: reference_json(references).into_bytes(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// As [`reference_json`].
+    pub fn from_references(references: &[ComponentReference]) -> Result<Self> {
+        Ok(Self {
+            json: reference_json(references)?.into_bytes(),
+        })
     }
 }
 
 /// The JSON text written for `references`: compact, entries in the given order, members in
 /// [`REFERENCE_MEMBERS`] order then the others. Only the empty form (`{}`) is confirmed.
-#[must_use]
-pub fn reference_json(references: &[ComponentReference]) -> String {
+///
+/// # Errors
+///
+/// [`F3dError::Json`] when two references have the same entity id, or a reference repeats a
+/// member name (an `other` member named like one of [`REFERENCE_MEMBERS`] or like another
+/// `other` member): JSON object keys must be unique.
+pub fn reference_json(references: &[ComponentReference]) -> Result<String> {
+    let duplicate = |what: String| Err(F3dError::Json(format!("{REFERENCES}: duplicate {what}")));
+    let mut ids = HashSet::new();
+    for r in references {
+        if !ids.insert(r.entity_id.as_str()) {
+            return duplicate(format!("entity id {:?}", r.entity_id));
+        }
+        let mut keys: HashSet<&str> = REFERENCE_MEMBERS.into_iter().collect();
+        if let Some((key, _)) = r.other.iter().find(|(key, _)| !keys.insert(key)) {
+            return duplicate(format!("member {key:?} of entity {:?}", r.entity_id));
+        }
+    }
     let mut out = String::from("{");
     for (i, r) in references.iter().enumerate() {
         if i > 0 {
@@ -240,7 +260,7 @@ pub fn reference_json(references: &[ComponentReference]) -> String {
         out.push('}');
     }
     out.push('}');
-    out
+    Ok(out)
 }
 
 struct ReferencesVisitor;
@@ -337,8 +357,25 @@ mod tests {
         assert!(refs[0].is_usable());
         assert!(!refs[1].is_usable());
         assert_eq!(refs[1].other, [("extra".to_owned(), serde_json::json!(1))]);
-        assert_eq!(ComponentReferenceData::from_references(&refs).json, text);
-        assert_eq!(ComponentReferenceData::from_references(&[]).json, b"{}");
+        assert_eq!(
+            ComponentReferenceData::from_references(&refs).unwrap().json,
+            text
+        );
+        assert_eq!(
+            ComponentReferenceData::from_references(&[]).unwrap().json,
+            b"{}"
+        );
+        // Keys must be unique.
+        let twice = [refs[0].clone(), refs[0].clone()];
+        assert!(ComponentReferenceData::from_references(&twice).is_err());
+        let mut clash = refs[1].clone();
+        clash
+            .other
+            .push(("lineageURN".into(), serde_json::json!("x")));
+        assert!(ComponentReferenceData::from_references(&[clash]).is_err());
+        let mut repeated = refs[1].clone();
+        repeated.other.push(("extra".into(), serde_json::json!(2)));
+        assert!(ComponentReferenceData::from_references(&[repeated]).is_err());
         assert!(ComponentReferenceData::parse(b"[]").references().is_err());
         assert!(
             ComponentReferenceData::parse(br#"{"1":{"lineageURN":2}}"#)

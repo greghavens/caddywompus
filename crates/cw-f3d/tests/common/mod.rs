@@ -1,9 +1,12 @@
-//! Locating the sample design archives used as black-box test data.
+//! Locating the sample design archives used as black-box test data, and (in [`build`]) a
+//! small document built in memory for tests that do not need them.
 //!
 //! The samples are never part of the repository: set `CW_TEST_F3D_DIR` to a directory that
 //! contains `.f3d` files (searched recursively). Tests that need them skip when it is unset.
 
 #![allow(dead_code)]
+
+pub mod build;
 
 use std::fs;
 use std::path::{Path, PathBuf};

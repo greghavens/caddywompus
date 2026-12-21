@@ -82,10 +82,10 @@ fn component_reference_formatting() {
         other: Vec::new(),
     };
     assert_eq!(
-        reference_json(&[r]),
+        reference_json(&[r]).unwrap(),
         r#"{"42":{"lineageURN":"l","versionURN":"v","versionNumber":"3","filetype":"f"}}"#
     );
-    assert_eq!(reference_json(&[]), "{}");
+    assert_eq!(reference_json(&[]).unwrap(), "{}");
 }
 
 /// Compare: open in Fusion a document whose container version is not `3-2-0-0`.
