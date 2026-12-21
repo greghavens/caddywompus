@@ -11,8 +11,9 @@
 
 use std::collections::HashMap;
 
-use cw_math::{BoundingBox3, Matrix4, Point3};
-use cw_topology::{EdgeId, FaceId, LoopId, Topology, VertexId};
+use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
+use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
 
 use crate::body::BRepBody;
 use crate::error::BRepError;
@@ -153,6 +154,158 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     let extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
     *body.topology_mut().parts_mut() = parts;
     body.set_bounding_box(extent);
+    Ok(())
+}
+
+/// `ASMInterface::createBlock` (then transform, which here is the oriented box itself):
+/// the temporary solid box of §8 `createBox`. The faces are added in the recorded order
+/// (+height, −height, −width, −length, +width, +length) and every edge is referenced by
+/// exactly the two faces it bounds, so the single shell is closed and the body is a
+/// solid. A zero height collapses the box to its mid-plane rectangle: one planar face,
+/// four edges, four vertices, one open shell (only "zero volume" is recorded; the
+/// topology is pinned in `UNCERTAIN.md`).
+///
+/// The recorded entity numbering is flat — faces 0–5, then edges 6–17, then vertices
+/// 18–25 under one counter — which per-array ids do not reproduce; the per-array order
+/// and the relative orders are kept (a divergence, not an open question).
+///
+/// The extent is the box's own axis-aligned extent: the construction knows it exactly,
+/// so the vertex-sampling rule does not apply.
+///
+/// # Errors
+/// A geometry rejection of an edge curve when a dimension is below the global point
+/// tolerance: such an edge has coincident ends under it, which the crate's
+/// edge-validity rule rejects (the same rule the builder's curve check applies; the
+/// recorded behaviour for sub-tolerance dimensions is open, `UNCERTAIN.md`). Recorded
+/// inputs (dimensions above the tolerance) never fail: the oriented box validated its
+/// sizes and directions at creation, the manager rejects a zero length or width before
+/// calling in, and the topology references are created in order.
+pub fn build_box(obb: &OrientedBoundingBox3) -> Result<BRepBody, BRepError> {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    if obb.height() > 0.0 {
+        add_box_solid(&mut topo, lump, obb)?;
+    } else {
+        add_box_sheet(&mut topo, lump, obb)?;
+    }
+    Ok(BRepBody::from_topology(topo, obb.axis_aligned()))
+}
+
+/// The eight vertices, twelve edges and six faces of the closed box solid. The corner
+/// indices follow `OrientedBoundingBox3::corners`: bit 0 selects +length, bit 1 +width,
+/// bit 2 +height.
+fn add_box_solid(
+    topo: &mut Topology,
+    lump: LumpId,
+    obb: &OrientedBoundingBox3,
+) -> Result<(), BRepError> {
+    let corners = obb.corners();
+    let verts: Vec<VertexId> = corners.iter().map(|c| topo.add_vertex(*c)).collect();
+
+    // The twelve edges, stored from the lower to the higher corner index.
+    let pairs: [(usize, usize); 12] = [
+        (0, 1),
+        (0, 2),
+        (0, 4),
+        (1, 3),
+        (1, 5),
+        (2, 3),
+        (2, 6),
+        (3, 7),
+        (4, 5),
+        (4, 6),
+        (5, 7),
+        (6, 7),
+    ];
+    let mut edges: Vec<EdgeId> = Vec::with_capacity(12);
+    for &(a, b) in &pairs {
+        let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
+        edges.push(
+            topo.add_edge(curve, verts[a], verts[b])
+                .expect("vertices added"),
+        );
+    }
+    // The edge between two corners and whether a walk from `a` to `b` follows it.
+    let edge_at = |a: usize, b: usize| -> (EdgeId, bool) {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let i = pairs
+            .iter()
+            .position(|&(x, y)| x == lo && y == hi)
+            .expect("a box edge");
+        (edges[i], lo == a)
+    };
+
+    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    let center = obb.center_point();
+    let (l, w, h) = (
+        obb.length_direction(),
+        obb.width_direction(),
+        obb.height_direction(),
+    );
+    // (corner winding, outward normal, plane origin), in the recorded face order.
+    let faces: [([usize; 4], Vector3, Point3); 6] = [
+        ([4, 5, 7, 6], h, center + h * (0.5 * obb.height())),
+        ([0, 2, 3, 1], -h, center + h * (-0.5 * obb.height())),
+        ([0, 1, 5, 4], -w, center + w * (-0.5 * obb.width())),
+        ([0, 4, 6, 2], -l, center + l * (-0.5 * obb.length())),
+        ([2, 6, 7, 3], w, center + w * (0.5 * obb.width())),
+        ([1, 3, 7, 5], l, center + l * (0.5 * obb.length())),
+    ];
+    for (winding, normal, origin) in faces {
+        let plane = Plane::create(origin, normal).expect("a unit normal");
+        let face = topo
+            .add_face(Surface::Plane(plane), shell)
+            .expect("the shell exists");
+        let loop_id = topo.add_loop(face).expect("the face exists");
+        for i in 0..4 {
+            let (edge, forward) = edge_at(winding[i], winding[(i + 1) % 4]);
+            topo.add_coedge(edge, loop_id, forward)
+                .expect("the edge and loop exist");
+        }
+    }
+    Ok(())
+}
+
+/// The zero-height collapse (§8 `createBox`): the box becomes its mid-plane rectangle —
+/// one planar face (normal +height), four edges, four vertices. Only "zero volume" is
+/// recorded; the topology is pinned in `UNCERTAIN.md`.
+fn add_box_sheet(
+    topo: &mut Topology,
+    lump: LumpId,
+    obb: &OrientedBoundingBox3,
+) -> Result<(), BRepError> {
+    let corners = obb.corners();
+    // With zero height the eight corners pair up; the rectangle keeps the −height
+    // half's winding (0, 1, 3, 2).
+    let winding = [0usize, 1, 3, 2];
+    let verts: Vec<VertexId> = winding
+        .iter()
+        .map(|&i| topo.add_vertex(corners[i]))
+        .collect();
+    let mut edges: Vec<EdgeId> = Vec::with_capacity(4);
+    for i in 0..4 {
+        let a = winding[i];
+        let b = winding[(i + 1) % 4];
+        let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
+        edges.push(
+            topo.add_edge(curve, verts[i], verts[(i + 1) % 4])
+                .expect("vertices added"),
+        );
+    }
+    // A sheet is an open shell (§7.2: a sheet body has one lump with one open shell).
+    let shell = topo
+        .add_shell(lump, false)
+        .expect("the lump was just added");
+    let plane = Plane::create(obb.center_point(), obb.height_direction()).expect("a unit normal");
+    let face = topo
+        .add_face(Surface::Plane(plane), shell)
+        .expect("the shell exists");
+    let loop_id = topo.add_loop(face).expect("the face exists");
+    for edge in edges {
+        topo.add_coedge(edge, loop_id, true)
+            .expect("the edge and loop exist");
+    }
     Ok(())
 }
 

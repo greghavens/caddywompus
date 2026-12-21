@@ -88,9 +88,24 @@ Section references are to the B-Rep construction feature map (§ numbers).
     probe: disjoint intersection invalidates both handles. Compare: handle reads after each
     operation. Isolated in `manager`; test `handle_lifetime`.
 
+17. **Zero-height `createBox` topology.** Only "zero height returns a body of zero volume"
+    (§8 table) is recorded; the topology of the collapsed body is not. The crate collapses the
+    box to its mid-plane rectangle: one planar face (normal +height), four edges, four
+    vertices, one open shell. Compare: the six-face solid at a tiny positive height (1e−15).
+    Isolated in `kernel::build_box`; test
+    `create_box_zero_height_returns_a_zero_volume_sheet`.
+
+18. **Sub-tolerance `createBox` dimensions.** The recorded `createBox` row covers only a zero
+    length or width (code 3 on `box`); a positive dimension below the global point tolerance is
+    not recorded. The crate's edge-validity rule rejects an edge curve whose ends coincide
+    under the tolerance, so such a box fails with the geometry rejection (code 3) instead of
+    building a degenerate solid. Compare: a tiny positive dimension (1e−15) with the other
+    dimensions at 2. Isolated in `kernel::build_box`; test
+    `create_box_sub_tolerance_dimension`.
+
 ## File I/O (§8 `createFromFile` / `exportToFile`)
 
-17. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;
+19. **SAT/SMT/SMB byte layouts.** The extension gate is settled (SMT, SMB, SAT, SAB;
     case-insensitive; existing files overwritten; other extensions fail with code 3; SAT/SMT
     cross-reading verified; first-line integer fields (700, 0, 2, 0) for SAT and (23200, 0, 3, 2)
     for SMT, §16.1a), but the record layouts are not settled in the translators feature map §6
@@ -102,7 +117,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
 
 ## Conventions (§2)
 
-18. **Undo-label counts (§2.3).** The temporary-manager operations run outside any document: no
+20. **Undo-label counts (§2.3).** The temporary-manager operations run outside any document: no
     transactions, no undo labels (§8 preamble). The label table itself (§15.3) belongs to the
     document layer; whether each manager call would emit one label is open (§17 #34, #64).
     Compare: undo history around each operation. Isolated in `manager`; test

@@ -313,15 +313,41 @@ pub enum BRepEntity<'a> {
     Edge(&'a BRepBody, EdgeId),
 }
 
-/// The boolean operation kind (`BooleanTypes`).
+/// The boolean operation kind (`BooleanTypes`, §4.9: 0 Difference, 1 Intersection, 2 Union).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BooleanType {
-    /// `Union(target, toolCopy)`.
-    Union,
-    /// `subtract(target, toolCopy)`.
+    /// `subtract(target, toolCopy)` (`DifferenceBooleanType`, raw 0).
     Difference,
-    /// `intersect(toolCopy, target)` — the operand order the implementation swaps to (§8).
+    /// `intersect(toolCopy, target)` — the operand order the implementation swaps to (§8)
+    /// (`IntersectionBooleanType`, raw 1).
     Intersection,
+    /// `Union(target, toolCopy)` (`UnionBooleanType`, raw 2).
+    Union,
+}
+
+impl BooleanType {
+    /// The raw `fusion::BooleanTypes` value (§4.9), or `None` for an unknown value — the
+    /// entry condition `booleanOperation` rejects with a validation failure for
+    /// `booleanType`.
+    #[must_use]
+    pub fn from_raw(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Difference),
+            1 => Some(Self::Intersection),
+            2 => Some(Self::Union),
+            _ => None,
+        }
+    }
+
+    /// The raw `fusion::BooleanTypes` value (§4.9).
+    #[must_use]
+    pub fn to_raw(self) -> i32 {
+        match self {
+            Self::Difference => 0,
+            Self::Intersection => 1,
+            Self::Union => 2,
+        }
+    }
 }
 
 /// A face together with the body that owns it (`deleteFaces` compares owners).

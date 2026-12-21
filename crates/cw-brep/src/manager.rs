@@ -13,6 +13,7 @@
 use cw_math::Matrix4;
 use cw_topology::FaceId;
 
+use crate::bbox::OrientedBoundingBox3D;
 use crate::body::{BRepBody, BRepEntity, FaceRef};
 use crate::error::BRepError;
 use crate::kernel;
@@ -140,7 +141,6 @@ impl TemporaryBRepManager {
     /// # Errors
     /// Never fails at this layer (the removal is total); the `Result` mirrors the API's
     /// `bool` return.
-    #[must_use]
     pub fn delete_faces(
         &self,
         body: &mut BRepBody,
@@ -148,6 +148,27 @@ impl TemporaryBRepManager {
     ) -> Result<bool, BRepError> {
         body.remove_faces(face_ids);
         Ok(true)
+    }
+
+    /// `createBox(box)` (§8): the temporary solid box from the oriented box
+    /// (`ASMInterface::createBlock` then transform, done here in one construction).
+    /// The faces are added in the recorded order (+height, −height, −width, −length,
+    /// +width, +length). With the other two dimensions 1, a zero length or width
+    /// raises 3; zero height returns the collapsed zero-volume body (a planar sheet —
+    /// the topology is pinned in `UNCERTAIN.md`). A dimension below the global point
+    /// tolerance makes the box's edges coincide under it, which the crate's edge
+    /// validity rejects (also pinned in `UNCERTAIN.md`).
+    ///
+    /// # Errors
+    /// A validation failure for `box` (code 3) when the length or the width is zero;
+    /// a geometry rejection (code 3) of an edge curve for a sub-tolerance dimension.
+    /// A negative size cannot reach this layer: the oriented box rejects it at
+    /// creation (and at every setter) with its own message.
+    pub fn create_box(&self, obb: &OrientedBoundingBox3D) -> Result<BRepBody, BRepError> {
+        if obb.length() == 0.0 || obb.width() == 0.0 {
+            return Err(BRepError::validation("box"));
+        }
+        kernel::build_box(obb.storage())
     }
 }
 
@@ -157,6 +178,7 @@ impl TemporaryBRepManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bbox::OrientedBoundingBox3D;
     use crate::builder::BRepBodyDefinition;
     use cw_geom::{Curve3D, Line3D, Plane, Surface};
     use cw_math::{Point3, Vector3};
@@ -590,5 +612,104 @@ mod tests {
                 .expect("delete succeeds")
         );
         assert_eq!(body.faces().len(), 0);
+    }
+
+    fn obb_box(length: f64, width: f64, height: f64) -> OrientedBoundingBox3D {
+        OrientedBoundingBox3D::create(
+            Point3::ORIGIN,
+            Vector3::X,
+            Vector3::Y,
+            length,
+            width,
+            height,
+        )
+        .expect("valid oriented box")
+    }
+
+    #[test]
+    fn create_box_builds_the_recorded_six_face_solid() {
+        let obb = obb_box(2.0, 4.0, 6.0);
+        let body = TemporaryBRepManager::get()
+            .create_box(&obb)
+            .expect("box builds");
+        // Six faces, twelve shared edges, eight vertices. The recorded flat numbering
+        // (faces 0–5, edges 6–17, vertices 18–25 under one counter, §16.1a) is not
+        // reproducible with per-array ids; the relative order is kept (see
+        // `kernel::build_box`).
+        assert_eq!(body.faces().len(), 6);
+        assert_eq!(body.edges().len(), 12);
+        assert_eq!(body.vertices().len(), 8);
+        assert_eq!(body.loops().len(), 6);
+        assert!(body.is_transient() && body.is_temporary());
+        // One lump with one closed exterior shell: the body is a solid.
+        assert_eq!(body.shells().len(), 1);
+        let shell = body.shell(body.shells()[0]).expect("shell resolves");
+        assert!(shell.closed && !shell.void);
+        assert!(
+            body.topology()
+                .is_solid(body.body_id())
+                .expect("the solid query succeeds"),
+            "the closed box is a solid"
+        );
+        // The extent is the box's own axis-aligned extent.
+        assert_eq!(body.bounding_box().min, Point3::new(-1.0, -2.0, -3.0));
+        assert_eq!(body.bounding_box().max, Point3::new(1.0, 2.0, 3.0));
+        assert!(body.validate().is_empty(), "the closed box is valid");
+    }
+
+    #[test]
+    fn create_box_faces_follow_the_recorded_order() {
+        let obb = obb_box(2.0, 4.0, 6.0);
+        let body = TemporaryBRepManager::get()
+            .create_box(&obb)
+            .expect("box builds");
+        // §16.1a: faces in order +Z, −Z, −Y, −X, +Y, +X, each with pointOnFace at its
+        // center. For the axis-aligned box the plane origins are the face centers.
+        let expected: [(Vector3, Point3); 6] = [
+            (Vector3::Z, Point3::new(0.0, 0.0, 3.0)),
+            (-Vector3::Z, Point3::new(0.0, 0.0, -3.0)),
+            (-Vector3::Y, Point3::new(0.0, -2.0, 0.0)),
+            (-Vector3::X, Point3::new(-1.0, 0.0, 0.0)),
+            (Vector3::Y, Point3::new(0.0, 2.0, 0.0)),
+            (Vector3::X, Point3::new(1.0, 0.0, 0.0)),
+        ];
+        for (face_id, (normal, origin)) in body.faces().into_iter().zip(expected) {
+            let face = body.face(face_id).expect("face resolves");
+            let Surface::Plane(plane) = &face.surface else {
+                panic!("box faces are planar");
+            };
+            assert_eq!(plane.normal(), normal);
+            assert_eq!(plane.origin(), origin);
+        }
+    }
+
+    #[test]
+    fn create_box_rejects_a_zero_length_or_width() {
+        let mgr = TemporaryBRepManager::get();
+        let err = mgr
+            .create_box(&obb_box(0.0, 2.0, 6.0))
+            .expect_err("zero length fails");
+        assert_eq!(err.message(), "a validation failure for `box`");
+        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        let err = mgr
+            .create_box(&obb_box(2.0, 0.0, 6.0))
+            .expect_err("zero width fails");
+        assert_eq!(err.message(), "a validation failure for `box`");
+    }
+
+    #[test]
+    fn create_box_zero_height_collapses_to_a_sheet() {
+        let obb = obb_box(2.0, 4.0, 0.0);
+        let body = TemporaryBRepManager::get()
+            .create_box(&obb)
+            .expect("zero height returns a body");
+        // Only "zero volume" is recorded (§8 table); the sheet topology is pinned in
+        // UNCERTAIN.md. The extent keeps the positive X and Y extent of the box.
+        assert_eq!(body.faces().len(), 1);
+        assert_eq!(body.edges().len(), 4);
+        assert_eq!(body.vertices().len(), 4);
+        let bb = body.bounding_box();
+        assert!(bb.max.x > bb.min.x && bb.max.y > bb.min.y);
+        assert_eq!(bb.max.z, bb.min.z);
     }
 }
