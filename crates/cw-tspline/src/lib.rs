@@ -27,7 +27,10 @@ pub use cage::{
     Cage, CageBox, CageEdge, CageEdgeId, CageFace, CageFaceId, CageGrip, CageGripId, CageVertex,
     CageVertexId,
 };
-pub use creation::FaceCorner;
+pub use creation::{
+    BodiesOwner, BoxInput, CylinderInput, FaceCorner, PlaneInput, QuadballInput, ShapeInput,
+    ShapeInputBase, SphereInput, TorusInput, TsplineBodies,
+};
 pub use enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 pub use error::{GenericErrorCode, TsplineError};
 pub use manager::{

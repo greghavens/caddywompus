@@ -28,17 +28,21 @@ use crate::tsm::{CapType, TsmSurface, write_tsm};
 /// The process-wide serial counter for T-Spline bodies.
 static NEXT_BODY_SERIAL: AtomicUsize = AtomicUsize::new(0);
 
+/// The entity-owner registry key: a cage entity kind tag (0 face, 1 edge,
+/// 2 vertex, 3 grip) and its collection index.
+type EntityKey = (u8, u32);
+
 /// Maps a cage entity — a kind tag (0 face, 1 edge, 2 vertex, 3 grip) and its
 /// collection index — to the serials of **every live body** that owns an
 /// entity with that key (§2 proxy model). Cage ids are per-cage collection
 /// indices, so two live bodies share every key; resolution through the
 /// manager's body list (§6) picks the owner that belongs to it.
-fn entity_owners() -> &'static Mutex<HashMap<(u8, u32), Vec<usize>>> {
-    static OWNERS: OnceLock<Mutex<HashMap<(u8, u32), Vec<usize>>>> = OnceLock::new();
+fn entity_owners() -> &'static Mutex<HashMap<EntityKey, Vec<usize>>> {
+    static OWNERS: OnceLock<Mutex<HashMap<EntityKey, Vec<usize>>>> = OnceLock::new();
     OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn owners_lock() -> MutexGuard<'static, HashMap<(u8, u32), Vec<usize>>> {
+fn owners_lock() -> MutexGuard<'static, HashMap<EntityKey, Vec<usize>>> {
     entity_owners()
         .lock()
         .expect("the entity-owner registry is not poisoned")
@@ -71,7 +75,10 @@ pub(crate) fn owner_serials(entity: &Entity) -> Vec<usize> {
     }
 }
 
-/// The serial of the first live body that owns the entity.
+/// The serial of the first live body that owns the entity. The manager's
+/// §6.3 resolution uses [`owner_serials`] (it must check every owner); this
+/// first-owner variant is reserved for the single-owner entity paths.
+#[allow(dead_code)]
 pub(crate) fn owner_of_entity(entity: &Entity) -> Option<usize> {
     match entity {
         Entity::Body(serial) => Some(*serial),
@@ -411,7 +418,7 @@ impl TsplineBody {
     /// significant digits and a single LF line terminator (§5.4). A missing
     /// surface or a failed save is an internal error (code 2).
     pub fn get_tsm_description(&self) -> Result<String, TsplineError> {
-        let Some(surface) = &self.tsm else {
+        let Some(surface) = self.tsm_surface() else {
             return Err(TsplineError::internal("the body has no T-Spline surface"));
         };
         // The forcing itself is unconditional: cap type 1 on the locked
@@ -448,7 +455,10 @@ impl TsplineBody {
     }
 
     /// Replaces the kernel surface (the creation builders install the
-    /// primitive's surface).
+    /// primitive's surface). Reserved for the creation and edit paths that
+    /// install a surface on an existing body; the builders of §5 pass it
+    /// through [`TsplineBody::new`](Self::new).
+    #[allow(dead_code)]
     pub(crate) fn set_tsm_surface(&mut self, surface: TsmSurface) {
         self.tsm = Some(surface);
     }
@@ -960,9 +970,24 @@ mod tests {
     #[test]
     fn entity_registry_tracks_bodies() {
         let body = body_with_box_cage();
+        let serial = body.serial();
         let face = Entity::Face(CageFaceId::new(0));
-        assert_eq!(owner_of_entity(&face), Some(body.serial()));
-        let foreign = Entity::Face(CageFaceId::new(99));
+        // The registry is process-wide and every cage has a face 0, so the
+        // first owner of the id can be another test body's; what the
+        // tracking guarantees is that this body's serial is registered
+        // under each of its cage entities.
+        let owners = owner_serials(&face);
+        assert!(owners.contains(&serial));
+        // The first-owner variant agrees with the registry: its answer is
+        // one of the registered owners (a concurrent body's drop can move
+        // the first owner between the two reads, so the equality, not the
+        // membership, is what the registry guarantees).
+        let first = owner_of_entity(&face).expect("face 0 has a registered owner");
+        assert!(owners.contains(&first));
+        // A body entity resolves to itself without a registry lookup.
+        assert_eq!(owner_of_entity(&Entity::Body(serial)), Some(serial));
+        // An id no cage can reach and the null entity have no owner.
+        let foreign = Entity::Face(CageFaceId::new(u32::MAX));
         assert_eq!(owner_of_entity(&foreign), None);
         let null = Entity::Null;
         assert_eq!(owner_of_entity(&null), None);

@@ -222,10 +222,10 @@ impl<'a> Manager<'a> {
         // snap is off: it must be a valid transform without scaling (code 3);
         // failure to read its implementation matrix (code 2) has no
         // counterpart in the model.
-        if let Some(direction) = &input.snap_direction {
-            if !is_valid_unscaled_transform(direction) {
-                return (false, Some(TsplineError::validation("snapDirection")));
-            }
+        if let Some(direction) = &input.snap_direction
+            && !is_valid_unscaled_transform(direction)
+        {
+            return (false, Some(TsplineError::validation("snapDirection")));
         }
         (true, None)
     }
@@ -369,15 +369,15 @@ impl<'a> Manager<'a> {
         // exclusive at both ends, so a value within 1e-6 of either end is
         // refused (UNCERTAIN-76, first part, resolved).
         for location in locations {
-            if let InsertPointLocation::Fraction { fraction, .. } = location {
-                if !(*fraction > 1e-6 && *fraction < 0.999999) {
-                    return (
-                        false,
-                        Some(TsplineError::validation_message(
-                            "the fraction is outside (1e-6, 0.999999)",
-                        )),
-                    );
-                }
+            if let InsertPointLocation::Fraction { fraction, .. } = location
+                && !(*fraction > 1e-6 && *fraction < 0.999999)
+            {
+                return (
+                    false,
+                    Some(TsplineError::validation_message(
+                        "the fraction is outside (1e-6, 0.999999)",
+                    )),
+                );
             }
         }
         // §6.5: exact mode accepts a single edge location.
@@ -436,13 +436,13 @@ impl<'a> Manager<'a> {
                     }),
                 );
             };
-            if let Some(previous) = found {
-                if previous != serial {
-                    return (
-                        false,
-                        Some(TsplineError::validation_message("faces from a second body")),
-                    );
-                }
+            if let Some(previous) = found
+                && previous != serial
+            {
+                return (
+                    false,
+                    Some(TsplineError::validation_message("faces from a second body")),
+                );
             }
             found = Some(serial);
         }
@@ -511,12 +511,12 @@ impl<'a> Manager<'a> {
                     TsplineError::validation_message("the body is missing")
                 });
             };
-            if let Some(previous) = found {
-                if previous != serial {
-                    return Err(TsplineError::validation_message(
-                        "entities from two different bodies",
-                    ));
-                }
+            if let Some(previous) = found
+                && previous != serial
+            {
+                return Err(TsplineError::validation_message(
+                    "entities from two different bodies",
+                ));
             }
             found = Some(serial);
         }
@@ -802,11 +802,12 @@ impl EditFormInput {
     /// `setSoftModificationDistance`): the distance must be strictly
     /// positive, otherwise code 3.
     pub fn set_soft_modification_distance(&mut self, distance: f64) -> bool {
-        if !(distance > 0.0) {
-            return false;
+        if distance > 0.0 {
+            self.soft_modification = Some(SoftModification::Distance { distance });
+            true
+        } else {
+            false
         }
-        self.soft_modification = Some(SoftModification::Distance { distance });
-        true
     }
 
     /// Turns on soft modification with region growth by face count (§6.3
