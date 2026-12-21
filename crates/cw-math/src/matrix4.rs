@@ -809,11 +809,30 @@ mod tests {
             Matrix4::rotate_to(Vector3::X, Vector3::Y, Some(Vector3::ZERO)),
             Err(MathError::InvalidArgument("axis"))
         );
-        // Order: "from" is checked before "to".
+        // Order: "from" is checked before "to", and "to" before "axis".
         assert_eq!(
             Matrix4::rotate_to(Vector3::ZERO, Vector3::ZERO, Some(Vector3::ZERO)),
             Err(MathError::InvalidArgument("from"))
         );
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X, Vector3::ZERO, Some(Vector3::ZERO)),
+            Err(MathError::InvalidArgument("to"))
+        );
+        // Zero length is inclusive at the 1e-12 vector tolerance, for every argument.
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X, Vector3::Y, Some(Vector3::Z * 1e-12)),
+            Err(MathError::InvalidArgument("axis"))
+        );
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X * 1e-12, Vector3::Y, None),
+            Err(MathError::InvalidArgument("from"))
+        );
+        assert_eq!(
+            Matrix4::rotate_to(Vector3::X, Vector3::Y * 1e-12, None),
+            Err(MathError::InvalidArgument("to"))
+        );
+        assert!(Matrix4::rotate_to(Vector3::X, Vector3::Y, Some(Vector3::Z * 1.1e-12)).is_ok());
+        assert!(Matrix4::rotate_to(Vector3::X * 1.1e-12, Vector3::Y * 1.1e-12, None).is_ok());
         let mut m = Matrix4::from_translation(Vector3::X);
         let before = m;
         assert!(m.set_to_rotate_to(Vector3::ZERO, Vector3::X, None).is_err());

@@ -66,6 +66,10 @@ pub fn curve_curvature<V: EuclideanVector>(d1: V, d2: V) -> Result<(V, f64), Eva
     Ok((dir, kappa))
 }
 
+/// Start and end point of a curve, each `None` when that end is unbounded (see
+/// [`CurveEvaluator::end_points`]).
+pub type EndPoints<P> = (Option<P>, Option<P>);
+
 /// Evaluates a parametric curve.
 ///
 /// Mirrors Fusion's 2D and 3D curve evaluators. The 2D and 3D forms are the same trait with
@@ -168,7 +172,7 @@ pub trait CurveEvaluator {
     /// # Errors
     /// A failure to evaluate a bounded end is reported (it is not folded into `None`, which
     /// only ever means "unbounded").
-    fn end_points(&self) -> Result<(Option<Self::Point>, Option<Self::Point>), EvalError> {
+    fn end_points(&self) -> Result<EndPoints<Self::Point>, EvalError> {
         let r = self.parameter_range();
         let at = |t: f64| -> Result<Option<Self::Point>, EvalError> {
             if t.is_finite() {

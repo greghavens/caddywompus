@@ -134,6 +134,17 @@ fn evaluators(c: &mut Criterion) {
             BatchSize::SmallInput,
         )
     });
+    // The intended use: one output buffer reused across calls, so no allocation after the
+    // first call.
+    let mut reused = Vec::new();
+    c.bench_function("curve/strokes_circle_1e-3_reused_buffer", |bn| {
+        bn.iter(|| {
+            circle
+                .strokes(0.0, std::f64::consts::TAU, black_box(1e-3), &mut reused)
+                .unwrap();
+            black_box(&reused);
+        })
+    });
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 3.0,

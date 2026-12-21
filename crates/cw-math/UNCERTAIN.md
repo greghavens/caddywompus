@@ -60,8 +60,10 @@ update the code if needed and remove the `#[ignore]`.
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
 17. **Oriented box**: zero sizes allowed, negative or non-finite rejected
     (`is_valid_obb_size`); length and width directions must be perpendicular under the global
-    tolerance, otherwise rejected, not orthogonalised (`obb_directions_perpendicular`);
-    `contains` is exact and boundary-inclusive. Test: `oriented_box_rules`.
+    tolerance, otherwise rejected, not orthogonalised (`obb_directions_perpendicular`); an
+    accepted pair that is off a right angle by less than the tolerance is stored with the
+    width direction squared up to the length direction; `contains` is exact and
+    boundary-inclusive. Test: `oriented_box_rules`.
 
 ## Evaluators
 
@@ -77,7 +79,8 @@ update the code if needed and remove the `#[ignore]`.
 20. **Length between parameters is never negative**, and **parameter at length fails when it
     runs past a bounded end**. Where: `numeric::arc_length`, `numeric::parameter_at_length`.
     Test: `length_sign_and_overrun`.
-21. **Strokes**: the stroker is our own adaptive chord-deviation sampler, so point counts and
+21. **Strokes**: the stroker is our own adaptive chord-deviation sampler (midpoint and quarter
+    point probes plus an end-tangent test, at most `2^20` chords), so point counts and
     placement will differ from Fusion's; a tolerance of 0 is rejected. Where:
     `numeric::adaptive_strokes`. Test: `strokes_point_counts`.
 22. **Surface curvature sign and order**: a surface bending away from its normal has positive
@@ -91,6 +94,12 @@ update the code if needed and remove the `#[ignore]`.
     `NOT_PERIODIC_ARRAY_LEN`. Test: `param_anomaly_array_length`.
 25. **`area` on a geometry (non-face) evaluator fails**. Where: `SurfaceEvaluator::area`.
     Test: `area_on_geometry_evaluator`.
+
+26. **Default surface normal degeneracy**: `du × dv` normalised, failing only when a partial
+    is zero or the partials are parallel within a relative `1e-12` (so the result does not
+    depend on how the surface is parameterised, and a sphere's pole, where `cos(π/2)` is not
+    exactly zero, gets the limit normal). Where: `surface_normal`,
+    `SURFACE_NORMAL_RELATIVE_TOLERANCE`. Test: `surface_normal_degeneracy_rule`.
 
 ## Not decided here
 

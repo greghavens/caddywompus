@@ -187,7 +187,12 @@ pub mod kernel {
     /// Scope guard that sets this thread's `resabs` and restores the previous value on drop.
     ///
     /// The guard cannot be sent to another thread (it is `!Send`), because dropping it there
-    /// would restore the wrong thread's value.
+    /// would restore the wrong thread's value:
+    ///
+    /// ```compile_fail
+    /// fn require_send<T: Send>() {}
+    /// require_send::<cw_math::tolerance::kernel::ResabsGuard>();
+    /// ```
     #[derive(Debug)]
     pub struct ResabsGuard {
         previous: f64,

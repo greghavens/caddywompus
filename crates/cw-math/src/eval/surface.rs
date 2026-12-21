@@ -1,7 +1,9 @@
 //! The surface evaluator trait.
 
 use crate::bbox::BoundingBox2;
-use crate::eval::{EvalError, check_batch, run_batch};
+use crate::eval::{
+    CurveEvaluator2, EvalError, IsoDirection, check_batch, run_batch, untrimmed_iso_curve_span,
+};
 use crate::interval::Interval;
 use crate::point::{Point2, Point3};
 use crate::vector::Vector3;
@@ -243,7 +245,9 @@ pub fn surface_normal(du: Vector3, dv: Vector3) -> Result<Vector3, EvalError> {
     let n = du.cross(dv);
     let len = n.length();
     let scale = du.length() * dv.length();
-    if !(len > SURFACE_NORMAL_RELATIVE_TOLERANCE * scale) || !len.is_finite() {
+    // Written so that a NaN anywhere also counts as degenerate.
+    let regular = len.is_finite() && len > SURFACE_NORMAL_RELATIVE_TOLERANCE * scale;
+    if !regular {
         return Err(EvalError::Degenerate);
     }
     Ok(n * (1.0 / len))
@@ -390,6 +394,45 @@ pub trait SurfaceEvaluator {
     #[inline]
     fn is_parameter_on_face(&self, uv: Point2) -> bool {
         self.u_range().contains(uv.x) && self.v_range().contains(uv.y)
+    }
+
+    /// Fusion's `getIsoCurve` pieces: the parameter spans (in the running direction) of the
+    /// iso curve with the other parameter held at `fixed`, written to `out` (cleared first) in
+    /// order. Build each piece with [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
+    ///
+    /// The provided version is the geometry-evaluator rule: one untrimmed piece over the full
+    /// range ([`untrimmed_iso_curve_span`]). Face evaluators override it to report the pieces
+    /// trimmed to the face, which can be several.
+    ///
+    /// # Errors
+    /// When `fixed` is outside the other direction's range, or implementation failures.
+    fn iso_curve_spans(
+        &self,
+        fixed: f64,
+        direction: IsoDirection,
+        out: &mut Vec<Interval>,
+    ) -> Result<(), EvalError> {
+        untrimmed_iso_curve_span(self, fixed, direction, out)
+    }
+
+    /// Fusion's `getModelCurveFromParametricCurve` pieces: the parameter spans of `curve` (a
+    /// curve in this surface's `(u, v)` space) whose images form the model curve, written to
+    /// `out` (cleared first) in order. Build each piece with
+    /// [`CurveOnSurface::with_span`](crate::eval::CurveOnSurface::with_span).
+    ///
+    /// The provided version is the geometry-evaluator rule: one untrimmed piece over the
+    /// curve's whole range. Face evaluators override it to report the pieces inside the face.
+    ///
+    /// # Errors
+    /// Implementation failures.
+    fn model_curve_spans(
+        &self,
+        curve: &dyn CurveEvaluator2,
+        out: &mut Vec<Interval>,
+    ) -> Result<(), EvalError> {
+        out.clear();
+        out.push(curve.parameter_range());
+        Ok(())
     }
 
     /// Surface area. Geometry evaluators do not support it (as in Fusion); face evaluators

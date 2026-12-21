@@ -6,10 +6,10 @@
 
 mod common;
 
-use common::{Circle2, Helix3, Segment3, Sphere};
+use common::{Circle2, Cylinder, Helix3, Segment3, Sphere};
 use cw_math::eval::{
-    CurveEvaluator, EvalError, IsoDirection, NOT_PERIODIC_ARRAY_LEN, Periodicity, SurfaceEvaluator,
-    iso_direction_from_flag,
+    CurveEvaluator, EvalError, IsoCurve, IsoDirection, NOT_PERIODIC_ARRAY_LEN, Periodicity,
+    SURFACE_NORMAL_RELATIVE_TOLERANCE, SurfaceEvaluator, iso_direction_from_flag, surface_normal,
 };
 use cw_math::{
     BoundingBox2, BoundingBox3, MathError, Matrix3, Matrix4, OrientedBoundingBox3, Point2, Point3,
@@ -257,6 +257,11 @@ fn oriented_box_rules() {
         OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-11, 1.0, 0.0), 1.0, 1.0, 1.0)
             .is_err()
     );
+    // Accepted nearly perpendicular directions are squared up: widthDirection reads back as
+    // exactly (0,1,0) here.
+    let sq = OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0)
+        .unwrap();
+    assert_eq!(sq.width_direction(), Vector3::Y);
     let b = OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0).unwrap();
     assert!(b.contains(Point3::new(1.0, 0.0, 0.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -370,8 +375,43 @@ fn surface_curvature_sign() {
 #[ignore = "needs differential confirmation"]
 fn iso_curve_flag_and_support() {
     // Fusion: Cylinder evaluator getIsoCurve(0.5, true): fails, or returns a circle (V fixed)
-    // or a line (U fixed).
+    // or a line (U fixed). Here: a circle of radius 3 at height 0.5.
     assert_eq!(iso_direction_from_flag(true), IsoDirection::U);
+    let cyl = Cylinder { radius: 3.0 };
+    let iso = IsoCurve::new(&cyl, 0.5, iso_direction_from_flag(true)).unwrap();
+    assert!(iso.is_periodic());
+    let p = iso.point_at(0.0).unwrap();
+    assert!(p.is_equal_to(Point3::new(3.0, 0.0, 0.5)));
+    let mut spans = Vec::new();
+    cyl.iso_curve_spans(0.5, iso_direction_from_flag(true), &mut spans)
+        .unwrap();
+    assert_eq!(spans.len(), 1);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_normal_degeneracy_rule() {
+    // Fusion: Sphere geometry evaluator getNormalAtParameter at a pole (0, π/2), and a plane
+    // built so its partials are 1e-7 long: fails, or returns the limit normal / +Z. Here the
+    // normal fails only when the partials are parallel within a relative 1e-12 or one is zero.
+    assert_eq!(SURFACE_NORMAL_RELATIVE_TOLERANCE, 1e-12);
+    let s = Sphere {
+        center: Point3::ORIGIN,
+        radius: 1.0,
+    };
+    let pole = s.normal_at_parameter(Point2::new(0.0, std::f64::consts::FRAC_PI_2));
+    assert!(
+        pole.unwrap()
+            .is_equal_to_with(Vector3::Z, Tolerance::new(0.0, 1e-15))
+    );
+    assert_eq!(
+        surface_normal(Vector3::X * 1e-7, Vector3::Y * 1e-7),
+        Ok(Vector3::Z)
+    );
+    assert_eq!(
+        surface_normal(Vector3::ZERO, Vector3::Y),
+        Err(EvalError::Degenerate)
+    );
 }
 
 #[test]

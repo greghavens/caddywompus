@@ -13,8 +13,10 @@
 //!   implementor overrides a provided method when it has a closed form or a faster path.
 //! - **Batch** methods take an input slice and write into caller-owned output slices of the
 //!   same length, so evaluating many parameters never allocates. Only
-//!   [`CurveEvaluator::strokes`] writes into a `Vec`, because its output length is not known in
-//!   advance; the caller can reuse the same `Vec` across calls.
+//!   [`CurveEvaluator::strokes`] and the trimmed-piece queries
+//!   ([`SurfaceEvaluator::iso_curve_spans`], [`SurfaceEvaluator::model_curve_spans`]) write
+//!   into a `Vec`, because their output length is not known in advance; the caller can reuse
+//!   the same `Vec` across calls.
 //!
 //! Shared rules, decided in one place each so every implementation agrees:
 //!
@@ -28,9 +30,11 @@ mod curve;
 pub mod numeric;
 mod surface;
 
-pub use adapters::{CurveOnSurface, IsoCurve, IsoDirection, iso_direction_from_flag};
+pub use adapters::{
+    CurveOnSurface, IsoCurve, IsoDirection, iso_direction_from_flag, untrimmed_iso_curve_span,
+};
 pub use curve::{
-    CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, curve_curvature,
+    CurveDerivatives, CurveEvaluator, CurveEvaluator2, CurveEvaluator3, EndPoints, curve_curvature,
 };
 pub use surface::{
     NOT_PERIODIC_ARRAY_LEN, ParamAnomaly, Periodicity, PrincipalCurvatures,

@@ -40,7 +40,12 @@ impl CurveEvaluator for Segment3 {
     }
     fn parameter_at_point(&self, p: Point3) -> Result<f64, EvalError> {
         let d = self.p1 - self.p0;
-        Ok(((p - self.p0).dot(d) / d.length_squared()).clamp(0.0, 1.0))
+        let len2 = d.length_squared();
+        if len2 == 0.0 {
+            // A collapsed segment: every parameter gives the same point.
+            return Ok(0.0);
+        }
+        Ok(((p - self.p0).dot(d) / len2).clamp(0.0, 1.0))
     }
 }
 

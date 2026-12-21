@@ -35,13 +35,17 @@ pub const fn iso_direction_from_flag(is_u_direction: bool) -> IsoDirection {
 
 /// An iso-parametric curve of a surface: the surface with one parameter held fixed.
 ///
-/// Evaluates the surface directly, so it is exact and allocation-free. It is the untrimmed
-/// curve over the surface's full range in the running direction.
+/// Evaluates the surface directly, so it is exact and allocation-free. [`IsoCurve::new`] gives
+/// the untrimmed curve over the surface's full range in the running direction;
+/// [`IsoCurve::with_span`] restricts it to one piece, as reported by
+/// [`SurfaceEvaluator::iso_curve_spans`] for a trimmed face.
 #[derive(Debug)]
 pub struct IsoCurve<'a, S: SurfaceEvaluator + ?Sized> {
     surface: &'a S,
     fixed: f64,
     direction: IsoDirection,
+    span: Interval,
+    period: Option<f64>,
 }
 
 impl<S: SurfaceEvaluator + ?Sized> Clone for IsoCurve<'_, S> {
@@ -58,15 +62,41 @@ impl<'a, S: SurfaceEvaluator + ?Sized> IsoCurve<'a, S> {
     /// When `fixed` is outside the other direction's range (see
     /// [`check_parameter`](crate::eval::check_parameter)).
     pub fn new(surface: &'a S, fixed: f64, direction: IsoDirection) -> Result<Self, EvalError> {
-        match direction {
-            IsoDirection::U => check_parameter(surface.v_range(), surface.period_v(), fixed)?,
-            IsoDirection::V => check_parameter(surface.u_range(), surface.period_u(), fixed)?,
-        }
+        check_iso_fixed(surface, fixed, direction)?;
+        let (span, period) = match direction {
+            IsoDirection::U => (surface.u_range(), surface.period_u()),
+            IsoDirection::V => (surface.v_range(), surface.period_v()),
+        };
         Ok(Self {
             surface,
             fixed,
             direction,
+            span,
+            period,
         })
+    }
+
+    /// The piece of the iso curve over `span` (a sub-range of the running direction, for
+    /// example one trimmed piece of a face). The piece is not periodic unless `span` is the
+    /// whole range of a periodic direction.
+    ///
+    /// # Errors
+    /// As [`IsoCurve::new`]; [`EvalError::NonFinite`] for a NaN span end.
+    pub fn with_span(
+        surface: &'a S,
+        fixed: f64,
+        direction: IsoDirection,
+        span: Interval,
+    ) -> Result<Self, EvalError> {
+        if span.start.is_nan() || span.end.is_nan() {
+            return Err(EvalError::NonFinite);
+        }
+        let mut c = Self::new(surface, fixed, direction)?;
+        if span != c.span {
+            c.span = span;
+            c.period = None;
+        }
+        Ok(c)
     }
 
     /// The fixed parameter value.
@@ -98,24 +128,29 @@ impl<S: SurfaceEvaluator + ?Sized> CurveEvaluator for IsoCurve<'_, S> {
 
     #[inline]
     fn parameter_range(&self) -> Interval {
-        match self.direction {
-            IsoDirection::U => self.surface.u_range(),
-            IsoDirection::V => self.surface.v_range(),
-        }
+        self.span
     }
 
     #[inline]
     fn period(&self) -> Option<f64> {
-        match self.direction {
-            IsoDirection::U => self.surface.period_u(),
-            IsoDirection::V => self.surface.period_v(),
-        }
+        self.period
     }
 
     fn is_closed(&self) -> bool {
-        match self.direction {
-            IsoDirection::U => self.surface.is_closed_in_u(),
-            IsoDirection::V => self.surface.is_closed_in_v(),
+        let full = match self.direction {
+            IsoDirection::U => self.surface.u_range(),
+            IsoDirection::V => self.surface.v_range(),
+        };
+        if self.span == full {
+            return match self.direction {
+                IsoDirection::U => self.surface.is_closed_in_u(),
+                IsoDirection::V => self.surface.is_closed_in_v(),
+            };
+        }
+        // A trimmed piece is closed only when its end points meet.
+        match self.end_points() {
+            Ok((Some(a), Some(b))) => a.is_equal_to(b),
+            _ => false,
         }
     }
 
@@ -125,6 +160,7 @@ impl<S: SurfaceEvaluator + ?Sized> CurveEvaluator for IsoCurve<'_, S> {
         t: f64,
         order: usize,
     ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+        check_parameter(self.span, self.period, t)?;
         let d = self.surface.evaluate(self.uv(t), order)?;
         Ok(match self.direction {
             IsoDirection::U => CurveDerivatives {
@@ -152,14 +188,50 @@ impl<S: SurfaceEvaluator + ?Sized> CurveEvaluator for IsoCurve<'_, S> {
     }
 }
 
+/// Checks the fixed parameter of an iso curve against the other direction's range.
+fn check_iso_fixed<S: SurfaceEvaluator + ?Sized>(
+    surface: &S,
+    fixed: f64,
+    direction: IsoDirection,
+) -> Result<(), EvalError> {
+    match direction {
+        IsoDirection::U => check_parameter(surface.v_range(), surface.period_v(), fixed),
+        IsoDirection::V => check_parameter(surface.u_range(), surface.period_u(), fixed),
+    }
+}
+
+/// The provided [`SurfaceEvaluator::iso_curve_spans`]: one untrimmed piece over the running
+/// direction's full range, after validating `fixed`.
+///
+/// # Errors
+/// As [`IsoCurve::new`].
+pub fn untrimmed_iso_curve_span<S: SurfaceEvaluator + ?Sized>(
+    surface: &S,
+    fixed: f64,
+    direction: IsoDirection,
+    out: &mut Vec<Interval>,
+) -> Result<(), EvalError> {
+    out.clear();
+    check_iso_fixed(surface, fixed, direction)?;
+    out.push(match direction {
+        IsoDirection::U => surface.u_range(),
+        IsoDirection::V => surface.v_range(),
+    });
+    Ok(())
+}
+
 /// A parameter-space curve mapped onto a surface: `t ↦ S(c(t))`.
 ///
 /// Derivatives follow from the chain rule (exact up to the third derivative), so it is
-/// allocation-free and as accurate as the two evaluators. It is untrimmed.
+/// allocation-free and as accurate as the two evaluators. [`CurveOnSurface::new`] is untrimmed;
+/// [`CurveOnSurface::with_span`] restricts it to one piece, as reported by
+/// [`SurfaceEvaluator::model_curve_spans`] for a trimmed face.
 #[derive(Debug)]
 pub struct CurveOnSurface<'a, S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> {
     surface: &'a S,
     curve: &'a C,
+    span: Interval,
+    period: Option<f64>,
 }
 
 impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> Clone for CurveOnSurface<'_, S, C> {
@@ -174,7 +246,25 @@ impl<'a, S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveOnSurfa
     #[inline]
     #[must_use]
     pub fn new(surface: &'a S, curve: &'a C) -> Self {
-        Self { surface, curve }
+        Self {
+            surface,
+            curve,
+            span: curve.parameter_range(),
+            period: curve.period(),
+        }
+    }
+
+    /// The piece of the mapped curve over `span` (a sub-range of the parameter-space curve's
+    /// range, for example one trimmed piece on a face). The piece is not periodic unless
+    /// `span` is the curve's whole range.
+    #[must_use]
+    pub fn with_span(surface: &'a S, curve: &'a C, span: Interval) -> Self {
+        let mut c = Self::new(surface, curve);
+        if span != c.span {
+            c.span = span;
+            c.period = None;
+        }
+        c
     }
 }
 
@@ -186,12 +276,12 @@ impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator
 
     #[inline]
     fn parameter_range(&self) -> Interval {
-        self.curve.parameter_range()
+        self.span
     }
 
     #[inline]
     fn period(&self) -> Option<f64> {
-        self.curve.period()
+        self.period
     }
 
     fn evaluate(
@@ -199,6 +289,7 @@ impl<S: SurfaceEvaluator + ?Sized, C: CurveEvaluator2 + ?Sized> CurveEvaluator
         t: f64,
         order: usize,
     ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+        check_parameter(self.span, self.period, t)?;
         let c = self.curve.evaluate(t, order)?;
         let s = self.surface.evaluate(c.point, order)?;
         let mut out = CurveDerivatives::at(s.point);
