@@ -18,7 +18,7 @@
 //! literals it was computed from where possible (`2 * 3` expected in mm becomes `2 mm * 3`), so
 //! re-formatted text shows where the unit went.
 
-use cw_units::{ComplexUnit, UnitContext, UnitFactor};
+use cw_units::{ComplexUnit, Dimensions, UnitContext, UnitFactor};
 
 use crate::ast::{Ast, BinOp, NodeId, NodeKind};
 use crate::error::{ErrorKind, ExprError};
@@ -301,6 +301,31 @@ pub(crate) fn unit_powf_in(u: &ComplexUnit, n: f64, ctx: &UnitContext) -> Option
         *d = p as _;
     }
     ctx.default_for(&dims)
+        .or_else(|| unit_from_base_defaults(&dims, ctx))
+}
+
+/// A unit of the given dimensions built from the context's default unit of each base quantity
+/// (`sqrt(1 m * 1 in / s^2)` is in mm/s in a millimetre document). `None` when a base quantity
+/// has no default unit.
+fn unit_from_base_defaults(dims: &Dimensions, ctx: &UnitContext) -> Option<ComplexUnit> {
+    let bases = [
+        (Dimensions::LENGTH, ctx.length),
+        (Dimensions::MASS, ctx.mass),
+        (Dimensions::TIME, ctx.time),
+        (Dimensions::ANGLE, ctx.angle),
+        (Dimensions::TEMPERATURE, ctx.temperature),
+    ];
+    let mut out = ComplexUnit::UNITLESS;
+    for (i, &p) in dims.0.iter().enumerate() {
+        if p == 0 {
+            continue;
+        }
+        let (_, base) = bases.iter().find(|(b, _)| *b == i)?;
+        let f = base.as_simple()?;
+        let power = i8::try_from(p).ok()?;
+        out.push(UnitFactor { power, ..*f }).ok()?;
+    }
+    Some(out)
 }
 
 struct Compiler<'a, R: VariableResolver + ?Sized> {
