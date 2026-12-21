@@ -24,5 +24,5 @@ pub use error::{BRepError, GenericErrorCode};
 // Re-exports grow with each module:
 // pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
 // pub use builder::{ ... definition tree ... };
-// pub use coordinate_system::CoordinateSystem3D;
+pub use coordinate_system::CoordinateSystem3D;
 // pub use manager::TemporaryBRepManager;
