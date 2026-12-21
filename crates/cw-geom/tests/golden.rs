@@ -1,0 +1,559 @@
+//! Golden values for every curve and surface type through the public API: factory messages
+//! and error codes, evaluator outputs, parameter ranges and dispatch through the enums.
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+use cw_geom::{
+    Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve2D, Curve2DType, Curve3D, Curve3DType, Cylinder,
+    Ellipse2D, Ellipse3D, EllipticalArc2D, EllipticalArc3D, EllipticalCone, EllipticalCylinder,
+    ErrorCode, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Sphere, Surface,
+    SurfaceIntersection, SurfaceType, Torus,
+};
+use cw_math::eval::{CurveEvaluator, EvalError, SurfaceEvaluator};
+use cw_math::{Matrix4, Point2, Point3, Vector2, Vector3};
+
+fn p2(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vector3 {
+    Vector3::new(x, y, z)
+}
+
+fn bad(message: &'static str) -> GeomError {
+    GeomError::InvalidArgument(message)
+}
+
+#[track_caller]
+fn close(a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() <= tol, "{a} != {b} (tol {tol})");
+}
+
+#[track_caller]
+fn close3(a: Point3, b: Point3) {
+    assert!(a.distance_to(b) < 1e-12, "{a:?} != {b:?}");
+}
+
+#[track_caller]
+fn closev(a: Vector3, b: Vector3) {
+    assert!((a - b).length() < 1e-12, "{a:?} != {b:?}");
+}
+
+// ----- factory messages and codes -----
+
+#[test]
+fn curve_factory_messages() {
+    let o2 = Point2::ORIGIN;
+    let o3 = Point3::ORIGIN;
+    assert_eq!(
+        Ellipse2D::create(p2(f64::NAN, 0.0), Vector2::X, 2.0, 1.0).unwrap_err(),
+        bad("invalid argment for center")
+    );
+    assert_eq!(
+        Ellipse2D::create(o2, Vector2::ZERO, 2.0, 1.0).unwrap_err(),
+        bad("invalid argment for majorAxis")
+    );
+    assert_eq!(
+        Ellipse2D::create(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
+        bad("invalid argument majorRadius")
+    );
+    assert_eq!(
+        Ellipse2D::create(o2, Vector2::X, 2.0, 0.0).unwrap_err(),
+        bad("invalid argument minorRadius")
+    );
+    assert_eq!(
+        Ellipse3D::create(o3, Vector3::ZERO, Vector3::X, 2.0, 1.0).unwrap_err(),
+        bad("invalid argment for normal")
+    );
+    assert_eq!(
+        InfiniteLine3D::create(o3, Vector3::ZERO).unwrap_err(),
+        bad("invalid argument direction")
+    );
+    assert_eq!(
+        Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap_err(),
+        bad("invalid argument center")
+    );
+    assert_eq!(
+        Arc2D::create_by_three_points(o2, p2(1.0, 1.0), p2(2.0, 2.0)).unwrap_err(),
+        bad(cw_geom::curve2d::ARC2D_OVERLOAD_MESSAGE)
+    );
+    assert_eq!(
+        Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
+        bad("invalid argument referenceVector")
+    );
+    let three = Arc3D::create_by_three_points(o3, o3, p3(1.0, 0.0, 0.0)).unwrap_err();
+    assert_eq!(
+        three,
+        bad(
+            "invalid argment for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)"
+        )
+    );
+    let mut a = Arc3D::create_by_center(o3, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0).unwrap();
+    assert_eq!(
+        a.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
+        bad("Invalid argment normal")
+    );
+    assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
+    a.set_axes(Vector3::X, Vector3::Y).unwrap();
+    close3(a.start_point(), p3(0.0, 1.0, 0.0));
+    assert!(Circle3D::create_by_three_points(o3, p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)).is_err());
+    assert!(Circle2D::create_by_three_points(o2, o2, p2(1.0, 0.0)).is_err());
+    for e in [three, bad("x")] {
+        assert_eq!(e.code(), ErrorCode::BadApiCallError);
+    }
+}
+
+#[test]
+fn surface_factory_messages() {
+    let o = Point3::ORIGIN;
+    let z = Vector3::Z;
+    let x = Vector3::X;
+    assert_eq!(
+        Plane::create(o, Vector3::ZERO).unwrap_err(),
+        GeomError::ZeroLengthVector
+    );
+    assert_eq!(
+        Plane::create_using_directions(o, x, Vector3::ZERO).unwrap_err(),
+        GeomError::ZeroLengthVector
+    );
+    assert_eq!(
+        Plane::create_using_directions(o, x, v3(1.0, 1.0, 0.0)).unwrap_err(),
+        GeomError::VectorsNotPerpendicular
+    );
+    assert_eq!(
+        GeomError::VectorsNotPerpendicular.code(),
+        ErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        Cylinder::create(p3(f64::NAN, 0.0, 0.0), z, 1.0).unwrap_err(),
+        bad("invalid argment origin")
+    );
+    assert_eq!(
+        Cylinder::create(o, Vector3::ZERO, 1.0).unwrap_err(),
+        bad("invalid argment axis")
+    );
+    let neg = Cylinder::create(o, z, -1.0).unwrap_err();
+    assert_eq!(neg.code(), ErrorCode::InternalValidationError);
+    assert_eq!(
+        Torus::create(o, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
+        bad("invalid argment axisVector")
+    );
+    assert_eq!(
+        Torus::create(o, z, 3.0, 0.0).unwrap_err().code(),
+        ErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        EllipticalCylinder::create(o, z, Vector3::ZERO, 2.0, 1.0).unwrap_err(),
+        bad("invalid argment majorAxis")
+    );
+    assert_eq!(
+        EllipticalCylinder::create(o, z, x, -2.0, 1.0)
+            .unwrap_err()
+            .code(),
+        ErrorCode::InternalValidationError
+    );
+    assert_eq!(
+        EllipticalCone::create(o, z, Vector3::ZERO, 2.0, 1.0, 0.3).unwrap_err(),
+        bad("invalid argument majorAxisDirection")
+    );
+    assert_eq!(
+        EllipticalCone::create(o, z, x, -2.0, 1.0, 0.3).unwrap_err(),
+        bad("invalid argment majorRadius")
+    );
+    assert_eq!(
+        Sphere::create(o, -1.0).unwrap_err(),
+        bad("invalid argument radius")
+    );
+}
+
+// ----- curves -----
+
+#[test]
+fn line_parameterisation() {
+    let l = Line3D::create(p3(1.0, 2.0, 3.0), p3(4.0, 6.0, 3.0)).unwrap();
+    assert_eq!(l.parameter_extents(), Some((0.0, 1.0)));
+    assert_eq!(l.point_at(0.25).unwrap(), p3(1.75, 3.0, 3.0));
+    assert_eq!(l.first_derivative(0.7).unwrap(), v3(3.0, 4.0, 0.0));
+    assert_eq!(l.second_derivative(0.7).unwrap(), Vector3::ZERO);
+    closev(l.tangent(0.7).unwrap(), v3(0.6, 0.8, 0.0));
+    assert_eq!(l.length_between(0.0, 1.0).unwrap(), 5.0);
+    assert_eq!(l.curve_type(), Curve3DType::Line3D);
+    let i = InfiniteLine3D::create(p3(0.0, 0.0, 1.0), v3(0.0, 2.0, 0.0)).unwrap();
+    assert_eq!(i.parameter_extents(), None);
+    assert_eq!(i.end_points().unwrap(), (None, None));
+    assert_eq!(i.point_at(-3.0).unwrap(), p3(0.0, -6.0, 1.0));
+    assert_eq!(i.parameter_at_point(p3(5.0, 3.0, 9.0)).unwrap(), 1.5);
+    assert_eq!(i.direction(), Vector3::Y);
+    assert_eq!(i.get_data(), (p3(0.0, 0.0, 1.0), Vector3::Y));
+}
+
+#[test]
+fn circle_and_arc_values() {
+    let c = Circle2D::create_by_center(p2(1.0, 1.0), 2.0).unwrap();
+    assert_eq!(c.parameter_extents(), Some((0.0, TAU)));
+    assert!(c.is_closed() && c.is_periodic());
+    let q = c.point_at(FRAC_PI_2).unwrap();
+    assert!(q.distance_to(p2(1.0, 3.0)) < 1e-15);
+    let (dir, k) = c.curvature(0.3).unwrap();
+    close(k, 0.5, 1e-15);
+    let toward = (c.center() - c.point_at(0.3).unwrap()).normalized();
+    assert!((dir - toward).length() < 1e-14);
+    close(c.length_between(0.0, TAU).unwrap(), 4.0 * PI, 1e-12);
+
+    let a = Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 0.0, FRAC_PI_2)
+        .unwrap();
+    assert_eq!(a.parameter_extents(), Some((0.0, FRAC_PI_2)));
+    close3(a.end_point(), p3(0.0, 2.0, 0.0));
+    let d = a.evaluate(FRAC_PI_4, 3).unwrap();
+    let h = 2.0_f64.sqrt();
+    closev(d.d1, v3(-h, h, 0.0));
+    closev(d.d2, v3(-h, -h, 0.0));
+    closev(d.d3, v3(h, -h, 0.0));
+    close(a.length_between(0.0, FRAC_PI_2).unwrap(), PI, 1e-12);
+    close(
+        a.parameter_at_length(0.0, PI / 2.0).unwrap(),
+        FRAC_PI_4,
+        1e-12,
+    );
+    assert!(a.point_at(2.0).is_err());
+    close(
+        a.parameter_at_point(p3(-5.0, -0.1, 0.0)).unwrap(),
+        FRAC_PI_2,
+        1e-15,
+    );
+
+    let c3 = Circle3D::create_by_center(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 5.0), 1.0).unwrap();
+    assert_eq!(c3.normal(), Vector3::Z);
+    assert_eq!(c3.get_data(), (p3(0.0, 0.0, 1.0), Vector3::Z, 1.0));
+}
+
+#[test]
+fn ellipse_values() {
+    let e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
+    assert_eq!(e.point_at(0.0).unwrap(), p2(2.0, 0.0));
+    let (_, k0) = e.curvature(0.0).unwrap();
+    let (_, k1) = e.curvature(FRAC_PI_2).unwrap();
+    close(k0, 2.0, 1e-14);
+    close(k1, 0.25, 1e-14);
+    close(
+        e.length_between(0.0, TAU).unwrap(),
+        9.688_448_220_547_675,
+        1e-9,
+    );
+
+    let e3 = Ellipse3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 1.0).unwrap();
+    close3(e3.point_at(0.0).unwrap(), p3(0.0, 2.0, 0.0));
+    // Minor axis = normal × major = X × Y = Z.
+    close3(e3.point_at(FRAC_PI_2).unwrap(), p3(0.0, 0.0, 1.0));
+
+    let a =
+        EllipticalArc3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0, PI).unwrap();
+    assert_eq!(a.parameter_extents(), Some((0.0, PI)));
+    close3(a.point_at(PI).unwrap(), p3(-2.0, 0.0, 0.0));
+    close(
+        a.parameter_at_point(p3(0.0, 5.0, 0.0)).unwrap(),
+        FRAC_PI_2,
+        1e-12,
+    );
+
+    let a2 = EllipticalArc2D::create(p2(1.0, 0.0), Vector2::Y, 2.0, 1.0, 0.0, FRAC_PI_2).unwrap();
+    assert!(!a2.is_clockwise() && !a2.is_circular());
+    assert!(a2.start_point().distance_to(p2(1.0, 2.0)) < 1e-15);
+    // Minor axis = major rotated +90° = (−1, 0).
+    assert!(a2.end_point().distance_to(p2(0.0, 0.0)) < 1e-15);
+}
+
+#[test]
+fn curve_enums_dispatch() {
+    let curves: [Curve3D; 6] = [
+        Line3D::create(Point3::ORIGIN, p3(1.0, 0.0, 0.0))
+            .unwrap()
+            .into(),
+        InfiniteLine3D::create(Point3::ORIGIN, Vector3::X)
+            .unwrap()
+            .into(),
+        Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0)
+            .unwrap()
+            .into(),
+        Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0)
+            .unwrap()
+            .into(),
+        Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
+            .unwrap()
+            .into(),
+        EllipticalArc3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0, 1.0)
+            .unwrap()
+            .into(),
+    ];
+    let types = [
+        Curve3DType::Line3D,
+        Curve3DType::InfiniteLine3D,
+        Curve3DType::Arc3D,
+        Curve3DType::Circle3D,
+        Curve3DType::Ellipse3D,
+        Curve3DType::EllipticalArc3D,
+    ];
+    let move_x = Matrix4::from_translation(Vector3::X);
+    for (mut c, t) in curves.into_iter().zip(types) {
+        assert_eq!(c.curve_type(), t);
+        let before = c.point_at(0.0).unwrap();
+        c.transform_by(&move_x).unwrap();
+        close3(c.point_at(0.0).unwrap(), before + Vector3::X);
+    }
+    let c2: Curve2D = Line2D::create(Point2::ORIGIN, p2(0.0, 2.0)).unwrap().into();
+    assert_eq!(c2.curve_type(), Curve2DType::Line2D);
+    assert_eq!(c2.point_at(0.5).unwrap(), p2(0.0, 1.0));
+}
+
+#[test]
+fn batch_evaluation() {
+    let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    let ts = [0.0, FRAC_PI_2, PI];
+    let mut pts = [Point3::ORIGIN; 3];
+    c.points_at(&ts, &mut pts).unwrap();
+    close3(pts[2], p3(-1.0, 0.0, 0.0));
+    let mut short = [Point3::ORIGIN; 2];
+    assert!(matches!(
+        c.points_at(&ts, &mut short),
+        Err(EvalError::LengthMismatch { .. })
+    ));
+    let mut strokes = Vec::new();
+    c.strokes(0.0, TAU, 0.01, &mut strokes).unwrap();
+    assert!(strokes.len() > 8);
+    close3(strokes[0], p3(1.0, 0.0, 0.0));
+    close3(*strokes.last().unwrap(), p3(1.0, 0.0, 0.0));
+    assert!(c.strokes(0.0, TAU, 0.0, &mut strokes).is_err());
+}
+
+// ----- surfaces -----
+
+#[test]
+fn plane_rules() {
+    // U is the arbitrary perpendicular of the normal, V = normal × U.
+    let cases = [
+        (v3(0.0, 0.0, 1.0), Vector3::X, Vector3::Y),
+        (v3(0.0, 0.0, -1.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)),
+        (v3(1.0, 0.0, 0.0), Vector3::Y, Vector3::Z),
+    ];
+    for (n, u, v) in cases {
+        let p = Plane::create(Point3::ORIGIN, n).unwrap();
+        closev(p.u_direction(), u);
+        closev(p.v_direction(), v);
+    }
+    let p = Plane::create(Point3::ORIGIN, v3(0.01, 0.0, 1.0)).unwrap();
+    closev(p.u_direction(), v3(1.0, 0.0, -0.01).normalized());
+    // The normal setter discards the old U.
+    let mut q = Plane::create_using_directions(p3(1.0, 1.0, 1.0), Vector3::Y, Vector3::Z).unwrap();
+    closev(q.normal(), Vector3::X);
+    q.set_normal(Vector3::Z);
+    closev(q.u_direction(), Vector3::X);
+    assert_eq!(q.origin(), p3(1.0, 1.0, 1.0));
+    q.set_normal(Vector3::ZERO);
+    assert_eq!(
+        (q.normal(), q.u_direction(), q.v_direction()),
+        (Vector3::ZERO, Vector3::ZERO, Vector3::ZERO)
+    );
+    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    let up = Line3D::create(p3(5.0, 5.0, 0.0), p3(5.0, 5.0, 3.0)).unwrap();
+    let flat = Line3D::create(p3(0.0, 0.0, 2.0), p3(1.0, 1.0, 2.0)).unwrap();
+    assert!(xy.is_perpendicular_to_line(&up) && !xy.is_parallel_to_line(&up));
+    assert!(xy.is_parallel_to_line(&flat) && !xy.is_perpendicular_to_line(&flat));
+    let xy2 = Plane::create(p3(3.0, 4.0, 0.0), -Vector3::Z).unwrap();
+    assert!(xy.is_coplanar_to(&xy2) && xy.is_parallel_to_plane(&xy2));
+    let yz = Plane::create(Point3::ORIGIN, Vector3::X).unwrap();
+    assert!(xy.is_perpendicular_to_plane(&yz) && !xy.is_coplanar_to(&yz));
+    assert_eq!(
+        xy.intersect_with_line(&up.as_infinite_line()),
+        Some(p3(5.0, 5.0, 0.0))
+    );
+    assert_eq!(xy.intersect_with_line(&flat.as_infinite_line()), None);
+    // Two parallel planes: the surface intersection fails with the null-item error.
+    let err = xy
+        .intersect_with_surface(&Surface::Plane(
+            Plane::create(p3(0.0, 0.0, 1.0), Vector3::Z).unwrap(),
+        ))
+        .unwrap_err();
+    assert_eq!(err, GeomError::NullCollectionItem);
+    assert_eq!(err.code(), ErrorCode::BadApiCallError);
+    assert_eq!(xy.surface_type(), SurfaceType::Plane);
+    assert!(xy.param_anomaly().unbounded_u && xy.param_anomaly().unbounded_v);
+    let r = xy.parametric_range();
+    assert_eq!((r.min, r.max), (Point2::ORIGIN, Point2::ORIGIN));
+}
+
+#[test]
+fn surface_ranges_and_anomalies() {
+    let o = Point3::ORIGIN;
+    let surfaces: [(Surface, SurfaceType); 7] = [
+        (
+            Plane::create(o, Vector3::Z).unwrap().into(),
+            SurfaceType::Plane,
+        ),
+        (
+            Cylinder::create(o, Vector3::Z, 1.0).unwrap().into(),
+            SurfaceType::Cylinder,
+        ),
+        (
+            Cone::create(o, Vector3::Z, 1.0, 0.5).unwrap().into(),
+            SurfaceType::Cone,
+        ),
+        (Sphere::create(o, 1.0).unwrap().into(), SurfaceType::Sphere),
+        (
+            Torus::create(o, Vector3::Z, 3.0, 1.0).unwrap().into(),
+            SurfaceType::Torus,
+        ),
+        (
+            EllipticalCylinder::create(o, Vector3::Z, Vector3::X, 2.0, 1.0)
+                .unwrap()
+                .into(),
+            SurfaceType::EllipticalCylinder,
+        ),
+        (
+            EllipticalCone::create(o, Vector3::Z, Vector3::X, 2.0, 1.0, 0.5)
+                .unwrap()
+                .into(),
+            SurfaceType::EllipticalCone,
+        ),
+    ];
+    for (s, t) in &surfaces {
+        assert_eq!(s.surface_type(), *t);
+        assert_eq!(s.area(), Err(EvalError::NotSupported));
+        let a = s.param_anomaly();
+        if *t != SurfaceType::Plane {
+            let pu = a.periodicity_u.unwrap();
+            assert_eq!((pu.period, pu.start), (TAU, 0.0));
+            assert!(s.is_closed_in_u());
+        }
+        assert_eq!(s.is_closed_in_v(), *t == SurfaceType::Torus);
+    }
+    let sphere = &surfaces[3].0;
+    let r = sphere.parametric_range();
+    assert_eq!((r.min, r.max), (p2(0.0, -FRAC_PI_2), p2(TAU, FRAC_PI_2)));
+    let cyl = &surfaces[1].0;
+    let r = cyl.parametric_range();
+    assert_eq!((r.min.y, r.max.y), (0.0, 0.0));
+    assert!(cyl.is_parameter_on_face(p2(1.0, 1e9)));
+    assert!(!cyl.is_parameter_on_face(p2(7.0, 0.0)));
+    let cone = &surfaces[2].0;
+    let r = cone.parametric_range();
+    close(r.min.y, -1.0 / 0.5_f64.tan(), 1e-15);
+    assert_eq!(r.max.y, f64::MAX);
+}
+
+#[test]
+fn surface_derivatives() {
+    let c = Cylinder::create(p3(0.0, 0.0, 1.0), Vector3::Z, 2.0).unwrap();
+    let (du, dv) = c.first_derivative(p2(FRAC_PI_2, 0.0)).unwrap();
+    closev(du, v3(-2.0, 0.0, 0.0));
+    closev(dv, Vector3::Z);
+    let (duu, duv, dvv) = c.second_derivative(p2(0.0, 0.0)).unwrap();
+    closev(duu, v3(-2.0, 0.0, 0.0));
+    closev(duv, Vector3::ZERO);
+    closev(dvv, Vector3::ZERO);
+    let k = c.curvature(p2(0.3, 4.0)).unwrap();
+    close(k.max_curvature.abs(), 0.5, 1e-14);
+    close(k.min_curvature, 0.0, 1e-14);
+    close3(c.point_at(p2(0.0, -1.0)).unwrap(), p3(2.0, 0.0, 0.0));
+    let uv = c.parameter_at_point(p3(0.0, -7.0, 3.0)).unwrap();
+    close(uv.x, 1.5 * PI, 1e-15);
+    close(uv.y, 2.0, 1e-15);
+    closev(c.normal_at_point(p3(0.0, 5.0, 9.0)).unwrap(), Vector3::Y);
+
+    let t = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
+    let (duuu, dvvv) = t.third_derivative(p2(0.0, 0.0)).unwrap();
+    closev(duuu, v3(0.0, -4.0, 0.0));
+    closev(dvvv, v3(0.0, 0.0, -1.0));
+
+    let e = EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
+    let uv = e.parameter_at_point(p3(0.0, 3.0, 1.0)).unwrap();
+    close(uv.x, FRAC_PI_2, 1e-12);
+    close(e.distance_to(p3(0.0, 3.0, 1.0)), 2.0, 1e-12);
+}
+
+#[test]
+fn surface_setters() {
+    let mut c = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
+    c.set_half_angle(-FRAC_PI_4).unwrap();
+    close(c.v_range().end, 1.0, 1e-15);
+    close3(c.apex(), p3(0.0, 0.0, 1.0));
+    assert!(c.set_half_angle(0.0).is_err());
+    c.set_radius(2.0).unwrap();
+    assert_eq!(c.get_data(), (Point3::ORIGIN, Vector3::Z, 2.0, -FRAC_PI_4));
+    let mut e =
+        EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.5).unwrap();
+    e.set_axes(Vector3::X, Vector3::Y).unwrap();
+    assert_eq!(e.get_axes(), (Vector3::X, Vector3::Y));
+    assert!(e.set_axes(Vector3::X, Vector3::X).is_err());
+    let mut t = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
+    t.set_axis(Vector3::X).unwrap();
+    close3(t.point_at(p2(0.0, 0.0)).unwrap(), p3(0.0, 4.0, 0.0));
+    let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
+    s.set_origin(p3(1.0, 0.0, 0.0)).unwrap();
+    close(s.distance_to(Point3::ORIGIN), 0.0, 1e-15);
+}
+
+// ----- intersections -----
+
+#[test]
+fn line_surface_intersections() {
+    let ray = Line3D::create(p3(-10.0, 0.0, 0.5), p3(10.0, 0.0, 0.5)).unwrap();
+    let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
+    let h = ray.intersect_with_surface(&t);
+    assert_eq!(h.len(), 4);
+    let x = 0.75_f64.sqrt();
+    let expect = [-3.0 - x, -3.0 + x, 3.0 - x, 3.0 + x];
+    for (q, e) in h.iter().zip(expect) {
+        close3(*q, p3(e, 0.0, 0.5));
+    }
+    let ec = Surface::EllipticalCylinder(
+        EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap(),
+    );
+    let h = ray.intersect_with_surface(&ec);
+    assert_eq!(h.len(), 2);
+    close3(h[0], p3(-2.0, 0.0, 0.5));
+    let short = Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
+    assert!(short.intersect_with_surface(&ec).is_empty());
+    assert_eq!(
+        short.as_infinite_line().intersect_with_surface(&ec).len(),
+        2
+    );
+}
+
+#[test]
+fn plane_surface_sections() {
+    let tilt = Plane::create(Point3::ORIGIN, v3(1.0, 0.0, 1.0)).unwrap();
+    let cyl = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
+    let h = tilt.intersect_with_surface(&cyl).unwrap();
+    assert_eq!(h.len(), 1);
+    match h[0] {
+        SurfaceIntersection::Curve(Curve3D::Ellipse(e)) => {
+            close(e.major_radius(), 2.0_f64.sqrt(), 1e-12);
+            close(e.minor_radius(), 1.0, 1e-12);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 1.0).unwrap());
+    let touch = Plane::create(p3(0.0, 0.0, 1.0), Vector3::Z).unwrap();
+    let h = touch.intersect_with_surface(&s).unwrap();
+    assert_eq!(
+        h.as_slice(),
+        &[SurfaceIntersection::Point(p3(0.0, 0.0, 1.0))]
+    );
+    let side = Plane::create(p3(1.0, 0.0, 0.0), Vector3::X).unwrap();
+    let h = side.intersect_with_surface(&cyl).unwrap();
+    assert_eq!(h.len(), 1);
+    assert!(matches!(
+        h[0],
+        SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))
+    ));
+    let steep = Plane::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.2)).unwrap();
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    assert_eq!(
+        steep.intersect_with_surface(&cone).unwrap_err(),
+        GeomError::RequiresNurbs
+    );
+}

@@ -1,0 +1,118 @@
+# cw-geom: behaviour not yet confirmed against Fusion
+
+Each item below is a choice this crate made where Fusion's exact behaviour is not yet
+confirmed. Every choice lives in one named function or constant in `src/conventions.rs`
+(listed per item; a few intersection rules live in the named function), and each has a matching
+ignored test in `tests/uncertain.rs` that pins the current behaviour and says what to compare
+against Fusion. To confirm an item, run the described check in Fusion, update the code if
+needed and remove the `#[ignore]`.
+
+## Validation
+
+1. **Coincident line end points are rejected** (`invalid argument endPoint` from the factories,
+   `invalid argument value` from the setters). Where: `LINE_REJECTS_COINCIDENT_POINTS`,
+   `line_points_are_valid`. Test: `line_with_coincident_points_is_rejected`.
+2. **A radius of zero is rejected** for circles, arcs and spheres (only strictly positive,
+   finite radii are accepted). Where: `curve_radius_is_valid`. Test: `zero_radius_is_rejected`.
+3. **An ellipse whose minor radius exceeds its major radius is rejected** (equal radii are
+   allowed; the radii are not swapped). Where: `ellipse_radii_are_valid`. Test:
+   `ellipse_minor_above_major_is_rejected`.
+4. **Arcs with equal start and end angles are rejected**; a non-zero difference that is a whole
+   number of turns is a full turn. Where: `arc_sweep`, `arc_sweep_is_valid`. Test:
+   `arc_sweep_rules`.
+5. **Arc angles are stored and returned as given** (not normalised to `[0, 2π)`), also for
+   clockwise 2D arcs. Where: the `Arc2D`/`Arc3D`/elliptical-arc constructors. Test:
+   `arc_angles_round_trip`.
+6. **Cone half-angles must satisfy `0 < |halfAngle| < π/2`.** Where:
+   `cone_half_angle_is_valid`. Test: `cone_half_angle_range`.
+7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
+   `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
+8. **Non-finite inputs (NaN, infinity) are rejected** by every factory and setter with the
+   message of the offending argument. Test: `non_finite_inputs_are_rejected`.
+9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
+   `failed_setter_leaves_object_unchanged`.
+10. **Setter failures report `invalid argument value`** (the setter's parameter name), except
+    where Fusion's own spelling is known (`invalid argment value` for the 2D major axis).
+    Test: `setter_messages`.
+
+## Parameterisation of curves
+
+11. **Clockwise 2D arcs are evaluated in a mirrored frame**: `C(t) = c + r·(cos t, −sin t)` over
+    `[−start, −start + sweep]`, so the parameter runs from the start point to the end point but
+    its values are the negated angles. Where: `arc2d_parameter_range`. Test:
+    `clockwise_arc_parameterisation`.
+12. **Three-point arcs**: a 2D arc stores the angles of its end points in `[0, 2π)` and is
+    clockwise when the points turn clockwise; a 3D arc uses the unit vector from the centre to
+    the first point as reference vector, start angle 0 and end angle equal to the sweep, with
+    the normal `(p2 − p1) × (p3 − p1)`. Where: `three_point_arc2d_angles`,
+    `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
+13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
+    **unit** normal (the rule is applied after normalising), also when built from three points.
+    Where: `circle_reference_direction`, `three_point_circle3d_reference`. Test:
+    `circle_parameter_origin`.
+14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Where:
+    `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
+15. **`isCircular` tolerance** is the global point tolerance on the radius difference. Where:
+    `IS_CIRCULAR_TOLERANCE`. Test: `is_circular_tolerance`.
+16. **Colinearity**: parallel directions and the other line's points on this line, under the
+    global tolerances. Where: `Line3D::is_colinear_to`, `InfiniteLine3D::is_colinear_to`.
+    Test: `colinear_rule`.
+
+## Parameterisation of surfaces
+
+17. **Angular surface parameters run over `[0, 2π]` with the seam along the reference
+    direction**, and the reference direction of a surface built from an axis is the arbitrary
+    perpendicular of the axis. Where: `SURFACE_ANGLE_START`, `surface_reference_direction`.
+    Test: `surface_seams`.
+18. **Which parameter is which**: for cylinders and cones `u` is the angle around the axis and
+    `v` the signed distance along the axis (not along the slant); for spheres `u` is the
+    longitude and `v` the latitude in `[−π/2, π/2]`; for tori `u` goes around the axis and `v`
+    around the tube, starting on the outer equator. The normals point outward. Where: the
+    surface modules, `SPHERE_LATITUDE_RANGE`, `SPHERE_AXIS`. Test: `surface_parameter_roles`.
+19. **Cones are bounded at the apex**: the `v` range is `[apex, +∞)` for a cone widening along
+    its axis and `(−∞, apex]` for a narrowing one, with the apex as the singular value. Where:
+    `RuledCore::v_range`. Test: `cone_range_is_half_bounded`.
+20. **Elliptical cones**: the half-angle applies to the major radius and the minor radius
+    scales in proportion (similar cross-sections). Where: `EllipticalCone::create`. Test:
+    `elliptical_cone_scaling`.
+21. **The plane evaluator uses the unit U and V directions**, not the possibly longer vectors
+    given to `createUsingDirections`. Where: `PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`. Test:
+    `plane_evaluator_directions`.
+
+## Transforms
+
+22. **`transformBy` on circular and elliptical geometry accepts only similarity transforms**
+    (rotation, translation, uniform scale, mirror); a non-uniform scale or shear fails with
+    `invalid argument matrix`. The frame is carried along, so the point at a parameter maps to
+    the new point at the same parameter (for 2D arcs the start angle is recomputed and a mirror
+    flips `isClockwise`). Surfaces keep a right-handed frame with outward normals, so a
+    mirror reverses the angle around the axis (`u` becomes `2π − u`), and the axial parameter
+    of cylinders and cones, being a distance, scales with the transform. Planes accept any
+    non-degenerate affine matrix. Where: `UNIFORM_SCALE_RELATIVE_TOLERANCE`. Test:
+    `non_uniform_transform_is_rejected`.
+
+## Intersections
+
+23. **Overlapping geometry reports nothing** (parallel overlapping lines, a curve lying in the
+    plane, a line on a surface). Where: `OVERLAP_REPORTS_NOTHING`. Test: `overlaps_report_nothing`.
+24. **Tolerance and tangency**: points within the global point tolerance count, and two
+    intersections closer than that (with the geometry staying within tolerance between them)
+    are reported once, at the tangency. Where: `INTERSECTION_TOLERANCE`. Test:
+    `tangency_gives_one_point`.
+25. **Order of results**: points along a line in ascending line parameter, points on a curve
+    cut by a plane in ascending curve parameter, torus circles outer (or `+` side) first,
+    cylinder lines in the order of the trace line. Test: `intersection_order`.
+26. **`Plane.intersectWithPlane` origin**: the point of the intersection line closest to this
+    plane's origin, with the unnormalised direction `n1 × n2`. Where:
+    `Plane::intersect_with_plane`. Test: `plane_plane_line_origin`.
+27. **Plane sections of surfaces**: result circles and ellipses use the cutting plane's normal;
+    a plane through a cone's apex gives unbounded lines along the generators (Fusion may return
+    bounded rays); a closed section on the missing nappe gives nothing. Test:
+    `plane_section_curves`.
+
+## Not yet provided
+
+- `asNurbsCurve` and every result that needs a NURBS curve (parabolic and hyperbolic cone
+  sections, general torus sections) — these fail with `RequiresNurbs` until the NURBS crate is
+  available.
+- Intersections with NURBS curves and surfaces and with polylines.

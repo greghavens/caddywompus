@@ -319,7 +319,7 @@ impl SurfaceEvaluator for Plane {
         let vv = v.length_squared();
         let uv = u.dot(v);
         let det = uu * vv - uv * uv;
-        if !(det > 0.0) {
+        if det.is_nan() || det <= 0.0 {
             return Err(EvalError::Degenerate);
         }
         let (a, b) = (w.dot(u), w.dot(v));

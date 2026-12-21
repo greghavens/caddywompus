@@ -36,7 +36,7 @@ impl Frame {
 
     /// Local coordinates of `p`.
     #[inline]
-    pub fn to_local(&self, p: Point3) -> Vector3 {
+    pub fn local_point(&self, p: Point3) -> Vector3 {
         let d = p - self.origin;
         Vector3::new(d.dot(self.x), d.dot(self.y), d.dot(self.z))
     }
@@ -49,7 +49,7 @@ impl Frame {
 
     /// World point of local coordinates.
     #[inline]
-    pub fn to_world(&self, l: Vector3) -> Point3 {
+    pub fn world_point(&self, l: Vector3) -> Point3 {
         self.origin + self.x * l.x + self.y * l.y + self.z * l.z
     }
 

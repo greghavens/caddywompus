@@ -56,12 +56,6 @@ impl<T: Copy + Default, const N: usize> Hits<T, N> {
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.items[..self.len]
     }
-
-    /// Keeps the first `len` results.
-    #[inline]
-    pub(crate) fn truncate(&mut self, len: usize) {
-        self.len = self.len.min(len);
-    }
 }
 
 impl<T: Copy + Default, const N: usize> Deref for Hits<T, N> {
@@ -119,7 +113,5 @@ mod tests {
         assert!(!h.push(3.0));
         assert_eq!(h.as_slice(), &[1.0, 2.0]);
         assert_eq!((&h).into_iter().count(), 2);
-        h.truncate(1);
-        assert_eq!(h.len(), 1);
     }
 }

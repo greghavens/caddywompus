@@ -164,8 +164,8 @@ pub(crate) fn accept(cands: &mut Cands, dist: impl Fn(f64) -> f64) -> Params {
         }
         match group {
             Some((rep, rd, last)) if dist(0.5 * (last + c.t)) <= tol => {
-                let better = (c.critical && !rep.critical)
-                    || (c.critical == rep.critical && d < rd);
+                let better =
+                    (c.critical && !rep.critical) || (c.critical == rep.critical && d < rd);
                 group = Some(if better { (c, d, c.t) } else { (rep, rd, c.t) });
             }
             Some((rep, _, _)) => {

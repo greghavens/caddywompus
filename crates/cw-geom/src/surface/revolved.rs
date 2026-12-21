@@ -126,11 +126,6 @@ impl Sphere {
     }
 
     #[inline]
-    pub(crate) fn frame(&self) -> &Frame {
-        &self.frame
-    }
-
-    #[inline]
     fn v_interval() -> Interval {
         Interval::new(SPHERE_LATITUDE_RANGE.0, SPHERE_LATITUDE_RANGE.1)
     }
@@ -184,7 +179,7 @@ impl SurfaceEvaluator for Sphere {
     /// Longitude in `[0, 2π)` (0 on the axis) and latitude of the direction from the centre
     /// (0, 0 at the centre itself).
     fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
-        let l = self.frame.to_local(point);
+        let l = self.frame.local_point(point);
         if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
             return Err(EvalError::NonFinite);
         }
@@ -391,7 +386,7 @@ impl Torus {
     /// Distance from `point` to the torus.
     #[must_use]
     pub fn distance_to(&self, point: Point3) -> f64 {
-        let l = self.frame.to_local(point);
+        let l = self.frame.local_point(point);
         let rho = l.x.hypot(l.y);
         let d1 = ((rho - self.major_radius).hypot(l.z) - self.minor_radius).abs();
         let d2 = ((rho + self.major_radius).hypot(l.z) - self.minor_radius).abs();
@@ -455,7 +450,7 @@ impl SurfaceEvaluator for Torus {
     /// meridian when the tube on that side is nearer, as inside a spindle torus), `v` the
     /// angle around the nearer tube circle.
     fn parameter_at_point(&self, point: Point3) -> Result<Point2, EvalError> {
-        let l = self.frame.to_local(point);
+        let l = self.frame.local_point(point);
         if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
             return Err(EvalError::NonFinite);
         }

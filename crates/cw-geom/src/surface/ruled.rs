@@ -102,7 +102,7 @@ impl RuledCore {
         s: &S,
         p: Point3,
     ) -> Result<Point2, EvalError> {
-        let l = self.frame.to_local(p);
+        let l = self.frame.local_point(p);
         if !(l.x.is_finite() && l.y.is_finite() && l.z.is_finite()) {
             return Err(EvalError::NonFinite);
         }

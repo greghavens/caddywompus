@@ -1,0 +1,574 @@
+//! Pins of behaviour not yet confirmed against Fusion.
+//!
+//! Each test matches one numbered item of the crate's `UNCERTAIN.md` and is ignored until a
+//! differential run against Fusion confirms it. Run them with `cargo test -- --ignored`.
+
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+use cw_geom::conventions::{
+    AS_INFINITE_LINE_NORMALIZES, INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE,
+    LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING, PLANE_EVALUATOR_USES_UNIT_DIRECTIONS,
+    SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE, arc_sweep, cone_half_angle_is_valid,
+    curve_radius_is_valid,
+};
+use cw_geom::{
+    Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
+    EllipticalArc2D, EllipticalCone, GeomError, InfiniteLine3D, Line2D, Line3D, Plane, Sphere,
+    Surface, SurfaceIntersection, Torus,
+};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Matrix3, Matrix4, Point2, Point3, Vector2, Vector3};
+
+fn p2(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vector3 {
+    Vector3::new(x, y, z)
+}
+
+fn near3(a: Point3, b: Point3) -> bool {
+    a.distance_to(b) < 1e-12
+}
+
+fn near2(a: Point2, b: Point2) -> bool {
+    a.distance_to(b) < 1e-12
+}
+
+fn bad(message: &'static str) -> GeomError {
+    GeomError::InvalidArgument(message)
+}
+
+/// Item 1.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn line_with_coincident_points_is_rejected() {
+    const { assert!(LINE_REJECTS_COINCIDENT_POINTS) };
+    let a = p3(1.0, 2.0, 3.0);
+    assert_eq!(
+        Line3D::create(a, a).unwrap_err(),
+        bad("invalid argument endPoint")
+    );
+    assert_eq!(
+        Line2D::create(p2(1.0, 2.0), p2(1.0, 2.0)).unwrap_err(),
+        bad("invalid argument endPoint")
+    );
+    let mut l = Line3D::create(a, p3(2.0, 2.0, 3.0)).unwrap();
+    assert_eq!(
+        l.set_end_point(a).unwrap_err(),
+        bad("invalid argument value")
+    );
+    assert_eq!(
+        l.set_start_point(p3(2.0, 2.0, 3.0)).unwrap_err(),
+        bad("invalid argument value")
+    );
+}
+
+/// Item 2.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn zero_radius_is_rejected() {
+    assert!(!curve_radius_is_valid(0.0));
+    assert!(Circle2D::create_by_center(Point2::ORIGIN, 0.0).is_err());
+    assert!(Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 0.0).is_err());
+    assert!(Arc2D::create_by_center(Point2::ORIGIN, 0.0, 0.0, 1.0, false).is_err());
+    assert!(
+        Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 0.0, 1.0).is_err()
+    );
+    assert_eq!(
+        Sphere::create(Point3::ORIGIN, 0.0).unwrap_err(),
+        bad("invalid argument radius")
+    );
+    // A cylinder of radius 0 is accepted (its check is `radius >= 0`).
+    assert!(Cylinder::create(Point3::ORIGIN, Vector3::Z, 0.0).is_ok());
+}
+
+/// Item 3.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn ellipse_minor_above_major_is_rejected() {
+    assert_eq!(
+        Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 2.0).unwrap_err(),
+        bad("invalid argument minorRadius")
+    );
+    assert!(Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 2.0).is_err());
+    let e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 1.0).unwrap();
+    assert_eq!(e.get_data(), (Point2::ORIGIN, Vector2::X, 1.0, 1.0));
+}
+
+/// Item 4.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn arc_sweep_rules() {
+    assert!(Arc2D::create_by_center(Point2::ORIGIN, 1.0, 1.0, 1.0, false).is_err());
+    let full = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, TAU, false).unwrap();
+    assert_eq!(full.sweep(), TAU);
+    assert_eq!(arc_sweep(0.0, 3.0 * TAU), TAU);
+    let a = Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 0.5, 0.5);
+    assert!(a.is_err());
+}
+
+/// Item 5.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn arc_angles_round_trip() {
+    let a = Arc2D::create_by_center(p2(1.0, 1.0), 2.0, -1.0, 7.0, false).unwrap();
+    assert_eq!(a.start_angle(), -1.0);
+    assert_eq!(a.end_angle(), 7.0);
+    assert_eq!(a.get_data(), (p2(1.0, 1.0), 2.0, -1.0, 7.0, false));
+    let c = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
+    assert_eq!(c.get_data(), (Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true));
+    let e = EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0, 5.0, 9.0).unwrap();
+    assert_eq!((e.start_angle(), e.end_angle()), (5.0, 9.0));
+}
+
+/// Item 6.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_half_angle_range() {
+    for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, f64::NAN] {
+        assert!(!cone_half_angle_is_valid(h));
+        assert_eq!(
+            Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).unwrap_err(),
+            bad("invalid argument halfAngle")
+        );
+    }
+    assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -1.5).is_ok());
+    assert!(EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, 0.0).is_err());
+}
+
+/// Item 7.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn spindle_torus_is_accepted() {
+    const { assert!(TORUS_ALLOWS_SPINDLE) };
+    let t = Torus::create(Point3::ORIGIN, Vector3::Z, 1.0, 2.0).unwrap();
+    assert_eq!(t.get_data(), (Point3::ORIGIN, Vector3::Z, 1.0, 2.0));
+}
+
+/// Item 8.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_finite_inputs_are_rejected() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    assert_eq!(
+        Circle2D::create_by_center(p2(nan, 0.0), 1.0).unwrap_err(),
+        bad("invalid argument center")
+    );
+    assert!(Circle2D::create_by_center(Point2::ORIGIN, inf).is_err());
+    assert_eq!(
+        Sphere::create(p3(0.0, inf, 0.0), 1.0).unwrap_err(),
+        bad("invalid argument origin")
+    );
+    assert!(Plane::create(p3(nan, 0.0, 0.0), Vector3::Z).is_err());
+    assert!(Plane::create(Point3::ORIGIN, v3(nan, 0.0, 1.0)).is_err());
+    assert!(Line3D::create(Point3::ORIGIN, p3(1.0, nan, 0.0)).is_err());
+    assert!(InfiniteLine3D::create(Point3::ORIGIN, v3(inf, 0.0, 0.0)).is_err());
+    assert!(Arc2D::create_by_center(Point2::ORIGIN, 1.0, nan, 1.0, false).is_err());
+    assert!(Cylinder::create(Point3::ORIGIN, Vector3::Z, nan).is_err());
+    assert!(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, inf).is_err());
+}
+
+/// Item 9.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn failed_setter_leaves_object_unchanged() {
+    let mut c = Circle3D::create_by_center(p3(1.0, 0.0, 0.0), Vector3::Z, 2.0).unwrap();
+    let before = c;
+    assert!(c.set_radius(-1.0).is_err());
+    assert!(c.set_normal(Vector3::ZERO).is_err());
+    assert!(c.set(Point3::ORIGIN, Vector3::ZERO, 1.0).is_err());
+    let squash = Matrix4::from_rows([
+        [2.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    assert!(c.transform_by(&squash).is_err());
+    assert_eq!(c, before);
+    let mut p = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    let pb = p;
+    assert!(p.set_uv_directions(Vector3::X, v3(1.0, 1.0, 0.0)).is_err());
+    assert_eq!(p, pb);
+}
+
+/// Item 10.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn setter_messages() {
+    let mut c = Circle2D::create_by_center(Point2::ORIGIN, 1.0).unwrap();
+    assert_eq!(
+        c.set_radius(0.0).unwrap_err(),
+        bad("invalid argument value")
+    );
+    let mut e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
+    assert_eq!(
+        e.set_major_axis(Vector2::ZERO).unwrap_err(),
+        bad("invalid argment value")
+    );
+    let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
+    assert_eq!(
+        s.set_radius(-2.0).unwrap_err(),
+        bad("invalid argument value")
+    );
+}
+
+/// Item 11.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn clockwise_arc_parameterisation() {
+    let a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
+    let (s, e) = a.parameter_extents().unwrap();
+    assert_eq!(s, 0.0);
+    assert!((e - FRAC_PI_2).abs() < 1e-15);
+    assert!(near2(a.point_at(s).unwrap(), p2(1.0, 0.0)));
+    assert!(near2(a.point_at(e).unwrap(), p2(0.0, -1.0)));
+    assert!(near2(
+        a.point_at(FRAC_PI_4).unwrap(),
+        p2(0.5_f64.sqrt(), -(0.5_f64.sqrt()))
+    ));
+    let b = Arc2D::create_by_center(Point2::ORIGIN, 1.0, FRAC_PI_2, 0.0, true).unwrap();
+    let (s, e) = b.parameter_extents().unwrap();
+    assert_eq!(s, -FRAC_PI_2);
+    assert!(e.abs() < 1e-15);
+}
+
+/// Item 12.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn three_point_arc_frames() {
+    let a = Arc2D::create_by_three_points(p2(1.0, 0.0), p2(0.0, 1.0), p2(-1.0, 0.0)).unwrap();
+    assert!(near2(a.center(), Point2::ORIGIN));
+    assert!(!a.is_clockwise());
+    assert_eq!(a.start_angle(), 0.0);
+    assert!((a.end_angle() - PI).abs() < 1e-15);
+    let b = Arc2D::create_by_three_points(p2(-1.0, 0.0), p2(0.0, 1.0), p2(1.0, 0.0)).unwrap();
+    assert!(b.is_clockwise());
+    assert!((b.start_angle() - PI).abs() < 1e-15);
+    assert_eq!(b.end_angle(), 0.0);
+    let c = Arc2D::create_by_three_points(p2(0.0, -1.0), p2(1.0, 0.0), p2(-1.0, 0.0)).unwrap();
+    assert!((c.start_angle() - 1.5 * PI).abs() < 1e-15);
+    assert!((c.end_angle() - PI).abs() < 1e-15);
+    let d = Arc3D::create_by_three_points(p3(1.0, 0.0, 5.0), p3(0.0, 1.0, 5.0), p3(-1.0, 0.0, 5.0))
+        .unwrap();
+    assert!(near3(d.center(), p3(0.0, 0.0, 5.0)));
+    assert!((d.normal() - Vector3::Z).length() < 1e-15);
+    assert!((d.reference_vector() - Vector3::X).length() < 1e-15);
+    assert_eq!(d.start_angle(), 0.0);
+    assert!((d.end_angle() - PI).abs() < 1e-15);
+}
+
+/// Item 13.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn circle_parameter_origin() {
+    let c = |n: Vector3| Circle3D::create_by_center(Point3::ORIGIN, n, 1.0).unwrap();
+    assert!(near3(
+        c(Vector3::Z).point_at(0.0).unwrap(),
+        p3(1.0, 0.0, 0.0)
+    ));
+    assert!(near3(
+        c(Vector3::X).point_at(0.0).unwrap(),
+        p3(0.0, 1.0, 0.0)
+    ));
+    assert!(near3(
+        c(-Vector3::Z).point_at(0.0).unwrap(),
+        p3(-1.0, 0.0, 0.0)
+    ));
+    // (0.01, 0.01, 1) normalised has |x|, |y| < 1/64, so the rule gives (z, 0, −x).
+    let n = v3(0.01, 0.01, 1.0).normalized();
+    let expect = v3(n.z, 0.0, -n.x).normalized();
+    assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
+    let t =
+        Circle3D::create_by_three_points(p3(0.0, 1.0, 0.0), p3(-1.0, 0.0, 0.0), p3(0.0, -1.0, 0.0))
+            .unwrap();
+    assert!(near3(t.point_at(0.0).unwrap(), p3(1.0, 0.0, 0.0)));
+}
+
+/// Item 14.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn as_infinite_line_direction() {
+    const { assert!(!AS_INFINITE_LINE_NORMALIZES) };
+    let l = Line3D::create(p3(1.0, 1.0, 1.0), p3(3.0, 1.0, 1.0)).unwrap();
+    let inf = l.as_infinite_line();
+    assert_eq!(inf.origin(), p3(1.0, 1.0, 1.0));
+    assert_eq!(inf.raw_direction(), v3(2.0, 0.0, 0.0));
+    assert_eq!(inf.direction(), Vector3::X);
+    assert_eq!(inf.point_at(1.0).unwrap(), p3(3.0, 1.0, 1.0));
+}
+
+/// Item 15.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn is_circular_tolerance() {
+    let mk =
+        |b: f64| EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 1.0, b, 0.0, 1.0).unwrap();
+    assert!(mk(1.0).is_circular());
+    assert!(mk(1.0 - 0.5 * IS_CIRCULAR_TOLERANCE).is_circular());
+    assert!(!mk(1.0 - 2.0 * IS_CIRCULAR_TOLERANCE).is_circular());
+}
+
+/// Item 16.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn colinear_rule() {
+    let a = Line3D::create(Point3::ORIGIN, p3(1.0, 0.0, 0.0)).unwrap();
+    let b = Line3D::create(p3(7.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
+    let c = Line3D::create(p3(0.0, 1.0, 0.0), p3(1.0, 1.0, 0.0)).unwrap();
+    assert!(a.is_colinear_to(&b));
+    assert!(!a.is_colinear_to(&c));
+    let i = InfiniteLine3D::create(p3(3.0, 0.0, 0.0), v3(-5.0, 0.0, 0.0)).unwrap();
+    let j = InfiniteLine3D::create(p3(3.0, 0.0, 1e-3), Vector3::X).unwrap();
+    assert!(a.as_infinite_line().is_colinear_to(&i));
+    assert!(!i.is_colinear_to(&j));
+}
+
+/// Item 17.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_seams() {
+    assert_eq!(SURFACE_ANGLE_START, 0.0);
+    let c = Cylinder::create(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
+    assert_eq!(c.reference_direction(), Vector3::X);
+    assert_eq!(c.point_at(p2(0.0, 0.0)).unwrap(), p3(2.0, 0.0, 0.0));
+    let a = c.param_anomaly();
+    let pu = a.periodicity_u.unwrap();
+    assert_eq!((pu.period, pu.start), (TAU, 0.0));
+    let x = Cylinder::create(Point3::ORIGIN, Vector3::X, 1.0).unwrap();
+    assert_eq!(x.reference_direction(), Vector3::Y);
+    let t = Torus::create(Point3::ORIGIN, Vector3::Y, 3.0, 1.0).unwrap();
+    // Axis +Y: the rule gives (−y, x, 0) = (−1, 0, 0).
+    assert_eq!(t.reference_direction(), -Vector3::X);
+}
+
+/// Item 18.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn surface_parameter_roles() {
+    let c = Cylinder::create(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
+    assert!(near3(
+        c.point_at(p2(FRAC_PI_2, 3.0)).unwrap(),
+        p3(0.0, 2.0, 3.0)
+    ));
+    assert!((c.normal_at_parameter(p2(0.0, 0.0)).unwrap() - Vector3::X).length() < 1e-15);
+    let k = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
+    assert!(near3(k.point_at(p2(0.0, 1.0)).unwrap(), p3(2.0, 0.0, 1.0)));
+    let n = k.normal_at_parameter(p2(0.0, 1.0)).unwrap();
+    assert!((n - v3(1.0, 0.0, -1.0).normalized()).length() < 1e-15);
+    let s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
+    assert_eq!(s.v_range().start, -FRAC_PI_2);
+    assert!(near3(
+        s.point_at(p2(0.0, FRAC_PI_2)).unwrap(),
+        p3(0.0, 0.0, 1.0)
+    ));
+    let t = Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap();
+    assert!(near3(t.point_at(p2(0.0, 0.0)).unwrap(), p3(4.0, 0.0, 0.0)));
+}
+
+/// Item 19.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_range_is_half_bounded() {
+    let w = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap();
+    let r = w.v_range();
+    assert!((r.start + 1.0).abs() < 1e-15);
+    assert_eq!(r.end, f64::INFINITY);
+    let n = Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, -FRAC_PI_4).unwrap();
+    let r = n.v_range();
+    assert_eq!(r.start, f64::NEG_INFINITY);
+    assert!((r.end - 1.0).abs() < 1e-15);
+    assert_eq!(n.singularities_v().as_slice().len(), 1);
+    let a = w.param_anomaly();
+    assert!(a.unbounded_v && !a.unbounded_u);
+    let box2 = w.parametric_range();
+    assert_eq!(box2.max.y, f64::MAX);
+}
+
+/// Item 20.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn elliptical_cone_scaling() {
+    let k = EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
+        .unwrap();
+    assert!(near3(k.point_at(p2(0.0, 1.0)).unwrap(), p3(3.0, 0.0, 1.0)));
+    assert!(near3(
+        k.point_at(p2(FRAC_PI_2, 1.0)).unwrap(),
+        p3(0.0, 1.5, 1.0)
+    ));
+    assert!((k.v_range().start + 2.0).abs() < 1e-15);
+}
+
+/// Item 21.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn plane_evaluator_directions() {
+    const { assert!(PLANE_EVALUATOR_USES_UNIT_DIRECTIONS) };
+    let p = Plane::create_using_directions(Point3::ORIGIN, v3(2.0, 0.0, 0.0), v3(0.0, 3.0, 0.0))
+        .unwrap();
+    assert_eq!(p.point_at(p2(1.0, 1.0)).unwrap(), p3(1.0, 1.0, 0.0));
+    assert_eq!(p.u_direction(), Vector3::X);
+    assert_eq!(p.v_direction(), Vector3::Y);
+}
+
+/// Item 22.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn non_uniform_transform_is_rejected() {
+    let squash = Matrix4::from_rows([
+        [2.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let mut c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    assert_eq!(
+        c.transform_by(&squash).unwrap_err(),
+        bad("invalid argument matrix")
+    );
+    let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
+    assert!(s.transform_by(&squash).is_err());
+    // A uniform scale is fine.
+    let mut double = squash;
+    double.set_cell(1, 1, 2.0).unwrap();
+    double.set_cell(2, 2, 2.0).unwrap();
+    s.transform_by(&double).unwrap();
+    assert_eq!(s.radius(), 2.0);
+    // A mirror flips a 2D arc's direction but keeps its end points.
+    let mut a = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, FRAC_PI_2, false).unwrap();
+    let mirror = Matrix3::from_rows([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]);
+    a.transform_by(&mirror).unwrap();
+    assert!(a.is_clockwise());
+    assert!(near2(a.start_point(), p2(1.0, 0.0)));
+    assert!(near2(a.end_point(), p2(0.0, -1.0)));
+    // A mirrored cylinder keeps outward normals, so its angle runs the other way.
+    let mut c = Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    let before = c.point_at(p2(1.0, 2.0)).unwrap();
+    let mirror_y = Matrix4::from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    c.transform_by(&mirror_y).unwrap();
+    let after = c.point_at(p2(TAU - 1.0, 2.0)).unwrap();
+    assert!(near3(after, mirror_y.transform_point(before)));
+    assert!((c.normal_at_parameter(p2(0.0, 0.0)).unwrap() - Vector3::X).length() < 1e-15);
+}
+
+/// Item 23.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn overlaps_report_nothing() {
+    const { assert!(OVERLAP_REPORTS_NOTHING) };
+    let a = Line3D::create(Point3::ORIGIN, p3(2.0, 0.0, 0.0)).unwrap();
+    let b = Line3D::create(p3(1.0, 0.0, 0.0), p3(3.0, 0.0, 0.0)).unwrap();
+    assert!(a.intersect_with_curve(&Curve3D::Line(b)).is_empty());
+    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    assert!(xy.intersect_with_curve(&Curve3D::Circle(c)).is_empty());
+    assert!(a.intersect_with_surface(&Surface::Plane(xy)).is_empty());
+    let cyl = Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    let on = InfiniteLine3D::create(p3(1.0, 0.0, 0.0), Vector3::Z).unwrap();
+    assert!(
+        on.intersect_with_surface(&Surface::Cylinder(cyl))
+            .is_empty()
+    );
+}
+
+/// Item 24.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn tangency_gives_one_point() {
+    let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+    let t = Line3D::create(p3(-2.0, 1.0, 0.0), p3(2.0, 1.0, 0.0)).unwrap();
+    let h = t.intersect_with_curve(&Curve3D::Circle(c));
+    assert_eq!(h.len(), 1);
+    assert!(near3(h[0], p3(0.0, 1.0, 0.0)));
+    // Just inside the tolerance still counts as touching.
+    let near = Line3D::create(
+        p3(-2.0, 1.0 + 0.5 * INTERSECTION_TOLERANCE, 0.0),
+        p3(2.0, 1.0 + 0.5 * INTERSECTION_TOLERANCE, 0.0),
+    )
+    .unwrap();
+    assert_eq!(near.intersect_with_curve(&Curve3D::Circle(c)).len(), 1);
+    let s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
+    assert_eq!(t.intersect_with_surface(&Surface::Sphere(s)).len(), 1);
+}
+
+/// Item 25.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn intersection_order() {
+    let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
+    let fwd = Line3D::create(p3(-5.0, 0.0, 0.0), p3(5.0, 0.0, 0.0)).unwrap();
+    let h = fwd.intersect_with_surface(&s);
+    assert!(near3(h[0], p3(-2.0, 0.0, 0.0)) && near3(h[1], p3(2.0, 0.0, 0.0)));
+    let back = Line3D::create(p3(5.0, 0.0, 0.0), p3(-5.0, 0.0, 0.0)).unwrap();
+    let h = back.intersect_with_surface(&s);
+    assert!(near3(h[0], p3(2.0, 0.0, 0.0)) && near3(h[1], p3(-2.0, 0.0, 0.0)));
+    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
+    let h = xy.intersect_with_surface(&t).unwrap();
+    assert_eq!(h.len(), 2);
+    let radius = |i: usize| match h[i] {
+        SurfaceIntersection::Curve(Curve3D::Circle(c)) => c.radius(),
+        _ => panic!("expected a circle"),
+    };
+    assert!((radius(0) - 4.0).abs() < 1e-12 && (radius(1) - 2.0).abs() < 1e-12);
+}
+
+/// Item 26.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn plane_plane_line_origin() {
+    let xy = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    let x1 = Plane::create(p3(1.0, 5.0, 5.0), Vector3::X).unwrap();
+    let l = xy.intersect_with_plane(&x1).unwrap();
+    assert!(near3(l.origin(), p3(1.0, 0.0, 0.0)));
+    assert_eq!(l.raw_direction(), Vector3::Y);
+    let tilted = Plane::create(p3(0.0, 0.0, 1.0), v3(0.0, 2.0, 2.0)).unwrap();
+    let l = xy.intersect_with_plane(&tilted).unwrap();
+    assert!(near3(l.origin(), p3(0.0, 1.0, 0.0)));
+    assert!(
+        xy.intersect_with_plane(&Plane::create(p3(0.0, 0.0, 3.0), -Vector3::Z).unwrap())
+            .is_none()
+    );
+}
+
+/// Item 27.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn plane_section_curves() {
+    let cut = Plane::create(p3(0.0, 0.0, 1.0), Vector3::Z).unwrap();
+    let cyl = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, -Vector3::Z, 1.0).unwrap());
+    let h = cut.intersect_with_surface(&cyl).unwrap();
+    assert_eq!(h.len(), 1);
+    match h[0] {
+        SurfaceIntersection::Curve(Curve3D::Circle(c)) => {
+            assert!(near3(c.center(), p3(0.0, 0.0, 1.0)));
+            assert_eq!(c.normal(), Vector3::Z);
+            assert_eq!(c.radius(), 1.0);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    let through_axis = Plane::create(Point3::ORIGIN, Vector3::X).unwrap();
+    let h = through_axis.intersect_with_surface(&cone).unwrap();
+    assert_eq!(h.len(), 2);
+    for r in h.iter() {
+        match r {
+            SurfaceIntersection::Curve(Curve3D::InfiniteLine(l)) => {
+                assert!(l.origin().distance_to(p3(0.0, 0.0, -1.0)) < 1e-12);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let below = Plane::create(p3(0.0, 0.0, -2.0), Vector3::Z).unwrap();
+    assert!(below.intersect_with_surface(&cone).unwrap().is_empty());
+}
