@@ -88,6 +88,10 @@ const MAX_PROBE_INDEX: usize = 8;
 /// are excluded: they are not GPU compute devices. Device creation can panic on driver
 /// problems, so each `client()` call is wrapped in `catch_unwind`; a device that panics is
 /// reported with `f64: false` and a name marking the failed probe.
+///
+/// The `catch_unwind` guard only protects builds whose panic strategy unwinds. Under a
+/// `panic = "abort"` profile — the workspace release profile — a driver panic during probing
+/// terminates the process instead of being caught and skipped.
 pub fn probe() -> Vec<DeviceInfo> {
     #[allow(unused_mut)] // `mut` is only used when a GPU feature is on
     let mut out = vec![DeviceInfo {
@@ -266,6 +270,8 @@ fn select_gpu(backend: Backend, index: usize) -> Result<Selected, ComputeError> 
         crate::gpu::preload_cuda_libs();
     }
     let device = open_device(backend, index)?;
+    // `catch_unwind` only catches in builds that unwind; under the workspace release
+    // profile (`panic = "abort"`) a driver panic here terminates the process.
     let client = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.client()))
         .map_err(|_| ComputeError::Device(format!("{backend} client creation panicked")))?;
     use cubecl::prelude::*;
