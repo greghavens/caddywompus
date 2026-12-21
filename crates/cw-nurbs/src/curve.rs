@@ -395,13 +395,43 @@ impl<P: ControlPoint> NurbsCurve<P> {
     #[inline]
     pub fn eval_mapped(&self, t: f64, order: usize) -> [[f64; 3]; 4] {
         let span = find_span(self.degree, &self.knots, self.points.len(), t);
-        self.eval_span(span, t, order)
+        self.eval_span_unchecked(span, t, order)
     }
 
     /// As [`eval_mapped`](Self::eval_mapped) with a known span (see [`span_of`](Self::span_of)).
     /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
+    ///
+    /// # Errors
+    /// `invalid argument span` when `span` is outside the active range
+    /// `[degree, points.len() - 1]` or covers a zero-width knot interval (no polynomial
+    /// piece, so the evaluation would be 0/0), and `invalid argument parameter` when `t` is
+    /// outside the closed interval `[knots[span], knots[span + 1]]`. Both sides of a knot
+    /// stay evaluable at the knot itself, from their own span.
     #[inline]
-    pub fn eval_span(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
+    pub fn eval_span(
+        &self,
+        span: usize,
+        t: f64,
+        order: usize,
+    ) -> Result<[[f64; 3]; 4], NurbsError> {
+        if span < self.degree
+            || span >= self.points.len()
+            || self.knots[span] >= self.knots[span + 1]
+        {
+            return invalid("span");
+        }
+        let (lo, hi) = (self.knots[span], self.knots[span + 1]);
+        if !(t >= lo && t <= hi) {
+            return invalid("parameter");
+        }
+        Ok(self.eval_span_unchecked(span, t, order))
+    }
+
+    /// Unchecked explicit-span kernel. Internal callers derive the span with
+    /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from a parameter
+    /// inside the range, which guarantees an active, non-degenerate span containing `t`.
+    #[inline]
+    pub(crate) fn eval_span_unchecked(&self, span: usize, t: f64, order: usize) -> [[f64; 3]; 4] {
         let h = crate::eval::curve_hders(self.degree, &self.knots, &self.hw, span, t, order);
         crate::eval::rational_curve_ders(&h, order, self.weights.is_some())
     }

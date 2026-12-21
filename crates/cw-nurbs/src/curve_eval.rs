@@ -89,7 +89,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             check_parameter(range, period, t)?;
             let t = self.map_parameter(t);
             hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-            *o = pick(self.eval_span(hint, t, order));
+            *o = pick(self.eval_span_unchecked(hint, t, order));
         }
         Ok(())
     }
@@ -150,7 +150,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// Squared distance from `q` to the point at `t` of the polynomial piece of `span`.
     #[inline]
     fn dist2(&self, span: usize, t: f64, q: [f64; 3]) -> f64 {
-        let c = self.eval_span(span, t, 0)[0];
+        let c = self.eval_span_unchecked(span, t, 0)[0];
         (0..3).map(|i| (c[i] - q[i]) * (c[i] - q[i])).sum()
     }
 
@@ -163,7 +163,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let mut t = t0;
         let mut d2 = self.dist2(span, t, q);
         for _ in 0..PROJECTION_MAX_ITERATIONS {
-            let c = self.eval_span(span, t, 2);
+            let c = self.eval_span_unchecked(span, t, 2);
             let diff = [c[0][0] - q[0], c[0][1] - q[1], c[0][2] - q[2]];
             let f: f64 = (0..3).map(|i| diff[i] * c[1][i]).sum();
             let fp: f64 = (0..3).map(|i| c[1][i] * c[1][i] + diff[i] * c[2][i]).sum();
@@ -482,7 +482,7 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
                     // from the previous element's verification).
                     let t = self.map_parameter(params[i]);
                     hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-                    let d1 = P::vector_from_xyz(self.eval_span(hint, t, 1)[1]);
+                    let d1 = P::vector_from_xyz(self.eval_span_unchecked(hint, t, 1)[1]);
                     let len = d1.length();
                     if len == 0.0 || !len.is_finite() {
                         return Err(EvalError::Degenerate);
@@ -499,7 +499,7 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
             check_parameter(range, period, t)?;
             let t = self.map_parameter(t);
             hint = find_span_hinted(self.degree(), self.knots(), n, t, hint);
-            let d1 = P::vector_from_xyz(self.eval_span(hint, t, 1)[1]);
+            let d1 = P::vector_from_xyz(self.eval_span_unchecked(hint, t, 1)[1]);
             let len = d1.length();
             if len == 0.0 || !len.is_finite() {
                 return Err(EvalError::Degenerate);

@@ -497,12 +497,12 @@ impl NurbsSurface {
                     };
                     let (x, y) = match dir {
                         Direction::U => (
-                            self.eval_spans(s0, k, fixed_range.start, t, 0),
-                            self.eval_spans(s1, k, fixed_range.end, t, 0),
+                            self.eval_spans_unchecked(s0, k, fixed_range.start, t, 0),
+                            self.eval_spans_unchecked(s1, k, fixed_range.end, t, 0),
                         ),
                         Direction::V => (
-                            self.eval_spans(k, s0, t, fixed_range.start, 0),
-                            self.eval_spans(k, s1, t, fixed_range.end, 0),
+                            self.eval_spans_unchecked(k, s0, t, fixed_range.start, 0),
+                            self.eval_spans_unchecked(k, s1, t, fixed_range.end, 0),
                         ),
                     };
                     let d2: f64 = (0..3).map(|c| (x[0][0][c] - y[0][0][c]).powi(2)).sum();
@@ -592,13 +592,50 @@ impl NurbsSurface {
     #[inline]
     pub fn eval_mapped(&self, u: f64, v: f64, order: usize) -> [[[f64; 3]; 4]; 4] {
         let (su, sv) = self.spans(u, v);
-        self.eval_spans(su, sv, u, v, order)
+        self.eval_spans_unchecked(su, sv, u, v, order)
     }
 
     /// As [`eval_mapped`](Self::eval_mapped) with known spans (see [`spans`](Self::spans)).
     /// At a knot of multiplicity above zero the derivatives are the one-sided ones of the span.
+    ///
+    /// # Errors
+    /// `invalid argument span` when either span is outside its direction's active range
+    /// (`[degree, count - 1]`) or covers a zero-width knot interval, and `invalid argument
+    /// parameter` when `u` or `v` is outside the selected span's closed interval. Both sides
+    /// of a knot stay evaluable at the knot itself, from their own span.
     #[inline]
     pub fn eval_spans(
+        &self,
+        su: usize,
+        sv: usize,
+        u: f64,
+        v: f64,
+        order: usize,
+    ) -> Result<[[[f64; 3]; 4]; 4], NurbsError> {
+        if su < self.degree_u
+            || su >= self.count_u
+            || self.knots_u[su] >= self.knots_u[su + 1]
+            || sv < self.degree_v
+            || sv >= self.count_v
+            || self.knots_v[sv] >= self.knots_v[sv + 1]
+        {
+            return invalid("span");
+        }
+        let ok = u >= self.knots_u[su]
+            && u <= self.knots_u[su + 1]
+            && v >= self.knots_v[sv]
+            && v <= self.knots_v[sv + 1];
+        if !ok {
+            return invalid("parameter");
+        }
+        Ok(self.eval_spans_unchecked(su, sv, u, v, order))
+    }
+
+    /// Unchecked explicit-span kernel. Internal callers derive the spans with
+    /// [`find_span`](crate::basis::find_span) (or [`find_span_hinted`]) from parameters
+    /// inside the range, which guarantees active, non-degenerate spans containing them.
+    #[inline]
+    pub(crate) fn eval_spans_unchecked(
         &self,
         su: usize,
         sv: usize,

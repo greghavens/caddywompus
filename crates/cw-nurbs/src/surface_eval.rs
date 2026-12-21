@@ -42,7 +42,7 @@ fn v3(a: [f64; 3]) -> Vector3 {
 impl NurbsSurface {
     #[inline]
     fn dist2(&self, su: usize, sv: usize, u: f64, v: f64, q: [f64; 3]) -> f64 {
-        let s = self.eval_spans(su, sv, u, v, 0)[0][0];
+        let s = self.eval_spans_unchecked(su, sv, u, v, 0)[0][0];
         (0..3).map(|i| (s[i] - q[i]).powi(2)).sum()
     }
 
@@ -65,7 +65,7 @@ impl NurbsSurface {
         let (mut u, mut v) = (u0, v0);
         let mut d2 = self.dist2(su_span, sv_span, u, v, q);
         for _ in 0..PROJECTION_MAX_ITERATIONS {
-            let s = self.eval_spans(su_span, sv_span, u, v, 2);
+            let s = self.eval_spans_unchecked(su_span, sv_span, u, v, 2);
             let r = v3(s[0][0]) - v3(q);
             let (su, sv) = (v3(s[1][0]), v3(s[0][1]));
             let (suu, suv, svv) = (v3(s[2][0]), v3(s[1][1]), v3(s[0][2]));
@@ -615,7 +615,7 @@ impl NurbsSurface {
                 v,
                 hv,
             );
-            pick(i, &self.eval_spans(hu, hv, u, v, order));
+            pick(i, &self.eval_spans_unchecked(hu, hv, u, v, order));
         }
         Ok(())
     }

@@ -713,7 +713,7 @@ fn homogeneous_points_and_span_evaluation() {
     // Span evaluation at an interior point agrees with the general evaluation and with the
     // position/derivative from point_at.
     let (su, sv) = s.spans(0.3, 0.7);
-    let d = s.eval_spans(su, sv, 0.3, 0.7, 1);
+    let d = s.eval_spans(su, sv, 0.3, 0.7, 1).unwrap();
     let m = s.eval_mapped(0.3, 0.7, 1);
     assert_eq!(d, m);
     let q = s.point_at(Point2::new(0.3, 0.7)).unwrap();
@@ -751,4 +751,67 @@ fn homogeneous_points_and_span_evaluation() {
         assert!((h[1] - w * p.y).abs() < 1e-12);
         assert!((h[2] - w * p.z).abs() < 1e-12);
     }
+}
+
+#[test]
+fn eval_spans_checks_its_indices() {
+    // Review finding 3: the public explicit-span evaluator rejects a span outside each
+    // direction's active range (degree-1 span 0 underflows `span_u - degree_u` in the
+    // kernel), a zero-width span and a parameter outside the selected span's closed
+    // interval.
+    let s = bilinear();
+    // Span below the U active range [degree_u, count_u - 1] = [1, 1].
+    assert!(matches!(
+        s.eval_spans(0, 1, 0.3, 0.7, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    // Span above the V active range.
+    assert!(matches!(
+        s.eval_spans(1, 2, 0.3, 0.7, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    // Parameter outside the selected spans' closed intervals ([0, 1] in U).
+    assert!(matches!(
+        s.eval_spans(1, 1, 1.5, 0.7, 0),
+        Err(NurbsError::InvalidArgument("parameter"))
+    ));
+    // A valid span still evaluates: the whole-surface oracle.
+    let d = s.eval_spans(1, 1, 0.3, 0.7, 0).unwrap();
+    let q = s.point_at(Point2::new(0.3, 0.7)).unwrap();
+    assert!((d[0][0][0] - q.x).abs() < 1e-12);
+    assert!((d[0][0][1] - q.y).abs() < 1e-12);
+    assert!((d[0][0][2] - q.z).abs() < 1e-12);
+
+    // The jump layout in V: knots [0, 0, 0.5, 0.5, 1, 1], the zero-width span 2 carries no
+    // piece and both nonzero spans evaluate at the knot.
+    let z = NurbsSurface::create(
+        1,
+        1,
+        2,
+        4,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 1.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 1.0, 1.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(1.0, 0.0, 1.0),
+            p3(1.0, 1.0, 1.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert!(matches!(
+        z.eval_spans(1, 2, 0.3, 0.5, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    let lo = z.eval_spans(1, 1, 0.3, 0.5, 0).unwrap();
+    let hi = z.eval_spans(1, 3, 0.3, 0.5, 0).unwrap();
+    // The two sides of the jump knot evaluate to different points: (0.3, 1, 0) vs (0.3, 0, 1).
+    assert_ne!(lo[0][0], hi[0][0]);
 }

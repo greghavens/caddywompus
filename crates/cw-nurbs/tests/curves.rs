@@ -1237,7 +1237,99 @@ fn bezier_decomposition_of_a_rational_curve() {
     assert!((h[1] / h[3] - FRAC_1_SQRT_2).abs() < 1e-12);
     // span_of maps parameters into the range and locates the span.
     assert_eq!(c.span_of(0.5), 2);
-    let d = c.eval_span(2, 0.5, 1);
+    let d = c.eval_span(2, 0.5, 1).unwrap();
     let q = c.point_at(0.5).unwrap();
     assert!((d[0][0] - q.x).abs() < 1e-12 && (d[0][1] - q.y).abs() < 1e-12);
+}
+
+#[test]
+fn eval_span_checks_its_indices() {
+    // Review finding 3: the public explicit-span evaluator rejects a span outside the active
+    // range [degree, n-1] (degree 1, span 0 underflows `span - degree` in the kernel), a
+    // zero-width span (no polynomial piece: 0/0 NaNs) and a parameter outside the selected
+    // span's closed interval (extrapolation).
+    let pts: Vec<Point3> = (0..3).map(|i| p3(i as f64, 0.0, 0.0)).collect();
+    let c = NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.5, 1.0, 1.5, 2.0], false).unwrap();
+    // Span below the active range.
+    assert!(matches!(
+        c.eval_span(0, 0.5, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    // Span above the active range.
+    assert!(matches!(
+        c.eval_span(3, 1.2, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    // Parameter outside the selected span's closed interval [0.5, 1].
+    assert!(matches!(
+        c.eval_span(1, 0.2, 0),
+        Err(NurbsError::InvalidArgument("parameter"))
+    ));
+    // A valid span still evaluates: the whole-curve oracle.
+    let d = c.eval_span(1, 0.7, 0).unwrap();
+    let q = c.point_at(0.7).unwrap();
+    assert!((d[0][0] - q.x).abs() < 1e-12, "{} vs {}", d[0][0], q.x);
+
+    // Zero-width span: quadratic, knots [0, 0, 0, 0.5, 0.5, 1, 1]; span 3 covers [0.5, 0.5].
+    let q = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ],
+        2,
+        &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        q.eval_span(3, 0.5, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    // Both sides of a knot are still evaluable at the knot itself: a simple interior knot
+    // (multiplicity one below the degree) and a jump knot (multiplicity degree + 1).
+    let smooth = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ],
+        2,
+        &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    let left = smooth.eval_span(2, 0.5, 0).unwrap();
+    let right = smooth.eval_span(3, 0.5, 0).unwrap();
+    for d in 0..3 {
+        assert!(
+            (left[0][d] - right[0][d]).abs() < 1e-12,
+            "knot sides disagree: {} vs {}",
+            left[0][d],
+            right[0][d]
+        );
+    }
+    // The jump layout [0, 0, 0.5, 0.5, 1, 1]: the two copies of the jump knot leave the
+    // zero-width span 2 empty, and both nonzero spans evaluate at the knot.
+    let jump = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+        ],
+        1,
+        &[0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        jump.eval_span(2, 0.5, 0),
+        Err(NurbsError::InvalidArgument("span"))
+    ));
+    let lo = jump.eval_span(1, 0.5, 0).unwrap();
+    let hi = jump.eval_span(3, 0.5, 0).unwrap();
+    assert_ne!(lo[0], hi[0]);
 }
