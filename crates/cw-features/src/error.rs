@@ -1,0 +1,415 @@
+//! Error model of the feature layer: the `getLastError` record, the failure enum and the
+//! call-scope lock that clears the record.
+//!
+//! A failed call returns false/null/empty string AND records a last error carrying a numeric
+//! `adsk::core::GenericErrors` code, an English message and the throw site's source location
+//! (§1.2, §24.7). Codes: **2** (`InternalValidationError`) for failed internal sanity checks
+//! and **3** (`BadApiCallError`) for caller mistakes; the rest of the generic-error set is
+//! modelled for completeness. The sink is thread-local (the original's per-thread record):
+//! an outermost call clears it before the member runs, nested calls do not, and reading it
+//! does not clear it.
+//!
+//! `logError` replaces the record with the new code and text, except that when the current
+//! record has code 3 and the new code is not 3, the code-3 record is kept — so an inner
+//! setter's code-3 failure survives an outer member's own internal code-2 error.
+//!
+//! The message wording below is the product diagnostic; the exact English literals of the
+//! original are a harness capture item (registered in `UNCERTAIN.md`).
+
+use std::cell::{Cell, RefCell};
+
+/// Fusion's generic error codes (`adsk::core::GenericErrors`), as the feature layer reports
+/// them through `getLastError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum FeatureErrorCode {
+    /// No error.
+    Ok = 0,
+    /// Unexpected failure — the code logged for any non-`Xl::Exception` C++ exception (its
+    /// `what()` text) and for any other exception (a fixed generic text).
+    UnexpectedError = 1,
+    /// An internal sanity check failed: a stored member is unexpectedly empty, a cast to the
+    /// implementation object fails, a request object cannot be made, an internal setter
+    /// fails while `createInput` fills a new input.
+    InternalValidationError = 2,
+    /// A caller mistake: null or wrong-kind argument, index out of range, invalid enum
+    /// value, wrong state. The dominant user-facing failure of the layer.
+    BadApiCallError = 3,
+    /// The underlying object no longer exists.
+    UnderlyingObjectDeletedError = 4,
+    /// The operation failed.
+    OperationFailed = 5,
+    /// An expression error.
+    ExpressionError = 6,
+    /// Invalid geometry.
+    InvalidGeometryError = 7,
+    /// A failure specific to the class.
+    ClassSpecificError = 100,
+    /// A failure specific to the function.
+    FunctionSpecificError = 200,
+}
+
+/// One recorded failure: the code, the English message and the source location carried by
+/// the thrown `Xl::Exception`. The description `getLastError` fills is the message alone;
+/// the source file and line are kept alongside it and are not part of the description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastErrorRecord {
+    code: FeatureErrorCode,
+    message: String,
+    source_file: Option<&'static str>,
+    source_line: Option<u32>,
+}
+
+impl LastErrorRecord {
+    /// The shared "no error" record (code 0, empty description).
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            code: FeatureErrorCode::Ok,
+            message: String::new(),
+            source_file: None,
+            source_line: None,
+        }
+    }
+
+    /// The numeric code.
+    #[must_use]
+    pub const fn code(&self) -> FeatureErrorCode {
+        self.code
+    }
+
+    /// The English message; this is what `getLastError` fills into the description string.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The throw site's source file, when the failure modelled a source location.
+    #[must_use]
+    pub const fn source_file(&self) -> Option<&'static str> {
+        self.source_file
+    }
+
+    /// The throw site's source line, when known.
+    #[must_use]
+    pub const fn source_line(&self) -> Option<u32> {
+        self.source_line
+    }
+}
+
+thread_local! {
+    static LAST_ERROR: RefCell<LastErrorRecord> = const { RefCell::new(LastErrorRecord::none()) };
+    static CALL_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Resets the thread's last-error record to the shared "no error" record (code 0, empty
+/// description). `ClientCallScopedLock` runs this at the outermost API call of a thread.
+pub fn clear_last_error() {
+    LAST_ERROR.with(|record| *record.borrow_mut() = LastErrorRecord::none());
+}
+
+/// Reads the thread's last-error record. The read does not clear it (the original opens
+/// `getLastError`'s lock with "clear on entry" off), so two reads in a row return the same
+/// code and text.
+#[must_use]
+pub fn get_last_error() -> LastErrorRecord {
+    LAST_ERROR.with(|record| record.borrow().clone())
+}
+
+/// `logError`: replaces the record with the new code and text, except that when the current
+/// record has code 3 and the new code is not 3, the code-3 record is kept.
+pub fn log_error(message: impl Into<String>, code: FeatureErrorCode) {
+    log_error_at(message, code, None, None);
+}
+
+/// `logError` with the throw site's source location. The stored description stays the
+/// message alone — the source file and line are not stored in it.
+pub fn log_error_at(
+    message: impl Into<String>,
+    code: FeatureErrorCode,
+    source_file: Option<&'static str>,
+    source_line: Option<u32>,
+) {
+    let message = message.into();
+    LAST_ERROR.with(|record| {
+        let mut record = record.borrow_mut();
+        let keeps_inner = record.code() == FeatureErrorCode::BadApiCallError
+            && code != FeatureErrorCode::BadApiCallError;
+        if !keeps_inner {
+            *record = LastErrorRecord {
+                code,
+                message,
+                source_file,
+                source_line,
+            };
+        }
+    });
+}
+
+/// Records a [`FeatureError`] into the sink (message, code and the modelled source
+/// location).
+pub fn record_feature_error(error: &FeatureError) {
+    let (file, line) = error.source();
+    log_error_at(error.message(), error.code(), file.map(|file| file.0), line);
+}
+
+/// One API call's `ClientCallScopedLock`: at the outermost call of a thread (no API call
+/// already on the thread's call stack) it resets the last-error record before the member
+/// runs; nested API calls made by the implementation itself do not reset it. A successful
+/// outermost call therefore clears an earlier error.
+#[derive(Debug)]
+pub struct CallScope(());
+
+impl CallScope {
+    /// Opens a call scope. The returned guard must be kept alive for the duration of the
+    /// member call.
+    #[must_use]
+    pub fn enter() -> Self {
+        let outermost = CALL_DEPTH.with(|depth| {
+            let value = depth.get();
+            depth.set(value + 1);
+            value == 0
+        });
+        if outermost {
+            clear_last_error();
+        }
+        Self(())
+    }
+}
+
+impl Drop for CallScope {
+    fn drop(&mut self) {
+        CALL_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Failure of a feature-layer member, as the `Xl::Exception` throw sites of §24.7 raise
+/// it: `code()` gives the Fusion error code, `message()` the English diagnostic, `source()`
+/// the modelled throw-site file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeatureError {
+    /// `item(index)` at or above `count`: the index is compared as unsigned, so `SIZE_MAX`
+    /// behaves like any other out-of-range value. Code 3.
+    BadIndex,
+    /// A list slot that holds no live feature. Code 2.
+    EmptySlot,
+    /// `itemByName` with a null name pointer. Code 3.
+    NullName,
+    /// The roll-back gate: the feature has no timeline object (direct design) or the
+    /// timeline marker is not immediately before the feature. Code 3.
+    NotRolledBack,
+    /// The roll-back gate: the feature is rolled back but suppressed. Code 3 (the message
+    /// asks to unsuppress it).
+    Suppressed,
+    /// A null object argument (ValueInput, entity, collection, input object, occurrence).
+    /// Code 3.
+    NullArgument(&'static str),
+    /// A rejected argument value. Code 3.
+    InvalidArgument(&'static str),
+    /// An enum value outside its stated numeric range. Code 3.
+    EnumOutOfRange(&'static str),
+    /// An extent member reached through a feature of a kind the member does not handle
+    /// ("not supported"). Code 3.
+    ExtentNotSupported,
+    /// An extent object whose feature's current extent is no longer this kind (the object
+    /// is stale for that extrude, hole, draft or revolve feature). Code 3.
+    StaleExtent,
+    /// A failed creation/edit request: code 3 carrying the request's status text where the
+    /// builder passes it through (circular pattern, extrude, hole, delete/dissolve/
+    /// suppress, form, custom-feature dependencies, derive break-link).
+    RequestFailed(&'static str),
+    /// An expression failed to parse, type-check or evaluate: code 6 (`ExpressionError`).
+    Expression(String),
+    /// An internal sanity check failed. Code 2.
+    InternalValidation(&'static str),
+    /// A null pointer argument on the static-factory argument-map path (null distance,
+    /// null entity or null offset in a factory). Code 2.
+    FactoryNullArgument(&'static str),
+    /// Any other C++ exception: code 1 with the exception's text.
+    Unexpected(&'static str),
+}
+
+impl FeatureError {
+    /// The Fusion error code this failure maps to.
+    #[must_use]
+    pub const fn code(&self) -> FeatureErrorCode {
+        match self {
+            Self::BadIndex
+            | Self::NullName
+            | Self::NotRolledBack
+            | Self::Suppressed
+            | Self::NullArgument(_)
+            | Self::InvalidArgument(_)
+            | Self::EnumOutOfRange(_)
+            | Self::ExtentNotSupported
+            | Self::StaleExtent
+            | Self::RequestFailed(_) => FeatureErrorCode::BadApiCallError,
+            Self::EmptySlot | Self::InternalValidation(_) | Self::FactoryNullArgument(_) => {
+                FeatureErrorCode::InternalValidationError
+            }
+            Self::Expression(_) => FeatureErrorCode::ExpressionError,
+            Self::Unexpected(_) => FeatureErrorCode::UnexpectedError,
+        }
+    }
+
+    /// The English diagnostic. The exact literals of the original are a capture item
+    /// (`UNCERTAIN.md`); the codes and failing conditions are settled.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::BadIndex => "Index is outside the collection".to_owned(),
+            Self::EmptySlot => {
+                "InternalValidationError : list slot holds no live feature".to_owned()
+            }
+            Self::NullName => "Invalid parameter name".to_owned(),
+            Self::NotRolledBack => "Feature is not rolled back".to_owned(),
+            Self::Suppressed => "Feature is suppressed; unsuppress it first".to_owned(),
+            Self::NullArgument(name) => format!("Invalid parameter {name}"),
+            Self::InvalidArgument(name) => format!("Invalid argument {name}"),
+            Self::EnumOutOfRange(name) => format!("Enum value out of range: {name}"),
+            Self::ExtentNotSupported => {
+                "Extent member is not supported for this feature".to_owned()
+            }
+            Self::StaleExtent => "Extent definition is stale for this feature".to_owned(),
+            Self::RequestFailed(text) => (*text).to_owned(),
+            Self::Expression(cond) => format!("Expression error: {cond}"),
+            Self::InternalValidation(cond) => format!("InternalValidationError : {cond}"),
+            Self::FactoryNullArgument(name) => {
+                format!("InternalValidationError : {name} is null")
+            }
+            Self::Unexpected(text) => (*text).to_owned(),
+        }
+    }
+
+    /// The modelled throw-site file and line of the shared implementation the member runs
+    /// in (the collection lookup, the feature gate, the per-class implementation file).
+    #[must_use]
+    pub const fn source(&self) -> (Option<(&'static str, u32)>, Option<u32>) {
+        match self {
+            Self::BadIndex | Self::EmptySlot | Self::NullName => {
+                (Some(("XLayerFeaturesBase.h", 0)), None)
+            }
+            Self::NotRolledBack | Self::Suppressed => (Some(("XLayerFeature.cpp", 0)), None),
+            _ => (None, None),
+        }
+    }
+}
+
+impl std::fmt::Display for FeatureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (code {})", self.message(), self.code() as i32)
+    }
+}
+
+impl std::error::Error for FeatureError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_match_the_settled_split() {
+        assert_eq!(
+            FeatureError::BadIndex.code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::EmptySlot.code(),
+            FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            FeatureError::NullName.code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::NotRolledBack.code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::Suppressed.code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::NullArgument("occurrence").code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::RequestFailed("status").code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            FeatureError::InternalValidation("mFeature").code(),
+            FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            FeatureError::FactoryNullArgument("distance").code(),
+            FeatureErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            FeatureError::Unexpected("boom").code(),
+            FeatureErrorCode::UnexpectedError
+        );
+    }
+
+    #[test]
+    fn sink_records_code_message_and_source() {
+        clear_last_error();
+        log_error_at(
+            "Index is outside the collection",
+            FeatureErrorCode::BadApiCallError,
+            Some("XLayerFeaturesBase.h"),
+            Some(42),
+        );
+        let record = get_last_error();
+        assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(record.message(), "Index is outside the collection");
+        assert_eq!(record.source_file(), Some("XLayerFeaturesBase.h"));
+        assert_eq!(record.source_line(), Some(42));
+        // A second read returns the same record (the read does not clear it).
+        assert_eq!(get_last_error(), record);
+    }
+
+    #[test]
+    fn log_error_keeps_an_inner_code_3_record() {
+        clear_last_error();
+        log_error("inner failure", FeatureErrorCode::BadApiCallError);
+        // An outer member raising its own internal code-2 error keeps the inner code-3 record.
+        log_error("outer failure", FeatureErrorCode::InternalValidationError);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(get_last_error().message(), "inner failure");
+        // A later code-3 replacement still replaces.
+        log_error("another code 3", FeatureErrorCode::BadApiCallError);
+        assert_eq!(get_last_error().message(), "another code 3");
+    }
+
+    #[test]
+    fn outermost_call_clears_and_nested_calls_do_not() {
+        clear_last_error();
+        log_error("earlier error", FeatureErrorCode::BadApiCallError);
+        assert_eq!(get_last_error().message(), "earlier error");
+        {
+            // An outermost call clears the record before the member runs.
+            let _outer = CallScope::enter();
+            assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+            assert_eq!(get_last_error().message(), "");
+            {
+                // A nested call does not clear.
+                log_error("inner", FeatureErrorCode::BadApiCallError);
+                let _inner = CallScope::enter();
+                assert_eq!(get_last_error().message(), "inner");
+            }
+            assert_eq!(get_last_error().message(), "inner");
+        }
+        // After the scope the record survives (nothing re-cleared it).
+        assert_eq!(get_last_error().message(), "inner");
+    }
+
+    #[test]
+    fn record_feature_error_round_trips() {
+        clear_last_error();
+        record_feature_error(&FeatureError::BadIndex);
+        let record = get_last_error();
+        assert_eq!(record.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(record.source_file(), Some("XLayerFeaturesBase.h"));
+    }
+}

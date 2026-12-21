@@ -1,0 +1,41 @@
+//! `cw-features`: the feature base model of the caddywompus Fusion reimplementation.
+//!
+//! The crate models the settled parts of the Fusion feature API (the A-L map §§1-4,
+//! 23, 25 and the M-Z map §§1-2, 8, 13, 15):
+//!
+//! - [`error`]: the error model (codes 2/3), the last-error sink and the call scope;
+//! - [`rollback`]: the roll-back gate decision (§1.6);
+//! - [`feature`]: the feature base (§3.1), `FeatureList` (§3.2), the `classType` strings
+//!   (§1.10), the default-name table (§23.3) and the unique-name helper;
+//! - [`collections`]: the shared typed-collection pattern (§1.2);
+//! - [`extent`]: the extent definitions (§4.1–4.5, M-Z §8/§13/§15);
+//! - [`parameter`]: the parameter model (§24.6, U-GEN4): `d1, d2, ...` in the feature's
+//!   fixed source order, monotonic per component, never compacted;
+//! - [`assembly`]: the assembly-context proxy model (§1.3);
+//! - [`component`]: the aggregate owning the feature arena, the extent arena, the
+//!   parameter registry, the per-class name counters and the timeline marker/slots
+//!   (U-GEN1: enumeration is in creation order).
+//!
+//! Open questions are registered in `UNCERTAIN.md` with ignored pins
+//! (`#[ignore = "needs differential confirmation"]`).
+
+pub mod assembly;
+pub mod collections;
+pub mod component;
+pub mod error;
+pub mod extent;
+pub mod feature;
+pub mod parameter;
+pub mod rollback;
+
+pub use assembly::{OccurrenceId, ProxyResult};
+pub use collections::{CollectionKind, TypedCollection, copy_to};
+pub use component::Component;
+pub use error::{CallScope, FeatureError, FeatureErrorCode, LastErrorRecord};
+pub use extent::{
+    BaseMember, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentId, ExtentKindData,
+    ExtentOwner, PlaneId, ValueInput, Vector3D,
+};
+pub use feature::{Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList, unique_name};
+pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use rollback::RollBackState;

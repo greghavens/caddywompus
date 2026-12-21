@@ -1,0 +1,719 @@
+//! The component aggregate: one store owning the feature arena, the extent arena, the
+//! parameter registry, the per-class default-name counters and the timeline marker/slots.
+//!
+//! Extents reference their feature by id (and features reference extents by id) so the
+//! two arenas never hold `Rc` cycles: [`Feature::extent`] / [`ExtentDefinition::parent_feature`]
+//! are plain ids, resolved through the component.
+//!
+//! ## Timeline-marker model for `add` (U-GEN1 resolved)
+//!
+//! Features are created at the timeline marker; the timeline-marker `add` settles that
+//! **enumeration is in creation order**, not timeline-slot order: two extrudes enumerate
+//! in creation order even after a timeline reorder (the fixture saw indices 3 then 2).
+//! The arena therefore keeps allocation (creation) order, and a timeline reorder only
+//! changes features' `timeline_slot` values, never the enumeration.
+
+use std::collections::HashSet;
+
+use crate::error::FeatureError;
+use crate::extent::{ExtentDefinition, ExtentId};
+use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::parameter::{ParamId, ParameterRegistry};
+use crate::rollback::RollBackState;
+
+/// A component: the owning scope of features, extents and parameters (§3.1
+/// `parentComponent`).
+#[derive(Debug)]
+pub struct Component {
+    /// The feature arena, in **creation order** (U-GEN1: enumeration is by creation
+    /// order even after a timeline reorder). `None` marks a deleted feature: a list slot
+    /// with no live feature (code 2 in the collection pattern).
+    features: Vec<Option<Feature>>,
+    /// The extent arena; extents are referenced by id from features.
+    extents: Vec<ExtentDefinition>,
+    /// The component-scoped parameter registry (monotonic `d1, d2, ...` allocator).
+    params: ParameterRegistry,
+    /// Per-class running-number counters for the default names (§23.3): `Extrude1`,
+    /// `Extrude2`, ... Only `Extrude1` is confirmed (U-NM2); the rest are provisional
+    /// strings registered in `UNCERTAIN.md`.
+    class_counters: [u32; FeatureClass::COUNT],
+    /// The names in use, for the unique-name helper on `add` and rename.
+    taken_names: HashSet<String>,
+    /// Whether this component has a timeline (a parametric design). A direct design has
+    /// none: its features carry no timeline object and `isParametric` is false.
+    parametric: bool,
+    /// The timeline marker: `Some(m)` means the marker sits before timeline node `m`, so
+    /// features whose `timeline_slot >= m` are rolled back. `None` means no rollback is
+    /// active (the marker is at the end).
+    marker: Option<usize>,
+    /// Creation-sequence counter (monotonic, per component).
+    next_creation_seq: u64,
+    /// The undo labels of executed requests, in order (the rename request's label is of
+    /// the form "rename old to new", §3.1). The compute layer consumes them; the harness
+    /// reads them.
+    undo_log: Vec<String>,
+}
+
+impl Component {
+    /// A parametric component (with a timeline).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            features: Vec::new(),
+            extents: Vec::new(),
+            params: ParameterRegistry::new(),
+            class_counters: [0; FeatureClass::COUNT],
+            taken_names: HashSet::new(),
+            parametric: true,
+            marker: None,
+            next_creation_seq: 1,
+            undo_log: Vec::new(),
+        }
+    }
+
+    /// A direct component (no timeline): features get no timeline object, `isParametric`
+    /// is false and `timelineObject` is null (§3.1).
+    #[must_use]
+    pub fn new_direct() -> Self {
+        Self {
+            parametric: false,
+            ..Self::new()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // add (§3.3, timeline-marker model)
+    // ---------------------------------------------------------------------
+
+    /// Adds a feature of `class` at the timeline marker: allocates the next creation
+    /// sequence number, gives it the default name (the class's display value plus the
+    /// per-class running number, §23.3) and allocates the class's initial parameters in
+    /// the fixed source order (§24.6).
+    ///
+    /// The initial parameter expressions are placeholders (`"0"`); the compute layer sets
+    /// the real values. The name allocation is the settled path: `Extrude1` confirmed
+    /// (U-NM2); the display strings of the other classes are provisional
+    /// (`UNCERTAIN.md`).
+    pub fn add_feature(&mut self, class: FeatureClass) -> FeatureId {
+        // The default name: display value + the per-class running number.
+        let counter = &mut self.class_counters[class.index()];
+        *counter += 1;
+        let base = format!("{}{}", class.default_name(), *counter);
+        let name = crate::feature::unique_name(&base, &self.taken_names);
+        self.taken_names.insert(name.clone());
+
+        let id = FeatureId(self.features.len() as u32);
+        let extent = None;
+        // The timeline slot the feature will get (None for a direct design, §3.1).
+        let timeline_slot = if self.parametric {
+            Some(self.features.len())
+        } else {
+            None
+        };
+        // The class's initial parameters, in the §24.6 source order.
+        let mut param_ids = Vec::new();
+        for role in class.initial_parameter_roles() {
+            let pid = self.params.allocate(role, "0");
+            param_ids.push(pid);
+        }
+        self.features.push(Some(Feature {
+            id,
+            class,
+            name,
+            creation_seq: self.next_creation_seq,
+            timeline_slot,
+            visible: true,
+            suppressed: false,
+            health: crate::feature::FeatureHealthState::HealthyFeatureHealthState,
+            error_or_warning_message: String::new(),
+            entity_token: format!("token-{}", self.next_creation_seq),
+            extent,
+            param_ids,
+            linked: Vec::new(),
+            base_feature: None,
+            occurrence: None,
+            native: true,
+            extrude_flip: false,
+            recompute_pending: false,
+        }));
+        self.next_creation_seq += 1;
+        id
+    }
+
+    /// The features created with `id` in several components (recorded at `add` time by
+    /// the UI operation that created them).
+    pub fn link_features(&mut self, id: FeatureId, linked: Vec<FeatureId>) {
+        if let Some(f) = self.feature_mut(id) {
+            f.linked = linked;
+        }
+    }
+
+    /// The feature with this id, when it is live.
+    #[must_use]
+    pub fn feature(&self, id: FeatureId) -> Option<&Feature> {
+        self.features
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the feature with this id, when it is live.
+    pub fn feature_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
+        self.features
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Whether a feature id is live.
+    #[must_use]
+    pub fn is_live(&self, id: FeatureId) -> bool {
+        self.features
+            .get(id.index() as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    /// The features in **creation order** (the settled enumeration, U-GEN1): the general
+    /// `Features` collection and the typed collections enumerate this way even after a
+    /// timeline reorder (§3.3).
+    pub fn iter_creation_order(&self) -> impl Iterator<Item = &Feature> {
+        self.features.iter().flatten()
+    }
+
+    /// The number of live features.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.features.iter().flatten().count()
+    }
+
+    /// `Features.item(index)` (§3.3 + §1.2): zero-based, unsigned-compared; out of range
+    /// → code 3; a dead slot → code 2. Covers all feature types.
+    pub fn item(&self, index: usize) -> Result<Option<&Feature>, FeatureError> {
+        match self.features.get(index) {
+            None => Err(FeatureError::BadIndex),
+            Some(None) => Err(FeatureError::EmptySlot),
+            Some(Some(f)) => Ok(Some(f)),
+        }
+    }
+
+    /// `Features.itemByName(name)` (§3.3): uses the timeline name; first exact
+    /// case-sensitive match in collection (creation) order; unknown/empty name → `None`
+    /// without error; a dead slot met before a match → code 2 (§1.2).
+    pub fn item_by_name(&self, name: &str) -> Result<Option<&Feature>, FeatureError> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        for slot in &self.features {
+            match slot {
+                None => return Err(FeatureError::EmptySlot),
+                Some(f) if f.name() == name => return Ok(Some(f)),
+                Some(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    // ---------------------------------------------------------------------
+    // name (§3.1)
+    // ---------------------------------------------------------------------
+
+    /// `Feature.name` setter (§3.1, U-NM2):
+    ///
+    /// - an **empty** name fails with code 3 **before any request**;
+    /// - for a direct-design feature (no parametric object) the setter does nothing and
+    ///   returns false **without** recording an error;
+    /// - for a parametric feature the setter builds a rename request (`Ns::RenameRequest`;
+    ///   undo label of the form "rename old to new") and executes it; a failed execution
+    ///   is code 2. No uniqueness check happens in the API layer, but the rename target
+    ///   (`DcFeature::onRename`) replaces an unacceptable name with
+    ///   `IRenameTarget::getUniqueName` — the model applies the same replacement.
+    pub fn rename(&mut self, id: FeatureId, new_name: &str) -> Result<bool, FeatureError> {
+        if new_name.is_empty() {
+            return Err(FeatureError::InvalidArgument("name"));
+        }
+        let Some(f) = self.feature(id) else {
+            return Err(FeatureError::InternalValidation(
+                "rename of a deleted feature",
+            ));
+        };
+        if !f.is_parametric() {
+            // Direct design: nothing, false, no error.
+            return Ok(false);
+        }
+        let old = f.name().to_owned();
+        // The rename-target path: an unacceptable (taken) name becomes the unique name.
+        let mut new = new_name.to_owned();
+        if self.taken_names.contains(&new) {
+            new = crate::feature::unique_name(&new, &self.taken_names);
+        }
+        // Execute the rename request (the model records the undo label; a failed execution
+        // is code 2 — no execution failure is settled, so the model always succeeds).
+        self.undo_log.push(format!("rename {old} to {new}"));
+        self.taken_names.remove(&old);
+        self.taken_names.insert(new.clone());
+        if let Some(f) = self.feature_mut(id) {
+            f.name = new;
+        }
+        Ok(true)
+    }
+
+    /// `Feature.name` getter (§3.1): the parametric name, or the direct feature's own
+    /// name.
+    #[must_use]
+    pub fn name(&self, id: FeatureId) -> Option<&str> {
+        self.feature(id).map(Feature::name)
+    }
+
+    // ---------------------------------------------------------------------
+    // deleteMe / dissolve (§3.1)
+    // ---------------------------------------------------------------------
+
+    /// `Feature.deleteMe()` (§3.1): deletes the feature. Works for both parametric and
+    /// direct features. An already-deleted feature fails (the settled code is not pinned;
+    /// the model reports code 2 — `UNCERTAIN.md`); a failed request fails with code 3
+    /// carrying the request's status text (§24.7 lists deleteMe among the requests that
+    /// pass status text through).
+    ///
+    /// Deleting a feature deletes its parameters **without compacting** the numbering
+    /// (U-GEN4); its extent definitions are left in place and become stale.
+    pub fn delete_me(&mut self, id: FeatureId) -> Result<bool, FeatureError> {
+        let Some(f) = self
+            .features
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+        else {
+            return Err(FeatureError::InternalValidation(
+                "deleteMe of an already-deleted feature",
+            ));
+        };
+        let name = f.name().to_owned();
+        let param_ids = f.param_ids.clone();
+        // The delete request: no request failure is settled, so the model executes it.
+        self.features[id.index() as usize] = None;
+        self.taken_names.remove(&name);
+        for pid in param_ids {
+            self.params.remove(pid); // names stay burned (U-GEN4)
+        }
+        Ok(true)
+    }
+
+    /// `Feature.dissolve()` (§3.1): **direct features only.** Drops the feature record
+    /// and keeps the B-Rep it produced. Returned false on the parametric box extrusion
+    /// (G) — the model returns false for a parametric feature without an error; a failed
+    /// request fails with code 3 (§24.7 lists dissolve among the status-text requests).
+    pub fn dissolve(&mut self, id: FeatureId) -> Result<bool, FeatureError> {
+        let Some(f) = self
+            .features
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+        else {
+            return Err(FeatureError::InternalValidation(
+                "dissolve of a deleted feature",
+            ));
+        };
+        if f.is_parametric() {
+            // False, no error (G: the parametric box extrusion).
+            return Ok(false);
+        }
+        let name = f.name().to_owned();
+        let param_ids = f.param_ids.clone();
+        self.features[id.index() as usize] = None;
+        self.taken_names.remove(&name);
+        for pid in param_ids {
+            self.params.remove(pid);
+        }
+        Ok(true)
+    }
+
+    // ---------------------------------------------------------------------
+    // isSuppressed (§3.1)
+    // ---------------------------------------------------------------------
+
+    /// `Feature.isSuppressed` getter (§3.1): **parametric only**. The settled behaviour
+    /// on a direct design is not pinned (`UNCERTAIN.md`); the model returns the stored
+    /// flag.
+    #[must_use]
+    pub fn is_suppressed(&self, id: FeatureId) -> Option<bool> {
+        self.feature(id).map(Feature::is_suppressed)
+    }
+
+    /// `Feature.isSuppressed` setter (§3.1): parametric only. Suppressing excludes the
+    /// feature from compute; the health state becomes `SuppressedFeatureHealthState` (3).
+    /// A failed request fails with code 3 (§24.7). The rollback gating of suppression is
+    /// not settled (`UNCERTAIN.md`); the model does not gate it.
+    pub fn set_suppressed(&mut self, id: FeatureId, suppressed: bool) -> Result<(), FeatureError> {
+        let Some(f) = self.feature(id) else {
+            return Err(FeatureError::InternalValidation(
+                "suppress of a deleted feature",
+            ));
+        };
+        if !f.is_parametric() {
+            // Parametric only; the direct-design failure mode is not settled.
+            return Err(FeatureError::InternalValidation(
+                "isSuppressed on a direct feature",
+            ));
+        }
+        if let Some(f) = self.feature_mut(id) {
+            f.suppressed = suppressed;
+            if suppressed {
+                f.health = crate::feature::FeatureHealthState::SuppressedFeatureHealthState;
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // Timeline marker and roll-back gate (§1.6)
+    // ---------------------------------------------------------------------
+
+    /// Sets the timeline marker to sit before timeline node `slot` (`None` clears the
+    /// rollback: the marker is at the end).
+    pub fn set_timeline_marker(&mut self, slot: Option<usize>) {
+        self.marker = slot;
+    }
+
+    /// `rollTo` for a feature: moves the marker so the feature is rolled back.
+    pub fn roll_to(&mut self, id: FeatureId) -> Result<(), FeatureError> {
+        let Some(f) = self.feature(id) else {
+            return Err(FeatureError::InternalValidation(
+                "rollTo of a deleted feature",
+            ));
+        };
+        match f.timeline_slot {
+            Some(slot) => {
+                self.marker = Some(slot);
+                Ok(())
+            }
+            None => Err(FeatureError::NotRolledBack),
+        }
+    }
+
+    /// The roll-back state of a feature (§1.6 gate input):
+    ///
+    /// - no timeline object (direct design) → [`RollBackState::Direct`];
+    /// - timeline object, marker before it, not suppressed → [`RollBackState::RolledBack`];
+    /// - timeline object, marker before it, suppressed → [`RollBackState::RolledBackSuppressed`];
+    /// - timeline object, marker elsewhere (or no rollback active) →
+    ///   [`RollBackState::NotRolledBack`].
+    #[must_use]
+    pub fn rollback_state(&self, id: FeatureId) -> RollBackState {
+        let Some(f) = self.feature(id) else {
+            return RollBackState::Direct;
+        };
+        let Some(slot) = f.timeline_slot else {
+            return RollBackState::Direct;
+        };
+        match self.marker {
+            // The marker sits before node `m`: features whose slot is at or after the
+            // marker are rolled back (§3.1: "a RolledBack state means the marker is
+            // before the feature").
+            Some(m) if m <= slot => {
+                if f.is_suppressed() {
+                    RollBackState::RolledBackSuppressed
+                } else {
+                    RollBackState::RolledBack
+                }
+            }
+            _ => RollBackState::NotRolledBack,
+        }
+    }
+
+    /// Reorders the timeline: swaps the timeline slots of two features. Enumeration stays
+    /// in creation order (U-GEN1): only the slots move, never the arena order.
+    pub fn swap_timeline_slots(&mut self, a: FeatureId, b: FeatureId) {
+        let (ia, ib) = (a.index() as usize, b.index() as usize);
+        if ia == ib {
+            return;
+        }
+        let sa = self
+            .features
+            .get(ia)
+            .and_then(Option::as_ref)
+            .map(|f| f.timeline_slot);
+        let sb = self
+            .features
+            .get(ib)
+            .and_then(Option::as_ref)
+            .map(|f| f.timeline_slot);
+        if let (Some(x), Some(y)) = (sa, sb) {
+            if let Some(f) = self.features[ia].as_mut() {
+                f.timeline_slot = y;
+            }
+            if let Some(f) = self.features[ib].as_mut() {
+                f.timeline_slot = x;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Extents and parameters
+    // ---------------------------------------------------------------------
+
+    /// Adds an extent definition to the arena; returns its id.
+    pub fn add_extent(&mut self, def: ExtentDefinition) -> ExtentId {
+        let id = ExtentId(self.extents.len() as u32);
+        self.extents.push(def);
+        id
+    }
+
+    /// The extent definition with this id.
+    #[must_use]
+    pub fn extent(&self, id: ExtentId) -> Option<&ExtentDefinition> {
+        self.extents.get(id.index() as usize)
+    }
+
+    /// Mutably borrows the extent definition with this id.
+    pub fn extent_mut(&mut self, id: ExtentId) -> Option<&mut ExtentDefinition> {
+        self.extents.get_mut(id.index() as usize)
+    }
+
+    /// Attaches an extent definition to a feature (§4.1: modifying an attached definition
+    /// recomputes the feature) and records the reverse reference on the feature.
+    pub fn set_extent_parent(
+        &mut self,
+        extent: ExtentId,
+        feature: FeatureId,
+    ) -> Result<(), FeatureError> {
+        if self.extents.get(extent.index() as usize).is_none() {
+            return Err(FeatureError::InternalValidation("extent not in the arena"));
+        }
+        if !self.is_live(feature) {
+            return Err(FeatureError::InternalValidation("feature not live"));
+        }
+        if let Some(def) = self.extents.get_mut(extent.index() as usize) {
+            def.parent = Some(feature);
+        }
+        if let Some(f) = self.feature_mut(feature) {
+            // The feature's current extent becomes this definition.
+            f.extent = Some(extent);
+        }
+        Ok(())
+    }
+
+    /// The parameter registry (the monotonic `d1, d2, ...` allocator and store).
+    #[must_use]
+    pub const fn params(&self) -> &ParameterRegistry {
+        &self.params
+    }
+
+    /// The parameter with this id.
+    #[must_use]
+    pub fn param(&self, id: ParamId) -> Option<&crate::parameter::ModelParameter> {
+        self.params.get(id)
+    }
+
+    /// Allocates a parameter in this component's registry (on-demand roles: thin-wall
+    /// thicknesses, counterbore/countersink hole parameters, ...).
+    pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {
+        self.params.allocate(role, expression)
+    }
+
+    /// The undo labels of executed requests, in order (§3.1: the rename request's label is
+    /// of the form "rename old to new").
+    #[must_use]
+    pub fn undo_log(&self) -> &[String] {
+        &self.undo_log
+    }
+
+    /// Whether this component has a timeline (a parametric design).
+    #[must_use]
+    pub const fn is_parametric_component(&self) -> bool {
+        self.parametric
+    }
+}
+
+impl Default for Component {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rollback::RollBackState;
+
+    #[test]
+    fn add_gives_the_default_name_with_a_per_class_running_number() {
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        // Extrude1 confirmed (U-NM2); the counter runs per class.
+        assert_eq!(c.name(a).unwrap(), "Extrude1");
+        assert_eq!(c.name(b).unwrap(), "Extrude2");
+        // A different class has its own counter.
+        let h = c.add_feature(FeatureClass::Hole);
+        assert_eq!(c.name(h).unwrap(), "Hole1");
+    }
+
+    #[test]
+    fn add_allocates_initial_parameters_in_source_order() {
+        let mut c = Component::new();
+        let e = c.add_feature(FeatureClass::Extrude);
+        let f = c.feature(e).unwrap();
+        // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle.
+        assert_eq!(f.parameters().len(), 2);
+        assert_eq!(c.param(f.parameters()[0]).unwrap().name(), "d1");
+        assert_eq!(c.param(f.parameters()[0]).unwrap().role(), "AlongDistance");
+        assert_eq!(c.param(f.parameters()[1]).unwrap().name(), "d2");
+        assert_eq!(c.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
+    }
+
+    #[test]
+    fn enumeration_is_creation_order_even_after_a_timeline_reorder() {
+        // U-GEN1 resolved: two extrudes enumerate in creation order even after a timeline
+        // reorder.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        // Reorder the timeline: swap their slots.
+        c.swap_timeline_slots(a, b);
+        let order: Vec<FeatureId> = c.iter_creation_order().map(Feature::id).collect();
+        assert_eq!(order, vec![a, b]); // creation order, not slot order
+        // The slots moved but the arena order did not.
+        assert_eq!(c.feature(a).unwrap().timeline_slot, Some(1));
+        assert_eq!(c.feature(b).unwrap().timeline_slot, Some(0));
+    }
+
+    #[test]
+    fn rename_empty_name_fails_code_3_before_any_request() {
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        let err = c.rename(f, "").unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        assert!(c.undo_log().is_empty()); // no request was built
+    }
+
+    #[test]
+    fn rename_on_a_direct_feature_returns_false_without_error() {
+        let mut c = Component::new_direct();
+        let f = c.add_feature(FeatureClass::Extrude);
+        assert!(!c.feature(f).unwrap().is_parametric());
+        assert!(!c.rename(f, "NewName").unwrap());
+        assert!(c.undo_log().is_empty());
+        assert_eq!(c.name(f).unwrap(), "Extrude1"); // unchanged
+    }
+
+    #[test]
+    fn rename_on_a_parametric_feature_builds_the_request() {
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        assert!(c.rename(f, "MyExtrude").unwrap());
+        assert_eq!(c.name(f).unwrap(), "MyExtrude");
+        // The undo label is of the form "rename old to new".
+        assert_eq!(c.undo_log().len(), 1);
+        assert_eq!(c.undo_log()[0], "rename Extrude1 to MyExtrude");
+    }
+
+    #[test]
+    fn rename_to_a_taken_name_gets_the_unique_suffix() {
+        // DcFeature::onRename replaces an unacceptable name with getUniqueName.
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        // "Extrude2" is taken by b; a gets the unique name.
+        assert!(c.rename(a, "Extrude2").unwrap());
+        let new = c.name(a).unwrap().to_owned();
+        assert!(new.starts_with("Extrude2"));
+        assert_ne!(new, "Extrude2");
+        assert_ne!(new, c.name(b).unwrap());
+    }
+
+    #[test]
+    fn delete_me_removes_parameters_without_compacting() {
+        let mut c = Component::new();
+        let e1 = c.add_feature(FeatureClass::Extrude);
+        let _e2 = c.add_feature(FeatureClass::Extrude); // allocates d3/d4
+        // U-GEN4: deleting the first extrusion preserves the later parameters' names.
+        assert!(c.delete_me(e1).unwrap());
+        assert_eq!(c.param(ParamId(2)).unwrap().name(), "d3");
+        assert_eq!(c.param(ParamId(3)).unwrap().name(), "d4");
+        // Already deleted: fails.
+        assert!(c.delete_me(e1).is_err());
+    }
+
+    #[test]
+    fn dissolve_is_direct_only() {
+        // G: returned false on the parametric box extrusion.
+        let mut c = Component::new();
+        let p = c.add_feature(FeatureClass::Extrude);
+        assert!(!c.dissolve(p).unwrap());
+        assert!(c.is_live(p)); // the record stays
+        // Direct: the record drops.
+        let mut d = Component::new_direct();
+        let f = d.add_feature(FeatureClass::Extrude);
+        assert!(d.dissolve(f).unwrap());
+        assert!(!d.is_live(f));
+    }
+
+    #[test]
+    fn suppressing_sets_the_suppressed_health_state() {
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        c.set_suppressed(f, true).unwrap();
+        assert!(c.is_suppressed(f).unwrap());
+        assert_eq!(
+            c.feature(f).unwrap().health_state(),
+            crate::feature::FeatureHealthState::SuppressedFeatureHealthState
+        );
+    }
+
+    #[test]
+    fn rollback_gate_states() {
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        let b = c.add_feature(FeatureClass::Extrude);
+        // No rollback active: not rolled back.
+        assert_eq!(c.rollback_state(a), RollBackState::NotRolledBack);
+        // Roll to b: the marker sits before b, so b (and anything after) is rolled back.
+        c.roll_to(b).unwrap();
+        assert_eq!(c.rollback_state(b), RollBackState::RolledBack);
+        assert_eq!(c.rollback_state(a), RollBackState::NotRolledBack);
+        // Suppressed + rolled back: the suppressed variant.
+        c.set_suppressed(b, true).unwrap();
+        assert_eq!(c.rollback_state(b), RollBackState::RolledBackSuppressed);
+        // A direct feature: Direct.
+        let mut d = Component::new_direct();
+        let f = d.add_feature(FeatureClass::Extrude);
+        assert_eq!(d.rollback_state(f), RollBackState::Direct);
+    }
+
+    #[test]
+    fn timeline_object_is_null_for_direct_features() {
+        let mut d = Component::new_direct();
+        let f = d.add_feature(FeatureClass::Extrude);
+        // §3.1: G returned null for the direct box extrusion and isParametric was false.
+        assert_eq!(d.feature(f).unwrap().timeline_object(), None);
+        assert!(!d.feature(f).unwrap().is_parametric());
+    }
+
+    #[test]
+    fn features_collection_lookup_errors() {
+        let mut c = Component::new();
+        let a = c.add_feature(FeatureClass::Extrude);
+        // itemByName uses the timeline name; exact case-sensitive.
+        assert!(c.item_by_name("Extrude1").unwrap().is_some());
+        assert!(c.item_by_name("extrude1").unwrap().is_none()); // case-sensitive
+        assert!(c.item_by_name("NoSuch").unwrap().is_none()); // unknown: no error
+        assert!(c.item_by_name("").unwrap().is_none()); // empty: no error
+        // Out of range: code 3.
+        assert_eq!(c.item(99).unwrap_err(), FeatureError::BadIndex);
+        // A dead slot met by itemByName: code 2.
+        c.delete_me(a).unwrap();
+        assert_eq!(
+            c.item_by_name("anything").unwrap_err(),
+            FeatureError::EmptySlot
+        );
+        assert_eq!(c.item(0).unwrap_err(), FeatureError::EmptySlot);
+    }
+
+    #[test]
+    fn extent_arena_and_attachment() {
+        use crate::extent::ExtentDefinition;
+        let mut c = Component::new();
+        let f = c.add_feature(FeatureClass::Extrude);
+        let e = c.add_extent(ExtentDefinition::create_through_all());
+        assert_eq!(c.extent(e).unwrap().parent_feature(), None); // standalone
+        c.set_extent_parent(e, f).unwrap();
+        assert_eq!(c.extent(e).unwrap().parent_feature(), Some(f));
+        assert_eq!(c.feature(f).unwrap().extent, Some(e));
+    }
+}

@@ -1,0 +1,637 @@
+//! The feature base model (§3.1), the `FeatureList` (§3.2), the `classType` strings
+//! (§1.10, settled U-GEN6), the default-name table (§23.3) and the timeline-marker model
+//! for `add` (features created at the timeline marker; enumeration is in **creation** order,
+//! settled U-GEN1).
+//!
+//! A [`Feature`] here is the base-class data shared by every feature class: the concrete
+//! classes (ExtrudeFeature, HoleFeature, ...) add their own members in later dispatches;
+//! the base members modelled here are the ones §3.1 settles.
+
+use std::fmt;
+
+use crate::extent::ExtentId;
+use crate::parameter::ParamId;
+
+/// A feature, addressed by this id. Ids are allocated in creation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FeatureId(pub(crate) u32);
+
+impl FeatureId {
+    /// The raw allocation index.
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// Every feature class the foundation models (§3, §23.3, m-z §8/§13/§15). `class_type` is
+/// the settled `adsk::fusion::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
+/// no exceptions or aliases).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FeatureClass {
+    Extrude,
+    Hole,
+    Fillet,
+    Chamfer,
+    CircularPattern,
+    Combine,
+    Draft,
+    Emboss,
+    Extend,
+    Loft,
+    BoundaryFill,
+    BaseFeature,
+    Form,
+    CopyPasteBodies,
+    CutPasteBodies,
+    DeleteFace,
+    Box,
+    Cylinder,
+    Coil,
+    Thread,
+    Revolve,
+    Custom,
+    Derive,
+}
+
+impl FeatureClass {
+    /// A dense index for per-class counters (the component keeps one running-number
+    /// counter per class for the default names).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Extrude => 0,
+            Self::Hole => 1,
+            Self::Fillet => 2,
+            Self::Chamfer => 3,
+            Self::CircularPattern => 4,
+            Self::Combine => 5,
+            Self::Draft => 6,
+            Self::Emboss => 7,
+            Self::Extend => 8,
+            Self::Loft => 9,
+            Self::BoundaryFill => 10,
+            Self::BaseFeature => 11,
+            Self::Form => 12,
+            Self::CopyPasteBodies => 13,
+            Self::CutPasteBodies => 14,
+            Self::DeleteFace => 15,
+            Self::Box => 16,
+            Self::Cylinder => 17,
+            Self::Coil => 18,
+            Self::Thread => 19,
+            Self::Revolve => 20,
+            Self::Custom => 21,
+            Self::Derive => 22,
+        }
+    }
+
+    /// The number of classes (the size of the per-class counter array).
+    pub const COUNT: usize = 23;
+
+    /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
+    /// (§1.10, U-GEN6 resolved).
+    #[must_use]
+    pub const fn class_type(self) -> &'static str {
+        match self {
+            Self::Extrude => "adsk::fusion::ExtrudeFeature",
+            Self::Hole => "adsk::fusion::HoleFeature",
+            Self::Fillet => "adsk::fusion::FilletFeature",
+            Self::Chamfer => "adsk::fusion::ChamferFeature",
+            Self::CircularPattern => "adsk::fusion::CircularPatternFeature",
+            Self::Combine => "adsk::fusion::CombineFeature",
+            Self::Draft => "adsk::fusion::DraftFeature",
+            Self::Emboss => "adsk::fusion::EmbossFeature",
+            Self::Extend => "adsk::fusion::ExtendFeature",
+            Self::Loft => "adsk::fusion::LoftFeature",
+            Self::BoundaryFill => "adsk::fusion::BoundaryFillFeature",
+            Self::BaseFeature => "adsk::fusion::BaseFeature",
+            Self::Form => "adsk::fusion::FormFeature",
+            Self::CopyPasteBodies => "adsk::fusion::CopyPasteBody",
+            Self::CutPasteBodies => "adsk::fusion::CutPasteBody",
+            Self::DeleteFace => "adsk::fusion::DeleteFaceFeature",
+            Self::Box => "adsk::fusion::BoxFeature",
+            Self::Cylinder => "adsk::fusion::CylinderFeature",
+            Self::Coil => "adsk::fusion::CoilFeature",
+            Self::Thread => "adsk::fusion::ThreadFeature",
+            Self::Revolve => "adsk::fusion::RevolveFeature",
+            Self::Custom => "adsk::fusion::CustomFeature",
+            Self::Derive => "adsk::fusion::DeriveFeature",
+        }
+    }
+
+    /// Whether the class has `nativeObject` and `createForAssemblyContext` (§1.3: the list
+    /// of proxyable classes is exactly the one stated there; Box, Cylinder, Coil,
+    /// CopyPasteBody, CutPasteBody and FormFeature have no such members, and Thread and
+    /// Revolve are not in the stated list).
+    #[must_use]
+    pub const fn is_proxyable(self) -> bool {
+        matches!(
+            self,
+            Self::BaseFeature
+                | Self::BoundaryFill
+                | Self::Chamfer
+                | Self::CircularPattern
+                | Self::Combine
+                | Self::Custom
+                | Self::DeleteFace
+                | Self::Derive
+                | Self::Draft
+                | Self::Emboss
+                | Self::Extend
+                | Self::Extrude
+                | Self::Fillet
+                | Self::Hole
+                | Self::Loft
+        )
+    }
+
+    /// The resource key §23.3 says the `make` routine of this class reads for the default
+    /// timeline name (U-NM1 resolved: the `FeatureXxx`-style key, not `XxxFeatureName`,
+    /// except boundary fill which reads `SculptFeatureName`).
+    #[must_use]
+    pub const fn default_name_key(self) -> &'static str {
+        match self {
+            Self::Extrude => "FeatureExtrude",
+            Self::Hole => "FeatureHole",
+            Self::Fillet => "FeatureFillet",
+            Self::Chamfer => "FeatureChamfer",
+            Self::CircularPattern => "FeatureCircularPattern",
+            Self::Combine => "FeatureCombine",
+            Self::Draft => "FeatureDraft",
+            Self::Emboss => "FeatureModEmboss",
+            Self::Extend => "FeatureSurfaceExtend",
+            Self::Loft => "FeatureLoft",
+            Self::BoundaryFill => "SculptFeatureName",
+            Self::BaseFeature => "BaseFeature",
+            Self::Form => "FeatureForm",
+            Self::CopyPasteBodies => "FeatureCopyPasteBodies",
+            Self::CutPasteBodies => "FeatureCutPasteBodies",
+            Self::DeleteFace => "FeatureDeleteFace",
+            Self::Box => "FeatureBoxPrimitive",
+            Self::Cylinder => "FeatureCylinderPrimitive",
+            Self::Coil => "FeatureCoilPrimitive",
+            Self::Thread => "FeatureThread",
+            // The remaining classes take their name from the add-in or the source design:
+            Self::Custom => "CustomFeatureDefinition.defaultName",
+            Self::Derive => "ExternalDeriveFeatureName_Short",
+            // Revolve's key is not in the §23.3 table (capture item, `UNCERTAIN.md`).
+            Self::Revolve => "FeatureRevolve",
+        }
+    }
+
+    /// The provisional display string the Rust string table yields for this key. The
+    /// original appends a running number (`Extrude1`, ...); the only confirmed value is
+    /// `Extrude1` (U-NM2). The rest are provisional — the harness compares against the
+    /// original's localized value per key at run time (`UNCERTAIN.md`).
+    #[must_use]
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            Self::Extrude => "Extrude",
+            Self::Hole => "Hole",
+            Self::Fillet => "Fillet",
+            Self::Chamfer => "Chamfer",
+            Self::CircularPattern => "Circular Pattern",
+            Self::Combine => "Combine",
+            Self::Draft => "Draft",
+            Self::Emboss => "Emboss",
+            Self::Extend => "Extend",
+            Self::Loft => "Loft",
+            Self::BoundaryFill => "Sculpt",
+            Self::BaseFeature => "Base Feature",
+            Self::Form => "Form",
+            Self::CopyPasteBodies => "Paste Bodies",
+            Self::CutPasteBodies => "Cut Bodies",
+            Self::DeleteFace => "Delete Face",
+            Self::Box => "Box",
+            Self::Cylinder => "Cylinder",
+            Self::Coil => "Coil",
+            Self::Thread => "Thread",
+            Self::Revolve => "Revolve",
+            Self::Custom => "Custom Feature",
+            Self::Derive => "Derive",
+        }
+    }
+
+    /// The parameter roles this class creates at `add`, in the fixed source order the
+    /// `Dc*::make` routines use (§24.6) — the order `d1`, `d2`, ... are allocated in.
+    /// Which roles exist depends on the feature's options; the base (non-variant) lists
+    /// are the ones the settled fixtures confirm. Conditional roles (thin-wall thicknesses,
+    /// counterbore/countersink/plane-and-offsets hole parameters) are allocated on demand
+    /// through the parameter registry.
+    #[must_use]
+    pub const fn initial_parameter_roles(self) -> &'static [&'static str] {
+        match self {
+            // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle (U-EX2 confirms).
+            Self::Extrude => &["AlongDistance", "TaperAngle"],
+            // U-GEN4: HoleDepth, HoleDiameter, TipAngle.
+            Self::Hole => &["HoleDepth", "HoleDiameter", "TipAngle"],
+            // §21.1 DcBoxPrimitive::make: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
+            // OffsetDistanceY in that order.
+            Self::Box => &[
+                "DistanceX",
+                "DistanceY",
+                "DistanceZ",
+                "OffsetDistanceX",
+                "OffsetDistanceY",
+            ],
+            // §21.1 DcCylinderPrimitive::make: Height, Diameter.
+            Self::Cylinder => &["Height", "Diameter"],
+            _ => &[],
+        }
+    }
+}
+
+impl fmt::Display for FeatureClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.class_type())
+    }
+}
+
+/// `Feature.healthState` (§2 FeatureHealthStates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum FeatureHealthState {
+    HealthyFeatureHealthState = 0,
+    WarningFeatureHealthState = 1,
+    ErrorFeatureHealthState = 2,
+    SuppressedFeatureHealthState = 3,
+    RolledBackFeatureHealthState = 4,
+    UnknownFeatureHealthState = 5,
+}
+
+impl FeatureHealthState {
+    /// The numeric value the API reports.
+    #[must_use]
+    pub const fn api_value(self) -> i32 {
+        self as i32
+    }
+
+    /// Whether this health state carries a message: `errorOrWarningMessage` returns the
+    /// message text only for Warning and Error (§3.1).
+    #[must_use]
+    pub const fn carries_message(self) -> bool {
+        matches!(
+            self,
+            Self::WarningFeatureHealthState | Self::ErrorFeatureHealthState
+        )
+    }
+}
+
+/// The base of every feature class (§3.1). Concrete classes add their own members; the
+/// members here are the settled base ones.
+#[derive(Clone, Debug)]
+pub struct Feature {
+    pub(crate) id: FeatureId,
+    pub(crate) class: FeatureClass,
+    pub(crate) name: String,
+    /// Creation sequence number: collections enumerate in creation order even after a
+    /// timeline reorder (U-GEN1 resolved).
+    pub(crate) creation_seq: u64,
+    /// Position in the component's timeline node list; `None` for a direct-design feature
+    /// (no timeline object).
+    pub(crate) timeline_slot: Option<usize>,
+    pub(crate) visible: bool,
+    pub(crate) suppressed: bool,
+    pub(crate) health: FeatureHealthState,
+    pub(crate) error_or_warning_message: String,
+    pub(crate) entity_token: String,
+    /// The feature's current extent definition, for the classes that carry one.
+    pub(crate) extent: Option<ExtentId>,
+    /// Parameters this feature owns, in allocation order.
+    pub(crate) param_ids: Vec<ParamId>,
+    /// The features created in several components by one UI operation (`linkedFeatures`).
+    pub(crate) linked: Vec<FeatureId>,
+    pub(crate) base_feature: Option<FeatureId>,
+    /// The proxy's occurrence (`assemblyContext`), `None` for a native object.
+    pub(crate) occurrence: Option<crate::assembly::OccurrenceId>,
+    /// Whether this object is native (a proxy created by `createForAssemblyContext` is not).
+    pub(crate) native: bool,
+    /// The extrude's stored flip flag the attached `ThroughAllExtentDefinition` getters
+    /// invert (m-z §15); extrude state, kept here so the extent member can be modelled.
+    pub(crate) extrude_flip: bool,
+    /// Set when an attached extent definition is modified: the owning feature recomputes
+    /// (§4.1 "Modifying a definition that is attached to a feature recomputes that
+    /// feature"). The compute layer clears it.
+    pub(crate) recompute_pending: bool,
+}
+
+impl Feature {
+    /// This feature's id.
+    #[must_use]
+    pub const fn id(&self) -> FeatureId {
+        self.id
+    }
+
+    /// The feature class; `class_type` gives the settled `adsk::fusion::<Class>` string.
+    #[must_use]
+    pub const fn class(&self) -> FeatureClass {
+        self.class
+    }
+
+    /// The `classType()` string of this feature's class.
+    #[must_use]
+    pub fn class_type(&self) -> &'static str {
+        self.class.class_type()
+    }
+
+    /// The browser name (direct) or timeline name (parametric) (§3.1).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the feature lives in a timeline (`isParametric`, §3.1).
+    #[must_use]
+    pub const fn is_parametric(&self) -> bool {
+        self.timeline_slot.is_some()
+    }
+
+    /// The suppression state (`isSuppressed`, valid for parametric features only).
+    #[must_use]
+    pub const fn is_suppressed(&self) -> bool {
+        self.suppressed
+    }
+
+    /// The compute health state.
+    #[must_use]
+    pub const fn health_state(&self) -> FeatureHealthState {
+        self.health
+    }
+
+    /// The message text when health is Warning or Error; otherwise the empty string.
+    #[must_use]
+    pub fn error_or_warning_message(&self) -> &str {
+        if self.health.carries_message() {
+            &self.error_or_warning_message
+        } else {
+            ""
+        }
+    }
+
+    /// A token for `Design.findEntityByToken`. The token string for one entity can change
+    /// over time: never compare tokens; resolve both and compare the entities (§3.1).
+    #[must_use]
+    pub fn entity_token(&self) -> &str {
+        &self.entity_token
+    }
+
+    /// The owning base feature, or `None`.
+    #[must_use]
+    pub const fn base_feature(&self) -> Option<FeatureId> {
+        self.base_feature
+    }
+
+    /// The features created with this one in several components (`linkedFeatures`).
+    #[must_use]
+    pub fn linked_features(&self) -> &[FeatureId] {
+        &self.linked
+    }
+
+    /// The proxy's occurrence (`assemblyContext`): `None` for a native object.
+    #[must_use]
+    pub const fn assembly_context(&self) -> Option<crate::assembly::OccurrenceId> {
+        self.occurrence
+    }
+
+    /// Whether this object is native (a proxy is not).
+    #[must_use]
+    pub const fn is_native(&self) -> bool {
+        self.native
+    }
+
+    /// The visibility state.
+    #[must_use]
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
+
+    /// The creation sequence number (collections enumerate in creation order, U-GEN1).
+    #[must_use]
+    pub const fn creation_seq(&self) -> u64 {
+        self.creation_seq
+    }
+
+    /// The extrude flip flag (the Extrude family reads and writes it; the attached
+    /// ThroughAll/ToEntity extent members read it through the owner).
+    #[must_use]
+    pub const fn extrude_flip(&self) -> bool {
+        self.extrude_flip
+    }
+
+    /// Sets the extrude flip flag.
+    pub const fn set_extrude_flip(&mut self, flip: bool) {
+        self.extrude_flip = flip;
+    }
+
+    /// The parameters this feature owns, in allocation order.
+    #[must_use]
+    pub fn parameters(&self) -> &[ParamId] {
+        &self.param_ids
+    }
+
+    /// Whether a modification of an attached extent definition is pending recompute.
+    #[must_use]
+    pub const fn recompute_pending(&self) -> bool {
+        self.recompute_pending
+    }
+}
+
+impl fmt::Display for Feature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.name, self.class)
+    }
+}
+
+/// `FeatureList` (§3.2): a read-only list with `item(index) -> Feature` (null when out of
+/// range), `count`, and iteration. It is the type of `Feature.linkedFeatures` — the
+/// features created in several components by one UI operation (for example, one extrude
+/// cutting through occurrences of different components). Its `item` doc comment names the
+/// wrong element type (a folder), which is a copy-paste slip.
+#[derive(Debug, Clone)]
+pub struct FeatureList<'a> {
+    ids: &'a [FeatureId],
+}
+
+impl<'a> FeatureList<'a> {
+    /// A read-only list over `ids`.
+    #[must_use]
+    pub const fn new(ids: &'a [FeatureId]) -> Self {
+        Self { ids }
+    }
+
+    /// `item(index)`: the feature at this index, or `None` (null) when out of range.
+    #[must_use]
+    pub fn item(&self, index: usize) -> Option<FeatureId> {
+        self.ids.get(index).copied()
+    }
+
+    /// `count`.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Iteration over the listed features, in list order.
+    pub fn iter(&self) -> std::slice::Iter<'a, FeatureId> {
+        self.ids.iter()
+    }
+}
+
+impl Feature {
+    /// `linkedFeatures` (§3.1): the read-only [`FeatureList`] of features created with
+    /// this one in several components.
+    #[must_use]
+    pub fn linked_feature_list(&self) -> FeatureList<'_> {
+        FeatureList::new(&self.linked)
+    }
+
+    /// `timelineObject` (§3.1): the feature's timeline node, used for `rollTo`. `None`
+    /// for a direct-design feature (G returned null for the direct box extrusion and
+    /// `isParametric` was false). The settled model addresses the node by its timeline
+    /// slot.
+    #[must_use]
+    pub const fn timeline_object(&self) -> Option<usize> {
+        self.timeline_slot
+    }
+}
+
+/// The unique-name helper `IRenameTarget::getUniqueName` reaches (§3.1, U-NM2): try the
+/// name followed by a space and a parenthesised counter starting at 1, for counters 1 to
+/// 8,192; a name of 1,020 UTF-16 code units or more only raises an internal bug alert and
+/// is not rejected; when formatting fails or all 8,192 counters are taken it falls back to
+/// a name built from a random UUID. The counter path is what the wine fixture confirmed
+/// (the first duplicate gets the suffix ` (1)`); the UUID fallback is modelled with an
+/// opaque suffix (capture item, `UNCERTAIN.md`).
+#[must_use]
+pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> String {
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    for counter in 1..=8_192u32 {
+        let candidate = format!("{base} ({counter})");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    // The 8,192-counter fallback: the original builds a name from a random UUID.
+    format!("{base} ({}uuid)", taken.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn class_type_strings_are_always_adsk_fusion_class() {
+        assert_eq!(
+            FeatureClass::Extrude.class_type(),
+            "adsk::fusion::ExtrudeFeature"
+        );
+        assert_eq!(FeatureClass::Hole.class_type(), "adsk::fusion::HoleFeature");
+        assert_eq!(FeatureClass::Box.class_type(), "adsk::fusion::BoxFeature");
+        assert_eq!(
+            FeatureClass::CopyPasteBodies.class_type(),
+            "adsk::fusion::CopyPasteBody"
+        );
+        assert_eq!(
+            FeatureClass::BaseFeature.class_type(),
+            "adsk::fusion::BaseFeature"
+        );
+    }
+
+    #[test]
+    fn proxyable_classes_are_exactly_the_stated_list() {
+        // §1.3: the classes with nativeObject/createForAssemblyContext.
+        for class in [
+            FeatureClass::BaseFeature,
+            FeatureClass::BoundaryFill,
+            FeatureClass::Chamfer,
+            FeatureClass::CircularPattern,
+            FeatureClass::Combine,
+            FeatureClass::Custom,
+            FeatureClass::DeleteFace,
+            FeatureClass::Derive,
+            FeatureClass::Draft,
+            FeatureClass::Emboss,
+            FeatureClass::Extend,
+            FeatureClass::Extrude,
+            FeatureClass::Fillet,
+            FeatureClass::Hole,
+            FeatureClass::Loft,
+        ] {
+            assert!(class.is_proxyable(), "{} should be proxyable", class);
+        }
+        // Not proxyable: no such members.
+        for class in [
+            FeatureClass::Box,
+            FeatureClass::Cylinder,
+            FeatureClass::Coil,
+            FeatureClass::CopyPasteBodies,
+            FeatureClass::CutPasteBodies,
+            FeatureClass::Form,
+        ] {
+            assert!(!class.is_proxyable(), "{} should not be proxyable", class);
+        }
+        // Thread and Revolve are not in the §1.3 list.
+        assert!(!FeatureClass::Thread.is_proxyable());
+        assert!(!FeatureClass::Revolve.is_proxyable());
+    }
+
+    #[test]
+    fn default_name_keys_follow_u_nm1() {
+        assert_eq!(FeatureClass::Extrude.default_name_key(), "FeatureExtrude");
+        assert_eq!(FeatureClass::Hole.default_name_key(), "FeatureHole");
+        assert_eq!(FeatureClass::Fillet.default_name_key(), "FeatureFillet");
+        assert_eq!(FeatureClass::Emboss.default_name_key(), "FeatureModEmboss");
+        assert_eq!(
+            FeatureClass::Extend.default_name_key(),
+            "FeatureSurfaceExtend"
+        );
+        assert_eq!(
+            FeatureClass::DeleteFace.default_name_key(),
+            "FeatureDeleteFace"
+        );
+        assert_eq!(
+            FeatureClass::Coil.default_name_key(),
+            "FeatureCoilPrimitive"
+        );
+        assert_eq!(FeatureClass::BaseFeature.default_name_key(), "BaseFeature");
+        assert_eq!(
+            FeatureClass::CircularPattern.default_name_key(),
+            "FeatureCircularPattern"
+        );
+        assert_eq!(
+            FeatureClass::CopyPasteBodies.default_name_key(),
+            "FeatureCopyPasteBodies"
+        );
+        // Boundary fill is the only XxxFeatureName key used this way.
+        assert_eq!(
+            FeatureClass::BoundaryFill.default_name_key(),
+            "SculptFeatureName"
+        );
+    }
+
+    #[test]
+    fn unique_name_suffixes_from_one() {
+        let mut taken = HashSet::new();
+        assert_eq!(unique_name("Extrude1", &taken), "Extrude1");
+        taken.insert("Extrude1".to_owned());
+        // The first duplicate gets the suffix " (1)" (U-NM2 wine fixture).
+        assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (1)");
+        taken.insert("Extrude1 (1)".to_owned());
+        assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (2)");
+    }
+
+    #[test]
+    fn error_message_only_for_warning_and_error_health() {
+        assert!(FeatureHealthState::WarningFeatureHealthState.carries_message());
+        assert!(FeatureHealthState::ErrorFeatureHealthState.carries_message());
+        assert!(!FeatureHealthState::HealthyFeatureHealthState.carries_message());
+        assert!(!FeatureHealthState::SuppressedFeatureHealthState.carries_message());
+        assert!(!FeatureHealthState::RolledBackFeatureHealthState.carries_message());
+        assert!(!FeatureHealthState::UnknownFeatureHealthState.carries_message());
+    }
+}

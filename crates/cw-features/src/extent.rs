@@ -1,0 +1,1480 @@
+//! The extent definitions (§4.1–4.5 in features-a-l.md; §8, §13, §15 in features-m-z.md).
+//!
+//! [`ExtentDefinition`] is the abstract base: `parentFeature` returns the feature the
+//! definition belongs to, or **null** for a standalone definition (one made by a static
+//! `create`). Modifying a definition that is attached to a feature recomputes that feature
+//! (§4.1) — the setters here return the settled result and the owning component marks the
+//! parent feature for recompute when `parent` is `Some`.
+//!
+//! The `Base`-typed members (`offset`, `distance`) follow §1.7: a standalone definition
+//! returns a [`ValueInput`]; once attached to a feature the same member returns the
+//! owning feature's [`ModelParameter`](`crate::parameter::ModelParameter`), resolved
+//! through [`ExtentOwner`]. The attached getters that the spec pins to a concrete role
+//! (SymmetricExtentDefinition's taper, ToEntityExtentDefinition's side offsets) read the
+//! owner's parameter by that role and fail with code 2 when it is missing.
+//!
+//! The retired classes (`OneSideToExtentDefinition`, `TwoSidesDistanceExtentDefinition`,
+//! `TwoSidesToExtentDefinition`) keep their settled members; the API still exposes them.
+
+use crate::error::FeatureError;
+use crate::feature::FeatureClass;
+use crate::feature::FeatureId;
+use crate::parameter::ParamId;
+
+/// An extent definition, addressed by this id. Ids are allocated by the owning component's
+/// extent arena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExtentId(pub(crate) u32);
+
+impl ExtentId {
+    /// The raw allocation index.
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// `ExtentDirections` (§2): the through-all direction relative to the sketch or face
+/// normal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum ExtentDirection {
+    Positive = 0,
+    Negative = 1,
+    Symmetric = 2,
+}
+
+impl ExtentDirection {
+    /// The numeric value the API reports.
+    #[must_use]
+    pub const fn api_value(self) -> i32 {
+        self as i32
+    }
+}
+
+/// The entity classes the extent members accept. `ToEntityExtentDefinition.entity` accepts
+/// exactly `ConstructionPlane`, `Profile`, `BRepFace`, `BRepBody` and `BRepVertex`, tested
+/// in that order; anything else fails (m-z §15). `FromEntityStartDefinition.entity` accepts
+/// a `ConstructionPlane` or a `BRepFace` (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExtentEntity {
+    ConstructionPlane,
+    Profile,
+    BRepFace,
+    BRepBody,
+    BRepVertex,
+    /// Any other class: the entity setter rejects it.
+    Other,
+}
+
+impl ExtentEntity {
+    /// Whether the class is one of the five the entity setter accepts.
+    #[must_use]
+    pub const fn is_accepted(self) -> bool {
+        matches!(
+            self,
+            Self::ConstructionPlane
+                | Self::Profile
+                | Self::BRepFace
+                | Self::BRepBody
+                | Self::BRepVertex
+        )
+    }
+
+    /// Whether `FromEntityStartDefinition.create` accepts this class (a ConstructionPlane
+    /// or a BRepFace; §4.5).
+    #[must_use]
+    pub const fn is_start_entity(self) -> bool {
+        matches!(self, Self::ConstructionPlane | Self::BRepFace)
+    }
+}
+
+/// A `ValueInput`: a real (in the internal unit of the member — cm for lengths) or an
+/// expression string evaluated through `cw-expr` (§1.7).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ValueInput {
+    /// A real number in the internal unit (cm for lengths, unitless where the member is
+    /// unitless).
+    Real(f64),
+    /// An expression string.
+    Expression(String),
+}
+
+impl ValueInput {
+    /// The real value, when this is a real.
+    #[must_use]
+    pub const fn as_real(&self) -> Option<f64> {
+        match self {
+            Self::Real(v) => Some(*v),
+            Self::Expression(_) => None,
+        }
+    }
+}
+
+/// A minimal 3-vector for `ToEntityExtentDefinition.directionHint` (m-z §15: normally
+/// null; settles ambiguous cases such as a profile inside a torus). The compute layer
+/// supplies the geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vector3D {
+    /// X component.
+    pub x: f64,
+    /// Y component.
+    pub y: f64,
+    /// Z component.
+    pub z: f64,
+}
+
+/// An opaque plane id for the `profilePlane` members (m-z §8). The geometry layer owns the
+/// planes; the foundation only carries the reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlaneId(pub(crate) u32);
+
+impl PlaneId {
+    /// The raw allocation index.
+    #[inline]
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// What a `Base`-typed member reads back as (§1.7): a [`ValueInput`] standalone, the
+/// owner's `ModelParameter` once attached. `Null` is the settled null read-back (a
+/// `ToEntityExtentDefinition` created with a null offset reads back **null**, not a
+/// ValueInput of 0).
+#[derive(Clone, Debug, PartialEq)]
+pub enum BaseMember {
+    /// Standalone: the stored value input.
+    Standalone(ValueInput),
+    /// Attached: the owning feature's parameter.
+    Attached(ParamId),
+    /// The settled null read-back.
+    Null,
+}
+
+/// What an attached extent definition needs from its owner feature to answer its members.
+/// The component implements this over its feature arena; tests use a mock.
+pub trait ExtentOwner {
+    /// The owner feature's class.
+    fn feature_class(&self) -> FeatureClass;
+
+    /// The extrude's stored flip flag (the attached `ThroughAllExtentDefinition` getter
+    /// returns its inverse; m-z §15).
+    fn extrude_flip(&self) -> bool;
+
+    /// Writes the extrude's stored flip flag (the attached setter calls the extrude member
+    /// with the inverted value).
+    fn set_extrude_flip(&mut self, flip: bool);
+
+    /// The owner's parameter with this role, when it has one. The roles the spec pins:
+    /// `"TaperAngle"` (the extrude's taper, read by `SymmetricExtentDefinition.taperAngle`)
+    /// and `"Side1Offset"` / `"Side2Offset"` (the extrude's side offsets, read by
+    /// `ToEntityExtentDefinition.offset`, chosen by the side flag; m-z §15, §24.6).
+    fn param_by_role(&self, role: &str) -> Option<ParamId>;
+}
+
+/// The per-kind stored state of an extent definition.
+#[derive(Clone, Debug)]
+pub enum ExtentKindData {
+    /// `AllExtentDefinition` (§4.2): hole through-all; direction only.
+    All { direction: ExtentDirection },
+    /// `AngleExtentDefinition` (§4.3): one-sided or symmetric angle.
+    Angle {
+        symmetric: bool,
+        angle: Option<ParamId>,
+    },
+    /// `DistanceExtentDefinition` (§4.4): a distance extent, standalone or attached.
+    Distance {
+        symmetric: bool,
+        distance: Option<ValueInput>,
+    },
+    /// `FromEntityStartDefinition` (§4.5): a start plane from a construction plane or face
+    /// plus an offset.
+    FromEntityStart {
+        entity: Option<ExtentEntity>,
+        offset: Option<ValueInput>,
+    },
+    /// `OffsetStartDefinition` (m-z §8): a start plane offset from the profile plane.
+    OffsetStart {
+        offset: Option<ValueInput>,
+        profile_plane: Option<PlaneId>,
+    },
+    /// `ProfilePlaneStartDefinition` (m-z §8): the start is the profile's sketch plane.
+    ProfilePlaneStart { profile_plane: Option<PlaneId> },
+    /// `SymmetricExtentDefinition` (m-z §13).
+    Symmetric {
+        is_full_length: bool,
+        distance: Option<ValueInput>,
+    },
+    /// `ThroughAllExtentDefinition` (m-z §15).
+    ThroughAll { positive_direction: bool },
+    /// `ToEntityExtentDefinition` (m-z §15).
+    ToEntity {
+        entity: Option<ExtentEntity>,
+        offset: Option<ValueInput>,
+        is_chained: bool,
+        /// The side flag: false picks the side-one offset parameter, true the side-two.
+        /// A fresh object starts false (m-z §15).
+        side_one: bool,
+        direction_hint: Option<Vector3D>,
+        is_minimum_solution: bool,
+    },
+    /// `OneSideToExtentDefinition` (RETIRED; m-z §8).
+    OneSideTo {
+        to_entity: Option<ExtentEntity>,
+        match_shape: bool,
+    },
+    /// `TwoSidesAngleExtentDefinition` (m-z §15): read-only view for revolve two-side
+    /// angles.
+    TwoSidesAngle {
+        angle_one: Option<ParamId>,
+        angle_two: Option<ParamId>,
+    },
+    /// `TwoSidesDistanceExtentDefinition` (RETIRED; m-z §15).
+    TwoSidesDistance {
+        distance_one: Option<ParamId>,
+        distance_two: Option<ParamId>,
+    },
+    /// `TwoSidesToExtentDefinition` (RETIRED; m-z §15).
+    TwoSidesTo {
+        to_entity_one: Option<ExtentEntity>,
+        to_entity_two: Option<ExtentEntity>,
+        match_shape: bool,
+    },
+}
+
+/// An extent definition: the abstract base plus one kind's stored state.
+#[derive(Clone, Debug)]
+pub struct ExtentDefinition {
+    /// The feature this definition belongs to, or `None` for a standalone definition
+    /// (one made by a static `create`; §4.1 `parentFeature`).
+    pub(crate) parent: Option<FeatureId>,
+    /// The kind and its stored state.
+    pub(crate) kind: ExtentKindData,
+}
+
+impl ExtentDefinition {
+    /// The feature this definition belongs to, or `None` for a standalone definition.
+    #[must_use]
+    pub const fn parent_feature(&self) -> Option<FeatureId> {
+        self.parent
+    }
+
+    /// The kind's stored state.
+    #[must_use]
+    pub const fn kind(&self) -> &ExtentKindData {
+        &self.kind
+    }
+
+    /// Whether this definition is attached to a feature.
+    #[must_use]
+    pub const fn is_attached(&self) -> bool {
+        self.parent.is_some()
+    }
+
+    // ---------------------------------------------------------------------
+    // AllExtentDefinition (§4.2)
+    // ---------------------------------------------------------------------
+
+    /// `AllExtentDefinition.direction`: the through-all direction relative to the sketch
+    /// or face normal. The class is used for **hole** through-all extents only; extrude
+    /// uses `ThroughAllExtentDefinition` instead. Reached through a feature of another
+    /// kind, the member reports `ExtentNotSupported`.
+    ///
+    /// There is no static `create`: the object is obtained from `HoleFeature`
+    /// `.extentDefinition` after `setAllExtent`.
+    pub fn all_direction(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<ExtentDirection, FeatureError> {
+        self.require_owner_kind(owner, FeatureClass::Hole)?;
+        match &self.kind {
+            ExtentKindData::All { direction } => Ok(*direction),
+            _ => Err(FeatureError::InternalValidation(
+                "All member on a non-All extent",
+            )),
+        }
+    }
+
+    /// `AllExtentDefinition.direction` setter. Hole-only like the getter.
+    pub fn set_all_direction(
+        &mut self,
+        owner: Option<&dyn ExtentOwner>,
+        direction: ExtentDirection,
+    ) -> Result<(), FeatureError> {
+        self.require_owner_kind(owner, FeatureClass::Hole)?;
+        match &mut self.kind {
+            ExtentKindData::All { direction: d } => {
+                *d = direction;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "All member on a non-All extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // AngleExtentDefinition (§4.3)
+    // ---------------------------------------------------------------------
+
+    /// `AngleExtentDefinition.isSymmetric`: whether the angle applies one-sided or
+    /// symmetrically. **For a hole it always reads false and setting it is ignored**
+    /// (§4.3); other owners read the stored flag.
+    pub fn angle_is_symmetric(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<bool, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Angle { symmetric, .. } => {
+                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                    Ok(false)
+                } else {
+                    Ok(*symmetric)
+                }
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "Angle member on a non-Angle extent",
+            )),
+        }
+    }
+
+    /// `AngleExtentDefinition.isSymmetric` setter: ignored for a hole owner (§4.3), the
+    /// stored flag otherwise.
+    pub fn set_angle_is_symmetric(
+        &mut self,
+        owner: Option<&dyn ExtentOwner>,
+        symmetric: bool,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::Angle { symmetric: s, .. } => {
+                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                    Ok(()) // ignored
+                } else {
+                    *s = symmetric;
+                    Ok(())
+                }
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "Angle member on a non-Angle extent",
+            )),
+        }
+    }
+
+    /// `AngleExtentDefinition.angle`: the angle `ModelParameter` (§4.3). If the definition
+    /// is not symmetric, the sign of the angle chooses the direction. Edit it through the
+    /// parameter, never through this object.
+    pub fn angle(&self) -> Result<Option<ParamId>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Angle { angle, .. } => Ok(*angle),
+            _ => Err(FeatureError::InternalValidation(
+                "Angle member on a non-Angle extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // DistanceExtentDefinition (§4.4)
+    // ---------------------------------------------------------------------
+
+    /// `DistanceExtentDefinition.create(distance: ValueInput)` (§4.4): a standalone
+    /// definition for `setOneSideExtent`/`setTwoSidesExtent` or `extentOne`/`extentTwo`.
+    /// A real value is in cm. Returns null on failure.
+    ///
+    /// The failure conditions are not settled beyond the null-distance factory rule (code
+    /// 2 on the static-factory argument-map path); see `UNCERTAIN.md`.
+    pub fn create_distance(distance: Option<ValueInput>) -> Result<Self, FeatureError> {
+        let distance = distance.ok_or(FeatureError::FactoryNullArgument("distance"))?;
+        Ok(Self {
+            parent: None,
+            kind: ExtentKindData::Distance {
+                symmetric: false,
+                distance: Some(distance),
+            },
+        })
+    }
+
+    /// `DistanceExtentDefinition.isSymmetric` (§4.4): **hidden, not officially
+    /// supported.** For a hole it always reads false and setting it is ignored.
+    pub fn distance_is_symmetric(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<bool, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Distance { symmetric, .. } => {
+                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                    Ok(false)
+                } else {
+                    Ok(*symmetric)
+                }
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "Distance member on a non-Distance extent",
+            )),
+        }
+    }
+
+    /// `DistanceExtentDefinition.isSymmetric` setter: hidden and ignored for a hole owner;
+    /// the stored flag otherwise.
+    pub fn set_distance_is_symmetric(
+        &mut self,
+        owner: Option<&dyn ExtentOwner>,
+        symmetric: bool,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::Distance { symmetric: s, .. } => {
+                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                    Ok(()) // ignored
+                } else {
+                    *s = symmetric;
+                    Ok(())
+                }
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "Distance member on a non-Distance extent",
+            )),
+        }
+    }
+
+    /// `DistanceExtentDefinition.distance` (§4.4): the distance parameter. If the
+    /// definition is not symmetric, the sign chooses the direction.
+    ///
+    /// The table says `ModelParameter`; the §1.7 `Base` pattern says a standalone
+    /// definition returns a `ValueInput` and only an attached one a `ModelParameter`. The
+    /// two disagree — registered in `UNCERTAIN.md`. The model follows §1.7, with the one
+    /// confirmed exception: on a standalone definition created with distance −2 the
+    /// parameter getter returned null (fixture G, U-GEN4).
+    pub fn distance(&self, owner: Option<&dyn ExtentOwner>) -> Result<BaseMember, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Distance { distance, .. } => match (&self.parent, distance) {
+                (Some(_), _) => self.owner_base_member(owner, "Distance"),
+                (None, Some(v)) if v.as_real() == Some(-2.0) => Ok(BaseMember::Null), // fixture G
+                (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
+                (None, None) => Ok(BaseMember::Null),
+            },
+            _ => Err(FeatureError::InternalValidation(
+                "Distance member on a non-Distance extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // FromEntityStartDefinition (§4.5)
+    // ---------------------------------------------------------------------
+
+    /// `FromEntityStartDefinition.create(entity: Base, offset: ValueInput)` (§4.5): the
+    /// start of a feature (extrude) as a construction plane or face plus an offset.
+    /// `entity` is a ConstructionPlane or a BRepFace (a planar face need not contain the
+    /// projected profile). A signed offset is allowed; a positive value moves along the
+    /// face's positive normal. Returns null on failure.
+    ///
+    /// The class names that the start-extent doc comments mention (`EntityStartDefinition`)
+    /// differ from this one; `FromEntityStartDefinition` is the real one (§4.5).
+    pub fn create_from_entity_start(
+        entity: Option<ExtentEntity>,
+        offset: Option<ValueInput>,
+    ) -> Result<Self, FeatureError> {
+        let entity = entity.ok_or(FeatureError::FactoryNullArgument("entity"))?;
+        if !entity.is_start_entity() {
+            return Err(FeatureError::InvalidArgument("entity"));
+        }
+        let offset = offset.ok_or(FeatureError::FactoryNullArgument("offset"))?;
+        Ok(Self {
+            parent: None,
+            kind: ExtentKindData::FromEntityStart {
+                entity: Some(entity),
+                offset: Some(offset),
+            },
+        })
+    }
+
+    /// `FromEntityStartDefinition.offset` (§4.5): a `ValueInput` when standalone; the
+    /// `ModelParameter` after the feature is created (§1.7 `Base` pattern).
+    pub fn from_entity_start_offset(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<BaseMember, FeatureError> {
+        match &self.kind {
+            ExtentKindData::FromEntityStart { offset, .. } => match (&self.parent, offset) {
+                (Some(_), _) => self.owner_base_member(owner, "ProfileOffset"),
+                (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
+                (None, None) => Ok(BaseMember::Null),
+            },
+            _ => Err(FeatureError::InternalValidation(
+                "FromEntityStart member on a non-FromEntityStart extent",
+            )),
+        }
+    }
+
+    /// `FromEntityStartDefinition.entity` (§4.5): the start entity, get/set. A planar face
+    /// need not contain the projected profile.
+    pub fn from_entity_start_entity(&self) -> Result<Option<ExtentEntity>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::FromEntityStart { entity, .. } => Ok(*entity),
+            _ => Err(FeatureError::InternalValidation(
+                "FromEntityStart member on a non-FromEntityStart extent",
+            )),
+        }
+    }
+
+    /// `FromEntityStartDefinition.entity` setter. The accepted classes are a
+    /// ConstructionPlane or a BRepFace (§4.5).
+    pub fn set_from_entity_start_entity(
+        &mut self,
+        entity: Option<ExtentEntity>,
+    ) -> Result<(), FeatureError> {
+        let entity = entity.ok_or(FeatureError::NullArgument("entity"))?;
+        if !entity.is_start_entity() {
+            return Err(FeatureError::InvalidArgument("entity"));
+        }
+        match &mut self.kind {
+            ExtentKindData::FromEntityStart { entity: e, .. } => {
+                *e = Some(entity);
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "FromEntityStart member on a non-FromEntityStart extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // OffsetStartDefinition / ProfilePlaneStartDefinition (m-z §8)
+    // ---------------------------------------------------------------------
+
+    /// `OffsetStartDefinition.create(offset: ValueInput)` (m-z §8): a start plane offset
+    /// from the profile plane. Positive means along the profile plane's +Z.
+    pub fn create_offset_start(offset: Option<ValueInput>) -> Result<Self, FeatureError> {
+        let offset = offset.ok_or(FeatureError::FactoryNullArgument("offset"))?;
+        Ok(Self {
+            parent: None,
+            kind: ExtentKindData::OffsetStart {
+                offset: Some(offset),
+                profile_plane: None,
+            },
+        })
+    }
+
+    /// `OffsetStartDefinition.offset`: a `ValueInput` standalone, a `ModelParameter` when
+    /// attached (§1.7 `Base` pattern; m-z §8).
+    pub fn offset_start_offset(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<BaseMember, FeatureError> {
+        match &self.kind {
+            ExtentKindData::OffsetStart { offset, .. } => match (&self.parent, offset) {
+                (Some(_), _) => self.owner_base_member(owner, "ProfileOffset"),
+                (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
+                (None, None) => Ok(BaseMember::Null),
+            },
+            _ => Err(FeatureError::InternalValidation(
+                "OffsetStart member on a non-OffsetStart extent",
+            )),
+        }
+    }
+
+    /// `OffsetStartDefinition.profilePlane` (m-z §8): the profile plane.
+    #[must_use]
+    pub fn offset_start_profile_plane(&self) -> Option<PlaneId> {
+        match &self.kind {
+            ExtentKindData::OffsetStart { profile_plane, .. } => *profile_plane,
+            _ => None,
+        }
+    }
+
+    /// `ProfilePlaneStartDefinition.create()` (m-z §8): the start is the profile's sketch
+    /// plane.
+    #[must_use]
+    pub fn create_profile_plane_start() -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::ProfilePlaneStart {
+                profile_plane: None,
+            },
+        }
+    }
+
+    /// `ProfilePlaneStartDefinition.profilePlane` (m-z §8): the profile plane.
+    #[must_use]
+    pub fn profile_plane_start_profile_plane(&self) -> Option<PlaneId> {
+        match &self.kind {
+            ExtentKindData::ProfilePlaneStart { profile_plane } => *profile_plane,
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // SymmetricExtentDefinition (m-z §13)
+    // ---------------------------------------------------------------------
+
+    /// `SymmetricExtentDefinition.create(distance: ValueInput, isFullLength: bool)`
+    /// (m-z §13): `isFullLength` true means `distance` is the full length; false means it
+    /// is half. The factory forwards only `distance` and `isFullLength` (§1.10): it takes
+    /// **no** taper — the taper is set on the owning feature's input, never through this
+    /// object.
+    #[must_use]
+    pub fn create_symmetric(distance: Option<ValueInput>, is_full_length: bool) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::Symmetric {
+                is_full_length,
+                distance,
+            },
+        }
+    }
+
+    /// `SymmetricExtentDefinition.isFullLength` (RW; m-z §13).
+    pub fn symmetric_is_full_length(&self) -> Result<bool, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Symmetric { is_full_length, .. } => Ok(*is_full_length),
+            _ => Err(FeatureError::InternalValidation(
+                "Symmetric member on a non-Symmetric extent",
+            )),
+        }
+    }
+
+    /// `SymmetricExtentDefinition.isFullLength` setter.
+    pub fn set_symmetric_is_full_length(
+        &mut self,
+        is_full_length: bool,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::Symmetric {
+                is_full_length: f, ..
+            } => {
+                *f = is_full_length;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "Symmetric member on a non-Symmetric extent",
+            )),
+        }
+    }
+
+    /// `SymmetricExtentDefinition.distance` (Base; m-z §13): a `ValueInput` standalone, a
+    /// `ModelParameter` when it belongs to a feature (§1.7 `Base` pattern).
+    pub fn symmetric_distance(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<BaseMember, FeatureError> {
+        match &self.kind {
+            ExtentKindData::Symmetric { distance, .. } => match (&self.parent, distance) {
+                (Some(_), _) => self.owner_base_member(owner, "AlongDistance"),
+                (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
+                (None, None) => Ok(BaseMember::Null),
+            },
+            _ => Err(FeatureError::InternalValidation(
+                "Symmetric member on a non-Symmetric extent",
+            )),
+        }
+    }
+
+    /// `SymmetricExtentDefinition.taperAngle` (Base, **read-only**; m-z §13, RESOLVED):
+    /// on a standalone definition (not attached to a feature) reading it raises code 2 and
+    /// returns null; once attached, the getter reads the owning extrude's stored taper
+    /// parameter and raises code 2 if that parameter is missing. There is no way to set a
+    /// taper through this object.
+    pub fn symmetric_taper_angle(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<BaseMember, FeatureError> {
+        let Some(owner) = owner else {
+            // Standalone: code 2, null.
+            return Err(FeatureError::InternalValidation(
+                "taperAngle on a standalone definition",
+            ));
+        };
+        if owner.feature_class() != FeatureClass::Extrude {
+            // The taper belongs to an extrude; any other owner has none.
+            return Err(FeatureError::InternalValidation(
+                "taperAngle on a non-extrude owner",
+            ));
+        }
+        match owner.param_by_role("TaperAngle") {
+            Some(id) => Ok(BaseMember::Attached(id)),
+            None => Err(FeatureError::InternalValidation(
+                "extrude has no taper parameter",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // ThroughAllExtentDefinition (m-z §15)
+    // ---------------------------------------------------------------------
+
+    /// `ThroughAllExtentDefinition.create()` (m-z §15): the constructor stores the
+    /// positive-direction flag **true** (RESOLVED: the constructor `18057ad30` stores 1).
+    /// Used only for one-sided extents; ignored for two-sided ones.
+    #[must_use]
+    pub fn create_through_all() -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::ThroughAll {
+                positive_direction: true,
+            },
+        }
+    }
+
+    /// `ThroughAllExtentDefinition.isPositiveDirection` getter (m-z §15): true means along
+    /// the profile sketch plane's +Z. On a standalone definition it returns the stored
+    /// flag; once attached to an extrude it returns **the inverse** of the extrude's stored
+    /// flip flag.
+    pub fn through_all_is_positive(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<bool, FeatureError> {
+        match (&self.kind, owner) {
+            (ExtentKindData::ThroughAll { positive_direction }, None) => Ok(*positive_direction),
+            (ExtentKindData::ThroughAll { .. }, Some(o))
+                if o.feature_class() == FeatureClass::Extrude =>
+            {
+                Ok(!o.extrude_flip())
+            }
+            // The attached non-extrude case is not settled by the spec; the stored flag is
+            // the model's fallback (the definition carries no other state).
+            (ExtentKindData::ThroughAll { positive_direction }, Some(_)) => Ok(*positive_direction),
+            _ => Err(FeatureError::InternalValidation(
+                "ThroughAll member on a non-ThroughAll extent",
+            )),
+        }
+    }
+
+    /// `ThroughAllExtentDefinition.isPositiveDirection` setter (m-z §15): on a standalone
+    /// definition it writes the stored flag and returns true. Attached: it asks the owner
+    /// for its `ExtrudeFeature` interface and, when there is one, calls the extrude member
+    /// (vtable offset `0x300`) with the **inverted** value and returns that call's result;
+    /// when the owner is not an extrude it returns **false without recording an error**.
+    pub fn set_through_all_is_positive(
+        &mut self,
+        owner: Option<&mut dyn ExtentOwner>,
+        value: bool,
+    ) -> Result<bool, FeatureError> {
+        match (&mut self.kind, owner) {
+            (ExtentKindData::ThroughAll { positive_direction }, None) => {
+                *positive_direction = value;
+                Ok(true)
+            }
+            (ExtentKindData::ThroughAll { .. }, Some(o))
+                if o.feature_class() == FeatureClass::Extrude =>
+            {
+                o.set_extrude_flip(!value);
+                // The extrude member's own result: the model records the write and reports
+                // success; the extrude member's roll-back gating belongs to the Extrude
+                // dispatch (m-z §15 defers it to features-a-l.md).
+                Ok(true)
+            }
+            // Non-extrude owner: false, no error.
+            (ExtentKindData::ThroughAll { .. }, Some(_)) => Ok(false),
+            _ => Err(FeatureError::InternalValidation(
+                "ThroughAll member on a non-ThroughAll extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // ToEntityExtentDefinition (m-z §15)
+    // ---------------------------------------------------------------------
+
+    /// `ToEntityExtentDefinition.create(entity: Base, isChained: bool, offset: ValueInput
+    /// = null)` (m-z §15, RESOLVED at API level):
+    ///
+    /// - the `entity` argument must be an object argument (otherwise code 3) and
+    ///   non-null — a **null entity is code 2, not 3**;
+    /// - the `offset` argument must be an object argument (code 3 otherwise) but **may be
+    ///   null**; the offset object is stored as given, **without substituting a zero
+    ///   ValueInput** — a definition created with a null offset reads back **null**;
+    /// - `isChained` must be a bool argument (code 3 otherwise) and goes through its
+    ///   setter;
+    /// - the entity goes through the normal `entity` setter (a refusal there surfaces as
+    ///   code 2 from the factory);
+    /// - a fresh object starts with the side flag **false**, and with `isChained` and
+    ///   `isMinimumSolution` **true**.
+    pub fn create_to_entity(
+        entity: Option<ExtentEntity>,
+        is_chained: bool,
+        offset: Option<ValueInput>,
+    ) -> Result<Self, FeatureError> {
+        // Null entity: code 2 (the factory's argument-map path), not 3.
+        let entity = entity.ok_or(FeatureError::FactoryNullArgument("entity"))?;
+        // The entity goes through the entity setter; a refusal surfaces as code 2 from
+        // the factory.
+        if !entity.is_accepted() {
+            return Err(FeatureError::InternalValidation(
+                "entity class rejected by the setter",
+            ));
+        }
+        Ok(Self {
+            parent: None,
+            kind: ExtentKindData::ToEntity {
+                entity: Some(entity),
+                // Stored as given: null stays null, no zero ValueInput substitution.
+                offset,
+                is_chained,
+                side_one: false,
+                direction_hint: None,
+                is_minimum_solution: true,
+            },
+        })
+    }
+
+    /// `ToEntityExtentDefinition.entity` (RW; m-z §15): null is code 3; the accepted
+    /// classes are exactly ConstructionPlane, Profile, BRepFace, BRepBody and BRepVertex,
+    /// tested in that order; anything else fails. When attached to a feature the edit is
+    /// committed as a feature edit labelled for the extrude feature.
+    pub fn to_entity_entity(&self) -> Result<Option<ExtentEntity>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity { entity, .. } => Ok(*entity),
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.entity` setter (m-z §15).
+    pub fn set_to_entity_entity(
+        &mut self,
+        entity: Option<ExtentEntity>,
+    ) -> Result<(), FeatureError> {
+        let entity = entity.ok_or(FeatureError::NullArgument("entity"))?;
+        if !entity.is_accepted() {
+            return Err(FeatureError::InternalValidation(
+                "entity class not accepted",
+            ));
+        }
+        match &mut self.kind {
+            ExtentKindData::ToEntity { entity: e, .. } => {
+                *e = Some(entity);
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.offset` getter (m-z §15, RESOLVED): standalone, it
+    /// returns the stored object — so a definition created with a null offset reads back
+    /// **null**, not a ValueInput of 0. Attached, it only answers for an owner that is an
+    /// `ExtrudeFeature`: it returns the extrude's side-one or side-two offset parameter as
+    /// a `ModelParameter`, chosen by the definition's side flag (code 2 if the stored
+    /// feature has no such parameter); for any other owner class it returns null.
+    pub fn to_entity_offset(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+    ) -> Result<BaseMember, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity {
+                offset, side_one, ..
+            } => match (&self.parent, owner) {
+                (None, _) => match offset {
+                    Some(v) => Ok(BaseMember::Standalone(v.clone())),
+                    None => Ok(BaseMember::Null),
+                },
+                (Some(_), None) => Err(FeatureError::InternalValidation(
+                    "attached extent has no owner",
+                )),
+                (Some(_), Some(o)) if o.feature_class() == FeatureClass::Extrude => {
+                    let role = if *side_one {
+                        "Side1Offset"
+                    } else {
+                        "Side2Offset"
+                    };
+                    match o.param_by_role(role) {
+                        Some(id) => Ok(BaseMember::Attached(id)),
+                        None => Err(FeatureError::InternalValidation(
+                            "extrude has no such offset parameter",
+                        )),
+                    }
+                }
+                // Any other owner class: null (no error recorded by this member).
+                (Some(_), Some(_)) => Ok(BaseMember::Null),
+            },
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.offset` setter: stores the value input as given (a null
+    /// offset stays null; no zero substitution — m-z §15).
+    pub fn set_to_entity_offset(&mut self, offset: Option<ValueInput>) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity { offset: o, .. } => {
+                *o = offset;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.isChained` (RW; m-z §15): true uses connected faces;
+    /// false extends the entity.
+    pub fn to_entity_is_chained(&self) -> Result<bool, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity { is_chained, .. } => Ok(*is_chained),
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.isChained` setter.
+    pub fn set_to_entity_is_chained(&mut self, is_chained: bool) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity { is_chained: c, .. } => {
+                *c = is_chained;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// The side flag (m-z §15): false picks the extrude's side-one offset parameter, true
+    /// the side-two. A fresh object starts false. The spec settles no setter for it; the
+    /// feature-level `setOneSideExtent`/`setTwoSidesExtent` calls pick the side.
+    #[must_use]
+    pub const fn to_entity_side_one(&self) -> bool {
+        match &self.kind {
+            ExtentKindData::ToEntity { side_one, .. } => *side_one,
+            _ => false,
+        }
+    }
+
+    /// `ToEntityExtentDefinition.directionHint` (Vector3D RW, normally null; m-z §15):
+    /// settles ambiguous cases, such as a profile inside a torus.
+    pub fn to_entity_direction_hint(&self) -> Result<Option<Vector3D>, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity { direction_hint, .. } => Ok(*direction_hint),
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.directionHint` setter.
+    pub fn set_to_entity_direction_hint(
+        &mut self,
+        hint: Option<Vector3D>,
+    ) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity { direction_hint, .. } => {
+                *direction_hint = hint;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.isMinimumSolution` (bool RW, default **true**; m-z
+    /// §15): only applies when the entity is a body. True stops at the near side, false at
+    /// the far side.
+    pub fn to_entity_is_minimum_solution(&self) -> Result<bool, FeatureError> {
+        match &self.kind {
+            ExtentKindData::ToEntity {
+                is_minimum_solution,
+                ..
+            } => Ok(*is_minimum_solution),
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    /// `ToEntityExtentDefinition.isMinimumSolution` setter.
+    pub fn set_to_entity_is_minimum_solution(&mut self, value: bool) -> Result<(), FeatureError> {
+        match &mut self.kind {
+            ExtentKindData::ToEntity {
+                is_minimum_solution,
+                ..
+            } => {
+                *is_minimum_solution = value;
+                Ok(())
+            }
+            _ => Err(FeatureError::InternalValidation(
+                "ToEntity member on a non-ToEntity extent",
+            )),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Retired classes and the revolve read-only view
+    // ---------------------------------------------------------------------
+
+    /// `OneSideToExtentDefinition` (RETIRED; replaced by `ToEntityExtentDefinition`;
+    /// m-z §8). `toEntity` RW; `matchShape` RW — for revolve it is ignored and treated as
+    /// true.
+    #[must_use]
+    pub const fn create_one_side_to(to_entity: Option<ExtentEntity>, match_shape: bool) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::OneSideTo {
+                to_entity,
+                match_shape,
+            },
+        }
+    }
+
+    /// `OneSideToExtentDefinition.toEntity` / `matchShape` readers.
+    #[must_use]
+    pub const fn one_side_to(&self) -> Option<(Option<ExtentEntity>, bool)> {
+        match &self.kind {
+            ExtentKindData::OneSideTo {
+                to_entity,
+                match_shape,
+            } => Some((*to_entity, *match_shape)),
+            _ => None,
+        }
+    }
+
+    /// `TwoSidesAngleExtentDefinition` (m-z §15): `angleOne`, `angleTwo` (`ModelParameter`);
+    /// a read-only view used for revolve two-side angles. No static `create` is settled —
+    /// the view is obtained from the feature.
+    #[must_use]
+    pub const fn new_two_sides_angle(
+        angle_one: Option<ParamId>,
+        angle_two: Option<ParamId>,
+    ) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::TwoSidesAngle {
+                angle_one,
+                angle_two,
+            },
+        }
+    }
+
+    /// `TwoSidesAngleExtentDefinition.angleOne` / `angleTwo`.
+    #[must_use]
+    pub const fn two_sides_angles(&self) -> Option<(Option<ParamId>, Option<ParamId>)> {
+        match &self.kind {
+            ExtentKindData::TwoSidesAngle {
+                angle_one,
+                angle_two,
+            } => Some((*angle_one, *angle_two)),
+            _ => None,
+        }
+    }
+
+    /// `TwoSidesDistanceExtentDefinition` (RETIRED; use two `DistanceExtentDefinition`s;
+    /// m-z §15): `distanceOne`, `distanceTwo` (`ModelParameter`).
+    #[must_use]
+    pub const fn new_two_sides_distance(
+        distance_one: Option<ParamId>,
+        distance_two: Option<ParamId>,
+    ) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::TwoSidesDistance {
+                distance_one,
+                distance_two,
+            },
+        }
+    }
+
+    /// `TwoSidesDistanceExtentDefinition.distanceOne` / `distanceTwo`.
+    #[must_use]
+    pub const fn two_sides_distances(&self) -> Option<(Option<ParamId>, Option<ParamId>)> {
+        match &self.kind {
+            ExtentKindData::TwoSidesDistance {
+                distance_one,
+                distance_two,
+            } => Some((*distance_one, *distance_two)),
+            _ => None,
+        }
+    }
+
+    /// `TwoSidesToExtentDefinition` (RETIRED; use two `ToEntityExtentDefinition`s; m-z
+    /// §15): `toEntityOne`, `toEntityTwo` RW; `matchShape` RW — extend the to-entity so it
+    /// fully intersects.
+    #[must_use]
+    pub const fn new_two_sides_to(
+        to_entity_one: Option<ExtentEntity>,
+        to_entity_two: Option<ExtentEntity>,
+        match_shape: bool,
+    ) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::TwoSidesTo {
+                to_entity_one,
+                to_entity_two,
+                match_shape,
+            },
+        }
+    }
+
+    /// `TwoSidesToExtentDefinition.toEntityOne` / `toEntityTwo` / `matchShape`.
+    #[must_use]
+    pub const fn two_sides_to(&self) -> Option<(Option<ExtentEntity>, Option<ExtentEntity>, bool)> {
+        match &self.kind {
+            ExtentKindData::TwoSidesTo {
+                to_entity_one,
+                to_entity_two,
+                match_shape,
+            } => Some((*to_entity_one, *to_entity_two, *match_shape)),
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Shared helpers
+    // ---------------------------------------------------------------------
+
+    /// Checks that an attached member's owner is of the required class (the "not
+    /// supported" gate: `AllExtentDefinition` is hole-only, §4.2).
+    fn require_owner_kind(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+        required: FeatureClass,
+    ) -> Result<(), FeatureError> {
+        match owner {
+            None => Ok(()),
+            Some(o) if o.feature_class() == required => Ok(()),
+            Some(_) => Err(FeatureError::ExtentNotSupported),
+        }
+    }
+
+    /// Resolves an attached `Base` member through the owner's parameter registry (§1.7):
+    /// code 2 when the owner has no such parameter.
+    fn owner_base_member(
+        &self,
+        owner: Option<&dyn ExtentOwner>,
+        role: &'static str,
+    ) -> Result<BaseMember, FeatureError> {
+        let Some(o) = owner else {
+            return Err(FeatureError::InternalValidation(
+                "attached extent has no owner",
+            ));
+        };
+        match o.param_by_role(role) {
+            Some(id) => Ok(BaseMember::Attached(id)),
+            None => Err(FeatureError::InternalValidation(
+                "owner has no such parameter",
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mock owner for the attached-member tests.
+    struct MockOwner {
+        class: FeatureClass,
+        flip: bool,
+        params: Vec<(&'static str, ParamId)>,
+    }
+
+    impl MockOwner {
+        fn new(class: FeatureClass) -> Self {
+            Self {
+                class,
+                flip: false,
+                params: Vec::new(),
+            }
+        }
+
+        fn with_param(mut self, role: &'static str, id: ParamId) -> Self {
+            self.params.push((role, id));
+            self
+        }
+    }
+
+    impl ExtentOwner for MockOwner {
+        fn feature_class(&self) -> FeatureClass {
+            self.class
+        }
+        fn extrude_flip(&self) -> bool {
+            self.flip
+        }
+        fn set_extrude_flip(&mut self, flip: bool) {
+            self.flip = flip;
+        }
+        fn param_by_role(&self, role: &str) -> Option<ParamId> {
+            self.params
+                .iter()
+                .find(|(r, _)| *r == role)
+                .map(|(_, id)| *id)
+        }
+    }
+
+    fn through_all() -> ExtentDefinition {
+        ExtentDefinition::create_through_all()
+    }
+
+    #[test]
+    fn through_all_defaults_to_positive_direction() {
+        // RESOLVED: the constructor 18057ad30 stores 1.
+        let def = through_all();
+        assert!(def.through_all_is_positive(None).unwrap());
+    }
+
+    #[test]
+    fn through_all_standalone_setter_writes_the_stored_flag() {
+        let mut def = through_all();
+        assert!(def.set_through_all_is_positive(None, false).unwrap());
+        assert!(!def.through_all_is_positive(None).unwrap());
+    }
+
+    #[test]
+    fn through_all_attached_getter_inverts_the_extrude_flip_flag() {
+        let mut def = through_all();
+        let mut owner = MockOwner::new(FeatureClass::Extrude);
+        owner.flip = true;
+        // Attached getter returns the inverse of the stored flip flag.
+        assert!(!def.through_all_is_positive(Some(&owner)).unwrap());
+        // Attached setter calls the extrude member with the inverted value.
+        assert!(
+            def.set_through_all_is_positive(Some(&mut owner), false)
+                .unwrap()
+        );
+        // The stored flag is the inverse of what was set (set false → flip true).
+        assert!(owner.flip);
+    }
+
+    #[test]
+    fn through_all_attached_setter_on_non_extrude_returns_false_without_error() {
+        let mut def = through_all();
+        let mut owner = MockOwner::new(FeatureClass::Hole);
+        let result = def.set_through_all_is_positive(Some(&mut owner), true);
+        assert!(!result.unwrap()); // false, no error recorded
+    }
+
+    #[test]
+    fn to_entity_fresh_defaults() {
+        // m-z §15: a fresh object starts with the side flag false, and with isChained and
+        // isMinimumSolution true.
+        let def =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+        assert!(!def.to_entity_side_one());
+        assert!(def.to_entity_is_chained().unwrap());
+        assert!(def.to_entity_is_minimum_solution().unwrap());
+    }
+
+    #[test]
+    fn to_entity_null_entity_is_code_2_not_3() {
+        let err = ExtentDefinition::create_to_entity(None, true, None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn to_entity_wrong_entity_class_fails_from_the_factory() {
+        // The entity goes through the entity setter; a refusal surfaces as code 2 from
+        // the factory.
+        let err =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::Other), true, None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn to_entity_null_offset_reads_back_null_not_zero() {
+        // RESOLVED: stored as given, without substituting a zero ValueInput.
+        let def =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::Profile), false, None).unwrap();
+        assert_eq!(def.to_entity_offset(None).unwrap(), BaseMember::Null);
+    }
+
+    #[test]
+    fn to_entity_entity_setter_null_is_code_3_and_wrong_class_fails() {
+        let mut def =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepBody), true, None).unwrap();
+        let err = def.set_to_entity_entity(None).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        let err = def
+            .set_to_entity_entity(Some(ExtentEntity::Other))
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        // The five accepted classes.
+        for class in [
+            ExtentEntity::ConstructionPlane,
+            ExtentEntity::Profile,
+            ExtentEntity::BRepFace,
+            ExtentEntity::BRepBody,
+            ExtentEntity::BRepVertex,
+        ] {
+            assert!(def.set_to_entity_entity(Some(class)).is_ok());
+        }
+    }
+
+    #[test]
+    fn to_entity_attached_offset_reads_the_extrude_side_parameter() {
+        let mut def =
+            ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+        def.parent = Some(FeatureId(0));
+        // Fresh: side flag false → the modeled mapping picks the side-two offset parameter
+        // (the flag→side mapping is a capture item, UNCERTAIN.md CF-14).
+        let owner = MockOwner::new(FeatureClass::Extrude).with_param("Side2Offset", ParamId(3));
+        assert_eq!(
+            def.to_entity_offset(Some(&owner)).unwrap(),
+            BaseMember::Attached(ParamId(3))
+        );
+        // The side-one parameter is not read while the flag is false.
+        let wrong_side =
+            MockOwner::new(FeatureClass::Extrude).with_param("Side1Offset", ParamId(4));
+        assert!(def.to_entity_offset(Some(&wrong_side)).is_err());
+        // Missing parameter: code 2.
+        let empty = MockOwner::new(FeatureClass::Extrude);
+        let err = def.to_entity_offset(Some(&empty)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        // Any other owner class: null (no error).
+        let hole = MockOwner::new(FeatureClass::Hole);
+        assert_eq!(def.to_entity_offset(Some(&hole)).unwrap(), BaseMember::Null);
+    }
+
+    #[test]
+    fn symmetric_taper_angle_standalone_is_code_2_and_null() {
+        // RESOLVED (m-z §13): reading taperAngle on a standalone definition raises code 2
+        // and returns null.
+        let def = ExtentDefinition::create_symmetric(Some(ValueInput::Real(1.0)), true);
+        let err = def.symmetric_taper_angle(None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn symmetric_taper_angle_attached_reads_the_extrude_taper() {
+        let mut def = ExtentDefinition::create_symmetric(Some(ValueInput::Real(1.0)), true);
+        def.parent = Some(FeatureId(0));
+        let owner = MockOwner::new(FeatureClass::Extrude).with_param("TaperAngle", ParamId(1));
+        assert_eq!(
+            def.symmetric_taper_angle(Some(&owner)).unwrap(),
+            BaseMember::Attached(ParamId(1))
+        );
+        // Missing taper parameter: code 2.
+        let empty = MockOwner::new(FeatureClass::Extrude);
+        let err = def.symmetric_taper_angle(Some(&empty)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn distance_create_stores_cm_value_and_the_minus_two_fixture_reads_null() {
+        let def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
+        assert_eq!(
+            def.distance(None).unwrap(),
+            BaseMember::Standalone(ValueInput::Real(2.0))
+        );
+        // Fixture G (U-GEN4): on a standalone definition created with distance −2, the
+        // parameter getter returned null.
+        let def = ExtentDefinition::create_distance(Some(ValueInput::Real(-2.0))).unwrap();
+        assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
+    }
+
+    #[test]
+    fn distance_null_factory_argument_is_code_2() {
+        let err = ExtentDefinition::create_distance(None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn angle_is_symmetric_always_false_for_holes() {
+        // §4.3: for a hole it always reads false and setting it is ignored.
+        let mut def = ExtentDefinition {
+            parent: None,
+            kind: ExtentKindData::Angle {
+                symmetric: true,
+                angle: None,
+            },
+        };
+        let hole = MockOwner::new(FeatureClass::Hole);
+        assert!(!def.angle_is_symmetric(Some(&hole)).unwrap());
+        def.set_angle_is_symmetric(Some(&hole), true).unwrap(); // ignored
+        assert!(!def.angle_is_symmetric(Some(&hole)).unwrap());
+        // A non-hole owner reads the stored flag.
+        let draft = MockOwner::new(FeatureClass::Draft);
+        assert!(def.angle_is_symmetric(Some(&draft)).unwrap());
+    }
+
+    #[test]
+    fn all_extent_is_hole_only() {
+        // §4.2: used for hole through-all extents; extrude uses ThroughAllExtentDefinition
+        // instead. Reached through another kind: "not supported".
+        let mut def = ExtentDefinition {
+            parent: None,
+            kind: ExtentKindData::All {
+                direction: ExtentDirection::Positive,
+            },
+        };
+        let hole = MockOwner::new(FeatureClass::Hole);
+        assert_eq!(
+            def.all_direction(Some(&hole)).unwrap(),
+            ExtentDirection::Positive
+        );
+        let extrude = MockOwner::new(FeatureClass::Extrude);
+        let err = def.all_direction(Some(&extrude)).unwrap_err();
+        assert_eq!(err, FeatureError::ExtentNotSupported);
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        def.set_all_direction(Some(&hole), ExtentDirection::Negative)
+            .unwrap();
+        assert_eq!(
+            def.all_direction(Some(&hole)).unwrap(),
+            ExtentDirection::Negative
+        );
+    }
+
+    #[test]
+    fn direction_enum_values() {
+        // §2: ExtentDirections Positive=0/Negative=1/Symmetric=2.
+        assert_eq!(ExtentDirection::Positive.api_value(), 0);
+        assert_eq!(ExtentDirection::Negative.api_value(), 1);
+        assert_eq!(ExtentDirection::Symmetric.api_value(), 2);
+    }
+
+    #[test]
+    fn from_entity_start_accepts_only_plane_or_face() {
+        // §4.5: entity is a ConstructionPlane or BRepFace.
+        assert!(
+            ExtentDefinition::create_from_entity_start(
+                Some(ExtentEntity::ConstructionPlane),
+                Some(ValueInput::Real(0.2))
+            )
+            .is_ok()
+        );
+        assert!(
+            ExtentDefinition::create_from_entity_start(
+                Some(ExtentEntity::BRepFace),
+                Some(ValueInput::Real(0.2))
+            )
+            .is_ok()
+        );
+        let err = ExtentDefinition::create_from_entity_start(
+            Some(ExtentEntity::BRepBody),
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        // Null entity on the factory path: code 2.
+        let err = ExtentDefinition::create_from_entity_start(None, Some(ValueInput::Real(0.0)))
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+}

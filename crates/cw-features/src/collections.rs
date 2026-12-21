@@ -1,0 +1,248 @@
+//! The typed collection pattern (§1.2, settled): one shared implementation drives every
+//! feature-scoped collection, so every class inherits the same boundary behavior for free.
+//!
+//! - `item(index)` is zero-based; the index is compared **unsigned**, so a negative
+//!   `i32::MIN`-style index (e.g. `SIZE_MAX` arriving as a wrapped value) is out of range →
+//!   `None` + code 3.
+//! - A list slot with no live feature → code 2 (`EmptySlot`).
+//! - `itemByName(name)` returns `None` + code 3 for a null name; otherwise the first exact
+//!   case-sensitive match in collection order. An unknown or empty name returns `None`
+//!   **without** an error; a dead slot met before a match returns code 2.
+//! - `count()` is always the live count.
+//! - `copyTo(target)` takes the header-only template, loops `i < count()` **re-reading
+//!   `count()` each pass** (the target's list may grow during the loop).
+//!
+//! Signed-int collections (LoftSections, LoftCenterLineOrRails) pass negative indices
+//! through: a negative index is out of range → code 3, like any other miss.
+//! Read-only collections (Box, Cylinder, Coil) expose `item`/`itemByName`/`count` only.
+//! Sub-collections (FilletEdgeSets, FilletEdgeSetInputs, ChamferEdgeSets,
+//! FullRoundFilletFaceSets, BRepCells) have no `itemByName`.
+//!
+//! Exception: `CombineFeatures.item` in a direct design returns `None` for every index
+//! **without** recording an error (m-z §2).
+
+use crate::error::FeatureError;
+use crate::feature::FeatureId;
+
+/// The kind of lookup a collection supports (drives which error a miss records).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionKind {
+    /// A plain feature collection: misses record errors.
+    Standard,
+    /// A signed-int collection (LoftSections, LoftCenterLineOrRails): negative indices are
+    /// in the domain but out of range → code 3, like any other miss.
+    SignedInt,
+    /// `CombineFeatures` in a direct design: `item` returns `None` for every index without
+    /// recording an error (m-z §2).
+    CombineDirect,
+}
+
+impl CollectionKind {
+    /// Resolves a zero-based index to a slot, recording the settled failure when the index
+    /// is out of range. Returns `None` when the lookup failed (out of range).
+    pub fn item(
+        self,
+        slots: &[Option<FeatureId>],
+        live: impl Fn(FeatureId) -> bool,
+        index: usize,
+    ) -> Result<Option<&FeatureId>, FeatureError> {
+        match slots.get(index) {
+            None => Err(FeatureError::BadIndex),
+            Some(None) => Err(FeatureError::EmptySlot),
+            Some(Some(id)) if live(*id) => Ok(Some(id)),
+            Some(Some(_)) => Err(FeatureError::EmptySlot),
+        }
+    }
+
+    /// Resolves a name lookup against the live feature names in slot order. Returns
+    /// `Ok(Some(id))` on the first exact case-sensitive match, `Ok(None)` for an unknown or
+    /// empty name (no error), and `Err` for a dead slot met before a match.
+    pub fn by_name(
+        self,
+        slots: &[Option<FeatureId>],
+        name_of: impl Fn(FeatureId) -> String,
+        live: impl Fn(FeatureId) -> bool,
+        name: &str,
+    ) -> Result<Option<FeatureId>, FeatureError> {
+        for slot in slots {
+            match slot {
+                None => return Err(FeatureError::EmptySlot),
+                Some(id) if !live(*id) => return Err(FeatureError::EmptySlot),
+                Some(id) if name_of(*id) == name => return Ok(Some(*id)),
+                Some(_) => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A typed, live-feature view over a slot vector. The shared implementation: every
+/// feature-scoped collection in the map reuses this.
+#[derive(Debug, Clone, Copy)]
+pub struct TypedCollection<'a> {
+    kind: CollectionKind,
+    slots: &'a [Option<FeatureId>],
+    live: fn(FeatureId) -> bool,
+    name_of: fn(FeatureId) -> String,
+}
+
+impl<'a> TypedCollection<'a> {
+    /// A collection view over `slots`. `live` tests whether an id is still a live feature;
+    /// `name_of` reads a live feature's collection name.
+    #[must_use]
+    pub const fn new(
+        kind: CollectionKind,
+        slots: &'a [Option<FeatureId>],
+        live: fn(FeatureId) -> bool,
+        name_of: fn(FeatureId) -> String,
+    ) -> Self {
+        Self {
+            kind,
+            slots,
+            live,
+            name_of,
+        }
+    }
+
+    /// The kind of collection this view is.
+    #[must_use]
+    pub const fn kind(self) -> CollectionKind {
+        self.kind
+    }
+
+    /// The raw slot slice, in collection order.
+    #[must_use]
+    pub const fn slots(self) -> &'a [Option<FeatureId>] {
+        self.slots
+    }
+
+    /// The number of **live** features in the collection.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter_map(|s| *s)
+            .filter(|id| (self.live)(*id))
+            .count()
+    }
+
+    /// `item(index)`: zero-based, unsigned-compared. `Err` carries the failure the call
+    /// records (code 2 or 3) and the caller returns `None`.
+    ///
+    /// The `CombineDirect` kind is the m-z §2 exception: every index yields `None` with no
+    /// error recorded — the caller skips recording on that path.
+    pub fn item(&self, index: usize) -> Result<Option<FeatureId>, FeatureError> {
+        match self.kind {
+            CollectionKind::CombineDirect => Ok(None),
+            _ => self
+                .kind
+                .item(self.slots, self.live, index)
+                .map(|opt| opt.copied()),
+        }
+    }
+
+    /// `itemByName(name)`: first exact case-sensitive match in collection order; `Ok(None)`
+    /// (no error) for an unknown or empty name.
+    pub fn item_by_name(&self, name: &str) -> Result<Option<FeatureId>, FeatureError> {
+        if name.is_empty() {
+            // An empty name matches nothing and records no error (§1.2).
+            return Ok(None);
+        }
+        self.kind.by_name(self.slots, self.name_of, self.live, name)
+    }
+}
+
+/// The `copyTo` loop (§1.2): `copyTo(target)` takes the header-only template and loops
+/// `i < count()` **re-reading `count()` each pass**, because copying a feature may append
+/// to the target (linked features), which the loop must keep up with. `push` appends one
+/// live feature id to the target; it returns `false` when the target refused the append.
+pub fn copy_to<F>(count: F, mut push: impl FnMut(FeatureId) -> bool) -> usize
+where
+    F: Fn() -> usize,
+{
+    let mut copied = 0;
+    let mut i = 0;
+    loop {
+        let n = count();
+        if i >= n {
+            break;
+        }
+        if !push(crate::feature::FeatureId(i as u32)) {
+            break;
+        }
+        i += 1;
+        copied += 1;
+    }
+    copied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(_: FeatureId) -> bool {
+        true
+    }
+    fn name_of(_: FeatureId) -> String {
+        String::new()
+    }
+
+    #[test]
+    fn unsigned_comparison_sends_size_max_out_of_range() {
+        let slots = [Some(FeatureId(0)), Some(FeatureId(1))];
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
+        assert_eq!(coll.count(), 2);
+        let err = coll.item(usize::MAX).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        // Signed collections treat a negative index the same way.
+        let coll = TypedCollection::new(CollectionKind::SignedInt, &slots, live, name_of);
+        let err = coll.item(usize::MAX).unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn dead_slot_before_match_records_code_2() {
+        let slots = [None, Some(FeatureId(7))];
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
+        let err = coll.item_by_name("anything").unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn empty_name_matches_nothing_without_error() {
+        let slots = [Some(FeatureId(0))];
+        let coll = TypedCollection::new(CollectionKind::Standard, &slots, live, name_of);
+        assert_eq!(coll.item_by_name("").unwrap(), None);
+    }
+
+    #[test]
+    fn combine_direct_item_returns_none_without_error() {
+        // m-z §2: CombineFeatures.item in a direct design.
+        let slots = [Some(FeatureId(0))];
+        let coll = TypedCollection::new(CollectionKind::CombineDirect, &slots, live, name_of);
+        assert_eq!(coll.item(0).unwrap(), None);
+    }
+
+    #[test]
+    fn copy_to_rereads_count_each_pass() {
+        // The target grows while copying: the loop must keep up.
+        use std::cell::Cell;
+        let pushed = Cell::new(0);
+        let n = Cell::new(2);
+        let copied = copy_to(
+            || n.get(),
+            |_id| {
+                pushed.set(pushed.get() + 1);
+                if pushed.get() == 2 {
+                    n.set(5); // the target appended more features mid-copy
+                }
+                true
+            },
+        );
+        assert_eq!(copied, 5);
+        assert_eq!(pushed.get(), 5);
+    }
+}

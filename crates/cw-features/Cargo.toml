@@ -1,0 +1,16 @@
+[package]
+name = "cw-features"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cw-topology = { path = "../cw-topology" }
+cw-geom = { path = "../cw-geom" }
+cw-sketch = { path = "../cw-sketch" }
+cw-solver = { path = "../cw-solver" }
+cw-units = { path = "../cw-units" }
+cw-expr = { path = "../cw-expr" }
+cw-math = { path = "../cw-math" }
+
+[lints]
+workspace = true
