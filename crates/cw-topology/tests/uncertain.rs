@@ -7,7 +7,8 @@ mod common;
 use common::{line, p3, unit_cylinder, unit_sphere, v3};
 use cw_geom::{Circle3D, Curve3D};
 use cw_topology::{
-    CoEdge, CoEdgeId, EdgeId, LoopId, Topology, TopologyError, TopologyParts, traversal, validity,
+    CoEdge, CoEdgeId, Edge, EdgeId, LoopId, Topology, TopologyError, TopologyParts, VertexId,
+    traversal, validity,
 };
 
 /// Spec section 6.7: which loop of a two-loop periodic face reports `isOuter`
@@ -26,7 +27,10 @@ fn periodic_faces_use_one_seam_loop() {
     let seam = topo
         .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
         .unwrap();
-    let rim = topo
+    // The two rims are distinct closed circles: the lower at z = 0 through
+    // v0, the upper at z = 1 through v1, so the loop chains
+    // seam+ -> rim1+ -> seam- -> rim0+.
+    let rim0 = topo
         .add_edge(
             Curve3D::Circle(
                 Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
@@ -35,12 +39,21 @@ fn periodic_faces_use_one_seam_loop() {
             v0,
         )
         .unwrap();
+    let rim1 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v1,
+            v1,
+        )
+        .unwrap();
     let face = topo.add_face(unit_cylinder(), shell).unwrap();
     let loop_id = topo.add_loop(face).unwrap();
     topo.add_coedge(seam, loop_id, true).unwrap();
-    topo.add_coedge(rim, loop_id, true).unwrap();
+    topo.add_coedge(rim1, loop_id, true).unwrap();
     topo.add_coedge(seam, loop_id, false).unwrap();
-    topo.add_coedge(rim, loop_id, true).unwrap();
+    topo.add_coedge(rim0, loop_id, true).unwrap();
     // one loop, valid; the face carries no isOuter choice of its own
     assert_eq!(topo.face_loops(face).len(), 1);
     let problems = validity::check(&topo);
@@ -54,6 +67,13 @@ fn periodic_faces_use_one_seam_loop() {
 #[ignore = "UNCERTAIN: partner on non-manifold edges (spec section 6.8)"]
 fn partner_on_nonmanifold_edge_returns_first_other() {
     let parts = TopologyParts {
+        // one edge for the three co-edges to share: without it the back
+        // reference index is empty and every partner is None
+        edges: vec![Edge {
+            curve: line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)),
+            start: VertexId::new(0),
+            end: VertexId::new(1),
+        }],
         coedges: vec![
             CoEdge {
                 edge: EdgeId::new(0),
@@ -177,14 +197,15 @@ fn non_planar_containment_is_skipped() {
     let lump = topo.add_lump(body).unwrap();
     let shell = topo.add_shell(lump, false).unwrap();
     let face = topo.add_face(unit_cylinder(), shell).unwrap();
-    // the outer loop: the seam model (one loop, seam twice, closed rim)
+    // the outer loop: the seam model (one loop, seam twice, the two closed
+    // rims distinct so the loop chains: seam+ -> rim1+ -> seam- -> rim0+)
     let outer = topo.add_loop(face).unwrap();
     let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 1.0));
     let seam = topo
         .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
         .unwrap();
-    let rim = topo
+    let rim0 = topo
         .add_edge(
             Curve3D::Circle(
                 Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
@@ -193,10 +214,19 @@ fn non_planar_containment_is_skipped() {
             v0,
         )
         .unwrap();
+    let rim1 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v1,
+            v1,
+        )
+        .unwrap();
     topo.add_coedge(seam, outer, true).unwrap();
-    topo.add_coedge(rim, outer, true).unwrap();
+    topo.add_coedge(rim1, outer, true).unwrap();
     topo.add_coedge(seam, outer, false).unwrap();
-    topo.add_coedge(rim, outer, true).unwrap();
+    topo.add_coedge(rim0, outer, true).unwrap();
     // an "inner" loop far away from the cylinder: skipped on a curved face
     let inner = topo.add_loop(face).unwrap();
     let far = topo.add_vertex(p3(11.0, 0.0, 0.0));

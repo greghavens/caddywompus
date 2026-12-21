@@ -98,21 +98,26 @@ pub fn build_box() -> BoxModel {
         edges.push(topo.add_edge(line(pts[a], pts[b]), v[a], v[b]).unwrap());
     }
 
-    // (plane axis, loop spec: edge index and whether the co-edge is forward)
+    // (plane origin, plane axis, loop spec: edge index and whether the
+    // co-edge is forward). Each origin places its plane on the face: the
+    // bottom/front/left faces lie on planes through the origin, the
+    // right/top/back faces on the planes through (1,0,0), (0,0,1) and
+    // (0,1,0).
+    type FaceSpec = (Point3, Vector3, &'static [(usize, bool)]);
     let x = v3(1.0, 0.0, 0.0);
     let y = v3(0.0, 1.0, 0.0);
     let z = v3(0.0, 0.0, 1.0);
-    let face_specs: [(Vector3, &[(usize, bool)]); 6] = [
-        (z, &[(0, true), (1, true), (2, true), (3, true)]), // bottom
-        (y, &[(0, false), (8, true), (4, true), (9, false)]), // front
-        (x, &[(9, true), (5, true), (10, false), (1, false)]), // right
-        (z, &[(5, false), (4, false), (7, false), (6, false)]), // top
-        (y, &[(2, false), (10, true), (6, true), (11, false)]), // back
-        (x, &[(3, false), (11, true), (7, true), (8, false)]), // left
+    let face_specs: [FaceSpec; 6] = [
+        (p3(0.0, 0.0, 0.0), z, &[(0, true), (1, true), (2, true), (3, true)]), // bottom
+        (p3(0.0, 0.0, 0.0), y, &[(0, false), (8, true), (4, true), (9, false)]), // front
+        (p3(1.0, 0.0, 0.0), x, &[(9, true), (5, true), (10, false), (1, false)]), // right
+        (p3(0.0, 0.0, 1.0), z, &[(5, false), (4, false), (7, false), (6, false)]), // top
+        (p3(0.0, 1.0, 0.0), y, &[(2, false), (10, true), (6, true), (11, false)]), // back
+        (p3(0.0, 0.0, 0.0), x, &[(3, false), (11, true), (7, true), (8, false)]), // left
     ];
     let mut faces = Vec::new();
-    for (axis, spec) in face_specs {
-        let surface = Surface::Plane(Plane::create(p3(0.0, 0.0, 0.0), axis).unwrap());
+    for (origin, axis, spec) in face_specs {
+        let surface = Surface::Plane(Plane::create(origin, axis).unwrap());
         let face = topo.add_face(surface, shell).unwrap();
         let loop_id = topo.add_loop(face).unwrap();
         for &(e, forward) in spec {
