@@ -105,15 +105,23 @@ fn delete_me_already_deleted() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn through_all_attached_non_extrude() {
-    struct HoleOwner;
+    struct HoleOwner {
+        fid: FeatureId,
+    }
     impl ExtentOwner for HoleOwner {
         fn feature_class(&self) -> FeatureClass {
             FeatureClass::Hole
         }
+        fn feature_id(&self) -> FeatureId {
+            self.fid
+        }
         fn extrude_flip(&self) -> bool {
             false
         }
-        fn set_extrude_flip(&mut self, _flip: bool) {}
+        fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
+            Ok(())
+        }
+        fn mark_recompute_pending(&mut self) {}
         fn param_by_role(&self, _role: &str) -> Option<ParamId> {
             None
         }
@@ -123,7 +131,7 @@ fn through_all_attached_non_extrude() {
     let e = c.add_extent(ExtentDefinition::create_through_all());
     c.set_extent_parent(e, f).unwrap();
     let def = c.extent(e).unwrap();
-    let owner = HoleOwner;
+    let owner = HoleOwner { fid: f };
     // Modeled fallback: the stored flag (true), NOT the extrude's inversion.
     assert!(def.through_all_is_positive(Some(&owner)).unwrap());
     let _ = ExtentEntity::Profile;
@@ -197,16 +205,23 @@ fn initial_param_expression_placeholder() {
 #[ignore = "needs differential confirmation"]
 fn to_entity_side_flag_mapping() {
     struct ExtrudeOwner {
+        fid: FeatureId,
         params: Vec<(&'static str, ParamId)>,
     }
     impl ExtentOwner for ExtrudeOwner {
         fn feature_class(&self) -> FeatureClass {
             FeatureClass::Extrude
         }
+        fn feature_id(&self) -> FeatureId {
+            self.fid
+        }
         fn extrude_flip(&self) -> bool {
             false
         }
-        fn set_extrude_flip(&mut self, _flip: bool) {}
+        fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
+            Ok(())
+        }
+        fn mark_recompute_pending(&mut self) {}
         fn param_by_role(&self, role: &str) -> Option<ParamId> {
             self.params
                 .iter()
@@ -224,6 +239,7 @@ fn to_entity_side_flag_mapping() {
     );
     c.set_extent_parent(e, f).unwrap();
     let owner = ExtrudeOwner {
+        fid: f,
         params: vec![("Side1Offset", side1), ("Side2Offset", side2)],
     };
     // Modeled: the fresh (false) flag reads the side-two parameter.

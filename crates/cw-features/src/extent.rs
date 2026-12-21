@@ -190,13 +190,21 @@ pub trait ExtentOwner {
     /// The owner feature's class.
     fn feature_class(&self) -> FeatureClass;
 
+    /// The owner feature's id (finding 3: attached members resolve the live owner, so a
+    /// stale or foreign handle is rejected before the member runs).
+    fn feature_id(&self) -> FeatureId;
+
     /// The extrude's stored flip flag (the attached `ThroughAllExtentDefinition` getter
     /// returns its inverse; m-z §15).
     fn extrude_flip(&self) -> bool;
 
     /// Writes the extrude's stored flip flag (the attached setter calls the extrude member
-    /// with the inverted value).
-    fn set_extrude_flip(&mut self, flip: bool);
+    /// with the inverted value). The delegated setter's rejection propagates (finding 3).
+    fn set_extrude_flip(&mut self, flip: bool) -> Result<(), FeatureError>;
+
+    /// Marks the owner feature's `recompute_pending` flag (§4.1: modifying an attached
+    /// definition recomputes that feature; finding 3).
+    fn mark_recompute_pending(&mut self);
 
     /// The owner's parameter with this role, when it has one. The roles the spec pins:
     /// `"TaperAngle"` (the extrude's taper, read by `SymmetricExtentDefinition.taperAngle`),
@@ -326,6 +334,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<ExtentDirection, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         self.require_owner_kind(owner, FeatureClass::Hole)?;
         match &self.kind {
             ExtentKindData::All { direction } => Ok(*direction),
@@ -338,13 +347,18 @@ impl ExtentDefinition {
     /// `AllExtentDefinition.direction` setter. Hole-only like the getter.
     pub fn set_all_direction(
         &mut self,
-        owner: Option<&dyn ExtentOwner>,
+        owner: Option<&mut dyn ExtentOwner>,
         direction: ExtentDirection,
     ) -> Result<(), FeatureError> {
-        self.require_owner_kind(owner, FeatureClass::Hole)?;
+        self.resolve_live_owner(owner.as_deref())?;
+        self.require_owner_kind(owner.as_deref(), FeatureClass::Hole)?;
         match &mut self.kind {
             ExtentKindData::All { direction: d } => {
                 *d = direction;
+                // §4.1: the attached mutation recomputes the owning feature (finding 3).
+                if let Some(o) = owner {
+                    o.mark_recompute_pending();
+                }
                 Ok(())
             }
             _ => Err(FeatureError::InternalValidation(
@@ -364,6 +378,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<bool, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::Angle { symmetric, .. } => {
                 if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
@@ -382,15 +397,24 @@ impl ExtentDefinition {
     /// stored flag otherwise.
     pub fn set_angle_is_symmetric(
         &mut self,
-        owner: Option<&dyn ExtentOwner>,
+        owner: Option<&mut dyn ExtentOwner>,
         symmetric: bool,
     ) -> Result<(), FeatureError> {
+        self.resolve_live_owner(owner.as_deref())?;
         match &mut self.kind {
             ExtentKindData::Angle { symmetric: s, .. } => {
-                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                if owner
+                    .as_ref()
+                    .is_some_and(|o| o.feature_class() == FeatureClass::Hole)
+                {
                     Ok(()) // ignored
                 } else {
                     *s = symmetric;
+                    // §4.1: the attached mutation recomputes the owning feature
+                    // (finding 3); an ignored write marks nothing.
+                    if let Some(o) = owner {
+                        o.mark_recompute_pending();
+                    }
                     Ok(())
                 }
             }
@@ -439,6 +463,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<bool, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::Distance { symmetric, .. } => {
                 if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
@@ -457,15 +482,24 @@ impl ExtentDefinition {
     /// the stored flag otherwise.
     pub fn set_distance_is_symmetric(
         &mut self,
-        owner: Option<&dyn ExtentOwner>,
+        owner: Option<&mut dyn ExtentOwner>,
         symmetric: bool,
     ) -> Result<(), FeatureError> {
+        self.resolve_live_owner(owner.as_deref())?;
         match &mut self.kind {
             ExtentKindData::Distance { symmetric: s, .. } => {
-                if owner.is_some_and(|o| o.feature_class() == FeatureClass::Hole) {
+                if owner
+                    .as_ref()
+                    .is_some_and(|o| o.feature_class() == FeatureClass::Hole)
+                {
                     Ok(()) // ignored
                 } else {
                     *s = symmetric;
+                    // §4.1: the attached mutation recomputes the owning feature
+                    // (finding 3); an ignored write marks nothing.
+                    if let Some(o) = owner {
+                        o.mark_recompute_pending();
+                    }
                     Ok(())
                 }
             }
@@ -484,6 +518,7 @@ impl ExtentDefinition {
     /// confirmed exception: on a standalone definition created with distance −2 the
     /// parameter getter returned null (fixture G, U-GEN4).
     pub fn distance(&self, owner: Option<&dyn ExtentOwner>) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::Distance { distance, .. } => match (&self.parent, distance) {
                 // The attached distance roles (§24.6): the owning feature's parameter is
@@ -541,6 +576,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::FromEntityStart { offset, .. } => match (&self.parent, offset) {
                 (Some(_), _) => self.owner_base_member(owner, "ProfileOffset"),
@@ -655,6 +691,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::OffsetStart { offset, .. } => match (&self.parent, offset) {
                 (Some(_), _) => self.owner_base_member(owner, "ProfileOffset"),
@@ -751,6 +788,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::Symmetric { distance, .. } => match (&self.parent, distance) {
                 (Some(_), _) => self.owner_base_member(owner, "AlongDistance"),
@@ -772,6 +810,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         let Some(owner) = owner else {
             // Standalone: code 2, null.
             return Err(FeatureError::InternalValidation(
@@ -817,6 +856,7 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<bool, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match (&self.kind, owner) {
             (ExtentKindData::ThroughAll { positive_direction }, None) => Ok(*positive_direction),
             (ExtentKindData::ThroughAll { .. }, Some(o))
@@ -843,6 +883,9 @@ impl ExtentDefinition {
         owner: Option<&mut dyn ExtentOwner>,
         value: bool,
     ) -> Result<bool, FeatureError> {
+        // Finding 3: resolve the live owner first — a stale, foreign or missing owner is
+        // rejected before the member runs.
+        self.resolve_live_owner(owner.as_deref())?;
         match (&mut self.kind, owner) {
             (ExtentKindData::ThroughAll { positive_direction }, None) => {
                 *positive_direction = value;
@@ -851,10 +894,12 @@ impl ExtentDefinition {
             (ExtentKindData::ThroughAll { .. }, Some(o))
                 if o.feature_class() == FeatureClass::Extrude =>
             {
-                o.set_extrude_flip(!value);
-                // The extrude member's own result: the model records the write and reports
-                // success; the extrude member's roll-back gating belongs to the Extrude
-                // dispatch (m-z §15 defers it to features-a-l.md).
+                // The extrude member's own result propagates (finding 3); the extrude
+                // member's roll-back gating belongs to the Extrude dispatch (m-z §15
+                // defers it to features-a-l.md).
+                o.set_extrude_flip(!value)?;
+                // §4.1: the attached mutation recomputes the owning feature (finding 3).
+                o.mark_recompute_pending();
                 Ok(true)
             }
             // Non-extrude owner: false, no error.
@@ -1006,18 +1051,16 @@ impl ExtentDefinition {
         &self,
         owner: Option<&dyn ExtentOwner>,
     ) -> Result<BaseMember, FeatureError> {
+        let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::ToEntity {
                 offset, side_one, ..
-            } => match (&self.parent, owner) {
-                (None, _) => match offset {
+            } => match owner {
+                None => match offset {
                     Some(v) => Ok(BaseMember::Standalone(v.clone())),
                     None => Ok(BaseMember::Null),
                 },
-                (Some(_), None) => Err(FeatureError::InternalValidation(
-                    "attached extent has no owner",
-                )),
-                (Some(_), Some(o)) if o.feature_class() == FeatureClass::Extrude => {
+                Some(o) if o.feature_class() == FeatureClass::Extrude => {
                     let role = if *side_one {
                         "Side1Offset"
                     } else {
@@ -1031,7 +1074,7 @@ impl ExtentDefinition {
                     }
                 }
                 // Any other owner class: null (no error recorded by this member).
-                (Some(_), Some(_)) => Ok(BaseMember::Null),
+                Some(_) => Ok(BaseMember::Null),
             },
             _ => Err(FeatureError::InternalValidation(
                 "ToEntity member on a non-ToEntity extent",
@@ -1269,6 +1312,27 @@ impl ExtentDefinition {
     // Shared helpers
     // ---------------------------------------------------------------------
 
+    /// Finding 3: attached members resolve the live owner. The definition's parent must
+    /// be the owner's feature; an attached definition must be read through its owner
+    /// (not the standalone path); a standalone definition takes no owner. Stale and
+    /// foreign handles are rejected before the member runs.
+    fn resolve_live_owner<'a, O>(&self, owner: Option<&'a O>) -> Result<Option<&'a O>, FeatureError>
+    where
+        O: ExtentOwner + ?Sized,
+    {
+        match (self.parent, owner) {
+            (Some(parent), Some(o)) if parent == o.feature_id() => Ok(Some(o)),
+            (Some(_), Some(_)) => Err(FeatureError::StaleExtent),
+            (Some(_), None) => Err(FeatureError::InternalValidation(
+                "attached extent member called without its owner",
+            )),
+            (None, Some(_)) => Err(FeatureError::InternalValidation(
+                "owner passed to a standalone extent definition",
+            )),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// Checks that an attached member's owner is of the required class (the "not
     /// supported" gate: `AllExtentDefinition` is hole-only, §4.2).
     fn require_owner_kind(
@@ -1335,7 +1399,9 @@ mod tests {
     /// A mock owner for the attached-member tests.
     struct MockOwner {
         class: FeatureClass,
+        fid: FeatureId,
         flip: bool,
+        recompute: bool,
         params: Vec<(&'static str, ParamId)>,
     }
 
@@ -1343,7 +1409,9 @@ mod tests {
         fn new(class: FeatureClass) -> Self {
             Self {
                 class,
+                fid: FeatureId(0),
                 flip: false,
+                recompute: false,
                 params: Vec::new(),
             }
         }
@@ -1358,11 +1426,18 @@ mod tests {
         fn feature_class(&self) -> FeatureClass {
             self.class
         }
+        fn feature_id(&self) -> FeatureId {
+            self.fid
+        }
         fn extrude_flip(&self) -> bool {
             self.flip
         }
-        fn set_extrude_flip(&mut self, flip: bool) {
+        fn set_extrude_flip(&mut self, flip: bool) -> Result<(), FeatureError> {
             self.flip = flip;
+            Ok(())
+        }
+        fn mark_recompute_pending(&mut self) {
+            self.recompute = true;
         }
         fn param_by_role(&self, role: &str) -> Option<ParamId> {
             self.params
@@ -1393,8 +1468,10 @@ mod tests {
     #[test]
     fn through_all_attached_getter_inverts_the_extrude_flip_flag() {
         let mut def = through_all();
+        // Attached read: the parent must be the owner's live id (finding 3).
         let mut owner = MockOwner::new(FeatureClass::Extrude);
         owner.flip = true;
+        def.parent = Some(owner.feature_id());
         // Attached getter returns the inverse of the stored flip flag.
         assert!(!def.through_all_is_positive(Some(&owner)).unwrap());
         // Attached setter calls the extrude member with the inverted value.
@@ -1404,11 +1481,14 @@ mod tests {
         );
         // The stored flag is the inverse of what was set (set false → flip true).
         assert!(owner.flip);
+        // Finding 3: the attached mutation marked the owner's recompute flag.
+        assert!(owner.recompute);
     }
 
     #[test]
     fn through_all_attached_setter_on_non_extrude_returns_false_without_error() {
         let mut def = through_all();
+        def.parent = Some(FeatureId(0));
         let mut owner = MockOwner::new(FeatureClass::Hole);
         let result = def.set_through_all_is_positive(Some(&mut owner), true);
         assert!(!result.unwrap()); // false, no error recorded
@@ -1563,15 +1643,15 @@ mod tests {
     fn angle_is_symmetric_always_false_for_holes() {
         // §4.3: for a hole it always reads false and setting it is ignored.
         let mut def = ExtentDefinition {
-            parent: None,
+            parent: Some(FeatureId(0)),
             kind: ExtentKindData::Angle {
                 symmetric: true,
                 angle: None,
             },
         };
-        let hole = MockOwner::new(FeatureClass::Hole);
+        let mut hole = MockOwner::new(FeatureClass::Hole);
         assert!(!def.angle_is_symmetric(Some(&hole)).unwrap());
-        def.set_angle_is_symmetric(Some(&hole), true).unwrap(); // ignored
+        def.set_angle_is_symmetric(Some(&mut hole), true).unwrap(); // ignored
         assert!(!def.angle_is_symmetric(Some(&hole)).unwrap());
         // A non-hole owner reads the stored flag.
         let draft = MockOwner::new(FeatureClass::Draft);
@@ -1583,12 +1663,12 @@ mod tests {
         // §4.2: used for hole through-all extents; extrude uses ThroughAllExtentDefinition
         // instead. Reached through another kind: "not supported".
         let mut def = ExtentDefinition {
-            parent: None,
+            parent: Some(FeatureId(0)),
             kind: ExtentKindData::All {
                 direction: ExtentDirection::Positive,
             },
         };
-        let hole = MockOwner::new(FeatureClass::Hole);
+        let mut hole = MockOwner::new(FeatureClass::Hole);
         assert_eq!(
             def.all_direction(Some(&hole)).unwrap(),
             ExtentDirection::Positive
@@ -1597,7 +1677,7 @@ mod tests {
         let err = def.all_direction(Some(&extrude)).unwrap_err();
         assert_eq!(err, FeatureError::ExtentNotSupported);
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        def.set_all_direction(Some(&hole), ExtentDirection::Negative)
+        def.set_all_direction(Some(&mut hole), ExtentDirection::Negative)
             .unwrap();
         assert_eq!(
             def.all_direction(Some(&hole)).unwrap(),
@@ -1764,5 +1844,134 @@ mod tests {
             def.distance(Some(&empty)).unwrap_err().code(),
             crate::error::FeatureErrorCode::InternalValidationError
         );
+    }
+
+    #[test]
+    fn attached_members_reject_a_foreign_or_stale_owner() {
+        // Finding 3: the owner handle must be the definition's live parent.
+        let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
+        def.parent = Some(FeatureId(0));
+        let foreign = MockOwner {
+            fid: FeatureId(1),
+            ..MockOwner::new(FeatureClass::Extrude)
+        };
+        let err = def.distance(Some(&foreign)).unwrap_err();
+        assert_eq!(err, FeatureError::StaleExtent);
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        // The live owner passes.
+        let live = MockOwner::new(FeatureClass::Extrude).with_param("AlongDistance", ParamId(1));
+        assert_eq!(
+            def.distance(Some(&live)).unwrap(),
+            BaseMember::Attached(ParamId(1))
+        );
+    }
+
+    #[test]
+    fn attached_members_require_their_owner_and_standalone_rejects_one() {
+        // Finding 3: an attached definition read without its owner is rejected before the
+        // member runs (the standalone path must not answer for it).
+        let mut def = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
+        def.parent = Some(FeatureId(0));
+        let err = def.distance(None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        // A standalone definition read through an owner is rejected too.
+        let standalone = ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap();
+        let owner = MockOwner::new(FeatureClass::Extrude);
+        let err = standalone.distance(Some(&owner)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+    }
+
+    #[test]
+    fn through_all_setter_propagates_the_delegated_rejection() {
+        // Finding 3: the delegated setter's rejection propagates; a rejection marks no
+        // recompute.
+        struct RejectingOwner {
+            fid: FeatureId,
+            recompute: bool,
+        }
+        impl ExtentOwner for RejectingOwner {
+            fn feature_class(&self) -> FeatureClass {
+                FeatureClass::Extrude
+            }
+            fn feature_id(&self) -> FeatureId {
+                self.fid
+            }
+            fn extrude_flip(&self) -> bool {
+                false
+            }
+            fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
+                Err(FeatureError::RequestFailed("rolled back"))
+            }
+            fn mark_recompute_pending(&mut self) {
+                self.recompute = true;
+            }
+            fn param_by_role(&self, _role: &str) -> Option<ParamId> {
+                None
+            }
+        }
+        let mut def = through_all();
+        def.parent = Some(FeatureId(0));
+        let mut owner = RejectingOwner {
+            fid: FeatureId(0),
+            recompute: false,
+        };
+        let err = def
+            .set_through_all_is_positive(Some(&mut owner), true)
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
+        assert!(!owner.recompute);
+    }
+
+    #[test]
+    fn attached_mutations_mark_the_owner_recompute_pending() {
+        // §4.1 / finding 3: modifying an attached definition marks the owner feature.
+        let mut def = ExtentDefinition {
+            parent: Some(FeatureId(0)),
+            kind: ExtentKindData::All {
+                direction: ExtentDirection::Positive,
+            },
+        };
+        let mut owner = MockOwner::new(FeatureClass::Hole);
+        def.set_all_direction(Some(&mut owner), ExtentDirection::Negative)
+            .unwrap();
+        assert!(owner.recompute);
+
+        let mut angle = ExtentDefinition {
+            parent: Some(FeatureId(0)),
+            kind: ExtentKindData::Angle {
+                symmetric: false,
+                angle: None,
+            },
+        };
+        let mut extrude = MockOwner::new(FeatureClass::Extrude);
+        angle
+            .set_angle_is_symmetric(Some(&mut extrude), true)
+            .unwrap();
+        assert!(extrude.recompute);
+        // A hole owner ignores the write, so nothing is marked.
+        let mut hole = MockOwner::new(FeatureClass::Hole);
+        angle
+            .set_angle_is_symmetric(Some(&mut hole), false)
+            .unwrap();
+        assert!(!hole.recompute);
+
+        let mut distance = ExtentDefinition {
+            parent: Some(FeatureId(0)),
+            kind: ExtentKindData::Distance {
+                symmetric: false,
+                distance: Some(ValueInput::Real(2.0)),
+            },
+        };
+        let mut draft = MockOwner::new(FeatureClass::Draft);
+        distance
+            .set_distance_is_symmetric(Some(&mut draft), true)
+            .unwrap();
+        assert!(draft.recompute);
     }
 }
