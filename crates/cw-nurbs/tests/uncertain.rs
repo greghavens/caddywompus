@@ -378,3 +378,93 @@ fn off_geometry_projection() {
     let uv = s.parameter_at_point(p3(5.0, 0.5, 3.0)).unwrap();
     assert_eq!(uv, Point2::new(1.0, 0.5));
 }
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn editing_a_periodic_curve_drops_periodicity() {
+    // Fusion: on a periodic NurbsCurve3D (wrapped cubic), insert a knot, elevate the degree,
+    // extract a part and split; read back isPeriodic / isClosed and the evaluated shape.
+    let base = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.5),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, -0.5),
+    ];
+    let pp: Vec<Point3> = (0..7).map(|i| base[i % 4]).collect();
+    let pk: Vec<f64> = (0..11).map(f64::from).collect();
+    let c = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
+    let mut inserted = c.clone();
+    assert_eq!(inserted.insert_knot(4.5, 1), Ok(1));
+    let mut refined = c.clone();
+    assert_eq!(refined.refine_knots(&[3.25, 5.5]), Ok(2));
+    let mut elevated = c.clone();
+    elevated.elevate_degree(1).unwrap();
+    for e in [&inserted, &refined, &elevated] {
+        assert!(!e.is_periodic());
+        assert!(e.is_closed());
+        assert_eq!(e.parameter_extents(), Some((3.0, 7.0)));
+        for i in 0..=8 {
+            let t = 3.0 + 0.5 * i as f64;
+            assert!(e.point_at(t).unwrap().distance_to(c.point_at(t).unwrap()) < 1e-12);
+        }
+    }
+    // An edit that changes nothing keeps the curve periodic.
+    let mut same = c.clone();
+    assert_eq!(same.insert_knot(4.0, 0), Ok(0));
+    assert!(same.is_periodic());
+    // A knot removal that removes nothing also keeps it.
+    let mut kept = c.clone();
+    assert_eq!(kept.remove_knot(4.0, 1, 0.0), 0);
+    assert!(kept.is_periodic());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn singularities_are_reported_only_at_range_ends() {
+    // Fusion: getParamAnomaly on a bilinear surface S(u, v) = (u, (u − 0.5) v, 0), whose
+    // iso curve at u = 0.5 collapses to a point while both U boundaries are regular.
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, -0.5, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(1.0, 0.5, 0.0),
+        ],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    for v in [0.0, 0.5, 1.0] {
+        let p = s.point_at(Point2::new(0.5, v)).unwrap();
+        assert!(p.distance_to(p3(0.5, 0.0, 0.0)) < 1e-15);
+    }
+    // The interior collapse is not reported.
+    assert!(s.singularities_u().is_empty());
+    assert!(s.singularities_v().is_empty());
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn strokes_and_inverse_length_rules() {
+    // Fusion: getStrokes on a unit-radius full circle (NurbsCurve2D from Circle2D) at
+    // tolerance 1e-3: compare the point count; then getParameterAtLength on a curve that is
+    // constant over its last piece.
+    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 1.0).unwrap();
+    let mut out = Vec::new();
+    circle.strokes(0.0, 1.0, 1e-3, &mut out).unwrap();
+    // Each quarter is bisected to 32 chords (16 would leave a sagitta above 1e-3): 129 points,
+    // where a stroker with free chord placement needs about 72.
+    assert_eq!(out.len(), 129);
+    // The first parameter at the requested length is returned when the curve stops moving.
+    let pts: Vec<Point3> = [0.0, 1.0, 1.0].iter().map(|&x| p3(x, 0.0, 0.0)).collect();
+    let c = NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 0.5, 1.0, 1.0], false).unwrap();
+    let t = c.parameter_at_length(0.0, 1.0).unwrap();
+    assert!((t - 0.5).abs() < 1e-12, "{t}");
+}

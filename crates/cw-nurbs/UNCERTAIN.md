@@ -44,13 +44,17 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    `PERIODIC_REQUIRES_WRAPPED_POINTS` and the curve/surface documentation. Test:
    `periodic_encoding_is_wrapped`.
 8. **Knot insertion, refinement, removal and degree elevation on a periodic curve or
-   direction give a non-periodic (closed) result** with the same range and shape.
+   direction give a non-periodic (closed) result** with the same range and shape. An edit
+   that changes nothing (no knot inserted or removed) keeps the curve periodic. Test:
+   `editing_a_periodic_curve_drops_periodicity`.
 
 ## Closure and properties
 
 9. **`isClosed` compares the end points with the global point tolerance** (`1e-10` cm), and a
    periodic curve is always closed. The surface Closed property compares the boundary iso
-   curves at `2 · count + 1` samples with the same tolerance. Where: `closure_tolerance`.
+   curves with the same tolerance at `2 · degree + 3` samples in every knot span of the
+   other direction (enough to bound their polynomial difference per span). Where:
+   `closure_tolerance`.
    Test: `is_closed_uses_the_global_point_tolerance`.
 10. **Surface properties**: on input only the four defined bits are allowed and Open and
     Closed may not both be set; Periodic makes the direction periodic, the other flags are
@@ -101,3 +105,20 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     no parameter evaluates to exactly, the parameter just below the jump is returned. Where:
     `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
     `off_geometry_projection`.
+
+## Evaluator details
+
+19. **Surface singularities are reported only at the ends of the parameter range**: an end
+    is singular when its boundary iso curve collapses to a point (all its control points
+    coincide within `closure_tolerance`; for an unclamped end these are blended from the
+    boundary span's rows). An iso curve that collapses inside the range is not reported.
+    Where: `NurbsSurface::singular_parameters`. Test:
+    `singularities_are_reported_only_at_range_ends`.
+20. **Strokes** bisect each knot piece's Bézier control polygon until every control point is
+    within the tolerance of its chord (a certified bound), and connect the two sides of a
+    jump with a segment. Fusion's own point count and placement are not reproduced. Where:
+    `curve_length.rs` (`stroke`). Test: `strokes_and_inverse_length_rules`.
+21. **Parameter at length** returns the first parameter at which the requested length is
+    reached (where the curve stops moving, a whole range of parameters has that length).
+    Running past an end of a non-periodic curve fails. Where: `curve_length.rs`
+    (`parameter_at_arc_length`). Test: `strokes_and_inverse_length_rules`.

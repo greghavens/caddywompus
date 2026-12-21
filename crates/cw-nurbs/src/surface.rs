@@ -7,8 +7,9 @@ use crate::curve::{NurbsCurve3, range_slack, wrap};
 use crate::error::{NurbsError, invalid};
 use crate::point::{ControlPoint, Homogeneous, axpy, dehomogenize, homogeneous_points};
 use crate::policy::{
-    MAX_DEGREE, MIN_DEGREE, PROPERTIES_U_ERROR_NAME, closure_tolerance, output_properties,
-    properties_input_valid, surface_point_index, weights_are_valid,
+    MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS, PROPERTIES_U_ERROR_NAME,
+    closure_tolerance, output_properties, properties_input_valid, surface_point_index,
+    weights_are_valid,
 };
 use crate::properties::NurbsSurfaceProperties;
 use crate::spline::{Spline, periodic_parts};
@@ -161,7 +162,7 @@ impl NurbsSurface {
             properties_u,
             properties_v,
         )?;
-        Ok(Self::from_parts(
+        let s = Self::from_parts(
             [degree_u, degree_v],
             [control_point_count_u, control_point_count_v],
             control_points.to_vec(),
@@ -171,7 +172,20 @@ impl NurbsSurface {
                 properties_u.contains(NurbsSurfaceProperties::PERIODIC),
                 properties_v.contains(NurbsSurfaceProperties::PERIODIC),
             ],
-        ))
+        );
+        if PERIODIC_REQUIRES_WRAPPED_POINTS {
+            for dir in [Direction::U, Direction::V] {
+                if s.periodic(dir)
+                    && !s
+                        .lines(dir)
+                        .iter()
+                        .all(|l| l.is_wrapped_periodic(closure_tolerance()))
+                {
+                    return invalid("controlPoints");
+                }
+            }
+        }
+        Ok(s)
     }
 
     fn from_parts(
@@ -429,7 +443,8 @@ impl NurbsSurface {
     }
 
     /// True when periodic in U, or the iso curves at the two ends of the U range coincide
-    /// within [`closure_tolerance`] (compared at `2 · count_v + 1` V samples).
+    /// within [`closure_tolerance`] (compared knot span by knot span along V, see
+    /// [`ends_coincide`](Self::ends_coincide)).
     #[must_use]
     pub fn is_closed_u(&self) -> bool {
         self.periodic_u || self.ends_coincide(Direction::U)
@@ -441,34 +456,57 @@ impl NurbsSurface {
         self.periodic_v || self.ends_coincide(Direction::V)
     }
 
+    /// Whether the two boundary iso curves of `dir` coincide: they are compared at
+    /// `2 · degree + 3` evenly spaced parameters in every knot span of the other direction.
+    /// Inside one span the difference of the two curves is a polynomial (for rational
+    /// surfaces, its numerator is one of degree `2 · degree`), so these samples bound it on
+    /// the whole span, and a difference between samples cannot go unnoticed.
     fn ends_coincide(&self, dir: Direction) -> bool {
         let (ur, vr) = (self.u_range(), self.v_range());
-        let (count, other) = match dir {
-            Direction::U => (self.count_v, vr),
-            Direction::V => (self.count_u, ur),
+        let (p_other, count_other, knots_other) = match dir {
+            Direction::U => (self.degree_v, self.count_v, &self.knots_v),
+            Direction::V => (self.degree_u, self.count_u, &self.knots_u),
         };
-        let m = 2 * count;
+        let (fixed_count, fixed_deg, fixed_knots, fixed_range) = match dir {
+            Direction::U => (self.count_u, self.degree_u, &self.knots_u, ur),
+            Direction::V => (self.count_v, self.degree_v, &self.knots_v, vr),
+        };
+        let s0 = find_span(fixed_deg, fixed_knots, fixed_count, fixed_range.start);
+        let s1 = find_span(fixed_deg, fixed_knots, fixed_count, fixed_range.end);
+        let m = 2 * p_other + 2;
         let tol = closure_tolerance();
-        (0..=m).all(|i| {
-            let s = other.start + other.length() * (i as f64 / m as f64);
-            let (a, b) = match dir {
-                Direction::U => (
-                    self.eval_mapped(ur.start, s, 0),
-                    self.eval_mapped(ur.end, s, 0),
-                ),
-                Direction::V => (
-                    self.eval_mapped(s, vr.start, 0),
-                    self.eval_mapped(s, vr.end, 0),
-                ),
-            };
-            let d2: f64 = (0..3).map(|k| (a[0][0][k] - b[0][0][k]).powi(2)).sum();
-            d2 <= tol * tol
-        })
+        (p_other..count_other)
+            .filter(|&k| knots_other[k] < knots_other[k + 1])
+            .all(|k| {
+                let (a, b) = (knots_other[k], knots_other[k + 1]);
+                (0..=m).all(|i| {
+                    let t = if i == m {
+                        b
+                    } else {
+                        a + (b - a) * (i as f64 / m as f64)
+                    };
+                    let (x, y) = match dir {
+                        Direction::U => (
+                            self.eval_spans(s0, k, fixed_range.start, t, 0),
+                            self.eval_spans(s1, k, fixed_range.end, t, 0),
+                        ),
+                        Direction::V => (
+                            self.eval_spans(k, s0, t, fixed_range.start, 0),
+                            self.eval_spans(k, s1, t, fixed_range.end, 0),
+                        ),
+                    };
+                    let d2: f64 = (0..3).map(|c| (x[0][0][c] - y[0][0][c]).powi(2)).sum();
+                    d2 <= tol * tol
+                })
+            })
     }
 
-    /// Boundary parameter values in `dir` where the surface degenerates to a point: an end
-    /// of a clamped direction whose whole boundary row of control points coincides within
-    /// [`closure_tolerance`].
+    /// Parameter values in `dir` where the surface degenerates to a point: an end of the
+    /// parameter range whose boundary iso curve collapses, i.e. all the control points of that
+    /// iso curve coincide within [`closure_tolerance`]. For a clamped end those are the
+    /// boundary row of control points; for an unclamped end they are blended from the rows
+    /// of the boundary span. Collapsed iso curves inside the range are not reported (see the
+    /// crate's `UNCERTAIN.md`).
     #[must_use]
     pub fn singular_parameters(&self, dir: Direction) -> ([f64; 2], usize) {
         let (p, count, knots, other_count) = match dir {
@@ -476,25 +514,37 @@ impl NurbsSurface {
             Direction::V => (self.degree_v, self.count_v, &self.knots_v, self.count_u),
         };
         let tol = closure_tolerance();
-        let at = |row: usize, k: usize| match dir {
-            Direction::U => self.points[surface_point_index(row, k, self.count_v)],
-            Direction::V => self.points[surface_point_index(k, row, self.count_v)],
+        let collapsed = |t: f64| {
+            let span = find_span(p, knots, count, t);
+            let mut n = [0.0; MAX_DEGREE + 1];
+            basis_functions(p, knots, span, t, &mut n);
+            let iso_point = |k: usize| {
+                let mut acc = [0.0; 4];
+                for (r, &nr) in n.iter().enumerate().take(p + 1) {
+                    let i = span - p + r;
+                    let idx = match dir {
+                        Direction::U => surface_point_index(i, k, self.count_v),
+                        Direction::V => surface_point_index(k, i, self.count_v),
+                    };
+                    acc = axpy(acc, nr, self.hw[idx]);
+                }
+                [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]]
+            };
+            let first = iso_point(0);
+            (1..other_count).all(|k| {
+                let q = iso_point(k);
+                (0..3).map(|c| (q[c] - first[c]).powi(2)).sum::<f64>() <= tol * tol
+            })
         };
-        let collapsed = |row: usize| {
-            let first = at(row, 0);
-            (1..other_count).all(|k| first.distance_squared_to(at(row, k)) <= tol * tol)
-        };
-        let m = knots.len();
-        let clamped_start = knots[..=p].iter().all(|&k| k == knots[0]);
-        let clamped_end = knots[m - p - 1..].iter().all(|&k| k == knots[m - 1]);
+        let (start, end) = (knots[p], knots[count]);
         let mut out = [0.0; 2];
         let mut n = 0;
-        if clamped_start && collapsed(0) {
-            out[n] = knots[p];
+        if collapsed(start) {
+            out[n] = start;
             n += 1;
         }
-        if clamped_end && collapsed(count - 1) {
-            out[n] = knots[count];
+        if collapsed(end) {
+            out[n] = end;
             n += 1;
         }
         (out, n)

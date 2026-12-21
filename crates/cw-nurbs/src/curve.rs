@@ -7,9 +7,9 @@ use crate::basis::{find_span, knot_multiplicity, knot_vector_is_valid};
 use crate::error::{NurbsError, invalid};
 use crate::point::{ControlPoint, Homogeneous, dehomogenize, homogeneous_points};
 use crate::policy::{
-    EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL,
-    closure_tolerance, merge_max_junction_removals, merge_removal_tolerance, reversed_knot,
-    weights_are_valid,
+    EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
+    RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
+    merge_max_junction_removals, merge_removal_tolerance, reversed_knot, weights_are_valid,
 };
 use crate::spline::{Spline, periodic_parts};
 
@@ -66,6 +66,7 @@ fn validate<P: ControlPoint>(
     degree: usize,
     knots: &[f64],
     weights: Option<&[f64]>,
+    periodic: bool,
 ) -> Result<(), NurbsError> {
     if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
         return invalid("controlPoints");
@@ -80,6 +81,16 @@ fn validate<P: ControlPoint>(
         && (w.len() != points.len() || !weights_are_valid(w))
     {
         return invalid("weights");
+    }
+    if periodic && PERIODIC_REQUIRES_WRAPPED_POINTS {
+        let s = Spline {
+            degree,
+            knots: knots.to_vec(),
+            cps: homogeneous_points(points, weights),
+        };
+        if !s.is_wrapped_periodic(closure_tolerance()) {
+            return invalid("controlPoints");
+        }
     }
     Ok(())
 }
@@ -112,7 +123,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         knots: &[f64],
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
-        validate(control_points, degree, knots, None)?;
+        validate(control_points, degree, knots, None, is_periodic)?;
         Ok(Self::from_parts(
             degree,
             control_points.to_vec(),
@@ -135,7 +146,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         weights: &[f64],
         is_periodic: bool,
     ) -> Result<Self, NurbsError> {
-        validate(control_points, degree, knots, Some(weights))?;
+        validate(control_points, degree, knots, Some(weights), is_periodic)?;
         Ok(Self::from_parts(
             degree,
             control_points.to_vec(),
@@ -235,7 +246,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         } else {
             return invalid("weights");
         };
-        validate(control_points, degree, knots, w)?;
+        validate(control_points, degree, knots, w, is_periodic)?;
         *self = Self::from_parts(
             degree,
             control_points.to_vec(),
@@ -267,11 +278,16 @@ impl<P: ControlPoint> NurbsCurve<P> {
         self.knots.len()
     }
 
-    /// True when the curve has weights.
+    /// True when the curve is rational: it has weights (see [`RATIONAL_MEANS_HAS_WEIGHTS`];
+    /// with that choice off, only weights that are not all equal make it rational).
     #[inline]
     #[must_use]
     pub fn is_rational(&self) -> bool {
-        self.weights.is_some()
+        match &self.weights {
+            None => false,
+            Some(_) if RATIONAL_MEANS_HAS_WEIGHTS => true,
+            Some(w) => w.iter().any(|&x| x != w[0]),
+        }
     }
 
     /// True for a periodic curve.
@@ -463,7 +479,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
     pub fn extract(&self, start_param: f64, end_param: f64) -> Result<Self, NurbsError> {
         let mut s = self.edit_parameter(start_param, "startParam")?;
         let mut e = self.edit_parameter(end_param, "endParam")?;
-        let rational = self.is_rational();
+        let rational = self.weights.is_some();
         let sub = if self.periodic {
             periodic_parts(&[self.to_spline()], s, e, closure_tolerance())
                 .pop()
@@ -500,7 +516,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return invalid("parameter");
         }
         let s = self.to_spline();
-        let rational = self.is_rational();
+        let rational = self.weights.is_some();
         let (a, b) = (s.sub_spline(r.start, t), s.sub_spline(t, r.end));
         if !(a.is_valid() && b.is_valid()) {
             return invalid("parameter");
@@ -520,7 +536,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return self.clone();
         }
         let r = self.parameter_range();
-        Self::from_spline(s.sub_spline(r.start, r.end), self.is_rational(), false)
+        Self::from_spline(s.sub_spline(r.start, r.end), self.weights.is_some(), false)
     }
 
     /// Fusion's `merge`: a new curve made of this curve followed by `other`, its start
@@ -575,7 +591,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         );
         Ok(Self::from_spline(
             s,
-            self.is_rational() || other.is_rational(),
+            self.weights.is_some() || other.weights.is_some(),
             false,
         ))
     }
@@ -594,7 +610,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return invalid("parameter");
         }
         if n > 0 {
-            *self = Self::from_spline(s, self.is_rational(), false);
+            *self = Self::from_spline(s, self.weights.is_some(), false);
         }
         Ok(n)
     }
@@ -623,7 +639,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             return invalid("knots");
         }
         if count > 0 {
-            *self = Self::from_spline(s, self.is_rational(), false);
+            *self = Self::from_spline(s, self.weights.is_some(), false);
         }
         Ok(count)
     }
@@ -635,7 +651,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let mut s = self.to_spline();
         let n = s.remove_knot(t, times, tolerance);
         if n > 0 {
-            *self = Self::from_spline(s, self.is_rational(), false);
+            *self = Self::from_spline(s, self.weights.is_some(), false);
         }
         n
     }
@@ -656,7 +672,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         if !s.is_valid() {
             return invalid("degree");
         }
-        *self = Self::from_spline(s, self.is_rational(), false);
+        *self = Self::from_spline(s, self.weights.is_some(), false);
         Ok(())
     }
 

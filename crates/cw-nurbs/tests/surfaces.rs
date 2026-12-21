@@ -612,3 +612,87 @@ fn surface_projection_at_a_jump_is_publicly_evaluable() {
     assert!(uv.x < 1.0, "{uv:?}");
     assert!(s.point_at(uv).unwrap().distance_to(q) < 1e-12);
 }
+
+#[test]
+fn closure_sees_differences_between_uniform_samples() {
+    // Two U rows whose V iso curves differ only by a narrow tent over the V knots
+    // 0.01..0.03; uniform sampling over the whole V range misses it.
+    let vs = [0.0, 0.01, 0.02, 0.03, 1.0];
+    let mut pts = Vec::new();
+    for i in 0..2 {
+        for (j, &y) in vs.iter().enumerate() {
+            let z = if i == 1 && j == 2 { 1.0 } else { 0.0 };
+            pts.push(p3(0.0, y, z));
+        }
+    }
+    let s = NurbsSurface::create(
+        1,
+        1,
+        2,
+        5,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.01, 0.02, 0.03, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert!(!s.is_closed_u());
+    assert_eq!(s.properties_u(), Props::OPEN);
+    // The same rows without the tent do coincide.
+    let mut flat = pts.clone();
+    flat[7] = p3(0.0, 0.02, 0.0);
+    let t = NurbsSurface::create(
+        1,
+        1,
+        2,
+        5,
+        &flat,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.01, 0.02, 0.03, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert!(t.is_closed_u());
+    assert_eq!(t.properties_u(), Props::CLOSED);
+}
+
+#[test]
+fn unclamped_boundary_collapse_is_singular() {
+    // Uniform unclamped quadratic in U (knots 0..=6, range [2, 4]): the iso curve at u = 2 is
+    // the midpoint of rows 0 and 1, which is the same point A for every V although the rows
+    // themselves differ.
+    let a = p3(1.0, 2.0, 3.0);
+    let mut pts = Vec::new();
+    for i in 0..4 {
+        for k in 0..3 {
+            let d = p3(k as f64, 1.0, -(k as f64));
+            let p = match i {
+                0 => p3(a.x + d.x, a.y + d.y, a.z + d.z),
+                1 => p3(a.x - d.x, a.y - d.y, a.z - d.z),
+                _ => p3(i as f64, k as f64, 0.5 * i as f64),
+            };
+            pts.push(p);
+        }
+    }
+    let s = NurbsSurface::create(
+        2,
+        1,
+        4,
+        3,
+        &pts,
+        &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    assert_eq!(s.singularities_u().as_slice(), &[2.0]);
+    for v in [0.0, 0.3, 1.0] {
+        assert!(s.point_at(Point2::new(2.0, v)).unwrap().distance_to(a) < 1e-14);
+    }
+}
