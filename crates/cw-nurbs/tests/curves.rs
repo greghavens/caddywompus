@@ -966,3 +966,147 @@ fn projection_of_off_curve_points_is_globally_closest() {
         assert!(d <= brute + 1e-12, "case {i}: {d} vs {brute}");
     }
 }
+
+#[test]
+fn inverse_length_finds_short_pieces_that_carry_the_length() {
+    // All the motion happens in the short piece (0.01, 0.0101).
+    let pts: Vec<Point3> = [0.0, 0.0, 1.0, 1.0]
+        .iter()
+        .map(|&x| p3(x, 0.0, 0.0))
+        .collect();
+    let c = NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 0.01, 0.0101, 1.0, 1.0], false)
+        .unwrap();
+    assert!((c.length_between(0.0, 1.0).unwrap() - 1.0).abs() < 1e-14);
+    let t = c.parameter_at_length(0.0, 0.5).unwrap();
+    assert!((t - 0.01005).abs() < 1e-12, "{t}");
+    let t = c.parameter_at_length(1.0, -0.5).unwrap();
+    assert!((t - 0.01005).abs() < 1e-12, "{t}");
+    // Running past the end fails; the full length is reached where the motion ends (the
+    // first parameter at that length).
+    assert!(matches!(
+        c.parameter_at_length(0.0, 1.5),
+        Err(EvalError::ParameterOutOfRange { .. })
+    ));
+    let t = c.parameter_at_length(0.0, 1.0).unwrap();
+    assert!((t - 0.0101).abs() < 1e-12, "{t}");
+    // Round trip on a circle, both directions.
+    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 2.0).unwrap();
+    for (from, len) in [(0.1, 3.0), (0.9, -5.0), (0.0, 4.0 * PI)] {
+        let t = circle.parameter_at_length(from, len).unwrap();
+        let back = circle.length_between(from, t).unwrap();
+        assert!((back - len.abs()).abs() < 1e-11, "{from} {len}: {t} {back}");
+    }
+}
+
+#[test]
+fn rational_length_with_concentrated_speed() {
+    // A straight rational segment of length 1 whose speed is concentrated near t = 0.
+    for w in [1e3, 1e6, 1e12] {
+        let c = NurbsCurve3::create_rational(
+            &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+            1,
+            &[0.0, 0.0, 1.0, 1.0],
+            &[1.0, w],
+            false,
+        )
+        .unwrap();
+        let len = c.length_between(0.0, 1.0).unwrap();
+        assert!((len - 1.0).abs() < 1e-11, "w {w}: {len}");
+        let t = c.parameter_at_length(0.0, 0.5).unwrap();
+        assert!((c.point_at(t).unwrap().x - 0.5).abs() < 1e-10, "w {w}");
+    }
+    // A quarter circle with an extreme but exact reweighting (same shape).
+    let q = NurbsCurve2::create_rational(
+        &[p2(1.0, 0.0), p2(1.0, 1.0), p2(0.0, 1.0)],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[1.0, 1e4 * FRAC_1_SQRT_2, 1e8],
+        false,
+    )
+    .unwrap();
+    for i in 0..=10 {
+        let p = q.point_at(i as f64 / 10.0).unwrap();
+        assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-14);
+    }
+    let len = q.length_between(0.0, 1.0).unwrap();
+    assert!((len - PI / 2.0).abs() < 1e-11, "{len}");
+}
+
+#[test]
+fn periodic_length_over_many_periods_is_fast_and_exact() {
+    let base = [
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.5),
+        p3(-1.0, 0.0, 0.0),
+        p3(0.0, -1.0, -0.5),
+    ];
+    let pp: Vec<Point3> = (0..7).map(|i| base[i % 4]).collect();
+    let pk: Vec<f64> = (0..11).map(f64::from).collect();
+    let c = NurbsCurve3::create_non_rational(&pp, 3, &pk, true).unwrap();
+    let one = c.length_between(3.0, 7.0).unwrap();
+    let many = c.length_between(3.0, 3.0 + 4.0 * 1e12).unwrap();
+    assert!((many / one - 1e12).abs() < 1e-3, "{many} {one}");
+    let part = c.length_between(3.5, 5.25).unwrap();
+    let shifted = c.length_between(3.5 + 4.0 * 1e6, 5.25 + 4.0 * 1e6).unwrap();
+    assert!((part - shifted).abs() < 1e-9);
+    let t = c.parameter_at_length(3.5, 2.0 * one + 0.3).unwrap();
+    assert!((c.length_between(3.5, t).unwrap() - (2.0 * one + 0.3)).abs() < 1e-9);
+}
+
+#[test]
+fn strokes_are_certified_and_include_jumps() {
+    // A narrow spike between knots that sampled checks miss.
+    let pts = [
+        p2(0.0, 0.0),
+        p2(0.01, 0.0),
+        p2(0.02, 1.0),
+        p2(0.03, 0.0),
+        p2(1.0, 0.0),
+    ];
+    let c =
+        NurbsCurve2::create_non_rational(&pts, 1, &[0.0, 0.0, 0.01, 0.02, 0.03, 1.0, 1.0], false)
+            .unwrap();
+    let mut out = Vec::new();
+    c.strokes(0.0, 1.0, 0.01, &mut out).unwrap();
+    assert_eq!(out, pts.to_vec());
+    c.strokes(1.0, 0.0, 0.01, &mut out).unwrap();
+    assert_eq!(out.first(), Some(&p2(1.0, 0.0)));
+    assert_eq!(out.last(), Some(&p2(0.0, 0.0)));
+    assert!(matches!(
+        c.strokes(0.0, 1.0, 0.0, &mut out),
+        Err(EvalError::InvalidTolerance)
+    ));
+
+    // Every chord of a stroked circle stays within the tolerance (checked densely).
+    let circle = convert::circle(Point2::ORIGIN, Vector2::X, Vector2::Y, 3.0).unwrap();
+    let tol = 1e-3;
+    circle.strokes(0.0, 1.0, tol, &mut out).unwrap();
+    assert_eq!(out.first(), Some(&circle.point_at(0.0).unwrap()));
+    assert!(dist2d(*out.last().unwrap(), circle.point_at(1.0).unwrap()) < 1e-15);
+    for w in out.windows(2) {
+        let mid = Point2::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y));
+        // Sagitta of the chord: radius minus the distance of its midpoint to the centre.
+        assert!(3.0 - mid.x.hypot(mid.y) <= tol + 1e-12);
+    }
+    // The certification may over-refine a little, but not wildly: a sagitta of 1e-3 on a
+    // radius of 3 needs about 2π / (2·sqrt(2·1e-3/3)) ≈ 122 chords.
+    assert!(out.len() > 120 && out.len() < 400, "{}", out.len());
+
+    // A jump appears as a segment between its two sides.
+    let jump = NurbsCurve2::create_non_rational(
+        &[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 5.0), p2(2.0, 5.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+        false,
+    )
+    .unwrap();
+    jump.strokes(0.0, 2.0, 0.1, &mut out).unwrap();
+    assert_eq!(
+        out,
+        vec![p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 5.0), p2(2.0, 5.0)]
+    );
+}
+
+fn dist2d(a: Point2, b: Point2) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}

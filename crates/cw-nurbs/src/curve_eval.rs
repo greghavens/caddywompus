@@ -1,9 +1,7 @@
 //! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation with span
 //! caching, closest-point projection and span-wise arc length.
 
-use cw_math::eval::{
-    CurveDerivatives, CurveEvaluator, EvalError, check_batch, check_parameter, numeric,
-};
+use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch, check_parameter};
 use cw_math::{EuclideanVector, Interval};
 
 use crate::basis::find_span_hinted;
@@ -303,45 +301,6 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
         self.settle_projection(q, best)
     }
-
-    /// Breakpoints (distinct knot values) strictly inside `(lo, hi)`, in increasing order,
-    /// passed to `f`. For a periodic curve the knots repeat with the period.
-    fn for_each_breakpoint(&self, lo: f64, hi: f64, mut f: impl FnMut(f64)) {
-        let r = self.parameter_range();
-        let p = self.degree();
-        let n = self.control_point_count();
-        let knots = &self.knots()[p..=n];
-        let emit_range = |shift: f64, f: &mut dyn FnMut(f64)| {
-            let mut prev = f64::NAN;
-            for &k in knots {
-                if k == prev {
-                    continue;
-                }
-                prev = k;
-                let x = k + shift;
-                if x > lo && x < hi {
-                    f(x);
-                }
-            }
-        };
-        match self.period() {
-            None => emit_range(0.0, &mut f),
-            Some(period) => {
-                let j0 = ((lo - r.start) / period).floor() as i64;
-                let j1 = ((hi - r.start) / period).ceil() as i64;
-                let mut last = f64::NEG_INFINITY;
-                for j in j0..=j1 {
-                    emit_range(j as f64 * period, &mut |x| {
-                        // The range end of one period is the start of the next.
-                        if x > last {
-                            last = x;
-                            f(x);
-                        }
-                    });
-                }
-            }
-        }
-    }
 }
 
 impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
@@ -377,28 +336,39 @@ impl<P: ControlPoint> CurveEvaluator for NurbsCurve<P> {
         NurbsCurve::is_closed(self)
     }
 
-    /// Arc length, integrated knot span by knot span (the speed is smooth inside a span).
+    /// Arc length, integrated piece by piece between distinct knots (the speed is smooth
+    /// inside a piece); rational pieces whose weights vary strongly are bisected first, and
+    /// whole periods of a periodic curve are counted once.
     fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-        check_parameter(self.parameter_range(), self.period(), from)?;
-        check_parameter(self.parameter_range(), self.period(), to)?;
-        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-        let mut total = 0.0;
-        let mut a = lo;
-        let mut err = None;
-        self.for_each_breakpoint(lo, hi, |x| {
-            if err.is_none() {
-                match numeric::integrate_speed(self, a, x) {
-                    Ok(l) => total += l,
-                    Err(e) => err = Some(e),
-                }
-                a = x;
-            }
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
-        total += numeric::integrate_speed(self, a, hi)?;
-        Ok(total.abs())
+        self.arc_length(from, to)
+    }
+
+    /// Parameter at an arc length from `from` (negative lengths go toward smaller
+    /// parameters), found by accumulating whole pieces and solving inside the piece that holds
+    /// the target, so short pieces that carry most of the length are not skipped.
+    ///
+    /// # Errors
+    /// [`EvalError::ParameterOutOfRange`] when the length runs past an end of a non-periodic
+    /// curve, [`EvalError::NonFinite`] for non-finite input, or evaluation failures.
+    fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+        self.parameter_at_arc_length(from, length)
+    }
+
+    /// Polyline approximation with chord deviation at most `tolerance`, certified per Bézier
+    /// piece (every control point of each stroked part lies within `tolerance` of its chord,
+    /// which bounds the curve by the convex hull property). Includes both end points.
+    ///
+    /// # Errors
+    /// [`EvalError::InvalidTolerance`] for a tolerance that is not strictly positive, or
+    /// out-of-range or non-finite parameters.
+    fn strokes(
+        &self,
+        from: f64,
+        to: f64,
+        tolerance: f64,
+        out: &mut Vec<P>,
+    ) -> Result<(), EvalError> {
+        self.stroke(from, to, tolerance, out)
     }
 
     fn points_at(&self, params: &[f64], out: &mut [P]) -> Result<(), EvalError> {

@@ -35,6 +35,7 @@ mod candidates;
 pub mod convert;
 pub mod curve;
 pub mod curve_eval;
+mod curve_length;
 pub mod error;
 pub mod eval;
 pub mod point;
