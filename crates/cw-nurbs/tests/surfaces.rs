@@ -59,7 +59,9 @@ fn cylinder() -> NurbsSurface {
         9,
         2,
         &pts,
-        &[0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0],
+        &[
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ],
         &[0.0, 0.0, 1.0, 1.0],
         &ws,
         Props::CLOSED | Props::RATIONAL,
@@ -147,7 +149,8 @@ fn derivatives_match_finite_differences() {
             let at = |a: f64, b: f64| s.evaluate(Point2::new(a, b), 2).unwrap();
             let (um, up) = (at(u - h, v), at(u + h, v));
             let (vm, vp) = (at(u, v - h), at(u, v + h));
-            let close = |a: Vector3, b: Vector3, tol: f64| (a - b).length() < tol * a.length().max(1.0);
+            let close =
+                |a: Vector3, b: Vector3, tol: f64| (a - b).length() < tol * a.length().max(1.0);
             assert!(close(d.du, (up.point - um.point) / (2.0 * h), 1e-6));
             assert!(close(d.dv, (vp.point - vm.point) / (2.0 * h), 1e-6));
             assert!(close(d.duu, (up.du - um.du) / (2.0 * h), 1e-5));
@@ -189,8 +192,14 @@ fn validation_errors() {
     let o = Props::OPEN;
     let err = |r: Result<NurbsSurface, NurbsError>| r.unwrap_err();
     let ia = NurbsError::InvalidArgument;
-    assert_eq!(err(NurbsSurface::create(0, 1, 2, 2, &pts, &k, &k, &[], o, o)), ia("degreeU"));
-    assert_eq!(err(NurbsSurface::create(1, 0, 2, 2, &pts, &k, &k, &[], o, o)), ia("degreeV"));
+    assert_eq!(
+        err(NurbsSurface::create(0, 1, 2, 2, &pts, &k, &k, &[], o, o)),
+        ia("degreeU")
+    );
+    assert_eq!(
+        err(NurbsSurface::create(1, 0, 2, 2, &pts, &k, &k, &[], o, o)),
+        ia("degreeV")
+    );
     assert_eq!(
         err(NurbsSurface::create(2, 1, 2, 2, &pts, &k, &k, &[], o, o)),
         ia("controlPointCountU")
@@ -200,31 +209,99 @@ fn validation_errors() {
         ia("controlPointCountV")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts[..3], &k, &k, &[], o, o)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts[..3],
+            &k,
+            &k,
+            &[],
+            o,
+            o
+        )),
         ia("controlPoints")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k[..3], &k, &[], o, o)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k[..3],
+            &k,
+            &[],
+            o,
+            o
+        )),
         ia("knotsU")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k, &[0.0, 1.0, 0.0, 1.0], &[], o, o)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &[0.0, 1.0, 0.0, 1.0],
+            &[],
+            o,
+            o
+        )),
         ia("knotsV")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[1.0; 3], o, o)),
+        err(NurbsSurface::create(
+            1, 1, 2, 2, &pts, &k, &k, &[1.0; 3], o, o
+        )),
         ia("weights")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[1.0, 1.0, 0.0, 1.0], o, o)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &k,
+            &[1.0, 1.0, 0.0, 1.0],
+            o,
+            o
+        )),
         ia("weights")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[], Props::from_bits(0x10), o)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &k,
+            &[],
+            Props::from_bits(0x10),
+            o
+        )),
         ia("PropertiesV")
     );
     assert_eq!(
-        err(NurbsSurface::create(1, 1, 2, 2, &pts, &k, &k, &[], o, Props::OPEN | Props::CLOSED)),
+        err(NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &pts,
+            &k,
+            &k,
+            &[],
+            o,
+            Props::OPEN | Props::CLOSED
+        )),
         ia("PropertiesV")
     );
     // A failed set leaves the surface unchanged.
@@ -309,10 +386,19 @@ fn iso_curves_are_exact() {
 #[test]
 fn projection_round_trip() {
     for s in [bicubic(), cylinder()] {
-        for (u, v) in [(0.1, 0.2), (0.45, 0.9), (0.77, 0.5), (0.0, 1.0), (1.0, 0.33)] {
+        for (u, v) in [
+            (0.1, 0.2),
+            (0.45, 0.9),
+            (0.77, 0.5),
+            (0.0, 1.0),
+            (1.0, 0.33),
+        ] {
             let p = s.point_at(Point2::new(u, v)).unwrap();
             let uv = s.parameter_at_point(p).unwrap();
-            assert!(s.point_at(uv).unwrap().distance_to(p) < 1e-9, "{u} {v} -> {uv:?}");
+            assert!(
+                s.point_at(uv).unwrap().distance_to(p) < 1e-9,
+                "{u} {v} -> {uv:?}"
+            );
         }
     }
     // A point off the cylinder projects radially.
@@ -326,7 +412,14 @@ fn projection_round_trip() {
 fn degenerate_boundary_is_singular() {
     // A cone-like patch: the whole first U row collapses to the apex.
     let apex = p3(0.0, 0.0, 1.0);
-    let pts = [apex, apex, apex, p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0), p3(-1.0, 0.0, 0.0)];
+    let pts = [
+        apex,
+        apex,
+        apex,
+        p3(1.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(-1.0, 0.0, 0.0),
+    ];
     let s = NurbsSurface::create(
         1,
         2,
