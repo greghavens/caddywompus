@@ -7,7 +7,7 @@
 mod common;
 
 use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
-use cw_geom::{Circle3D, Curve3D, Surface, Torus};
+use cw_geom::{Circle3D, Curve3D, NurbsSurface, NurbsSurfaceProperties, Surface, Torus};
 use cw_topology::{EdgeId, Topology, TopologyError, validity};
 
 /// A cylindrical face with a seam, built through the constructors: the seam
@@ -254,6 +254,61 @@ fn seam_on_doubly_periodic_surface_is_valid() {
         Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
     );
     let seam = topo.add_edge(seam_curve, seam_v, seam_v).unwrap();
+    topo.add_coedge(seam, loop_id, true).unwrap();
+    topo.add_coedge(seam, loop_id, false).unwrap();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn seam_on_a_v_only_periodic_surface_is_valid() {
+    // Review finding 13: the seam rule required periodicity in U, so a
+    // valid V seam on a surface periodic only in V was rejected. Uniform
+    // cubic in V (7 rows, the last three repeating the first three, the
+    // periodic part [knots[degree], knots[count]] = [3, 7] long), linear
+    // in U: period_u() is None, period_v() is Some(4.0). Which direction
+    // the seam runs and whether the paired trims straddle it need the UV
+    // trim data (UNCERTAIN item 8); periodicity alone must accept the
+    // opposed pair.
+    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    let mut pts = Vec::new();
+    for i in 0..2 {
+        for j in 0..7 {
+            let (x, y) = base[j % 4];
+            pts.push(p3(x, y, i as f64));
+        }
+    }
+    let kv: Vec<f64> = (0..11).map(f64::from).collect();
+    let nurbs = NurbsSurface::create(
+        1,
+        3,
+        2,
+        7,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &kv,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::PERIODIC,
+    )
+    .unwrap();
+    assert_eq!(nurbs.period_u(), None);
+    assert_eq!(nurbs.period_v(), Some(4.0));
+
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(Surface::Nurbs(nurbs), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    // the seam: a cut line carried twice in opposite directions in one
+    // loop (the cylinder pattern minus the rims, which the check does
+    // not require)
+    let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 1.0));
+    let seam = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
+        .unwrap();
     topo.add_coedge(seam, loop_id, true).unwrap();
     topo.add_coedge(seam, loop_id, false).unwrap();
     let problems = validity::check(&topo);
