@@ -397,7 +397,9 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 ..
             } => self.takes_literal(lhs) || self.takes_literal(rhs),
             NodeKind::Binary {
-                op: BinOp::Div, lhs, ..
+                op: BinOp::Div,
+                lhs,
+                ..
             } => self.takes_literal(lhs),
             NodeKind::Call { func, .. } => {
                 let args = self.ast.call_args(id);

@@ -108,11 +108,14 @@ and each has a test in `tests/uncertain.rs` marked
     them, from 1. `policy::result_code`; test `result_code_values`.
 30. **Canonical text layout** (`standardizeExpression`): one space around binary operators,
     `; ` between arguments, numbers with 7 decimals and trailing zeros hidden, canonical unit
-    abbreviations, the implicit unit attached to the left operand of a product (`2 mm * 3`),
-    ` = ` in equations, and a unit with only a denominator written after its number as `5 / s`.
+    abbreviations, the implicit unit attached to the first factor of a product that is a bare
+    number (`2 mm * 3`, `PI * 2 mm`), ` = ` in equations, a unit with only a denominator
+    written after its number as `5 / s`, and parentheses added where the plain text would read
+    back differently (`(2 mm) ^ 2` for a power of a quantity, `7 m / s % (3 m / s)`).
     An implicit unit applied to a whole sub-expression rather than to a literal (an offset unit
-    on `20 + 5`, a unit on a constant such as `PI * 2` expected in mm) is not written, so such
-    text re-reads the same only with the same expected unit.
+    on `20 + 5`, a unit on a lone constant or function result such as `PI` or `sin(30)`
+    expected in mm) is not written, so such text re-reads the same only with the same expected
+    unit.
     `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
     `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
 
