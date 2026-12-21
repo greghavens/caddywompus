@@ -1,0 +1,16 @@
+[package]
+name = "cw-tspline"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cw-brep = { path = "../cw-brep" }
+cw-expr = { path = "../cw-expr" }
+cw-geom = { path = "../cw-geom" }
+cw-math = { path = "../cw-math" }
+cw-nurbs = { path = "../cw-nurbs" }
+cw-topology = { path = "../cw-topology" }
+cw-units = { path = "../cw-units" }
+
+[lints]
+workspace = true
