@@ -16,7 +16,7 @@ use crate::extrude::{
     ExtrudeFeatureInput, ExtrudeState, FeatureOperations, ProfileShape, ThinExtrudeState,
     value_text,
 };
-use crate::feature::{FeatureClass, FeatureId};
+use crate::feature::{ExtentRole, FeatureClass, FeatureId};
 use crate::parameter::ParamId;
 
 /// `ExtrudeFeatures::add(input)` (§5.1/§5.2): creates the extrusion. The failed calls are
@@ -156,7 +156,8 @@ fn create_extrude(
     };
 
     // The extents move into the component's extent arena (cloned: the input stays
-    // usable for a re-add) and attach to the feature (§4.1).
+    // usable for a re-add) and attach to the feature (§4.1), bound by role (finding 4:
+    // the start extent and the two sides are stored explicitly).
     let start_extent = input
         .start_extent
         .as_ref()
@@ -169,8 +170,15 @@ fn create_extrude(
         .extent_two
         .as_ref()
         .map(|def| comp.add_extent(def.clone()));
-    for eid in [start_extent, extent_one, extent_two].into_iter().flatten() {
-        comp.set_extent_parent(eid, id)?;
+    for (eid, role) in [
+        (start_extent, ExtentRole::Start),
+        (extent_one, ExtentRole::SideOne),
+        (extent_two, ExtentRole::SideTwo),
+    ]
+    .into_iter()
+    .filter_map(|(eid, role)| eid.map(|eid| (eid, role)))
+    {
+        comp.bind_extent(eid, id, role)?;
     }
 
     // The settled expressions overwrite the "0" placeholders (§24.6): U-EX2 keeps the

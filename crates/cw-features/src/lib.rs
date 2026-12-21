@@ -43,7 +43,10 @@ pub use extent::{
     BaseMember, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentId, ExtentKindData,
     ExtentOwner, PlaneId, ValueInput, Vector3D,
 };
-pub use feature::{Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList, unique_name};
+pub use feature::{
+    ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList,
+    unique_name,
+};
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use primitives::{
     BoxFeature, BoxFeatures, CoilFeature, CoilFeatureInput, CoilFeatureSectionPositions,

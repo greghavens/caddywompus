@@ -279,6 +279,18 @@ impl FeatureHealthState {
     }
 }
 
+/// The role of an extent bound to a feature (§5.2): the start extent and the two sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtentRole {
+    /// The start extent (`setFromEntityStart`, the offset-start and profile-plane
+    /// starts, §4.5/§8).
+    Start,
+    /// Side one's extent (`extentOne` / `setOneSideExtent`, §5.2).
+    SideOne,
+    /// Side two's extent (`extentTwo` / `setTwoSidesExtent`, §5.2).
+    SideTwo,
+}
+
 /// The extent bindings of a feature (§4.1/§5.2): the start extent and the two side
 /// extents are stored explicitly — one `Option<ExtentId>` cannot retain a start extent
 /// and two independent end extents (finding 4). The bindings name the extents by role;
@@ -313,8 +325,9 @@ pub struct Feature {
     pub(crate) health: FeatureHealthState,
     pub(crate) error_or_warning_message: String,
     pub(crate) entity_token: String,
-    /// The feature's current extent definition, for the classes that carry one.
-    pub(crate) extent: Option<ExtentId>,
+    /// The feature's extent bindings: the start extent and the two side extents, stored
+    /// explicitly by role (finding 4).
+    pub(crate) extent_bindings: ExtentBindings,
     /// Parameters this feature owns, in allocation order.
     pub(crate) param_ids: Vec<ParamId>,
     /// The features created in several components by one UI operation (`linkedFeatures`).
@@ -338,6 +351,13 @@ impl Feature {
     #[must_use]
     pub const fn id(&self) -> FeatureId {
         self.id
+    }
+
+    /// The feature's extent bindings: the start extent and the two side extents, stored
+    /// explicitly by role (finding 4).
+    #[must_use]
+    pub const fn extent_bindings(&self) -> &ExtentBindings {
+        &self.extent_bindings
     }
 
     /// The feature class; `class_type` gives the settled `adsk::fusion::<Class>` string.

@@ -19,7 +19,7 @@ use crate::compute::Computed;
 use crate::error::FeatureError;
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
-use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
 
@@ -129,7 +129,6 @@ impl Component {
         self.taken_names.insert(name.clone());
 
         let id = FeatureId(self.features.len() as u32);
-        let extent = None;
         // The timeline slot the feature will get (None for a direct design, §3.1).
         let timeline_slot = if self.parametric {
             Some(self.features.len())
@@ -153,7 +152,7 @@ impl Component {
             health: crate::feature::FeatureHealthState::HealthyFeatureHealthState,
             error_or_warning_message: String::new(),
             entity_token: format!("token-{}", self.next_creation_seq),
-            extent,
+            extent_bindings: ExtentBindings::default(),
             param_ids,
             linked: Vec::new(),
             base_feature: None,
@@ -578,7 +577,8 @@ impl Component {
     }
 
     /// Attaches an extent definition to a feature (§4.1: modifying an attached definition
-    /// recomputes the feature) and records the reverse reference on the feature.
+    /// recomputes the feature): the definition's parent becomes `feature`. The
+    /// feature-side binding by role is recorded with [`Component::bind_extent`].
     pub fn set_extent_parent(
         &mut self,
         extent: ExtentId,
@@ -593,9 +593,34 @@ impl Component {
         if let Some(def) = self.extents.get_mut(extent.index() as usize) {
             def.parent = Some(feature);
         }
+        Ok(())
+    }
+
+    /// Attaches an extent definition to a feature under `role` (§5.2): the definition's
+    /// parent becomes `feature`, and the feature's bindings record the extent for that
+    /// role (finding 4: the start extent and the two sides are stored explicitly, so an
+    /// extrude with a start extent and two side extents keeps all three).
+    pub fn bind_extent(
+        &mut self,
+        extent: ExtentId,
+        feature: FeatureId,
+        role: ExtentRole,
+    ) -> Result<(), FeatureError> {
+        if self.extents.get(extent.index() as usize).is_none() {
+            return Err(FeatureError::InternalValidation("extent not in the arena"));
+        }
+        if !self.is_live(feature) {
+            return Err(FeatureError::InternalValidation("feature not live"));
+        }
+        if let Some(def) = self.extents.get_mut(extent.index() as usize) {
+            def.parent = Some(feature);
+        }
         if let Some(f) = self.feature_mut(feature) {
-            // The feature's current extent becomes this definition.
-            f.extent = Some(extent);
+            match role {
+                ExtentRole::Start => f.extent_bindings.start = Some(extent),
+                ExtentRole::SideOne => f.extent_bindings.side_one = Some(extent),
+                ExtentRole::SideTwo => f.extent_bindings.side_two = Some(extent),
+            }
         }
         Ok(())
     }
@@ -828,12 +853,24 @@ mod tests {
     #[test]
     fn extent_arena_and_attachment() {
         use crate::extent::ExtentDefinition;
+        use crate::feature::ExtentRole;
         let mut c = Component::new();
         let f = c.add_feature(FeatureClass::Extrude);
         let e = c.add_extent(ExtentDefinition::create_through_all());
         assert_eq!(c.extent(e).unwrap().parent_feature(), None); // standalone
         c.set_extent_parent(e, f).unwrap();
         assert_eq!(c.extent(e).unwrap().parent_feature(), Some(f));
-        assert_eq!(c.feature(f).unwrap().extent, Some(e));
+        // The role-aware binding records the feature-side reference (finding 4): a
+        // start extent and two side extents are stored explicitly.
+        let one = c.add_extent(ExtentDefinition::create_through_all());
+        let two = c.add_extent(ExtentDefinition::create_through_all());
+        let start = c.add_extent(ExtentDefinition::create_through_all());
+        c.bind_extent(start, f, ExtentRole::Start).unwrap();
+        c.bind_extent(one, f, ExtentRole::SideOne).unwrap();
+        c.bind_extent(two, f, ExtentRole::SideTwo).unwrap();
+        let bindings = c.feature(f).unwrap().extent_bindings();
+        assert_eq!(bindings.start, Some(start));
+        assert_eq!(bindings.side_one, Some(one));
+        assert_eq!(bindings.side_two, Some(two));
     }
 }
