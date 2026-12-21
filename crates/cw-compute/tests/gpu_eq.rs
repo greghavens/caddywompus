@@ -7,14 +7,16 @@
 //! GPU arithmetic may contract multiply-add into an FMA, so results are compared with a small
 //! relative tolerance rather than bit equality. The singular-index lists are exact.
 //!
-//! One device is selected and its client reused across all cases (the [`Compute`] facade
-//! re-selects per call, which would measure device opening, not kernels); the facade GPU path
-//! itself is covered by `facade_gpu_matches_cpu_reference` below.
+//! Every available GPU backend is selected once and its client reused across all cases (the
+//! [`Compute`] facade re-selects per call, which would measure device opening, not kernels);
+//! the facade GPU path itself is covered by `facade_gpu_matches_cpu_reference` below. A
+//! backend that probing finds an f64-capable device for but that fails selection fails the
+//! suite loudly instead of skipping silently.
 
 #![cfg(any(feature = "cuda", feature = "wgpu"))]
 
 use cubecl::prelude::Client;
-use cw_compute::{Backend, Compute, Selected, Target, cpu, gpu};
+use cw_compute::{Backend, Compute, DeviceInfo, Selected, Target, cpu, gpu};
 use proptest::prelude::*;
 
 /// Small case count: the device client is cached, but launches still queue behind other jobs.
@@ -25,21 +27,39 @@ fn cells(n: usize) -> impl Strategy<Value = Vec<f64>> {
         .prop_filter("finite cells", |v| v.iter().all(|x| x.is_finite()))
 }
 
-/// The first probed f64-capable GPU device, selected once and cached for the process.
-fn gpu() -> Option<&'static Selected> {
-    static GPU: std::sync::OnceLock<Option<Selected>> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| {
-        let device = cw_compute::probe()
-            .into_iter()
-            .find(|d| d.backend != Backend::Cpu && d.f64)?;
-        let target = match device.backend {
-            Backend::Cuda => Target::Cuda,
-            Backend::Wgpu => Target::Wgpu,
-            Backend::Cpu => return None,
-        };
-        cw_compute::select(target).ok()
+/// Every GPU backend this machine offers and that selects cleanly, in preference order
+/// (CUDA, then wgpu); selected once and cached for the process. A backend with no probed
+/// device is skipped; a backend that probed an f64-capable device but fails selection is a
+/// hard error, because silently skipping would hide a broken device path.
+fn gpus() -> &'static [Selected] {
+    static GPUS: std::sync::OnceLock<Vec<Selected>> = std::sync::OnceLock::new();
+    GPUS.get_or_init(|| {
+        let probed = cw_compute::probe();
+        let mut out = Vec::new();
+        #[cfg(feature = "cuda")]
+        select_if_probed(&mut out, &probed, Backend::Cuda, Target::Cuda);
+        #[cfg(feature = "wgpu")]
+        select_if_probed(&mut out, &probed, Backend::Wgpu, Target::Wgpu);
+        out
     })
-    .as_ref()
+}
+
+/// Add `target`'s selection to `out` when probing found an f64-capable device for `backend`;
+/// panic when selection fails despite a probed device.
+fn select_if_probed(
+    out: &mut Vec<Selected>,
+    probed: &[DeviceInfo],
+    backend: Backend,
+    target: Target,
+) {
+    let present = probed.iter().any(|d| d.backend == backend && d.f64);
+    if !present {
+        return;
+    }
+    match cw_compute::select(target) {
+        Ok(selected) => out.push(selected),
+        Err(err) => panic!("gpu_eq: {backend} probed a device but selection failed: {err:?}"),
+    }
 }
 
 /// Print the skip notice once per process.
@@ -50,16 +70,21 @@ fn skip_notice() {
     }
 }
 
-/// Borrow the cached client, printing the skip notice when no device is present.
-fn client_of(selected: &Selected) -> Option<&Client> {
-    let Selected {
-        client: Some(client),
-        ..
-    } = selected
-    else {
-        return None;
-    };
-    Some(client)
+/// Run one parity case on every selected GPU backend. With no GPU device on the machine,
+/// print the skip notice once and do nothing.
+fn each_gpu(mut f: impl FnMut(&Selected, &Client)) {
+    let gpus = gpus();
+    if gpus.is_empty() {
+        skip_notice();
+        return;
+    }
+    for selected in gpus {
+        let client = selected
+            .client
+            .as_ref()
+            .expect("gpu_eq: GPU selection always carries a client");
+        f(selected, client);
+    }
 }
 
 /// Relative-tolerance cell comparison (GPU compilers may fuse multiply-add).
@@ -78,241 +103,310 @@ proptest! {
     /// GPU `transform_points` equals the CPU reference.
     #[test]
     fn gpu_transform_points(mc in cells(16), src in cells(3 * 4)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut m = [0.0f64; 16];
-        m.copy_from_slice(&mc);
-        let mut expect = vec![0.0f64; src.len()];
-        let mut got = vec![0.0f64; src.len()];
-        cpu::transform_points(&m, &src, &mut expect);
-        gpu::transform_points(client, &m, &src, &mut got).expect("gpu transform_points");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut m = [0.0f64; 16];
+            m.copy_from_slice(&mc);
+            let mut expect = vec![0.0f64; src.len()];
+            let mut got = vec![0.0f64; src.len()];
+            cpu::transform_points(&m, &src, &mut expect);
+            gpu::transform_points(client, &m, &src, &mut got).expect("gpu transform_points");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `transform_points_multi` equals the CPU reference.
     #[test]
     fn gpu_transform_points_multi(mats in cells(16 * 3), src in cells(3 * 3)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; src.len()];
-        let mut got = vec![0.0f64; src.len()];
-        cpu::transform_points_multi(&mats, &src, &mut expect);
-        gpu::transform_points_multi(client, &mats, &src, &mut got).expect("gpu multi");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; src.len()];
+            let mut got = vec![0.0f64; src.len()];
+            cpu::transform_points_multi(&mats, &src, &mut expect);
+            gpu::transform_points_multi(client, &mats, &src, &mut got).expect("gpu multi");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `transform_vectors` equals the CPU reference.
     #[test]
     fn gpu_transform_vectors(mc in cells(16), src in cells(3 * 4)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut m = [0.0f64; 16];
-        m.copy_from_slice(&mc);
-        let mut expect = vec![0.0f64; src.len()];
-        let mut got = vec![0.0f64; src.len()];
-        cpu::transform_vectors(&m, &src, &mut expect);
-        gpu::transform_vectors(client, &m, &src, &mut got).expect("gpu transform_vectors");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut m = [0.0f64; 16];
+            m.copy_from_slice(&mc);
+            let mut expect = vec![0.0f64; src.len()];
+            let mut got = vec![0.0f64; src.len()];
+            cpu::transform_vectors(&m, &src, &mut expect);
+            gpu::transform_vectors(client, &m, &src, &mut got).expect("gpu transform_vectors");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `transform_vectors_multi` equals the CPU reference.
     #[test]
     fn gpu_transform_vectors_multi(mats in cells(16 * 3), src in cells(3 * 3)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; src.len()];
-        let mut got = vec![0.0f64; src.len()];
-        cpu::transform_vectors_multi(&mats, &src, &mut expect);
-        gpu::transform_vectors_multi(client, &mats, &src, &mut got).expect("gpu multi vec");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; src.len()];
+            let mut got = vec![0.0f64; src.len()];
+            cpu::transform_vectors_multi(&mats, &src, &mut expect);
+            gpu::transform_vectors_multi(client, &mats, &src, &mut got).expect("gpu multi vec");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `dot` equals the CPU reference.
     #[test]
     fn gpu_dot(a in cells(3 * 5), b in cells(3 * 5)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; a.len() / 3];
-        let mut got = vec![0.0f64; a.len() / 3];
-        cpu::dot(&a, &b, &mut expect);
-        gpu::dot(client, &a, &b, &mut got).expect("gpu dot");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; a.len() / 3];
+            let mut got = vec![0.0f64; a.len() / 3];
+            cpu::dot(&a, &b, &mut expect);
+            gpu::dot(client, &a, &b, &mut got).expect("gpu dot");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `cross` equals the CPU reference.
     #[test]
     fn gpu_cross(a in cells(3 * 5), b in cells(3 * 5)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; a.len()];
-        let mut got = vec![0.0f64; a.len()];
-        cpu::cross(&a, &b, &mut expect);
-        gpu::cross(client, &a, &b, &mut got).expect("gpu cross");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; a.len()];
+            let mut got = vec![0.0f64; a.len()];
+            cpu::cross(&a, &b, &mut expect);
+            gpu::cross(client, &a, &b, &mut got).expect("gpu cross");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `normalize` equals the CPU reference.
     #[test]
     fn gpu_normalize(src in cells(3 * 5)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; src.len()];
-        let mut got = vec![0.0f64; src.len()];
-        cpu::normalize(&src, &mut expect);
-        gpu::normalize(client, &src, &mut got).expect("gpu normalize");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; src.len()];
+            let mut got = vec![0.0f64; src.len()];
+            cpu::normalize(&src, &mut expect);
+            gpu::normalize(client, &src, &mut got).expect("gpu normalize");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `lengths` equals the CPU reference.
     #[test]
     fn gpu_lengths(src in cells(3 * 5)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; src.len() / 3];
-        let mut got = vec![0.0f64; src.len() / 3];
-        cpu::lengths(&src, &mut expect);
-        gpu::lengths(client, &src, &mut got).expect("gpu lengths");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; src.len() / 3];
+            let mut got = vec![0.0f64; src.len() / 3];
+            cpu::lengths(&src, &mut expect);
+            gpu::lengths(client, &src, &mut got).expect("gpu lengths");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `matmul3` equals the CPU reference.
     #[test]
     fn gpu_matmul3(a in cells(9), b in cells(9)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; 9];
-        let mut got = vec![0.0f64; 9];
-        cpu::matmul3(&a, &b, &mut expect);
-        gpu::matmul3(client, &a, &b, &mut got).expect("gpu matmul3");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; 9];
+            let mut got = vec![0.0f64; 9];
+            cpu::matmul3(&a, &b, &mut expect);
+            gpu::matmul3(client, &a, &b, &mut got).expect("gpu matmul3");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `matmul4` equals the CPU reference.
     #[test]
     fn gpu_matmul4(a in cells(16), b in cells(16)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; 16];
-        let mut got = vec![0.0f64; 16];
-        cpu::matmul4(&a, &b, &mut expect);
-        gpu::matmul4(client, &a, &b, &mut got).expect("gpu matmul4");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; 16];
+            let mut got = vec![0.0f64; 16];
+            cpu::matmul4(&a, &b, &mut expect);
+            gpu::matmul4(client, &a, &b, &mut got).expect("gpu matmul4");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `gemm` equals the CPU reference on a non-square batch.
     #[test]
     fn gpu_gemm(_seed in 0..1u64) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        const M: usize = 100;
-        const N: usize = 37;
-        const K: usize = 23;
-        let mut a = vec![0.0f64; M * K];
-        let mut b = vec![0.0f64; K * N];
-        let mut rng = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut next = move || {
-            rng ^= rng >> 12;
-            rng ^= rng << 25;
-            rng ^= rng >> 27;
-            let u = rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
-            (u as f64 / u32::MAX as f64) * 2.0 - 1.0
-        };
-        for x in a.iter_mut() {
-            *x = next();
-        }
-        for x in b.iter_mut() {
-            *x = next();
-        }
-        let mut expect = vec![0.0f64; M * N];
-        let mut got = vec![0.0f64; M * N];
-        cpu::gemm(&a, &b, &mut expect, M, N, K);
-        gpu::gemm(client, &a, &b, &mut got, M, N, K).expect("gpu gemm");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            const M: usize = 100;
+            const N: usize = 37;
+            const K: usize = 23;
+            let mut a = vec![0.0f64; M * K];
+            let mut b = vec![0.0f64; K * N];
+            let mut rng = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut next = move || {
+                rng ^= rng >> 12;
+                rng ^= rng << 25;
+                rng ^= rng >> 27;
+                let u = rng.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                (u as f64 / u32::MAX as f64) * 2.0 - 1.0
+            };
+            for x in a.iter_mut() {
+                *x = next();
+            }
+            for x in b.iter_mut() {
+                *x = next();
+            }
+            let mut expect = vec![0.0f64; M * N];
+            let mut got = vec![0.0f64; M * N];
+            cpu::gemm(&a, &b, &mut expect, M, N, K);
+            gpu::gemm(client, &a, &b, &mut got, M, N, K).expect("gpu gemm");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `determinant3` equals the CPU reference.
     #[test]
     fn gpu_determinant3(mats in cells(9 * 3)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; mats.len() / 9];
-        let mut got = vec![0.0f64; mats.len() / 9];
-        cpu::determinant3(&mats, &mut expect);
-        gpu::determinant3(client, &mats, &mut got).expect("gpu det3");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; mats.len() / 9];
+            let mut got = vec![0.0f64; mats.len() / 9];
+            cpu::determinant3(&mats, &mut expect);
+            gpu::determinant3(client, &mats, &mut got).expect("gpu det3");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `determinant4` equals the CPU reference.
     #[test]
     fn gpu_determinant4(mats in cells(16 * 3)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; mats.len() / 16];
-        let mut got = vec![0.0f64; mats.len() / 16];
-        cpu::determinant4(&mats, &mut expect);
-        gpu::determinant4(client, &mats, &mut got).expect("gpu det4");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; mats.len() / 16];
+            let mut got = vec![0.0f64; mats.len() / 16];
+            cpu::determinant4(&mats, &mut expect);
+            gpu::determinant4(client, &mats, &mut got).expect("gpu det4");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `inverse3` matches the CPU reference: same singular list, same cells otherwise.
     #[test]
     fn gpu_inverse3(mats in cells(9 * 3)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![f64::NAN; mats.len()];
-        let mut got = vec![f64::NAN; mats.len()];
-        let expect_singular = cpu::inverse3(&mats, &mut expect);
-        let got_singular = gpu::inverse3(client, &mats, &mut got).expect("gpu inverse3");
-        prop_assert_eq!(got_singular.as_slice(), expect_singular.as_slice());
-        for i in 0..mats.len() / 9 {
-            if expect_singular.contains(&i) {
-                prop_assert!(got[9 * i..9 * i + 9].iter().all(|x| x.is_nan()));
-            } else {
-                prop_assert!(cells_near(&got[9 * i..9 * i + 9], &expect[9 * i..9 * i + 9]));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![f64::NAN; mats.len()];
+            let mut got = vec![f64::NAN; mats.len()];
+            let expect_singular = cpu::inverse3(&mats, &mut expect);
+            let got_singular = gpu::inverse3(client, &mats, &mut got).expect("gpu inverse3");
+            let mut mismatch = got_singular.as_slice() != expect_singular.as_slice();
+            for i in 0..mats.len() / 9 {
+                if expect_singular.contains(&i) {
+                    mismatch |= !got[9 * i..9 * i + 9].iter().all(|x| x.is_nan());
+                } else {
+                    mismatch |= !cells_near(&got[9 * i..9 * i + 9], &expect[9 * i..9 * i + 9]);
+                }
             }
-        }
+            if mismatch {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `inverse4` matches the CPU reference: same singular list, same cells otherwise.
     #[test]
     fn gpu_inverse4(mats in cells(16 * 2)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![f64::NAN; mats.len()];
-        let mut got = vec![f64::NAN; mats.len()];
-        let expect_singular = cpu::inverse4(&mats, &mut expect);
-        let got_singular = gpu::inverse4(client, &mats, &mut got).expect("gpu inverse4");
-        prop_assert_eq!(got_singular.as_slice(), expect_singular.as_slice());
-        for i in 0..mats.len() / 16 {
-            if expect_singular.contains(&i) {
-                prop_assert!(got[16 * i..16 * i + 16].iter().all(|x| x.is_nan()));
-            } else {
-                prop_assert!(cells_near(&got[16 * i..16 * i + 16], &expect[16 * i..16 * i + 16]));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![f64::NAN; mats.len()];
+            let mut got = vec![f64::NAN; mats.len()];
+            let expect_singular = cpu::inverse4(&mats, &mut expect);
+            let got_singular = gpu::inverse4(client, &mats, &mut got).expect("gpu inverse4");
+            let mut mismatch = got_singular.as_slice() != expect_singular.as_slice();
+            for i in 0..mats.len() / 16 {
+                if expect_singular.contains(&i) {
+                    mismatch |= !got[16 * i..16 * i + 16].iter().all(|x| x.is_nan());
+                } else {
+                    mismatch |= !cells_near(&got[16 * i..16 * i + 16], &expect[16 * i..16 * i + 16]);
+                }
             }
-        }
+            if mismatch {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `pair_distances` equals the CPU reference.
     #[test]
     fn gpu_pair_distances(a in cells(3 * 5), b in cells(3 * 5)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let mut expect = vec![0.0f64; a.len() / 3];
-        let mut got = vec![0.0f64; a.len() / 3];
-        cpu::pair_distances(&a, &b, &mut expect);
-        gpu::pair_distances(client, &a, &b, &mut got).expect("gpu pair_distances");
-        prop_assert!(cells_near(&got, &expect));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let mut expect = vec![0.0f64; a.len() / 3];
+            let mut got = vec![0.0f64; a.len() / 3];
+            cpu::pair_distances(&a, &b, &mut expect);
+            gpu::pair_distances(client, &a, &b, &mut got).expect("gpu pair_distances");
+            if !cells_near(&got, &expect) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
     /// GPU `min_distance` matches the CPU reference (index exact, distance within tolerance).
     #[test]
     fn gpu_min_distance(a in cells(3 * 6), b in cells(3 * 6)) {
-        let Some(selected) = gpu() else { skip_notice(); return Ok(()); };
-        let Some(client) = client_of(selected) else { return Ok(()); };
-        let expect = cpu::min_distance(&a, &b).expect("cpu min_distance");
-        let got = gpu::min_distance(client, &a, &b).expect("gpu min_distance");
-        prop_assert_eq!(got.index, expect.index);
-        prop_assert!(near(got.distance, expect.distance));
+        let mut bad: Option<Backend> = None;
+        each_gpu(|selected, client| {
+            let expect = cpu::min_distance(&a, &b).expect("cpu min_distance");
+            let got = gpu::min_distance(client, &a, &b).expect("gpu min_distance");
+            if got.index != expect.index || !near(got.distance, expect.distance) {
+                bad.get_or_insert(selected.backend);
+            }
+        });
+        prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 }
 
@@ -341,35 +435,41 @@ fn facade_cpu_target_routes_to_cpu_reference() {
     assert_eq!(c, expect_cross);
 }
 
-/// The facade's GPU path (select + route + launch) agrees with the CPU reference. Skips
-/// without a device. Uses a handful of calls, not a sweep: each call re-selects the device.
+/// The facade's GPU path (select + route + launch) agrees with the CPU reference, on every
+/// GPU backend this machine offers. Skips without a device. Uses a handful of calls, not a
+/// sweep: each call re-selects the device.
 #[test]
 fn facade_gpu_matches_cpu_reference() {
-    let Some(target) = cw_compute::probe()
-        .into_iter()
-        .find(|d| d.backend != Backend::Cpu && d.f64)
-        .map(|d| match d.backend {
+    let targets: Vec<Target> = gpus()
+        .iter()
+        .map(|selected| match selected.backend {
             Backend::Cuda => Target::Cuda,
             Backend::Wgpu => Target::Wgpu,
-            Backend::Cpu => unreachable!(),
+            Backend::Cpu => unreachable!("GPU selection never yields the CPU reference"),
         })
-    else {
+        .collect();
+    if targets.is_empty() {
         skip_notice();
         return;
-    };
+    }
     let m = [
         2.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 1.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0,
     ];
     let src = vec![1.0, 2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0, 9.0];
-    let mut expect = vec![0.0f64; src.len()];
-    let mut got = vec![0.0f64; src.len()];
-    cpu::transform_points(&m, &src, &mut expect);
-    Compute::transform_points(target, &m, &src, &mut got).expect("facade gpu transform_points");
-    assert!(cells_near(&got, &expect));
+    for &target in &targets {
+        let mut expect = vec![0.0f64; src.len()];
+        let mut got = vec![0.0f64; src.len()];
+        cpu::transform_points(&m, &src, &mut expect);
+        Compute::transform_points(target, &m, &src, &mut got).expect("facade gpu transform_points");
+        assert!(
+            cells_near(&got, &expect),
+            "{target:?} transform_points mismatch"
+        );
 
-    let mut d = vec![0.0f64; 3];
-    Compute::dot(target, &src, &src, &mut d).expect("facade gpu dot");
-    let mut expect_dot = vec![0.0f64; 3];
-    cpu::dot(&src, &src, &mut expect_dot);
-    assert!(cells_near(&d, &expect_dot));
+        let mut d = vec![0.0f64; 3];
+        Compute::dot(target, &src, &src, &mut d).expect("facade gpu dot");
+        let mut expect_dot = vec![0.0f64; 3];
+        cpu::dot(&src, &src, &mut expect_dot);
+        assert!(cells_near(&d, &expect_dot), "{target:?} dot mismatch");
+    }
 }
