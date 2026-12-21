@@ -173,6 +173,39 @@ fn duplicate_corner_vertices_break_the_chain() {
     );
 }
 
+/// M5: welding compares against surviving representatives only. At 0, 0.9t
+/// and 1.8t in arena order with tolerance t, the last point matches the
+/// middle point, which itself inherited the representative at 0 — chaining
+/// through it would move the endpoint 1.8t, farther than the tolerance.
+#[test]
+fn weld_vertices_never_moves_an_endpoint_further_than_the_tolerance() {
+    let tolerance = 1.0_f64;
+    let mut topo = Topology::new();
+    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(0.9, 0.0, 0.0));
+    let v2 = topo.add_vertex(p3(1.8, 0.0, 0.0));
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(0.9, 0.0, 0.0)), v0, v1)
+        .unwrap();
+    topo.add_edge(line(p3(0.0, 0.0, 0.0), p3(1.8, 0.0, 0.0)), v0, v2)
+        .unwrap();
+
+    let welded = repair::weld_vertices(&topo, tolerance);
+
+    // v1 welds into v0; v2 is farther than the tolerance from v0 and stays
+    // its own representative.
+    assert_eq!(welded.parts().vertices.len(), 2);
+    assert_eq!(welded.parts().edges[0].end.index(), 0);
+    // The endpoint anchored at v2 did not move farther than the tolerance.
+    let end = usize::try_from(welded.parts().edges[1].end.index()).unwrap();
+    assert!(
+        welded.parts().vertices[end]
+            .point
+            .is_equal_to_by_tolerance(p3(1.8, 0.0, 0.0), tolerance),
+        "endpoint moved farther than the weld tolerance: {:?}",
+        welded.parts().vertices[end].point
+    );
+}
+
 /// After welding the duplicate corners, the same topology chains and the
 /// edge endpoints point at the surviving vertices.
 #[test]

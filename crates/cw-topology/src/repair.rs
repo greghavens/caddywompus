@@ -58,9 +58,12 @@ pub fn flip_coedge(topo: &mut Topology, id: CoEdgeId) {
 /// Welds vertices that coincide within `tolerance`: each duplicate is merged
 /// into the earliest vertex at its position and every edge endpoint is
 /// rewritten to the surviving vertex, so junctions that were merely
-/// coincident become properly shared. Nothing else changes — co-edges, loops
-/// and the rest of the hierarchy reference edges, not vertices — and the
-/// incidence stays consistent. Dangling edge endpoints stay dangling.
+/// coincident become properly shared. Comparison is against surviving
+/// representatives only: a point that itself moved to a representative is
+/// not a welding target, so no endpoint is ever moved farther than
+/// `tolerance` from its original position. Nothing else changes — co-edges,
+/// loops and the rest of the hierarchy reference edges, not vertices — and
+/// the incidence stays consistent. Dangling edge endpoints stay dangling.
 #[must_use]
 pub fn weld_vertices(topo: &Topology, tolerance: f64) -> Topology {
     let parts = topo.parts();
@@ -69,9 +72,10 @@ pub fn weld_vertices(topo: &Topology, tolerance: f64) -> Topology {
     for (index, vertex) in parts.vertices.iter().enumerate() {
         let mut group = index as u32;
         for (earlier, &keep) in group_of.iter().enumerate() {
-            if parts.vertices[earlier]
-                .point
-                .is_equal_to_by_tolerance(vertex.point, tolerance)
+            if keep == earlier as u32
+                && parts.vertices[earlier]
+                    .point
+                    .is_equal_to_by_tolerance(vertex.point, tolerance)
             {
                 group = keep;
                 break;
