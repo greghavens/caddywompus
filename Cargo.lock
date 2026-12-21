@@ -1505,11 +1505,6 @@ name = "cw-features"
 version = "0.1.0"
 dependencies = [
  "cw-expr",
- "cw-geom",
- "cw-math",
- "cw-sketch",
- "cw-solver",
- "cw-topology",
  "cw-units",
 ]
 
@@ -1527,7 +1522,6 @@ dependencies = [
 name = "cw-materials"
 version = "0.1.0"
 dependencies = [
- "cw-zip",
  "flate2",
 ]
 
