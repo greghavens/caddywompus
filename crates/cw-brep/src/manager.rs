@@ -10,7 +10,7 @@
 //! is false, `transform` refuses a body whose `isTransient` is false, and `deleteFaces`
 //! has no such guard at this layer.
 
-use cw_math::Matrix4;
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::FaceId;
 
 use crate::bbox::OrientedBoundingBox3D;
@@ -170,6 +170,60 @@ impl TemporaryBRepManager {
         }
         kernel::build_box(obb.storage())
     }
+
+    /// `createSphere(center, radius)` (§8): the temporary solid sphere — one face on
+    /// the sphere surface with no loops, the recorded body "has no loop at index 0"
+    /// (§16.1a). Temporary solids differ from transient surfaces: a sphere radius of
+    /// 0 or −1 fails with code 2 (§16.1a), while the surface class accepts a zero
+    /// radius. The §8 row puts the validation on `center`: a non-finite centre raises
+    /// a validation failure for `center` (code 3). A radius that is not finite and
+    /// strictly positive fails with code 2 as well (the torus radii rule applied for
+    /// consistency; the non-finite cases are not recorded).
+    ///
+    /// # Errors
+    /// A validation failure for `center` (code 3) for a non-finite centre; an internal
+    /// error (code 2) for a radius that is not finite and strictly positive.
+    pub fn create_sphere(&self, center: Point3, radius: f64) -> Result<BRepBody, BRepError> {
+        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
+            return Err(BRepError::validation("center"));
+        }
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err(BRepError::internal("invalid sphere radius"));
+        }
+        kernel::build_sphere(center, radius)
+    }
+
+    /// `createTorus(center, axis, majorRadius, minorRadius)` (§8): the temporary solid
+    /// torus; `majorRadius` is the path-circle radius and `minorRadius` the tube
+    /// radius. The §8 row puts the validation on `axis`: a zero-length or non-finite
+    /// axis raises a validation failure for `axis` (code 3). Both radii must be finite
+    /// and strictly positive — minor 0 or −1 at major 1, and major −1, −1e−15 or 0 at
+    /// minor 1, all fail with code 2 (§16.1a); the spindle torus (major 1, minor 2
+    /// around Z) succeeds, so no spindle rejection exists. The radii and the centre
+    /// reach the surface creation, whose own rejections pass through: code 2 for a
+    /// radius that is not finite and strictly positive, code 3 for a non-finite
+    /// centre (the torus row names no centre validation).
+    ///
+    /// # Errors
+    /// A validation failure for `axis` (code 3); the surface layer's rejections — an
+    /// internal error (code 2) for a non-positive-or-non-finite radius and a geometry
+    /// rejection (code 3) for a non-finite centre.
+    pub fn create_torus(
+        &self,
+        center: Point3,
+        axis: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+    ) -> Result<BRepBody, BRepError> {
+        if !axis.x.is_finite()
+            || !axis.y.is_finite()
+            || !axis.z.is_finite()
+            || axis.is_zero_length()
+        {
+            return Err(BRepError::validation("axis"));
+        }
+        kernel::build_torus(center, axis, major_radius, minor_radius)
+    }
 }
 
 // The manager methods of §8 are added step by step (booleanOperation, the primitive
@@ -182,7 +236,7 @@ mod tests {
     use crate::builder::BRepBodyDefinition;
     use cw_geom::{Curve3D, Line3D, Plane, Surface};
     use cw_math::{Point3, Vector3};
-    use cw_topology::{EdgeId, FaceId, LoopId};
+    use cw_topology::{EdgeId, FaceId, LoopId, TopologyError};
 
     fn unit_plane() -> Surface {
         Plane::create(Point3::ORIGIN, Vector3::Z)
@@ -711,5 +765,176 @@ mod tests {
         let bb = body.bounding_box();
         assert!(bb.max.x > bb.min.x && bb.max.y > bb.min.y);
         assert_eq!(bb.max.z, bb.min.z);
+    }
+
+    #[test]
+    fn create_sphere_builds_the_recorded_one_face_body() {
+        let body = TemporaryBRepManager::get()
+            .create_sphere(Point3::ORIGIN, 2.0)
+            .expect("the sphere builds");
+        // §16.1a: "A sphere has no loop at index 0" — one face, no loops, no edges or
+        // vertices. The recorded volume (33.510321638291124 cm³) cannot be asserted:
+        // the crate has no volume computation.
+        assert_eq!(body.faces().len(), 1);
+        assert!(body.loops().is_empty());
+        assert!(body.edges().is_empty());
+        assert!(body.vertices().is_empty());
+        assert!(body.is_transient() && body.is_temporary());
+        let face = body.face(body.faces()[0]).expect("the face resolves");
+        match &face.surface {
+            Surface::Sphere(sphere) => {
+                assert_eq!(sphere.origin(), Point3::ORIGIN);
+                assert_eq!(sphere.radius(), 2.0);
+            }
+            _ => panic!("the sphere face carries the sphere surface"),
+        }
+        // One lump with one closed exterior shell.
+        assert_eq!(body.shells().len(), 1);
+        let shell = body.shell(body.shells()[0]).expect("the shell resolves");
+        assert!(shell.closed && !shell.void);
+        // Divergence: cw-topology's shell-closure rule requires co-edges, so the
+        // loopless recorded representation reports isSolid false, and validity flags
+        // the face (FaceWithoutLoops, outcome code 33 — advisory). See
+        // `kernel::build_sphere`.
+        assert!(
+            !body
+                .topology()
+                .is_solid(body.body_id())
+                .expect("the solid query succeeds")
+        );
+        let problems = body.validate();
+        assert!(
+            problems
+                .iter()
+                .any(|p| matches!(p, TopologyError::FaceWithoutLoops { .. })),
+            "the loopless face is flagged: {problems:?}"
+        );
+        // The extent is the exact box: centre ± radius (not recorded; the kernel's
+        // getEntityBox is exact per §8).
+        assert_eq!(body.bounding_box().min, Point3::new(-2.0, -2.0, -2.0));
+        assert_eq!(body.bounding_box().max, Point3::new(2.0, 2.0, 2.0));
+    }
+
+    #[test]
+    fn create_sphere_rejects_a_non_positive_radius_with_code_2() {
+        // §16.1a: sphere radius 0 or −1 fails with 2 — temporary solids differ from
+        // transient surfaces, where a zero radius succeeds.
+        let mgr = TemporaryBRepManager::get();
+        for radius in [0.0, -1.0] {
+            let err = mgr
+                .create_sphere(Point3::ORIGIN, radius)
+                .expect_err("the radius fails");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError
+            );
+        }
+        // Not recorded: a non-finite radius fails the same way (the torus radii rule).
+        for radius in [f64::NAN, f64::INFINITY] {
+            let err = mgr
+                .create_sphere(Point3::ORIGIN, radius)
+                .expect_err("the radius fails");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError
+            );
+        }
+    }
+
+    #[test]
+    fn create_sphere_rejects_a_non_finite_center() {
+        // §8: the validation parameter of createSphere is `center`.
+        let mgr = TemporaryBRepManager::get();
+        for center in [
+            Point3::new(f64::NAN, 0.0, 0.0),
+            Point3::new(0.0, f64::INFINITY, 0.0),
+        ] {
+            let err = mgr
+                .create_sphere(center, 2.0)
+                .expect_err("the centre fails");
+            assert_eq!(err.message(), "a validation failure for `center`");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
+    fn create_torus_builds_the_recorded_spindle_solid() {
+        // §16.1a: a major 1, minor 2 torus around Z succeeds (the spindle torus; its
+        // recorded volume 85.28627869535917 cm³ cannot be asserted — the crate has no
+        // volume computation). The loopless-face divergences are the sphere's (see
+        // `kernel::build_torus`).
+        let body = TemporaryBRepManager::get()
+            .create_torus(Point3::ORIGIN, Vector3::Z, 1.0, 2.0)
+            .expect("the spindle torus builds");
+        assert_eq!(body.faces().len(), 1);
+        assert!(body.loops().is_empty());
+        assert!(body.is_transient() && body.is_temporary());
+        let face = body.face(body.faces()[0]).expect("the face resolves");
+        match &face.surface {
+            Surface::Torus(torus) => {
+                assert_eq!(torus.axis(), Vector3::Z);
+                assert_eq!(torus.major_radius(), 1.0);
+                assert_eq!(torus.minor_radius(), 2.0);
+            }
+            _ => panic!("the torus face carries the torus surface"),
+        }
+        // The exact extent: major + minor in X and Y, minor along the axis.
+        assert_eq!(body.bounding_box().min, Point3::new(-3.0, -3.0, -2.0));
+        assert_eq!(body.bounding_box().max, Point3::new(3.0, 3.0, 2.0));
+    }
+
+    #[test]
+    fn create_torus_rejects_non_positive_radii_with_code_2() {
+        // §16.1a: minor 0 or −1 at major 1 fails with 2; major −1, −1e−15 or 0 at
+        // minor 1 fails with 2. The rejections come from the surface layer's radii
+        // check (majorRadius > 0 / minorRadius > 0, code 2).
+        let mgr = TemporaryBRepManager::get();
+        for (major, minor) in [
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (-1e-15, 1.0),
+            (0.0, 1.0),
+        ] {
+            let err = mgr
+                .create_torus(Point3::ORIGIN, Vector3::Z, major, minor)
+                .expect_err("the radii fail");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError,
+                "major {major}, minor {minor}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_torus_rejects_a_bad_axis() {
+        // §8: validation applies to `axis` — a zero-length or non-finite axis raises
+        // a validation failure for `axis` (code 3).
+        let mgr = TemporaryBRepManager::get();
+        for axis in [Vector3::ZERO, Vector3::new(f64::NAN, 0.0, 1.0)] {
+            let err = mgr
+                .create_torus(Point3::ORIGIN, axis, 1.0, 1.0)
+                .expect_err("the axis fails");
+            assert_eq!(err.message(), "a validation failure for `axis`");
+            assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+        }
+    }
+
+    #[test]
+    fn create_torus_extent_follows_the_tilted_axis() {
+        // The support along each world axis is major·s + minor with s the projection
+        // factor sqrt(1 − (w·a)²) of the unit axis; for the 45° XY axis that is
+        // sqrt(1/2) in X and Y and 1 in Z.
+        let axis = Vector3::new(1.0, 1.0, 0.0).normalized();
+        let body = TemporaryBRepManager::get()
+            .create_torus(Point3::ORIGIN, axis, 1.0, 1.0)
+            .expect("the torus builds");
+        let s = 0.5f64.sqrt();
+        let bb = body.bounding_box();
+        assert!((bb.max.x - (s + 1.0)).abs() < 1e-12, "x: {}", bb.max.x);
+        assert!((bb.max.y - (s + 1.0)).abs() < 1e-12, "y: {}", bb.max.y);
+        assert!((bb.max.z - 2.0).abs() < 1e-12, "z: {}", bb.max.z);
+        assert!((bb.min.x + (s + 1.0)).abs() < 1e-12);
     }
 }

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_geom::{Curve3D, Line3D, Plane, Sphere, Surface, Torus};
 use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, Topology, VertexId};
 
@@ -307,6 +307,82 @@ fn add_box_sheet(
             .expect("the edge and loop exist");
     }
     Ok(())
+}
+
+/// The temporary solid sphere of §8 `createSphere`: one body, one lump, one closed
+/// exterior shell, one face on the sphere surface and no loops at all — the recorded
+/// sphere body "has no loop at index 0" (§16.1a).
+///
+/// The extent is the exact box of the sphere — centre ± radius on every axis. The
+/// kernel's `getEntityBox` is exact (§8) and the vertex-sampling rule cannot apply: a
+/// sphere body has no vertices (`UNCERTAIN.md` item 6 registers the open comparison).
+///
+/// Two divergences follow from the loopless recorded representation and are accepted:
+/// cw-topology's validity flags the face (`FaceWithoutLoops`, outcome code 33 — the
+/// check is advisory), and `is_solid` is false because its shell-closure rule requires
+/// at least one co-edge. Fusion gives the sphere a volume (§16.1a); the query-layer gap
+/// is noted here rather than registered, because the representation is the recorded one.
+///
+/// # Errors
+/// Never in practice: the manager's entry conditions (a finite centre, a finite
+/// strictly positive radius) make the surface creation total. The `Result` keeps the
+/// kernel surface uniform.
+pub fn build_sphere(center: Point3, radius: f64) -> Result<BRepBody, BRepError> {
+    let sphere = Sphere::create(center, radius)?;
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    topo.add_face(Surface::Sphere(sphere), shell)
+        .expect("the shell exists");
+    let half = Vector3::new(radius, radius, radius);
+    let extent = BoundingBox3::new(center - half, center + half);
+    Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The temporary solid torus of §8 `createTorus`: as the sphere, one closed exterior
+/// shell and one face on the torus surface with no loops. The recorded spindle torus
+/// (major 1, minor 2 around Z) succeeds (§16.1a), so no spindle rejection exists at
+/// this layer.
+///
+/// The extent is the exact axis-aligned box of the torus: for the unit axis `a` and a
+/// world axis `w`, the surface's support along `w` is `major·s + minor` with
+/// `s = sqrt(1 − (w·a)²)` — the tube circle of radius `minor` swept around the path
+/// circle of radius `major`. For the axis-aligned torus (axis Z) this is `major +
+/// minor` in X and Y and `minor` in Z. The two divergences of [`build_sphere`] apply.
+///
+/// # Errors
+/// The surface creation's own rejections: a non-finite centre (code 3) and radii that
+/// are not finite and strictly positive (code 2). The axis is validated at the manager
+/// (a validation failure for `axis`, §8) and is unit by the time it reaches here.
+pub fn build_torus(
+    center: Point3,
+    axis: Vector3,
+    major_radius: f64,
+    minor_radius: f64,
+) -> Result<BRepBody, BRepError> {
+    // The manager rejected the zero-length and non-finite axes; the fallback keeps the
+    // kernel total for any other caller.
+    let axis = axis
+        .try_normalized()
+        .ok_or_else(|| BRepError::internal("invalid torus axis"))?;
+    let torus = Torus::create(center, axis, major_radius, minor_radius)?;
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).expect("the body was just added");
+    let shell = topo.add_shell(lump, true).expect("the lump was just added");
+    topo.add_face(Surface::Torus(torus), shell)
+        .expect("the shell exists");
+    // The support along each world axis: major * s + minor, with s the square root of
+    // the squared components perpendicular to the unit axis (no cancellation).
+    let (ax, ay, az) = (axis.x, axis.y, axis.z);
+    let half = Vector3::new(
+        major_radius * (ay * ay + az * az).sqrt() + minor_radius,
+        major_radius * (ax * ax + az * az).sqrt() + minor_radius,
+        major_radius * (ax * ax + ay * ay).sqrt() + minor_radius,
+    );
+    let extent = BoundingBox3::new(center - half, center + half);
+    Ok(BRepBody::from_topology(topo, extent))
 }
 
 // ---------------------------------------------------------------------------
