@@ -13,16 +13,18 @@ use std::path::Path;
 use common::{samples, short};
 use cw_f3d::blob::{BlobKind, open_protein};
 use cw_f3d::manifest::{
-    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION, FORMAT_CONSTANT,
+    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION,
+    FORMAT_CONSTANT_2707, SubAssetManifest,
 };
-use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A, HEADER_CONSTANT_B, NIL_GUID};
-use cw_f3d::preview::{PreviewPatterns, PreviewSize};
+use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A_2707, NIL_GUID};
+use cw_f3d::preview::{BIG_PREVIEW, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize};
 use cw_f3d::schema::{TAG_BASE, base_section_type};
 use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
 use cw_zip::{Method, ZipArchive};
 
-/// Root names and the type each root object has.
-const ROOTS: [(&str, &str); 13] = [
+/// Root names and the type each root object has (the 17 pairs of the corpus; which roots a
+/// design carries depends on the sub-asset).
+const ROOTS: [(&str, &str); 17] = [
     ("AssetSettings", "23FD63FB-4EBE-4c85-A42B-5D9809AA3499"),
     (
         "ProteinAssetManager",
@@ -48,6 +50,19 @@ const ROOTS: [(&str, &str); 13] = [
     ),
     ("SheetMetalDataRoot", "4B904883-0C56-4CB6-B7E1-5F1551D3D154"),
     ("publisherAssetRoot", "D7BC02D0-BCF2-4721-9729-0D93C46F3238"),
+    (
+        "ComponentPostOffice",
+        "8A348869-9B0E-442C-A795-8F446256F157",
+    ),
+    ("OGSSerializer", "AE9F7FB5-2798-4BE4-8905-F8FB42A07193"),
+    (
+        "DesignConfigurationTableSerializerTrigger",
+        "49B2AA69-7655-4C36-A14E-9582CCF1283C",
+    ),
+    (
+        "DesignConfigurationRuleSerializerTrigger",
+        "3185B924-6C84-4804-BE77-9105B09209DA",
+    ),
 ];
 
 /// Type of the records that reference `.smb` parts.
@@ -96,20 +111,43 @@ struct Totals {
 }
 
 /// Check everything about one design segment; returns an error description.
-fn check_design(design: &Design<'_>, meta_bytes: &[u8], totals: &mut Totals) -> Result<(), String> {
+fn check_design(
+    design: &Design<'_>,
+    sm: &SubAssetManifest,
+    meta_bytes: &[u8],
+    totals: &mut Totals,
+) -> Result<(), String> {
     let issues = design.check();
     if !issues.is_empty() {
         return Err(format!("design issues: {issues:?}"));
     }
     let meta = design.meta();
-    // The header.
+    // The header: the 2707 grammar (constant 8, no second constant, module `Fusion`, segment
+    // number 1, the constant format words and an empty UUID list), and the design segment of
+    // the sub-asset manifest describes this stream (its type is `FusionDesignSegmentType`, or
+    // `AnimationDesignSegmentType` for the animation sub-asset). The animation sub-asset's
+    // design header carries the module `Animation` instead of `Fusion`.
     let h = &meta.header;
+    let seg = sm
+        .segments
+        .iter()
+        .find(|s| s.name == DESIGN_SEGMENT)
+        .ok_or("the sub-asset manifest has no design segment")?;
+    let want_module = if seg.segment_type == "AnimationDesignSegmentType" {
+        "Animation"
+    } else {
+        "Fusion"
+    };
     if h.segment_name != DESIGN_SEGMENT
-        || h.segment_type != DESIGN_SEGMENT
+        || h.segment_type != seg.segment_type
         || h.segment_guid != NIL_GUID
-        || h.constant_a != HEADER_CONSTANT_A
-        || h.constant_b != HEADER_CONSTANT_B
+        || h.constant_a != HEADER_CONSTANT_A_2707
+        || h.constant_b != 0
         || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
+        || h.module != Some(want_module.into())
+        || h.segment_number != Some(1)
+        || h.format_words != Some([38, 0x2A4C_0040])
+        || h.uuids.as_ref().map_or(true, |u| !u.is_empty())
     {
         return Err(format!("unexpected stream header {h:?}"));
     }
@@ -198,13 +236,16 @@ fn check_design(design: &Design<'_>, meta_bytes: &[u8], totals: &mut Totals) -> 
         return Err("MetaStream.dat does not re-encode identically".into());
     }
     let records = design.to_records().map_err(|e| e.to_string())?;
-    let rebuilt = Design::build(
+    let mut rebuilt = Design::build(
         meta.header.clone(),
         meta.types.clone(),
         &records,
         meta.next_object_id,
     )
     .map_err(|e| format!("rebuild: {e}"))?;
+    // `build` takes no trailer and writes none; the 2707 grammar stores one, so restore it
+    // the way the builder's docs direct.
+    rebuilt.meta_mut().trailer = meta.trailer.clone();
     if rebuilt.meta() != meta {
         return Err("rebuilt MetaStream.dat differs".into());
     }
@@ -234,7 +275,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     if m.container_version != CONTAINER_VERSION
         || m.document_type != DOCUMENT_TYPE
         || m.extension != EXTENSION
-        || m.format_constant != FORMAT_CONSTANT
+        || m.format_constant != FORMAT_CONSTANT_2707
         || m.flag != 0
         || m.reserved != 0
     {
@@ -265,10 +306,12 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         return Err(format!("unexpected properties {:?}", props.as_str()));
     }
     let method = doc.member_method("Properties.dat");
+    // Fusion 2707 stores members of at most 4 bytes and compresses everything above with
+    // zstd; no member of any sample is Deflated.
     let expected = if raw.len() <= 4 {
         Method::Stored
     } else {
-        Method::Deflated
+        Method::Zstd
     };
     if method != Some(expected) {
         return Err(format!(
@@ -292,13 +335,29 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if sm.to_vec().map_err(s)? != doc.member_data(&path).map_err(s)? {
             return Err(format!("{path} does not re-encode identically"));
         }
-        if sm.format_constant != FORMAT_CONSTANT
+        if sm.format_constant != FORMAT_CONSTANT_2707
             || sm.base_asset_type != BASE_ASSET_TYPE
             || sm.flag != 0
-            || sm.segments != [Segment::design()]
             || sm.version_id == m.version_id
         {
             return Err(format!("unexpected sub-asset manifest {sm:?}"));
+        }
+        // The design segment is the single index-0 segment named Design; every other segment's
+        // type equals its name (`FusionACTSegmentType`, `FusionBrowserSegmentType`, or their
+        // animation counterparts). The ACT and browser segment indexes vary between samples.
+        let design_segs: Vec<&Segment> = sm
+            .segments
+            .iter()
+            .filter(|s| s.name == DESIGN_SEGMENT)
+            .collect();
+        if design_segs.len() != 1
+            || design_segs[0].index != 0
+            || sm
+                .segments
+                .iter()
+                .any(|s| s.name != DESIGN_SEGMENT && s.segment_type != s.name)
+        {
+            return Err(format!("unexpected segments {:?}", sm.segments));
         }
         if sm
             .dependencies
@@ -307,14 +366,27 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         {
             return Err(format!("unexpected dependency in {path}"));
         }
-        if sub.segment_folders() != ["Design1"] {
-            return Err(format!("segment folders {:?}", sub.segment_folders()));
+        // The stored segment folders are exactly the manifest's segments' folders, in
+        // whatever order the archive stores them.
+        let folders = sub.segment_folders();
+        if folders.len() != sm.segments.len()
+            || sm
+                .segments
+                .iter()
+                .map(|s| s.folder())
+                .any(|f| !folders.contains(&f.as_str()))
+        {
+            return Err(format!(
+                "segment folders {folders:?} do not match {:?}",
+                sm.segments
+            ));
         }
         let design = sub.design().map_err(s)?;
         let meta_bytes = doc
             .member_data(&format!("{}/Design1/MetaStream.dat", sub.folder()))
             .map_err(s)?;
-        check_design(design, meta_bytes, totals).map_err(|e| format!("{}: {e}", sub.folder()))?;
+        check_design(design, &sm, meta_bytes, totals)
+            .map_err(|e| format!("{}: {e}", sub.folder()))?;
         // Blob parts and their references.
         let refs = design.blob_references();
         totals.blob_references += refs.len();
@@ -386,6 +458,39 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                         _ => unreachable!("kind handled by the outer match"),
                     }
                 }
+                BlobKind::DesignConfiguration => {
+                    // A design configuration part, referenced by the serializer-trigger
+                    // record whose name matches the part's prefix; every part of the corpus
+                    // is the empty JSON object.
+                    let r = refs
+                        .iter()
+                        .find(|r| r.name == b.file_name)
+                        .ok_or(format!("{} is not referenced", b.path))?;
+                    let owner = design
+                        .record_by_id(r.record_id.ok_or("reference outside records")?)
+                        .ok_or("no owner record")?;
+                    let name = cw_f3d::BlobName::parse(b.file_name).ok_or("bad configuration name")?;
+                    let want_root: &[u8] = match name.extension {
+                        "dsgcfg" => b"DesignConfigurationTableSerializerTrigger",
+                        "dsgcfgrule" => b"DesignConfigurationRuleSerializerTrigger",
+                        _ => {
+                            return Err(format!(
+                                "unexpected configuration extension {}",
+                                name.extension
+                            ))
+                        }
+                    };
+                    if owner.root_name() != want_root {
+                        return Err(format!(
+                            "{} referenced by root {}",
+                            b.path,
+                            String::from_utf8_lossy(owner.root_name())
+                        ));
+                    }
+                    if data != b"{}" {
+                        return Err(format!("{} is not the empty object", b.path));
+                    }
+                }
                 BlobKind::Image | BlobKind::Other => {
                     return Err(format!("unexpected blob part {}", b.path));
                 }
@@ -410,8 +515,12 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             totals.previews += 1;
         }
     }
-    // Preview selection: both rules pick the active sub-asset's small preview.
+    // Preview selection: both rules pick the active sub-asset's previews. Every sample's
+    // active sub-asset carries both previews, and where a document has further sub-assets
+    // their previews come later in archive order, so the small rule picks the active
+    // small.png and the big rule the active big.png.
     let want = active.preview_member();
+    let want_big = Some(format!("{}/{}/{}", active.folder(), PREVIEWS_FOLDER, BIG_PREVIEW));
     for set in [PreviewPatterns::Shell, PreviewPatterns::InApp] {
         if doc.preview_member(set, PreviewSize::Small) != want {
             return Err(format!(
@@ -419,8 +528,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                 doc.preview_member(set, PreviewSize::Small)
             ));
         }
-        if doc.preview_member(set, PreviewSize::Big).is_some() {
-            return Err("a big preview was found".into());
+        if doc.preview_member(set, PreviewSize::Big) != want_big.as_deref() {
+            return Err(format!(
+                "{set:?} big rule picks {:?}",
+                doc.preview_member(set, PreviewSize::Big)
+            ));
         }
     }
     totals.documents += 1;
