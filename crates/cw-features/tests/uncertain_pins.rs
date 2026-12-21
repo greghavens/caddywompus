@@ -432,3 +432,93 @@ fn target_base_feature_edit_state_unmodelled() {
         FeatureErrorCode::BadApiCallError
     );
 }
+
+/// CF-21: the modeled closed boundary at exact equality — the circle (radius − thickness
+/// ≤ 0) reports ASM_LOP_OFF_BAD_OFFSET, while the square's collapsed offset still clips
+/// to ≥ 3 coincident points and the add succeeds. The exact-equality behaviour is the
+/// open part.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thin_thickness_boundary_at_inradius() {
+    // Circle r = 1: thickness exactly 1.0.
+    let mut comp = Component::new();
+    let profile = comp.add_profile(circle_geometry());
+    let mut input = distance_input(&comp, profile);
+    input
+        .set_thin_extrude(
+            ThinExtrudeWallLocation::Side1,
+            Some(ValueInput::Real(1.0)),
+            ThinExtrudeWallLocation::Side1,
+            None,
+        )
+        .unwrap();
+    let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "ASM_LOP_OFF_BAD_OFFSET");
+
+    // Square 4 × 4 (inradius 2): thickness exactly 2.0 — the collapsed inward offset
+    // still clips to three or more coincident points, so the check passes and the add
+    // succeeds. The asymmetry with the circle is the open part.
+    let mut comp = Component::new();
+    let square = ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(-2.0, -2.0, 0.0),
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::new(-2.0, -2.0, 0.0),
+                Point3::new(2.0, -2.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(-2.0, 2.0, 0.0),
+            ],
+            closed: true,
+        },
+    };
+    let profile = comp.add_profile(square);
+    let mut input = distance_input(&comp, profile);
+    input
+        .set_thin_extrude(
+            ThinExtrudeWallLocation::Side1,
+            Some(ValueInput::Real(2.0)),
+            ThinExtrudeWallLocation::Side1,
+            None,
+        )
+        .unwrap();
+    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
+}
+
+/// CF-22: circular results carry no face topology, so sideFaces reads None; the U-EX9
+/// fixtures (one cone face tapered, two cylinder faces thin Side1) are the divergence.
+/// A polygon profile does build its walls: the square prism has four side faces.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn side_faces_none_for_circular_profiles() {
+    let mut comp = Component::new();
+    let profile = comp.add_profile(circle_geometry());
+    let input = distance_input(&comp, profile);
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    comp.compute_extrude(id).unwrap();
+    let view = ExtrudeFeatures::new(&comp).item(0).unwrap();
+    assert!(view.side_faces().is_none());
+
+    // The polygon contrast: the square prism's four side walls are grouped.
+    let mut comp = Component::new();
+    let square = ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(-2.0, -2.0, 0.0),
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::new(-2.0, -2.0, 0.0),
+                Point3::new(2.0, -2.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(-2.0, 2.0, 0.0),
+            ],
+            closed: true,
+        },
+    };
+    let profile = comp.add_profile(square);
+    let input = distance_input(&comp, profile);
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    comp.compute_extrude(id).unwrap();
+    let view = ExtrudeFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(view.side_faces().map(<[cw_topology::FaceId]>::len), Some(4));
+}

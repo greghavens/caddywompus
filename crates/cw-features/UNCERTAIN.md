@@ -161,3 +161,28 @@ models the check minimally: a live `FeatureClass::BaseFeature` target is accepte
 other (or dead) target fails with code 3.
 **Needs:** oracle run of an edit-targeted extrude with and without an active edit session.
 **Pin:** `target_base_feature_edit_state_unmodelled`.
+
+### CF-21 — thin-wall thickness exactly at the profile inradius
+The U-EX5 fixtures settle thickness 0 and −0.2 (`ASM_API_FAILED`) and 3 on the 4 × 4
+square (`ASM_LOP_OFF_BAD_OFFSET`), but not the exact boundary: whether a thickness equal
+to the circle radius (or to the polygon inradius) is rejected. The crate models the
+closed check: a circle fails when `radius − thickness ≤ 0`; a polygon fails when no
+inward-offset polygon with at least three points remains. At exact equality the two
+profile kinds disagree: the circle at `t == r` is rejected, while the 4 × 4 square at
+`t == 2` passes (the collapsed offset still clips to three or more coincident points)
+and the add succeeds. Exact-equality behaviour is unconfirmed for both profile kinds,
+and the circular mapping is inferred by analogy from the square fixture.
+**Needs:** oracle run with a thickness exactly equal to the radius / inradius.
+**Pin:** `thin_thickness_boundary_at_inradius`.
+
+### CF-22 — sideFaces for circular profiles is not modelled
+U-EX9 resolves the circular membership: a tapered unit circle gives one cone face, thin
+Side1 gives two cylinder faces, and a circle to a planar face gives one cylinder face.
+The compute layer builds face topology only for polygon profiles (`build_prism`);
+circular results carry empty face groupings, so `sideFaces` reads None for them. This
+is the simplification the dispatch allows (face membership is not among the settled
+observable results), but it is a known divergence for the U-EX9 cases until circular
+face topology is modelled.
+**Needs:** confirmation that the API returns those faces for the U-EX9 cases, and a
+decision to model circular face topology or keep the simplification.
+**Pin:** `side_faces_none_for_circular_profiles`.

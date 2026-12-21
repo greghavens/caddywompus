@@ -417,7 +417,7 @@ fn clip_half_plane(
 /// settles, otherwise the health key the failure reports. Thicknesses zero and negative
 /// report `ASM_API_FAILED`; a thickness that leaves no inner offset (the offset lines
 /// cross over) reports `ASM_LOP_OFF_BAD_OFFSET` (U-EX5: 3 on a 4 × 4 square). The
-/// circular-profile mapping is inferred by analogy (capture item, `UNCERTAIN.md`).
+/// circular-profile mapping is inferred by analogy (capture item CF-21, `UNCERTAIN.md`).
 pub(crate) fn thin_thickness_health(
     profile: &ProfileGeometry,
     thickness: f64,
