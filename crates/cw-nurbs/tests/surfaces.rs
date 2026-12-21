@@ -561,3 +561,54 @@ fn projective_transform_of_a_surface() {
         assert!(t.point_at(Point2::new(u, v)).unwrap().distance_to(expect) < 1e-12);
     }
 }
+
+#[test]
+fn surface_projection_is_globally_closest() {
+    let s = bicubic();
+    for q in [
+        p3(1.0, 1.0, 3.0),
+        p3(-1.0, 2.0, 0.0),
+        p3(2.5, 0.5, -2.0),
+        p3(0.3, 2.7, 1.0),
+    ] {
+        let uv = s.parameter_at_point(q).unwrap();
+        let d = s.point_at(uv).unwrap().distance_to(q);
+        let mut brute = f64::INFINITY;
+        for i in 0..=300 {
+            for j in 0..=300 {
+                let p = s
+                    .point_at(Point2::new(i as f64 / 300.0, j as f64 / 300.0))
+                    .unwrap();
+                brute = brute.min(p.distance_to(q));
+            }
+        }
+        assert!(d <= brute + 1e-12, "{q:?}: {d} vs {brute}");
+    }
+}
+
+#[test]
+fn surface_projection_at_a_jump_is_publicly_evaluable() {
+    // Degree 1 in U with a full-multiplicity knot at u = 1: two separate strips.
+    let mut pts = Vec::new();
+    for x in [0.0, 1.0, 10.0, 11.0] {
+        pts.push(p3(x, 0.0, 0.0));
+        pts.push(p3(x, 1.0, 0.0));
+    }
+    let s = NurbsSurface::create(
+        1,
+        1,
+        4,
+        2,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .unwrap();
+    let q = p3(1.0, 0.5, 0.0);
+    let uv = s.parameter_at_point(q).unwrap();
+    assert!(uv.x < 1.0, "{uv:?}");
+    assert!(s.point_at(uv).unwrap().distance_to(q) < 1e-12);
+}

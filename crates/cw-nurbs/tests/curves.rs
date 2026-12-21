@@ -887,3 +887,82 @@ fn projective_transform_is_exact_and_invalid_results_are_refused() {
         Some(NurbsError::InvalidArgument("center"))
     );
 }
+
+#[test]
+fn projection_is_not_fooled_by_many_close_decoys() {
+    // One long segment crossing the query point, then nine short constant pieces 0.1 away
+    // (separated by full-multiplicity knots). Their samples are closer than any sample of the
+    // long segment, but the crossing must still be found.
+    let mut pts = vec![p3(-300000.0, 0.0, 0.0), p3(700000.0, 0.0, 0.0)];
+    let mut knots = vec![0.0, 0.0];
+    for k in 1..10 {
+        pts.push(p3(0.1, 0.0, 0.0));
+        pts.push(p3(0.1, 0.0, 0.0));
+        knots.extend([k as f64, k as f64]);
+    }
+    knots.extend([10.0, 10.0]);
+    let c = NurbsCurve3::create_non_rational(&pts, 1, &knots, false).unwrap();
+    let t = c.closest_parameter(p3(0.0, 0.0, 0.0));
+    assert!((t - 0.3).abs() < 1e-12, "t {t}");
+    assert!(c.point_at(t).unwrap().distance_to(Point3::ORIGIN) < 1e-9);
+}
+
+#[test]
+fn projection_at_a_jump_returns_a_publicly_evaluable_parameter() {
+    // Two segments [0, 1] and [10, 11] joined by a full-multiplicity knot at t = 1. The
+    // point x = 1 is the left limit at t = 1, where the public evaluation gives x = 10.
+    let pts: Vec<Point3> = [0.0, 1.0, 10.0, 11.0]
+        .iter()
+        .map(|&x| p3(x, 0.0, 0.0))
+        .collect();
+    let c =
+        NurbsCurve3::create_non_rational(&pts, 1, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0], false).unwrap();
+    for q in [p3(1.0, 0.0, 0.0), p3(1.5, 0.3, 0.0)] {
+        let t = c.closest_parameter(q);
+        assert!(t < 1.0, "t {t}");
+        assert!(c.point_at(t).unwrap().distance_to(p3(1.0, 0.0, 0.0)) < 1e-12);
+    }
+    // At the right piece's start the parameter is the knot itself.
+    let t = c.closest_parameter(p3(9.5, 0.0, 0.0));
+    assert_eq!(t, 1.0);
+    // Periodic input that does not wrap: its end point is only the left limit at the seam.
+    let open = NurbsCurve3::create_non_rational(
+        &[p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        true,
+    )
+    .unwrap();
+    let t = open.closest_parameter(p3(1.2, 0.0, 0.0));
+    assert!(
+        open.point_at(t).unwrap().distance_to(p3(1.0, 0.0, 0.0)) < 1e-12,
+        "t {t}"
+    );
+}
+
+#[test]
+fn projection_of_off_curve_points_is_globally_closest() {
+    // A wiggly cubic: compare against a dense brute-force search.
+    let c = example_curve();
+    for (i, q) in [
+        p3(2.0, 5.0, 1.0),
+        p3(-1.0, 0.0, 0.0),
+        p3(4.0, 2.0, -3.0),
+        p3(7.5, 1.0, 2.0),
+        p3(3.3, 3.3, 3.3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = c.closest_parameter(q);
+        let d = c.point_at(t).unwrap().distance_to(q);
+        let brute = (0..=50_000)
+            .map(|k| {
+                c.point_at(5.0 * k as f64 / 50_000.0)
+                    .unwrap()
+                    .distance_to(q)
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(d <= brute + 1e-12, "case {i}: {d} vs {brute}");
+    }
+}

@@ -96,6 +96,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
 
 18. **Points off the curve or surface** get the parameter of the closest point found by a
     sampled search refined by Newton iteration; at exact ties (for example the centre of a
-    circle) any of the equally close points may be returned. Where:
+    circle) any of the equally close points may be returned. When the closest point is the
+    left-hand limit at a jump (or at the seam of periodic input that does not wrap), which
+    no parameter evaluates to exactly, the parameter just below the jump is returned. Where:
     `NurbsCurve::closest_parameter`, `NurbsSurface::closest_parameters`. Test:
     `off_geometry_projection`.

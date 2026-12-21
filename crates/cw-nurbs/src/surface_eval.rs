@@ -8,7 +8,8 @@ use cw_math::{Interval, Point2, Point3, Vector3};
 use crate::basis::find_span_hinted;
 use crate::candidates::Candidates;
 use crate::curve_eval::{
-    PROJECTION_HIT_TOLERANCE, PROJECTION_MAX_LEVELS, PROJECTION_SAMPLE_BUDGET,
+    PROJECTION_HIT_TOLERANCE, PROJECTION_IMPROVEMENT, PROJECTION_MAX_LEVELS,
+    PROJECTION_SAMPLE_BUDGET,
 };
 use crate::surface::{Direction, NurbsSurface};
 
@@ -18,8 +19,11 @@ fn samples_per_span(degree: usize) -> usize {
     (degree + 2).max(3)
 }
 
-/// Number of best grid samples refined by Newton iteration.
-const PROJECTION_CANDIDATES: usize = 8;
+/// Number of sampled regions per knot-span patch refined by Newton iteration.
+const PATCH_CANDIDATES: usize = 4;
+
+/// A projection result: `(distance², u, v, U span, V span)`.
+type Projection = (f64, f64, f64, usize, usize);
 
 /// Maximum Newton iterations of the surface projection.
 const PROJECTION_MAX_ITERATIONS: usize = 50;
@@ -125,11 +129,10 @@ impl NurbsSurface {
         (u, v, d2)
     }
 
-    /// One projection pass with `mu × mv` samples per knot-span patch. Returns
-    /// `(distance², u, v)`.
     /// Fast path for points on the surface: starts Newton at the Greville abscissae of the
-    /// nearest control point and returns the result when it lands on the surface.
-    fn greville_guess(&self, q: [f64; 3], mu: usize, mv: usize, hit: f64) -> Option<Point2> {
+    /// nearest control point and returns `(distance², u, v, su, sv)` when it lands on the
+    /// surface.
+    fn greville_guess(&self, q: [f64; 3], mu: usize, mv: usize, hit: f64) -> Option<Projection> {
         let (pu, pv) = (self.degree_u(), self.degree_v());
         let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
         let (ku, kv) = (self.knots_u(), self.knots_v());
@@ -152,7 +155,7 @@ impl NurbsSurface {
             (kv[sj + 1] - kv[sj]) / mv as f64,
         );
         let (ru, rv, d2) = self.refine_projection(q, u, v, si, sj, cell);
-        (d2 <= hit).then(|| Point2::new(ru, rv))
+        (d2 <= hit).then_some((d2, ru, rv, si, sj))
     }
 
     /// Squared distance from `q` to the bounding box of the control points of patch
@@ -184,23 +187,24 @@ impl NurbsSurface {
         (bound, near)
     }
 
-    /// Samples one patch on an `mu × mv` grid into `best`; returns the smallest sample
-    /// distance².
+    /// Samples one patch on an `mu × mv` grid, keeps the best sample of each separate region
+    /// (up to [`PATCH_CANDIDATES`]), refines them by Newton iteration inside the patch and
+    /// folds the results into `best`.
     #[allow(clippy::too_many_arguments)]
-    fn sample_patch(
+    fn project_on_patch(
         &self,
         q: [f64; 3],
         si: usize,
         sj: usize,
         mu: usize,
         mv: usize,
-        best: &mut Candidates<(f64, f64, usize, usize), PROJECTION_CANDIDATES>,
-    ) -> f64 {
+        best: &mut Projection,
+    ) {
         let (ku, kv) = (self.knots_u(), self.knots_v());
         let (ua, ub) = (ku[si], ku[si + 1]);
         let (va, vb) = (kv[sj], kv[sj + 1]);
         let (ru, rv) = (1.5 * (ub - ua) / mu as f64, 1.5 * (vb - va) / mv as f64);
-        let mut min = f64::INFINITY;
+        let mut seeds: Candidates<(f64, f64), PATCH_CANDIDATES> = Candidates::new((0.0, 0.0));
         for i in 0..=mu {
             let u = if i == mu {
                 ub
@@ -214,24 +218,33 @@ impl NurbsSurface {
                     va + (vb - va) * (j as f64 / mv as f64)
                 };
                 let d2 = self.dist2(si, sj, u, v, q);
-                min = min.min(d2);
-                best.offer(d2, (u, v, si, sj), |&(ou, ov, oi, oj)| {
-                    oi == si && oj == sj && (ou - u).abs() <= ru && (ov - v).abs() <= rv
+                seeds.offer(d2, (u, v), |&(ou, ov)| {
+                    (ou - u).abs() <= ru && (ov - v).abs() <= rv
                 });
             }
         }
-        min
+        let cell = ((ub - ua) / mu as f64, (vb - va) / mv as f64);
+        for &(_, (u, v)) in seeds.as_slice() {
+            let (pu, pv, d2) = self.refine_projection(q, u, v, si, sj, cell);
+            if d2 < best.0 || (d2 == best.0 && (pu, pv) < (best.1, best.2)) {
+                *best = (d2, pu, pv, si, sj);
+            }
+        }
     }
 
-    /// One projection pass with `mu × mv` samples per knot-span patch. Patches whose control
-    /// points lie farther than `bound` (a distance² already achieved) or than the best sample
-    /// so far are skipped. Returns `(distance², u, v)`.
-    fn projection_pass(&self, q: [f64; 3], mu: usize, mv: usize, bound: f64) -> (f64, f64, f64) {
+    /// One projection pass with `mu × mv` samples per knot-span patch. Every patch whose
+    /// control points may hold a point closer than the best found so far (starting from
+    /// `best`) is sampled and its best regions refined. Returns the improved result.
+    fn projection_pass(
+        &self,
+        q: [f64; 3],
+        mu: usize,
+        mv: usize,
+        mut best: Projection,
+    ) -> Projection {
         let (pu, pv) = (self.degree_u(), self.degree_v());
         let (cu, cv) = (self.control_point_count_u(), self.control_point_count_v());
         let (ku, kv) = (self.knots_u(), self.knots_v());
-        let mut best: Candidates<(f64, f64, usize, usize), PROJECTION_CANDIDATES> =
-            Candidates::new((0.0, 0.0, 0, 0));
         // Start with the patch whose control points come closest, so pruning bites early.
         let mut first = ((f64::INFINITY, f64::INFINITY), pu, pv);
         for si in pu..cu {
@@ -244,7 +257,7 @@ impl NurbsSurface {
                 }
             }
         }
-        let mut limit = bound.min(self.sample_patch(q, first.1, first.2, mu, mv, &mut best));
+        self.project_on_patch(q, first.1, first.2, mu, mv, &mut best);
         for si in pu..cu {
             if ku[si] >= ku[si + 1] {
                 continue;
@@ -253,33 +266,58 @@ impl NurbsSurface {
                 if kv[sj] >= kv[sj + 1] || (si, sj) == (first.1, first.2) {
                     continue;
                 }
-                if self.patch_bound(si, sj, q).0 > limit {
+                if self.patch_bound(si, sj, q).0 > best.0 {
                     continue;
                 }
-                limit = limit.min(self.sample_patch(q, si, sj, mu, mv, &mut best));
+                self.project_on_patch(q, si, sj, mu, mv, &mut best);
             }
         }
-        let mut result = (f64::INFINITY, ku[pu], kv[pv]);
-        for &(_, (u, v, si, sj)) in best.as_slice() {
-            let cell = (
-                (ku[si + 1] - ku[si]) / mu as f64,
-                (kv[sj + 1] - kv[sj]) / mv as f64,
-            );
-            let (ru, rv, rd2) = self.refine_projection(q, u, v, si, sj, cell);
-            if rd2 < result.0 {
-                result = (rd2, ru, rv);
+        best
+    }
+
+    /// Makes a projection result agree with the public evaluation convention: a point found
+    /// on the upper edge of its patch in a direction where the public evaluation at that
+    /// parameter gives a different point (a jump at a full-multiplicity knot, or the seam of
+    /// periodic input that does not wrap) is reported at the parameter just below.
+    fn settle_projection(&self, q: [f64; 3], (d2, u, v, su, sv): Projection) -> Point2 {
+        let (ku, kv) = (self.knots_u(), self.knots_v());
+        let public_d2 = |u: f64, v: f64| {
+            let (mu, mv) = self.map_uv(u, v);
+            let s = self.eval_mapped(mu, mv, 0)[0][0];
+            (0..3).map(|i| (s[i] - q[i]).powi(2)).sum::<f64>()
+        };
+        let at_u_end = u >= ku[su + 1] && u > NurbsSurface::u_range(self).start;
+        let at_v_end = v >= kv[sv + 1] && v > NurbsSurface::v_range(self).start;
+        if !(at_u_end || at_v_end) {
+            return Point2::new(u, v);
+        }
+        let pd2 = public_d2(u, v);
+        if pd2 <= d2 + 1e-24 * (1.0 + d2) {
+            return Point2::new(u, v);
+        }
+        let mut best = (pd2, u, v);
+        let us = [u, if at_u_end { u.next_down() } else { u }];
+        let vs = [v, if at_v_end { v.next_down() } else { v }];
+        for &cu in &us {
+            for &cv in &vs {
+                let e = public_d2(cu, cv);
+                if e < best.0 {
+                    best = (e, cu, cv);
+                }
             }
         }
-        result
+        Point2::new(best.1, best.2)
     }
 
     /// Parameters of the surface point closest to `q`.
     ///
-    /// Samples every knot-span patch on a small grid (`degree + 2` per direction), refines the
-    /// best candidates (the best sample of each separate region) by projected Newton iteration
-    /// inside their patches, and repeats with doubled sampling (up to
-    /// [`PROJECTION_MAX_LEVELS`] times, within [`PROJECTION_SAMPLE_BUDGET`]) until a pass finds
-    /// the point on the surface. Allocation-free.
+    /// Points on the surface are found directly by Newton iteration from the Greville
+    /// abscissae of the nearest control point. Otherwise every knot-span patch whose
+    /// control-point box may hold a closer point is sampled on a small grid (`degree + 2` per
+    /// direction) and the best sample of each separate region is refined by projected Newton
+    /// iteration inside the patch. Sampling is doubled (up to [`PROJECTION_MAX_LEVELS`]
+    /// times, within [`PROJECTION_SAMPLE_BUDGET`]) while a pass still improves the result and
+    /// has not found the point on the surface. Allocation-free.
     #[must_use]
     pub fn closest_parameters(&self, q: Point3) -> Point2 {
         let q = [q.x, q.y, q.z];
@@ -289,24 +327,33 @@ impl NurbsSurface {
             samples_per_span(self.degree_u()),
             samples_per_span(self.degree_v()),
         );
-        if let Some(uv) = self.greville_guess(q, mu, mv, hit) {
-            return uv;
+        if let Some(found) = self.greville_guess(q, mu, mv, hit) {
+            return self.settle_projection(q, found);
         }
-        let mut best = self.projection_pass(q, mu, mv, f64::INFINITY);
-        let patches = (self.control_point_count_u() - self.degree_u())
-            * (self.control_point_count_v() - self.degree_v());
+        let (pu, pv) = (self.degree_u(), self.degree_v());
+        let start = (
+            f64::INFINITY,
+            self.knots_u()[pu],
+            self.knots_v()[pv],
+            pu,
+            pv,
+        );
+        let mut best = self.projection_pass(q, mu, mv, start);
+        let patches = (self.control_point_count_u() - pu) * (self.control_point_count_v() - pv);
         for _ in 0..PROJECTION_MAX_LEVELS {
             if best.0 <= hit || (2 * mu + 1) * (2 * mv + 1) * patches > PROJECTION_SAMPLE_BUDGET {
                 break;
             }
             mu *= 2;
             mv *= 2;
-            let next = self.projection_pass(q, mu, mv, best.0);
-            if next.0 < best.0 {
-                best = next;
+            let next = self.projection_pass(q, mu, mv, best);
+            let improved = next.0 < best.0 * (1.0 - PROJECTION_IMPROVEMENT);
+            best = next;
+            if !improved {
+                break;
             }
         }
-        Point2::new(best.1, best.2)
+        self.settle_projection(q, best)
     }
 
     fn to_derivatives(s: [[[f64; 3]; 4]; 4]) -> SurfaceDerivatives {
