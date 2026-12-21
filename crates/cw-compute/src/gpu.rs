@@ -19,7 +19,19 @@ use crate::error::ComputeError;
 const THREADS: usize = 256;
 
 fn grid(n: usize) -> CubeCount {
-    CubeCount::Static(n.div_ceil(THREADS) as u32, 1, 1)
+    // Vulkan (and the wgpu-types default) caps every workgroup dimension at 65535, so a single
+    // dimension holding more than 65535 groups — batches above 65535 * 256 = 16,776,960 items —
+    // would be rejected at dispatch. Split the group count into two dimensions: `gx` groups wide,
+    // `gy = ceil(groups / gx)` tall. CubeCL's SPIR-V linearisation (cube_pos = z*(cy*cx) + y*cx +
+    // x) is bijective over the 2D grid, so ABSOLUTE_POS still enumerates every element exactly
+    // once, and each kernel's `ABSOLUTE_POS < n` guard makes any over-dispatch harmless.
+    const MAX_GROUPS_PER_DIM: u32 = 65_535;
+    let groups = n.div_ceil(THREADS) as u32;
+    let gx = groups.min(MAX_GROUPS_PER_DIM);
+    // `grid` is only called with `n > 0` (every launcher returns early on an empty batch), so
+    // `groups >= 1`; the `max(1)` just keeps the division total.
+    let gy = groups.div_ceil(gx.max(1));
+    CubeCount::Static(gx, gy, 1)
 }
 
 fn dim() -> CubeDim {
@@ -935,4 +947,42 @@ pub fn preload_cuda_libs() {
     }
     // Keep the handles alive for the process lifetime so the loaded symbols stay global.
     let _ = PRELOADED.set(libs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grid, THREADS};
+    use cubecl::prelude::CubeCount;
+
+    /// The dispatch grid must cover every element while staying within the per-dimension
+    /// workgroup cap that Vulkan (and the wgpu-types defaults) impose: 65535 groups per
+    /// dimension. Pure host maths — no device involved.
+    #[test]
+    fn grid_within_dispatch_limits() {
+        for n in [
+            1,
+            THREADS,
+            THREADS + 1,
+            65_535 * THREADS,     // exactly fills the 1D limit
+            65_535 * THREADS + 1, // one element past it
+            1_000_000_000,
+        ] {
+            let CubeCount::Static(gx, gy, gz) = grid(n);
+            assert_eq!(gz, 1, "depth stays 1 at n={n}");
+            assert!(
+                gx <= 65_535 && gy <= 65_535,
+                "dimensions within cap at n={n}: {gx}x{gy}"
+            );
+            let groups = gx as usize * gy as usize;
+            assert!(
+                groups * THREADS >= n,
+                "grid covers all {n} elements at n={n}: {groups} groups"
+            );
+            // Minimal height: one row fewer would not cover the batch.
+            assert!(
+                (gy as usize - 1) * gx as usize * THREADS < n,
+                "gy is minimal at n={n}: {gx}x{gy}"
+            );
+        }
+    }
 }
