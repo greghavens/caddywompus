@@ -416,9 +416,8 @@ impl VcssSystem {
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
         let subset: Vec<Constraint2D> = self
-            .constraints
-            .iter()
-            .filter(|(h, c)| h.active && c.bodies().contains(&body))
+            .active_iter(&[])
+            .filter(|(_, c)| c.bodies().contains(&body))
             .map(|(_, c)| c.clone())
             .collect();
         // The requested body is the one that moves; every other body is frozen (the old
@@ -461,9 +460,8 @@ impl VcssSystem {
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
         let changed = self.changed_since_init.clone();
         let subset: Vec<Constraint2D> = self
-            .constraints
-            .iter()
-            .filter(|(h, c)| h.active && c.bodies().iter().any(|g| changed.contains(g)))
+            .active_iter(&[])
+            .filter(|(_, c)| c.bodies().iter().any(|g| changed.contains(g)))
             .map(|(_, c)| c.clone())
             .collect();
         let report = self.newton_solve_with(&subset, None, None)?;
@@ -703,12 +701,33 @@ impl VcssSystem {
     /// the bodies the solver may move (`None` = every non-grounded, non-external body).
     /// `priority` optionally weights the step distribution by solve order (see
     /// [`VcssSystem::prioritized_drag`]).
+    /// Every body pose is finite (P-F2): a NaN/inf coordinate poisons every residual
+    /// it touches, and a path that bypasses evaluation (an empty problem) would report
+    /// success over a broken state. Checked before evaluation at each solve entry so
+    /// invalid state is rejected before any write or iteration. `skip` excludes one
+    /// body — the drag target is about to replace it, and the target itself is
+    /// validated finite.
+    fn validate_poses(&self, skip: Option<usize>) -> Result<(), VcssError> {
+        for (i, b) in self.bodies.iter().enumerate() {
+            if Some(i) == skip {
+                continue;
+            }
+            if !b.x.is_finite() || !b.y.is_finite() || !b.angle.is_finite() {
+                return Err(VcssError::Numerical);
+            }
+        }
+        Ok(())
+    }
+
     fn newton_solve_with(
         &mut self,
         subset: &[Constraint2D],
         movable: Option<&[usize]>,
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, VcssError> {
+        // P-F2: validate the poses BEFORE the empty-problem shortcut below — a solve
+        // with nothing to satisfy must not report success over a poisoned state.
+        self.validate_poses(None)?;
         // The subset IS the problem: an empty subset (e.g. a light solve with no changed
         // bodies, or a one-body solve with no constraints touching it) is an empty
         // problem — nothing to satisfy, reported as converged at the current pose. The
@@ -938,14 +957,21 @@ impl VcssSystem {
         self.newton_solve_with(&cons, None, None)
     }
 
+    /// The single constraint selection (P-F1): active handles in system order,
+    /// optionally minus the excluded handle ids (the VCS replay's exclusion set).
+    /// Every path that picks the constraints a solve or diagnostic works on goes
+    /// through here, so the active/exclusion predicate cannot drift between paths.
+    fn active_iter(&self, excluded: &[usize]) -> impl Iterator<Item = (&ConHandle, &Constraint2D)> {
+        self.constraints
+            .iter()
+            .filter(move |(h, _)| h.active && !excluded.contains(&h.id))
+            .map(|(h, c)| (h, c))
+    }
+
     /// The active constraints, in system order — the single selection used by solving,
     /// Jacobian construction and diagnostics.
     fn active_constraints(&self) -> Vec<Constraint2D> {
-        self.constraints
-            .iter()
-            .filter(|(h, _)| h.active)
-            .map(|(_, c)| c.clone())
-            .collect()
+        self.active_iter(&[]).map(|(_, c)| c.clone()).collect()
     }
 
     fn write_state(&mut self, vars: &[(usize, Axis)], x: &[f64]) {
@@ -1006,6 +1032,10 @@ impl VcssSystem {
         if !target.0.is_finite() || !target.1.is_finite() || !target.2.is_finite() {
             return Err(VcssError::Numerical);
         }
+        // P-F2: the rest of the system is validated before the target is written — the
+        // dragged body's own pose is excluded because the target replaces it (and the
+        // target is finite above).
+        self.validate_poses(Some(body))?;
         self.solve_count += 1;
         // Snapshot BEFORE applying the target: the dragged body's own movement is part
         // of the change tracking (the old code snapshotted after the move, so a
@@ -1192,6 +1222,9 @@ impl VcssSystem {
         let lin = self.tol.lin_tol();
         let ang = self.tol.ang_tol();
         for (h, c) in self.constraints.iter_mut() {
+            // Mirrors [`VcssSystem::active_iter`] — the mutable pass cannot go through
+            // the shared iterator (it writes the handle status), so the predicate is
+            // restated here.
             if !h.active {
                 continue;
             }
@@ -1213,10 +1246,7 @@ impl VcssSystem {
     /// their per-row tolerance.
     #[must_use]
     pub fn is_constraint_met(&self) -> bool {
-        for (h, c) in &self.constraints {
-            if !h.active {
-                continue;
-            }
+        for (_, c) in self.active_iter(&[]) {
             let rows = self.residual_rows_at_pose(c);
             if !self.rows_satisfied(c, &rows) {
                 return false;
@@ -1229,10 +1259,7 @@ impl VcssSystem {
     #[must_use]
     pub fn failed_constraints(&self) -> Vec<ConHandle> {
         let mut out = Vec::new();
-        for (h, c) in &self.constraints {
-            if !h.active {
-                continue;
-            }
+        for (h, c) in self.active_iter(&[]) {
             let rows = self.residual_rows_at_pose(c);
             if !self.rows_satisfied(c, &rows) {
                 out.push(h.clone());
@@ -1268,12 +1295,7 @@ impl VcssSystem {
         &self,
         excluded: &[usize],
     ) -> Result<Vec<BodyStatus>, VcssError> {
-        let cons: Vec<Constraint2D> = self
-            .constraints
-            .iter()
-            .filter(|(h, _)| h.active && !excluded.contains(&h.id))
-            .map(|(_, c)| c.clone())
-            .collect();
+        let cons: Vec<Constraint2D> = self.active_iter(excluded).map(|(_, c)| c.clone()).collect();
         let vars = self.free_body_vars();
         let mut out = Vec::new();
         for (i, b) in self.bodies.iter().enumerate() {
@@ -1308,9 +1330,8 @@ impl VcssSystem {
     /// (F7: the query used to return every touching handle).
     #[must_use]
     pub fn one_body_constraint_conflict_analysis(&self, body: usize) -> Vec<ConHandle> {
-        self.constraints
-            .iter()
-            .filter(|(h, c)| h.active && c.bodies().contains(&body))
+        self.active_iter(&[])
+            .filter(|(_, c)| c.bodies().contains(&body))
             .filter(|(_, c)| {
                 let rows = self.residual_rows_at_pose(c);
                 !self.rows_satisfied(c, &rows)
@@ -1411,12 +1432,7 @@ impl VcssSystem {
     /// [`ls_solve`]; a non-finite Jacobian propagates as [`VcssError::Numerical`].
     fn jacobian_rank(&self) -> Result<usize, VcssError> {
         let vars = self.free_body_vars();
-        let cons: Vec<Constraint2D> = self
-            .constraints
-            .iter()
-            .filter(|(h, _)| h.active)
-            .map(|(_, c)| c.clone())
-            .collect();
+        let cons = self.active_constraints();
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
         if vars.is_empty() || rows == 0 {
             return Ok(0);
@@ -1492,12 +1508,7 @@ impl VcssSystem {
         if end <= start {
             return Ok(Some(0));
         }
-        let cons: Vec<Constraint2D> = self
-            .constraints
-            .iter()
-            .filter(|(h, _)| h.active)
-            .map(|(_, c)| c.clone())
-            .collect();
+        let cons = self.active_constraints();
         let motion = self.projected_motion(&cons, &vars, start, end)?;
         Ok(Some(motion))
     }
@@ -2931,14 +2942,73 @@ mod tests {
         );
         assert_eq!(now, before, "a disabled constraint moved the geometry");
         // Diagnostics ignore the inactive row, and the rank query excludes it too.
+        // P-F1: the numeric rank pin — the `!is_fully_constrained()` assertion below
+        // passes even if a disabled row leaked into the Jacobian (6 free DOF), so pin
+        // the rank itself: disabled means rank 0, not rank 1.
         assert!(s.is_constraint_met());
+        assert_eq!(
+            s.jacobian_rank().unwrap(),
+            0,
+            "disabled row leaked into rank"
+        );
         assert!(!s.is_fully_constrained().unwrap());
-        // Re-enabling restores the solve.
+        // Re-enabling restores the solve and the rank.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
+        assert_eq!(s.jacobian_rank().unwrap(), 1);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
+    }
+
+    #[test]
+    fn disabling_the_last_independent_row_unconstrains_the_fixture() {
+        // P-F1: the fully constrained fixture (grounded body + free body; the mate
+        // removes the two translation DOF, the angle the last one). Disabling the
+        // last independent row must flip the check — an implementation that kept the
+        // disabled row in the Jacobian selection would still read rank 3 and stay
+        // "fully constrained", so every step pins the numeric rank as well.
+        let mut s = VcssSystem::new();
+        let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
+        anchored.set_grounded(true);
+        s.add_body(anchored);
+        s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
+        let h_mate = s
+            .add_constraint(Constraint2D::MatePtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(0.0, 0.0),
+                local2: Local::pt(0.0, 0.0),
+            })
+            .unwrap();
+        let h_angle = s
+            .add_constraint(Constraint2D::AngleVecVec {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                dir1: Local::pt(1.0, 0.0),
+                dir2: Local::pt(1.0, 0.0),
+                value: 0.0,
+            })
+            .unwrap();
+        assert_eq!(s.jacobian_rank().unwrap(), 3);
+        assert!(s.is_fully_constrained().unwrap());
+        // Disable the last independent row: rank drops to 2, the check flips.
+        s.set_handle_active(h_angle.id, false).unwrap();
+        assert_eq!(s.jacobian_rank().unwrap(), 2);
+        assert!(!s.is_fully_constrained().unwrap());
+        // Disable the mate and re-enable the angle: the angle row alone has rank 1.
+        s.set_handle_active(h_mate.id, false).unwrap();
+        s.set_handle_active(h_angle.id, true).unwrap();
+        assert_eq!(s.jacobian_rank().unwrap(), 1);
+        assert!(!s.is_fully_constrained().unwrap());
+        // No active rows at all: rank 0.
+        s.set_handle_active(h_angle.id, false).unwrap();
+        assert_eq!(s.jacobian_rank().unwrap(), 0);
+        assert!(!s.is_fully_constrained().unwrap());
     }
 
     #[test]
@@ -2996,6 +3066,68 @@ mod tests {
         // `f64::max` skips NaN, so a plain fold reported 0.0 and "converged"; the
         // NaN-propagating maximum must reject the invalid geometry.
         assert!(s.solve().is_err(), "NaN residual reported as convergence");
+    }
+
+    #[test]
+    fn a_nan_row_is_not_erased_by_later_finite_rows() {
+        // P-F2: the multi-row fixture the one-row NaN test misses — the poisoned row
+        // is followed by finite, satisfied rows, the exact order where a plain max
+        // fold (NaN.max(finite) -> finite) reported a finite residual for a broken
+        // system. The solve must reject, the diagnostics must not bless the pose.
+        let mut s = two_bodies();
+        let h_bad = s
+            .add_constraint(Constraint2D::DistPtPt {
+                geom: GeomPair {
+                    geom1: Some(0),
+                    geom2: Some(1),
+                },
+                local1: Local::pt(f64::NAN, 0.0),
+                local2: Local::pt(0.0, 0.0),
+                value: 10.0,
+                signed: false,
+                dir: Local::pt(1.0, 0.0),
+            })
+            .unwrap();
+        // Added after the poisoned row: finite and satisfied (the bodies are exactly
+        // 5 apart), so the residual vector is [NaN, 0] — the erasure order.
+        s.add_constraint(Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value: 5.0,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        })
+        .unwrap();
+        assert!(s.solve().is_err(), "NaN + finite rows reported convergence");
+        assert!(!s.is_constraint_met());
+        assert!(s.failed_constraints().iter().any(|h| h.id == h_bad.id));
+    }
+
+    #[test]
+    fn a_poisoned_pose_is_rejected_before_evaluation() {
+        // P-F2: the evaluation-bypass paths. A solve with no active constraints used
+        // to return success over a NaN pose without evaluating anything; pose
+        // validation now rejects before evaluation at every solve entry.
+        let mut s = VcssSystem::new();
+        s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
+        s.body_mut(0).unwrap().x = f64::NAN;
+        assert_eq!(s.solve(), Err(VcssError::Numerical));
+        // Drag over a poisoned NEIGHBOUR rejects too, before writing the target.
+        let mut s = two_bodies();
+        s.body_mut(0).unwrap().x = f64::NAN;
+        assert_eq!(s.drag(1, (1.0, 1.0, 0.0)), Err(VcssError::Numerical));
+        assert_eq!((s.body(1).unwrap().x, s.body(1).unwrap().y), (3.0, 4.0));
+        // The dragged body's own pose is excluded: the target replaces it, so a drag
+        // onto a poisoned dragged body with a finite target repairs the state.
+        let mut s = two_bodies();
+        s.body_mut(1).unwrap().angle = f64::NAN;
+        s.drag(1, (3.0, 4.0, 0.0)).unwrap();
+        let b = s.body(1).unwrap();
+        assert!((b.x - 3.0).abs() < 1e-12 && (b.y - 4.0).abs() < 1e-12 && b.angle == 0.0);
     }
 
     #[test]
