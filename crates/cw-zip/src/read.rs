@@ -6,6 +6,7 @@ use std::io::{self, BufRead, Read};
 use std::sync::OnceLock;
 
 use flate2::bufread::DeflateDecoder;
+use zstd::stream::read::Decoder;
 
 use crate::deflate::Inflater;
 use crate::error::{Result, ZipError};
@@ -15,6 +16,7 @@ use crate::format::{
     LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, MAX_COMMENT_LEN, Method, ZIP64_LOCATOR_LEN,
     ZIP64_LOCATOR_SIGNATURE, u16_at, u32_at,
 };
+use crate::zstd::{CountRead, ZstdInflater};
 
 /// One central directory entry, borrowing its name, extra field and comment from the archive.
 ///
@@ -231,7 +233,7 @@ impl<'a> Entry<'a> {
             return Err(ZipError::Unsupported("encrypted entry"));
         }
         self.method().ok_or(ZipError::Unsupported(
-            "compression method other than Stored or Deflate",
+            "compression method other than Stored, Deflate or Zstandard",
         ))
     }
 
@@ -489,11 +491,12 @@ impl<'a> ZipArchive<'a> {
     /// methods.
     pub fn reader(&self, entry: &Entry<'_>) -> Result<EntryReader<&'a [u8]>> {
         let method = entry.extractable_method()?;
-        Ok(EntryReader::new(self.raw_data(entry)?, method, entry))
+        EntryReader::new(self.raw_data(entry)?, method, entry)
     }
 
     /// The entry's uncompressed data, checked against the recorded size and CRC-32. Stored
-    /// entries are borrowed from the archive; deflated ones are inflated into a new buffer.
+    /// entries are borrowed from the archive; deflated and zstd ones are inflated into a new
+    /// buffer.
     ///
     /// # Errors
     ///
@@ -517,11 +520,20 @@ impl<'a> ZipArchive<'a> {
                 self.read_into(entry, &mut Inflater::new(), &mut out)?;
                 Ok(Cow::Owned(out))
             }
+            Method::Zstd => {
+                let raw = self.raw_data(entry)?;
+                let mut out = Vec::new();
+                let mut inflater = ZstdInflater::new();
+                inflater.inflate_into(raw, entry.size() as usize, &mut out)?;
+                check_crc(entry, &out)?;
+                Ok(Cow::Owned(out))
+            }
         }
     }
 
     /// Append the entry's uncompressed data to `out`, reusing `inflater`, and check its size and
-    /// CRC-32. On error `out` is left as it was.
+    /// CRC-32. On error `out` is left as it was. `inflater` is only used for deflate entries;
+    /// zstd entries are inflated with their own context.
     ///
     /// # Errors
     ///
@@ -546,6 +558,10 @@ impl<'a> ZipArchive<'a> {
                 out.extend_from_slice(raw);
             }
             Method::Deflated => inflater.inflate_into(raw, entry.size as usize, out)?,
+            Method::Zstd => {
+                let mut zstd_inflater = ZstdInflater::new();
+                zstd_inflater.inflate_into(raw, entry.size as usize, out)?;
+            }
         }
         if let Err(e) = check_crc(entry, &out[start..]) {
             out.truncate(start);
@@ -578,10 +594,21 @@ fn check_crc(entry: &Entry<'_>, data: &[u8]) -> Result<()> {
     }
 }
 
-#[derive(Debug)]
 enum Source<R: BufRead> {
     Stored(R),
     Deflated(DeflateDecoder<R>),
+    Zstd(Decoder<'static, CountRead<R>>),
+}
+
+// `Decoder` does not implement Debug, so the variants are named without their contents.
+impl<R: BufRead> std::fmt::Debug for Source<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stored(_) => f.write_str("Stored"),
+            Self::Deflated(_) => f.write_str("Deflated"),
+            Self::Zstd(_) => f.write_str("Zstd"),
+        }
+    }
 }
 
 /// A streaming reader of one entry's uncompressed data.
@@ -601,12 +628,22 @@ pub struct EntryReader<R: BufRead> {
 }
 
 impl<R: BufRead> EntryReader<R> {
-    pub(crate) fn new(raw: R, method: Method, entry: &Entry<'_>) -> Self {
+    pub(crate) fn new(raw: R, method: Method, entry: &Entry<'_>) -> Result<Self> {
         let source = match method {
             Method::Stored => Source::Stored(raw),
             Method::Deflated => Source::Deflated(DeflateDecoder::new(raw)),
+            // `with_buffer` adds no buffering of its own, so the raw reader (a slice or a
+            // `Take<BufReader>` from the seek path) is already the buffer. Its internal decode
+            // context uses libzstd's default window limit, the same bound as the whole-member
+            // inflater; a frame declaring a larger window is rejected before any window is
+            // allocated.
+            Method::Zstd => Source::Zstd(
+                Decoder::with_buffer(CountRead::new(raw))
+                    .map_err(ZipError::Io)?
+                    .single_frame(),
+            ),
         };
-        Self {
+        Ok(Self {
             source,
             hasher: crc32fast::Hasher::new(),
             expected_crc: entry.crc32(),
@@ -614,7 +651,7 @@ impl<R: BufRead> EntryReader<R> {
             compressed_size: entry.compressed_size(),
             produced: 0,
             verified: false,
-        }
+        })
     }
 
     /// Uncompressed size recorded for the entry.
@@ -641,6 +678,13 @@ impl<R: BufRead> EntryReader<R> {
             // runs past the end of the data.
             return Err(ZipError::Corrupt("deflate stream does not fill the member").into());
         }
+        if let Source::Zstd(r) = &self.source
+            && r.get_ref().consumed != self.compressed_size
+        {
+            // The single-frame decoder stopped at the end of its frame: the recorded size
+            // runs past the end of the data, or data follows the frame inside the member.
+            return Err(ZipError::Corrupt("zstd stream does not fill the member").into());
+        }
         let actual = self.hasher.clone().finalize();
         if actual != self.expected_crc {
             return Err(ZipError::CrcMismatch {
@@ -662,6 +706,7 @@ impl<R: BufRead> Read for EntryReader<R> {
         let n = match &mut self.source {
             Source::Stored(r) => r.read(buf)?,
             Source::Deflated(r) => r.read(buf)?,
+            Source::Zstd(r) => r.read(buf)?,
         };
         if n == 0 {
             self.finish()?;

@@ -8,6 +8,7 @@ use crate::deflate::inflate_bound;
 use crate::error::{Result, ZipError};
 use crate::format::{END_OF_CENTRAL_DIRECTORY_LEN, LOCAL_HEADER_LEN, MAX_COMMENT_LEN, Method};
 use crate::read::{Entry, EntryReader, find_end_record, name_index, walk_central_directory};
+use crate::zstd::zstd_inflate_bound;
 
 /// A ZIP archive read from a seekable source. Opening reads the tail and the central directory
 /// only; each member is streamed from the source when it is read.
@@ -141,7 +142,7 @@ impl<R: Read + Seek> SeekArchive<R> {
         let (data_offset, _) = entry.data_range(&header, &local_name, self.cd_offset)?;
         self.source.seek(SeekFrom::Start(data_offset))?;
         let raw = BufReader::new(&mut self.source).take(entry.compressed_size());
-        Ok(EntryReader::new(raw, method, &entry))
+        EntryReader::new(raw, method, &entry)
     }
 
     /// Read the whole uncompressed data of the entry at `index` and append it to `out`.
@@ -160,6 +161,7 @@ impl<R: Read + Seek> SeekArchive<R> {
         let stored = usize::try_from(entry.compressed_size()).unwrap_or(usize::MAX);
         let bound = match entry.method() {
             Some(Method::Stored) => stored,
+            Some(Method::Zstd) => zstd_inflate_bound(stored),
             _ => inflate_bound(stored),
         };
         let reserve = usize::try_from(entry.size())

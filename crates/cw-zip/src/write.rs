@@ -5,8 +5,10 @@
 //! header (no data descriptor); no extra field; no comment; internal attributes 0; the Unix mode
 //! in the high half of the external attributes, plus the MS-DOS directory bit on directories.
 //! Directories are Stored with size 0 and CRC 0. Files are Stored or Deflated according to
-//! [`method_for_size`]; deflate is zlib level 6 raw deflate. The central directory follows the
-//! last member and the end record has no comment.
+//! [`method_for_size`]; deflate is zlib level 6 raw deflate. Zstandard members (method 93) are
+//! written on request with [`ZipWriter::add_file_with_method`] at [`ZstdOptions`], whose default
+//! is the parameter set Fusion's zstd members are byte-identical to. The central directory
+//! follows the last member and the end record has no comment.
 
 use std::io::Write;
 
@@ -18,6 +20,7 @@ use crate::format::{
     END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_UTF8, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE,
     Method, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
 };
+use crate::zstd::{ZstdDeflater, ZstdOptions};
 
 /// Largest member size that is Stored rather than Deflated.
 ///
@@ -95,6 +98,8 @@ struct Header {
 pub struct ZipWriter<W: Write> {
     out: W,
     options: WriterOptions,
+    zstd_options: ZstdOptions,
+    zstd_deflater: Option<ZstdDeflater>,
     offset: u64,
     entries: u16,
     central: Vec<u8>,
@@ -108,6 +113,8 @@ impl<W: Write> ZipWriter<W> {
         Self {
             out,
             options,
+            zstd_options: ZstdOptions::default(),
+            zstd_deflater: None,
             offset: 0,
             entries: 0,
             central: Vec::new(),
@@ -120,6 +127,20 @@ impl<W: Write> ZipWriter<W> {
     #[must_use]
     pub const fn options(&self) -> &WriterOptions {
         &self.options
+    }
+
+    /// The zstd parameters used for members added with [`Method::Zstd`].
+    #[must_use]
+    pub const fn zstd_options(&self) -> &ZstdOptions {
+        &self.zstd_options
+    }
+
+    /// Set the zstd parameters for members added from here on with [`Method::Zstd`]. The
+    /// default is the parameter set Fusion's zstd members are byte-identical to (see
+    /// [`ZstdOptions::default`]).
+    pub fn set_zstd_options(&mut self, options: ZstdOptions) {
+        self.zstd_options = options;
+        self.zstd_deflater = None;
     }
 
     /// Number of entries written so far.
@@ -186,6 +207,17 @@ impl<W: Write> ZipWriter<W> {
             Method::Deflated => {
                 scratch.clear();
                 self.deflater.compress_into(data, &mut scratch)?;
+                &scratch
+            }
+            Method::Zstd => {
+                // The context is built once and reused; every frame re-initialises it at the
+                // writer's zstd options, so each member gets the same bytes as a fresh
+                // compressor would.
+                let deflater = self
+                    .zstd_deflater
+                    .get_or_insert_with(|| ZstdDeflater::with_options(self.zstd_options));
+                scratch.clear();
+                deflater.compress_into(data, &mut scratch)?;
                 &scratch
             }
         };

@@ -1,0 +1,332 @@
+//! Zstandard (ZIP method 93) support: the parameters Fusion's members show, a reusable
+//! compressor with explicit options, and a reusable inflater with a provable memory bound.
+//!
+//! Fusion's zstd members are byte-identical to the streaming API's (`ZSTD_compressStream2`)
+//! output at level 3 with the frame checksum on, no frame content size, no dictionary, a single
+//! worker and the default window size: the level-3 preset declares a 2 MiB window whatever the
+//! member size, and every member of the sample archive shows exactly that. One-shot compression
+//! (`ZSTD_compress2`) cannot reproduce those frames — it caps the declared window to the source
+//! size, so small members get a smaller window than Fusion's — so [`ZstdDeflater`] drives the
+//! streaming API, re-initialising the context per member the way [`crate::Deflater`] resets per
+//! member.
+//!
+//! The reference C implementation (libzstd, built from source by `zstd-sys`) is what the
+//! byte-exact match was measured against; a different zstd binding or library version is not
+//! guaranteed to emit the same bytes. See `UNCERTAIN.md`.
+
+use std::io::{self, BufRead, Read, Write};
+
+use zstd::stream::write::Encoder;
+use zstd::zstd_safe::{CCtx, CParameter, DCtx, DParameter, InBuffer, OutBuffer, Strategy};
+
+use crate::error::{Result, ZipError};
+
+/// Compression level of Fusion's zstd members.
+pub const ZSTD_LEVEL: i32 = 3;
+
+/// Largest window size (base-two logarithm) the inflater accepts.
+///
+/// A frame header can declare a window up to 2^31 bytes and libzstd would reserve that much
+/// address space for it, so anything above this bound is rejected while the header is still
+/// being read, before any window is allocated. 27 is libzstd's own default limit
+/// (`ZSTD_WINDOWLOG_LIMIT_DEFAULT`) and covers every mainstream encoder (the zstd command
+/// line's `--long` tops out at 27); Fusion's members declare 21. It is set explicitly on the
+/// context so the bound does not depend on the linked library's defaults.
+pub const ZSTD_WINDOW_LOG_MAX: u32 = 27;
+
+/// Version string of the zstd library actually linked (for example `"1.6.0"`).
+///
+/// The byte-exact match with Fusion's members was measured against this library; a different
+/// version may emit different, equally valid frames.
+#[must_use]
+pub fn zstd_version() -> &'static str {
+    zstd::zstd_safe::version_string()
+}
+
+/// Upper bound of the size `len` bytes of zstd data can expand to.
+///
+/// The densest zstd blocks are run-length blocks: a four-byte block header and repeat content
+/// encodes a full 128 KiB block (`ZSTD_BLOCKSIZE_MAX`), so no stream expands by more than
+/// 32768 times (plus slack for the frame and block headers). Sizes recorded in an archive are
+/// untrusted; buffers are reserved up to this bound only, never beyond what the input can
+/// produce.
+#[must_use]
+pub const fn zstd_inflate_bound(len: usize) -> usize {
+    len.saturating_mul(32_768).saturating_add(1_024)
+}
+
+/// Compression parameters of zstd members.
+///
+/// The default is the parameter set Fusion's members are byte-identical to: level
+/// [`ZSTD_LEVEL`], frame checksum on, no frame content size, no dictionary, and no explicit
+/// window or strategy (the level-3 preset declares a 2 MiB window, which every sample member
+/// shows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZstdOptions {
+    /// Compression level.
+    pub level: i32,
+    /// Base-two logarithm of the window size; `None` uses the level's preset default.
+    pub window_log: Option<u32>,
+    /// Write the frame's XXH64 checksum. Fusion's members have it.
+    pub checksum: bool,
+    /// Write the frame content size. Fusion's members do not.
+    pub content_size: bool,
+    /// Compression strategy; `None` uses the level preset's default.
+    pub strategy: Option<Strategy>,
+}
+
+impl Default for ZstdOptions {
+    /// The parameters Fusion's members are byte-identical to.
+    fn default() -> Self {
+        Self {
+            level: ZSTD_LEVEL,
+            window_log: None,
+            checksum: true,
+            content_size: false,
+            strategy: None,
+        }
+    }
+}
+
+/// A reusable zstd compressor with explicit [`ZstdOptions`].
+///
+/// Each [`compress_into`](Self::compress_into) call emits one complete frame, as Fusion writes
+/// one per member: the context is re-initialised at the options' level and parameters before
+/// every frame, so reusing one value gives the same bytes as a fresh compressor for every
+/// member.
+pub struct ZstdDeflater {
+    options: ZstdOptions,
+    cctx: CCtx<'static>,
+}
+
+impl Default for ZstdDeflater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ZstdDeflater {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZstdDeflater")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ZstdDeflater {
+    /// A compressor at [`ZstdOptions::default`], the parameters Fusion's members show.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_options(ZstdOptions::default())
+    }
+
+    /// A compressor at `options`.
+    #[must_use]
+    pub fn with_options(options: ZstdOptions) -> Self {
+        Self {
+            options,
+            cctx: CCtx::create(),
+        }
+    }
+
+    /// The options in use.
+    #[must_use]
+    pub const fn options(&self) -> &ZstdOptions {
+        &self.options
+    }
+
+    /// Compress `input` as one complete zstd frame and append it to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::Corrupt`] if the compressor reports an internal error (not expected in
+    /// practice) or the options are invalid for the linked library.
+    pub fn compress_into(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        let corrupt = |_: zstd::zstd_safe::ErrorCode| ZipError::Corrupt("zstd compression failed");
+        self.cctx
+            .init(self.options.level)
+            .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
+        let options = &self.options;
+        self.cctx
+            .set_parameter(CParameter::ChecksumFlag(options.checksum))
+            .map_err(corrupt)?;
+        self.cctx
+            .set_parameter(CParameter::ContentSizeFlag(options.content_size))
+            .map_err(corrupt)?;
+        // No dictionary: Fusion's members carry none, and the writer has no dictionary support.
+        self.cctx
+            .set_parameter(CParameter::DictIdFlag(false))
+            .map_err(corrupt)?;
+        // Single-threaded: the frame bytes must not depend on the machine's core count.
+        self.cctx
+            .set_parameter(CParameter::NbWorkers(0))
+            .map_err(corrupt)?;
+        if let Some(window_log) = options.window_log {
+            self.cctx
+                .set_parameter(CParameter::WindowLog(window_log))
+                .map_err(corrupt)?;
+        }
+        if let Some(strategy) = options.strategy {
+            self.cctx
+                .set_parameter(CParameter::Strategy(strategy))
+                .map_err(corrupt)?;
+        }
+        let mut encoder = Encoder::with_context(out, &mut self.cctx);
+        encoder.write_all(input).map_err(io_of)?;
+        encoder.finish().map_err(io_of)?;
+        Ok(())
+    }
+}
+
+fn io_of(_: io::Error) -> ZipError {
+    // The destination of a compressor is a Vec, which cannot fail; every I/O error here came
+    // from the compressor itself.
+    ZipError::Corrupt("zstd compression failed")
+}
+
+/// A reusable zstd inflater for whole members.
+///
+/// The context rejects frames whose declared window is larger than [`ZSTD_WINDOW_LOG_MAX`]
+/// while reading the frame header, before any window is allocated, so a forged header cannot
+/// make the library reserve a huge window.
+pub struct ZstdInflater {
+    dctx: DCtx<'static>,
+}
+
+impl Default for ZstdInflater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ZstdInflater {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZstdInflater").finish_non_exhaustive()
+    }
+}
+
+impl ZstdInflater {
+    /// An inflater with the window capped at [`ZSTD_WINDOW_LOG_MAX`].
+    #[must_use]
+    pub fn new() -> Self {
+        let mut dctx = DCtx::create();
+        dctx.set_parameter(DParameter::WindowLogMax(ZSTD_WINDOW_LOG_MAX))
+            .expect("setting the window limit cannot fail");
+        dctx.init()
+            .expect("initialising a fresh context cannot fail");
+        Self { dctx }
+    }
+
+    /// Decompress the zstd frame `input`, which must expand to exactly `expected_len` bytes and
+    /// end exactly at the end of `input`, and append the result to `out`. On error `out` is left
+    /// as it was.
+    ///
+    /// `expected_len` may come from an untrusted header: at most [`zstd_inflate_bound`] of the
+    /// input's length is reserved up front, and the output never grows past `expected_len + 1`.
+    ///
+    /// # Errors
+    ///
+    /// [`ZipError::Corrupt`] for malformed or truncated data or data after the end of the
+    /// frame, [`ZipError::SizeMismatch`] when the frame expands to a different length.
+    pub fn inflate_into(
+        &mut self,
+        input: &[u8],
+        expected_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let start = out.len();
+        let result = self.inflate_inner(input, expected_len, start, out);
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    fn inflate_inner(
+        &mut self,
+        input: &[u8],
+        expected_len: usize,
+        start: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.dctx
+            .init()
+            .map_err(|_| ZipError::Corrupt("zstd init failed"))?;
+        // One spare byte so that a stream longer than recorded is detected, not truncated.
+        out.reserve(
+            expected_len
+                .min(zstd_inflate_bound(input.len()))
+                .saturating_add(1),
+        );
+        let mut inp = InBuffer::around(input);
+        loop {
+            let (before_in, before_out) = (inp.pos, out.len());
+            let pos = out.len();
+            // A return of 0 means the frame ended; anything else is a hint for the next call.
+            let hint = {
+                let mut obuf = OutBuffer::around_pos(out, pos);
+                self.dctx
+                    .decompress_stream(&mut obuf, &mut inp)
+                    .map_err(|_| ZipError::Corrupt("invalid zstd data"))?
+            };
+            let produced = out.len() - start;
+            if produced > expected_len {
+                return Err(ZipError::SizeMismatch {
+                    expected: expected_len as u64,
+                    actual: produced as u64,
+                });
+            }
+            if hint == 0 {
+                if produced != expected_len {
+                    return Err(ZipError::SizeMismatch {
+                        expected: expected_len as u64,
+                        actual: produced as u64,
+                    });
+                }
+                if inp.pos != input.len() {
+                    return Err(ZipError::Corrupt("data after the end of the zstd frame"));
+                }
+                return Ok(());
+            }
+            if out.len() == out.capacity() {
+                // Grow geometrically, but never past one byte more than the recorded size.
+                let room = (expected_len + 1).saturating_sub(produced);
+                out.reserve(room.min(out.capacity().max(64)));
+            } else if inp.pos == before_in && out.len() == before_out {
+                return Err(ZipError::Corrupt("zstd stream ends early"));
+            }
+        }
+    }
+}
+
+/// A reader that counts the bytes consumed from it, for the check that a zstd stream fills its
+/// member exactly.
+pub(crate) struct CountRead<R> {
+    inner: R,
+    pub(crate) consumed: u64,
+}
+
+impl<R> CountRead<R> {
+    pub(crate) const fn new(inner: R) -> Self {
+        Self { inner, consumed: 0 }
+    }
+}
+
+impl<R: BufRead> BufRead for CountRead<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.consumed += amt as u64;
+        self.inner.consume(amt);
+    }
+}
+
+impl<R: Read> Read for CountRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.consumed += n as u64;
+        Ok(n)
+    }
+}

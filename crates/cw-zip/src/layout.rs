@@ -18,6 +18,7 @@ use std::io::Write;
 
 use crate::error::{Result, ZipError};
 use crate::write::{WriterOptions, ZipWriter, check_name};
+use crate::zstd::ZstdOptions;
 
 /// Top-level files in the order Fusion writes them; other top-level files follow them.
 pub const TOP_LEVEL_FILE_ORDER: [&str; 3] = [
@@ -126,6 +127,7 @@ struct Member<'d> {
 pub struct ArchiveBuilder<'d> {
     members: Vec<Member<'d>>,
     names: HashSet<Cow<'d, str>>,
+    zstd_options: ZstdOptions,
 }
 
 impl<'d> ArchiveBuilder<'d> {
@@ -133,6 +135,20 @@ impl<'d> ArchiveBuilder<'d> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The zstd parameters [`write`](Self::write) passes to its writer. Files added here are
+    /// always Stored or Deflated (see [`method_for_size`](crate::method_for_size)), so the
+    /// parameters have no effect today; they are carried so the builder holds the writer's
+    /// full configuration.
+    #[must_use]
+    pub const fn zstd_options(&self) -> &ZstdOptions {
+        &self.zstd_options
+    }
+
+    /// Set the zstd parameters passed to the writer by [`write`](Self::write).
+    pub fn set_zstd_options(&mut self, options: ZstdOptions) {
+        self.zstd_options = options;
     }
 
     /// Number of members, including folders added automatically.
@@ -211,6 +227,7 @@ impl<'d> ArchiveBuilder<'d> {
     pub fn write<W: Write>(&self, out: W, options: WriterOptions) -> Result<W> {
         let names: Vec<&str> = self.members.iter().map(|m| m.name.as_ref()).collect();
         let mut writer = ZipWriter::new(out, options);
+        writer.set_zstd_options(self.zstd_options);
         for i in member_order(&names) {
             let member = &self.members[i];
             match member.data {
