@@ -73,3 +73,27 @@ what to compare against Fusion.
     between 5 and 59 bytes uncompressed, so the cut-off between Stored and zstd is only
     established to lie in that range. Members above [`cw_zip::STORED_MAX_SIZE`] are written
     with zstd. Isolated in `F3dDocument::method_2707`; test `compression_cutoff_2707`.
+15. **Blob references in the c3d mapping.** The container's save policy is pure set membership
+    both ways: every staged `blob/*` section must appear in the commit's `blob_refs`, and every
+    reference must name a staged blob (`cw_c3d::Container::save`). The f3d rule is different —
+    every blob *part* is referenced exactly once from a record (`F3dDocument::check`), and
+    `PersistMembers.physmat`, referenced by no known document, is exempt from it. The mapping
+    reconciles the two by referencing every `blob/*` section it stages, including the preview
+    and the physmat member that no record references, so the container's check passes without
+    changing cw-c3d; the f3d rule stays in cw-f3d, and the container's `blob_refs` is never fed
+    back into the rebuilt document. Isolated in the blob branch of `c3d::to_c3d`; test
+    `c3d_references_every_blob_section`.
+16. **Extra section ids in the c3d mapping.** Two section ids are not in the DESIGN_C3D.md §3
+    table: `doc/layout`, a JSON array of every member name in archive order (folders included),
+    and `doc/writer-options`, the ZIP writer options with the raw DOS date and time. They let
+    `from_c3d` rebuild the archive exactly — member order and the uniform save time are the two
+    things the content sections alone do not carry. Readers skip unknown section ids (§3), so
+    both are forward-compatible. Isolated in `c3d::DOC_LAYOUT` and `c3d::DOC_WRITER_OPTIONS`;
+    test `c3d_extra_section_ids`.
+17. **Verbatim section content.** DESIGN_C3D.md §4 suggested re-serialising each section from
+    its typed form; the mapping instead stores every member's bytes verbatim (a design segment's
+    bulk stream is the one exception, split into record-aligned chunks so readers can seek by
+    record). Verbatim content is what makes the round trip byte-identical: `from_c3d` replays the
+    stored bytes and `save` reproduces the source archive, while structured re-serialisation
+    would have to reproduce Fusion's exact bytes on every save. Isolated in the member loop of
+    `c3d::to_c3d`; test `c3d_sections_are_verbatim`.
