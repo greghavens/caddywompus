@@ -19,14 +19,10 @@ pub mod manager;
 
 mod kernel;
 
-pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
-pub use builder::{
-    BRepBodyDefinition, BRepCoEdgeDefinition, BRepEdgeDefinition, BRepFaceDefinition,
-    BRepLoopDefinition, BRepLumpDefinition, BRepShellDefinition, BRepVertexDefinition,
-    BRepWireDefinition, BRepWireEdgeDefinition, CoEdgeDefId, EdgeDefId, FaceDefId, LumpDefId,
-    ShellDefId, VertexDefId, WireEdgeDefId,
-};
-pub use coordinate_system::CoordinateSystem3D;
 pub use error::{BRepError, GenericErrorCode};
-pub use manager::TemporaryBRepManager;
+// Re-exports grow with each module:
+// pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
+// pub use builder::{ ... definition tree ... };
+// pub use coordinate_system::CoordinateSystem3D;
+// pub use manager::TemporaryBRepManager;
