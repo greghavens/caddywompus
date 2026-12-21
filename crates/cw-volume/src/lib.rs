@@ -37,7 +37,9 @@ pub mod error;
 pub mod eval;
 pub mod formula;
 pub mod graph;
+pub mod model;
 pub mod properties;
+pub mod refstore;
 pub mod registry;
 pub mod requests;
 pub mod timeline;
@@ -56,11 +58,13 @@ pub use eval::{
     split_vector_to_scalars, torus_uvw, transform_coords,
 };
 pub use graph::{Graph, GraphConnector, GraphNode, GraphNodePin, PinRef};
+pub use model::VolFieldModel;
 pub use properties::{
     BeamNetwork, ControlPoint, ControlPointMap, CpValue, GeometryEntity, GeometryKind,
     GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
     StoredPath, TransformReferenceProperty,
 };
+pub use refstore::{AvkRefStore, BoundingBoxOut, CustomSDFCallbackEventHandler};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
 pub use requests::{GraphRequest, RequestLog};
 pub use timeline::{EditContext, FeatureOwner, TimelineMarkerState, check_edit_preconditions};
