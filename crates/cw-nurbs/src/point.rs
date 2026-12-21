@@ -140,16 +140,37 @@ pub(crate) fn axpy(a: Homogeneous, s: f64, b: Homogeneous) -> Homogeneous {
     ]
 }
 
+/// `s·a + t·b` component-wise, overflow-safe. The direct sum is used whenever it is finite;
+/// two same-sign operands near the largest finite value can overflow it by one rounding step
+/// even though the exact convex combination stays finite, so the component then falls back to
+/// the endpoint form `a + t·(b − a)`, which is exact at `t = 0` and `t = 1` and stays finite
+/// for the convex combinations of finite operands that overflow the direct sum (Bézier
+/// extraction of control points at `f64::MAX`).
+#[inline(always)]
+fn convex_component(s: f64, t: f64, a: f64, b: f64) -> f64 {
+    let direct = s * a + t * b;
+    if direct.is_finite() {
+        direct
+    } else {
+        a + t * (b - a)
+    }
+}
+
+/// `s·a + t·b` component-wise, overflow-safe (see [`convex_component`]).
+#[inline(always)]
+pub(crate) fn convex(s: f64, t: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
+    [
+        convex_component(s, t, a[0], b[0]),
+        convex_component(s, t, a[1], b[1]),
+        convex_component(s, t, a[2], b[2]),
+        convex_component(s, t, a[3], b[3]),
+    ]
+}
+
 /// `s·a + (1 − s)·b`.
 #[inline(always)]
 pub(crate) fn blend(s: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
-    let r = 1.0 - s;
-    [
-        s * a[0] + r * b[0],
-        s * a[1] + r * b[1],
-        s * a[2] + r * b[2],
-        s * a[3] + r * b[3],
-    ]
+    convex(s, 1.0 - s, a, b)
 }
 
 /// `s·a + t·b` with both coefficients formed directly from the input data. Unlike [`blend`],
@@ -157,18 +178,63 @@ pub(crate) fn blend(s: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
 /// rounds to one and erase `b`'s contribution.
 #[inline(always)]
 pub(crate) fn blend_pair(s: f64, t: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
-    [
-        s * a[0] + t * b[0],
-        s * a[1] + t * b[1],
-        s * a[2] + t * b[2],
-        s * a[3] + t * b[3],
-    ]
+    convex(s, t, a, b)
 }
 
 /// `s·a`.
 #[inline(always)]
 pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {
     [s * a[0], s * a[1], s * a[2], s * a[3]]
+}
+
+/// Exact power of two `2^j` for small `j` (the exponent stays in the normal range).
+#[inline(always)]
+pub(crate) fn pow2(j: i32) -> f64 {
+    f64::from_bits(((1023 + j) as u64) << 52)
+}
+
+/// Most halvings the evaluation headroom retry tries (see [`with_eval_headroom`]). Each
+/// halving buys one factor of two of exponent headroom for the accumulation and the
+/// quotient rule; 64 covers every growth the basis recurrence and the tensor-product
+/// assembly produce for knot gaps down to `2^-64` of the curve scale — far below a gap the
+/// basis recurrence can resolve. An input needing more keeps its non-finite result.
+pub(crate) const MAX_EVAL_RESCUE_HALVINGS: i32 = 64;
+
+/// Evaluates `eval` on the homogeneous cache; while the result is non-finite, retries with
+/// the cache scaled down by exact powers of two (up to [`MAX_EVAL_RESCUE_HALVINGS`] times).
+///
+/// The homogeneous accumulation and the quotient rule are homogeneous of degree one in the
+/// cache, and a power-of-two scale rounds exactly, so scaling the cache by `2^-j` scales
+/// every intermediate by `2^-j`: a rational result — a quotient of two equally scaled
+/// quantities — is scale invariant and is returned as computed, while a non-rational result
+/// is scaled back by `2^j` through `restore`. This gives the derivative accumulation the
+/// exponent headroom the cache scale alone cannot carry: a cache rescued away from an
+/// underflow can hold components whose accumulation overflows while the Cartesian quotient
+/// is finite. When no retry rescues the result, the first (unscaled) result is returned
+/// unchanged, so a genuine overflow keeps its original value.
+pub(crate) fn with_eval_headroom<T>(
+    rational: bool,
+    hw: &[Homogeneous],
+    mut eval: impl FnMut(&[Homogeneous]) -> T,
+    all_finite: impl Fn(&T) -> bool,
+    mut restore: impl FnMut(&mut T, f64),
+) -> T {
+    let first = eval(hw);
+    if all_finite(&first) {
+        return first;
+    }
+    for j in 1..=MAX_EVAL_RESCUE_HALVINGS {
+        let scaled: Vec<Homogeneous> = hw.iter().map(|h| scale(pow2(-j), *h)).collect();
+        let out = eval(&scaled);
+        if all_finite(&out) {
+            let mut out = out;
+            if !rational {
+                restore(&mut out, pow2(j));
+            }
+            return out;
+        }
+    }
+    first
 }
 
 /// `a − b`.

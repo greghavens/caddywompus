@@ -1233,6 +1233,49 @@ fn bezier_extraction_keeps_a_far_out_control_point() {
 }
 
 #[test]
+fn bezier_extraction_of_f64_max_control_points_stays_finite() {
+    // Re-review finding 1 (a regression the round-1 blend_pair fix introduced): with all
+    // four X coords equal to f64::MAX, the two independently rounded blossom coefficients
+    // overflow the direct blend at the shared knot, turning a previously finite polygon into
+    // Inf, and the 0 * Inf of the next triangle then produces NaN. The overflow-safe convex
+    // blend keeps the extracted polygons finite and next to the constant control point.
+    let m = f64::MAX;
+    let c = NurbsCurve3::create_non_rational(
+        &[
+            p3(m, 0.0, 0.0),
+            p3(m, 0.0, 0.0),
+            p3(m, 0.0, 0.0),
+            p3(m, 0.0, 0.0),
+        ],
+        2,
+        &[-15.0, -15.0, -15.0, 1.099_999_999_999_999_9, 2.0, 2.0, 2.0],
+        false,
+    )
+    .unwrap();
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 2);
+    for (i, seg) in segs.iter().enumerate() {
+        for (j, h) in seg.iter().enumerate() {
+            assert!(
+                h.iter().all(|v| v.is_finite()),
+                "segment {i} point {j} is non-finite: {h:?}"
+            );
+            // The curve is the constant point (f64::MAX, 0, 0): every polygon point stays
+            // next to it instead of drifting to Inf or NaN.
+            assert!(
+                (h[0] - m).abs() <= m * 1e-9,
+                "segment {i} point {j}: x = {} drifted from {m}",
+                h[0]
+            );
+            assert!(h[3] > 0.5, "segment {i} point {j}: weight = {}", h[3]);
+        }
+    }
+    // The two polygons still meet at the shared knot.
+    let (l, r) = (segs[0][2][0], segs[1][0][0]);
+    assert!((l - r).abs() <= m * 1e-9, "shared knot: {l} vs {r}");
+}
+
+#[test]
 fn bezier_decomposition_of_a_rational_curve() {
     // A rational quarter circle is one Bézier span: the homogeneous polygon is the control
     // points scaled by the weights, and its midpoint is the circle point at 45°.
