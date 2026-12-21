@@ -22,27 +22,33 @@ fn recompress(payload: &[u8], level: u32) -> Vec<u8> {
     enc.finish().expect("finish zlib")
 }
 
-/// U-SP-1 (compression variants): no stock zlib level reproduces any `library.spdc` stream.
+/// U-SP-1 (compression variants): no stock zlib level reproduces any `library.spdc` stream,
+/// the compressed index included.
 ///
-/// Every stored stream carries CMF `78 01` (FLEVEL 0), unlike prism's `78 9c`, and recompressing
-/// the inflated payload at any level 0–9 never yields the stored bytes. If a future backend or
-/// sample set changes this, the differential run refutes the entry and the writer can claim
-/// byte-exact reproduction of that file.
+/// Every stored stream — both data segments and the compressed index — carries CMF `78 01`
+/// (FLEVEL 0), unlike prism's `78 9c`, and recompressing the inflated payload at any level
+/// 0–9 never yields the stored bytes. If a future backend or sample set changes this, the
+/// differential run refutes the entry and the writer can claim byte-exact reproduction of
+/// that file. The named fixture is required once the sample directory is configured: the pin
+/// must not pass by finding nothing to check.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn library_spdc_streams_not_reproducible_by_stock_zlib() {
     let Some((root, paths)) = samples() else {
         return;
     };
+    let mut found = false;
     for path in &paths {
         let base = path.file_name().unwrap().to_string_lossy().into_owned();
         if base != "library.spdc" {
             continue;
         }
+        found = true;
         let bytes = fs::read(path).unwrap();
         let file = spd::read(&bytes).unwrap();
+        let where_ = short(&root, path);
+        // The data segments: CMF byte and stock-zlib irreproducibility at every level.
         for seg in &file.segments {
-            let where_ = short(&root, path);
             assert_eq!(
                 seg.stored[0..2],
                 [0x78, 0x01],
@@ -58,7 +64,35 @@ fn library_spdc_streams_not_reproducible_by_stock_zlib() {
                 );
             }
         }
+        // The compressed index is a stream like any other (the registry entry describes
+        // *all* streams): same CMF check, same irreproducibility, on the header's index
+        // bytes inflated through the header's own size fields.
+        let h = &file.header;
+        let index = &bytes[h.index_offset as usize..(h.index_offset + h.index_csize) as usize];
+        assert_eq!(index[0..2], [0x78, 0x01], "{where_}: index CMF byte");
+        let mut dec = flate2::read::ZlibDecoder::new(index);
+        let mut payload = Vec::new();
+        use std::io::Read;
+        dec.read_to_end(&mut payload).expect("index inflates");
+        assert_eq!(
+            payload.len() as u64 + 1,
+            h.index_dsize_plus_one,
+            "{where_}: index size field disagrees with the inflation"
+        );
+        for level in 0u32..=9 {
+            assert_ne!(
+                recompress(&payload, level),
+                index,
+                "{where_}: index reproduced by stock zlib level {level}"
+            );
+        }
     }
+    assert!(
+        found,
+        "{} is set but library.spdc is not among the samples: {:?}",
+        common::SAMPLE_DIR_VAR,
+        paths
+    );
 }
 
 /// U-SP-3 (schema version gap): `0x00010000` is the only observed container version, and the
