@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use cw_c3d::{
-    BLOB_SUBCHUNK, COMMIT_FLAG_COMPACTED, COMMIT_FLAG_RESTORED, Container, Error, FLAG_STORED,
-    FileView, RECORD_GROUP,
+    ARENA_START, BLOB_SUBCHUNK, COMMIT_FLAG_COMPACTED, COMMIT_FLAG_RESTORED, COMMIT_MAGIC,
+    Container, Error, FLAG_STORED, FORMAT_VERSION, FileView, HEADER_SIZE, MAGIC, RECORD_GROUP,
 };
 
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
@@ -29,8 +29,56 @@ fn create_then_open_is_empty() {
     let c = Container::create(&path).unwrap();
     assert!(c.head().is_none());
     assert!(matches!(c.versions(), Err(Error::BadHeader(_))));
+    drop(c);
     let reopened = Container::open(&path).unwrap();
     assert!(reopened.head().is_none());
+    let _ = fs::remove_file(&path);
+}
+
+/// One writer per file: while a handle lives, a second open on the same path is refused
+/// with [`Error::Locked`]; once the handle drops, the next open succeeds.
+#[test]
+fn second_writer_is_locked_out() {
+    let path = scratch("lock.c3d");
+    let c = Container::create(&path).unwrap();
+    assert!(matches!(Container::open(&path), Err(Error::Locked)));
+    drop(c);
+    let reopened = Container::open(&path).unwrap();
+    assert!(reopened.head().is_none());
+    let _ = fs::remove_file(&path);
+}
+
+/// The byte layout of a fresh file: header only, commit hint and everything after the
+/// fixed fields zero, no arena yet. After the first save the hint points at the first
+/// commit record.
+#[test]
+fn fresh_file_byte_layout() {
+    let path = scratch("fresh_layout.c3d");
+    let mut c = Container::create(&path).unwrap();
+    assert_eq!(c.file_len(), HEADER_SIZE as u64);
+    let on_disk = fs::read(&path).unwrap();
+    assert_eq!(on_disk.len(), HEADER_SIZE);
+    assert_eq!(&on_disk[..MAGIC.len()], MAGIC);
+    assert_eq!(
+        u32::from_le_bytes(on_disk[5..9].try_into().unwrap()),
+        FORMAT_VERSION
+    );
+    assert_eq!(
+        u32::from_le_bytes(on_disk[9..13].try_into().unwrap()),
+        HEADER_SIZE as u32
+    );
+    assert_eq!(
+        u64::from_le_bytes(on_disk[13..21].try_into().unwrap()),
+        ARENA_START
+    );
+    // Hint, commit count, header flags and the reserved region are all zero.
+    assert!(on_disk[21..HEADER_SIZE].iter().all(|&b| b == 0));
+    c.set_section("index/a", b"x").unwrap();
+    c.save("first").unwrap();
+    let saved = fs::read(&path).unwrap();
+    let hint = u64::from_le_bytes(saved[21..29].try_into().unwrap());
+    assert!(hint >= ARENA_START);
+    assert_eq!(&saved[hint as usize..hint as usize + 8], COMMIT_MAGIC);
     let _ = fs::remove_file(&path);
 }
 
@@ -46,6 +94,7 @@ fn save_and_reopen_round_trip() {
     assert_eq!(commit.ordinal, 1);
     assert_eq!(commit.tool, cw_c3d::container::TOOL_STAMP);
 
+    drop(c);
     let reopened = Container::open(&path).unwrap();
     let head = reopened.head().unwrap().clone();
     assert_eq!(head.message, "first save");
@@ -101,19 +150,32 @@ fn restore_repoints_without_destroying() {
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/main", b"original").unwrap();
     c.save("v1").unwrap();
+    let v1_refs = c.head().unwrap().sections["index/main"].refs.clone();
     c.set_section("index/main", b"changed").unwrap();
     c.save("v2").unwrap();
     let len_before = c.file_len();
+    let arena_before = c.bytes()[ARENA_START as usize..].to_vec();
 
     let restored = c.restore(1).unwrap();
     assert_eq!(restored.flags & COMMIT_FLAG_RESTORED, COMMIT_FLAG_RESTORED);
+    // The restored commit starts exactly where the pre-restore file ended: restore
+    // appends the commit record alone, never chunk payloads.
+    assert_eq!(restored.offset, len_before);
+    // The restored section points at the target's exact ordered references.
+    assert_eq!(restored.sections["index/main"].refs, v1_refs);
     assert_eq!(
         c.read_section(&restored, "index/main").unwrap(),
         b"original"
     );
-    // History grew; nothing was rewritten.
+    // History grew; nothing was rewritten: every arena byte before the new record is
+    // unchanged, and the file on disk matches the in-memory image.
     assert_eq!(c.versions().unwrap().len(), 3);
-    assert!(c.file_len() > len_before);
+    let after = c.bytes();
+    assert_eq!(
+        &after[ARENA_START as usize..len_before as usize],
+        &arena_before[..(len_before - ARENA_START) as usize]
+    );
+    assert_eq!(fs::read(&path).unwrap(), after);
     // The v2 commit still reads its own content.
     let versions = c.versions().unwrap();
     assert_eq!(
@@ -125,6 +187,46 @@ fn restore_repoints_without_destroying() {
         c.restore(9),
         Err(Error::NoSuchVersion { ordinal: 9 })
     ));
+    let _ = fs::remove_file(&path);
+}
+
+/// A save that crashed between the append and the header move: the new record is fully
+/// on disk but the hint still names the previous head. Open resolves the hint — the
+/// orphan record is never walked — and the next save truncates it away.
+#[test]
+fn interrupted_publication_orphan_is_ignored_and_truncated() {
+    let path = scratch("orphan.c3d");
+    let mut c = Container::create(&path).unwrap();
+    c.set_section("index/main", b"v1").unwrap();
+    c.save("v1").unwrap();
+    let rec1_off = c.head().unwrap().offset;
+    c.set_section("index/main", b"v2").unwrap();
+    c.save("v2").unwrap();
+    // Simulate the crash: the v2 append is on disk, the header move never landed, so
+    // the hint still points at v1.
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[21..29].copy_from_slice(&rec1_off.to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    drop(c);
+
+    let reopened = Container::open(&path).unwrap();
+    // The hint's chain verifies, so the orphan v2 record is ignored.
+    assert_eq!(reopened.versions().unwrap().len(), 1);
+    assert_eq!(reopened.head().unwrap().offset, rec1_off);
+
+    // The next save truncates the orphan and appends a fresh commit.
+    let mut reopened = reopened;
+    reopened.set_section("index/main", b"v3").unwrap();
+    reopened.save("v3").unwrap();
+    assert_eq!(reopened.versions().unwrap().len(), 2);
+    let head = reopened.head().unwrap().clone();
+    assert_eq!(reopened.read_section(&head, "index/main").unwrap(), b"v3");
+    let disk = fs::read(&path).unwrap();
+    assert_eq!(disk.len(), reopened.file_len() as usize);
+    assert_eq!(
+        u64::from_le_bytes(disk[21..29].try_into().unwrap()),
+        head.offset
+    );
     let _ = fs::remove_file(&path);
 }
 
@@ -157,6 +259,41 @@ fn compact_keeps_only_the_target() {
     let _ = fs::remove_file(&path);
 }
 
+/// A compaction whose target holds a corrupted chunk fails before anything is written:
+/// the original file is untouched and no temporary file survives.
+#[test]
+fn compaction_failure_leaves_the_original_intact() {
+    let path = scratch("compact_fail.c3d");
+    let mut c = Container::create(&path).unwrap();
+    // A stored chunk (below the 64-byte threshold): its arena bytes are the content
+    // itself, so one flipped byte must fail the content hash deterministically.
+    c.set_section("index/main", b"small content").unwrap();
+    c.save("v1").unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    let chunk_off = c.head().unwrap().sections["index/main"].refs[0].offset as usize;
+    bytes[chunk_off] ^= 0xFF;
+    fs::write(&path, &bytes).unwrap();
+    let corrupted = bytes;
+    drop(c);
+
+    // Open succeeds (the commit record is intact; chunk contents are verified lazily)...
+    let mut c = Container::open(&path).unwrap();
+    // ...but compaction verifies every chunk it keeps and fails before writing.
+    assert!(matches!(c.compact(1), Err(Error::BadHash(_))));
+    // The original is untouched: same bytes, same head, one version, no stray temp.
+    assert_eq!(fs::read(&path).unwrap(), corrupted);
+    assert_eq!(c.head().unwrap().offset, c.commit_at(1).unwrap().offset);
+    assert_eq!(c.versions().unwrap().len(), 1);
+    let leftovers = fs::read_dir(scratch_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("compact_fail"))
+        .count();
+    assert_eq!(leftovers, 1); // only the original file
+    let _ = fs::remove_file(&path);
+}
+
 #[test]
 fn identical_content_dedups_to_one_chunk() {
     let path = scratch("dedup.c3d");
@@ -172,6 +309,7 @@ fn identical_content_dedups_to_one_chunk() {
     let len_after = c.file_len();
     c.save("again").unwrap();
     assert!(c.file_len() > len_after); // the commit record grew
+    drop(c);
     let reopened = Container::open(&path).unwrap();
     let head = reopened.head().unwrap().clone();
     let again = &head.sections["index/a"].refs[0];
@@ -302,6 +440,7 @@ fn torn_tail_is_truncated_on_the_next_save() {
     fs::write(&path, &bytes).unwrap();
 
     // Open ignores the torn tail: the hint still points at the verified head.
+    drop(c);
     let reopened = Container::open(&path).unwrap();
     assert_eq!(reopened.versions().unwrap().len(), 1);
     assert_eq!(reopened.file_len(), bytes.len() as u64);
@@ -329,6 +468,7 @@ fn corrupt_commit_record_is_rejected_at_open() {
     let head_off = c.head().unwrap().offset as usize;
     bytes[head_off + 24 + 1] ^= 0x01;
     fs::write(&path, &bytes).unwrap();
+    drop(c);
     assert!(matches!(
         Container::open(&path),
         Err(Error::BadHash("commit record"))
@@ -396,19 +536,24 @@ fn verify_all_catches_corrupted_chunks() {
     let chunk_off = c.head().unwrap().sections["index/main"].refs[0].offset as usize;
     bytes[chunk_off] ^= 0xFF;
     fs::write(&path, &bytes).unwrap();
+    drop(c);
     let reopened = Container::open(&path).unwrap();
     assert!(matches!(reopened.verify_all(), Err(Error::BadHash(_))));
+    drop(reopened);
 
     // A compressed chunk: a flipped byte may break the frame (decode error) or slip through
-    // it (hash mismatch); either way the corruption must be caught.
-    let big: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    // it (hash mismatch); either way the corruption must be caught. On a fresh file:
+    // creation never replaces an existing one.
+    fs::remove_file(&path).unwrap();
     let mut c2 = Container::create(&path).unwrap();
+    let big: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
     c2.set_section("index/big", &big).unwrap();
     c2.save("v2").unwrap();
     let mut bytes = c2.bytes().to_vec();
     let chunk_off = c2.head().unwrap().sections["index/big"].refs[0].offset as usize;
     bytes[chunk_off] ^= 0xFF;
     fs::write(&path, &bytes).unwrap();
+    drop(c2);
     let reopened = Container::open(&path).unwrap();
     assert!(reopened.verify_all().is_err());
     let _ = fs::remove_file(&path);
@@ -448,6 +593,7 @@ fn staged_sections_survive_without_changes() {
     let mut c = Container::create(&path).unwrap();
     c.set_section("index/a", b"a").unwrap();
     c.save("a").unwrap();
+    drop(c);
     let mut c2 = Container::open(&path).unwrap();
     c2.set_section("index/b", b"b").unwrap();
     let commit = c2.save("a+b").unwrap();
