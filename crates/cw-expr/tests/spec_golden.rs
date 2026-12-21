@@ -28,7 +28,10 @@ fn unit_spellings_recognized_before_prefixes() {
     close(ev("1 ft", "cm").unwrap(), 30.48);
     close(ev("1 foot", "cm").unwrap(), 30.48);
     close(ev("1 deg", "rad").unwrap(), core::f64::consts::PI / 180.0);
-    close(ev("1 degree", "rad").unwrap(), core::f64::consts::PI / 180.0);
+    close(
+        ev("1 degree", "rad").unwrap(),
+        core::f64::consts::PI / 180.0,
+    );
     close(ev("1°", "rad").unwrap(), core::f64::consts::PI / 180.0);
     assert_eq!(ev("1 $", "$").unwrap(), 1.0);
     // Femtotesla is written `fT`.
@@ -126,7 +129,14 @@ fn argument_separator() {
     assert_eq!(ev("max(1; 5; 3)", "").unwrap(), 5.0);
     assert_eq!(kind("pow(2, 10)", ""), ErrorKind::FailedToParse);
     // Wrong argument counts fail at the function name.
-    for s in ["pow(2)", "if(1; 2)", "sin()", "max()", "random(1)", "not(1; 2)"] {
+    for s in [
+        "pow(2)",
+        "if(1; 2)",
+        "sin()",
+        "max()",
+        "random(1)",
+        "not(1; 2)",
+    ] {
         let e = ev(s, "").unwrap_err();
         assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0), "{s}");
     }
@@ -178,5 +188,8 @@ fn documented_api_examples() {
     close(ev("1cm + 1in", "DefaultDistance").unwrap(), 3.54);
     close(ev("1 cm + 1", "internalUnits").unwrap(), 2.0);
     // A unit argument that is not a unit.
-    assert_eq!(kind("1", "furlongs per fortnight"), ErrorKind::BadUnitString);
+    assert_eq!(
+        kind("1", "furlongs per fortnight"),
+        ErrorKind::BadUnitString
+    );
 }
