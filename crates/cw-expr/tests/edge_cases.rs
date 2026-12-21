@@ -418,9 +418,9 @@ fn many_distinct_names_compile_in_linear_time() {
     let mut t = ParameterTable::new(mm());
     let n = 20_000;
     for i in 0..n {
-        t.add(&format!("p{i}"), &format!("{i}"), "mm", "").unwrap();
+        t.add(&format!("q_{i}"), &format!("{i}"), "mm", "").unwrap();
     }
-    let args: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+    let args: Vec<String> = (0..n).map(|i| format!("q_{i}")).collect();
     let text = format!("max({})", args.join(";"));
     assert_eq!(parse(&text).unwrap().names().len(), n);
     let id = t.add("m", &text, "mm", "").unwrap();
