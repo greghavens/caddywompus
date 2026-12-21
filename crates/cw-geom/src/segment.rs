@@ -128,7 +128,11 @@ macro_rules! segment_common {
             }
 
             #[inline]
-            fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<$P, $V>, EvalError> {
+            fn evaluate(
+                &self,
+                t: f64,
+                order: usize,
+            ) -> Result<CurveDerivatives<$P, $V>, EvalError> {
                 check_parameter(Interval::new(0.0, 1.0), None, t)?;
                 let d = self.end - self.start;
                 let mut out = CurveDerivatives::at(self.start + d * t);

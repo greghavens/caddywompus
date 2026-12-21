@@ -482,8 +482,8 @@ mod tests {
 
     #[test]
     fn elliptical_arc() {
-        let a = EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0, 0.0, FRAC_PI_2)
-            .unwrap();
+        let a =
+            EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0, 0.0, FRAC_PI_2).unwrap();
         assert!(!a.is_clockwise());
         assert!(!a.is_circular());
         assert!(close(a.start_point(), Point2::new(2.0, 0.0)));
@@ -499,9 +499,11 @@ mod tests {
         assert!(m.is_clockwise());
         assert!(close(m.start_point(), Point2::new(2.0, 0.0)));
         assert!(close(m.end_point(), Point2::new(0.0, -1.0)));
-        assert!(close(m.point_at(PI / 4.0).unwrap(), Point2::new(2.0 * (PI / 4.0).cos(), -(PI / 4.0).sin())));
-        let circ =
-            EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 1.0, 1.0, 0.0, 1.0).unwrap();
+        assert!(close(
+            m.point_at(PI / 4.0).unwrap(),
+            Point2::new(2.0 * (PI / 4.0).cos(), -(PI / 4.0).sin())
+        ));
+        let circ = EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 1.0, 1.0, 0.0, 1.0).unwrap();
         assert!(circ.is_circular());
         // Closest point outside the arc picks the nearer end.
         let t = a.parameter_at_point(Point2::new(-3.0, -0.1)).unwrap();

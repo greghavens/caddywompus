@@ -110,13 +110,22 @@ pub fn three_point_arc3d_reference(center: Point3, first: Point3) -> Vector3 {
     (first - center).normalized()
 }
 
+/// Reference direction (parameter 0) of a circle built from a centre and a normal. Current
+/// choice: the arbitrary perpendicular of the **unit** normal, normalised (so the result does
+/// not depend on the length of the normal given).
+#[inline]
+#[must_use]
+pub fn circle_reference_direction(normal: Vector3) -> Vector3 {
+    normal.normalized().arbitrary_perpendicular().normalized()
+}
+
 /// Reference direction (parameter 0) of a `Circle3D` built from three points. Current choice:
 /// the arbitrary perpendicular of the normal, as for a circle built from a centre and normal
 /// (so the first point is not at parameter 0 in general).
 #[inline]
 #[must_use]
 pub fn three_point_circle3d_reference(normal: Vector3) -> Vector3 {
-    normal.arbitrary_perpendicular().normalized()
+    circle_reference_direction(normal)
 }
 
 /// Reduces an angle to `[0, 2π)`.
@@ -254,8 +263,14 @@ mod tests {
         assert!(cone_half_angle_is_valid(-0.3));
         assert!(!cone_half_angle_is_valid(0.0));
         assert!(!cone_half_angle_is_valid(FRAC_PI_2));
-        assert!(line_points_are_valid(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)));
-        assert!(!line_points_are_valid(Point3::ORIGIN, Point3::new(1e-11, 0.0, 0.0)));
+        assert!(line_points_are_valid(
+            Point3::ORIGIN,
+            Point3::new(1.0, 0.0, 0.0)
+        ));
+        assert!(!line_points_are_valid(
+            Point3::ORIGIN,
+            Point3::new(1e-11, 0.0, 0.0)
+        ));
         assert!(!line_points_are_valid(
             Point2::ORIGIN,
             Point2::new(f64::NAN, 0.0)

@@ -74,7 +74,8 @@ impl Circle2D {
         point_two: Point2,
         point_three: Point2,
     ) -> Result<Self, GeomError> {
-        let c = circumcenter2(point_one, point_two, point_three).ok_or(GeomError::CollinearPoints)?;
+        let c =
+            circumcenter2(point_one, point_two, point_three).ok_or(GeomError::CollinearPoints)?;
         Self::create_by_center(c, c.distance_to(point_one))
     }
 
@@ -404,14 +405,22 @@ impl Arc2D {
         self.center = matrix.transform_point(self.center);
         self.radius *= s.scale;
         self.start_angle = start;
-        self.end_angle = if clockwise { start - sweep } else { start + sweep };
+        self.end_angle = if clockwise {
+            start - sweep
+        } else {
+            start + sweep
+        };
         self.clockwise = clockwise;
         Ok(())
     }
 
     #[inline]
     pub(crate) fn conic(&self) -> Conic<Point2> {
-        let b = if self.clockwise { -self.radius } else { self.radius };
+        let b = if self.clockwise {
+            -self.radius
+        } else {
+            self.radius
+        };
         Conic {
             center: self.center,
             a: Vector2::new(self.radius, 0.0),
@@ -457,9 +466,7 @@ mod tests {
         assert_eq!(c.parameter_extents(), Some((0.0, TAU)));
         assert!(c.is_periodic());
         assert!((c.length_between(0.0, TAU).unwrap() - 2.0 * TAU).abs() < 1e-14);
-        assert!(
-            (c.parameter_at_point(Point2::new(1.0, -5.0)).unwrap() - 1.5 * PI).abs() < 1e-15
-        );
+        assert!((c.parameter_at_point(Point2::new(1.0, -5.0)).unwrap() - 1.5 * PI).abs() < 1e-15);
         let (dir, k) = c.curvature(0.3).unwrap();
         assert!((k - 0.5).abs() < 1e-15);
         assert!((dir.x + 0.3f64.cos()).abs() < 1e-15);
@@ -485,8 +492,13 @@ mod tests {
             GeomError::CollinearPoints
         );
         let mut pts = Vec::new();
-        c.strokes(0.0, TAU, 2.0 * (1.0 - (PI / 8.0).cos()) * 1.000_001, &mut pts)
-            .unwrap();
+        c.strokes(
+            0.0,
+            TAU,
+            2.0 * (1.0 - (PI / 8.0).cos()) * 1.000_001,
+            &mut pts,
+        )
+        .unwrap();
         assert_eq!(pts.len(), 9);
     }
 
@@ -501,7 +513,10 @@ mod tests {
         let cw = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, -FRAC_PI_2, true).unwrap();
         assert!((cw.sweep() - FRAC_PI_2).abs() < 1e-15);
         assert!(close(cw.end_point(), Point2::new(0.0, -1.0)));
-        assert!(close(cw.point_at(PI / 4.0).unwrap(), Point2::new(0.5f64.sqrt(), -(0.5f64.sqrt()))));
+        assert!(close(
+            cw.point_at(PI / 4.0).unwrap(),
+            Point2::new(0.5f64.sqrt(), -(0.5f64.sqrt()))
+        ));
         // Clockwise from 0 to +π/2 goes the long way (3π/2).
         let long = Arc2D::create_by_center(Point2::ORIGIN, 1.0, 0.0, FRAC_PI_2, true).unwrap();
         assert!((long.sweep() - 1.5 * PI).abs() < 1e-15);
@@ -532,7 +547,10 @@ mod tests {
         )
         .unwrap();
         assert!(b.is_clockwise());
-        assert!(close(b.point_at(FRAC_PI_2).unwrap(), Point2::new(0.0, -1.0)));
+        assert!(close(
+            b.point_at(FRAC_PI_2).unwrap(),
+            Point2::new(0.0, -1.0)
+        ));
         assert!(close(b.end_point(), Point2::new(-1.0, 0.0)));
     }
 

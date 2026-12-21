@@ -108,7 +108,9 @@ macro_rules! conic_evaluator {
                         out.push(c.point(to));
                         Ok(())
                     }
-                    None => cw_math::eval::numeric::adaptive_strokes(self, from, to, tolerance, out),
+                    None => {
+                        cw_math::eval::numeric::adaptive_strokes(self, from, to, tolerance, out)
+                    }
                 }
             }
         }

@@ -205,7 +205,11 @@ impl CurveEvaluator for InfiniteLine3D {
     }
 
     #[inline]
-    fn evaluate(&self, t: f64, order: usize) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    fn evaluate(
+        &self,
+        t: f64,
+        order: usize,
+    ) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
         check_parameter(Interval::UNBOUNDED, None, t)?;
         let mut out = CurveDerivatives::at(self.origin + self.direction * t);
         if order >= 1 {
@@ -276,8 +280,11 @@ mod tests {
         assert_eq!(inf.direction(), Vector3::X);
         let m = Line3D::create(Point3::new(7.0, 2.0, 3.0), Point3::new(5.0, 2.0, 3.0)).unwrap();
         assert!(l.is_colinear_to(&m));
-        let n = Line3D::create(Point3::new(7.0, 2.0, 3.0 + 1e-9), Point3::new(5.0, 2.0, 3.0))
-            .unwrap();
+        let n = Line3D::create(
+            Point3::new(7.0, 2.0, 3.0 + 1e-9),
+            Point3::new(5.0, 2.0, 3.0),
+        )
+        .unwrap();
         assert!(!l.is_colinear_to(&n));
         assert_eq!(l.end_points().unwrap().1, Some(Point3::new(3.0, 2.0, 3.0)));
     }
@@ -287,7 +294,10 @@ mod tests {
         let mut l = InfiniteLine3D::create(Point3::ORIGIN, Vector3::new(0.0, 2.0, 0.0)).unwrap();
         assert_eq!(l.direction(), Vector3::Y);
         assert_eq!(l.point_at(1.5).unwrap(), Point3::new(0.0, 3.0, 0.0));
-        assert_eq!(l.parameter_at_point(Point3::new(5.0, 4.0, 1.0)).unwrap(), 2.0);
+        assert_eq!(
+            l.parameter_at_point(Point3::new(5.0, 4.0, 1.0)).unwrap(),
+            2.0
+        );
         assert_eq!(l.parameter_extents(), None);
         assert_eq!(l.end_points().unwrap(), (None, None));
         assert_eq!(l.length_between(-1.0, 1.0).unwrap(), 4.0);
