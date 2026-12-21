@@ -5,9 +5,9 @@
 //! an item: unpin the test, fix the model if refuted, update `UNCERTAIN.md`.
 
 use cw_features::{
-    BaseMember, Component, ExtentDefinition, ExtentEntity, ExtentOwner, FeatureClass, FeatureError,
-    FeatureErrorCode, FeatureId, ModelParameter, ParamId, ParameterRegistry, ValueInput,
-    role_units, unique_name,
+    BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
+    FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
+    ParameterRegistry, ValueInput, role_units, unique_name,
 };
 
 /// CF-1: the modeled message shapes (codes settled; exact texts are the capture item).
@@ -259,4 +259,176 @@ fn rename_execution_always_succeeds() {
     assert_eq!(c.name(f).unwrap(), "Whatever");
     assert_eq!(c.undo_log().len(), 1);
     assert_eq!(c.undo_log()[0], "rename Extrude1 to Whatever");
+}
+
+// ---------------------------------------------------------------------------
+// Extrude-family pins (CF-15..CF-20)
+// ---------------------------------------------------------------------------
+
+use cw_features::extrude::{
+    ExtrudeFeatures, FeatureOperations, ProfileGeometry, ProfileShape, ThinExtrudeWallLocation,
+};
+use cw_math::{Point3, Vector3};
+
+/// A unit circle profile at the origin (the U-EX5 fixture profile).
+fn circle_geometry() -> ProfileGeometry {
+    ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    }
+}
+
+/// An input with a side-one distance extent and taper 0 (the plain-extrude shape).
+fn distance_input(
+    comp: &Component,
+    profile: cw_features::extrude::ProfileId,
+) -> cw_features::extrude::ExtrudeFeatureInput {
+    let mut input = ExtrudeFeatures::new(comp)
+        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    input
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    input
+}
+
+/// CF-15: a through-all side with no other non-through-all side fails with code 3 and the
+/// modeled "no body found" message; the search internals are the capture item.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn through_all_without_other_side_fails_code_3() {
+    let mut comp = Component::new();
+    let profile = comp.add_profile(circle_geometry());
+    let mut input = distance_input(&comp, profile);
+    input
+        .set_one_side_extent(
+            Some(ExtentDefinition::create_through_all()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(err.message().contains("no body found"));
+}
+
+/// CF-16: the compute layer applies the wall thickness inward regardless of the wall
+/// location; Side2 and Side1 give the same volume today.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn thin_wall_location_does_not_change_geometry() {
+    let volume = |location: ThinExtrudeWallLocation| {
+        let mut comp = Component::new();
+        let profile = comp.add_profile(circle_geometry());
+        let mut input = distance_input(&comp, profile);
+        input
+            .set_thin_extrude(
+                location,
+                Some(ValueInput::Real(0.2)),
+                ThinExtrudeWallLocation::Side1,
+                None,
+            )
+            .unwrap();
+        let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+        comp.compute_extrude(id).unwrap().volume
+    };
+    // The settled fixture volume: r=1, t=0.2, h=3 → 1.08π.
+    assert!((volume(ThinExtrudeWallLocation::Side1) - 1.08 * std::f64::consts::PI).abs() < 1e-9);
+    assert_eq!(
+        volume(ThinExtrudeWallLocation::Side2),
+        volume(ThinExtrudeWallLocation::Side1)
+    );
+}
+
+/// CF-17: a two-sided extrude is created, but the compute layer does not settle it: the
+/// compute fails with code 2.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn two_sided_compute_not_settled() {
+    let mut comp = Component::new();
+    let profile = comp.add_profile(circle_geometry());
+    let mut input = ExtrudeFeatures::new(&comp)
+        .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
+        .unwrap();
+    input
+        .set_two_sides_extent(
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(2.0))).unwrap()),
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
+            Some(ValueInput::Real(0.0)),
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
+    let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
+    let err = comp.compute_extrude(id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert!(err.message().contains("two-sided"));
+}
+
+/// CF-18: the modeled health message is the bare ASM_* key (RequestFailed passes the text
+/// through verbatim; the exact captured shape is the open part).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn asm_health_message_is_the_bare_key() {
+    let add_with_thickness = |thickness: f64| {
+        let mut comp = Component::new();
+        let profile = comp.add_profile(circle_geometry());
+        let mut input = distance_input(&comp, profile);
+        input
+            .set_thin_extrude(
+                ThinExtrudeWallLocation::Side1,
+                Some(ValueInput::Real(thickness)),
+                ThinExtrudeWallLocation::Side1,
+                None,
+            )
+            .unwrap();
+        ExtrudeFeatures::add(&mut comp, &input)
+            .unwrap_err()
+            .message()
+    };
+    assert_eq!(add_with_thickness(0.0), "ASM_API_FAILED");
+    assert_eq!(add_with_thickness(-0.2), "ASM_API_FAILED");
+    assert_eq!(add_with_thickness(3.0), "ASM_LOP_OFF_BAD_OFFSET");
+}
+
+/// CF-19: the coil class carries no class-level parameter roles (the per-type coil role
+/// table is not modeled); Box carries the five §21.1 roles.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn coil_class_has_no_initial_parameter_roles() {
+    let mut comp = Component::new();
+    let coil = comp.add_feature(FeatureClass::Coil);
+    assert!(comp.feature(coil).unwrap().parameters().is_empty());
+    let b = comp.add_feature(FeatureClass::Box);
+    assert_eq!(comp.feature(b).unwrap().parameters().len(), 5);
+}
+
+/// CF-20: the edit state is not modeled; a live base-feature target is accepted and any
+/// other target fails with code 3.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn target_base_feature_edit_state_unmodelled() {
+    let mut comp = Component::new();
+    let base = comp.add_feature(FeatureClass::BaseFeature);
+    let profile = comp.add_profile(circle_geometry());
+
+    let mut input = distance_input(&comp, profile);
+    input.target_base_feature = Some(base);
+    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
+
+    // A non-base target (a box feature) fails with code 3.
+    let box_feature = comp.add_feature(FeatureClass::Box);
+    let mut input2 = distance_input(&comp, profile);
+    input2.target_base_feature = Some(box_feature);
+    assert_eq!(
+        ExtrudeFeatures::add(&mut comp, &input2).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
 }

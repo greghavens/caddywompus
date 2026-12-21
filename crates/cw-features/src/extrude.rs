@@ -446,7 +446,10 @@ impl ExtrudeFeatureInput {
     }
 
     /// Sets the creation occurrence.
-    pub const fn set_creation_occurrence(&mut self, occurrence: Option<crate::assembly::OccurrenceId>) {
+    pub const fn set_creation_occurrence(
+        &mut self,
+        occurrence: Option<crate::assembly::OccurrenceId>,
+    ) {
         self.creation_occurrence = occurrence;
     }
 
@@ -559,7 +562,10 @@ impl ExtrudeFeatureInput {
         self.symmetric = true;
         self.is_full_length = is_full_length;
         self.direction_one = ExtentDirection::Symmetric;
-        self.extent_one = Some(ExtentDefinition::create_symmetric(Some(distance), is_full_length));
+        self.extent_one = Some(ExtentDefinition::create_symmetric(
+            Some(distance),
+            is_full_length,
+        ));
         self.taper_one = Some(taper_angle.unwrap_or(ValueInput::Real(0.0)));
         Ok(true)
     }
@@ -700,9 +706,8 @@ impl ExtrudeFeatureInput {
         };
         self.reset_extent_state();
         self.direction_one = ExtentDirection::Positive;
-        let mut definition =
-            ExtentDefinition::create_to_entity(Some(entity), true, None)?;
-        definition.set_to_entity_direction_hint(direction_hint);
+        let mut definition = ExtentDefinition::create_to_entity(Some(entity), true, None)?;
+        definition.set_to_entity_direction_hint(direction_hint)?;
         // matchShape is the ToEntityExtentDefinition's chained/minimum-solution family;
         // the settled factory defaults are isChained=true, isMinimumSolution=true.
         self.extent_one = Some(definition);
@@ -729,10 +734,8 @@ impl ExtrudeFeatureInput {
             return Err(FeatureError::NullArgument("toEntityTwo"));
         };
         self.reset_extent_state();
-        self.extent_one =
-            Some(ExtentDefinition::create_to_entity(Some(one), true, None)?);
-        self.extent_two =
-            Some(ExtentDefinition::create_to_entity(Some(two), true, None)?);
+        self.extent_one = Some(ExtentDefinition::create_to_entity(Some(one), true, None)?);
+        self.extent_two = Some(ExtentDefinition::create_to_entity(Some(two), true, None)?);
         self.direction_one = ExtentDirection::Positive;
         self.direction_two = ExtentDirection::Negative;
         Ok(true)
@@ -747,10 +750,7 @@ impl ExtrudeFeatureInput {
     }
 
     /// Sets the participant bodies; a null argument fails with code 3 (§24.7).
-    pub fn set_participant_bodies(
-        &mut self,
-        bodies: Option<Vec<u32>>,
-    ) -> Result<(), FeatureError> {
+    pub fn set_participant_bodies(&mut self, bodies: Option<Vec<u32>>) -> Result<(), FeatureError> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("participantBodies"));
         };
@@ -919,7 +919,11 @@ impl<'a> ExtrudeFeatures<'a> {
 
     /// `item(index)` (§1.2): zero-based; out of range → code 3; a dead slot → code 2.
     pub fn item(&self, index: usize) -> Result<ExtrudeFeature<'a>, FeatureError> {
-        let id = self.live_ids().get(index).copied().ok_or(FeatureError::BadIndex)?;
+        let id = self
+            .live_ids()
+            .get(index)
+            .copied()
+            .ok_or(FeatureError::BadIndex)?;
         Ok(ExtrudeFeature::new(self.comp, id))
     }
 
@@ -931,7 +935,10 @@ impl<'a> ExtrudeFeatures<'a> {
 
     /// `itemByName(name)`: first exact case-sensitive match in creation order; a null name
     /// → code 3; an unknown or empty name → null without error (§1.2, §24.7).
-    pub fn item_by_name(&self, name: Option<&str>) -> Result<Option<ExtrudeFeature<'a>>, FeatureError> {
+    pub fn item_by_name(
+        &self,
+        name: Option<&str>,
+    ) -> Result<Option<ExtrudeFeature<'a>>, FeatureError> {
         let Some(name) = name else {
             return Err(FeatureError::NullName);
         };
@@ -939,10 +946,8 @@ impl<'a> ExtrudeFeatures<'a> {
             return Ok(None);
         }
         for id in self.live_ids() {
-            if let Some(f) = self.comp.feature(id) {
-                if f.name() == name {
-                    return Ok(Some(ExtrudeFeature::new(self.comp, id)));
-                }
+            if self.comp.feature(id).is_some_and(|f| f.name() == name) {
+                return Ok(Some(ExtrudeFeature::new(self.comp, id)));
             }
         }
         Ok(None)
@@ -1060,11 +1065,11 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(profile) = profile else {
             return Err(FeatureError::NullArgument("profile"));
         };
-        self.check_editable(comp)?;
+        Self::check_editable(comp, self.id)?;
         if let Some(state) = comp.extrude_state_mut(self.id) {
             state.profile = Some(profile);
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, self.id);
         Ok(true)
     }
 
@@ -1081,7 +1086,8 @@ impl<'a> ExtrudeFeature<'a> {
     /// code 3 (§24.7).
     #[must_use]
     pub fn operation(&self) -> FeatureOperations {
-        self.state().map_or(FeatureOperations::JoinFeatureOperation, |s| s.operation)
+        self.state()
+            .map_or(FeatureOperations::JoinFeatureOperation, |s| s.operation)
     }
 
     /// Sets the operation (gated).
@@ -1090,11 +1096,11 @@ impl<'a> ExtrudeFeature<'a> {
         comp: &mut crate::component::Component,
         operation: FeatureOperations,
     ) -> Result<bool, FeatureError> {
-        self.check_editable(comp)?;
+        Self::check_editable(comp, self.id)?;
         if let Some(state) = comp.extrude_state_mut(self.id) {
             state.operation = operation;
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, self.id);
         Ok(true)
     }
 
@@ -1136,12 +1142,12 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(extent) = extent else {
             return Err(FeatureError::NullArgument("extent"));
         };
-        self.check_editable(comp)?;
+        Self::check_editable(comp, self.id)?;
         let id = comp.add_extent(extent);
         if let Some(state) = comp.extrude_state_mut(self.id) {
             state.extent_one = Some(id);
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, self.id);
         Ok(true)
     }
 
@@ -1162,17 +1168,20 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(extent) = extent else {
             return Err(FeatureError::NullArgument("extent"));
         };
-        if !self.state().is_some_and(ExtrudeState::has_two_extents) {
+        if !comp
+            .extrude_state(self.id)
+            .is_some_and(ExtrudeState::has_two_extents)
+        {
             return Err(FeatureError::InvalidArgument(
                 "extentTwo on a one-sided extrude",
             ));
         }
-        self.check_editable(comp)?;
+        Self::check_editable(comp, self.id)?;
         let id = comp.add_extent(extent);
         if let Some(state) = comp.extrude_state_mut(self.id) {
             state.extent_two = Some(id);
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, self.id);
         Ok(true)
     }
 
@@ -1234,12 +1243,12 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(start) = start else {
             return Err(FeatureError::NullArgument("startExtent"));
         };
-        self.check_editable(comp)?;
+        Self::check_editable(comp, self.id)?;
         let id = comp.add_extent(start);
         if let Some(state) = comp.extrude_state_mut(self.id) {
             state.start_extent = Some(id);
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, self.id);
         Ok(true)
     }
 
@@ -1262,8 +1271,8 @@ impl<'a> ExtrudeFeature<'a> {
     ///    code is 3). Only when that call succeeds is the edit re-executed (the creation
     ///    checks of §5.2 apply).
     pub fn set_one_side_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         extent: Option<ExtentDefinition>,
         direction: ExtentDirection,
         taper_angle: Option<ValueInput>,
@@ -1283,16 +1292,16 @@ impl<'a> ExtrudeFeature<'a> {
         };
         // 4. no live parametric extrude behind it: false, no error.
         let live = comp
-            .feature(self.id)
+            .feature(id)
             .is_some_and(|f| f.class() == FeatureClass::Extrude && f.is_parametric());
         if !live {
             return Ok(false);
         }
         // 5. roll-back gate.
-        comp.rollback_state(self.id).check()?;
+        comp.rollback_state(id).check()?;
         // 6. rebuild an input from the feature and call its own setter: it rejects the
         //    symmetric direction with code 3; the edit is not executed.
-        let mut rebuilt = self.rebuild_input();
+        let mut rebuilt = Self::rebuild_input(comp, id);
         let applied = match rebuilt.set_one_side_extent(Some(extent), direction, Some(taper_angle))
         {
             Ok(applied) => applied,
@@ -1303,14 +1312,14 @@ impl<'a> ExtrudeFeature<'a> {
         if !applied {
             return Ok(false);
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The raw-integer direction path (§5.4 check 2: the first check lets the symmetric
     /// value through; the rebuild rejects it).
     pub fn set_one_side_extent_raw_direction(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         extent: Option<ExtentDefinition>,
         direction: i32,
         taper_angle: Option<ValueInput>,
@@ -1320,15 +1329,15 @@ impl<'a> ExtrudeFeature<'a> {
             return Err(FeatureError::EnumOutOfRange("ExtentDirection"));
         }
         let direction = ExtentDirection::from(direction);
-        self.set_one_side_extent(comp, extent, direction, taper_angle)
+        Self::set_one_side_extent(comp, id, extent, direction, taper_angle)
     }
 
     /// `setTwoSidesExtent(...)` on an existing feature (§5.3): reject null arguments in
     /// signature order with code 3, **including both tapers, before checking editability**
     /// (`ExtrudeFeature.setTwoSidesExtent`).
     pub fn set_two_sides_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         side_one: Option<ExtentDefinition>,
         side_two: Option<ExtentDefinition>,
         side_one_taper: Option<ValueInput>,
@@ -1347,8 +1356,8 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(side_two_taper) = side_two_taper else {
             return Err(FeatureError::NullArgument("sideTwoTaperAngle"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_two_sides_extent(
             Some(side_one),
@@ -1359,15 +1368,15 @@ impl<'a> ExtrudeFeature<'a> {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// `setSymmetricExtent(...)` on an existing feature (§5.3): reject null distance, then
     /// null taper, with 3 **before** checking editability
     /// (`ExtrudeFeature.setSymmetricExtent`).
     pub fn set_symmetric_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         distance: Option<ValueInput>,
         is_full_length: bool,
         taper_angle: Option<ValueInput>,
@@ -1379,41 +1388,41 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(taper_angle) = taper_angle else {
             return Err(FeatureError::NullArgument("taperAngle"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_symmetric_extent(Some(distance), is_full_length, Some(taper_angle)) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The hidden one-sided distance edit (§5.3): same semantics as the retired input
     /// method.
     pub fn set_distance_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         is_symmetric: bool,
         distance: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
         let Some(distance) = distance else {
             return Err(FeatureError::NullArgument("distance"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_distance_extent(is_symmetric, Some(distance)) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The hidden two-sided distance edit (§5.3). **Fails on non-parametric features.**
     pub fn set_two_sides_distance_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         distance_one: Option<ValueInput>,
         distance_two: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
@@ -1428,20 +1437,20 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(distance_two) = distance_two else {
             return Err(FeatureError::NullArgument("distanceTwo"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_two_sides_distance_extent(Some(distance_one), Some(distance_two)) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The hidden through-all edit (§5.3). **Fails on non-parametric features.**
     pub fn set_all_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         direction: ExtentDirection,
     ) -> Result<bool, FeatureError> {
         if !comp.is_parametric_component() {
@@ -1449,20 +1458,20 @@ impl<'a> ExtrudeFeature<'a> {
                 "a through-all extent is not valid in a direct design",
             ));
         }
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_all_extent(direction) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The hidden to-entity edit (§5.3).
     pub fn set_one_side_to_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         to_entity: Option<ExtentEntity>,
         match_shape: bool,
         direction_hint: Option<Vector3D>,
@@ -1470,20 +1479,20 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(to_entity) = to_entity else {
             return Err(FeatureError::NullArgument("toEntity"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_one_side_to_extent(Some(to_entity), match_shape, direction_hint) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// The hidden two-sided to-entity edit (§5.3). **Fails on non-parametric features.**
     pub fn set_two_sides_to_extent(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         to_entity_one: Option<ExtentEntity>,
         to_entity_two: Option<ExtentEntity>,
         match_shape: bool,
@@ -1499,14 +1508,14 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(two) = to_entity_two else {
             return Err(FeatureError::NullArgument("toEntityTwo"));
         };
-        self.check_editable(comp)?;
-        let mut rebuilt = self.rebuild_input();
+        Self::check_editable(comp, id)?;
+        let mut rebuilt = Self::rebuild_input(comp, id);
         // The rebuilt input's own setter rejects the change; the edit is not executed.
         match rebuilt.set_two_sides_to_extent(Some(one), Some(two), match_shape) {
             Ok(true) => {}
             _ => return Ok(false),
         }
-        self.apply_rebuilt(comp, rebuilt)
+        Self::apply_rebuilt(comp, id, rebuilt)
     }
 
     /// `participantBodies` (get/set **[RB]**). A null argument fails with code 3 (§24.7).
@@ -1517,18 +1526,18 @@ impl<'a> ExtrudeFeature<'a> {
 
     /// Sets the participant bodies (gated).
     pub fn set_participant_bodies(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         bodies: Option<Vec<u32>>,
     ) -> Result<bool, FeatureError> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("participantBodies"));
         };
-        self.check_editable(comp)?;
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        Self::check_editable(comp, id)?;
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.participant_bodies = bodies;
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
@@ -1548,8 +1557,8 @@ impl<'a> ExtrudeFeature<'a> {
 
     /// Sets `isThinExtrude` (gated; direct designs fail with code 3, §24.7).
     pub fn set_is_thin_extrude(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         is_thin: bool,
     ) -> Result<bool, FeatureError> {
         if !comp.is_parametric_component() {
@@ -1557,14 +1566,14 @@ impl<'a> ExtrudeFeature<'a> {
                 "the thin-extrude members are not valid in a direct design",
             ));
         }
-        self.check_editable(comp)?;
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        Self::check_editable(comp, id)?;
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.is_thin = is_thin;
             if !is_thin {
                 state.thin = ThinExtrudeState::default();
             }
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
@@ -1572,8 +1581,8 @@ impl<'a> ExtrudeFeature<'a> {
     /// thin; once thin, edit through the properties instead. **Fails in a direct design**
     /// (§24.7).
     pub fn set_thin_extrude(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         location_one: ThinExtrudeWallLocation,
         thickness_one: Option<ValueInput>,
         location_two: ThinExtrudeWallLocation,
@@ -1584,7 +1593,7 @@ impl<'a> ExtrudeFeature<'a> {
                 "the thin-extrude members are not valid in a direct design",
             ));
         }
-        if self.state().is_some_and(|s| s.thin.is_thin) {
+        if comp.extrude_state(id).is_some_and(|s| s.thin.is_thin) {
             return Err(FeatureError::InvalidArgument(
                 "setThinExtrude is valid only while isThinExtrude is false",
             ));
@@ -1592,21 +1601,21 @@ impl<'a> ExtrudeFeature<'a> {
         let Some(thickness_one) = thickness_one else {
             return Err(FeatureError::NullArgument("thinExtrudeWallThicknessOne"));
         };
-        self.check_editable(comp)?;
+        Self::check_editable(comp, id)?;
         // The thickness parameters are allocated on demand (the allocation order beyond
         // the settled fixtures is an open item, UNCERTAIN.md CF-2).
         let pid_one = comp.allocate_param("Side1WallThickness", &value_text(&thickness_one));
         let pid_two = thickness_two
             .as_ref()
             .map(|t| comp.allocate_param("Side2WallThickness", &value_text(t)));
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.is_thin = true;
             state.thin.location_one = location_one;
             state.thin.location_two = location_two;
             state.thin.thickness_one = Some(pid_one);
             state.thin.thickness_two = pid_two;
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
@@ -1619,8 +1628,8 @@ impl<'a> ExtrudeFeature<'a> {
 
     /// Sets the side-one wall location (gated; direct designs fail, §24.7).
     pub fn set_thin_location_one(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         location: ThinExtrudeWallLocation,
     ) -> Result<bool, FeatureError> {
         if !comp.is_parametric_component() {
@@ -1628,11 +1637,11 @@ impl<'a> ExtrudeFeature<'a> {
                 "the thin-extrude members are not valid in a direct design",
             ));
         }
-        self.check_editable(comp)?;
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        Self::check_editable(comp, id)?;
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.location_one = location;
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
@@ -1644,8 +1653,8 @@ impl<'a> ExtrudeFeature<'a> {
 
     /// Sets the side-two wall location (gated; direct designs fail, §24.7).
     pub fn set_thin_location_two(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         location: ThinExtrudeWallLocation,
     ) -> Result<bool, FeatureError> {
         if !comp.is_parametric_component() {
@@ -1653,11 +1662,11 @@ impl<'a> ExtrudeFeature<'a> {
                 "the thin-extrude members are not valid in a direct design",
             ));
         }
-        self.check_editable(comp)?;
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        Self::check_editable(comp, id)?;
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.thin.location_two = location;
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
@@ -1707,43 +1716,51 @@ impl<'a> ExtrudeFeature<'a> {
 
     // ----- internals -----
 
+    // The gated setters and their helpers are **associated functions** taking the
+    // component and the feature id (the same shape as `ExtrudeFeatures::add`): a method
+    // on a view that borrows the component cannot also take the component mutably at
+    // the call site (the stored view borrow stays live across the `&mut` argument,
+    // E0502). The bodies read everything through the parameters, never through a stored
+    // view reference.
+
     /// The argument-then-gate check shared by the gated setters that have no extra
     /// argument order of their own.
-    fn check_editable(&self, comp: &mut crate::component::Component) -> Result<(), FeatureError> {
-        let _ = comp;
+    fn check_editable(
+        comp: &mut crate::component::Component,
+        id: FeatureId,
+    ) -> Result<(), FeatureError> {
         // The gate (§1.6): a direct feature or a feature that is not rolled back fails with
         // code 3, model unchanged (U-GEN3).
-        self.comp.rollback_state(self.id).check()?;
+        comp.rollback_state(id).check()?;
         Ok(())
     }
 
     /// Rebuilds an input from the feature's state (§5.4).
-    fn rebuild_input(&self) -> ExtrudeFeatureInput {
-        let state = self.state().cloned().unwrap_or_default();
-        let design_parametric = self.comp.is_parametric_component();
-        let mut input = ExtrudeFeatureInput::from_state(&state, design_parametric, Some(self.id));
+    fn rebuild_input(comp: &crate::component::Component, id: FeatureId) -> ExtrudeFeatureInput {
+        let state = comp.extrude_state(id).cloned().unwrap_or_default();
+        let design_parametric = comp.is_parametric_component();
+        let mut input = ExtrudeFeatureInput::from_state(&state, design_parametric, Some(id));
         // Copy the stored extents (the input owns them by value until the next add).
-        if let Some(id) = state.extent_one {
-            if let Some(def) = self.comp.extent(id) {
-                input.extent_one = Some(def.clone());
-            }
+        if let Some(id) = state.extent_one
+            && let Some(def) = comp.extent(id)
+        {
+            input.extent_one = Some(def.clone());
         }
-        if let Some(id) = state.extent_two {
-            if let Some(def) = self.comp.extent(id) {
-                input.extent_two = Some(def.clone());
-            }
+        if let Some(id) = state.extent_two
+            && let Some(def) = comp.extent(id)
+        {
+            input.extent_two = Some(def.clone());
         }
-        if let Some(id) = state.start_extent {
-            if let Some(def) = self.comp.extent(id) {
-                input.start_extent = Some(def.clone());
-            }
+        if let Some(id) = state.start_extent
+            && let Some(def) = comp.extent(id)
+        {
+            input.start_extent = Some(def.clone());
         }
-        if state.symmetric {
-            if let Some(id) = state.symmetric_extent {
-                if let Some(def) = self.comp.extent(id) {
-                    input.extent_one = Some(def.clone());
-                }
-            }
+        if state.symmetric
+            && let Some(id) = state.symmetric_extent
+            && let Some(def) = comp.extent(id)
+        {
+            input.extent_one = Some(def.clone());
         }
         input
     }
@@ -1751,8 +1768,8 @@ impl<'a> ExtrudeFeature<'a> {
     /// Applies a rebuilt input to the feature: stores the extent definitions in the arena
     /// and re-executes the edit (the creation checks of §5.2 apply).
     fn apply_rebuilt(
-        &self,
         comp: &mut crate::component::Component,
+        id: FeatureId,
         input: ExtrudeFeatureInput,
     ) -> Result<bool, FeatureError> {
         // Creation check 3 (§5.2): an edit with NewComponentFeatureOperation fails with 3.
@@ -1765,7 +1782,7 @@ impl<'a> ExtrudeFeature<'a> {
         let extent_one = input.extent_one.map(|def| comp.add_extent(def));
         let extent_two = input.extent_two.map(|def| comp.add_extent(def));
         let start_extent = input.start_extent.map(|def| comp.add_extent(def));
-        if let Some(state) = comp.extrude_state_mut(self.id) {
+        if let Some(state) = comp.extrude_state_mut(id) {
             state.operation = input.operation;
             state.symmetric = input.symmetric;
             state.is_full_length = input.is_full_length;
@@ -1775,27 +1792,23 @@ impl<'a> ExtrudeFeature<'a> {
             state.extent_one = extent_one;
             state.extent_two = extent_two;
             state.start_extent = start_extent;
-            state.symmetric_extent = if input.symmetric {
-                extent_one
-            } else {
-                None
-            };
+            state.symmetric_extent = if input.symmetric { extent_one } else { None };
         }
-        self.mark_recompute(comp);
+        Self::mark_recompute(comp, id);
         Ok(true)
     }
 
     /// Marks the feature for recompute (§4.1: modifying an attached extent definition
     /// recomputes the feature).
-    fn mark_recompute(&self, comp: &mut crate::component::Component) {
-        if let Some(f) = comp.feature_mut(self.id) {
+    fn mark_recompute(comp: &mut crate::component::Component, id: FeatureId) {
+        if let Some(f) = comp.feature_mut(id) {
             f.recompute_pending = true;
         }
     }
 }
 
 /// Formats a `ValueInput` as the parameter expression text (a real keeps its sign, U-EX2).
-fn value_text(value: &ValueInput) -> String {
+pub(crate) fn value_text(value: &ValueInput) -> String {
     match value {
         ValueInput::Real(v) => v.to_string(),
         ValueInput::Expression(text) => text.clone(),
@@ -1875,7 +1888,10 @@ mod tests {
         let f = comp.feature(id).unwrap();
         assert_eq!(f.name(), "Extrude1");
         assert_eq!(f.parameters().len(), 2);
-        assert_eq!(comp.param(f.parameters()[0]).unwrap().role(), "AlongDistance");
+        assert_eq!(
+            comp.param(f.parameters()[0]).unwrap().role(),
+            "AlongDistance"
+        );
         assert_eq!(comp.param(f.parameters()[0]).unwrap().expression(), "-2");
         assert_eq!(comp.param(f.parameters()[1]).unwrap().role(), "TaperAngle");
         assert_eq!(comp.param(f.parameters()[1]).unwrap().expression(), "0");
@@ -1883,7 +1899,7 @@ mod tests {
 
     #[test]
     fn input_set_one_side_extent_check_order() {
-        let (mut comp, profile) = circle_component();
+        let (comp, profile) = circle_component();
         let features = ExtrudeFeatures::new(&comp);
         let mut input = features
             .create_input(Some(profile), FeatureOperations::NewBodyFeatureOperation)
@@ -1906,18 +1922,17 @@ mod tests {
         assert!(err.message().contains("setSymmetricExtent"));
         assert!(input.extent_one().is_err());
         // 3/4. a valid call stores side one; a null taper becomes a real 0.0.
-        assert!(input
-            .set_one_side_extent(
-                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
-                ExtentDirection::Positive,
-                None,
-            )
-            .unwrap());
-        assert!(input.extent_one().is_ok());
-        assert_eq!(
-            input.taper_angle_one(),
-            Some(&ValueInput::Real(0.0))
+        assert!(
+            input
+                .set_one_side_extent(
+                    Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
+                    ExtentDirection::Positive,
+                    None,
+                )
+                .unwrap()
         );
+        assert!(input.extent_one().is_ok());
+        assert_eq!(input.taper_angle_one(), Some(&ValueInput::Real(0.0)));
         let _ = comp;
     }
 
@@ -1960,15 +1975,14 @@ mod tests {
             FeatureOperations::NewBodyFeatureOperation,
         )
         .unwrap();
-        let view = ExtrudeFeature::new(&comp, id);
-        let ok = view
-            .set_one_side_extent(
-                &mut comp,
-                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
-                ExtentDirection::Positive,
-                Some(ValueInput::Real(0.0)),
-            )
-            .unwrap();
+        let ok = ExtrudeFeature::set_one_side_extent(
+            &mut comp,
+            id,
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
+            ExtentDirection::Positive,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
         assert!(!ok);
     }
 
@@ -1987,15 +2001,14 @@ mod tests {
         .unwrap();
         // Roll back to the feature so the gate passes.
         comp.roll_to(id).unwrap();
-        let view = ExtrudeFeature::new(&comp, id);
-        let ok = view
-            .set_one_side_extent(
-                &mut comp,
-                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
-                ExtentDirection::Symmetric,
-                Some(ValueInput::Real(0.0)),
-            )
-            .unwrap();
+        let ok = ExtrudeFeature::set_one_side_extent(
+            &mut comp,
+            id,
+            Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
+            ExtentDirection::Symmetric,
+            Some(ValueInput::Real(0.0)),
+        )
+        .unwrap();
         assert!(!ok);
         // The model is unchanged: still a one-sided 2 cm extrude.
         let state = comp.extrude_state(id).unwrap();
@@ -2014,18 +2027,24 @@ mod tests {
         )
         .unwrap();
         comp.roll_to(id).unwrap();
-        let view = ExtrudeFeature::new(&comp, id);
         // null extent: code 3.
         assert_eq!(
-            view.set_one_side_extent(&mut comp, None, ExtentDirection::Positive, Some(ValueInput::Real(0.0)))
-                .unwrap_err()
-                .code(),
+            ExtrudeFeature::set_one_side_extent(
+                &mut comp,
+                id,
+                None,
+                ExtentDirection::Positive,
+                Some(ValueInput::Real(0.0))
+            )
+            .unwrap_err()
+            .code(),
             FeatureErrorCode::BadApiCallError
         );
         // null taper: code 3 (on the feature a null taper is an error, §5.4).
         assert_eq!(
-            view.set_one_side_extent(
+            ExtrudeFeature::set_one_side_extent(
                 &mut comp,
+                id,
                 Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
                 ExtentDirection::Positive,
                 None
@@ -2035,14 +2054,16 @@ mod tests {
             FeatureErrorCode::BadApiCallError
         );
         // A valid call with an explicit zero taper succeeds after the roll-back.
-        assert!(view
-            .set_one_side_extent(
+        assert!(
+            ExtrudeFeature::set_one_side_extent(
                 &mut comp,
+                id,
                 Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
                 ExtentDirection::Positive,
                 Some(ValueInput::Real(0.0))
             )
-            .unwrap());
+            .unwrap()
+        );
     }
 
     #[test]
@@ -2058,14 +2079,13 @@ mod tests {
         )
         .unwrap();
         // Marker at the end: the gate would fail; the null checks come first.
-        let view = ExtrudeFeature::new(&comp, id);
-        let err = view
-            .set_two_sides_extent(&mut comp, None, None, None, None)
+        let err = ExtrudeFeature::set_two_sides_extent(&mut comp, id, None, None, None, None)
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(
-            view.set_two_sides_extent(
+            ExtrudeFeature::set_two_sides_extent(
                 &mut comp,
+                id,
                 Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
                 None,
                 None,
@@ -2102,7 +2122,14 @@ mod tests {
         assert_eq!(features.item(0).unwrap().id(), a);
         assert_eq!(features.item(1).unwrap().id(), b);
         // itemByName: exact case-sensitive, first match in creation order.
-        assert_eq!(features.item_by_name(Some("Extrude1")).unwrap().unwrap().id(), a);
+        assert_eq!(
+            features
+                .item_by_name(Some("Extrude1"))
+                .unwrap()
+                .unwrap()
+                .id(),
+            a
+        );
         assert!(features.item_by_name(Some("Nope")).unwrap().is_none());
         assert!(features.item_by_name(Some("")).unwrap().is_none());
         // Out of range: code 3.
@@ -2120,9 +2147,7 @@ mod tests {
             .unwrap();
         input
             .set_one_side_extent(
-                Some(
-                    ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap(),
-                ),
+                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap()),
                 ExtentDirection::Positive,
                 Some(ValueInput::Real(0.0)),
             )
@@ -2138,8 +2163,14 @@ mod tests {
         let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
         let f = comp.feature(id).unwrap();
         assert_eq!(f.parameters().len(), 3);
-        assert_eq!(comp.param(f.parameters()[0]).unwrap().role(), "Side1WallThickness");
-        assert_eq!(comp.param(f.parameters()[1]).unwrap().role(), "AlongDistance");
+        assert_eq!(
+            comp.param(f.parameters()[0]).unwrap().role(),
+            "Side1WallThickness"
+        );
+        assert_eq!(
+            comp.param(f.parameters()[1]).unwrap().role(),
+            "AlongDistance"
+        );
         assert_eq!(comp.param(f.parameters()[2]).unwrap().role(), "TaperAngle");
         let computed = comp.compute_extrude(id).unwrap();
         assert!((computed.volume - 1.08 * std::f64::consts::PI).abs() < 1e-9);
@@ -2157,9 +2188,7 @@ mod tests {
             .unwrap();
         input
             .set_one_side_extent(
-                Some(
-                    ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap(),
-                ),
+                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap()),
                 ExtentDirection::Positive,
                 Some(ValueInput::Real(0.0)),
             )
@@ -2194,25 +2223,29 @@ mod tests {
                 .unwrap();
             input
                 .set_one_side_extent(
-                    Some(
-                        ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap(),
-                    ),
+                    Some(ExtentDefinition::create_distance(Some(ValueInput::Real(3.0))).unwrap()),
                     ExtentDirection::Positive,
                     Some(ValueInput::Real(0.0)),
                 )
                 .unwrap();
             // setThinExtrude itself passes for every thickness.
-            assert!(input
-                .set_thin_extrude(
-                    ThinExtrudeWallLocation::Side1,
-                    Some(ValueInput::Real(thickness)),
-                    ThinExtrudeWallLocation::Side1,
-                    None,
-                )
-                .unwrap());
+            assert!(
+                input
+                    .set_thin_extrude(
+                        ThinExtrudeWallLocation::Side1,
+                        Some(ValueInput::Real(thickness)),
+                        ThinExtrudeWallLocation::Side1,
+                        None,
+                    )
+                    .unwrap()
+            );
             let err = ExtrudeFeatures::add(&mut comp, &input).unwrap_err();
             assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-            assert!(err.message().contains(health), "{health} in {}", err.message());
+            assert!(
+                err.message().contains(health),
+                "{health} in {}",
+                err.message()
+            );
         }
     }
 
@@ -2241,12 +2274,19 @@ mod tests {
         // D: a distance of 2 produced a SymmetricExtentDefinition spanning z=−2 to +2
         // (isFullLength=false: the distance is the half length).
         input
-            .set_symmetric_extent(Some(ValueInput::Real(2.0)), false, Some(ValueInput::Real(0.0)))
+            .set_symmetric_extent(
+                Some(ValueInput::Real(2.0)),
+                false,
+                Some(ValueInput::Real(0.0)),
+            )
             .unwrap();
-        assert!(input.has_two_extents() == false);
+        assert!(!input.has_two_extents());
         let id = ExtrudeFeatures::add(&mut comp, &input).unwrap();
         let view = ExtrudeFeature::new(&comp, id);
-        assert_eq!(view.extent_type(), FeatureExtentTypes::SymmetricFeatureExtentType);
+        assert_eq!(
+            view.extent_type(),
+            FeatureExtentTypes::SymmetricFeatureExtentType
+        );
         assert!(view.symmetric_extent().is_some());
         let computed = comp.compute_extrude(id).unwrap();
         // Spanning z=−2 to +2 (total height 4) over the unit circle:
@@ -2264,9 +2304,7 @@ mod tests {
         input.set_is_solid(false);
         input
             .set_one_side_extent(
-                Some(
-                    ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap(),
-                ),
+                Some(ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap()),
                 ExtentDirection::Positive,
                 Some(ValueInput::Real(0.0)),
             )
@@ -2291,16 +2329,16 @@ mod tests {
             FeatureOperations::NewBodyFeatureOperation,
         )
         .unwrap();
-        let view = ExtrudeFeature::new(&comp, id);
         assert_eq!(
-            view.set_is_thin_extrude(&mut comp, true)
+            ExtrudeFeature::set_is_thin_extrude(&mut comp, id, true)
                 .unwrap_err()
                 .code(),
             FeatureErrorCode::BadApiCallError
         );
         assert_eq!(
-            view.set_thin_extrude(
+            ExtrudeFeature::set_thin_extrude(
                 &mut comp,
+                id,
                 ThinExtrudeWallLocation::Side1,
                 Some(ValueInput::Real(0.2)),
                 ThinExtrudeWallLocation::Side1,

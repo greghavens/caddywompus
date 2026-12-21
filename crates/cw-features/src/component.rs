@@ -612,6 +612,12 @@ impl Component {
         self.params.get(id)
     }
 
+    /// Mutably borrows the parameter with this id, when it is live (the creation path
+    /// writes the settled expression into the freshly allocated role parameters).
+    pub fn param_mut(&mut self, id: ParamId) -> Option<&mut crate::parameter::ModelParameter> {
+        self.params.get_mut(id)
+    }
+
     /// Allocates a parameter in this component's registry (on-demand roles: thin-wall
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {

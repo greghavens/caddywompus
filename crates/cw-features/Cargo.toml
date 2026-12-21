@@ -6,9 +6,12 @@ edition = "2024"
 [dependencies]
 cw-units = { path = "../cw-units" }
 cw-expr = { path = "../cw-expr" }
-# cw-math re-added by the chain step that first uses it.
-# cw-topology / cw-sketch / cw-solver / cw-geom are re-added by the chain step that first
-# uses them (unused_dependencies is warn-level; keep the manifest warning-free between steps).
+cw-math = { path = "../cw-math" }
+cw-geom = { path = "../cw-geom" }
+cw-topology = { path = "../cw-topology" }
+
+[dev-dependencies]
+cw-math = { path = "../cw-math" }
 
 [lints]
 workspace = true

@@ -110,3 +110,54 @@ value selects which side. A fresh definition has the side flag false. The crate 
 natural reading of a flag named `side_one`: true → `Side1Offset`, false → `Side2Offset`.
 **Needs:** oracle read of the attached offset parameter per side-flag value.
 **Pin:** `to_entity_side_flag_mapping`.
+
+### CF-15 — through-all body search and its message
+§5.2 check 5 ("All") runs the farthest-body search (`calcFarthestBodyForAllExtent`); the
+search internals and the exact failure message are not captured. This layer has no body
+arena, so no through-all side can find a body: `add` models the failure as code 3 with the
+message "no body found to extrude through", and only when no other side carries a
+non-through-all extent.
+**Needs:** oracle run of a through-all extrude against a real body set, and capture of the
+no-body message.
+**Pin:** `through_all_without_other_side_fails_code_3`.
+
+### CF-16 — thin-wall face grouping and wall-location placement
+The thin-wall fixtures settle the volume and radii for Side1 on a circle and a square
+(U-EX5). The compute layer applies the thickness inward regardless of
+`thinExtrudeWallLocationOne/Two`; the face grouping per wall location and the Side2/Center
+placement are not settled.
+**Needs:** oracle volume/radii read per wall location.
+**Pin:** `thin_wall_location_does_not_change_geometry`.
+
+### CF-17 — two-sided and to-entity compute capture
+The compute layer settles only Distance and Symmetric spans (plus the profile-plane
+start). Two-sided extents fail with code 2 ("two-sided extents are not settled by the
+compute layer"); ToEntity, ThroughAll and All extent kinds are not evaluated at all. The
+creation itself succeeds (the checks of §5.2 pass); the capture is the open part.
+**Needs:** oracle volume read for a two-sided and a to-entity extrude.
+**Pin:** `two_sided_compute_not_settled`.
+
+### CF-18 — exact ASM_* health message shape
+U-EX5 settles that thicknesses 0 and −0.2 report `ASM_API_FAILED` and 3 reports
+`ASM_LOP_OFF_BAD_OFFSET` (all code 3). The exact full message (prefix, punctuation, the
+carried values) is not captured; the crate models the message as the bare health key
+(`RequestFailed` passes the text through verbatim).
+**Needs:** capture of `getLastError().message()` per thin-thickness failure.
+**Pin:** `asm_health_message_is_the_bare_key`.
+
+### CF-19 — coil parameter roles beyond the fixtures
+`CoilFeatureInput` has no API factory (21.2/U-CO1) and the coil parameter roles are
+per-coil-type (Revolutions/Height, Revolutions/Pitch, Height/Pitch, Spiral), which the
+class-level `initial_parameter_roles` does not model: a `Coil` feature carries no class-level
+roles, and a `Box`/`Cylinder` feature carries the §21.1 roles with the `"0"` placeholder
+expression (CF-12). The per-type coil role allocation is not settled.
+**Needs:** oracle read of a real coil feature's parameters per type.
+**Pin:** `coil_class_has_no_initial_parameter_roles`.
+
+### CF-20 — target base-feature edit state
+§5.2 check 1 requires the target to be a base feature **in edit state**; this layer has no
+`startEdit`/`finishEdit` model (the base-feature workstream tracks it). `add_extrude`
+models the check minimally: a live `FeatureClass::BaseFeature` target is accepted; any
+other (or dead) target fails with code 3.
+**Needs:** oracle run of an edit-targeted extrude with and without an active edit session.
+**Pin:** `target_base_feature_edit_state_unmodelled`.

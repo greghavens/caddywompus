@@ -22,10 +22,14 @@
 pub mod assembly;
 pub mod collections;
 pub mod component;
+pub mod compute;
 pub mod error;
 pub mod extent;
+pub mod extrude;
+pub mod extrude_add;
 pub mod feature;
 pub mod parameter;
+pub mod primitives;
 pub mod rollback;
 
 pub use assembly::{OccurrenceId, ProxyResult};
@@ -38,4 +42,8 @@ pub use extent::{
 };
 pub use feature::{Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList, unique_name};
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
+pub use primitives::{
+    BoxFeature, BoxFeatures, CoilFeature, CoilFeatureInput, CoilFeatureSectionPositions,
+    CoilFeatureSectionTypes, CoilFeatureTypes, CylinderFeature, CylinderFeatures,
+};
 pub use rollback::RollBackState;

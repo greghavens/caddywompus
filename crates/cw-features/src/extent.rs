@@ -1027,10 +1027,10 @@ impl ExtentDefinition {
                 identity: i,
                 ..
             } => {
-                if let Some(id) = identity {
-                    if *entity != Some(id.class()) {
-                        return Err(FeatureError::InvalidArgument("identity"));
-                    }
+                if let Some(id) = identity
+                    && *entity != Some(id.class())
+                {
+                    return Err(FeatureError::InvalidArgument("identity"));
                 }
                 *i = identity;
                 Ok(())

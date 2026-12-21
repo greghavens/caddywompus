@@ -58,26 +58,28 @@ pub(crate) fn compute_extrude(
     comp: &Component,
     state: &ExtrudeState,
 ) -> Result<Computed, FeatureError> {
-    let profile = state
-        .profile
-        .and_then(|pid| comp.profile(pid))
-        .ok_or(FeatureError::InternalValidation(
-            "extrude state without a live profile",
-        ))?;
+    let profile =
+        state
+            .profile
+            .and_then(|pid| comp.profile(pid))
+            .ok_or(FeatureError::InternalValidation(
+                "extrude state without a live profile",
+            ))?;
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
     let (start_offset, end_offset) = settled_span(comp, state, &context)?;
     let height = (end_offset - start_offset).abs();
 
     // The thin wall thickness (a parameter, evaluated in the internal unit).
     let thickness = if state.thin.is_thin {
-        let pid = state.thin.thickness_one.ok_or(FeatureError::InternalValidation(
-            "thin extrude without a side-one thickness parameter",
-        ))?;
-        let param = comp
-            .param(pid)
+        let pid = state
+            .thin
+            .thickness_one
             .ok_or(FeatureError::InternalValidation(
-                "thin extrude thickness parameter is not live",
+                "thin extrude without a side-one thickness parameter",
             ))?;
+        let param = comp.param(pid).ok_or(FeatureError::InternalValidation(
+            "thin extrude thickness parameter is not live",
+        ))?;
         Some(param.value(&context)?)
     } else {
         None
@@ -141,8 +143,14 @@ pub(crate) fn compute_extrude(
                     })
                 }
                 None => {
-                    let (topology, start_faces, end_faces, side_faces) =
+                    let (topology, mut start_faces, mut end_faces, side_faces) =
                         build_prism(profile, start_offset, end_offset)?;
+                    // §5.3 `startFaces`: for a symmetric extrude the caps on the
+                    // positive-normal side (the prism's end cap); `endFaces` the
+                    // opposite one.
+                    if start_offset < 0.0 && end_offset > 0.0 {
+                        std::mem::swap(&mut start_faces, &mut end_faces);
+                    }
                     Ok(Computed {
                         volume: area * height,
                         radii: Vec::new(),
@@ -154,9 +162,7 @@ pub(crate) fn compute_extrude(
                 }
             }
         }
-        ProfileShape::Unresolved => Err(FeatureError::InternalValidation(
-            "unresolved profile",
-        )),
+        ProfileShape::Unresolved => Err(FeatureError::InternalValidation("unresolved profile")),
     }
 }
 
@@ -182,17 +188,16 @@ fn settled_span(
 
     if state.symmetric {
         // Symmetric: −d..+d (or the full length split in half).
-        let eid = state
-            .symmetric_extent
-            .or(state.extent_one)
-            .ok_or(FeatureError::InternalValidation(
-                "symmetric extrude without a symmetric extent",
-            ))?;
-        let def = comp
-            .extent(eid)
-            .ok_or(FeatureError::InternalValidation(
-                "symmetric extent definition is not live",
-            ))?;
+        let eid =
+            state
+                .symmetric_extent
+                .or(state.extent_one)
+                .ok_or(FeatureError::InternalValidation(
+                    "symmetric extrude without a symmetric extent",
+                ))?;
+        let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
+            "symmetric extent definition is not live",
+        ))?;
         match def.kind() {
             ExtentKindData::Symmetric {
                 is_full_length,
@@ -202,12 +207,10 @@ fn settled_span(
                 let half = if *is_full_length { d / 2.0 } else { d };
                 Ok((-half, half))
             }
-            // The retired symmetric distance (`setDistanceExtent(true, d)`): the
-            // distance is the half length (§5.2 ordering rules).
-            ExtentKindData::Distance {
-                symmetric: true,
-                distance,
-            } => {
+            // The retired symmetric distance (`setDistanceExtent(true, d)`): it stores a
+            // plain distance extent with the symmetric flag on the state; the distance is
+            // the half length (§5.2 ordering rules).
+            ExtentKindData::Distance { distance, .. } => {
                 let d = eval_value_input(distance, context)?;
                 Ok((-d, d))
             }
@@ -225,11 +228,9 @@ fn settled_span(
         let eid = state.extent_one.ok_or(FeatureError::InternalValidation(
             "extrude without an extent",
         ))?;
-        let def = comp
-            .extent(eid)
-            .ok_or(FeatureError::InternalValidation(
-                "extent definition is not live",
-            ))?;
+        let def = comp.extent(eid).ok_or(FeatureError::InternalValidation(
+            "extent definition is not live",
+        ))?;
         match def.kind() {
             ExtentKindData::Distance {
                 symmetric: false,
@@ -252,14 +253,16 @@ fn settled_span(
 
 /// Evaluates an extent `ValueInput` in the internal unit (a real is already in it; an
 /// expression is evaluated with no variables, §1.7).
-fn eval_value_input(
+pub(crate) fn eval_value_input(
     value: &Option<ValueInput>,
     context: &UnitContext,
 ) -> Result<f64, FeatureError> {
     match value {
         Some(ValueInput::Real(v)) => Ok(*v),
-        Some(ValueInput::Expression(text)) => evaluate_expression(text, "cm", context, &NoVariables)
-            .map_err(|e| FeatureError::Expression(e.to_string())),
+        Some(ValueInput::Expression(text)) => {
+            evaluate_expression(text, "cm", context, &NoVariables)
+                .map_err(|e| FeatureError::Expression(e.to_string()))
+        }
         None => Err(FeatureError::InternalValidation(
             "extent without a distance value",
         )),
@@ -369,11 +372,13 @@ pub(crate) fn inward_offset(
     // Lift back to 3-space.
     let inner: Vec<Point3> = poly
         .iter()
-        .map(|(x, y)| Point3::new(
-            o.x + x * u.x + y * v.x,
-            o.y + x * u.y + y * v.y,
-            o.z + x * u.z + y * v.z,
-        ))
+        .map(|(x, y)| {
+            Point3::new(
+                o.x + x * u.x + y * v.x,
+                o.y + x * u.y + y * v.y,
+                o.z + x * u.z + y * v.z,
+            )
+        })
         .collect();
     Some(inner)
 }
@@ -446,17 +451,21 @@ pub(crate) fn thin_thickness_health(
 /// The caps share their edges with the side walls with opposite co-edge directions; the
 /// side wall of edge `i` loops `[s_i fwd, t_i fwd, s_{i+1} back, b_i back]`, which
 /// chains vertex-to-vertex.
+/// The `build_prism` output: the built topology and the start-cap, end-cap and side-wall
+/// face groupings.
+type PrismBuild = (Topology, Vec<FaceId>, Vec<FaceId>, Vec<FaceId>);
+
 fn build_prism(
     profile: &ProfileGeometry,
     start_offset: f64,
     end_offset: f64,
-) -> Result<(Topology, Vec<FaceId>, Vec<FaceId>, Vec<FaceId>), FeatureError> {
+) -> Result<PrismBuild, FeatureError> {
     let points = match &profile.shape {
         ProfileShape::Polygon { points, .. } => points,
         _ => {
             return Err(FeatureError::InternalValidation(
                 "prism build requested for a non-polygon profile",
-            ))
+            ));
         }
     };
     let n = profile.normal.normalized();
@@ -471,12 +480,10 @@ fn build_prism(
         .add_shell(lump, true)
         .map_err(|_| FeatureError::InternalValidation("prism: the lump has no shell slot"))?;
 
-    // The rings: the profile points at the start, shifted along the normal at the end.
-    let start_pts: Vec<Point3> = points.clone();
-    let end_pts: Vec<Point3> = points
-        .iter()
-        .map(|p| *p + n * end_offset)
-        .collect();
+    // The rings: the profile points at the start offset, shifted along the normal to
+    // the end offset (a symmetric extrude spans −half..+half about the profile plane).
+    let start_pts: Vec<Point3> = points.iter().map(|p| *p + n * start_offset).collect();
+    let end_pts: Vec<Point3> = points.iter().map(|p| *p + n * end_offset).collect();
     let sv: Vec<VertexId> = start_pts.iter().map(|p| topo.add_vertex(*p)).collect();
     let ev: Vec<VertexId> = end_pts.iter().map(|p| topo.add_vertex(*p)).collect();
 
@@ -504,10 +511,7 @@ fn build_prism(
 
     // The start cap: the profile plane, forward co-edges in order.
     let start_face = topo
-        .add_face(
-            Surface::Plane(plane_at(start_pts[0], n)?),
-            shell,
-        )
+        .add_face(Surface::Plane(plane_at(start_pts[0], n)?), shell)
         .map_err(|_| FeatureError::InternalValidation("prism: start face failed"))?;
     let start_loop = topo
         .add_loop(start_face)
