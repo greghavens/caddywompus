@@ -1,0 +1,258 @@
+//! Property tests: writing then reading gives back the same tokens and records, and any byte
+//! string that tokenizes re-encodes to itself.
+
+use cw_sab::{
+    Endian, Format, Header, Item, Magic, Marker, SabFile, Section, Str, StrForm, Token, Tokenizer,
+    Writer,
+};
+use proptest::prelude::*;
+
+/// An owned description of a token, turned into a borrowing [`Token`] by [`Raw::token`].
+#[derive(Debug, Clone)]
+struct Raw {
+    kind: u8,
+    int: i64,
+    bits: [u64; 3],
+    bytes: Vec<u8>,
+    form: StrForm,
+}
+
+impl Raw {
+    fn token(&self) -> Token<'_> {
+        let d = |i: usize| f64::from_bits(self.bits[i]);
+        match self.kind {
+            0 => Token::Int(self.int),
+            1 => Token::Float(f32::from_bits(self.bits[0] as u32)),
+            2 => Token::Double(d(0)),
+            3 => Token::Str(Str {
+                form: self.form,
+                bytes: &self.bytes,
+            }),
+            4 => Token::Bool(self.int & 1 == 1),
+            5 => Token::Pointer(self.int),
+            6 => Token::Ident(&self.bytes),
+            7 => Token::SubIdent(&self.bytes),
+            8 => Token::SubtypeOpen,
+            9 => Token::SubtypeClose,
+            10 => Token::Position([d(0), d(1), d(2)]),
+            11 => Token::Vector([d(0), d(1), d(2)]),
+            12 => Token::Enum(self.int),
+            _ => Token::EndRecord,
+        }
+    }
+}
+
+fn format() -> impl Strategy<Value = Format> {
+    (prop::bool::ANY, prop::bool::ANY).prop_map(|(wide, big)| {
+        let endian = if big { Endian::Big } else { Endian::Little };
+        Format::new(if wide { 8 } else { 4 }, endian).unwrap()
+    })
+}
+
+/// Tokens valid in a stream of `format`; `kinds` limits the token kinds (13 = end of record).
+fn raw(format: Format, kinds: std::ops::Range<u8>) -> impl Strategy<Value = Raw> {
+    let int = if format.width() == 8 {
+        any::<i64>().boxed()
+    } else {
+        any::<i32>().prop_map(i64::from).boxed()
+    };
+    let form = prop_oneof![
+        Just(StrForm::Short),
+        Just(StrForm::Medium),
+        Just(StrForm::Long)
+    ];
+    (
+        kinds,
+        int,
+        any::<[u64; 3]>(),
+        prop::collection::vec(any::<u8>(), 0..40),
+        form,
+    )
+        .prop_map(|(kind, int, bits, bytes, form)| Raw {
+            kind,
+            int,
+            bits,
+            bytes,
+            form,
+        })
+}
+
+fn format_and_tokens() -> impl Strategy<Value = (Format, Vec<Raw>)> {
+    format().prop_flat_map(|f| (Just(f), prop::collection::vec(raw(f, 0..14), 0..64)))
+}
+
+/// A record: name parts (lower-case, so never a marker name) and field tokens.
+#[derive(Debug, Clone)]
+struct RawRecord {
+    name: Vec<Vec<u8>>,
+    fields: Vec<Raw>,
+}
+
+fn record(f: Format) -> impl Strategy<Value = RawRecord> {
+    let part = prop::collection::vec(b'a'..=b'z', 1..12);
+    (
+        prop::collection::vec(part, 1..4),
+        // Field tokens: everything but the end-of-record token.
+        prop::collection::vec(raw(f, 0..13), 0..12),
+    )
+        .prop_map(|(name, fields)| RawRecord { name, fields })
+}
+
+/// A stream: format, entity records, and optionally history records followed by more entity
+/// records.
+type RawStream = (
+    Format,
+    Vec<RawRecord>,
+    Option<(Vec<RawRecord>, Vec<RawRecord>)>,
+);
+
+fn stream() -> impl Strategy<Value = RawStream> {
+    format().prop_flat_map(|f| {
+        let records = move || prop::collection::vec(record(f), 0..8);
+        (Just(f), records(), prop::option::of((records(), records())))
+    })
+}
+
+fn write_records(w: &mut Writer, records: &[RawRecord]) {
+    for r in records {
+        w.record(
+            r.name.iter().map(Vec::as_slice),
+            r.fields.iter().map(Raw::token),
+        )
+        .unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn tokens_round_trip((format, raws) in format_and_tokens()) {
+        let mut w = Writer::new(format);
+        let tokens: Vec<_> = raws.iter().map(Raw::token).collect();
+        w.tokens(tokens.iter().copied()).unwrap();
+        let bytes = w.into_inner();
+        prop_assert_eq!(
+            bytes.len(),
+            tokens.iter().map(|t| t.encoded_len(format.width())).sum::<usize>()
+        );
+        let mut t = Tokenizer::new(&bytes, format);
+        for expected in &tokens {
+            let got = t.next_token().unwrap().unwrap();
+            prop_assert!(got.bit_eq(expected), "{:?} != {:?}", got, expected);
+        }
+        prop_assert!(t.is_empty());
+        let mut again = Writer::new(format);
+        for token in Tokenizer::new(&bytes, format) {
+            again.token(&token.unwrap()).unwrap();
+        }
+        prop_assert_eq!(again.into_inner(), bytes);
+    }
+
+    #[test]
+    fn streams_round_trip((format, entities, history) in stream(), units in any::<u64>()) {
+        let header = Header {
+            magic: Magic::for_format(format),
+            units: f64::from_bits(units),
+            ..Header::fusion("ASM 227.3.1.65535 NT", "", 1, history.is_some())
+        };
+        let mut w = Writer::for_header(&header).unwrap();
+        write_records(&mut w, &entities);
+        let mut expected_history = 0;
+        let mut expected_entities = entities.len();
+        if let Some((hist, after)) = &history {
+            w.marker(Marker::BeginHistory, header.magic).unwrap();
+            write_records(&mut w, hist);
+            w.marker(Marker::EndHistory, header.magic).unwrap();
+            write_records(&mut w, after);
+            expected_history = hist.len();
+            expected_entities += after.len();
+        }
+        w.end_marker(header.magic).unwrap();
+        let bytes = w.into_inner();
+
+        let file = SabFile::parse(&bytes).unwrap();
+        prop_assert!(file.header().bit_eq(&header));
+        prop_assert_eq!(file.has_history_section(), history.is_some());
+        prop_assert_eq!(file.entity_record_count(), expected_entities);
+        prop_assert_eq!(file.history_record_count(), expected_history);
+        prop_assert_eq!(file.to_vec().unwrap(), bytes.clone());
+
+        let mut all: Vec<(&RawRecord, Section)> =
+            entities.iter().map(|r| (r, Section::Entities)).collect();
+        if let Some((hist, after)) = &history {
+            all.extend(hist.iter().map(|r| (r, Section::History)));
+            all.extend(after.iter().map(|r| (r, Section::Entities)));
+        }
+        let records: Vec<_> = file.records().collect();
+        prop_assert_eq!(records.len(), all.len());
+        let mut next = [0usize; 2];
+        for (got, (want, section)) in records.iter().zip(&all) {
+            prop_assert_eq!(got.section, *section);
+            let space = usize::from(*section == Section::History);
+            prop_assert_eq!(got.index, next[space]);
+            next[space] += 1;
+            let parts: Vec<_> = got.type_name().parts().collect();
+            let want_parts: Vec<_> = want.name.iter().map(Vec::as_slice).collect();
+            prop_assert_eq!(parts, want_parts);
+            let joined = want
+                .name
+                .iter()
+                .map(|p| String::from_utf8(p.clone()).unwrap())
+                .collect::<Vec<_>>()
+                .join("-");
+            prop_assert!(got.type_name().is(&joined));
+            prop_assert_eq!(got.type_name().to_string(), joined);
+            let fields: Vec<_> = got.fields().map(Result::unwrap).collect();
+            prop_assert_eq!(fields.len(), want.fields.len());
+            for (a, b) in fields.iter().zip(&want.fields) {
+                prop_assert!(a.bit_eq(&b.token()));
+            }
+        }
+
+        let mut copy = Writer::for_header(file.header()).unwrap();
+        for item in file.items() {
+            let item = item.unwrap();
+            if let Item::Record(r) = item {
+                prop_assert_eq!(&bytes[r.offset..][..r.bytes().len()], r.bytes());
+            }
+            copy.item(&item, header.magic).unwrap();
+        }
+        prop_assert_eq!(copy.into_inner(), bytes);
+    }
+
+    #[test]
+    fn any_tokenizable_bytes_reencode_to_themselves(
+        format in format(),
+        bytes in prop::collection::vec(any::<u8>(), 0..256),
+    ) {
+        let mut tokens = Vec::new();
+        let mut t = Tokenizer::new(&bytes, format);
+        let ok = loop {
+            match t.next_token() {
+                Ok(Some(token)) => tokens.push(token),
+                Ok(None) => break true,
+                Err(_) => break false,
+            }
+        };
+        let mut w = Writer::new(format);
+        w.tokens(tokens).unwrap();
+        if ok {
+            prop_assert_eq!(w.as_bytes(), &bytes[..]);
+        } else {
+            prop_assert_eq!(w.as_bytes(), &bytes[..t.offset()]);
+        }
+    }
+
+    #[test]
+    fn arbitrary_streams_never_panic(
+        prefix in prop::sample::select(vec![&b"ASM BinaryFile4"[..], b"ASM BinaryFile9"]),
+        rest in prop::collection::vec(any::<u8>(), 0..512),
+    ) {
+        let mut data = prefix.to_vec();
+        data.extend_from_slice(&rest);
+        if let Ok(file) = SabFile::parse(&data) {
+            prop_assert_eq!(file.to_vec().unwrap(), data);
+        }
+    }
+}
