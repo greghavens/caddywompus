@@ -30,7 +30,7 @@ pub const fn type_for_tag(tag: u32) -> Option<u32> {
 pub const APPLICATION_MODULES: [&str; 3] = ["Fusion", "MSketch", "Animation"];
 
 /// Core modules: the modules whose base data an application object embeds.
-pub const CORE_MODULES: [&str; 7] = [
+pub const CORE_MODULES: [&str; 8] = [
     "CommonData",
     "Geometry",
     "Dimension",
@@ -38,6 +38,7 @@ pub const CORE_MODULES: [&str; 7] = [
     "Component",
     "Body",
     "Scene",
+    "DataModel",
 ];
 
 /// Whether `module` is one of the [`APPLICATION_MODULES`].
@@ -104,7 +105,8 @@ mod tests {
             ty("root", "", ""),
             ty("common", "root", "CommonData"),
             ty("geom", "common", "Geometry"),
-            ty("app-base", "geom", "Fusion"),
+            ty("data", "geom", "DataModel"),
+            ty("app-base", "data", "Fusion"),
             ty("app", "app-base", "Fusion"),
             ty("sketch", "app", "MSketch"),
             ty("orphan", "root", "Fusion"),
@@ -114,12 +116,14 @@ mod tests {
         // Core types never carry a section.
         assert_eq!(base_section_type(&types, &h, 1), None);
         assert_eq!(base_section_type(&types, &h, 2), None);
-        // Application types carry their nearest core ancestor's section.
-        assert_eq!(base_section_type(&types, &h, 3), Some(2));
-        assert_eq!(base_section_type(&types, &h, 4), Some(2));
-        assert_eq!(base_section_type(&types, &h, 5), Some(2));
+        assert_eq!(base_section_type(&types, &h, 3), None);
+        // Application types carry their nearest core ancestor's section, including when that
+        // ancestor is in the DataModel module.
+        assert_eq!(base_section_type(&types, &h, 4), Some(3));
+        assert_eq!(base_section_type(&types, &h, 5), Some(3));
+        assert_eq!(base_section_type(&types, &h, 6), Some(3));
         // No core ancestor, or a module outside both lists: none.
-        assert_eq!(base_section_type(&types, &h, 6), None);
         assert_eq!(base_section_type(&types, &h, 7), None);
+        assert_eq!(base_section_type(&types, &h, 8), None);
     }
 }
