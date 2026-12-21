@@ -16,5 +16,7 @@ pub mod tol;
 pub use bridge::{SketchConstraintSolver, SolveErrorCode, SolvePhase, VCSInterface};
 pub use constraints::Constraint2D;
 pub use rigid::{RigidBody, RigidBodyState};
-pub use system::{ConHandle, ConStatus, SolveReport, VcssError, VcssSystem};
+pub use system::{
+    ConHandle, ConStatus, JournalArg, JournalRecord, SolveReport, VcssError, VcssSystem,
+};
 pub use tol::VcsMathTol;

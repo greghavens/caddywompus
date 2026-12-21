@@ -73,6 +73,54 @@ pub enum ConStatus {
     Ignored,
 }
 
+/// One journaled API call: the call name plus its COMPLETE argument list and the object
+/// identities it acted on. P-F8: the old string records dropped operands and targets (two
+/// different constraint creations produced identical records), omitted arguments entirely
+/// (drag, one-body solve) and whole calls (activation changes). The record shape is the
+/// crate convention for what VCS replay reads; the wire format and binary serialization
+/// stay open (U-SOL-3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JournalRecord {
+    /// The call name (crate method name for mutations, VCS export name for solve entries).
+    pub call: &'static str,
+    /// The complete call arguments, in call order.
+    pub args: Vec<JournalArg>,
+    /// The legacy transcript line — the ordered call-log projection of the record. The
+    /// transcript format is internal to VCS (U-SOL-3); the typed fields are the crate's
+    /// replay model, the rendered line keeps the string view working unchanged.
+    rendered: String,
+}
+
+impl std::fmt::Display for JournalRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.rendered)
+    }
+}
+
+/// The legacy transcript line, so string consumers (`.starts_with`, `.contains`) keep
+/// working against typed records.
+impl std::ops::Deref for JournalRecord {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.rendered
+    }
+}
+
+/// One argument of a journaled call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JournalArg {
+    /// A constraint handle id.
+    Handle(usize),
+    /// A body index.
+    Body(usize),
+    /// A numeric argument (target value, explode factor, disturbance tolerance).
+    Number(f64),
+    /// A flag argument (signed, restore, activation).
+    Flag(bool),
+    /// A text argument (the constraint variant name).
+    Text(&'static str),
+}
+
 /// Result of one solve pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolveReport {
@@ -113,7 +161,8 @@ pub struct VcssSystem {
     ext_profile_rigid: bool,
     transcripting: bool,
     transcript_mgr: Option<String>,
-    transcript: Vec<String>,
+    /// P-F8: typed records with complete call arguments and object identities.
+    transcript: Vec<JournalRecord>,
     version: String,
     auto_constraining: bool,
     interrupt_tester: bool,
@@ -259,8 +308,12 @@ impl VcssSystem {
                 }
             }
         }
-        // F8: mutations are journaled.
-        self.journal(format!("delete_rbody(body={body})"));
+        // F8: mutations are journaled — P-F8: typed record with the object identity.
+        self.journal(
+            "delete_rbody",
+            vec![JournalArg::Body(body)],
+            format!("delete_rbody(body={body})"),
+        );
         Ok(())
     }
 
@@ -309,9 +362,18 @@ impl VcssSystem {
             geom2: g.geom2,
         };
         let kind = c.kind_name();
-        self.constraints.push((h.clone(), c));
+        // P-F8: the record carries the handle identity AND the complete construction
+        // arguments (variant, every body operand, target value, signed flag), so two
+        // different creations no longer produce identical records.
+        let mut args = constraint_journal_args(&c);
+        args.insert(0, JournalArg::Handle(id));
         // F8: mutations are journaled — the VCS replay reads mutation records.
-        self.journal(format!("add_constraint(handle={}): {}", h.id, kind));
+        self.journal(
+            "add_constraint",
+            args,
+            format!("add_constraint(handle={id}): {kind}"),
+        );
+        self.constraints.push((h.clone(), c));
         Ok(h)
     }
 
@@ -322,8 +384,12 @@ impl VcssSystem {
         if self.constraints.len() == before {
             return Err(VcssError::InvalidHandle);
         }
-        // F8: mutations are journaled.
-        self.journal(format!("delete_constraint(handle={handle})"));
+        // F8: mutations are journaled — P-F8: typed record with the handle identity.
+        self.journal(
+            "delete_constraint",
+            vec![JournalArg::Handle(handle)],
+            format!("delete_constraint(handle={handle})"),
+        );
         Ok(())
     }
 
@@ -348,7 +414,14 @@ impl VcssSystem {
             .iter_mut()
             .find(|(h, _)| h.id == id)
             .map(|(h, _)| h.active = active)
-            .ok_or(VcssError::InvalidHandle)
+            .ok_or(VcssError::InvalidHandle)?;
+        // P-F8: activation changes were absent from the journal entirely.
+        self.journal(
+            "set_handle_active",
+            vec![JournalArg::Handle(id), JournalArg::Flag(active)],
+            format!("set_handle_active(handle={id}, active={active})"),
+        );
+        Ok(())
     }
 
     /// `changeValue`: sets a constraint's target value in place.
@@ -365,8 +438,13 @@ impl VcssSystem {
             _ => {}
         }
         h.change_value = true;
-        // F8: mutations are journaled.
-        self.journal(format!("change_value(handle={id}): value={value}"));
+        // F8: mutations are journaled — P-F8: typed record with the handle and the new
+        // value.
+        self.journal(
+            "change_value",
+            vec![JournalArg::Handle(id), JournalArg::Number(value)],
+            format!("change_value(handle={id}): value={value}"),
+        );
         Ok(())
     }
 
@@ -381,6 +459,12 @@ impl VcssSystem {
             *signed = sense;
         }
         h.change_sense = sense;
+        // P-F8: handle-state changes are journaled like activation changes.
+        self.journal(
+            "change_sense",
+            vec![JournalArg::Handle(id), JournalArg::Flag(sense)],
+            format!("change_sense(handle={id}, sense={sense})"),
+        );
         Ok(())
     }
 
@@ -393,7 +477,18 @@ impl VcssSystem {
                 h.bias1 = bias1;
                 h.bias2 = bias2;
             })
-            .ok_or(VcssError::InvalidHandle)
+            .ok_or(VcssError::InvalidHandle)?;
+        // P-F8: handle-state changes are journaled like activation changes.
+        self.journal(
+            "set_bias",
+            vec![
+                JournalArg::Handle(id),
+                JournalArg::Number(bias1),
+                JournalArg::Number(bias2),
+            ],
+            format!("set_bias(handle={id}, bias1={bias1}, bias2={bias2})"),
+        );
+        Ok(())
     }
 
     // ------------------------------------------------------------------- solve
@@ -403,7 +498,7 @@ impl VcssSystem {
     /// satisfied constraints flip to `Met`, the rest to `Conflict`. One-body and
     /// min-movement solves are partial problems and do not update statuses.
     pub fn solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.journal("solve");
+        self.journal("solve", Vec::new(), "solve".to_string());
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
@@ -419,7 +514,11 @@ impl VcssSystem {
 
     /// `solve1Body`: solves only the constraints touching `body`, freezing every other body.
     pub fn solve1body(&mut self, body: usize) -> Result<SolveReport, VcssError> {
-        self.journal("solve1Body");
+        self.journal(
+            "solve1Body",
+            vec![JournalArg::Body(body)],
+            format!("solve1Body(body={body})"),
+        );
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
         }
@@ -444,7 +543,11 @@ impl VcssSystem {
     /// body counts as changed when its current pose differs from the snapshot remembered
     /// by `cacheBodyState`; bodies without a snapshot never count as changed.
     pub fn initialize_light_solve(&mut self) {
-        self.journal("initializeLightSolve");
+        self.journal(
+            "initializeLightSolve",
+            Vec::new(),
+            "initializeLightSolve".to_string(),
+        );
         self.light_solve_armed = true;
         self.changed_since_init.clear();
         for (i, b) in self.bodies.iter().enumerate() {
@@ -462,7 +565,7 @@ impl VcssSystem {
     /// `lightSolve`: incremental solve over the changed bodies since `initializeLightSolve`.
     /// Fails with `InvalidHandle` when not armed (the bridge checks the armed state).
     pub fn light_solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.journal("lightSolve");
+        self.journal("lightSolve", Vec::new(), "lightSolve".to_string());
         if !self.light_solve_armed {
             return Err(VcssError::NullSystem);
         }
@@ -488,7 +591,7 @@ impl VcssSystem {
     /// solve's step-distribution priority (UNCERTAIN U-SOL-2: the exact per-body solve
     /// semantics are internal to VCS).
     pub fn parametric_solve(&mut self) -> Result<SolveReport, VcssError> {
-        self.journal("parametricSolve");
+        self.journal("parametricSolve", Vec::new(), "parametricSolve".to_string());
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
@@ -625,7 +728,7 @@ impl VcssSystem {
     #[allow(clippy::too_many_arguments)]
     fn min_movement_replay(
         &mut self,
-        entry: &str,
+        entry: &'static str,
         new_cons: &[usize],
         excluded_bodies: &[usize],
         check_redundancy: bool,
@@ -633,13 +736,23 @@ impl VcssSystem {
         disturbance_tolerance: f64,
         restore: bool,
     ) -> bool {
-        // F8/F9: the begin record carries all six verified inputs.
-        self.journal(format!(
+        // F8/F9: the begin record carries all six verified inputs — typed (P-F8: each
+        // handle, body, flag and number as its own argument) plus the legacy projection.
+        let mut args: Vec<JournalArg> =
+            Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
+        args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
+        args.extend(excluded_bodies.iter().map(|&b| JournalArg::Body(b)));
+        args.push(JournalArg::Flag(check_redundancy));
+        args.extend(disturbed_cons.iter().map(|&h| JournalArg::Handle(h)));
+        args.push(JournalArg::Number(disturbance_tolerance));
+        args.push(JournalArg::Flag(restore));
+        let rendered = format!(
             "{entry}(newConH={}, excludedBodies={}, checkRedundancy={check_redundancy}, disturbedConH={}, disturbTol={disturbance_tolerance}, needRestore={restore})",
             fmt_id_list(new_cons),
             fmt_id_list(excluded_bodies),
             fmt_id_list(disturbed_cons),
-        ));
+        );
+        self.journal(entry, args, rendered);
         self.solve_count += 1;
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
@@ -1033,7 +1146,21 @@ impl VcssSystem {
         target: (f64, f64, f64),
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, VcssError> {
-        self.journal("drag");
+        // P-F8: drag carries the body and the full target — HEAD journaled a bare
+        // "drag" with no arguments.
+        self.journal(
+            "drag",
+            vec![
+                JournalArg::Body(body),
+                JournalArg::Number(target.0),
+                JournalArg::Number(target.1),
+                JournalArg::Number(target.2),
+            ],
+            format!(
+                "drag(body={body}, target=({},{},{}))",
+                target.0, target.1, target.2
+            ),
+        );
         if self.bodies.get(body).is_none() {
             return Err(VcssError::InvalidHandle);
         }
@@ -1083,7 +1210,19 @@ impl VcssSystem {
         body: usize,
         target: (f64, f64, f64),
     ) -> Result<SolveReport, VcssError> {
-        self.journal("prioritizedDrag");
+        self.journal(
+            "prioritizedDrag",
+            vec![
+                JournalArg::Body(body),
+                JournalArg::Number(target.0),
+                JournalArg::Number(target.1),
+                JournalArg::Number(target.2),
+            ],
+            format!(
+                "prioritizedDrag(body={body}, target=({},{},{}))",
+                target.0, target.1, target.2
+            ),
+        );
         let mut order: Vec<usize> = (0..self.bodies.len()).collect();
         order.sort_by_key(|&i| self.bodies[i].solve_order_id);
         self.solve_order = order.clone();
@@ -1100,7 +1239,19 @@ impl VcssSystem {
         pre: impl FnOnce(&mut Self),
         post: impl FnOnce(&mut Self),
     ) -> Result<SolveReport, VcssError> {
-        self.journal("hybridDrag");
+        self.journal(
+            "hybridDrag",
+            vec![
+                JournalArg::Body(body),
+                JournalArg::Number(target.0),
+                JournalArg::Number(target.1),
+                JournalArg::Number(target.2),
+            ],
+            format!(
+                "hybridDrag(body={body}, target=({},{},{}))",
+                target.0, target.1, target.2
+            ),
+        );
         pre(self);
         let report = self.drag(body, target);
         post(self);
@@ -1111,7 +1262,13 @@ impl VcssSystem {
     /// `explode_factor × (position − centroid)`.
     pub fn explode(&mut self, factor: f64) {
         if self.bodies.is_empty() {
-            self.journal(format!("explode({factor}): no bodies"));
+            // P-F8: typed record — the factor is the call argument; the affected bodies
+            // are an outcome and stay in the legacy projection only.
+            self.journal(
+                "explode",
+                vec![JournalArg::Number(factor)],
+                format!("explode({factor}): no bodies"),
+            );
             return;
         }
         let n = self.bodies.len() as f64;
@@ -1137,12 +1294,22 @@ impl VcssSystem {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        self.journal(format!("explode({factor}): moved bodies {ids}"));
+        self.journal(
+            "explode",
+            vec![JournalArg::Number(factor)],
+            format!("explode({factor}): moved bodies {ids}"),
+        );
     }
 
     /// `setExplodeFactor`.
-    pub fn set_explode_factor(&mut self, _factor: f64) {
-        self.journal("setExplodeFactor");
+    pub fn set_explode_factor(&mut self, factor: f64) {
+        // P-F8: the factor is journaled — HEAD dropped the argument entirely, so
+        // different factors produced identical records.
+        self.journal(
+            "setExplodeFactor",
+            vec![JournalArg::Number(factor)],
+            format!("setExplodeFactor({factor})"),
+        );
     }
 
     /// `formRigidSet`: groups bodies connected through constraints (union-find over the
@@ -1193,7 +1360,7 @@ impl VcssSystem {
     /// system. This crate is 2D-only, so the operation is the identity; registered UNCERTAIN
     /// (U-SOL-3) until the 3D creators land.
     pub fn flattern(&mut self) -> bool {
-        self.journal("flattern");
+        self.journal("flattern", Vec::new(), "flattern".to_string());
         true
     }
 
@@ -1201,13 +1368,13 @@ impl VcssSystem {
     /// sketch-local frame. With an identity sketch placement (this crate has no document
     /// frame yet) both are the identity; UNCERTAIN (U-SOL-3).
     pub fn globalize_bodies(&mut self) -> bool {
-        self.journal("globalizeBodies");
+        self.journal("globalizeBodies", Vec::new(), "globalizeBodies".to_string());
         true
     }
 
     /// See `globalize_bodies`.
     pub fn localize_bodies(&mut self) -> bool {
-        self.journal("localizeBodies");
+        self.journal("localizeBodies", Vec::new(), "localizeBodies".to_string());
         true
     }
 
@@ -1744,9 +1911,10 @@ impl VcssSystem {
         self.transcript_mgr.as_deref()
     }
 
-    /// The journal collected so far.
+    /// The journal collected so far (P-F8: typed records — call name plus the complete
+    /// arguments and object identities).
     #[must_use]
-    pub fn transcript(&self) -> &[String] {
+    pub fn transcript(&self) -> &[JournalRecord] {
         &self.transcript
     }
 
@@ -1764,9 +1932,13 @@ impl VcssSystem {
         self.version = v.into();
     }
 
-    fn journal(&mut self, record: impl Into<String>) {
+    fn journal(&mut self, call: &'static str, args: Vec<JournalArg>, rendered: String) {
         if self.transcripting {
-            self.transcript.push(record.into());
+            self.transcript.push(JournalRecord {
+                call,
+                args,
+                rendered,
+            });
         }
     }
 }
@@ -1844,6 +2016,72 @@ fn fmt_id_list(ids: &[usize]) -> String {
             .collect::<Vec<_>>()
             .join(",")
     }
+}
+
+/// P-F8: the typed construction arguments of a constraint — the variant name, the body
+/// operands it evaluates against, and the variant's scalar arguments (target value,
+/// signed/internal flag). Local points are geometry detail, not object identity; the
+/// record keeps the operand bodies and the scalars that change the residual.
+fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
+    let mut args = vec![JournalArg::Text(c.kind_name())];
+    let mut push_geom = |g: crate::constraints::GeomPair| {
+        if let Some(i) = g.geom1 {
+            args.push(JournalArg::Body(i));
+        }
+        if let Some(i) = g.geom2 {
+            args.push(JournalArg::Body(i));
+        }
+    };
+    match c {
+        Constraint2D::DistPtPt {
+            geom,
+            value,
+            signed,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Flag(*signed));
+        }
+        Constraint2D::DistPtLn {
+            geom,
+            point_body,
+            line1_body,
+            line2_body,
+            value,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*point_body));
+            args.push(JournalArg::Body(*line1_body));
+            args.push(JournalArg::Body(*line2_body));
+            args.push(JournalArg::Number(*value));
+        }
+        Constraint2D::AngleVecVec { geom, value, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*value));
+        }
+        Constraint2D::EqualRadii { geom } => push_geom(*geom),
+        Constraint2D::MatePtPt { geom, .. } => push_geom(*geom),
+        Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
+        Constraint2D::Parallel { geom, .. } => push_geom(*geom),
+        Constraint2D::TangencyCirCir { geom, internal } => {
+            push_geom(*geom);
+            args.push(JournalArg::Flag(*internal));
+        }
+        Constraint2D::PointOnLine { geom, .. } => push_geom(*geom),
+        Constraint2D::SymmetryPtPtLn {
+            geom,
+            line1_body,
+            line2_body,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*line1_body));
+            args.push(JournalArg::Body(*line2_body));
+        }
+    }
+    args
 }
 
 /// Largest absolute residual, non-finite-propagating. `f64::max` returns the non-NaN
@@ -3047,6 +3285,82 @@ mod tests {
         s.activate_transcripting(false);
         s.solve().unwrap();
         assert_eq!(s.transcript().len(), 2);
+    }
+
+    /// P-F8: typed records carry the complete call arguments and object identities —
+    /// two creations with different targets no longer produce identical records, and
+    /// the calls HEAD dropped arguments from (drag, one-body solve) or never journaled
+    /// (activation) are recorded with their arguments. The legacy string projection
+    /// still renders, so string consumers keep working.
+    #[test]
+    fn journal_records_carry_complete_typed_arguments() {
+        let mut s = two_bodies();
+        s.activate_transcripting(true);
+        let mk = |value: f64| Constraint2D::DistPtPt {
+            geom: GeomPair {
+                geom1: Some(0),
+                geom2: Some(1),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        };
+        let h1 = s.add_constraint(mk(5.0)).unwrap();
+        let h2 = s.add_constraint(mk(7.0)).unwrap();
+        s.set_handle_active(h1.id, false).unwrap();
+        // The solve outcomes are not the subject here — the records are journaled
+        // before the solve runs, whatever its convergence.
+        let _ = s.drag(1, (0.5, -1.5, 0.25));
+        let _ = s.solve1body(0);
+        s.change_value(h2.id, 9.0).unwrap();
+        let t = s.transcript();
+        let rec = |name: &str| {
+            t.iter()
+                .find(|r| r.call == name)
+                .unwrap_or_else(|| panic!("no {name} record in {t:?}"))
+        };
+        // Creation records differ in their typed arguments, not just the handle id.
+        let creations: Vec<&JournalRecord> =
+            t.iter().filter(|r| r.call == "add_constraint").collect();
+        assert_eq!(creations.len(), 2);
+        assert_ne!(creations[0].args, creations[1].args);
+        assert_eq!(creations[0].args[0], JournalArg::Handle(h1.id));
+        assert_eq!(creations[0].args[1], JournalArg::Text("DistPtPt"));
+        assert!(creations[0].args.contains(&JournalArg::Body(0)));
+        assert!(creations[0].args.contains(&JournalArg::Body(1)));
+        assert!(creations[0].args.contains(&JournalArg::Number(5.0)));
+        assert!(creations[1].args.contains(&JournalArg::Number(7.0)));
+        // Activation — a call HEAD never journaled.
+        assert_eq!(
+            rec("set_handle_active").args,
+            vec![JournalArg::Handle(h1.id), JournalArg::Flag(false)]
+        );
+        // Drag — body plus the full target.
+        assert_eq!(
+            rec("drag").args,
+            vec![
+                JournalArg::Body(1),
+                JournalArg::Number(0.5),
+                JournalArg::Number(-1.5),
+                JournalArg::Number(0.25),
+            ]
+        );
+        // One-body solve — the body operand.
+        assert_eq!(rec("solve1Body").args, vec![JournalArg::Body(0)]);
+        // Value change — handle plus the new target.
+        assert_eq!(
+            rec("change_value").args,
+            vec![JournalArg::Handle(h2.id), JournalArg::Number(9.0)]
+        );
+        // The legacy projection still renders the HEAD string shapes.
+        assert!(
+            t.iter()
+                .any(|r| r.call == "change_value"
+                    && r.to_string().starts_with("change_value(handle=")),
+            "{t:?}"
+        );
     }
 
     #[test]
