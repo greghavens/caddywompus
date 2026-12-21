@@ -756,7 +756,7 @@ fn cone_section_knot_range() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn cone_section_direction() {
-    assert!(CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS);
+    const { assert!(CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS) };
     // Steep hyperbola, either normal direction: the travel chord from start to end has a
     // non-negative dot with `n_plane × N_cone`.
     let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
