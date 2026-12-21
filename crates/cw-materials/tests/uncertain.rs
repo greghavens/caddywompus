@@ -71,10 +71,11 @@ fn only_version_1_0_observed_and_low_bits_rejected() {
         &[spd::WriteSegment {
             name: "__spd_binaries__.xml",
             payload,
-            dsize: payload.len() as u64,
+            compress: true,
         }],
         &spd::WriterOptions::default(),
-    );
+    )
+    .expect("write synthetic container");
     assert_eq!(spd::parse_header(&data).unwrap().version, 0x0001_0000);
     data[4] |= 1;
     assert!(matches!(

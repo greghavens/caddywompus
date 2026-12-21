@@ -207,7 +207,7 @@ pub fn write_index_xml(segments: &[SegmentRecord]) -> Vec<u8> {
     out.extend_from_slice(b"<spdindex version=\"0 1\">\n");
     for seg in segments {
         out.extend_from_slice(b"\t<spdentry name=\"");
-        push_escaped(out, seg.name.as_bytes());
+        push_escaped(&mut out, seg.name.as_bytes());
         out.extend_from_slice(b"\">\n");
         out.extend_from_slice(
             format!("\t\t<off type=\"integer\">{}</off>\n", seg.offset).as_bytes(),
@@ -272,21 +272,41 @@ pub struct IndexEntry {
 }
 
 /// Parse the index XML (well-formed; §3.2) into `spdentry` records.
+///
+/// The document must have an `<spdindex>` root whose children are `<spdentry>` elements;
+/// entries under any other root, nested entries, and entries inside comments or processing
+/// instructions are rejected. Character references in the `name` attribute are decoded.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
     let text = std::str::from_utf8(xml).map_err(|_| SpdError::BadIndex("index is not UTF-8"))?;
+    let mut s = Scanner { s: text, pos: 0 };
+    // Prolog: an XML declaration and comments are skipped; the first real tag must be the
+    // `spdindex` root.
+    s.skip_ws_and_comments()?;
+    let (root_name, _area) = s.start_tag()?;
+    if root_name != "spdindex" {
+        return Err(SpdError::BadIndex("root element is not spdindex"));
+    }
     let mut entries = Vec::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find("<spdentry") {
-        let after = &rest[pos + "<spdentry".len()..];
-        let name = attr(after, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
-        let Some(close) = after.find('>') else {
-            return Err(SpdError::BadIndex("unterminated spdentry tag"));
+    loop {
+        s.skip_ws_and_comments()?;
+        if s.eat("</spdindex>") {
+            break;
+        }
+        let (name, area) = s.start_tag()?;
+        if name != "spdentry" {
+            return Err(SpdError::BadIndex("unexpected element inside spdindex"));
+        }
+        let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
+        let name = decode_entities(&name_attr);
+        let body_start = s.pos;
+        let Some(rel) = s.s[body_start..].find("</spdentry>") else {
+            return Err(SpdError::BadIndex("spdentry without close tag"));
         };
-        let body = &after[close + 1..];
-        let end = body
-            .find("</spdentry>")
-            .ok_or(SpdError::BadIndex("spdentry without close tag"))?;
-        let (off, csize, dsize, hash) = integer_children(&body[..end])?;
+        let body = &s.s[body_start..body_start + rel];
+        if body.contains("<spdentry") {
+            return Err(SpdError::BadIndex("nested spdentry"));
+        }
+        let (off, csize, dsize, hash) = integer_children(body)?;
         entries.push(IndexEntry {
             name,
             offset: off,
@@ -294,12 +314,134 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
             dsize,
             hash,
         });
-        rest = &after[end + "</spdentry>".len()..];
+        s.pos = body_start + rel + "</spdentry>".len();
+    }
+    s.skip_ws_and_comments()?;
+    if s.pos != s.s.len() {
+        return Err(SpdError::BadIndex("content after the spdindex close tag"));
     }
     if entries.is_empty() {
         return Err(SpdError::BadIndex("no spdentry records"));
     }
     Ok(entries)
+}
+
+/// A cursor over the index XML text.
+struct Scanner<'a> {
+    s: &'a str,
+    pos: usize,
+}
+
+impl<'a> Scanner<'a> {
+    /// Consume `tok` when it is next; reports whether it was consumed.
+    fn eat(&mut self, tok: &str) -> bool {
+        if self.s[self.pos..].starts_with(tok) {
+            self.pos += tok.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Skip whitespace, comments and processing instructions. An unterminated comment or
+    /// processing instruction is an error.
+    fn skip_ws_and_comments(&mut self) -> Result<()> {
+        loop {
+            while self.s[self.pos..].starts_with(|c: char| c.is_ascii_whitespace()) {
+                self.pos += 1;
+            }
+            if self.eat("<!--") {
+                let rest = &self.s[self.pos..];
+                match rest.find("-->") {
+                    Some(end) => self.pos += end + "-->".len(),
+                    None => return Err(SpdError::BadIndex("unterminated comment")),
+                }
+            } else if self.eat("<?") {
+                let rest = &self.s[self.pos..];
+                match rest.find("?>") {
+                    Some(end) => self.pos += end + "?>".len(),
+                    None => {
+                        return Err(SpdError::BadIndex("unterminated processing instruction"));
+                    }
+                }
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Parse a start tag; returns the element name and the attribute area (the text between
+    /// the tag name and the closing `>`). Self-closing tags are rejected.
+    fn start_tag(&mut self) -> Result<(&'a str, &'a str)> {
+        if !self.eat("<") {
+            return Err(SpdError::BadIndex("expected a start tag"));
+        }
+        let name_start = self.pos;
+        while self.s[self.pos..]
+            .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+        {
+            self.pos += 1;
+        }
+        if self.pos == name_start {
+            return Err(SpdError::BadIndex("tag without a name"));
+        }
+        let name = &self.s[name_start..self.pos];
+        let area_start = self.pos;
+        let Some(rel) = self.s[area_start..].find('>') else {
+            return Err(SpdError::BadIndex("unterminated start tag"));
+        };
+        let area = &self.s[area_start..area_start + rel];
+        if area.trim_end().ends_with('/') {
+            return Err(SpdError::BadIndex("self-closing element"));
+        }
+        self.pos = area_start + rel + 1;
+        Ok((name, area))
+    }
+}
+
+/// Decode the five predefined XML entities and numeric character references; unknown or
+/// malformed references are kept verbatim.
+fn decode_entities(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_string();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            // Unterminated reference: keep the `&` and rescan the rest.
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => out.push(c),
+            None => {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
+        }
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Extract `key="value"` (or `key='value'`) from a tag body (the text between the tag name
@@ -353,40 +495,70 @@ fn attr(tag_body: &str, key: &str) -> Option<String> {
     None
 }
 
-/// Read the `off`/`csize`/`dsize`/`hash` integer children of an entry body.
+/// Read the `off`/`csize`/`dsize`/`hash` integer children of an entry body: each must appear
+/// exactly once as a direct child with integer text.
 fn integer_children(body: &str) -> Result<(u64, u64, u64, u64)> {
-    let mut off = None;
-    let mut csize = None;
-    let mut dsize = None;
-    let mut hash = None;
-    for tag in ["off", "csize", "dsize", "hash"] {
-        let open = format!("<{tag}");
-        let Some(pos) = body.find(&open) else {
-            return Err(SpdError::BadIndex("entry missing an integer child"));
+    let mut values: [Option<u64>; 4] = [None; 4];
+    let mut rest = body;
+    while let Some(lt) = rest.find('<') {
+        // Skip comments and processing instructions.
+        if rest[lt..].starts_with("<!--") {
+            let Some(end) = rest[lt + 4..].find("-->") else {
+                return Err(SpdError::BadIndex("unterminated comment"));
+            };
+            rest = &rest[lt + 4 + end + 3..];
+            continue;
+        }
+        if rest[lt..].starts_with("<?") {
+            let Some(end) = rest[lt + 2..].find("?>") else {
+                return Err(SpdError::BadIndex("unterminated processing instruction"));
+            };
+            rest = &rest[lt + 2 + end + 2..];
+            continue;
+        }
+        let Some(gt) = rest[lt..].find('>') else {
+            return Err(SpdError::BadIndex("unterminated tag"));
         };
-        let close = body[pos..]
-            .find('>')
-            .ok_or(SpdError::BadIndex("unterminated child tag"))?;
-        let text_start = pos + close + 1;
-        let text_end = body[text_start..]
-            .find(&format!("</{tag}>"))
-            .ok_or(SpdError::BadIndex("child without close tag"))?;
-        let text = body[text_start..text_start + text_end].trim();
+        let tag_text = &rest[lt + 1..lt + gt];
+        if let Some(close_name) = tag_text.strip_prefix('/') {
+            // A close tag; the matching open tag was already consumed below, so any close
+            // tag here is unexpected.
+            let _ = close_name;
+            return Err(SpdError::BadIndex("unexpected close tag in entry body"));
+        }
+        let name = tag_text.split_whitespace().next().unwrap_or("");
+        let slot = match name {
+            "off" => 0,
+            "csize" => 1,
+            "dsize" => 2,
+            "hash" => 3,
+            _ => return Err(SpdError::BadIndex("unexpected child element")),
+        };
+        let close_tag = format!("</{name}>");
+        let Some(close_at) = rest[lt..].find(&close_tag) else {
+            return Err(SpdError::BadIndex("child without close tag"));
+        };
+        let text = rest[lt + gt + 1..lt + close_at].trim();
         let value: u64 = text
             .parse()
             .map_err(|_| SpdError::BadIndex("non-integer child value"))?;
-        match tag {
-            "off" => off = Some(value),
-            "csize" => csize = Some(value),
-            "dsize" => dsize = Some(value),
-            _ => hash = Some(value),
+        if values[slot].is_some() {
+            return Err(SpdError::BadIndex("duplicate integer child"));
         }
+        values[slot] = Some(value);
+        rest = &rest[lt + close_at + close_tag.len()..];
     }
-    Ok((off.unwrap(), csize.unwrap(), dsize.unwrap(), hash.unwrap()))
+    let (Some(off), Some(csize), Some(dsize), Some(hash)) =
+        (values[0], values[1], values[2], values[3])
+    else {
+        return Err(SpdError::BadIndex("entry missing an integer child"));
+    };
+    Ok((off, csize, dsize, hash))
 }
 
-/// Inflate a zlib stream, requiring the exact recorded output size when known.
-fn inflate_zlib(stored: &[u8], exact: Option<u64>) -> Result<Vec<u8>> {
+/// Inflate a zlib stream, requiring the exact recorded output size when known and never
+/// retaining more than `limit` bytes.
+fn inflate_zlib(stored: &[u8], exact: Option<u64>, limit: usize, what: &str) -> Result<Vec<u8>> {
     use flate2::read::ZlibDecoder;
     use std::io::Read;
     let mut dec = ZlibDecoder::new(stored);
@@ -402,14 +574,20 @@ fn inflate_zlib(stored: &[u8], exact: Option<u64>) -> Result<Vec<u8>> {
             break;
         }
         out.extend_from_slice(&buf[..n]);
-        if let Some(limit) = exact
-            && out.len() as u64 > limit
+        if out.len() > limit {
+            return Err(SpdError::ExceedsReadLimit {
+                what: what.to_string(),
+                limit,
+            });
+        }
+        if let Some(exact) = exact
+            && out.len() as u64 > exact
         {
             return Err(SpdError::Corrupt("inflated past recorded dsize"));
         }
     }
-    if let Some(limit) = exact
-        && out.len() as u64 != limit
+    if let Some(exact) = exact
+        && out.len() as u64 != exact
     {
         return Err(SpdError::Corrupt(
             "inflated size differs from recorded dsize",
@@ -418,15 +596,62 @@ fn inflate_zlib(stored: &[u8], exact: Option<u64>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Read a whole container (§3.7 steps 1–3).
-pub fn read(data: &[u8]) -> Result<SpdFile> {
-    let header = parse_header(data)?;
-    let off = header.index_offset as usize;
-    let csize = header.index_csize as usize;
-    if off + csize > data.len() {
-        return Err(SpdError::Truncated("index segment"));
+/// Read limits for [`read_with_limits`]: how much decoded data one member and the whole
+/// container may retain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// Maximum bytes retained for one member (the inflated index, or one segment's stored
+    /// bytes plus its inflated payload).
+    pub max_member_bytes: usize,
+    /// Maximum bytes retained across the index and every segment together.
+    pub max_total_bytes: usize,
+}
+
+/// Default per-member limit. The largest segment of either shipped library inflates to well
+/// under 1 MiB; the limit exists so a small container cannot declare an arbitrarily large
+/// member.
+pub const DEFAULT_MAX_MEMBER_BYTES: usize = 64 * 1024 * 1024;
+/// Default cumulative limit across the index and every segment.
+pub const DEFAULT_MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_member_bytes: DEFAULT_MAX_MEMBER_BYTES,
+            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+        }
     }
-    let stored_index = &data[off..off + csize];
+}
+
+/// Borrow `data[start..start + len]` with checked narrowing and checked addition; a range
+/// that cannot fit an `usize`, overflows on addition, or runs past the end of `data` is an
+/// error, never a panic or a wrong slice.
+fn slice_at(data: &[u8], start: u64, len: u64) -> Result<&[u8]> {
+    let start = usize::try_from(start)
+        .map_err(|_| SpdError::Inconsistent("offset does not fit in usize"))?;
+    let len =
+        usize::try_from(len).map_err(|_| SpdError::Inconsistent("length does not fit in usize"))?;
+    let end = start
+        .checked_add(len)
+        .ok_or(SpdError::Inconsistent("offset + length overflows"))?;
+    data.get(start..end)
+        .ok_or(SpdError::Truncated("index or segment range"))
+}
+
+/// Read a whole container (§3.7 steps 1–3) with the default [`ReadLimits`].
+pub fn read(data: &[u8]) -> Result<SpdFile> {
+    read_with_limits(data, &ReadLimits::default())
+}
+
+/// Read a whole container (§3.7 steps 1–3), enforcing `limits` on the decoded bytes.
+///
+/// Every retained copy counts toward the budget: the inflated index, each segment's stored
+/// bytes, and each segment's inflated payload (a stored-as-is segment retains its bytes
+/// twice, once as `stored` and once as `payload`). The inflated index length is validated
+/// against the header's `index_dsize_plus_one`.
+pub fn read_with_limits(data: &[u8], limits: &ReadLimits) -> Result<SpdFile> {
+    let header = parse_header(data)?;
+    let stored_index = slice_at(data, header.index_offset, header.index_csize)?;
     let actual = checksum::checksum(stored_index);
     if actual != header.index_checksum {
         return Err(SpdError::IndexChecksumMismatch {
@@ -434,17 +659,18 @@ pub fn read(data: &[u8]) -> Result<SpdFile> {
             actual,
         });
     }
-    let index_xml = inflate_zlib(stored_index, None)?;
+    let index_dsize = header
+        .index_dsize_plus_one
+        .checked_sub(1)
+        .ok_or(SpdError::Inconsistent("index_dsize_plus_one is zero"))?;
+    let index_cap = limits.max_member_bytes.min(limits.max_total_bytes);
+    let index_xml = inflate_zlib(stored_index, Some(index_dsize), index_cap, "index")?;
     let entries = parse_index_xml(&index_xml)?;
 
     let mut segments = Vec::with_capacity(entries.len());
+    let mut total = index_xml.len();
     for entry in entries {
-        let o = entry.offset as usize;
-        let c = entry.csize as usize;
-        if o + c > data.len() {
-            return Err(SpdError::Truncated("segment"));
-        }
-        let stored = &data[o..o + c];
+        let stored = slice_at(data, entry.offset, entry.csize)?;
         let actual = checksum::checksum(stored);
         if actual != entry.hash {
             return Err(SpdError::SegmentChecksumMismatch {
@@ -453,11 +679,36 @@ pub fn read(data: &[u8]) -> Result<SpdFile> {
                 actual,
             });
         }
+        if stored.len() > limits.max_member_bytes {
+            return Err(SpdError::ExceedsReadLimit {
+                what: entry.name.clone(),
+                limit: limits.max_member_bytes,
+            });
+        }
+        // Room left for this member's payload copy, under both limits.
+        let room = limits
+            .max_member_bytes
+            .saturating_sub(stored.len())
+            .min(limits.max_total_bytes.saturating_sub(total));
         let payload = if entry.dsize == 0 {
+            // Stored as is: the payload is a second copy of the stored bytes.
+            if stored.len() > room {
+                return Err(SpdError::ExceedsReadLimit {
+                    what: entry.name.clone(),
+                    limit: room,
+                });
+            }
             stored.to_vec()
         } else {
-            inflate_zlib(stored, Some(entry.dsize))?
+            if entry.dsize > room as u64 {
+                return Err(SpdError::ExceedsReadLimit {
+                    what: entry.name.clone(),
+                    limit: room,
+                });
+            }
+            inflate_zlib(stored, Some(entry.dsize), room, &entry.name)?
         };
+        total += stored.len() + payload.len();
         segments.push(Segment {
             name: entry.name,
             offset: entry.offset,
@@ -486,19 +737,21 @@ pub struct WriterOptions {
 /// A segment as the writer takes it: name, payload bytes, and whether to compress.
 #[derive(Debug, Clone)]
 pub struct WriteSegment<'a> {
-    /// Segment name recorded in the index.
+    /// Segment name recorded in the index (XML-escaped on output; must not be empty).
     pub name: &'a str,
-    /// Payload bytes. When `dsize` is 0 the writer stores them as is; otherwise the writer
-    /// compresses them and records the inflated length (including any trailing NUL the
-    /// caller appended).
+    /// Payload bytes.
     pub payload: &'a [u8],
-    /// Inflated length to record; 0 stores the payload as is.
-    pub dsize: u64,
+    /// Compress the payload with zlib and record the inflated length (`payload.len()`).
+    /// When false the payload is stored as is and the recorded `dsize` is 0 — the
+    /// stored-as-is marker of §3.2 — which is why compressing an empty payload is
+    /// rejected: its inflated length would be 0 and collide with the marker.
+    pub compress: bool,
 }
 
 /// Write a whole container: segments at 16-byte-aligned offsets, the compressed index last,
-/// and the header patched in place (the exporter's finalization step).
-pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Vec<u8> {
+/// and the header patched in place (the exporter's finalization step). Fails on inputs the
+/// format cannot record (empty names, compressing an empty payload).
+pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Result<Vec<u8>> {
     use flate2::write::ZlibEncoder;
     use std::io::Write;
 
@@ -506,12 +759,21 @@ pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Vec<u8> 
     let mut records = Vec::with_capacity(segments.len());
     let mut pos = HEADER_SIZE;
     for seg in segments {
-        let stored = if seg.dsize == 0 {
-            seg.payload.to_vec()
-        } else {
+        if seg.name.is_empty() {
+            return Err(SpdError::InvalidWrite("segment name is empty"));
+        }
+        if seg.compress && seg.payload.is_empty() {
+            return Err(SpdError::InvalidWrite(
+                "cannot compress an empty payload: dsize 0 is the stored-as-is marker",
+            ));
+        }
+        // Writing to a Vec cannot fail; the errors below are input validation, not I/O.
+        let stored = if seg.compress {
             let mut enc = ZlibEncoder::new(Vec::new(), options.level);
             enc.write_all(seg.payload).expect("write to Vec");
             enc.finish().expect("finish zlib")
+        } else {
+            seg.payload.to_vec()
         };
         let hash = checksum::checksum(&stored);
         let offset = pos;
@@ -521,7 +783,11 @@ pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Vec<u8> 
             name: seg.name.to_string(),
             offset,
             csize: stored.len() as u64,
-            dsize: seg.dsize,
+            dsize: if seg.compress {
+                seg.payload.len() as u64
+            } else {
+                0
+            },
             hash,
         });
         pos = offset + stored.len() as u64;
@@ -548,7 +814,7 @@ pub fn write(segments: &[WriteSegment<'_>], options: &WriterOptions) -> Vec<u8> 
         index_dsize_plus_one: index_xml.len() as u64 + 1,
     };
     out[0..HEADER_SIZE as usize].copy_from_slice(&write_header(&header));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -564,16 +830,39 @@ mod tests {
                 WriteSegment {
                     name: "__spd_index__.xml",
                     payload: doc0,
-                    dsize: doc0.len() as u64,
+                    compress: true,
                 },
                 WriteSegment {
                     name: "__spd_binaries__.xml",
                     payload: doc1,
-                    dsize: 0,
+                    compress: false,
                 },
             ],
             &WriterOptions::default(),
         )
+        .expect("write synthetic container")
+    }
+
+    /// Assemble a container whose index segment is a hand-built XML (reader-side negative
+    /// tests that need index content the writer cannot produce).
+    fn container_with_index_xml(index_xml: &[u8]) -> Vec<u8> {
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+        let mut enc = ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        enc.write_all(index_xml).expect("write to Vec");
+        let stored_index = enc.finish().expect("finish zlib");
+        let mut out = vec![0u8; HEADER_SIZE as usize + stored_index.len()];
+        out[HEADER_SIZE as usize..].copy_from_slice(&stored_index);
+        let header = Header {
+            version: FORMAT_VERSION,
+            header_size: HEADER_SIZE,
+            index_checksum: checksum::checksum(&stored_index),
+            index_offset: HEADER_SIZE,
+            index_csize: stored_index.len() as u64,
+            index_dsize_plus_one: index_xml.len() as u64 + 1,
+        };
+        out[0..HEADER_SIZE as usize].copy_from_slice(&write_header(&header));
+        out
     }
 
     #[test]
@@ -738,12 +1027,155 @@ mod tests {
             &[WriteSegment {
                 name: "x",
                 payload: b"the quick brown fox jumps over the lazy dog",
-                dsize: 43,
+                compress: true,
             }],
             &WriterOptions {
                 level: flate2::Compression::new(6),
             },
-        );
+        )
+        .expect("write");
         assert_eq!(data[48..50], [0x78, 0x9c]);
+    }
+
+    #[test]
+    fn writer_rejects_inputs_the_format_cannot_record() {
+        // Empty name.
+        assert!(matches!(
+            write(
+                &[WriteSegment {
+                    name: "",
+                    payload: b"x",
+                    compress: false
+                }],
+                &WriterOptions::default()
+            ),
+            Err(SpdError::InvalidWrite(_))
+        ));
+        // Compressing an empty payload would record dsize 0, the stored-as-is marker.
+        assert!(matches!(
+            write(
+                &[WriteSegment {
+                    name: "x",
+                    payload: b"",
+                    compress: true
+                }],
+                &WriterOptions::default()
+            ),
+            Err(SpdError::InvalidWrite(_))
+        ));
+        // Storing an empty payload as is is fine (dsize 0, stored empty).
+        let data = write(
+            &[WriteSegment {
+                name: "x",
+                payload: b"",
+                compress: false,
+            }],
+            &WriterOptions::default(),
+        )
+        .expect("write");
+        let file = read(&data).unwrap();
+        assert_eq!(file.segments[0].dsize, 0);
+        assert!(file.segments[0].payload.is_empty());
+    }
+
+    #[test]
+    fn segment_names_are_escaped_and_decode_back() {
+        let name = "a&b<c>d\"e'f";
+        let data = write(
+            &[WriteSegment {
+                name,
+                payload: b"x",
+                compress: true,
+            }],
+            &WriterOptions::default(),
+        )
+        .expect("write");
+        // The index carries the escaped form...
+        let file = read(&data).unwrap();
+        // ...and the reader decodes it back to the original name.
+        assert_eq!(file.segments[0].name, name);
+    }
+
+    #[test]
+    fn index_parser_rejects_foreign_roots_and_comments() {
+        let entry = "\t<spdentry name=\"x\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
+        // A foreign root: entries must sit directly under <spdindex>.
+        let foreign =
+            format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<other>{entry}</other>\n");
+        assert!(matches!(
+            parse_index_xml(foreign.as_bytes()),
+            Err(SpdError::BadIndex(_))
+        ));
+        // An entry inside a comment is not an entry.
+        let commented = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n<!--{entry}-->\n</spdindex>\n"
+        );
+        assert!(matches!(
+            parse_index_xml(commented.as_bytes()),
+            Err(SpdError::BadIndex(_))
+        ));
+        // Entity references in names are decoded.
+        let escaped = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{}</spdindex>\n",
+            entry.replace("name=\"x\"", "name=\"a&amp;b\"")
+        );
+        let entries = parse_index_xml(escaped.as_bytes()).unwrap();
+        assert_eq!(entries[0].name, "a&b");
+    }
+
+    #[test]
+    fn huge_offsets_are_rejected_not_panicked() {
+        // Header fields whose sum overflows: checked addition, not a panic or a wrong slice.
+        let mut data = synthetic_container();
+        data[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
+        data[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(read(&data).is_err());
+        // A segment entry pointing past any addressable range.
+        let xml = write_index_xml(&[SegmentRecord {
+            name: "x".into(),
+            offset: u64::MAX,
+            csize: 1,
+            dsize: 0,
+            hash: 0,
+        }]);
+        let data = container_with_index_xml(&xml);
+        assert!(read(&data).is_err());
+    }
+
+    #[test]
+    fn index_dsize_validated_against_header() {
+        // The inflated index must match the header's `index_dsize_plus_one` minus one.
+        let header = parse_header(&synthetic_container()).unwrap();
+        let mut data = synthetic_container();
+        data[40..48].copy_from_slice(&(header.index_dsize_plus_one + 1).to_le_bytes());
+        assert!(matches!(read(&data), Err(SpdError::Corrupt(_))));
+        // Zero cannot carry a plus-one.
+        let mut data = synthetic_container();
+        data[40..48].copy_from_slice(&0u64.to_le_bytes());
+        assert!(matches!(read(&data), Err(SpdError::Inconsistent(_))));
+    }
+
+    #[test]
+    fn read_limits_are_enforced() {
+        let data = synthetic_container();
+        // A per-member limit below the inflated index fails.
+        let tight = ReadLimits {
+            max_member_bytes: 16,
+            max_total_bytes: 1024,
+        };
+        assert!(matches!(
+            read_with_limits(&data, &tight),
+            Err(SpdError::ExceedsReadLimit { .. })
+        ));
+        // A generous limit reads the same container fine.
+        let loose = ReadLimits {
+            max_member_bytes: 1 << 20,
+            max_total_bytes: 1 << 22,
+        };
+        let file = read_with_limits(&data, &loose).unwrap();
+        assert_eq!(file.segments.len(), 2);
+        // The defaults match the plain read.
+        let plain = read(&data).unwrap();
+        assert_eq!(plain.segments.len(), 2);
     }
 }

@@ -109,10 +109,11 @@ fn prism_library_round_trips_semantically() {
             .map(|s| spd::WriteSegment {
                 name: &s.name,
                 payload: &s.payload,
-                dsize: s.dsize,
+                compress: s.dsize != 0,
             })
             .collect();
-        let ours = spd::write(&write_segments, &spd::WriterOptions::default());
+        let ours = spd::write(&write_segments, &spd::WriterOptions::default())
+            .expect("re-encode prism_library.spdc");
         let where_ = short(&root, path);
         assert_eq!(
             ours.len(),
