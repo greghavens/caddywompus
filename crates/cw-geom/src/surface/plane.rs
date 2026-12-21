@@ -26,6 +26,37 @@ pub struct Plane {
     origin: Point3,
     u: Vector3,
     v: Vector3,
+    /// Cached unit frame derived from `u` and `v` (see [`Frame3::of`]): kept in step with them
+    /// by every constructor and setter.
+    frame: Frame3,
+}
+
+/// The unit `U`, `V` (`= N × U`) and `N` a plane computes with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame3 {
+    u: Vector3,
+    v: Vector3,
+    n: Vector3,
+}
+
+impl Frame3 {
+    /// The frame of the stored vectors: `N` is the unit cross product of the unit `u` and `v`
+    /// (zero when they are zero or parallel), `U = unit(u)`, `V = N × U`.
+    #[inline]
+    fn of(u: Vector3, v: Vector3) -> Self {
+        let uu = unit_scaled3(u);
+        let c = uu.cross(unit_scaled3(v));
+        let n = if c.is_zero_length() {
+            Vector3::ZERO
+        } else {
+            unit_scaled3(c)
+        };
+        Self {
+            u: uu,
+            v: n.cross(uu),
+            n,
+        }
+    }
 }
 
 /// `(u, v)` as the geometry library derives them from a normal given as is.
@@ -54,6 +85,25 @@ fn check_directions(u: Vector3, v: Vector3) -> Result<(), GeomError> {
 }
 
 impl Plane {
+    /// A plane from its stored vectors, with the cached frame.
+    #[inline]
+    fn from_parts(origin: Point3, u: Vector3, v: Vector3) -> Self {
+        Self {
+            origin,
+            u,
+            v,
+            frame: Frame3::of(u, v),
+        }
+    }
+
+    /// Replaces the stored vectors and refreshes the cached frame.
+    #[inline]
+    fn set_vectors(&mut self, u: Vector3, v: Vector3) {
+        self.u = u;
+        self.v = v;
+        self.frame = Frame3::of(u, v);
+    }
+
     /// Creates the plane through `origin` with the given normal (used as given, without
     /// normalisation, to derive the U and V directions).
     ///
@@ -71,7 +121,7 @@ impl Plane {
             return Err(GeomError::ZeroLengthVector);
         }
         let (u, v) = axes_from_normal(normal);
-        Ok(Self { origin, u, v })
+        Ok(Self::from_parts(origin, u, v))
     }
 
     /// Creates the plane through `origin` spanned by `u_direction` and `v_direction`, stored
@@ -91,11 +141,7 @@ impl Plane {
             return invalid("invalid argument origin");
         }
         check_directions(u_direction, v_direction)?;
-        Ok(Self {
-            origin,
-            u: u_direction,
-            v: v_direction,
-        })
+        Ok(Self::from_parts(origin, u_direction, v_direction))
     }
 
     /// The surface type.
@@ -139,12 +185,7 @@ impl Plane {
     #[inline]
     #[must_use]
     pub fn unit_normal(&self) -> Vector3 {
-        let n = unit_scaled3(self.u).cross(unit_scaled3(self.v));
-        if n.is_zero_length() {
-            Vector3::ZERO
-        } else {
-            unit_scaled3(n)
-        }
+        self.frame.n
     }
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
@@ -159,8 +200,7 @@ impl Plane {
             return invalid("invalid argument value");
         }
         let (u, v) = axes_from_normal(value);
-        self.u = u;
-        self.v = v;
+        self.set_vectors(u, v);
         Ok(())
     }
 
@@ -188,8 +228,7 @@ impl Plane {
         v_direction: Vector3,
     ) -> Result<(), GeomError> {
         check_directions(u_direction, v_direction)?;
-        self.u = u_direction;
-        self.v = v_direction;
+        self.set_vectors(u_direction, v_direction);
         Ok(())
     }
 
@@ -300,8 +339,7 @@ impl Plane {
             return invalid(crate::util::MATRIX_MESSAGE);
         }
         self.origin = origin;
-        self.u = u;
-        self.v = v;
+        self.set_vectors(u, v);
         Ok(())
     }
 
@@ -311,8 +349,7 @@ impl Plane {
     #[inline]
     pub(crate) fn param_axes(&self) -> (Vector3, Vector3) {
         if PLANE_EVALUATOR_USES_UNIT_DIRECTIONS {
-            let u = unit_scaled3(self.u);
-            (u, self.unit_normal().cross(u))
+            (self.frame.u, self.frame.v)
         } else {
             (self.u, self.v)
         }

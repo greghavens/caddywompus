@@ -323,6 +323,33 @@ fn batch_evaluation() {
         c.points_at(&ts, &mut short),
         Err(EvalError::LengthMismatch { .. })
     ));
+    // The batch methods agree exactly with single evaluation, and an arc rejects the whole
+    // batch for a parameter outside its range.
+    let e = Ellipse3D::create(
+        p3(1.0, 2.0, 3.0),
+        v3(1.0, 1.0, 1.0),
+        v3(1.0, -1.0, 0.0),
+        3.0,
+        2.0,
+    )
+    .unwrap();
+    let ts = [-7.0, 0.0, 0.3, 2.0, 9.5];
+    let (mut pts, mut d1s) = ([Point3::ORIGIN; 5], [Vector3::ZERO; 5]);
+    e.points_at(&ts, &mut pts).unwrap();
+    e.first_derivatives(&ts, &mut d1s).unwrap();
+    for ((&t, p), d1) in ts.iter().zip(pts).zip(d1s) {
+        assert_eq!(p, e.point_at(t).unwrap());
+        assert_eq!(d1, e.first_derivative(t).unwrap());
+    }
+    let a = Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 0.0, PI).unwrap();
+    let mut pts2 = [Point3::ORIGIN; 2];
+    a.points_at(&[0.5, 1.0], &mut pts2).unwrap();
+    assert_eq!(pts2[0], a.point_at(0.5).unwrap());
+    assert!(a.points_at(&[0.5, 4.0], &mut pts2).is_err());
+    assert!(
+        a.first_derivatives(&[4.0, 0.5], &mut [Vector3::ZERO; 2])
+            .is_err()
+    );
     let mut strokes = Vec::new();
     c.strokes(0.0, TAU, 0.01, &mut strokes).unwrap();
     assert!(strokes.len() > 8);

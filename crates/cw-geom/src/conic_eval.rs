@@ -30,6 +30,32 @@ macro_rules! conic_evaluator {
                 Ok(self.conic().eval(t, order))
             }
 
+            /// As the default, but with the conic (and its second axis) built once per batch.
+            fn points_at(
+                &self,
+                params: &[f64],
+                out: &mut [$P],
+            ) -> Result<(), cw_math::eval::EvalError> {
+                let (c, r, p) = (self.conic(), self.param_range(), self.period());
+                cw_math::eval::run_batch(params, out, |t| {
+                    cw_math::eval::check_parameter(r, p, t)?;
+                    Ok(c.point(t))
+                })
+            }
+
+            /// As the default, but with the conic built once per batch.
+            fn first_derivatives(
+                &self,
+                params: &[f64],
+                out: &mut [$V],
+            ) -> Result<(), cw_math::eval::EvalError> {
+                let (c, r, p) = (self.conic(), self.param_range(), self.period());
+                cw_math::eval::run_batch(params, out, |t| {
+                    cw_math::eval::check_parameter(r, p, t)?;
+                    Ok(c.eval(t, 1).d1)
+                })
+            }
+
             /// Parameter of the closest point: for a full curve in `[0, 2π)`, for an arc
             /// within its range (an end when the closest point of the full curve is outside
             /// the arc).

@@ -166,6 +166,33 @@ fn tiny_plane_directions_still_make_a_plane() {
     }
 }
 
+/// The plane's computing frame follows every change of its directions.
+#[test]
+fn plane_frame_follows_setters_and_transforms() {
+    let mut p = Plane::create(Point3::ORIGIN, Vector3::Z).unwrap();
+    p.set_normal(Vector3::X * 3.0).unwrap();
+    assert_eq!(p.unit_normal(), Vector3::X);
+    assert_eq!(p.distance_to(p3(2.0, 7.0, 7.0)), 2.0);
+    p.set_uv_directions(Vector3::Y * 1e-8, Vector3::X * 1e-8)
+        .unwrap();
+    assert_eq!(p.unit_normal(), -Vector3::Z);
+    assert_eq!(p.point_at(p2(2.0, 3.0)).unwrap(), p3(3.0, 2.0, 0.0));
+    p.transform_by(&Matrix4::from_translation(Vector3::Z * 4.0))
+        .unwrap();
+    assert_eq!(p.distance_to(p3(1.0, 1.0, 1.0)), 3.0);
+    p.transform_by(
+        &Matrix4::from_array(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let n = p.unit_normal();
+    assert!((n - Vector3::Y).length() < 1e-15, "{n:?}");
+    p.set_normal(Vector3::ZERO).unwrap();
+    assert_eq!(p.unit_normal(), Vector3::ZERO);
+}
+
 #[test]
 fn plane_rejects_non_finite_input() {
     let mut p = Plane::create(p3(1.0, 2.0, 3.0), Vector3::Z).unwrap();
