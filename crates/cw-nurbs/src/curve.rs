@@ -5,7 +5,7 @@ use cw_math::{Interval, Point2, Point3};
 
 use crate::basis::{MAX_ORDER, find_span, knot_multiplicity, knot_vector_is_valid};
 use crate::error::{NurbsError, invalid};
-use crate::point::{ControlPoint, Homogeneous, blend, dehomogenize, homogeneous_points};
+use crate::point::{ControlPoint, Homogeneous, blend_pair, dehomogenize, homogeneous_points};
 use crate::policy::{
     EXTRACT_REVERSED_RANGE_FAILS, MAX_DEGREE, MIN_DEGREE, PERIODIC_REQUIRES_WRAPPED_POINTS,
     RATIONAL_MEANS_HAS_WEIGHTS, SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL, closure_tolerance,
@@ -442,8 +442,14 @@ impl<P: ControlPoint> NurbsCurve<P> {
                 for j in (r..=p).rev() {
                     let lo = knots[span - p + j];
                     let hi = knots[span + 1 + j - r];
-                    let alpha = (x - lo) / (hi - lo);
-                    d[j] = blend(alpha, d[j], d[j - 1]);
+                    // Both coefficients come from the knot distances directly: when a control
+                    // coordinate lies far outside the span, `(x - lo) / (hi - lo)` can round to
+                    // 1 and `1 - alpha` would then be exactly 0, erasing that control point's
+                    // contribution (review finding 1).
+                    let width = hi - lo;
+                    let ca = (x - lo) / width;
+                    let cb = (hi - x) / width;
+                    d[j] = blend_pair(ca, cb, d[j], d[j - 1]);
                 }
             }
             *o = d[p];

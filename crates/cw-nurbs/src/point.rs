@@ -152,6 +152,19 @@ pub(crate) fn blend(s: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
     ]
 }
 
+/// `s·a + t·b` with both coefficients formed directly from the input data. Unlike [`blend`],
+/// the second coefficient is not obtained as `1 − s`, so it cannot round to zero when `s`
+/// rounds to one and erase `b`'s contribution.
+#[inline(always)]
+pub(crate) fn blend_pair(s: f64, t: f64, a: Homogeneous, b: Homogeneous) -> Homogeneous {
+    [
+        s * a[0] + t * b[0],
+        s * a[1] + t * b[1],
+        s * a[2] + t * b[2],
+        s * a[3] + t * b[3],
+    ]
+}
+
 /// `s·a`.
 #[inline(always)]
 pub(crate) fn scale(s: f64, a: Homogeneous) -> Homogeneous {

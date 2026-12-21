@@ -1190,6 +1190,42 @@ fn bezier_decomposition_skips_degenerate_spans() {
 }
 
 #[test]
+fn bezier_extraction_keeps_a_far_out_control_point() {
+    // Review finding 1: the control coordinate 1e20 lies far outside the active span, so the
+    // blossom's knot-distance ratio at the shared knot rounds to 1. Taking the other coefficient
+    // as `1 - alpha` is then exactly 0 and erases the control point's contribution: both extracted
+    // polygons returned x = 0 at the shared knot while the scalar evaluation keeps the ~1e-20
+    // basis weight and returns x ≈ 1. Both coefficients are now formed from the knot distances.
+    let c = NurbsCurve3::create_non_rational(
+        &[
+            p3(0.0, 0.0, 0.0),
+            p3(1e20, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+        ],
+        2,
+        &[-1e20, -1e20, -1e20, -1.0, 0.0, 0.0, 0.0],
+        false,
+    )
+    .unwrap();
+    // The scalar evaluation keeps the tiny basis weight on the 1e20 control point.
+    let q = c.point_at(-1.0).unwrap();
+    assert!(q.x.is_finite() && q.x > 0.5, "scalar eval x = {}", q.x);
+    let segs = c.bezier_segments();
+    assert_eq!(segs.len(), 2);
+    // Both polygons meet the curve at the shared knot t = -1, keeping the contribution.
+    for (side, h) in [("left", segs[0][2]), ("right", segs[1][0])] {
+        let x = h[0] / h[3];
+        assert!(x.is_finite() && x > 0.5, "{side} polygon at t=-1: x = {x}");
+        assert!(
+            (x - q.x).abs() < 1e-6,
+            "{side} polygon at t=-1: {x} vs {}",
+            q.x
+        );
+    }
+}
+
+#[test]
 fn bezier_decomposition_of_a_rational_curve() {
     // A rational quarter circle is one Bézier span: the homogeneous polygon is the control
     // points scaled by the weights, and its midpoint is the circle point at 45°.
