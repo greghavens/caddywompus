@@ -2,8 +2,8 @@
 
 Registry of Fusion conventions this crate models but cannot verify from the export
 table and replay shapes alone. Each entry lists the unknown, the modelled choice,
-and the ignored pin test(s) that encode the expected observable behaviour. Run the
-pins with:
+and the ignored pin test(s) that encode the expected observable behaviour. Pins
+live in `tests/uncertain_pins.rs` and `tests/uncertain_gaps.rs`. Run the pins with:
 
 ```
 cargo test -p cw-solver -- --ignored
@@ -16,13 +16,16 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 ## U-SOL-1 — Solve order, local aborts, rollback
 
 **Unknown:** the exact solve order across constraint sets, which failures reach
-each local abort site, and whether an aborted solve path rolls back the whole
-user request. Both observed abort sites reset the status triple to `(1,0,0)`,
-abort with false and clear the sketch graph; the clearing is internal to the
-solver library.
-**Modelled:** the abort resets the phase to `(1,0,0)`, records the error code and
-message, and leaves the system's bodies and constraints in place (no pose
-rollback, no graph clear).
+each local abort site, and whether an aborted solve path rolls back the moved
+poses (the transaction rollback is internal to the solver library).
+**Modelled (verified transition shapes):** the single-constraint path enters
+`(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
+transaction aborted with false, sketch graph cleared (modelled as: all derived
+constraint statuses reset to `Unsolved`) — and the epilogue always ends
+`(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)` and has no
+abort site: a failure reaches the epilogue unchanged. Both entry points clear
+and record their transition sequence (`solve_transitions`). Bodies and
+constraints stay in place (no pose rollback).
 **Pins:** `pin_abort_resets_phase_and_keeps_system`
 
 ## U-SOL-2 — Convergence internals and status analysis
@@ -32,7 +35,9 @@ the full variant of `bodyConstrainedStatusAnalysis` (rank-wise per body);
 parametric dependency ordering (not observable without a per-body solve order).
 **Modelled:** iteration cap 100; convergence when the max absolute residual is
 within `linTol`; both status-analysis variants use the same count proxy (residual
-rows touching the body must cover its DOF count).
+rows touching the body must cover its DOF count). The light variant additionally
+takes the verified replay's explicit exclusion set (VCS spells the parameter
+`exludedCons`): excluded handles drop out of the count.
 **Pins:** `pin_convergence_report_shape`, `pin_light_status_analysis_is_count_proxy`
 
 ## U-SOL-3 — Status, preference and encoding enums
@@ -59,37 +64,62 @@ wrapper).
 
 ## U-SOL-5 — Offset phase
 
-**Unknown:** the `(1,0,1)` offset-phase triple, the offset-discovery branch that
-binds the sketch to an offset solver, and the dimension-scene updates around it.
+**Unknown:** the offset-discovery branch that binds the sketch to an offset
+solver, and the dimension-scene updates around it. The `(1,0,1)` triple itself
+is confirmed in both solve paths under the legacy-offset gate (the
+multi-constraint path can reach it on failure after entering), which this crate
+does not model.
 **Modelled:** the triple is defined for parity with the observed shape, but no
-solve path in this crate produces it (there is no offset solver here).
-**Pins:** `pin_offset_phase_never_produced`
+solve path in this crate produces it (there is no offset solver here); every
+modelled path ends at `(0,0,0)`, success or failure, and records its local
+transition sequence separately.
+**Pins:** `pin_offset_phase_never_produced_by_modelled_paths`
 
 ## U-SOL-8 — Version string
 
-**Unknown:** the roles of the version-like strings `187.0.0.65535` and `6.1.4.0`
-carried by the solver library.
-**Modelled:** the crate stores whatever the host sets via the setter and returns
-it unchanged (empty by default).
+**Unknown:** the role of the second version-like string `6.1.4.0` carried by
+the solver library.
+**Verified:** `VCSSystem::versionNumber` (1802ecc10) is a static getter
+returning the literal `187.0.0.65535` — the crate's default is that string. The
+host-settable round trip through the setter is a crate convention; the host
+path itself is not verified.
 **Pins:** `pin_version_string_roundtrip`
 
 ## U-TOL-1 — Tolerance defaults
 
-**Unknown:** the literal default values of `VCSMathTol` (the constructors'
-defaults were not visible in the export table; the repo's uncertainty table
-groups tolerances under U-SOL-2).
+**Unknown:** the literal initial values of the thread-local tolerances
+(`VCSSystem::angTol()` / `linTol()`). The construction mechanism is verified:
+the `VCSMathTol` constructor (180356c10) reads the two thread-local getters at
+construction time, angle first, linear second.
 **Modelled:** `lin = ang = 1e-7`, the kernel-typical pair.
 **Pins:** `pin_default_tolerances`
 
 ## U-CRT-1 — Unmodelled creator inventory
 
-**Unknown:** the remaining 2D creator families (gear, circular/rectangular
-patterns, curvature continuity, offset constraints, variable curves), the whole 3D
-set (`create3d*`: planes, cylinders, cones, spheres, tori, surfaces, joints), the
-variable-radius handles (`VCSVarGeomHandle`) and the BRep/external-geometry
-handles.
-**Modelled:** the ten 2D families listed in `constraints.rs`; static radii set via
-`setRadius`; the 3D operations (`flattern`, `globalizeBodies`, `localizeBodies`)
-are identity operations returning true until the 3D creators land.
-**Pins:** `pin_modelled_creator_inventory`, `pin_radii_are_static`,
+**Unknown (expanded against the full `create2d*` export inventory — 86 variant
+names in the VCS export table):** the remaining 2D families — `DistLnLn`; the
+signed forms (`SignedDistPtLn`, `SignedDistLnLn`, `SignedDistCirCir`/`2`/`3`);
+the on-curve mates (`MatePtBSCur`, `MatePtCir`/`2`, `MatePtCur`, `MatePtEll`/`2`,
+`MatePtPolyline`); curve/ellipse perpendicularity (`PerpLnBSCur`, `PerpLnCur`,
+`PerpLnEll`/`2`); the other symmetry families (`SymmBodyBodyLn`,
+`SymmCirCirLn`/`2`/`3`, `SymmEllEllLn`/`2`/`3`, `SymmLnLnLn`, `SymmVecVecLn`);
+the tangency families beyond the modelled circle pair (`TanLn*`, `TanCir*`
+variants `2`–`6`, `TanCirCur*`, `TanCirEll*`, `TanEll*`, `TanBs*`, `TanCurCur`);
+`GearCon`; `OffsetCon1`/`2`; the curvature families (`Curvature*`); the pattern
+families (`Bodies*`/`Pts*`/`Vectors*` × Circular/Rectangular/Rectangular2);
+`VariableCircle`/`VariableEllipse`/`VariableBSplineCurve`; and `EqualEllEll`.
+The whole 3D set (`create3d*`: planes, cylinders, cones, spheres, tori,
+surfaces, joints), the variable-radius handles (`VCSVarGeomHandle`) and the
+BRep/external-geometry handles (`VCSExt*`) remain unmodelled as before.
+**Notes:** `EqualEllEll` (ellipse-ellipse equality) cannot be represented by the
+crate's `EqualRadii` — one scalar radius per body, no ellipse geometry — so the
+`EqualRadii` family covers `EqualCirCir` only. The crate's `Perpendicular` /
+`Parallel` (line-line) have no `create2d*` export; they come from the
+sketch-palette side and are kept, but they are not create2d creators.
+**Modelled:** the ten 2D families listed in `constraints.rs`; static radii set
+via `setRadius`; the 3D operations (`flattern`, `globalizeBodies`,
+`localizeBodies`) are identity operations returning true until the 3D creators
+land.
+**Pins:** `pin_modelled_creator_inventory`, `pin_missing_creator_families`,
+`pin_ellipse_equality_has_no_representation`, `pin_radii_are_static`,
 `pin_3d_operations_are_identity`
