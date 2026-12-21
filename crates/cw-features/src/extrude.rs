@@ -131,14 +131,15 @@ impl FeatureExtentTypes {
 /// that component's id (finding 2: owner-qualified handles). `createInput` accepts a
 /// single Profile, a single planar BRepFace, a single SketchText, or an ObjectCollection
 /// mixing them (all members co-planar); this layer carries the resolved reference only.
+/// The allocation index is wide (u64) and checked on allocation (finding 14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ProfileId(pub(crate) crate::component::ComponentId, pub(crate) u32);
+pub struct ProfileId(pub(crate) crate::component::ComponentId, pub(crate) u64);
 
 impl ProfileId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.1
     }
 

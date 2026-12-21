@@ -298,7 +298,7 @@ mod tests {
         let n = Cell::new(2);
         let copied = copy_to(
             || n.get(),
-            |i| Ok(FeatureId(ComponentId::NULL, i as u32)),
+            |i| Ok(FeatureId(ComponentId::NULL, i as u64)),
             |_id| {
                 pushed.set(pushed.get() + 1);
                 if pushed.get() == 2 {
@@ -345,7 +345,7 @@ mod tests {
             || 3,
             |i| match i {
                 2 => Err(FeatureError::EmptySlot),
-                i => Ok(FeatureId(ComponentId::NULL, i as u32)),
+                i => Ok(FeatureId(ComponentId::NULL, i as u64)),
             },
             |id| {
                 received.push(id);

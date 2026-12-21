@@ -23,15 +23,16 @@ use crate::feature::FeatureId;
 use crate::parameter::ParamId;
 
 /// An extent definition, addressed by this id. Ids are allocated by the owning component's
-/// extent arena and carry that component's id (finding 2: owner-qualified handles).
+/// extent arena and carry that component's id (finding 2: owner-qualified handles). The
+/// allocation index is wide (u64) and checked on allocation (finding 14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ExtentId(pub(crate) ComponentId, pub(crate) u32);
+pub struct ExtentId(pub(crate) ComponentId, pub(crate) u64);
 
 impl ExtentId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.1
     }
 

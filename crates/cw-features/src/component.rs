@@ -24,7 +24,7 @@
 //! it.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cw_units::UnitContext;
 
@@ -40,7 +40,7 @@ use crate::rollback::RollBackState;
 /// Process-wide component id allocator (finding 2): component ids are unique across
 /// components, so every owner-qualified handle names exactly one component. Ids start
 /// at 1 — 0 is the sentinel owner for handles built outside a component.
-static NEXT_COMPONENT_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A component, addressed by this id (§3.1: a component is the owning scope of
 /// features, extents and parameters). Every handle the component allocates carries
@@ -48,7 +48,7 @@ static NEXT_COMPONENT_ID: AtomicU32 = AtomicU32::new(1);
 /// a handle cannot silently resolve against a different component's arena
 /// (finding 2: owner-qualified handles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ComponentId(pub(crate) u32);
+pub struct ComponentId(pub(crate) u64);
 
 impl ComponentId {
     /// The sentinel owner for handles built outside a component: test fixtures and
@@ -59,9 +59,26 @@ impl ComponentId {
     /// The raw process-wide id.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.0
     }
+}
+
+/// The handle index for a store of this length (finding 14): the index is the length
+/// itself, widened to the u64 the handles carry — checked, so a store too large for a
+/// u64 handle reports exhaustion instead of truncating and reissuing an existing index.
+pub(crate) fn arena_index(len: usize) -> u64 {
+    u64::try_from(len)
+        .unwrap_or_else(|_| panic!("arena index exhausted: {len} entries exceed a u64 handle"))
+}
+
+/// The next value of a running-number counter (finding 14): checked, so an exhausted
+/// counter reports exhaustion before the counter is written instead of wrapping and
+/// reissuing a name or number.
+pub(crate) fn counter_next(current: u64, what: &str) -> u64 {
+    current
+        .checked_add(1)
+        .unwrap_or_else(|| panic!("{what} counter exhausted"))
 }
 
 /// A node of the component's timeline (§1.2): the timeline enumerates timeline objects
@@ -95,8 +112,9 @@ pub struct Component {
     params: ParameterRegistry,
     /// Per-class running-number counters for the default names (§23.3): `Extrude1`,
     /// `Extrude2`, ... Only `Extrude1` is confirmed (U-NM2); the rest are provisional
-    /// strings registered in `UNCERTAIN.md`.
-    class_counters: [u32; FeatureClass::COUNT],
+    /// strings registered in `UNCERTAIN.md`. Wide (u64) and checked on allocation
+    /// (finding 14): an exhausted counter reports instead of wrapping.
+    class_counters: [u64; FeatureClass::COUNT],
     /// The names in use, for the unique-name helper on `add` and rename.
     taken_names: HashSet<String>,
     /// Whether this component has a timeline (a parametric design). A direct design has
@@ -128,8 +146,9 @@ pub struct Component {
     computed: Vec<Option<Computed>>,
     /// The number of assembly occurrences allocated by this component (finding 9: the
     /// foundation models no assembly object yet, so the component is the occurrence
-    /// scope in reach). Occurrences are allocated, never reused.
-    occurrences_allocated: u32,
+    /// scope in reach). Occurrences are allocated, never reused. Wide (u64) and checked
+    /// on allocation (finding 14).
+    occurrences_allocated: u64,
 }
 
 impl Component {
@@ -200,14 +219,20 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
     ) -> FeatureId {
-        // The default name: display value + the per-class running number.
-        let counter = &mut self.class_counters[class.index()];
-        *counter += 1;
-        let base = format!("{}{}", class.default_name(), *counter);
+        // The default name: display value + the per-class running number (finding 14:
+        // the counter is checked, so exhaustion reports before it is written).
+        let class_slot = class.index();
+        self.class_counters[class_slot] =
+            counter_next(self.class_counters[class_slot], class.default_name());
+        let base = format!(
+            "{}{}",
+            class.default_name(),
+            self.class_counters[class_slot]
+        );
         let name = crate::feature::unique_name(&base, &self.taken_names);
         self.taken_names.insert(name.clone());
 
-        let id = FeatureId(self.id, self.features.len() as u32);
+        let id = FeatureId(self.id, arena_index(self.features.len()));
         // The timeline node (§1.2): a parametric feature is created at the timeline
         // marker — its node is inserted at the marker's index and every position at or
         // after the insertion shifts with it, so the new node is the node immediately
@@ -325,7 +350,7 @@ impl Component {
     /// an occurrence only against its allocating component.
     pub fn allocate_occurrence(&mut self) -> OccurrenceId {
         let id = OccurrenceId(self.id, self.occurrences_allocated);
-        self.occurrences_allocated += 1;
+        self.occurrences_allocated = counter_next(self.occurrences_allocated, "occurrence");
         id
     }
 
@@ -407,7 +432,7 @@ impl Component {
     /// Adds a profile geometry to the component's profile table (§5.1: `createInput`
     /// resolves its profile reference through this table) and returns its id.
     pub fn add_profile(&mut self, geometry: ProfileGeometry) -> ProfileId {
-        let id = ProfileId(self.id, self.profiles.len() as u32);
+        let id = ProfileId(self.id, arena_index(self.profiles.len()));
         self.profiles.push(geometry);
         id
     }
@@ -848,7 +873,7 @@ impl Component {
 
     /// Adds an extent definition to the arena; returns its id.
     pub fn add_extent(&mut self, def: ExtentDefinition) -> ExtentId {
-        let id = ExtentId(self.id, self.extents.len() as u32);
+        let id = ExtentId(self.id, arena_index(self.extents.len()));
         self.extents.push(def);
         id
     }
@@ -1333,6 +1358,34 @@ mod tests {
         for pid in &a_params {
             assert!(c.param(*pid).is_some(), "A's parameter {pid:?} survived");
         }
+    }
+
+    #[test]
+    fn the_allocation_helpers_widen_and_check() {
+        // Finding 14: the index is the store's length widened to the u64 handle, and
+        // the counter's next value is checked — both settle before any mutation.
+        assert_eq!(arena_index(0), 0);
+        assert_eq!(arena_index(7), 7);
+        assert_eq!(counter_next(0, "test"), 1);
+        assert_eq!(counter_next(u64::MAX - 1, "test"), u64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "Extrude counter exhausted")]
+    fn the_class_name_counter_reports_exhaustion() {
+        // Finding 14: a per-class counter at its maximum reports instead of wrapping
+        // (panic with overflow checks on, silent wrap off) and reissuing a name.
+        let mut c = Component::new();
+        c.class_counters[FeatureClass::Extrude.index()] = u64::MAX;
+        c.add_feature(FeatureClass::Extrude);
+    }
+
+    #[test]
+    #[should_panic(expected = "occurrence counter exhausted")]
+    fn the_occurrence_counter_reports_exhaustion() {
+        let mut c = Component::new();
+        c.occurrences_allocated = u64::MAX;
+        c.allocate_occurrence();
     }
 
     #[test]

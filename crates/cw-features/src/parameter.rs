@@ -33,19 +33,20 @@ use cw_expr::{
 };
 use cw_units::{ComplexUnit, UnitContext};
 
-use crate::component::ComponentId;
+use crate::component::{ComponentId, arena_index, counter_next};
 use crate::error::FeatureError;
 
 /// A parameter of a feature, addressed by this id. Ids are allocation-ordered and carry
-/// the id of the owning component (finding 2: owner-qualified handles).
+/// the id of the owning component (finding 2: owner-qualified handles). The allocation
+/// index is wide (u64) and checked on allocation (finding 14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ParamId(pub(crate) ComponentId, pub(crate) u32);
+pub struct ParamId(pub(crate) ComponentId, pub(crate) u64);
 
 impl ParamId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.1
     }
 
@@ -208,10 +209,14 @@ impl ParameterRegistry {
     /// reuse a deleted parameter's number.
     pub fn allocate(&mut self, role: &'static str, expression: &str) -> ParamId {
         let name = format!("d{}", self.next);
-        self.next += 1;
+        // Finding 14: the numbering is checked — an exhausted counter reports before it
+        // is written, and the index is the store's length checked against the wide
+        // handle, so no allocation can truncate or reissue an existing number.
+        self.next = counter_next(self.next, "parameter number");
+        let index = arena_index(self.params.len());
         self.params
             .push(Some(ModelParameter::new(name, role, expression.to_owned())));
-        ParamId(self.owner, (self.params.len() - 1) as u32)
+        ParamId(self.owner, index)
     }
 
     /// The parameter with this id, when it is live. Foreign handles resolve to nothing
@@ -255,7 +260,7 @@ impl ParameterRegistry {
         self.params
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.as_ref().map(|p| (ParamId(self.owner, i as u32), p)))
+            .filter_map(|(i, p)| p.as_ref().map(|p| (ParamId(self.owner, i as u64), p)))
     }
 
     /// The number of live parameters.
@@ -293,8 +298,8 @@ impl ParameterRegistry {
         &self,
         id: ParamId,
         context: &UnitContext,
-        visiting: &mut Vec<u32>,
-        memo: &mut HashMap<u32, f64>,
+        visiting: &mut Vec<u64>,
+        memo: &mut HashMap<u64, f64>,
     ) -> Result<f64, FeatureError> {
         if id.component() != self.owner {
             return Err(FeatureError::InternalValidation(
@@ -331,7 +336,9 @@ impl ParameterRegistry {
         // one evaluates against their values.
         let mut values = vec![f64::NAN; self.params.len()];
         for var in compiled.variables() {
-            let v = self.value_rec(ParamId(self.owner, var.id), context, visiting, memo)?;
+            // cw-expr's Variable.id is a settled u32 (external): resolve guarantees it
+            // carries a real parameter index (finding 14), so widening it is lossless.
+            let v = self.value_rec(ParamId(self.owner, var.id as u64), context, visiting, memo)?;
             values[var.id as usize] = v;
         }
         visiting.pop();
@@ -399,8 +406,8 @@ impl ParameterRegistry {
             for (i, deps) in graph.iter().enumerate() {
                 if !seen[i] && deps.contains(&current) {
                     seen[i] = true;
-                    affected.push(ParamId(self.owner, i as u32));
-                    stack.push(i as u32);
+                    affected.push(ParamId(self.owner, i as u64));
+                    stack.push(i as u64);
                 }
             }
         }
@@ -411,7 +418,7 @@ impl ParameterRegistry {
     /// references): each live expression compiled against the registry scope. A
     /// parameter whose expression does not compile (a reference to a deleted parameter)
     /// contributes no edges.
-    fn reference_graph(&self, context: &UnitContext) -> Vec<Vec<u32>> {
+    fn reference_graph(&self, context: &UnitContext) -> Vec<Vec<u64>> {
         self.params
             .iter()
             .map(|slot| {
@@ -430,7 +437,7 @@ impl ParameterRegistry {
                 };
                 let scope = RegistryScope { reg: self, context };
                 match Expression::compile(p.expression(), &opts, &scope) {
-                    Ok(compiled) => compiled.variables().iter().map(|v| v.id).collect(),
+                    Ok(compiled) => compiled.variables().iter().map(|v| v.id as u64).collect(),
                     Err(_) => Vec::new(),
                 }
             })
@@ -460,7 +467,11 @@ impl VariableResolver for RegistryScope<'_> {
             _ => VariableKind::Number(ComplexUnit::UNITLESS),
         };
         Some(Variable {
-            id: index as u32,
+            // cw-expr's Variable.id is a settled u32 (external): a parameter index
+            // beyond it cannot be addressed by an expression — report the exhaustion
+            // rather than silently aliasing two parameters onto one variable (finding
+            // 14). Unreachable while the registry holds fewer than 2^32 parameters.
+            id: u32::try_from(index).expect("parameter index exceeds a u32 variable id"),
             kind,
             configured: false,
             // The current value is needed only when a variable is the exponent of a
@@ -678,5 +689,15 @@ mod tests {
         let foreign = ParamId(ComponentId(9999), d1.index());
         assert!(reg.value(foreign, &ctx()).is_err());
         assert!(reg.set_expression(foreign, "1", &ctx()).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "parameter number counter exhausted")]
+    fn the_parameter_counter_reports_exhaustion() {
+        // Finding 14: the monotonic dN numbering is checked — an exhausted counter
+        // reports instead of wrapping and reissuing a number.
+        let mut reg = ParameterRegistry::new(ComponentId::NULL);
+        reg.next = u64::MAX;
+        reg.allocate("AlongDistance", "0");
     }
 }

@@ -23,15 +23,16 @@ use crate::feature::FeatureId;
 /// owner scope in reach. Occurrences are allocated by [`Component`](crate::component::Component)
 /// — [`allocate_occurrence`](crate::component::Component::allocate_occurrence) — and a
 /// proxy constructor resolves an occurrence only against its allocating component
-/// (finding 9).
+/// (finding 9). The allocation index is wide (u64) and checked on allocation
+/// (finding 14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct OccurrenceId(pub(crate) crate::component::ComponentId, pub(crate) u32);
+pub struct OccurrenceId(pub(crate) crate::component::ComponentId, pub(crate) u64);
 
 impl OccurrenceId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.1
     }
 

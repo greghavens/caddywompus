@@ -16,15 +16,16 @@ use crate::parameter::ParamId;
 /// A feature, addressed by this id. Ids are allocated in creation order and carry the
 /// id of the component that allocated them (finding 2: handles are owner-qualified, so
 /// another component's accessors reject them instead of resolving them against their
-/// own arena).
+/// own arena). The allocation index is wide (u64) and checked on allocation (finding
+/// 14): a length cast to the index cannot truncate and reissue an existing id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FeatureId(pub(crate) ComponentId, pub(crate) u32);
+pub struct FeatureId(pub(crate) ComponentId, pub(crate) u64);
 
 impl FeatureId {
     /// The raw allocation index.
     #[inline]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub const fn index(self) -> u64 {
         self.1
     }
 
