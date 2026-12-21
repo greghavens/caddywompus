@@ -1,8 +1,9 @@
-//! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`), the
-//! physical-material member (`PersistMembers.physmat`) and images, each stored as its own
-//! member in a `*.BlobParts` folder of a sub-asset. Every kind except the physical-material
-//! member is referenced by file name from exactly one record of the sub-asset's
-//! `BulkStream.dat`; no known document references the physical-material member.
+//! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`), design
+//! configuration parts (`.dsgcfg`, `.dsgcfgrule`), the physical-material member
+//! (`PersistMembers.physmat`) and images, each stored as its own member in a `*.BlobParts`
+//! folder of a sub-asset. Every kind except the physical-material member is referenced by file
+//! name from exactly one record of the sub-asset's `BulkStream.dat`; no known document
+//! references the physical-material member.
 
 use cw_sab::SabFile;
 use cw_zip::ZipArchive;
@@ -15,6 +16,8 @@ pub const BREPS_FOLDER: &str = "Breps.BlobParts";
 pub const PROTEIN_FOLDER: &str = "ProteinAssets.BlobParts";
 /// Folder of images (canvases, decals).
 pub const IMAGES_FOLDER: &str = "Images.BlobParts";
+/// Folder of the design configuration parts.
+pub const DESIGN_CONFIGURATION_FOLDER: &str = "DesignConfigurationTable.BlobParts";
 /// File-name prefix of binary bodies.
 pub const BODY_PREFIX: &str = "BREP";
 /// File-name prefix of material packages.
@@ -35,6 +38,10 @@ pub enum BlobKind {
     Physmat,
     /// An image (any member of [`IMAGES_FOLDER`]).
     Image,
+    /// A design configuration part of [`DESIGN_CONFIGURATION_FOLDER`] (`.dsgcfg`,
+    /// `.dsgcfgrule`): a JSON object recording the document's design configuration. Every
+    /// part of the corpus is the empty object `{}`.
+    DesignConfiguration,
     /// Any other member of a `*.BlobParts` folder.
     Other,
 }
@@ -54,6 +61,7 @@ impl BlobKind {
             (PROTEIN_FOLDER, "protein") => Self::Protein,
             (PROTEIN_FOLDER, "physmat") => Self::Physmat,
             (IMAGES_FOLDER, _) => Self::Image,
+            (DESIGN_CONFIGURATION_FOLDER, "dsgcfg" | "dsgcfgrule") => Self::DesignConfiguration,
             _ => Self::Other,
         })
     }
@@ -202,6 +210,14 @@ mod tests {
         assert_eq!(
             BlobKind::classify(IMAGES_FOLDER, "a.png"),
             Some(BlobKind::Image)
+        );
+        assert_eq!(
+            BlobKind::classify(DESIGN_CONFIGURATION_FOLDER, "DesignConfigurationTable.a.dsgcfg"),
+            Some(BlobKind::DesignConfiguration)
+        );
+        assert_eq!(
+            BlobKind::classify(DESIGN_CONFIGURATION_FOLDER, "DesignConfigurationRule.a.dsgcfgrule"),
+            Some(BlobKind::DesignConfiguration)
         );
         assert_eq!(
             BlobKind::classify("X.BlobParts", "a.bin"),
