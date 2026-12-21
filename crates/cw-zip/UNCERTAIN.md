@@ -1,0 +1,36 @@
+# Unconfirmed behavior in cw-zip
+
+Each item below is the choice the sample archives support where the current Fusion build's
+exact behavior is not yet confirmed. Every choice is isolated behind one named constant or
+function, and each has a test in `tests/uncertain.rs` marked
+`#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
+
+1. **General-purpose flags.** Entries are written with flags 0. Most samples (the newer ones)
+   use 0; one older sample sets the UTF-8 name flag (0x0800) on every entry. All names seen are
+   ASCII, so the flag never changes how a name decodes, and the reader accepts either value.
+   Isolated in `write::DEFAULT_FLAGS` (callers can override it through `WriterOptions::flags`);
+   test `general_purpose_flags`.
+2. **Stored versus Deflate for tiny files.** Files of up to 4 bytes are Stored, larger ones
+   Deflated. The samples only show 2- and 4-byte members Stored and 6-byte members Deflated
+   (even though deflating them makes them larger), so the cut-off could be 4 or 5 bytes, and
+   empty files are not represented at all. Isolated in `write::STORED_MAX_SIZE` and
+   `write::method_for_size`; test `stored_versus_deflate_threshold`.
+3. **Member order inside a group.** The grouping is certain (sub-asset folders, nested folders,
+   top-level files, sub-asset manifests, other sub-asset files; sub-assets in the same order in
+   every group). Inside one sub-asset, the order of nested folders and of files differs between
+   similar samples and follows no visible rule, so the crate keeps the caller's order there.
+   Top-level files other than `Manifest.dat`, `Properties.dat` and
+   `ComponentReferenceData.json` (none seen) are placed after those three. `ArchiveBuilder`
+   adds a missing parent folder where it is first needed. Isolated in `layout::member_order`
+   and `layout::TOP_LEVEL_FILE_ORDER`; test `member_order_inside_groups`.
+4. **Deflate parameters of the current build.** Every deflated member of every sample is
+   byte-identical to stock zlib raw deflate at level 6, window 15, memLevel 8, default
+   strategy, which this crate reproduces (statically linked zlib). The samples were saved by
+   older builds; that the current build still produces the same bytes is not confirmed.
+   Isolated in `deflate::DEFLATE_LEVEL`, `deflate::WINDOW_BITS`, `deflate::MEM_LEVEL`; test
+   `deflate_parameters_of_the_current_build`.
+5. **Default Unix modes.** The permission bits follow the saving process's umask and carry no
+   meaning. Most samples record directories as 040775 and files as 100664; one records
+   040755 and 100644. The defaults are the former; callers can override them through
+   `WriterOptions`. Isolated in `format::DEFAULT_DIRECTORY_MODE` and
+   `format::DEFAULT_FILE_MODE`; test `default_unix_modes`.
