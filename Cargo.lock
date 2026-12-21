@@ -294,6 +294,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-f3d"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "criterion",
+ "cw-sab",
+ "cw-zip",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cw-geom"
 version = "0.1.0"
 dependencies = [

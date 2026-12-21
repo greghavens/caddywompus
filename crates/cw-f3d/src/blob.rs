@@ -1,0 +1,217 @@
+//! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`) and images, each
+//! stored as its own member in a `*.BlobParts` folder of a sub-asset and referenced by file name
+//! from exactly one record of that sub-asset's `BulkStream.dat`.
+
+use cw_sab::SabFile;
+use cw_zip::ZipArchive;
+
+use crate::error::Result;
+
+/// Folder of the binary bodies.
+pub const BREPS_FOLDER: &str = "Breps.BlobParts";
+/// Folder of the material packages.
+pub const PROTEIN_FOLDER: &str = "ProteinAssets.BlobParts";
+/// Folder of images (canvases, decals).
+pub const IMAGES_FOLDER: &str = "Images.BlobParts";
+/// File-name prefix of binary bodies.
+pub const BODY_PREFIX: &str = "BREP";
+/// File-name prefix of material packages.
+pub const PROTEIN_PREFIX: &str = "ProteinAsset";
+
+/// What a blob part holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BlobKind {
+    /// A binary body without history (`.smb`).
+    Body,
+    /// A binary body with its modelling history (`.smbh`).
+    BodyHistory,
+    /// A material package (`.protein`), itself a ZIP archive; kept as opaque bytes.
+    Protein,
+    /// An image (any member of [`IMAGES_FOLDER`]).
+    Image,
+    /// Any other member of a `*.BlobParts` folder.
+    Other,
+}
+
+impl BlobKind {
+    /// The kind of the member `file_name` in blob folder `folder`, or `None` when `folder` is
+    /// not a blob folder (its name does not end with `.BlobParts`).
+    #[must_use]
+    pub fn classify(folder: &str, file_name: &str) -> Option<Self> {
+        if !folder.ends_with(".BlobParts") {
+            return None;
+        }
+        let ext = file_name.rsplit_once('.').map_or("", |(_, e)| e);
+        Some(match (folder, ext) {
+            (BREPS_FOLDER, "smb") => Self::Body,
+            (BREPS_FOLDER, "smbh") => Self::BodyHistory,
+            (PROTEIN_FOLDER, "protein") => Self::Protein,
+            (IMAGES_FOLDER, _) => Self::Image,
+            _ => Self::Other,
+        })
+    }
+
+    /// Whether the part is a binary body ([`Self::Body`] or [`Self::BodyHistory`]).
+    #[must_use]
+    pub const fn is_body(self) -> bool {
+        matches!(self, Self::Body | Self::BodyHistory)
+    }
+}
+
+/// The parts of a blob file name `<prefix>.<guid>.<extension>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BlobName<'n> {
+    /// The prefix (for example [`BODY_PREFIX`]).
+    pub prefix: &'n str,
+    /// The GUID text (36 characters).
+    pub guid: &'n str,
+    /// The extension without the dot.
+    pub extension: &'n str,
+}
+
+impl<'n> BlobName<'n> {
+    /// Split `name`; `None` unless it is a non-empty alphanumeric prefix, a dot, a GUID in the
+    /// 8-4-4-4-12 hexadecimal layout, a dot and a non-empty alphanumeric extension.
+    #[must_use]
+    pub fn parse(name: &'n str) -> Option<Self> {
+        let (prefix, rest) = name.split_once('.')?;
+        let (guid, extension) = rest.split_once('.')?;
+        let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+        (word(prefix) && word(extension) && is_guid(guid.as_bytes())).then_some(Self {
+            prefix,
+            guid,
+            extension,
+        })
+    }
+
+    /// The file name for a part with these components.
+    #[must_use]
+    pub fn format(prefix: &str, guid: &str, extension: &str) -> String {
+        format!("{prefix}.{guid}.{extension}")
+    }
+}
+
+/// Whether `text` is a GUID in the 8-4-4-4-12 hexadecimal layout (either case).
+#[must_use]
+pub fn is_guid(text: &[u8]) -> bool {
+    text.len() == 36
+        && text.iter().enumerate().all(|(i, &b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// A blob part name stored in a record.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlobReference {
+    /// The object whose record holds the name (`None` if the offset is outside every record).
+    pub record_id: Option<u64>,
+    /// Byte offset of the stored wide string (its length prefix) in `BulkStream.dat`.
+    pub offset: u64,
+    /// The referenced member's file name, without folder.
+    pub name: String,
+}
+
+const MIN_NAME_UNITS: usize = 1 + 1 + 36 + 1 + 1;
+const MAX_NAME_UNITS: usize = 255;
+
+/// Find every wide string in `bulk` whose content is a blob file name ([`BlobName::parse`]),
+/// as (offset of the length prefix, name) pairs in stream order.
+#[must_use]
+pub fn scan_blob_references(bulk: &[u8]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let mut units = String::new();
+    let mut p = 0;
+    while p + 4 + 2 * MIN_NAME_UNITS <= bulk.len() {
+        let n = u32::from_le_bytes([bulk[p], bulk[p + 1], bulk[p + 2], bulk[p + 3]]) as usize;
+        if !(MIN_NAME_UNITS..=MAX_NAME_UNITS).contains(&n) || p + 4 + 2 * n > bulk.len() {
+            p += 1;
+            continue;
+        }
+        let text = &bulk[p + 4..p + 4 + 2 * n];
+        units.clear();
+        let ascii = text.as_chunks::<2>().0.iter().all(|u| {
+            let ok = u[1] == 0 && u[0].is_ascii_graphic();
+            if ok {
+                units.push(char::from(u[0]));
+            }
+            ok
+        });
+        if ascii && BlobName::parse(&units).is_some() {
+            found.push((p, units.clone()));
+            p += 4 + 2 * n;
+        } else {
+            p += 1;
+        }
+    }
+    found
+}
+
+/// A binary body part, parsed with the body format reader.
+///
+/// # Errors
+///
+/// The body reader's error for a malformed stream.
+pub fn parse_body(data: &[u8]) -> Result<SabFile<'_>> {
+    Ok(SabFile::parse(data)?)
+}
+
+/// A material package opened as the ZIP archive it is. Its content is not interpreted.
+///
+/// # Errors
+///
+/// The ZIP reader's error for a malformed package.
+pub fn open_protein(data: &[u8]) -> Result<ZipArchive<'_>> {
+    Ok(ZipArchive::new(data)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_kinds() {
+        let n = BlobName::parse("BREP.abe83f41-701b-4fd5-ae01-0e7ac62a11e2.smb").unwrap();
+        assert_eq!(n.prefix, "BREP");
+        assert_eq!(n.extension, "smb");
+        assert_eq!(
+            BlobName::format(n.prefix, n.guid, n.extension),
+            "BREP.abe83f41-701b-4fd5-ae01-0e7ac62a11e2.smb"
+        );
+        assert!(BlobName::parse("BREP.abe83f41-701b-4fd5-ae01-0e7ac62a11e2").is_none());
+        assert!(BlobName::parse("BREP.xbe83f41-701b-4fd5-ae01-0e7ac62a11e2.smb").is_none());
+        assert_eq!(
+            BlobKind::classify(BREPS_FOLDER, "a.smbh"),
+            Some(BlobKind::BodyHistory)
+        );
+        assert_eq!(
+            BlobKind::classify(PROTEIN_FOLDER, "a.protein"),
+            Some(BlobKind::Protein)
+        );
+        assert_eq!(
+            BlobKind::classify(IMAGES_FOLDER, "a.png"),
+            Some(BlobKind::Image)
+        );
+        assert_eq!(
+            BlobKind::classify("X.BlobParts", "a.bin"),
+            Some(BlobKind::Other)
+        );
+        assert_eq!(BlobKind::classify("Design1", "a.smb"), None);
+    }
+
+    #[test]
+    fn scanner_finds_wide_names() {
+        let name = "ProteinAsset.c065dfe8-dd4e-4c5c-b6be-604e547570b4.protein";
+        let mut bulk = vec![1, 2, 3];
+        bulk.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        for b in name.bytes() {
+            bulk.extend_from_slice(&[b, 0]);
+        }
+        bulk.extend_from_slice(&[0; 9]);
+        assert_eq!(scan_blob_references(&bulk), [(3, name.to_owned())]);
+        // A narrow string with the same text is not a reference.
+        let mut narrow = (name.len() as u32).to_le_bytes().to_vec();
+        narrow.extend_from_slice(name.as_bytes());
+        assert!(scan_blob_references(&narrow).is_empty());
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "cw-f3d"
+description = "Typed reader and byte-exact writer for Fusion design documents (.f3d)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crc32fast = "1.5.0"
+cw-sab = { path = "../cw-sab" }
+cw-zip = { path = "../cw-zip" }
+serde = "1.0.230"
+serde_json = "1.0.157"
+
+[dev-dependencies]
+criterion = "0.8.2"
+proptest = "1.12.0"
+
+[[bench]]
+name = "f3d"
+harness = false
+
+[lints]
+workspace = true
