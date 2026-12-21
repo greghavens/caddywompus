@@ -241,64 +241,96 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
         // Parabola or hyperbola: one branch of the section, an exact rational quadratic. The
         // cone is unbounded from its apex, so the branch is capped by a plane perpendicular
         // to the axis, `CONE_SECTION_CAP_EXTENT` beyond the branch vertex on the side the
-        // branch opens towards.
-        if gamma.abs() >= r && d * gamma < 0.0 {
-            // A parabola on the missing nappe.
+        // branch opens towards. Inside the tolerance band, `gamma` beyond `r` (or beyond
+        // `-r`) means the plane cuts every generator of this nappe: a genuine ellipse, which
+        // the closed section below computes (the `arg` range check falls through to it).
+        if d * gamma < 0.0 && gamma.abs() >= r - rel {
+            // A parabola on the missing nappe. Within rounding of the parabolic boundary the
+            // section is registered empty (UNCERTAIN item 35).
             return Ok(out);
         }
         let u_v = if d > 0.0 { phi } else { phi + PI };
         let mu_at = |u: f64| d / (r * (u - phi).cos() + gamma);
         let shoulder = apex + gen_at(u_v) * mu_at(u_v);
         let mu_cut = mu_at(u_v) + CONE_SECTION_CAP_EXTENT;
-        let psi = ((d / mu_cut - gamma) / r).clamp(-1.0, 1.0).acos();
-        let point_at = |u: f64| apex + gen_at(u) * mu_at(u);
-        // The start point follows the direction convention: the chord from start to end has
-        // a non-negative dot with `nm × axis` (see `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`;
-        // the sign survives the map to world space, which has a positive determinant).
-        // The cap cuts the branch at mu = mu_cut, i.e. at cos(u − phi) = (d/mu_cut − gamma)/r:
+        // The cap cuts the branch at extent mu_cut, i.e. at cos(u − phi) = (d/mu_cut − gamma)/r:
         // the two ends sit at phi ± psi, and the branch (and its vertex at u_v) lies between
-        // them by symmetry.
-        let (u0, u1) = {
-            let (a, b) = (point_at(phi - psi), point_at(phi + psi));
-            let follows = (b - a).dot(nm.cross(Vector3::Z)) >= 0.0;
-            if follows == CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS {
-                (phi - psi, phi + psi)
+        // them by symmetry. Carry the ends as (cos, sin) offset pairs rather than an angle:
+        // an acos/cos round trip near +/-pi/2 loses absolute precision, and near an apex cut
+        // the endpoints would miss the cap by the angle rounding.
+        let arg = (d / mu_cut - gamma) / r;
+        if (-1.0..=1.0).contains(&arg) {
+            let half_span = (1.0 - arg * arg).max(0.0).sqrt();
+            let (sin_phi, cos_phi) = phi.sin_cos();
+            // cos u = arg·cos phi − sin(u − phi)·sin phi, sin u = sin(u − phi)·cos phi + arg·sin phi.
+            let end_gen = |sgn: f64| -> Vector3 {
+                let sd = sgn * half_span;
+                Vector3::new(
+                    tau * (arg * cos_phi - sd * sin_phi),
+                    tau * (sd * cos_phi + arg * sin_phi),
+                    sigma,
+                )
+            };
+            let end_point = |sgn: f64| apex + end_gen(sgn) * mu_cut;
+            // The end tangents: T(u) = mu'(u)·g(u) + mu(u)·g'(u) with
+            // mu'(u) = mu(u)^2·r·sin(u − phi)/d and g'(u) = tau·(−sin u, cos u, 0).
+            let end_tangent = |sgn: f64| {
+                let sd = sgn * half_span;
+                let cu = arg * cos_phi - sd * sin_phi;
+                let su = sd * cos_phi + arg * sin_phi;
+                let mp = mu_cut * mu_cut * r * sd / d;
+                mp * end_gen(sgn) + mu_cut * tau * Vector3::new(-su, cu, 0.0)
+            };
+            // The start point follows the direction convention: the chord from start to end has
+            // a non-negative dot with `nm × axis` (see `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`;
+            // the sign survives the map to world space, which has a positive determinant).
+            let (s0, s1) = {
+                let (a, b) = (end_point(-1.0), end_point(1.0));
+                let follows = (b - a).dot(nm.cross(Vector3::Z)) >= 0.0;
+                if follows == CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS {
+                    (-1.0, 1.0)
+                } else {
+                    (1.0, -1.0)
+                }
+            };
+            let (p0, p2) = (end_point(s0), end_point(s1));
+            // Only the start tangent is needed: by symmetry the end tangents meet on the section
+            // axis through the shoulder and the chord midpoint, solved for below.
+            let t0 = end_tangent(s0);
+            let mid = (p0 + p2) * 0.5;
+            // The end tangents meet at the middle control point. By symmetry the intersection
+            // lies on the section axis through the shoulder point (the section vertex) and the
+            // chord midpoint, so solve for it along that axis: intersecting two end tangents
+            // through their cross product is ill-conditioned when they are nearly parallel near
+            // the asymptotes, the axis parameterisation is not.
+            let axis = shoulder - mid;
+            let c1 = axis.cross(t0);
+            let p1 = if c1.length() > CONE_RELATIVE_TOLERANCE * axis.length() * t0.length() {
+                let c2 = (p0 - mid).cross(t0);
+                mid + axis * (c2.dot(c1) / c1.length_squared())
             } else {
-                (phi + psi, phi - psi)
-            }
-        };
-        let (p0, p2) = (point_at(u0), point_at(u1));
-        // The end tangents meet at the middle control point: T(u) = mu'(u)·g(u) + mu(u)·g'(u)
-        // with mu'(u) = mu(u)^2·r·sin(u − phi)/d.
-        let tangent_at = |u: f64| {
-            let mu = mu_at(u);
-            let (s, c) = u.sin_cos();
-            mu * mu * r * (u - phi).sin() / d * gen_at(u) + mu * tau * Vector3::new(-s, c, 0.0)
-        };
-        let (t0, t1) = (tangent_at(u0), tangent_at(u1));
-        let mid = (p0 + p2) * 0.5;
-        let den = t0.cross(t1).dot(nm);
-        let p1 = if den.abs() > CONE_RELATIVE_TOLERANCE * t0.length() * t1.length() {
-            p0 + t0 * ((p2 - p0).cross(t1).dot(nm) / den)
-        } else {
-            // Numerically parallel end tangents (degenerate only): the parabolic placement,
-            // which gives the weight one.
-            shoulder * 2.0 - mid
-        };
-        // The shoulder point (the section vertex, by symmetry) pins the middle weight:
-        // w = |S − M| / |P1 − S|.
-        let w = (shoulder - mid).length() / (p1 - shoulder).length();
-        let (k0, k1) = CONE_SECTION_KNOT_RANGE;
-        let to_world = |p: Vector3| f.world_point(unmap(p));
-        let curve = NurbsCurve3::create_rational(
-            &[to_world(p0), to_world(p1), to_world(p2)],
-            2,
-            &[k0, k0, k0, k1, k1, k1],
-            &[1.0, w, 1.0],
-            false,
-        )?;
-        out.push(SurfaceIntersection::Curve(Curve3D::Nurbs(curve)));
-        return Ok(out);
+                // Degenerate only: the end tangent runs along the section axis. The parabolic
+                // placement, which gives the weight one.
+                shoulder * 2.0 - mid
+            };
+            // The shoulder point (the section vertex, by symmetry) pins the middle weight:
+            // w = |S − M| / |P1 − S|.
+            let w = (shoulder - mid).length() / (p1 - shoulder).length();
+            let (k0, k1) = CONE_SECTION_KNOT_RANGE;
+            let to_world = |p: Vector3| f.world_point(unmap(p));
+            let curve = NurbsCurve3::create_rational(
+                &[to_world(p0), to_world(p1), to_world(p2)],
+                2,
+                &[k0, k0, k0, k1, k1, k1],
+                &[1.0, w, 1.0],
+                false,
+            )?;
+            out.push(SurfaceIntersection::Curve(Curve3D::Nurbs(curve)));
+            return Ok(out);
+        }
+        // The cap plane misses this nappe (`arg` outside [-1, 1]): within rounding of the
+        // parabolic boundary the plane cuts every generator, a genuine closed section. Fall
+        // through to the ellipse computation below instead of clamping to a degenerate curve.
     }
     if (gamma > 0.0) != (d > 0.0) {
         // The closed section lies on the missing nappe.
@@ -663,6 +695,122 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = ek.parametric_range();
+    }
+
+    /// Boundary cases of `plane_cone`: the near-tangent weight solve, the capped ends at a
+    /// near-apex cut, the fall-through inside the parabolic band, and an open section of an
+    /// elliptical cone.
+    #[test]
+    fn plane_cone_section_boundaries() {
+        // A near-tangent cone (half-angle pi/2 - 1e-13) cut by the plane through the tangent
+        // generator direction: the middle control point sits ~1e13 units away and the
+        // cross-product solve for it is ill-conditioned; the axis-parameterised solve must
+        // give the exact weight (~10001, from 60-digit ground truth), not the degenerate
+        // fallback (weight 1, residual ~1e16).
+        let half = PI / 2.0 - 1e-13;
+        let cone_b = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, half).unwrap());
+        let k = half.tan();
+        let plane_b = Plane::create(p(k, 0.0, 0.0), Vector3::X).unwrap();
+        let h = plane_b.intersect_with_surface(&cone_b).unwrap();
+        assert_eq!(h.len(), 1);
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                assert_eq!(c.degree(), 2);
+                let w = c.weights().unwrap()[1];
+                assert!((w - 10_001.0).abs() < 1e-2, "near-tangent weight {w}");
+                // The capped ends sit on the cap plane: mu_v = 1 exactly, so the cap is one
+                // extent plus one generator unit beyond the apex.
+                let cap_z = -1.0 / k + 1.0 + CONE_SECTION_CAP_EXTENT;
+                let r = c.parameter_range();
+                for t in [r.start, r.end] {
+                    let e = c.point_at(t).unwrap();
+                    assert!((e.z - cap_z).abs() < 1e-8, "{e:?}");
+                    assert!((e.x - k).abs() <= k * 1e-12, "{e:?}");
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        // Near-apex cut of the 45-degree cone: the capped ends must sit on the cap plane to
+        // rounding. The endpoints carry the cap angle directly (no acos round trip), so the
+        // miss is zero here; an acos round trip misses by ~1.9 in absolute terms.
+        let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+        for x in [1e-9, 2e-10] {
+            let plane = Plane::create(p(x, 0.0, 0.0), Vector3::X).unwrap();
+            let h = plane.intersect_with_surface(&cone).unwrap();
+            assert_eq!(h.len(), 1);
+            match &h[0] {
+                SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                    // gamma = 0 and r = 1 here, so mu_v = x and the cap sits at apex_z + x +
+                    // CONE_SECTION_CAP_EXTENT.
+                    let cap_z = -1.0 + x + CONE_SECTION_CAP_EXTENT;
+                    let r = c.parameter_range();
+                    for t in [r.start, r.end] {
+                        let e = c.point_at(t).unwrap();
+                        assert!((e.z - cap_z).abs() < 1e-6, "{e:?}");
+                        assert!((e.x - x).abs() <= x * 1e-12, "{e:?}");
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // Inside the parabolic band, `gamma` beyond `r` is a genuine closed section: the
+        // curve build falls through to the closed-section branch instead of clamping to a
+        // degenerate capped curve.
+        let apex = p(0.0, 0.0, -1.0);
+        for c in [1.0 + 5e-13, 1.0 + 1e-9] {
+            let n = Vector3::new(1.0, 0.0, c).normalized();
+            let plane = Plane::create(apex + n * 1e-9, n).unwrap();
+            let h = plane.intersect_with_surface(&cone).unwrap();
+            assert_eq!(h.len(), 1);
+            match &h[0] {
+                SurfaceIntersection::Curve(curve @ Curve3D::Ellipse(_)) => {
+                    let r = curve.parameter_range();
+                    for i in 0..=8 {
+                        let q = curve
+                            .point_at(r.start + (r.end - r.start) * i as f64 / 8.0)
+                            .unwrap();
+                        assert!(cone.distance_to(q) < 1e-9, "{}", cone.distance_to(q));
+                        assert!(plane.distance_to(q) < 1e-9, "{}", plane.distance_to(q));
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // Open section of an elliptical cone: the steep plane cuts one branch, capped like
+        // the circular-cone case. The cone equation is (X/(2+Z))^2 + (Y/(1+0.5Z))^2 = 1;
+        // the vertex sits at z = -1.5 and the cap one extent beyond, at z = 9998.5, where
+        // the ends follow from the equation exactly.
+        let ek = Surface::EllipticalCone(
+            EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
+                .unwrap(),
+        );
+        let steep = Plane::create(p(0.5, 0.0, 0.0), Vector3::X).unwrap();
+        let h = steep.intersect_with_surface(&ek).unwrap();
+        assert_eq!(h.len(), 1);
+        match &h[0] {
+            SurfaceIntersection::Curve(Curve3D::Nurbs(c)) => {
+                assert_eq!(c.degree(), 2);
+                assert!(c.is_rational());
+                let w = c.weights().unwrap()[1];
+                assert!((w - 20_001.0).abs() < 1e-3, "elliptical weight {w}");
+                let y_exp = 5000.25 * (1.0 - (0.5_f64 / 10000.5).powi(2)).sqrt();
+                let r = c.parameter_range();
+                for i in 0..=8 {
+                    let q = c
+                        .point_at(r.start + (r.end - r.start) * i as f64 / 8.0)
+                        .unwrap();
+                    assert!(ek.distance_to(q) < 1e-6, "{}", ek.distance_to(q));
+                    assert!(steep.distance_to(q) < 1e-12, "{}", steep.distance_to(q));
+                }
+                for t in [r.start, r.end] {
+                    let e = c.point_at(t).unwrap();
+                    assert!((e.x - 0.5).abs() < 1e-12, "{e:?}");
+                    assert!((e.z - 9998.5).abs() < 1e-9, "{e:?}");
+                    assert!((e.y.abs() - y_exp).abs() < 1e-7, "{e:?}");
+                }
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

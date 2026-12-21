@@ -774,3 +774,30 @@ fn cone_section_direction() {
         }
     }
 }
+
+/// Item 35.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn cone_section_parabolic_boundary() {
+    let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
+    let apex = p3(0.0, 0.0, -1.0);
+    // Vertex on the missing nappe: within rounding of the parabolic boundary the section
+    // is registered empty rather than a capped branch.
+    let c = 1.0 - 1e-13;
+    let n = v3(1.0, 0.0, -c).normalized();
+    let plane = Plane::create(apex + n * 1.0, n).unwrap();
+    assert!(plane.intersect_with_surface(&cone).unwrap().is_empty());
+    // Cap plane misses the present nappe: within rounding of the boundary the plane cuts
+    // every generator, a genuine closed section — an ellipse, not a capped open branch.
+    for c in [1.0 + 5e-13, 1.0 + 1e-9] {
+        let n = v3(1.0, 0.0, c).normalized();
+        let plane = Plane::create(apex + n * 1e-9, n).unwrap();
+        let h = plane.intersect_with_surface(&cone).unwrap();
+        assert_eq!(h.len(), 1);
+        assert!(
+            matches!(h[0], SurfaceIntersection::Curve(Curve3D::Ellipse(_))),
+            "unexpected {:?}",
+            h[0]
+        );
+    }
+}

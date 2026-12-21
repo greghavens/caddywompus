@@ -141,10 +141,14 @@ needed and remove the `#[ignore]`.
 
 ## Cone sections
 
-32. **Cone-section cap extent**: a parabolic or hyperbolic cone section is cut off by a plane
-    perpendicular to the cone axis, `CONE_SECTION_CAP_EXTENT` (1e4 cm) beyond the branch vertex
-    on the side the branch opens towards. Where: `CONE_SECTION_CAP_EXTENT`. Test:
-    `cone_section_cap_extent`.
+32. **Cone-section cap extent**: a parabolic or hyperbolic cone section is cut off in the
+    mapped space the section is computed in — for an elliptical cone, the space where the
+    cone becomes a circular cone by scaling the minor-axis coordinate — `CONE_SECTION_CAP_EXTENT`
+    (1e4 cm) beyond the branch vertex on the side the branch opens towards. The extent is
+    measured along the mapped generator parameter; because the mapping scales only the
+    minor-axis coordinate, the cut-off ends also sit, in world space, on a plane
+    perpendicular to the cone axis `CONE_SECTION_CAP_EXTENT` beyond the vertex plane. Where:
+    `CONE_SECTION_CAP_EXTENT`. Test: `cone_section_cap_extent`.
 33. **Cone-section knot range**: the rational quadratic NURBS of a parabolic or hyperbolic cone
     section runs over `[0, 1]`. Where: `CONE_SECTION_KNOT_RANGE`. Test:
     `cone_section_knot_range`.
@@ -152,6 +156,12 @@ needed and remove the `#[ignore]`.
     parabolic or hyperbolic cone section has a non-negative dot with `n_plane × N_cone` (the
     plane normal cross the cone axis); the two ends are swapped when it is negative. Where:
     `CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS`. Test: `cone_section_direction`.
+35. **Cone-section parabolic-boundary rounding**: within rounding of the parabolic boundary
+    (the plane parallel to a generator), two degenerate outcomes are possible, resolved as
+    follows: a section whose vertex lies on the missing nappe is registered empty, and a
+    section whose cap plane misses the present nappe falls through to the closed-section
+    computation (an ellipse) rather than a degenerate capped curve. Where: `plane_cone`.
+    Test: `cone_section_parabolic_boundary`.
 
 ## Not yet provided
 
