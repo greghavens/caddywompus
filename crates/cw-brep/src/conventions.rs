@@ -110,6 +110,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gtol_constants_pin_the_global_tolerance() {
+        // The settled §2.1 values: equal-point 1e-10 cm (squared-distance test),
+        // equal-vector 1e-12 cm (length-of-difference test).
+        assert_eq!(POINT_EQUALITY_TOL, 1e-10);
+        assert_eq!(VECTOR_EQUALITY_TOL, 1e-12);
+        assert_eq!(POINT_EQUALITY_TOL, Tolerance::GLOBAL.equal_point);
+        assert_eq!(VECTOR_EQUALITY_TOL, Tolerance::GLOBAL.equal_vector);
+    }
+
+    #[test]
     fn point_equality_boundary_inclusive() {
         let p = Point3::new(0.0, 0.0, 0.0);
         assert!(points_equal(p, Point3::new(1e-11, 0.0, 0.0)));
@@ -159,10 +169,22 @@ mod tests {
     fn zero_length_predicates_fail_class_specific() {
         let zero = Vector3::new(0.0, 0.0, 0.0);
         let x = Vector3::new(1.0, 0.0, 0.0);
-        assert_eq!(vectors_parallel(zero, x), Err(MathError::ZeroLengthParallelTest));
-        assert_eq!(vectors_perpendicular(zero, x), Err(MathError::ZeroLengthPerpendicularTest));
-        assert_eq!(vectors_parallel(x, zero), Err(MathError::ZeroLengthParallelTest));
-        assert_eq!(vectors_perpendicular(x, zero), Err(MathError::ZeroLengthPerpendicularTest));
+        assert_eq!(
+            vectors_parallel(zero, x),
+            Err(MathError::ZeroLengthParallelTest)
+        );
+        assert_eq!(
+            vectors_perpendicular(zero, x),
+            Err(MathError::ZeroLengthPerpendicularTest)
+        );
+        assert_eq!(
+            vectors_parallel(x, zero),
+            Err(MathError::ZeroLengthParallelTest)
+        );
+        assert_eq!(
+            vectors_perpendicular(x, zero),
+            Err(MathError::ZeroLengthPerpendicularTest)
+        );
     }
 
     #[test]

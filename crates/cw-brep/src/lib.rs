@@ -14,12 +14,17 @@ pub mod body;
 pub mod bbox;
 pub mod builder;
 pub mod coordinate_system;
+pub mod conventions;
 pub mod error;
 pub mod manager;
 
 mod kernel;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
+pub use conventions::{
+    points_equal, vectors_equal, vectors_parallel, vectors_perpendicular, POINT_EQUALITY_TOL,
+    VECTOR_EQUALITY_TOL,
+};
 pub use error::{BRepError, GenericErrorCode};
 // Re-exports grow with each module:
 // pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
