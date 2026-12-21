@@ -903,4 +903,26 @@ mod tests {
         assert_eq!(evaluate(".5", &mut e).unwrap(), 0.5);
         assert_eq!(evaluate("2.5E-1", &mut e).unwrap(), 0.25);
     }
+
+    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+
+    /// U-59: the formula engine gaps — binary minus and its precedence, the associativity
+    /// of `^`, whitespace and error handling, the seeding of the one- and two-argument `rnd`
+    /// generator, and the variable names of `FunctionBinaryVectorScalar`. The crate parses
+    /// binary minus at the `+` precedence level left-associative, makes `^` right-
+    /// associative, and seeds the argument-taking `rnd` from the first generator. Compare
+    /// against Fusion: `2 - 3 - 4`, `2 ^ 3 ^ 2`, whitespace-laden expressions, the error
+    /// text of malformed formulas, and the `rnd` seeding behaviour.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_formula_gaps() {
+        let mut e = env();
+        // Settled part: the local conventions.
+        assert_eq!(evaluate("2 - 3 - 4", &mut e).unwrap(), -5.0); // left-assoc
+        assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0); // right-assoc
+        assert_eq!(evaluate(" 1 + 2 ", &mut e).unwrap(), 3.0); // whitespace tolerated
+        assert!(evaluate("1 +", &mut e).is_err()); // malformed → error
+        // Open part: the original's precedence for binary minus, its `^` associativity,
+        // its whitespace/error handling, and the `rnd` generator seeding.
+    }
 }

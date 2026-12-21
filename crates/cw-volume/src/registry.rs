@@ -1179,4 +1179,46 @@ mod tests {
             assert!(d.hidden);
         }
     }
+
+    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+
+    /// U-54: the order of `allPossibleNodeTypes` is the iteration order of the native
+    /// registry's name-keyed hash map, which depends on each name's FNV-1a hash, the bucket
+    /// count and the load-time registration order. The crate returns the static
+    /// registration order. Compare against Fusion: enumerate `allPossibleNodeTypes` on a
+    /// fresh model and capture the exact order; the membership (44 visible names) is settled.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_node_type_order() {
+        let r = NodeRegistry::standard();
+        // Settled part: the 44 visible names, minus the nine hidden ids.
+        let names = r.all_possible_node_types();
+        assert_eq!(names.len(), 44);
+        for hidden in HIDDEN_IDS {
+            assert!(!names.contains(&hidden));
+        }
+        // Open part: the original's hash-map iteration order.
+    }
+
+    /// U-55: the full ordered pin tuples and per-property ranges are recorded only where
+    /// the decompile text says so; the operator, `SmoothMinimum`, Combine/Split and
+    /// channel-node value types are inferred from the node name suffix and their input kinds
+    /// were not recorded. Compare against Fusion: for each of those node types, the ordered
+    /// (name, value type, input kind) pin tuples and the property ranges as the native
+    /// registry declares them.
+    #[test]
+    #[ignore = "needs differential confirmation"]
+    fn uncertain_full_pin_tuples() {
+        let r = NodeRegistry::standard();
+        // Settled part: the tuples as the crate records them.
+        let smooth = r.get("SmoothMinimum").unwrap();
+        assert_eq!(smooth.inputs.len(), 2);
+        assert_eq!(smooth.inputs[0].name, "sdf_a");
+        assert_eq!(smooth.inputs[1].name, "sdf_b");
+        let op = r.get("BinaryOperatorScalar").unwrap();
+        assert_eq!(op.inputs[0].name, "a");
+        assert_eq!(op.inputs[0].kind, PinKind::Required);
+        // Open part: the original's full ordered tuples and per-property ranges for the
+        // inferred nodes, and whether the inferred value types hold.
+    }
 }

@@ -13,9 +13,9 @@ feature map (section 12) where an item exists there.
 2. **U-55 — full ordered pin tuples and per-property ranges.** The registry table in the spec
    gives value types and input kinds only where the decompile text says so; for the operator,
    `SmoothMinimum`, Combine/Split and channel-node pins the value type is inferred from the node
-   name suffix and the input kind is not recorded. The crate marks inferred pins with
-   `PinSpec::inferred` and leaves `input_kind` unset where not recorded. Isolated in
-   `registry.rs`; test `uncertain_full_pin_tuples`.
+   name suffix and the input kind is not recorded. The crate infers those value types from the
+   name suffix inside the `PinDecl` table (no separate marker field) and records the input kinds
+   as declared. Isolated in `registry.rs`; test `uncertain_full_pin_tuples`.
 3. **U-59 — formula engine gaps.** Binary minus and its precedence, associativity of `^`,
    whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
    the variable names of `FunctionBinaryVectorScalar` (`t` is the scalar pin name). The crate
