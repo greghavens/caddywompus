@@ -555,17 +555,17 @@ fn point_is_on_singular_locus(surface: &Surface, point: cw_math::Point3) -> bool
     };
     let tol_sq = Tolerance::GLOBAL.equal_point * Tolerance::GLOBAL.equal_point;
     for &s in sing_v.as_slice() {
-        if let Ok(p) = surface.point_at(cw_math::Point2::new(uv.x, s)) {
-            if p.distance_squared_to(point) <= tol_sq {
-                return true;
-            }
+        if let Ok(p) = surface.point_at(cw_math::Point2::new(uv.x, s))
+            && p.distance_squared_to(point) <= tol_sq
+        {
+            return true;
         }
     }
     for &s in sing_u.as_slice() {
-        if let Ok(p) = surface.point_at(cw_math::Point2::new(s, uv.y)) {
-            if p.distance_squared_to(point) <= tol_sq {
-                return true;
-            }
+        if let Ok(p) = surface.point_at(cw_math::Point2::new(s, uv.y))
+            && p.distance_squared_to(point) <= tol_sq
+        {
+            return true;
         }
     }
     false
