@@ -4,7 +4,8 @@
 //!
 //! The pixels of a saved preview are a render of the design and are not a byte-parity target;
 //! the parity requirement is structural: member name, 256 x 256 8-bit RGBA, non-interlaced,
-//! chunks `IHDR`, `IDAT` x n (every one but the last exactly [`IDAT_CHUNK_SIZE`] bytes), `IEND`.
+//! chunks `IHDR`, the constant-payload `eXIf` and `oFFs` chunks Fusion writes, `IDAT` x n
+//! (every one but the last exactly [`IDAT_CHUNK_SIZE`] bytes), `IEND`.
 
 use cw_zip::{Deflater, Inflater};
 
@@ -14,12 +15,22 @@ use crate::error::{F3dError, Result};
 pub const PREVIEWS_FOLDER: &str = "Previews";
 /// File name of the small preview.
 pub const SMALL_PREVIEW: &str = "small.png";
-/// File name of the big preview (recognised by the selection rule; not seen in documents).
+/// File name of the big preview (1024 x 1024 in every 2707 document; not checked by
+/// [`F3dDocument::check`](crate::F3dDocument::check), which verifies only the small preview).
 pub const BIG_PREVIEW: &str = "big.png";
 /// Width and height of the stored small preview.
 pub const PREVIEW_SIZE: u32 = 256;
 /// Data bytes per `IDAT` chunk (all but the last chunk have exactly this many).
 pub const IDAT_CHUNK_SIZE: usize = 8192;
+/// The `eXIf` chunk payload every preview of the 2707 corpus carries: a big-endian TIFF
+/// header (`MM`, magic 42) pointing at an eight-byte offset whose directory is empty
+/// (0 entries, no next directory). Identical in all 444 previews surveyed.
+pub const PREVIEW_EXIF: [u8; 14] = [
+    0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+/// The `oFFs` chunk payload every preview of the 2707 corpus carries: zero x and y offsets
+/// and unit specifier 0 (nine bytes). Identical in all 444 previews surveyed.
+pub const PREVIEW_OFFSETS: [u8; 9] = [0; 9];
 /// The PNG signature.
 pub const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
 
@@ -435,9 +446,11 @@ impl<'p> Png<'p> {
         out
     }
 
-    /// The ways this image departs from the layout of a stored preview (256 x 256, 8-bit RGBA,
-    /// non-interlaced, only `IHDR`, `IDAT` and `IEND`, `IDAT` chunks of [`IDAT_CHUNK_SIZE`]
-    /// bytes but the last, which is not larger). Empty when it conforms.
+    /// The ways this image departs from the layout of a stored preview: 256 x 256, 8-bit
+    /// RGBA, non-interlaced; chunks `IHDR`, the `eXIf` and `oFFs` chunks Fusion writes with
+    /// the constant payloads [`PREVIEW_EXIF`] and [`PREVIEW_OFFSETS`], `IDAT` x n (every one
+    /// but the last exactly [`IDAT_CHUNK_SIZE`] bytes), `IEND`. An image without the `eXIf`
+    /// and `oFFs` chunks is accepted too; they carry no image data. Empty when it conforms.
     #[must_use]
     pub fn preview_layout_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
@@ -447,14 +460,36 @@ impl<'p> Png<'p> {
                 "header {h:?} is not 256 x 256 8-bit RGBA, non-interlaced"
             ));
         }
-        let kinds: Vec<&[u8; 4]> = self.chunks.iter().map(|c| &c.kind).collect();
-        let n = kinds.len();
-        if n < 3
-            || kinds[0] != b"IHDR"
-            || kinds[n - 1] != b"IEND"
-            || kinds[1..n - 1].iter().any(|k| *k != b"IDAT")
-        {
+        let chunks = &self.chunks;
+        let n = chunks.len();
+        if n < 3 || chunks[0].kind != *b"IHDR" || chunks[n - 1].kind != *b"IEND" {
             issues.push("chunks are not IHDR, IDAT..., IEND".to_owned());
+        } else {
+            let mid = &chunks[1..n - 1];
+            let (exif, offs, rest) = match mid {
+                [e, o, rest @ ..] if e.kind == *b"eXIf" && o.kind == *b"oFFs" => {
+                    (Some(e), Some(o), rest)
+                }
+                _ => (None, None, mid),
+            };
+            if let Some(c) = exif.filter(|c| c.data != PREVIEW_EXIF) {
+                issues.push(format!(
+                    "eXIf chunk carries {:?}, not the constant preview payload",
+                    c.data
+                ));
+            }
+            if let Some(c) = offs.filter(|c| c.data != PREVIEW_OFFSETS) {
+                issues.push(format!(
+                    "oFFs chunk carries {:?}, not the constant preview payload",
+                    c.data
+                ));
+            }
+            if let Some(c) = rest.iter().find(|c| c.kind != *b"IDAT") {
+                issues.push(format!(
+                    "chunk {} between IHDR and IEND is not IDAT",
+                    String::from_utf8_lossy(&c.kind[..])
+                ));
+            }
         }
         if self.chunks.last().is_some_and(|c| !c.data.is_empty()) {
             issues.push("IEND chunk carries data".to_owned());
@@ -470,12 +505,39 @@ impl<'p> Png<'p> {
         issues
     }
 
-    /// The stream rewritten in the stored preview layout: the same `IHDR`, the image data in
-    /// `IDAT` chunks of [`IDAT_CHUNK_SIZE`] bytes, and `IEND`. Other chunks are dropped. For a
-    /// stored preview this reproduces the input.
+    /// The stream rewritten in the stored preview layout: the same `IHDR`, the chunks in
+    /// stream order that are not `IDAT` (the `eXIf` and `oFFs` of a stored preview, or any
+    /// others), the image data in `IDAT` chunks of [`IDAT_CHUNK_SIZE`] bytes, and `IEND`.
+    /// For a stored preview this reproduces the input.
     #[must_use]
     pub fn to_preview_layout(&self) -> Vec<u8> {
-        write_png(self.header, &self.image_data())
+        let mut out = Vec::new();
+        out.extend_from_slice(&PNG_SIGNATURE);
+        let mut idat = false;
+        for c in &self.chunks {
+            if c.kind == *b"IDAT" {
+                if idat {
+                    continue;
+                }
+                idat = true;
+                let z = self.image_data();
+                let mut parts = z.chunks(IDAT_CHUNK_SIZE);
+                match parts.next() {
+                    Some(first) => {
+                        put_chunk(&mut out, b"IDAT", first);
+                        for part in parts {
+                            put_chunk(&mut out, b"IDAT", part);
+                        }
+                    }
+                    // An empty image still carries one (empty) IDAT chunk, as write_png
+                    // writes it.
+                    None => put_chunk(&mut out, b"IDAT", &[]),
+                }
+            } else {
+                put_chunk(&mut out, &c.kind, c.data);
+            }
+        }
+        out
     }
 
     /// The pixels as 8-bit RGBA rows, for 8-bit RGB or RGBA non-interlaced images.
@@ -776,6 +838,77 @@ mod tests {
     /// A PNG with the given `IHDR` and image data, with valid chunk CRCs.
     fn png_with(header: ImageHeader, z: &[u8]) -> Vec<u8> {
         write_png(header, z)
+    }
+
+    /// `png` re-chunked in the layout Fusion writes: `IHDR`, the constant `eXIf` and `oFFs`
+    /// chunks, the image data in `IDAT` chunks, `IEND`.
+    fn fusion_preview(png: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&PNG_SIGNATURE);
+        out.extend_from_slice(&png[8..33]); // the IHDR chunk
+        put_chunk(&mut out, b"eXIf", &PREVIEW_EXIF);
+        put_chunk(&mut out, b"oFFs", &PREVIEW_OFFSETS);
+        let parsed = Png::parse(png).unwrap();
+        for part in parsed.image_data().chunks(IDAT_CHUNK_SIZE) {
+            put_chunk(&mut out, b"IDAT", part);
+        }
+        put_chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn fusion_layout_round_trips() {
+        let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
+        let fusion = fusion_preview(&png);
+        let parsed = Png::parse(&fusion).unwrap();
+        assert!(
+            parsed.preview_layout_issues().is_empty(),
+            "{:?}",
+            parsed.preview_layout_issues()
+        );
+        assert_eq!(parsed.to_preview_layout(), fusion);
+        assert_eq!(parsed.image_data(), Png::parse(&png).unwrap().image_data());
+    }
+
+    #[test]
+    fn odd_chunks_and_payloads_are_layout_issues() {
+        let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
+        let idats = |out: &mut Vec<u8>| {
+            let parsed = Png::parse(&png).unwrap();
+            for part in parsed.image_data().chunks(IDAT_CHUNK_SIZE) {
+                put_chunk(out, b"IDAT", part);
+            }
+            put_chunk(out, b"IEND", &[]);
+        };
+        // A wrong eXIf payload (the chunk CRC stays valid).
+        let mut odd = Vec::new();
+        odd.extend_from_slice(&PNG_SIGNATURE);
+        odd.extend_from_slice(&png[8..33]); // the IHDR chunk
+        put_chunk(&mut odd, b"eXIf", b"\x01");
+        put_chunk(&mut odd, b"oFFs", &PREVIEW_OFFSETS);
+        idats(&mut odd);
+        let issues = Png::parse(&odd).unwrap().preview_layout_issues();
+        assert!(issues.iter().any(|i| i.contains("eXIf")), "{issues:?}");
+        // A wrong oFFs payload.
+        let mut odd = Vec::new();
+        odd.extend_from_slice(&PNG_SIGNATURE);
+        odd.extend_from_slice(&png[8..33]);
+        put_chunk(&mut odd, b"eXIf", &PREVIEW_EXIF);
+        put_chunk(&mut odd, b"oFFs", b"\x01\x00\x00\x00\x00\x00\x00\x00\x00");
+        idats(&mut odd);
+        let issues = Png::parse(&odd).unwrap().preview_layout_issues();
+        assert!(issues.iter().any(|i| i.contains("oFFs")), "{issues:?}");
+        // A chunk of another kind between IHDR and IEND.
+        let mut odd = Vec::new();
+        odd.extend_from_slice(&PNG_SIGNATURE);
+        odd.extend_from_slice(&png[8..33]);
+        put_chunk(&mut odd, b"tEXt", b"x");
+        idats(&mut odd);
+        let issues = Png::parse(&odd).unwrap().preview_layout_issues();
+        assert!(
+            issues.iter().any(|i| i.contains("tEXt")),
+            "{issues:?}"
+        );
     }
 
     #[test]
