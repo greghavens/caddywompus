@@ -261,6 +261,23 @@ pub const CONE_SECTION_KNOT_RANGE: (f64, f64) = (0.0, 1.0);
 /// Current choice: yes.
 pub const CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS: bool = true;
 
+/// Distance (cm) from the torus centre to the plane within which the plane counts as passing
+/// through the centre, one of the two conditions of the analytic Villarceau section. Current
+/// choice: the global point tolerance, 1e-10 cm.
+pub const VILLARCEAU_CENTRE_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
+
+/// Dimensionless tolerance on `|n_perp| - r / R` within which the plane counts as bitangent,
+/// the other condition of the analytic Villarceau section; `n_perp` is the part of the unit
+/// plane normal perpendicular to the torus axis. Current choice: 1e-12.
+pub const VILLARCEAU_ANGLE_TOLERANCE: f64 = 1e-12;
+
+/// Midpoint error (cm) below which a traced section curve is accepted: the largest distance,
+/// over samples of the fitted curve, from the true section. Current choice: 1e-6 cm.
+pub const TRACER_FIT_TOLERANCE: f64 = 1e-6;
+
+/// Knot range of the NURBS section curve the tracer produces. Current choice: `[0, 1]`.
+pub const TRACER_SECTION_KNOT_RANGE: (f64, f64) = (0.0, 1.0);
+
 // ----- point helper trait -----
 
 /// Minimal point operations the validation helpers need, for both dimensions.
