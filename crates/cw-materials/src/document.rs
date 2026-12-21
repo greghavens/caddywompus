@@ -318,11 +318,11 @@ fn tokenise_element(
     {
         i += 1;
     }
+    if name_start == i {
+        return Err(DocumentError::Malformed("element without a name"));
+    }
     let name_bytes = &text[name_start..i];
     let name = resolve(name_bytes.as_bytes(), atoms)?;
-    // The close tag holds the same encoded name bytes as the open tag.
-    let mut close_prefix = vec![b'<', b'/'];
-    close_prefix.extend_from_slice(name_bytes.as_bytes());
 
     // Attributes.
     let mut attrs = Vec::new();
@@ -354,6 +354,9 @@ fn tokenise_element(
         let key_start = i;
         while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
             i += 1;
+        }
+        if key_start == i {
+            return Err(DocumentError::Malformed("attribute without a name"));
         }
         let key = resolve(&text.as_bytes()[key_start..i], atoms)?;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -392,11 +395,25 @@ fn tokenise_element(
         if i >= bytes.len() {
             return Err(DocumentError::Malformed("element without close tag"));
         }
-        if bytes[i] == b'<' && text.as_bytes()[i..].starts_with(&close_prefix) {
-            // Close tag: skip past its '>'.
-            let gt = text[i..]
-                .find('>')
-                .ok_or(DocumentError::Malformed("unterminated close tag"))?;
+        if bytes[i] == b'<' && bytes.get(i + 1) == Some(&b'/') {
+            // Close tag: parse the complete encoded token and require it to be the
+            // opening tag's token, terminated by '>'. A prefix match would let a
+            // different token starting with the same bytes close the element.
+            let token_start = i + 2;
+            let mut j = token_start;
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && bytes[j] != b'>'
+                && bytes[j] != b'/'
+            {
+                j += 1;
+            }
+            if &text[token_start..j] != name_bytes {
+                return Err(DocumentError::Malformed("close tag does not match element"));
+            }
+            if bytes.get(j) != Some(&b'>') {
+                return Err(DocumentError::Malformed("unterminated close tag"));
+            }
             return Ok((
                 Element {
                     name,
@@ -404,12 +421,8 @@ fn tokenise_element(
                     text: out_text,
                     children,
                 },
-                i + gt + 1,
+                j + 1,
             ));
-        }
-        if bytes[i] == b'<' && bytes.get(i + 1) == Some(&b'/') {
-            // A close tag for a different element: the tree is malformed.
-            return Err(DocumentError::Malformed("close tag does not match element"));
         }
         if bytes[i] == b'<' {
             let (child, next) = tokenise_element(text, i, atoms, depth + 1)?;
@@ -647,6 +660,48 @@ mod tests {
         doc.push_str("=\"");
         doc.push_str(&enc(0));
         doc.push_str("\"></spd><atom_table><a>name</a></atom_table>");
+        assert!(matches!(
+            parse(doc.as_bytes()),
+            Err(DocumentError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn close_tags_must_match_the_complete_token() {
+        // A close token that only shares a prefix with the open token is a mismatch, not a
+        // close: the old prefix match accepted it and skipped everything up to '>'.
+        let doc = format!(
+            "<spd><{}></{}X></spd><atom_table><a>zero</a></atom_table>",
+            enc(0),
+            enc(0)
+        );
+        assert!(matches!(
+            parse(doc.as_bytes()),
+            Err(DocumentError::Malformed(_))
+        ));
+        // The same close tag without its '>' terminator is unterminated. The token scan
+        // stops at the section boundary (everything before <atom_table>).
+        let doc = format!(
+            "<spd><{}/></{}<atom_table><a>zero</a></atom_table>",
+            enc(0),
+            enc(0)
+        );
+        assert!(matches!(
+            parse(doc.as_bytes()),
+            Err(DocumentError::Malformed(_))
+        ));
+        // An element without a name is rejected during grammar validation.
+        let doc = "<spd>< x></spd><atom_table><a>zero</a></atom_table>";
+        assert!(matches!(
+            parse(doc.as_bytes()),
+            Err(DocumentError::Malformed(_))
+        ));
+        // An attribute without a key is rejected as well.
+        let doc = format!(
+            "<spd><{} =\"v\"></{}></spd><atom_table><a>zero</a></atom_table>",
+            enc(0),
+            enc(0)
+        );
         assert!(matches!(
             parse(doc.as_bytes()),
             Err(DocumentError::Malformed(_))
