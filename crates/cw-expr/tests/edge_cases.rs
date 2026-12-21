@@ -346,3 +346,26 @@ fn parentheses_do_not_change_a_compound_temperature() {
         ev("1 / s * 10 C", "C/s").unwrap(),
     );
 }
+
+#[test]
+fn standardized_text_reads_back_the_same_value() {
+    let cases = [
+        ("2 mm ^ 2.0", "mm^2", "(2 mm) ^ 2"),
+        ("-2 mm ^ 2.0", "mm^2", "(-2 mm) ^ 2"),
+        ("2 mm ^ 1e1", "mm^10", "(2 mm) ^ 10"),
+        ("1 ft 2 in ^ 2.0", "in^2", "(1 ft 2 in) ^ 2"),
+        ("7 % 3", "m/s", "7 m / s % (3 m / s)"),
+        ("10 % 4", "1/s", "10 / s % (4 / s)"),
+        ("PI * 2", "mm", "PI * 2 mm"),
+        ("2 * PI", "mm", "2 mm * PI"),
+        ("10 mm^2", "mm^2", "10 mm^2"),
+    ];
+    for (src, units, want) in cases {
+        let s = standardize_expression(src, units, &mm(), &NoVariables).unwrap();
+        assert_eq!(s, want, "{src}");
+        let a = ev(src, units).unwrap();
+        // The standardized text carries its units: it reads back the same in internal units.
+        close(ev(&s, "internalUnits").unwrap(), a);
+        close(ev(&s, units).unwrap(), a);
+    }
+}

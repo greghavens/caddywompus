@@ -4,7 +4,7 @@ use core::fmt::Write as _;
 
 use cw_units::{ComplexUnit, DisplaySettings, FormatOptions, format_value_in};
 
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{BinOp, NodeId, NodeKind};
 use crate::compile::Expression;
 use crate::error::ExprError;
 use crate::policy;
@@ -110,7 +110,13 @@ impl Expression {
                 rhs,
                 juxtaposed,
             } => {
-                self.write_node(out, *lhs);
+                // Parentheses where the plain text would read back differently: a quantity
+                // with a unit before `^` (`(2 mm) ^ 2.0`, not `2 mm ^ 2`, which is two square
+                // millimetres), and a compound unit after `*`, `/` or `%` (`7 m / s % (3 m / s)`).
+                let group_lhs = *op == BinOp::Pow && self.is_quantity(*lhs);
+                let group_rhs = matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod)
+                    && self.has_compound_literal_unit(*rhs);
+                self.write_grouped(out, *lhs, group_lhs);
                 if *juxtaposed {
                     out.push(' ');
                 } else {
@@ -119,7 +125,7 @@ impl Expression {
                     out.push_str(op.symbol());
                     out.push_str(sp);
                 }
-                self.write_node(out, *rhs);
+                self.write_grouped(out, *rhs, group_rhs);
             }
             NodeKind::Call { func, .. } => {
                 out.push_str(func.name());
@@ -133,6 +139,36 @@ impl Expression {
                 out.push(')');
             }
         }
+    }
+
+    fn write_grouped(&self, out: &mut String, id: NodeId, group: bool) {
+        if group {
+            out.push('(');
+            self.write_node(out, id);
+            out.push(')');
+        } else {
+            self.write_node(out, id);
+        }
+    }
+
+    /// Whether the node is written as a number with a unit, or several side by side.
+    fn is_quantity(&self, id: NodeId) -> bool {
+        match self.ast.node(id).kind {
+            NodeKind::Number { .. } => self.ann[id as usize].literal_unit.is_some(),
+            NodeKind::Binary {
+                juxtaposed: true, ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the node is a number written with a unit of several factors or with a
+    /// denominator (`3 m / s`, `5 / s`), which an operator before it would split.
+    fn has_compound_literal_unit(&self, id: NodeId) -> bool {
+        matches!(self.ast.node(id).kind, NodeKind::Number { .. })
+            && self.ann[id as usize]
+                .literal_unit
+                .is_some_and(|u| u.factors().len() > 1 || u.factors().iter().any(|f| f.power < 0))
     }
 
     /// Evaluates and appends the value formatted in the result's unit with the display

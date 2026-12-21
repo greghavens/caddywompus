@@ -375,6 +375,47 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
         }
     }
 
+    /// Whether [`Self::apply_default`] on a bare node would attach the unit to number literals
+    /// only, without reading a whole sub-expression in it.
+    fn takes_literal(&self, id: NodeId) -> bool {
+        if !matches!(self.ty(id), Ty::Num { bare: true, .. }) {
+            return false;
+        }
+        match self.ast.node(id).kind {
+            NodeKind::Number { unit: None, .. } => true,
+            NodeKind::Neg(a) | NodeKind::Paren(a) => self.takes_literal(a),
+            NodeKind::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mod,
+                lhs,
+                rhs,
+                ..
+            } => self.takes_literal(lhs) && self.takes_literal(rhs),
+            NodeKind::Binary {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+                ..
+            } => self.takes_literal(lhs) || self.takes_literal(rhs),
+            NodeKind::Binary {
+                op: BinOp::Div, lhs, ..
+            } => self.takes_literal(lhs),
+            NodeKind::Call { func, .. } => {
+                let args = self.ast.call_args(id);
+                match func {
+                    Function::Floor
+                    | Function::Ceil
+                    | Function::Round
+                    | Function::Abs
+                    | Function::Sign => self.takes_literal(args[0]),
+                    Function::Max | Function::Min => args.iter().all(|&a| self.takes_literal(a)),
+                    Function::If => self.takes_literal(args[1]) && self.takes_literal(args[2]),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Reads a dimensionless node in `u`, pushing the unit down to the bare literals it was
     /// computed from where the value is unchanged by doing so.
     fn apply_default(&mut self, id: NodeId, u: ComplexUnit) {
@@ -399,8 +440,22 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     self.apply_default(lhs, u);
                     self.apply_default(rhs, u);
                 }
+                // A product takes the unit once, on the first factor that can show it as a
+                // literal unit (`PI * 2` expected in mm is `PI * 2 mm`).
                 NodeKind::Binary {
-                    op: BinOp::Mul | BinOp::Div,
+                    op: BinOp::Mul,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    if !self.takes_literal(lhs) && self.takes_literal(rhs) {
+                        self.apply_default(rhs, u);
+                    } else {
+                        self.apply_default(lhs, u);
+                    }
+                }
+                NodeKind::Binary {
+                    op: BinOp::Div,
                     lhs,
                     ..
                 } => self.apply_default(lhs, u),
