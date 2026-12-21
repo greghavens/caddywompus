@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{line, p3, unit_circle, unit_z_plane};
+use common::{line, p3, parts_from, unit_circle, unit_z_plane};
 use cw_topology::{
     CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
     TopologyError, TopologyParts, VertexId, validity,
@@ -52,7 +52,9 @@ fn constructor_rejects_missing_references() {
 fn dangling_references_are_reported() {
     // from_parts skips validation: a co-edge with a missing edge, a loop with
     // a missing face and a face with a missing shell all survive into the
-    // topology and are reported by check
+    // topology and are reported by check. The loop's dangling face reference
+    // is additionally reported with both the referring entity and the bad
+    // reference.
     let parts = TopologyParts {
         coedges: vec![CoEdge {
             edge: EdgeId::new(9),
@@ -72,12 +74,72 @@ fn dangling_references_are_reported() {
     };
     let topo = Topology::from_parts(parts);
     let problems = validity::check(&topo);
-    assert_eq!(problems.len(), 3, "{problems:?}");
+    let coedge_problems: Vec<_> = problems
+        .iter()
+        .filter(|p| matches!(p, TopologyError::InconsistentCoedges { .. }))
+        .collect();
+    assert_eq!(coedge_problems.len(), 3, "{problems:?}");
     assert!(
-        problems
+        coedge_problems
             .iter()
-            .all(|p| *p == TopologyError::InconsistentCoedges { index: 0 })
+            .all(|p| *p == &TopologyError::InconsistentCoedges { index: 0 })
     );
+    assert!(
+        problems.iter().any(|p| {
+            *p == TopologyError::DanglingReference {
+                entity: "loop 0".into(),
+                reference: "face 9".into(),
+            }
+        }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn hierarchy_references_are_checked_in_both_directions() {
+    // Stored parts with: edge endpoints missing (no vertices at all), a loop
+    // listing a nonexistent co-edge, a face listing its loop twice, a face
+    // whose shell does not list it, and dangling hierarchy references
+    // (lump → body, shell → lump).
+    let parts = parts_from(
+        &[],                                           // no vertices
+        &[line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0))], // edge 0: endpoints dangle
+        &[],                                           // no co-edges
+        &[(9, vec![5])], // loop 0 → face 9 (dangles), co-edge 5 (missing)
+        &[(0, unit_z_plane(), vec![0, 0])], // face 0 → shell 0, loop 0 listed twice
+        &[(vec![], 9, false)], // shell 0 → lump 9 (dangles), lists no faces
+        &[(vec![0], 9)], // lump 0 → body 9 (dangles), lists shell 0
+        &[vec![]],       // body 0 lists no lumps
+    );
+    let topo = Topology::from_parts(parts);
+    let problems = validity::check(&topo);
+
+    let has = |entity: &str, reference: &str| {
+        problems.iter().any(|p| {
+            matches!(
+                p,
+                TopologyError::DanglingReference { entity: e, reference: r }
+                if e == entity && r == reference
+            ) || matches!(
+                p,
+                TopologyError::HierarchyMismatch { entity: e2, reference: r2 }
+                if e2 == entity && r2 == reference
+            )
+        })
+    };
+    // edge endpoints
+    assert!(has("edge 0", "start vertex 0"), "{problems:?}");
+    assert!(has("edge 0", "end vertex 0"), "{problems:?}");
+    // a loop listing only a nonexistent co-edge
+    assert!(has("loop 0", "co-edge 5"), "{problems:?}");
+    // duplicate children
+    assert!(has("face 0", "loop 0 listed twice"), "{problems:?}");
+    // a child whose declared parent does not list it
+    assert!(has("face 0", "not listed under shell 0"), "{problems:?}");
+    // dangling hierarchy references, reported with referrer and reference
+    assert!(has("lump 0", "body 9"), "{problems:?}");
+    assert!(has("shell 0", "lump 9"), "{problems:?}");
+    assert!(has("loop 0", "face 9"), "{problems:?}");
 }
 
 #[test]

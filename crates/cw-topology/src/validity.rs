@@ -30,7 +30,8 @@
 use cw_geom::Surface;
 use cw_math::eval::SurfaceEvaluator;
 
-use crate::error::TopologyError;
+use crate::entities::TopologyParts;
+use crate::error::{EntityKind, TopologyError};
 use crate::ids::{CoEdgeId, EdgeId, LoopId};
 use crate::planar;
 use crate::topology::Topology;
@@ -77,7 +78,155 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
             });
         }
     }
+    // Edge → its two end vertices.
+    for (index, edge) in parts.edges.iter().enumerate() {
+        for (which, vertex) in [("start", edge.start), ("end", edge.end)] {
+            if parts.vertices.get(vertex.index() as usize).is_none() {
+                problems.push(TopologyError::DanglingReference {
+                    entity: format!("edge {index}"),
+                    reference: format!("{which} vertex {}", vertex.index()),
+                });
+            }
+        }
+    }
+    check_hierarchy(parts, &mut problems);
     problems
+}
+
+/// The hierarchy and loop membership, in both directions: every child exists
+/// exactly once under its declared parent, names an existing parent that
+/// lists it, and every listed child names the parent back. The validating
+/// constructors keep this consistent; stored parts may not.
+fn check_hierarchy(parts: &TopologyParts, problems: &mut Vec<TopologyError>) {
+    for (index, body) in parts.bodies.iter().enumerate() {
+        check_level(
+            problems,
+            EntityKind::Body,
+            EntityKind::Lump,
+            index,
+            parts.bodies.len(),
+            parts.lumps.len(),
+            &body.lumps,
+            |l| l.index(),
+            |l| parts.lumps.get(l as usize).map(|x| x.body.index()),
+        );
+    }
+    for (index, lump) in parts.lumps.iter().enumerate() {
+        check_level(
+            problems,
+            EntityKind::Lump,
+            EntityKind::Shell,
+            index,
+            parts.lumps.len(),
+            parts.shells.len(),
+            &lump.shells,
+            |s| s.index(),
+            |s| parts.shells.get(s as usize).map(|x| x.lump.index()),
+        );
+    }
+    for (index, shell) in parts.shells.iter().enumerate() {
+        check_level(
+            problems,
+            EntityKind::Shell,
+            EntityKind::Face,
+            index,
+            parts.shells.len(),
+            parts.faces.len(),
+            &shell.faces,
+            |f| f.index(),
+            |f| parts.faces.get(f as usize).map(|x| x.shell.index()),
+        );
+    }
+    for (index, face) in parts.faces.iter().enumerate() {
+        check_level(
+            problems,
+            EntityKind::Face,
+            EntityKind::Loop,
+            index,
+            parts.faces.len(),
+            parts.loops.len(),
+            &face.loops,
+            |l| l.index(),
+            |l| parts.loops.get(l as usize).map(|x| x.face.index()),
+        );
+    }
+    for (index, loop_) in parts.loops.iter().enumerate() {
+        check_level(
+            problems,
+            EntityKind::Loop,
+            EntityKind::CoEdge,
+            index,
+            parts.loops.len(),
+            parts.coedges.len(),
+            &loop_.coedges,
+            |c| c.index(),
+            |c| parts.coedges.get(c as usize).map(|x| x.in_loop.index()),
+        );
+    }
+}
+
+/// One parent → child incidence level. Every listed child is checked for
+/// existence, single occurrence and agreement with its reverse reference;
+/// every existing child at this level must also name an existing parent that
+/// lists it (the orphan direction).
+fn check_level<I: Copy>(
+    problems: &mut Vec<TopologyError>,
+    parent_kind: EntityKind,
+    child_kind: EntityKind,
+    parent_index: usize,
+    parent_count: usize,
+    child_count: usize,
+    children: &[I],
+    child_index_of: impl Fn(I) -> u32,
+    named_parent: impl Fn(u32) -> Option<u32>,
+) {
+    let parent_label = parent_kind.name();
+    let child_label = child_kind.name();
+    // Forward: the listed children — existence, single occurrence and the
+    // reverse reference.
+    for (pos, &child) in children.iter().enumerate() {
+        let ci = child_index_of(child);
+        if children[..pos].iter().any(|&c| child_index_of(c) == ci) {
+            problems.push(TopologyError::HierarchyMismatch {
+                entity: format!("{parent_label} {parent_index}"),
+                reference: format!("{child_label} {ci} listed twice"),
+            });
+        }
+        match named_parent(ci) {
+            None => problems.push(TopologyError::DanglingReference {
+                entity: format!("{parent_label} {parent_index}"),
+                reference: format!("{child_label} {ci}"),
+            }),
+            Some(named) if (named as usize) < parent_count && named as usize != parent_index => {
+                problems.push(TopologyError::HierarchyMismatch {
+                    entity: format!("{parent_label} {parent_index}"),
+                    reference: format!("{child_label} {ci} names {parent_label} {named}"),
+                });
+            }
+            // A dangling parent reference is reported by the per-child pass
+            // below, whether or not the child is listed here.
+            Some(_) => {}
+        }
+    }
+    // Per child: the declared parent must exist, and when a child names this
+    // parent, this parent must list it.
+    for ci in 0..child_count as u32 {
+        if let Some(named) = named_parent(ci) {
+            if (named as usize) >= parent_count {
+                problems.push(TopologyError::DanglingReference {
+                    entity: format!("{child_label} {ci}"),
+                    reference: format!("{parent_label} {named}"),
+                });
+            } else if named as usize == parent_index
+                && !children.iter().any(|&c| child_index_of(c) == ci)
+            {
+                problems.push(TopologyError::HierarchyMismatch {
+                    entity: format!("{child_label} {ci}"),
+                    reference: format!("not listed under {parent_label} {parent_index}"),
+                });
+            }
+        }
+    }
 }
 
 /// Edge usage: manifoldness, seams, repeated edges on a face, degenerate edges.

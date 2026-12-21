@@ -149,6 +149,26 @@ pub enum TopologyError {
         /// Raw index of the body.
         index: u32,
     },
+    /// A reference from one entity to an entity that does not exist, reported
+    /// with both the referring entity and the bad reference (for example
+    /// `"lump 0"` → `"body 7"`). Covers the edge end vertices and the whole
+    /// hierarchy, which the constructors validate but stored parts may not.
+    DanglingReference {
+        /// The referring entity, e.g. `"lump 0"`.
+        entity: String,
+        /// The bad reference, e.g. `"body 7"`.
+        reference: String,
+    },
+    /// A hierarchy reference that disagrees with the reverse reference: a
+    /// child listed under a parent it does not name, a child listed twice
+    /// under its parent, or a child that names an existing parent which does
+    /// not list it.
+    HierarchyMismatch {
+        /// The referring entity, e.g. `"shell 0"`.
+        entity: String,
+        /// The disagreement, e.g. `"face 3 names shell 1"`.
+        reference: String,
+    },
 }
 
 impl TopologyError {
@@ -168,7 +188,9 @@ impl TopologyError {
             Self::RepeatedEdgeOnFace { .. } => Some("outcome code 41: repeated edges on a face"),
             Self::MissingReference { .. }
             | Self::DegenerateEdgeOnRegularSurface { .. }
-            | Self::BodyHasNoGeometry { .. } => None,
+            | Self::BodyHasNoGeometry { .. }
+            | Self::DanglingReference { .. }
+            | Self::HierarchyMismatch { .. } => None,
         }
     }
 }
@@ -217,6 +239,12 @@ impl fmt::Display for TopologyError {
             }
             Self::BodyHasNoGeometry { index } => {
                 write!(f, "body {index} has no geometry")
+            }
+            Self::DanglingReference { entity, reference } => {
+                write!(f, "{entity} references missing {reference}")
+            }
+            Self::HierarchyMismatch { entity, reference } => {
+                write!(f, "{entity}: {reference}")
             }
         }
     }
