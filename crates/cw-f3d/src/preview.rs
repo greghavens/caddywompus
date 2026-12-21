@@ -367,7 +367,10 @@ impl<'p> Png<'p> {
             let kind: [u8; 4] = data[p + 4..p + 8].try_into().expect("4 bytes");
             let end = (p + 8)
                 .checked_add(len)
-                .filter(|&e| e + 4 <= data.len())
+                .filter(|&e| {
+                    e.checked_add(4)
+                        .is_some_and(|crc_end| crc_end <= data.len())
+                })
                 .ok_or(F3dError::Truncated {
                     what: PNG,
                     offset: p,
@@ -448,9 +451,10 @@ impl<'p> Png<'p> {
 
     /// The ways this image departs from the layout of a stored preview: 256 x 256, 8-bit
     /// RGBA, non-interlaced; chunks `IHDR`, the `eXIf` and `oFFs` chunks Fusion writes with
-    /// the constant payloads [`PREVIEW_EXIF`] and [`PREVIEW_OFFSETS`], `IDAT` x n (every one
-    /// but the last exactly [`IDAT_CHUNK_SIZE`] bytes), `IEND`. An image without the `eXIf`
-    /// and `oFFs` chunks is accepted too; they carry no image data. Empty when it conforms.
+    /// the constant payloads [`PREVIEW_EXIF`] and [`PREVIEW_OFFSETS`], at least one `IDAT`
+    /// (every one but the last exactly [`IDAT_CHUNK_SIZE`] bytes), `IEND`. An image without
+    /// the `eXIf` and `oFFs` chunks is accepted too; they carry no image data. Empty when it
+    /// conforms.
     #[must_use]
     pub fn preview_layout_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
@@ -472,6 +476,9 @@ impl<'p> Png<'p> {
                 }
                 _ => (None, None, mid),
             };
+            if exif.is_some() && rest.is_empty() {
+                issues.push("no IDAT chunk follows the eXIf and oFFs chunks".to_owned());
+            }
             if let Some(c) = exif.filter(|c| c.data != PREVIEW_EXIF) {
                 issues.push(format!(
                     "eXIf chunk carries {:?}, not the constant preview payload",
@@ -959,6 +966,41 @@ mod tests {
                 .iter()
                 .any(|i| i.contains("IEND"))
         );
+    }
+
+    #[test]
+    fn pair_without_idat_is_a_layout_issue() {
+        // The ancillary pair is there, but no image data follows it: the preview carries no
+        // pixels, which the layout does not allow.
+        let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
+        let mut odd = Vec::new();
+        odd.extend_from_slice(&PNG_SIGNATURE);
+        odd.extend_from_slice(&png[8..33]); // the IHDR chunk
+        put_chunk(&mut odd, b"eXIf", &PREVIEW_EXIF);
+        put_chunk(&mut odd, b"oFFs", &PREVIEW_OFFSETS);
+        put_chunk(&mut odd, b"IEND", &[]);
+        let parsed = Png::parse(&odd).unwrap();
+        assert!(
+            parsed
+                .preview_layout_issues()
+                .iter()
+                .any(|i| i.contains("IDAT")),
+            "{:?}",
+            parsed.preview_layout_issues()
+        );
+    }
+
+    #[test]
+    fn huge_chunk_length_is_truncated() {
+        // A chunk length near `usize::MAX` must be reported as truncated: on 32-bit targets
+        // the length plus the four-byte CRC would otherwise wrap and mis-slice the data.
+        let png = encode_rgba8(PREVIEW_SIZE, PREVIEW_SIZE, &vec![9; 256 * 256 * 4]).unwrap();
+        let mut forged = png.clone();
+        forged[33..37].copy_from_slice(&u32::MAX.to_be_bytes()); // the first IDAT length
+        assert!(matches!(
+            Png::parse(&forged),
+            Err(F3dError::Truncated { .. })
+        ));
     }
 
     #[test]
