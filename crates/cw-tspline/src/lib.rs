@@ -14,10 +14,24 @@
 //! for internal post-condition failures — with the neutral return value
 //! (null, empty array, `false`) on failure.
 
+pub mod body;
+pub mod cage;
+pub mod creation;
 pub mod enums;
 pub mod error;
+pub mod manager;
 pub mod tsm;
 
+pub use body::{FormFeatureHandle, TsplineBody};
+pub use cage::{
+    Cage, CageBox, CageEdge, CageEdgeId, CageFace, CageFaceId, CageGrip, CageGripId, CageVertex,
+    CageVertexId,
+};
+pub use creation::FaceCorner;
 pub use enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 pub use error::{GenericErrorCode, TsplineError};
+pub use manager::{
+    EditFormInput, Entity, FormSubdivideInput, InsertPointLocation, Manager, ManagerOwner,
+    MUTATOR_NAMES, SoftModification,
+};
 pub use tsm::{CapType, TsmError, TsmSurface, VertexDirection, read_tsm, write_tsm};
