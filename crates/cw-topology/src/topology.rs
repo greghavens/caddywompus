@@ -347,11 +347,17 @@ impl Topology {
         faces
     }
 
-    /// True when every edge is used by at most two co-edges (the aggregate
-    /// result the kernel calls `IS_NONMANIFOLD`).
+    /// True when the body is manifold: every edge is used by at most two
+    /// co-edges, and every vertex's fan is one cycle or one path on the
+    /// directed edge-end occurrences (the aggregate result the kernel calls
+    /// `IS_NONMANIFOLD`). The use-count guard also covers an over-used edge
+    /// whose end vertices are dangling, which the per-vertex fan pass never
+    /// queries.
     #[must_use]
     pub fn is_manifold(&self) -> bool {
         self.edge_coedges.iter().all(|list| list.len() <= 2)
+            && (0..self.parts().vertices.len())
+                .all(|index| crate::validity::vertex_fan_is_manifold(self, index))
     }
 
     /// True when the body is a closed solid: it has at least one lump, every

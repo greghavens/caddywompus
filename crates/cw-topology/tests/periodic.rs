@@ -7,8 +7,8 @@
 mod common;
 
 use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
-use cw_geom::{Circle3D, Curve3D, NurbsSurface, NurbsSurfaceProperties, Surface, Torus};
-use cw_topology::{EdgeId, Topology, TopologyError, validity};
+use cw_geom::{Circle3D, Curve3D, NurbsSurface, NurbsSurfaceProperties, Plane, Surface, Torus};
+use cw_topology::{EdgeId, Topology, TopologyError, VertexId, validity};
 
 /// A cylindrical face with a seam, built through the constructors: the seam
 /// edge (1,0,0)→(1,0,1) on the unit cylinder about z, two closed rim circles
@@ -54,6 +54,93 @@ fn cylinder_with_seam(surface: Surface) -> Topology {
     topo.add_coedge(seam, loop_id, false).unwrap();
     topo.add_coedge(rim0, loop_id, true).unwrap();
     topo
+}
+
+/// The seam fixture with a planar cap added on each rim: a disk face bounded
+/// by the rim circle, each rim used in the opposite direction on its cap.
+/// The shell stays open; the point is the fan structure at the rim vertices,
+/// where the side's circular co-edge, the two seam uses and the cap's rim
+/// use meet at one vertex. Returns the topology and the two rim vertices.
+fn capped_cylinder() -> (Topology, VertexId, VertexId) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+
+    let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
+    let v1 = topo.add_vertex(p3(1.0, 0.0, 1.0));
+    let seam = topo
+        .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
+        .unwrap();
+    let rim0 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v0,
+            v0,
+        )
+        .unwrap();
+    let rim1 = topo
+        .add_edge(
+            Curve3D::Circle(
+                Circle3D::create_by_center(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
+            ),
+            v1,
+            v1,
+        )
+        .unwrap();
+
+    // the side face, with the seam loop
+    let side = topo.add_face(unit_cylinder(), shell).unwrap();
+    let side_loop = topo.add_loop(side).unwrap();
+    topo.add_coedge(seam, side_loop, true).unwrap();
+    topo.add_coedge(rim1, side_loop, true).unwrap();
+    topo.add_coedge(seam, side_loop, false).unwrap();
+    topo.add_coedge(rim0, side_loop, true).unwrap();
+
+    // the caps: each rim circle used backward on its planar disk face
+    let bottom = topo
+        .add_face(
+            Surface::Plane(Plane::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0)).unwrap()),
+            shell,
+        )
+        .unwrap();
+    let bottom_loop = topo.add_loop(bottom).unwrap();
+    topo.add_coedge(rim0, bottom_loop, false).unwrap();
+
+    let top = topo
+        .add_face(
+            Surface::Plane(Plane::create(p3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0)).unwrap()),
+            shell,
+        )
+        .unwrap();
+    let top_loop = topo.add_loop(top).unwrap();
+    topo.add_coedge(rim1, top_loop, false).unwrap();
+
+    (topo, v0, v1)
+}
+
+#[test]
+fn capped_cylinder_is_manifold() {
+    // Review finding (High): the fan graph treated the two ends of a
+    // self-loop co-edge as one node, so at a rim vertex the side's circular
+    // co-edge counted a single neighbour where the capped cylinder has
+    // three (the two seam uses and the cap's rim use), and the rim
+    // vertices were reported non-manifold. The link is now built on
+    // directed edge-end occurrences, which keeps both ends of a self-loop
+    // distinct and classifies the rim vertex as one six-node cycle.
+    let (topo, v_bottom, v_top) = capped_cylinder();
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+    for rim in [v_bottom, v_top] {
+        assert!(
+            validity::vertex_fan_is_manifold(&topo, rim.index() as usize),
+            "rim vertex {} should be manifold",
+            rim.index()
+        );
+    }
+    assert!(topo.is_manifold());
 }
 
 #[test]
