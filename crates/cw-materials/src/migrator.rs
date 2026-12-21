@@ -14,6 +14,7 @@
 use crate::error::{MaterialsError, Result};
 use crate::xmlcars;
 use crate::xmlmini;
+use std::path::{Path, PathBuf};
 
 /// Log file written in the platform temporary directory (§9.5:
 /// `Ns::OS::platformGetTemporaryDirectory()`), **not** next to the executable.
@@ -181,13 +182,14 @@ pub fn parse_history(data: &[u8]) -> Result<History> {
 pub const HISTORY_FAILURE_LINE: &str = "Faild : GetMaterialLibraryHistory()";
 
 /// The source choice of one migration (§9.3): the first existing `adexmtsv.cfg` and the
-/// first existing `Favorites.adsklib`, walking legacy tags newest first.
+/// first existing `Favorites.adsklib`, walking legacy tags newest first. The paths are
+/// native (`PathBuf`); the Windows-format rendering belongs to the worker adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceChoice {
-    /// `<base>\<tag>\adexmtsv.cfg` of the newest tag that has one.
-    pub library_cfg: Option<String>,
-    /// `<base>\<tag>\Favorites.adsklib` of the newest tag that has one.
-    pub favourites: Option<String>,
+    /// `<base>/<tag>/adexmtsv.cfg` of the newest tag that has one.
+    pub library_cfg: Option<PathBuf>,
+    /// `<base>/<tag>/Favorites.adsklib` of the newest tag that has one.
+    pub favourites: Option<PathBuf>,
 }
 
 impl SourceChoice {
@@ -196,20 +198,21 @@ impl SourceChoice {
     }
 }
 
-/// §9.3: for each tag, test `<base>\<tag>\adexmtsv.cfg` and `<base>\<tag>\Favorites.adsklib`;
-/// stop as soon as both sources are chosen. `exists` is the filesystem probe.
+/// §9.3: for each tag, test `<base>/<tag>/adexmtsv.cfg` and `<base>/<tag>/Favorites.adsklib`;
+/// stop as soon as both sources are chosen. `exists` is the filesystem probe; paths are built
+/// with native joins.
 pub fn locate_sources(
-    base: &str,
+    base: &Path,
     tags: &[String],
-    mut exists: impl FnMut(&str) -> bool,
+    mut exists: impl FnMut(&Path) -> bool,
 ) -> SourceChoice {
     let mut choice = SourceChoice::default();
     for tag in tags {
-        let cfg = format!("{base}\\{tag}\\{}", files::CFG);
+        let cfg = base.join(tag).join(files::CFG);
         if choice.library_cfg.is_none() && exists(&cfg) {
             choice.library_cfg = Some(cfg);
         }
-        let fav = format!("{base}\\{tag}\\{}", files::FAVOURITES);
+        let fav = base.join(tag).join(files::FAVOURITES);
         if choice.favourites.is_none() && exists(&fav) {
             choice.favourites = Some(fav);
         }
@@ -234,24 +237,34 @@ pub struct WorkerInvocation {
     pub working_dir: String,
 }
 
-/// Build the worker invocation for `command` (`migratelib` or `migratecache`).
+/// Build the worker invocation for `command` (`migratelib` or `migratecache`). The cfg paths
+/// are native; the adapter renders them in the Windows format the worker expects.
 #[must_use]
 pub fn worker_invocation(
     exe_dir: &str,
     command: &str,
-    current_cfg: &str,
-    old_cfg: &str,
+    current_cfg: &Path,
+    old_cfg: &Path,
     working_dir: &str,
 ) -> WorkerInvocation {
     WorkerInvocation {
         program: format!("{exe_dir}\\CMTools\\cmenginebuilder.exe"),
         args: vec![
             command.to_string(),
-            current_cfg.to_string(),
-            old_cfg.to_string(),
+            windows_form(current_cfg),
+            windows_form(old_cfg),
         ],
         working_dir: working_dir.to_string(),
     }
+}
+
+/// The worker adapter is the one place that speaks the Windows path format: the original
+/// worker receives backslash-separated argument strings (§9.4). On Windows the main separator
+/// already is the backslash, so the replacement is a no-op there.
+fn windows_form(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "\\")
 }
 
 /// A spawned worker, as the worker-launch helper of §9.4 drives it: start, wait up to 30 minutes,
@@ -470,38 +483,44 @@ pub enum FavouritesResult {
     /// overwritten.
     Kept,
     /// Copied from this source (no-overwrite file copy).
-    Copied(String),
+    Copied(PathBuf),
     /// No source anywhere, or the copy failed.
     Missing,
 }
 
-/// The favourites step (§9.4): destination `<base>\<current tag>\Favorites.adsklib`. If it
+/// The favourites step (§9.4): destination `<base>/<current tag>/Favorites.adsklib`. If it
 /// does not exist, use the §9.3 favourites source, or search the compiled-in fallback
-/// identifiers for `<base>\<id>\Favorites.adsklib`; log and copy when a source exists.
+/// identifiers for `<base>/<id>/Favorites.adsklib`; log and copy when a source exists.
 pub fn resolve_favourites(
-    base: &str,
+    base: &Path,
     current_tag: &str,
-    chosen: Option<&str>,
+    chosen: Option<&Path>,
     fallback_ids: &[&str],
     env: &mut dyn Env,
 ) -> FavouritesResult {
-    let dest = format!("{base}\\{current_tag}\\{}", files::FAVOURITES);
+    let dest = base.join(current_tag).join(files::FAVOURITES);
     if env.file_exists(&dest) {
         return FavouritesResult::Kept;
     }
     let source = match chosen {
-        Some(path) => Some(path.to_string()),
+        Some(path) => Some(path.to_path_buf()),
         None => fallback_ids
             .iter()
-            .map(|id| format!("{base}\\{id}\\{}", files::FAVOURITES))
+            .map(|id| base.join(id).join(files::FAVOURITES))
             .find(|path| env.file_exists(path)),
     };
     let Some(source) = source else {
         return FavouritesResult::Missing;
     };
     // Verbatim copy-log wording of the binary (lines 14023/14066): `"Favorites Library:
-    // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to".
-    env.log(&format!("Favorites Library: Copy from  {source}to{dest}"));
+    // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to". The
+    // original rendered Windows separators; the port renders the native paths it actually
+    // probed (divergence noted in UNCERTAIN.md U-MIG-5).
+    env.log(&format!(
+        "Favorites Library: Copy from  {}to{}",
+        source.display(),
+        dest.display()
+    ));
     match env.copy_favourites_file(&source, &dest) {
         Ok(()) => FavouritesResult::Copied(source),
         Err(e) => {
@@ -541,22 +560,22 @@ pub enum MigrationState {
 ///
 /// The return convention of the original is the low byte of the return value (fail paths
 /// yield 0); this port returns the decoded bool directly.
-pub fn texture_probe(working_folder: &str, env: &mut dyn Env) -> bool {
+pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
     if !env.stat_ok(working_folder) {
         return false;
     }
-    let preferred = format!("{working_folder}/{}", files::TEXTURE_PREFERRED);
+    let preferred = working_folder.join(files::TEXTURE_PREFERRED);
     if !env.stat_ok(&preferred) {
         // Optional: clear the preferred-texture global and continue.
         env.clear_preferred_textures();
     }
-    let fallback = format!("{working_folder}/{}", files::TEXTURE_FALLBACK);
+    let fallback = working_folder.join(files::TEXTURE_FALLBACK);
     if !env.stat_ok(&fallback) {
         // Required: fail.
         return false;
     }
-    let physical = format!("{working_folder}\\{}", files::EXPORT_PHYSICAL);
-    let base = format!("{working_folder}\\{}", files::EXPORT_BASE);
+    let physical = working_folder.join(files::EXPORT_PHYSICAL);
+    let base = working_folder.join(files::EXPORT_BASE);
     if !env.stat_ok(&physical) || !env.stat_ok(&base) {
         return false;
     }
@@ -575,7 +594,7 @@ pub fn texture_probe(working_folder: &str, env: &mut dyn Env) -> bool {
 /// §9.6 legacy-folder probe (`FUN_140009e50`): the folder can create the export. Kept as a
 /// platform hook — the original's create path lives inside the asset platform, not in this
 /// binary.
-pub fn can_create_export(folder: &str, env: &mut dyn Env) -> bool {
+pub fn can_create_export(folder: &Path, env: &mut dyn Env) -> bool {
     env.creatable(folder)
 }
 
@@ -709,18 +728,21 @@ pub fn filter_ids(data: &[u8]) -> Result<Vec<String>> {
 }
 
 /// The external operations the commands drive. The original performs them through Qt and
-/// Boost.Log; the port keeps the same call order (§9.5 lists the events).
+/// Boost.Log; the port keeps the same call order (§9.5 lists the events). Filesystem hooks
+/// take native `Path`s so a Linux caller probes real files without translating separators;
+/// Windows path formatting stays in the worker adapter ([`worker_invocation`],
+/// [`terminate_wmic_args`]).
 pub trait Env {
     /// Whether a path exists.
-    fn file_exists(&mut self, path: &str) -> bool;
+    fn file_exists(&mut self, path: &Path) -> bool;
     /// Read a file (the history file, §9.2 step 1).
-    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>>;
+    fn read_file(&mut self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Write one log line (§9.5); the implementation formats `[%TimeStamp%]: %Message%`.
     fn log(&mut self, message: &str);
     /// Spawn the worker (§9.4) and return its exit code; `None` when it could not start.
     fn spawn_worker(&mut self, invocation: &WorkerInvocation) -> Option<i32>;
     /// Copy a favourites file without overwriting .
-    fn copy_favourites_file(&mut self, from: &str, to: &str) -> std::io::Result<()>;
+    fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()>;
     /// Sleep (§9.1 `terminate`: `Ns::Utility::sleep` after the `wmic` run; the duration is
     /// not documented).
     fn sleep(&mut self, secs: u64);
@@ -732,48 +754,49 @@ pub trait Env {
     fn asset_library_manager_init(&mut self) -> bool;
     /// §9.6 probe primitive: the path stats as an existing file/folder (the texture probe's
     /// "stat ≥ 2" checks).
-    fn stat_ok(&mut self, path: &str) -> bool;
+    fn stat_ok(&mut self, path: &Path) -> bool;
     /// §9.6 probe primitive: the path opens for writing.
-    fn open_for_writing(&mut self, path: &str) -> bool;
+    fn open_for_writing(&mut self, path: &Path) -> bool;
     /// §9.6 probe primitive: unload a previously opened library.
-    fn unload_library(&mut self, path: &str);
+    fn unload_library(&mut self, path: &Path);
     /// §9.6 probe primitive: clear the preferred-texture global (`DAT_14005c088`).
     fn clear_preferred_textures(&mut self);
     /// §9.6 probe primitive: clear the opened-export-library global (`DAT_14005f678`).
     fn clear_opened_export_library(&mut self);
     /// §9.6 probe primitive: the folder can create the export (`FUN_140009e50`).
-    fn creatable(&mut self, folder: &str) -> bool;
+    fn creatable(&mut self, folder: &Path) -> bool;
     /// Run one §9.6 platform action.
     fn platform_action(&mut self, action: PlatformAction) -> std::io::Result<()>;
 }
 
-/// The paths the migrator works with (§9.1, §9.2).
+/// The paths the migrator works with (§9.1, §9.2). The base path is **not** a field:
+/// `argv[2]` is the single authoritative base and [`dispatch`] reads it from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigratorPaths<'a> {
-    /// `argv[2]`: the base path of the per-version library folders.
-    pub base: &'a str,
     /// The program's own directory (the worker and `adexmtsv.exe` live here).
     pub exe_dir: &'a str,
-    /// The history file location: `<coreAddInDirectory>\MaterialLibraryHistory.xml`.
-    pub history_path: &'a str,
+    /// The history file location: `<coreAddInDirectory>/MaterialLibraryHistory.xml`.
+    pub history_path: &'a Path,
 }
 
 /// Dispatch one command line (§9.1). Fewer than three argv entries (command plus one
 /// argument) exit 1 with nothing done. `argv[1]` is compared case-sensitively and by
 /// exact length (word-wise compare plus a length check, e.g. `local_120 == 9 && ...
-/// L"terminate",9`). An unknown command still runs the asset-library-manager initialiser
+/// L"terminate",9`). `argv[2]` is the authoritative base path of the per-version library
+/// folders (§9.1). An unknown command still runs the asset-library-manager initialiser
 /// and exits 1 even when that succeeds (the dispatch default `uVar32 = 1` is never
 /// overwritten for unknown commands).
 pub fn dispatch(argv: &[String], paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if argv.len() < 3 {
         return 1;
     }
+    let base = Path::new(&argv[2]);
     match argv[1].as_str() {
         "terminate" => terminate(env),
-        "migratelib" | "migratecache" => migrate_history(argv[1].as_str(), paths, env),
-        "migrate" => in_process("migrate", paths, env),
-        "export" => in_process("export", paths, env),
-        _ => in_process(argv[1].as_str(), paths, env),
+        "migratelib" | "migratecache" => migrate_history(argv[1].as_str(), base, paths, env),
+        "migrate" => in_process("migrate", base, paths, env),
+        "export" => in_process("export", base, paths, env),
+        _ => in_process(argv[1].as_str(), base, paths, env),
     }
 }
 
@@ -790,7 +813,12 @@ fn terminate(env: &mut dyn Env) -> i32 {
 /// `migratelib` / `migratecache` (§9.3, §9.4): history-driven migration. Every branch
 /// starts logging first (§9.5). Exit 0 whenever the history was read; exit 1 with the
 /// verbatim [`HISTORY_FAILURE_LINE`] when it cannot be read or parsed.
-fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
+fn migrate_history(
+    command: &str,
+    base: &Path,
+    paths: &MigratorPaths<'_>,
+    env: &mut dyn Env,
+) -> i32 {
     env.log("Material Library Migrator started");
     let data = match env.read_file(paths.history_path) {
         Ok(data) => data,
@@ -808,17 +836,17 @@ fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) 
     };
 
     // §9.4: the current-version paths are built before the tag loop.
-    let current_cfg = format!("{}\\{}\\{}", paths.base, history.current, files::CFG);
-    let _current_favourites = format!("{}\\{}\\{}", paths.base, history.current, files::FAVOURITES);
+    let current_cfg = base.join(&history.current).join(files::CFG);
+    let _current_favourites = base.join(&history.current).join(files::FAVOURITES);
 
     // §9.3: walk the legacy tags, newest first, until both sources are chosen.
     let tags: Vec<String> = history.tags().map(str::to_string).collect();
-    let choice = locate_sources(paths.base, &tags, |path| env.file_exists(path));
+    let choice = locate_sources(base, &tags, |path| env.file_exists(path));
     if let Some(cfg) = &choice.library_cfg {
-        env.log(&format!("chosen source library {cfg}"));
+        env.log(&format!("chosen source library {}", cfg.display()));
     }
     if let Some(fav) = &choice.favourites {
-        env.log(&format!("chosen favourites source {fav}"));
+        env.log(&format!("chosen favourites source {}", fav.display()));
     }
 
     // §9.4: run the worker when a source was found. The child's exit code does not change
@@ -830,7 +858,7 @@ fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) 
 
     // §9.4: the favourites step.
     let _ = resolve_favourites(
-        paths.base,
+        base,
         &history.current,
         choice.favourites.as_deref(),
         &default_fallback_ids(),
@@ -843,19 +871,19 @@ fn migrate_history(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) 
 /// `FUN_140008de0` (asset-library-manager initialiser) runs first; when it succeeds,
 /// `migrate` → [`run_migrate`], `export` → [`run_export`], any other command stays at 1.
 /// When the initialiser fails the result stays 1.
-fn in_process(command: &str, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
+fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     if !env.asset_library_manager_init() {
         return 1;
     }
     match command {
-        "migrate" => run_migrate(paths, env),
-        "export" => run_export(paths, env),
+        "migrate" => run_migrate(base, paths, env),
+        "export" => run_export(base, paths, env),
         _ => 1,
     }
 }
 
 /// The `migrate` command (§9.6): the four-way state decision, then the state actions.
-fn run_migrate(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
+fn run_migrate(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     let data = match env.read_file(paths.history_path) {
         Ok(data) => data,
         Err(_) => return 1,
@@ -865,11 +893,11 @@ fn run_migrate(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
         Err(_) => return 1,
     };
     // Point the working folder at the current tag's folder and probe it.
-    let current_folder = format!("{}\\{}", paths.base, history.current);
+    let current_folder = base.join(&history.current);
     let current_ready = texture_probe(&current_folder, env);
     let mut legacy: Vec<(bool, bool)> = Vec::new();
     for tag in history.tags() {
-        let folder = format!("{}\\{}", paths.base, tag);
+        let folder = base.join(tag);
         let create_ok = can_create_export(&folder, env);
         let probe_ok = texture_probe(&folder, env);
         legacy.push((create_ok, probe_ok));
@@ -886,7 +914,7 @@ fn run_migrate(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
 /// current tag and the base, point the working folder at them, run the `FUN_140009e50`
 /// probe; on success run the export copy (`FUN_140007560`); **always return 0**, whatever
 /// the probe decided. The probe and copy are Fusion asset-platform hooks.
-fn run_export(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
+fn run_export(base: &Path, paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
     // The export pair paths come from the current tag of the history file; when the
     // history cannot be read there is no current tag and the command does nothing but
     // return 0.
@@ -898,7 +926,7 @@ fn run_export(paths: &MigratorPaths<'_>, env: &mut dyn Env) -> i32 {
         Ok(history) => history,
         Err(_) => return 0,
     };
-    let folder = format!("{}\\{}", paths.base, history.current);
+    let folder = base.join(&history.current);
     if env.creatable(&folder) {
         // The copy failure does not change the exit code (§9.4: the child's exit code and
         // action failures never change the migrator's own exit code on this path).
@@ -935,19 +963,19 @@ mod tests {
 
     /// A test environment: every probe answers from canned sets.
     struct FakeEnv {
-        existing: Vec<String>,
-        stat_ok: Vec<String>,
-        writable: Vec<String>,
-        creatable: Vec<String>,
+        existing: Vec<PathBuf>,
+        stat_ok: Vec<PathBuf>,
+        writable: Vec<PathBuf>,
+        creatable: Vec<PathBuf>,
         logs: Vec<String>,
         worker_codes: Vec<Option<i32>>,
         init_ok: bool,
         action_results: Vec<std::io::Result<()>>,
-        copies: Vec<(String, String)>,
+        copies: Vec<(PathBuf, PathBuf)>,
         actions: Vec<PlatformAction>,
         cleared_preferred: usize,
         cleared_opened: usize,
-        unloaded: Vec<String>,
+        unloaded: Vec<PathBuf>,
     }
 
     impl FakeEnv {
@@ -971,10 +999,10 @@ mod tests {
     }
 
     impl Env for FakeEnv {
-        fn file_exists(&mut self, path: &str) -> bool {
+        fn file_exists(&mut self, path: &Path) -> bool {
             self.existing.iter().any(|p| p == path)
         }
-        fn read_file(&mut self, _path: &str) -> std::io::Result<Vec<u8>> {
+        fn read_file(&mut self, _path: &Path) -> std::io::Result<Vec<u8>> {
             Ok(HISTORY.as_bytes().to_vec())
         }
         fn log(&mut self, message: &str) {
@@ -987,8 +1015,8 @@ mod tests {
                 self.worker_codes.remove(0)
             }
         }
-        fn copy_favourites_file(&mut self, from: &str, to: &str) -> std::io::Result<()> {
-            self.copies.push((from.to_string(), to.to_string()));
+        fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.copies.push((from.to_path_buf(), to.to_path_buf()));
             Ok(())
         }
         fn sleep(&mut self, _secs: u64) {}
@@ -996,14 +1024,14 @@ mod tests {
         fn asset_library_manager_init(&mut self) -> bool {
             self.init_ok
         }
-        fn stat_ok(&mut self, path: &str) -> bool {
+        fn stat_ok(&mut self, path: &Path) -> bool {
             self.stat_ok.iter().any(|p| p == path)
         }
-        fn open_for_writing(&mut self, path: &str) -> bool {
+        fn open_for_writing(&mut self, path: &Path) -> bool {
             self.writable.iter().any(|p| p == path)
         }
-        fn unload_library(&mut self, path: &str) {
-            self.unloaded.push(path.to_string());
+        fn unload_library(&mut self, path: &Path) {
+            self.unloaded.push(path.to_path_buf());
         }
         fn clear_preferred_textures(&mut self) {
             self.cleared_preferred += 1;
@@ -1011,7 +1039,7 @@ mod tests {
         fn clear_opened_export_library(&mut self) {
             self.cleared_opened += 1;
         }
-        fn creatable(&mut self, folder: &str) -> bool {
+        fn creatable(&mut self, folder: &Path) -> bool {
             self.creatable.iter().any(|p| p == folder)
         }
         fn platform_action(&mut self, action: PlatformAction) -> std::io::Result<()> {
@@ -1034,10 +1062,14 @@ mod tests {
 
     fn paths() -> MigratorPaths<'static> {
         MigratorPaths {
-            base: "/base",
             exe_dir: "/exe",
-            history_path: "/addin/MaterialLibraryHistory.xml",
+            history_path: Path::new("/addin/MaterialLibraryHistory.xml"),
         }
+    }
+
+    /// `<base>/<tag>/<name>` built with native joins, the way the migrator builds them.
+    fn under(base: &str, tag: &str, name: &str) -> PathBuf {
+        Path::new(base).join(tag).join(name)
     }
 
     #[test]
@@ -1132,32 +1164,29 @@ mod tests {
     #[test]
     fn locate_sources_stops_when_both_chosen() {
         let tags: Vec<String> = vec!["t2".into(), "t1".into(), "t0".into()];
-        let choice = locate_sources("/base", &tags, |path| {
-            // Only t1 has both files; t2 has neither.
-            path == "/base\\t1\\adexmtsv.cfg" || path == "/base\\t1\\Favorites.adsklib"
+        // Only t1 has both files; t2 has neither. The migrator builds the paths with
+        // native joins, so the probe sees the same.
+        let t1_cfg = under("/base", "t1", "adexmtsv.cfg");
+        let t1_fav = under("/base", "t1", "Favorites.adsklib");
+        let choice = locate_sources(Path::new("/base"), &tags, |path| {
+            path == t1_cfg.as_path() || path == t1_fav.as_path()
         });
-        assert_eq!(
-            choice.library_cfg.as_deref(),
-            Some("/base\\t1\\adexmtsv.cfg")
-        );
-        assert_eq!(
-            choice.favourites.as_deref(),
-            Some("/base\\t1\\Favorites.adsklib")
-        );
+        assert_eq!(choice.library_cfg.as_deref(), Some(t1_cfg.as_path()));
+        assert_eq!(choice.favourites.as_deref(), Some(t1_fav.as_path()));
     }
 
     #[test]
     fn worker_invocation_has_exactly_three_args() {
-        let invocation = worker_invocation(
-            "/exe",
-            "migratelib",
-            "/base\\5.0.0\\adexmtsv.cfg",
-            "/base\\t\\adexmtsv.cfg",
-            "",
-        );
+        let current = under("/base", "5.0.0", "adexmtsv.cfg");
+        let old = under("/base", "t", "adexmtsv.cfg");
+        let invocation = worker_invocation("/exe", "migratelib", &current, &old, "");
         assert_eq!(invocation.program, "/exe\\CMTools\\cmenginebuilder.exe");
         assert_eq!(invocation.args.len(), 3);
         assert_eq!(invocation.args[0], "migratelib");
+        // The worker adapter renders the cfg paths in the Windows form the worker expects;
+        // the same rendering holds on Windows, where the join already uses backslashes.
+        assert_eq!(invocation.args[1], "\\base\\5.0.0\\adexmtsv.cfg");
+        assert_eq!(invocation.args[2], "\\base\\t\\adexmtsv.cfg");
     }
 
     #[test]
@@ -1168,9 +1197,16 @@ mod tests {
     #[test]
     fn favourites_never_overwrite_existing_destination() {
         let mut env = FakeEnv::new();
-        env.existing.push("/base\\5.0.0\\Favorites.adsklib".into());
+        env.existing
+            .push(under("/base", "5.0.0", "Favorites.adsklib"));
         assert_eq!(
-            resolve_favourites("/base", "5.0.0", None, &default_fallback_ids(), &mut env),
+            resolve_favourites(
+                Path::new("/base"),
+                "5.0.0",
+                None,
+                &default_fallback_ids(),
+                &mut env
+            ),
             FavouritesResult::Kept
         );
         assert!(env.copies.is_empty());
@@ -1179,17 +1215,29 @@ mod tests {
     #[test]
     fn favourites_fallback_search_starts_at_15050701() {
         let mut env = FakeEnv::new();
-        env.existing
-            .push("/base\\15050701\\Favorites.adsklib".into());
+        let source = under("/base", "15050701", "Favorites.adsklib");
+        env.existing.push(source.clone());
         assert_eq!(
-            resolve_favourites("/base", "5.0.0", None, &default_fallback_ids(), &mut env),
-            FavouritesResult::Copied("/base\\15050701\\Favorites.adsklib".into())
+            resolve_favourites(
+                Path::new("/base"),
+                "5.0.0",
+                None,
+                &default_fallback_ids(),
+                &mut env
+            ),
+            FavouritesResult::Copied(source.clone())
         );
         assert_eq!(env.copies.len(), 1);
-        // Verbatim copy-log wording of the binary.
+        // Verbatim copy-log wording of the binary; the port renders the native paths it
+        // actually probed.
+        let dest = under("/base", "5.0.0", "Favorites.adsklib");
         assert!(
             env.logs.iter().any(|l| l
-                == "Favorites Library: Copy from  /base\\15050701\\Favorites.adsklibto/base\\5.0.0\\Favorites.adsklib"),
+                == &format!(
+                    "Favorites Library: Copy from  {}to{}",
+                    source.display(),
+                    dest.display()
+                )),
             "logs: {:?}",
             env.logs
         );
@@ -1199,7 +1247,13 @@ mod tests {
     fn favourites_missing_everywhere() {
         let mut env = FakeEnv::new();
         assert_eq!(
-            resolve_favourites("/base", "5.0.0", None, &default_fallback_ids(), &mut env),
+            resolve_favourites(
+                Path::new("/base"),
+                "5.0.0",
+                None,
+                &default_fallback_ids(),
+                &mut env
+            ),
             FavouritesResult::Missing
         );
     }
@@ -1272,14 +1326,15 @@ mod tests {
 
     #[test]
     fn texture_probe_preferred_mats_is_optional_fallback_required() {
+        let working = Path::new("/base").join("5.0.0");
         // Working folder missing → fail immediately, nothing cleared.
         let mut env = FakeEnv::new();
-        assert!(!texture_probe("/base\\5.0.0", &mut env));
+        assert!(!texture_probe(&working, &mut env));
         assert_eq!(env.cleared_preferred, 0, "folder stat failed first");
 
         let mut env = FakeEnv::new();
-        env.stat_ok.push("/base\\5.0.0".into()); // working folder
-        assert!(!texture_probe("/base\\5.0.0", &mut env));
+        env.stat_ok.push(working.clone()); // working folder
+        assert!(!texture_probe(&working, &mut env));
         assert_eq!(
             env.cleared_preferred, 1,
             "preferred cleared, fallback missing"
@@ -1287,57 +1342,40 @@ mod tests {
 
         // Full success: working folder, fallback mats, both exported files, both opens.
         let mut env = FakeEnv::new();
-        env.stat_ok.push("/base\\5.0.0".into());
-        env.stat_ok
-            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
-        env.writable
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
-        env.writable
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
-        assert!(texture_probe("/base\\5.0.0", &mut env));
+        env.stat_ok.push(working.clone());
+        env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
+        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
+        env.stat_ok.push(working.join(files::EXPORT_BASE));
+        env.writable.push(working.join(files::EXPORT_PHYSICAL));
+        env.writable.push(working.join(files::EXPORT_BASE));
+        assert!(texture_probe(&working, &mut env));
         assert_eq!(env.cleared_preferred, 1);
 
         // Preferred mats present → no clear.
         let mut env = FakeEnv::new();
-        env.stat_ok.push("/base\\5.0.0".into());
-        env.stat_ok
-            .push(format!("/base\\5.0.0/{}", files::TEXTURE_PREFERRED));
-        env.stat_ok
-            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
-        env.writable
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
-        env.writable
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
-        assert!(texture_probe("/base\\5.0.0", &mut env));
+        env.stat_ok.push(working.clone());
+        env.stat_ok.push(working.join(files::TEXTURE_PREFERRED));
+        env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
+        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
+        env.stat_ok.push(working.join(files::EXPORT_BASE));
+        env.writable.push(working.join(files::EXPORT_PHYSICAL));
+        env.writable.push(working.join(files::EXPORT_BASE));
+        assert!(texture_probe(&working, &mut env));
         assert_eq!(env.cleared_preferred, 0);
     }
 
     #[test]
     fn texture_probe_second_open_failure_unloads_first() {
+        let working = Path::new("/base").join("5.0.0");
         let mut env = FakeEnv::new();
-        env.stat_ok.push("/base\\5.0.0".into());
-        env.stat_ok
-            .push(format!("/base\\5.0.0/{}", files::TEXTURE_FALLBACK));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
-        env.stat_ok
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_BASE));
-        env.writable
-            .push(format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL));
+        env.stat_ok.push(working.clone());
+        env.stat_ok.push(working.join(files::TEXTURE_FALLBACK));
+        env.stat_ok.push(working.join(files::EXPORT_PHYSICAL));
+        env.stat_ok.push(working.join(files::EXPORT_BASE));
+        env.writable.push(working.join(files::EXPORT_PHYSICAL));
         // Second open fails: unload the first, clear the global, fail.
-        assert!(!texture_probe("/base\\5.0.0", &mut env));
-        assert_eq!(
-            env.unloaded,
-            vec![format!("/base\\5.0.0\\{}", files::EXPORT_PHYSICAL)]
-        );
+        assert!(!texture_probe(&working, &mut env));
+        assert_eq!(env.unloaded, vec![working.join(files::EXPORT_PHYSICAL)]);
         assert_eq!(env.cleared_opened, 1);
     }
 
@@ -1361,17 +1399,21 @@ mod tests {
     #[test]
     fn migrate_history_logs_events_and_exits_0() {
         let mut env = FakeEnv::new();
-        env.existing.push("/base\\16021701\\adexmtsv.cfg".into());
         env.existing
-            .push("/base\\16021701\\Favorites.adsklib".into());
+            .push(under("/base", "16021701", "adexmtsv.cfg"));
+        env.existing
+            .push(under("/base", "16021701", "Favorites.adsklib"));
         env.worker_codes.push(Some(3)); // child exit code must not leak
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 0);
         // Every branch starts logging (§9.5).
         assert_eq!(env.logs[0], "Material Library Migrator started");
+        let chosen = under("/base", "16021701", "adexmtsv.cfg");
         assert!(
             env.logs
                 .iter()
-                .any(|l| l.contains("chosen source library /base\\16021701\\adexmtsv.cfg"))
+                .any(|l| l == &format!("chosen source library {}", chosen.display())),
+            "logs: {:?}",
+            env.logs
         );
         assert!(
             env.logs
@@ -1386,10 +1428,10 @@ mod tests {
     fn migrate_history_unreadable_logs_verbatim_failure_and_exits_1() {
         struct Unreadable(FakeEnv);
         impl Env for Unreadable {
-            fn file_exists(&mut self, path: &str) -> bool {
+            fn file_exists(&mut self, path: &Path) -> bool {
                 self.0.file_exists(path)
             }
-            fn read_file(&mut self, _path: &str) -> std::io::Result<Vec<u8>> {
+            fn read_file(&mut self, _path: &Path) -> std::io::Result<Vec<u8>> {
                 Err(std::io::Error::other("missing"))
             }
             fn log(&mut self, message: &str) {
@@ -1398,7 +1440,7 @@ mod tests {
             fn spawn_worker(&mut self, i: &WorkerInvocation) -> Option<i32> {
                 self.0.spawn_worker(i)
             }
-            fn copy_favourites_file(&mut self, f: &str, t: &str) -> std::io::Result<()> {
+            fn copy_favourites_file(&mut self, f: &Path, t: &Path) -> std::io::Result<()> {
                 self.0.copy_favourites_file(f, t)
             }
             fn sleep(&mut self, s: u64) {
@@ -1410,13 +1452,13 @@ mod tests {
             fn asset_library_manager_init(&mut self) -> bool {
                 self.0.asset_library_manager_init()
             }
-            fn stat_ok(&mut self, p: &str) -> bool {
+            fn stat_ok(&mut self, p: &Path) -> bool {
                 self.0.stat_ok(p)
             }
-            fn open_for_writing(&mut self, p: &str) -> bool {
+            fn open_for_writing(&mut self, p: &Path) -> bool {
                 self.0.open_for_writing(p)
             }
-            fn unload_library(&mut self, p: &str) {
+            fn unload_library(&mut self, p: &Path) {
                 self.0.unload_library(p)
             }
             fn clear_preferred_textures(&mut self) {
@@ -1425,7 +1467,7 @@ mod tests {
             fn clear_opened_export_library(&mut self) {
                 self.0.clear_opened_export_library()
             }
-            fn creatable(&mut self, f: &str) -> bool {
+            fn creatable(&mut self, f: &Path) -> bool {
                 self.0.creatable(f)
             }
             fn platform_action(&mut self, a: PlatformAction) -> std::io::Result<()> {

@@ -124,7 +124,9 @@ Only two log lines are reproduced verbatim from the binary: the history failure 
 `Faild : GetMaterialLibraryHistory()` (35 characters, typo included) and the favourites copy
 line `"Favorites Library: Copy from  "` + source + `"to"` + dest (two spaces after "from",
 bare "to"). Every other log message is this port's own wording; the original's full wording
-is a T-MIG-1 capture (a captured log under Wine).
+is a T-MIG-1 capture (a captured log under Wine). The templates are verbatim; the embedded
+paths render natively (the original, running on Windows, rendered backslash separators), and
+only the worker adapter renders the Windows form.
 Pin: `only_two_verbatim_log_lines_are_known`.
 
 ## U-AL-8 — gradient conversion to the ten shader modes (§6.2, §6)

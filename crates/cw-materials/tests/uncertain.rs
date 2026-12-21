@@ -9,6 +9,7 @@ mod common;
 
 use cw_materials::{migrator, spd, xmlcars};
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use common::{samples, short};
 
@@ -106,15 +107,15 @@ const HISTORY_XML: &[u8] =
 /// A minimal [`migrator::Env`]: canned answer sets plus the observed side effects, enough to
 /// drive the texture probe, the favourites step and the history-driven dispatch.
 struct ProbeEnv {
-    existing: Vec<String>,
-    stat_ok: Vec<String>,
-    writable: Vec<String>,
+    existing: Vec<PathBuf>,
+    stat_ok: Vec<PathBuf>,
+    writable: Vec<PathBuf>,
     logs: Vec<String>,
-    copies: Vec<(String, String)>,
+    copies: Vec<(PathBuf, PathBuf)>,
     worker_code: Option<i32>,
     cleared_preferred: usize,
     cleared_opened: usize,
-    unloaded: Vec<String>,
+    unloaded: Vec<PathBuf>,
 }
 
 impl ProbeEnv {
@@ -134,10 +135,10 @@ impl ProbeEnv {
 }
 
 impl migrator::Env for ProbeEnv {
-    fn file_exists(&mut self, path: &str) -> bool {
+    fn file_exists(&mut self, path: &Path) -> bool {
         self.existing.iter().any(|p| p == path)
     }
-    fn read_file(&mut self, _path: &str) -> std::io::Result<Vec<u8>> {
+    fn read_file(&mut self, _path: &Path) -> std::io::Result<Vec<u8>> {
         Ok(HISTORY_XML.to_vec())
     }
     fn log(&mut self, message: &str) {
@@ -146,8 +147,8 @@ impl migrator::Env for ProbeEnv {
     fn spawn_worker(&mut self, _invocation: &migrator::WorkerInvocation) -> Option<i32> {
         self.worker_code
     }
-    fn copy_favourites_file(&mut self, from: &str, to: &str) -> std::io::Result<()> {
-        self.copies.push((from.to_string(), to.to_string()));
+    fn copy_favourites_file(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.copies.push((from.to_path_buf(), to.to_path_buf()));
         Ok(())
     }
     fn sleep(&mut self, _secs: u64) {}
@@ -155,14 +156,14 @@ impl migrator::Env for ProbeEnv {
     fn asset_library_manager_init(&mut self) -> bool {
         true
     }
-    fn stat_ok(&mut self, path: &str) -> bool {
+    fn stat_ok(&mut self, path: &Path) -> bool {
         self.stat_ok.iter().any(|p| p == path)
     }
-    fn open_for_writing(&mut self, path: &str) -> bool {
+    fn open_for_writing(&mut self, path: &Path) -> bool {
         self.writable.iter().any(|p| p == path)
     }
-    fn unload_library(&mut self, path: &str) {
-        self.unloaded.push(path.to_string());
+    fn unload_library(&mut self, path: &Path) {
+        self.unloaded.push(path.to_path_buf());
     }
     fn clear_preferred_textures(&mut self) {
         self.cleared_preferred += 1;
@@ -170,7 +171,7 @@ impl migrator::Env for ProbeEnv {
     fn clear_opened_export_library(&mut self) {
         self.cleared_opened += 1;
     }
-    fn creatable(&mut self, _folder: &str) -> bool {
+    fn creatable(&mut self, _folder: &Path) -> bool {
         false
     }
     fn platform_action(&mut self, _action: migrator::PlatformAction) -> std::io::Result<()> {
@@ -180,10 +181,14 @@ impl migrator::Env for ProbeEnv {
 
 fn probe_paths() -> migrator::MigratorPaths<'static> {
     migrator::MigratorPaths {
-        base: "/base",
         exe_dir: "/exe",
-        history_path: "/addin/MaterialLibraryHistory.xml",
+        history_path: Path::new("/addin/MaterialLibraryHistory.xml"),
     }
+}
+
+/// `<base>/<tag>/<name>` built with native joins, the way the migrator builds them.
+fn under(base: &str, tag: &str, name: &str) -> PathBuf {
+    Path::new(base).join(tag).join(name)
 }
 
 /// U-MIG-1: the fallback loop bound global `DAT_14005c000` has no write site in the decoded
@@ -209,49 +214,50 @@ fn fallback_loop_bound_assumed_to_equal_the_id_count() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn texture_probe_decoded_order_holds() {
-    let preferred = format!("/base\\5.0.0/{}", migrator::files::TEXTURE_PREFERRED);
-    let fallback = format!("/base\\5.0.0/{}", migrator::files::TEXTURE_FALLBACK);
-    let physical = format!("/base\\5.0.0\\{}", migrator::files::EXPORT_PHYSICAL);
-    let base = format!("/base\\5.0.0\\{}", migrator::files::EXPORT_BASE);
+    let working = Path::new("/base").join("5.0.0");
+    let preferred = working.join(migrator::files::TEXTURE_PREFERRED);
+    let fallback = working.join(migrator::files::TEXTURE_FALLBACK);
+    let physical = working.join(migrator::files::EXPORT_PHYSICAL);
+    let base = working.join(migrator::files::EXPORT_BASE);
 
     // Working folder missing → fail immediately, nothing cleared.
     let mut env = ProbeEnv::new();
-    assert!(!migrator::texture_probe("/base\\5.0.0", &mut env));
+    assert!(!migrator::texture_probe(&working, &mut env));
     assert_eq!(env.cleared_preferred, 0);
 
     // Preferred missing, fallback missing → preferred cleared once, then fail.
     let mut env = ProbeEnv::new();
-    env.stat_ok.push("/base\\5.0.0".into());
-    assert!(!migrator::texture_probe("/base\\5.0.0", &mut env));
+    env.stat_ok.push(working.clone());
+    assert!(!migrator::texture_probe(&working, &mut env));
     assert_eq!(env.cleared_preferred, 1);
 
     // Full success: everything present, including the preferred texture folder.
     let mut env = ProbeEnv::new();
-    env.stat_ok.push("/base\\5.0.0".into());
+    env.stat_ok.push(working.clone());
     env.stat_ok.push(preferred.clone());
     env.stat_ok.push(fallback.clone());
     env.stat_ok.push(physical.clone());
     env.stat_ok.push(base.clone());
     env.writable.push(physical.clone());
     env.writable.push(base.clone());
-    assert!(migrator::texture_probe("/base\\5.0.0", &mut env));
+    assert!(migrator::texture_probe(&working, &mut env));
     assert_eq!(env.cleared_preferred, 0, "preferred present, not cleared");
 
     // Preferred present, fallback missing → required, fail.
     let mut env = ProbeEnv::new();
-    env.stat_ok.push("/base\\5.0.0".into());
+    env.stat_ok.push(working.clone());
     env.stat_ok.push(preferred.clone());
-    assert!(!migrator::texture_probe("/base\\5.0.0", &mut env));
+    assert!(!migrator::texture_probe(&working, &mut env));
     assert_eq!(env.cleared_preferred, 0);
 
     // Second open fails → unload the first, clear the opened-library global, fail.
     let mut env = ProbeEnv::new();
-    env.stat_ok.push("/base\\5.0.0".into());
+    env.stat_ok.push(working.clone());
     env.stat_ok.push(fallback.clone());
     env.stat_ok.push(physical.clone());
     env.stat_ok.push(base.clone());
     env.writable.push(physical.clone());
-    assert!(!migrator::texture_probe("/base\\5.0.0", &mut env));
+    assert!(!migrator::texture_probe(&working, &mut env));
     assert_eq!(env.unloaded, vec![physical.clone()]);
     assert_eq!(env.cleared_opened, 1);
 }
@@ -270,26 +276,29 @@ fn only_two_verbatim_log_lines_are_known() {
     assert_eq!(migrator::HISTORY_FAILURE_LINE.len(), 35);
 
     // The favourites copy line, driven through the real favourites step. The fallback
-    // search walks the compiled-in ids, so the source lives under the first of them.
+    // search walks the compiled-in ids, so the source lives under the first of them. The
+    // template is verbatim; the port renders the native paths it actually probed.
     let mut env = ProbeEnv::new();
-    env.existing
-        .push("/base\\15050701\\Favorites.adsklib".into());
+    let source = under("/base", "15050701", "Favorites.adsklib");
+    env.existing.push(source.clone());
     assert_eq!(
         migrator::resolve_favourites(
-            "/base",
+            Path::new("/base"),
             "5.0.0",
             None,
             &migrator::default_fallback_ids(),
             &mut env
         ),
-        migrator::FavouritesResult::Copied("/base\\15050701\\Favorites.adsklib".into())
+        migrator::FavouritesResult::Copied(source.clone())
     );
+    let dest = under("/base", "5.0.0", "Favorites.adsklib");
     assert_eq!(
         env.logs,
-        vec![
-            "Favorites Library: Copy from  /base\\15050701\\Favorites.adsklibto/base\\5.0.0\\Favorites.adsklib"
-                .to_string()
-        ]
+        vec![format!(
+            "Favorites Library: Copy from  {}to{}",
+            source.display(),
+            dest.display()
+        )]
     );
 }
 
@@ -300,9 +309,10 @@ fn only_two_verbatim_log_lines_are_known() {
 #[ignore = "needs differential confirmation"]
 fn worker_exit_code_never_changes_migrator_exit() {
     let mut env = ProbeEnv::new();
-    env.existing.push("/base\\16021701\\adexmtsv.cfg".into());
     env.existing
-        .push("/base\\16021701\\Favorites.adsklib".into());
+        .push(under("/base", "16021701", "adexmtsv.cfg"));
+    env.existing
+        .push(under("/base", "16021701", "Favorites.adsklib"));
     env.worker_code = Some(7); // a divergent child result must not leak
     let argv: Vec<String> = vec![
         "MaterialLibraryMigrator".into(),
