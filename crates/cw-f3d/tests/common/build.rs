@@ -32,7 +32,7 @@ pub fn wide(name: &str) -> Vec<u8> {
 
 /// A valid binary body part, with or without the history flag.
 pub fn body_part(history: bool) -> Vec<u8> {
-    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, history);
+    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, history).unwrap();
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
@@ -43,7 +43,7 @@ pub fn body_part(history: bool) -> Vec<u8> {
         ],
     )
     .unwrap();
-    w.end_marker(header.magic).unwrap();
+    w.end_marker(header.marker_word()).unwrap();
     w.into_inner()
 }
 
