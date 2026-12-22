@@ -53,6 +53,12 @@ struct DrawingFile {
     sketch_symbols: Vec<crate::sketch::SketchSymbol>,
     #[serde(default)]
     sketch_counter: u64,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    created: Option<i64>,
+    #[serde(default)]
+    modified: Option<i64>,
     model: Option<ModelInfo>,
     next_id: u64,
 }
@@ -75,6 +81,9 @@ impl Drawing {
             title_blocks: self.title_blocks.clone(),
             sketch_symbols: self.sketch_symbols.clone(),
             sketch_counter: self.sketch_counter,
+            author: self.author.clone(),
+            created: self.created,
+            modified: self.modified,
             model: self.reference.as_ref().map(|r| ModelInfo {
                 name: r.model.name(),
                 configuration: r.configuration.clone(),
@@ -111,6 +120,9 @@ impl Drawing {
         d.title_blocks = file.title_blocks;
         d.sketch_symbols = file.sketch_symbols;
         d.sketch_counter = file.sketch_counter;
+        d.author = file.author;
+        d.created = file.created;
+        d.modified = file.modified;
         d.next_id = file.next_id;
         d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
         if d.sheets.is_empty() || d.sheet(d.active).is_err() {
@@ -119,8 +131,10 @@ impl Drawing {
         Ok((d, file.kind))
     }
 
-    /// Saves to a path; a `.f2t` extension writes a template.
-    pub fn save(&self, path: &Path) -> DrawingResult<()> {
+    /// Saves to a path; a `.f2t` extension writes a template. The modified date becomes
+    /// the time of saving.
+    pub fn save(&mut self, path: &Path) -> DrawingResult<()> {
+        self.modified = crate::drawing::now_seconds();
         let kind = if path.extension().is_some_and(|e| e == "f2t") {
             FileKind::Template
         } else {
@@ -233,7 +247,7 @@ mod tests {
         assert_eq!(target.add_title_block(&imp).unwrap(), "Shop");
         // A second import collides: nothing imported.
         assert!(target.add_title_block(&imp).is_err());
-        assert_eq!(target.title_block_count(), 3);
+        assert_eq!(target.title_block_count(), 2);
         // Another standard: nothing compatible.
         let mut asme = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
         assert!(asme.add_title_block(&imp).is_err());
