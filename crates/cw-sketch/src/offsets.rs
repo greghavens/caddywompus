@@ -139,10 +139,11 @@ impl OffsetConstraintInput {
 /// so the crate stores both in chain order.
 #[derive(Clone, Debug)]
 pub struct OffsetConstraint {
-    /// The originals; chain order (the reference's order is unspecified).
-    parent_curves: Vec<SketchCurve>,
+    /// The originals' ids, live references into the owning sketch, in chain order (the
+    /// reference's order is unspecified). Deleting a parent removes its id here.
+    parent_curve_ids: Vec<EntityId>,
     /// The created child curves' ids, in chain order; a curve that dropped out (§13.1
-    /// `isTopologyMatched = false`) has no entry.
+    /// `isTopologyMatched = false`) has no entry, and deleting a child removes its id.
     child_curve_ids: Vec<EntityId>,
     /// The current offset in cm; read-only (change it through the dimension's parameter —
     /// §10's dimension records the value; the crate has no parameter table).
@@ -155,10 +156,20 @@ pub struct OffsetConstraint {
 }
 
 impl OffsetConstraint {
-    /// `parentCurves` getter (§13.2).
+    /// `parentCurves` getter (§13.2): the originals' ids; resolve each through
+    /// [`Sketch::entity_by_id`] for its current geometry.
     #[must_use]
-    pub fn parent_curves(&self) -> &[SketchCurve] {
-        &self.parent_curves
+    pub fn parent_curve_ids(&self) -> &[EntityId] {
+        &self.parent_curve_ids
+    }
+
+    /// Drop a deleted entity from the parent and child lists. Returns true when the
+    /// constraint no longer relates anything — no parent or no child left — and must be
+    /// retired together with its dimension.
+    pub(crate) fn forget(&mut self, id: EntityId) -> bool {
+        self.parent_curve_ids.retain(|p| *p != id);
+        self.child_curve_ids.retain(|c| *c != id);
+        self.parent_curve_ids.is_empty() || self.child_curve_ids.is_empty()
     }
 
     /// `childCurves` getter (§13.2): the created children's ids; resolve each through
@@ -497,8 +508,9 @@ impl Sketch {
     /// the §13.3 paths, which create the linked SketchOffsetCurvesDimension (§13.2:
     /// it has no creator of its own); the retired paths pass `None` and record no dimension
     /// (§13.2's null arm — item 64). The dimension is created before the constraint is
-    /// pushed and holds the index the constraint will occupy; offsets are append-only, so
-    /// the index is stable. Each offset gets its own dimension, so the signatures never
+    /// pushed and holds the index the constraint will occupy; retiring an offset (all its
+    /// parents or children deleted) removes its dimension and renumbers the later ones, so
+    /// the index stays valid. Each offset gets its own dimension, so the signatures never
     /// collide and the duplicate-driving check never fires (item 64).
     fn commit_offset(
         &mut self,
@@ -528,7 +540,7 @@ impl Sketch {
             dimension = Some(dim.id());
         }
         let constraint = OffsetConstraint {
-            parent_curves: curves.to_vec(),
+            parent_curve_ids: curves.iter().map(SketchCurve::id).collect(),
             child_curve_ids,
             distance,
             is_topology_matched,
@@ -547,10 +559,10 @@ impl Sketch {
         &mut self,
         input: &OffsetConstraintInput,
     ) -> Result<OffsetConstraint, SketchError> {
-        let distance = Self::validate_offset_input(input)?;
-        let planned = self.plan_offset(input.curves(), distance, input.is_topology_matched())?;
+        let (curves, distance) = self.validate_offset_input(input)?;
+        let planned = self.plan_offset(&curves, distance, input.is_topology_matched())?;
         Ok(self.commit_offset(
-            input.curves(),
+            &curves,
             planned,
             distance,
             input.is_topology_matched(),
@@ -574,19 +586,19 @@ impl Sketch {
         link_offsets: bool,
     ) -> Result<Vec<OffsetConstraint>, SketchError> {
         let _ = link_offsets; // item 33: the expression link is unrepresentable.
-        let distance = Self::validate_offset_input(input)?;
-        let first = self.plan_offset(input.curves(), distance, input.is_topology_matched())?;
-        let second = self.plan_offset(input.curves(), -distance, input.is_topology_matched())?;
+        let (curves, distance) = self.validate_offset_input(input)?;
+        let first = self.plan_offset(&curves, distance, input.is_topology_matched())?;
+        let second = self.plan_offset(&curves, -distance, input.is_topology_matched())?;
         let text_position = Some(input.dimension_point().unwrap_or(Point3::ORIGIN));
         let first_constraint = self.commit_offset(
-            input.curves(),
+            &curves,
             first,
             distance,
             input.is_topology_matched(),
             text_position,
         );
         let second_constraint = self.commit_offset(
-            input.curves(),
+            &curves,
             second,
             -distance,
             input.is_topology_matched(),
@@ -623,6 +635,9 @@ impl Sketch {
         if curves.is_empty() {
             return Err(SketchError::InvalidArgument("curves"));
         }
+        // Each entry must still name a curve of this sketch (null, non-curve or foreign
+        // entries → code 3); the live geometry is used from here on.
+        let curves = &self.live_offset_curves(curves)?;
         // basePoint on some input curve (at the crate's global point tolerance, §13.3's
         // convention). The first containing curve is the constraint's reference curve — not
         // exposed, so only the on-test matters.
@@ -670,6 +685,8 @@ impl Sketch {
         if curves.is_empty() {
             return Err(SketchError::InternalValidation("empty_curve_chain"));
         }
+        // Each entry must still name a curve of this sketch; the live geometry is used.
+        let curves = &self.live_offset_curves(curves)?;
         // The side and the distance. With a usable offset (beyond the threshold) the
         // distance is the offset; otherwise it comes from the direction point's distance to
         // the chain. The side is the direction point's side of the chain (items 48–49); a
@@ -782,7 +799,7 @@ mod tests {
         let constraint = s.add_offset2(&input).expect("offset");
         assert_eq!(constraint.distance(), 0.3);
         assert!(constraint.is_topology_matched());
-        assert_eq!(constraint.parent_curves().len(), 1);
+        assert_eq!(constraint.parent_curve_ids().len(), 1);
         assert_eq!(constraint.child_curve_ids().len(), 1);
         let child = curve_of(&s, constraint.child_curve_ids()[0]);
         let line = line_of(&child);
@@ -943,7 +960,7 @@ mod tests {
         let before = s.entity_count();
         let constraint = s.add_offset2(&input).expect("offset");
         assert!(constraint.child_curve_ids().is_empty());
-        assert_eq!(constraint.parent_curves().len(), 1);
+        assert_eq!(constraint.parent_curve_ids().len(), 1);
         assert!(!constraint.is_topology_matched());
         assert_eq!(s.entity_count(), before); // no child created
     }
@@ -1242,7 +1259,7 @@ mod tests {
             .expect("retired addOffset");
         assert!(!constraint.is_topology_matched());
         assert_eq!(constraint.distance(), 0.1);
-        assert_eq!(constraint.parent_curves().len(), 1);
+        assert_eq!(constraint.parent_curve_ids().len(), 1);
         let child = curve_of(&s, constraint.child_curve_ids()[0]);
         match &child.curve {
             CurveGeometry::Line(l) => assert_eq!(l.start().y, 1.0 - 0.1),
