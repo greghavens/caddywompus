@@ -16,7 +16,7 @@ use cw_c3d::{COMMIT_FLAG_RESTORED, Container, HEADER_SIZE, RECORD_GROUP, ZSTD_LE
 /// Scratch directory under the maintainer's sanctioned scratch area (never `/tmp`).
 fn scratch(name: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
-    let dir = PathBuf::from(home).join("tmp/fusion-re/cw-c3d-tests");
+    let dir = PathBuf::from(home).join("tmp/caddywompus-test/cw-c3d-tests");
     let _ = fs::create_dir_all(&dir);
     dir.join(name)
 }
