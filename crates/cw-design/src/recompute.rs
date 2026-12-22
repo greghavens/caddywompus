@@ -480,6 +480,10 @@ fn compute_edited(
             state.edited.remove(&Node::Entry(index));
             continue;
         }
+        if matches!(entry.data, EntryData::Assembly { .. }) {
+            // Assembly entries compute after the rest, in timeline order.
+            continue;
+        }
         let parameters = state.entry_parameters(index);
         let name = state.entry_name(&entry);
         let key = state.entry_key(index);
@@ -545,6 +549,7 @@ fn compute_edited(
             health: state.entry_health(index),
         });
     }
+    state.refresh_assemblies(events);
     events.push(DesignEvent::ComputeFinished);
     Ok(())
 }
