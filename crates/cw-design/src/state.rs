@@ -1,8 +1,4 @@
-//! The materialized desig            BulbTarget::Construction(i) => self
-                .construction_live(i)
-                .then(|| self.construction.records.get(&i).map(|r| r.light_bulb))
-                .flatten(),
-n state and the application of history operations to it.
+//! The materialized design state and the application of history operations to it.
 //!
 //! [`State::apply`] is the only writer of design state. It is deterministic: the same
 //! seed and the same operations always give the same state, which is what undo, redo
@@ -1985,6 +1981,12 @@ impl State {
                 .any(|b| b.source == source && b.ordinal == ordinal)
                 .then(|| self.body_bulb(source, ordinal)),
             BulbTarget::Group(g) => self.browser_groups.get(&g).map(|g| g.light_bulb),
+            BulbTarget::Construction(i) => self
+                .construction
+                .records
+                .get(&i)
+                .filter(|_| self.construction_live(i))
+                .map(|r| r.light_bulb),
         }
     }
 
