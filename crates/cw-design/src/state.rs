@@ -92,6 +92,12 @@ pub(crate) enum EntryData {
         /// The captured position overrides, by occurrence path.
         paths: Vec<(Vec<u64>, Transform)>,
     },
+    /// A construction plane, axis or point feature; its record is in the construction
+    /// store under the same index.
+    Construction {
+        /// The kind.
+        kind: crate::construction::ConstructionKind,
+    },
     /// A timeline group.
     Group {
         /// The group name.
@@ -131,6 +137,7 @@ impl Entry {
             EntryData::Ground { .. } => EntryKind::Ground,
             EntryData::Snapshot { .. } => EntryKind::Snapshot,
             EntryData::Group { .. } => EntryKind::Group,
+            EntryData::Construction { kind } => EntryKind::Construction(*kind),
         }
     }
 
@@ -315,6 +322,8 @@ pub(crate) struct State {
     pub edited: BTreeSet<Node>,
     pub next_index: u64,
     pub names: NameCounters,
+    /// The construction entities.
+    pub construction: crate::construction::record::ConstructionStore,
 }
 
 /// Interns a role string for the feature layer, which keeps roles as static strings.
@@ -369,6 +378,9 @@ pub(crate) fn internal_literal(value: f64, role: &str) -> String {
 /// The internal unit of a role: a sketch dimension measures an angle (radians) or a
 /// length (centimetres); every other role is the feature layer's.
 fn param_role_units(role: &str) -> &'static str {
+    if let Some(units) = crate::construction::record::role_internal_unit(role) {
+        return units;
+    }
     match SketchDimensionKind::of_role(role) {
         Some(kind) if kind.is_angle() => "rad",
         Some(_) => "cm",
@@ -470,6 +482,7 @@ impl State {
             edited: BTreeSet::new(),
             next_index: 1,
             names: NameCounters::default(),
+            construction: crate::construction::record::ConstructionStore::default(),
         }
     }
 
@@ -1118,6 +1131,7 @@ impl State {
             | Op::MoveIntoGroup { .. }
             | Op::RenameBrowserGroup(..)
             | Op::DeleteBrowserGroup(..) => self.apply_group_op(op, &mut events)?,
+            Op::Construction(c) => self.apply_construction(c, &mut events)?,
             Op::DeleteParameter(index) => {
                 let name = self
                     .params
@@ -1807,6 +1821,7 @@ impl State {
                 }
             }
             EntryData::Sketch { .. } | EntryData::Snapshot { .. } => {}
+            EntryData::Construction { .. } => self.forget_construction(index),
         }
         // Parameters owned by the entry go with it, unless something still references
         // them; the feature layer's mirrors of non-feature owners go too.
