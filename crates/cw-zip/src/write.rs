@@ -11,9 +11,9 @@
 //! Directories are Stored with size 0 and CRC 0. Files of up to [`STORED_MAX_SIZE`] bytes are
 //! Stored, larger ones are compressed with the archive's method ([`ZipWriter::set_method`]),
 //! even when compression makes them larger: Deflate (zlib level 6 raw deflate) by default, or
-//! Zstandard (method 93) at [`ZstdOptions`], whose default is Fusion's parameter set. Fusion
-//! picks zstd for `.f3d`, `.f2d` and `.f2t` files and Deflate for every other package
-//! ([`archive_method_for_extension`]). The central directory follows the last member and the
+//! Zstandard (method 93) at [`ZstdOptions`] (by default level 3 with a frame checksum, no
+//! content size and no dictionary). [`archive_method_for_extension`] gives zstd for `.f3d`,
+//! `.f2d` and `.f2t` files and Deflate for every other package.
 //! end record has no comment.
 
 use std::borrow::Cow;
@@ -172,7 +172,7 @@ impl<W: Write> ZipWriter<W> {
     }
 
     /// Set the zstd parameters for members added from here on with [`Method::Zstd`]. The
-    /// default is Fusion's parameter set (see
+    /// default is level 3 with a frame checksum, no content size and no dictionary (see
     /// [`ZstdOptions::default`]).
     pub fn set_zstd_options(&mut self, options: ZstdOptions) {
         self.zstd_options = options;
@@ -187,7 +187,7 @@ impl<W: Write> ZipWriter<W> {
     }
 
     /// Set the archive's method for files added from here on with [`Self::add_file`]
-    /// ([`archive_method_for_extension`] gives Fusion's choice for a file name).
+    /// ([`archive_method_for_extension`] gives the method for a file extension).
     pub fn set_method(&mut self, method: Method) {
         self.method = method;
     }
