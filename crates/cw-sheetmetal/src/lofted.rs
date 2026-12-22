@@ -1202,12 +1202,13 @@ mod tests {
         let mut input = ready_input();
         input
             .bend_radius_override_mut()
-            .set_override(Some(ValueInput::Real(0.2)));
+            .set_override(Some(ValueInput::Real(0.2)))
+            .unwrap();
         let mut features = LoftedFlangeFeatures::new();
         let feature = features.add(input).unwrap();
         let override_ = feature.bend_radius_override();
         assert!(!override_.is_temporary());
-        assert_eq!(override_.bend_radius(), Some(&ValueInput::Real(0.2)));
+        assert_eq!(override_.bend_radius(), Some(ValueInput::Real(0.2)));
         assert!(override_.bend_radius_value().is_none());
     }
 
@@ -1227,7 +1228,7 @@ mod tests {
                 .set_facet_control_by_facet_angle(Some(ValueInput::Real(0.1)))
                 .unwrap_err(),
             feature
-                .edit_bend_radius_override(|o| o.set_override(None))
+                .edit_bend_radius_override(|o| o.set_override(None).unwrap())
                 .unwrap_err(),
         ];
         for err in refusals {
