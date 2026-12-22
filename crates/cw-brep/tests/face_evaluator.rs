@@ -158,6 +158,17 @@ fn point_calls_ignore_the_trim() {
     // Batches: an empty batch succeeds.
     let mut out: [Point3; 0] = [];
     eval.points_at(&[], &mut out).expect("the empty batch");
+    // A failing element fails the whole batch and writes nothing.
+    let sentinel = Point3::new(-7.0, -7.0, -7.0);
+    let mut out = [sentinel; 2];
+    assert!(
+        eval.points_at(
+            &[Point2::new(1.0, 1.0), Point2::new(f64::NAN, 0.0)],
+            &mut out
+        )
+        .is_err()
+    );
+    assert_eq!(out, [sentinel; 2]);
 }
 
 #[test]
