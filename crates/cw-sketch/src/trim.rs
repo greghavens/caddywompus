@@ -1208,17 +1208,19 @@ impl Sketch {
     ///
     /// Otherwise the curve is cut at the split point. The junction is an existing ordinary
     /// SketchPoint at the split position (any coincident constraint between it and the curve
-    /// is removed) or a new one; both pieces share it. Lines, arcs, elliptical arcs and
-    /// conics keep their id for one piece and gain a new curve for the piece between the
-    /// split point and the nearer end (split→end on a tie); the result is `[original, new]`.
-    /// The new piece copies the original's construction (and a line's centerline) flag; a
-    /// new arc gets its own centre point at the same place and, with `createConstraints`, a
-    /// concentric constraint to the original. A new line also carries the original's
-    /// horizontal, vertical, parallel, perpendicular and collinear constraints. Splines are
+    /// is removed — for a line every relation between them except an offset dimension) or a
+    /// new one; both pieces share it. Lines, arcs and elliptical arcs keep their id for one
+    /// piece and gain a new curve for the piece between the split point and the nearer end
+    /// (split→end on a tie); the result is `[original, new]`. The new piece copies the
+    /// original's construction (and a line's centerline) flag; a new arc or elliptical arc
+    /// gets its own centre point at the same place and, with `createConstraints`, a
+    /// concentric constraint to the original. A split line hands its relations to the new
+    /// piece (`carry_line_relations`). A conic is rebuilt in place from its kept end (the
+    /// end moves on a tie), the same apex and rho, ending at the junction; its old end point
+    /// goes when no other curve uses it and the result is `[conic]`. Splines are
     /// replaced by two new splines (fitted splines through the fit points on each side plus
     /// the split point, other splines by cutting the NURBS); the original is deleted and the
-    /// result is `[original id (no longer in the sketch), first piece, second piece]`. Equal
-    /// constraints on a split line and linear dimensions between its two ends are removed.
+    /// result is `[original id (no longer in the sketch), first piece, second piece]`.
     pub fn split(
         &mut self,
         curve_id: EntityId,
@@ -1284,6 +1286,53 @@ impl Sketch {
             });
         }
         let ends = [(on, junction_id)];
+        if let CurveGeometry::Conic {
+            rho,
+            control_points,
+            ..
+        } = &original.curve
+        {
+            // A conic is rebuilt in place from its kept end, the same apex and rho, to the
+            // junction; the cut-off part is dropped and no curve is added.
+            let (start, apex, end) = (control_points[0], control_points[1], control_points[2]);
+            let end_moves = on.distance_to(end) <= on.distance_to(start);
+            let (from, to) = if end_moves { (start, on) } else { (on, end) };
+            let nurbs = conic_nurbs(from, apex, to, *rho).map_err(|_| failed())?;
+            let geometry = CurveGeometry::Conic {
+                nurbs,
+                rho: *rho,
+                control_points: vec![from, apex, to],
+            };
+            let moved_end = if end_moves { end } else { start };
+            let old_point = original.point_refs.iter().copied().find(|r| {
+                matches!(self.entity_by_id(*r),
+                    Some(SketchEntity::Point(p)) if p.point.distance_to(moved_end) <= CUT_TOL)
+            });
+            if let Some(index) = self.entity_index(curve_id)
+                && let SketchEntity::Curve(c) = &mut self.entities[index]
+            {
+                c.curve = geometry;
+                match old_point {
+                    Some(old) => {
+                        for r in &mut c.point_refs {
+                            if *r == old {
+                                *r = junction_id;
+                            }
+                        }
+                    }
+                    None => c.point_refs.push(junction_id),
+                }
+            }
+            if let Some(old) = old_point {
+                let used = self
+                    .iter()
+                    .any(|e| matches!(e, SketchEntity::Curve(c) if c.point_refs.contains(&old)));
+                if !used {
+                    self.delete_entity(old);
+                }
+            }
+            return Ok(vec![curve_id]);
+        }
         if is_spline(kind) {
             let first = {
                 let refs = self.piece_refs(&original, &head, &ends, true);
@@ -1317,7 +1366,7 @@ impl Sketch {
         if kind == CurveKind::Line {
             self.carry_line_relations(curve_id, new_id, junction_id, original.is_fixed);
         }
-        if create_constraints && kind == CurveKind::Arc {
+        if create_constraints && matches!(kind, CurveKind::Arc | CurveKind::EllipticalArc) {
             self.constraints.push(GeometricConstraint::Concentric {
                 first: curve_id,
                 second: new_id,

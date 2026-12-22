@@ -4194,7 +4194,78 @@ mod tests {
             other => panic!("expected an elliptical arc, got {other:?}"),
         };
         assert!((sweep(out[0]) + sweep(out[1]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        // The new piece has its own centre point at the same place; the pieces share the
+        // junction, and createConstraints adds exactly one concentric constraint.
+        let (old_refs, new_refs) = (point_refs_of(&s, out[0]), point_refs_of(&s, out[1]));
+        assert_ne!(old_refs[0], new_refs[0]);
+        assert!(point_at(&s, new_refs[0]).is_equal_to(Point3::new(10.0, 0.0, 0.0)));
+        assert!(old_refs.iter().any(|r| new_refs.contains(r)));
+        assert_eq!(
+            s.constraints(),
+            &[GeometricConstraint::Concentric {
+                first: out[0],
+                second: out[1]
+            }]
+        );
+        let other = push_elliptical_arc(&mut s, Point3::new(30.0, 0.0, 0.0));
+        let on = Point3::new(30.0 + 3.0 * a.cos(), 2.0 * a.sin(), 0.0);
+        s.split(other, on, false).unwrap();
+        assert_eq!(s.constraints().len(), 1);
+    }
+
+    #[test]
+    fn a_split_conic_is_rebuilt_from_its_kept_end_through_the_same_apex() {
+        let mut s = sketch();
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                0.5,
+            )
+            .unwrap();
+        let end_point = *point_refs_of(&s, conic).last().unwrap();
+        let curves = s.curves().count();
+        // Nearer the end: the end moves to (3, 0.75).
+        let out = s.split(conic, Point3::new(3.0, 0.75, 0.0), true).unwrap();
+        assert_eq!(out, vec![conic]);
+        assert_eq!(s.curves().count(), curves);
         assert!(s.constraints().is_empty());
+        let CurveGeometry::Conic {
+            control_points,
+            rho,
+            nurbs,
+        } = curve_geometry(&s, conic)
+        else {
+            panic!("conic");
+        };
+        assert_eq!(rho, 0.5);
+        assert_eq!(control_points[0], Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(control_points[1], Point3::new(2.0, 2.0, 0.0));
+        assert!(control_points[2].is_equal_to(Point3::new(3.0, 0.75, 0.0)));
+        // A different conic: its middle passes (1.75, 1.1875), off the old curve.
+        let mid = nurbs.eval_mapped(0.5, 0)[0];
+        assert!(Point3::new(mid[0], mid[1], mid[2]).is_equal_to(Point3::new(1.75, 1.1875, 0.0)));
+        // The old end point was used by nothing else and is gone.
+        assert!(s.entity_by_id(end_point).is_none());
+        let junction = *point_refs_of(&s, conic).last().unwrap();
+        assert!(point_at(&s, junction).is_equal_to(Point3::new(3.0, 0.75, 0.0)));
+        // Nearer the start: the start moves.
+        let mut s = sketch();
+        let conic = s
+            .add_conic(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                0.5,
+            )
+            .unwrap();
+        s.split(conic, Point3::new(1.0, 0.75, 0.0), false).unwrap();
+        let CurveGeometry::Conic { control_points, .. } = curve_geometry(&s, conic) else {
+            panic!("conic");
+        };
+        assert!(control_points[0].is_equal_to(Point3::new(1.0, 0.75, 0.0)));
+        assert_eq!(control_points[2], Point3::new(4.0, 0.0, 0.0));
     }
 
     fn curve_geometry(s: &Sketch, id: EntityId) -> CurveGeometry {
