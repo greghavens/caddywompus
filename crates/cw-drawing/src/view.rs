@@ -558,6 +558,11 @@ pub struct View {
     /// The design components the view shows (all visible bodies when unset).
     #[serde(default)]
     pub(crate) components: Option<Vec<String>>,
+    /// The kind of design a root view shows, recorded when the view is made or limited to
+    /// components (dependent views show what their root shows). Templates read it to decide
+    /// what each of their sheets is for.
+    #[serde(default)]
+    pub(crate) source: Option<crate::auto_dimension::AutoDimensionModelType>,
     pub(crate) label: String,
 }
 
