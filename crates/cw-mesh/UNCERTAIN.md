@@ -102,8 +102,7 @@ stating what to compare against Fusion.
 
 7. **Calculator default `surfaceTolerance` and the `calculate` faceter**
    (register 44) — **pin stands, ignored**. The default tolerance is settled:
-   Fusion's default is indeterminate (fresh-page `0.0` in practice, not
-   contractual) and the crate's `None` ("never set") is the faithful
+   Fusion's default is indeterminate and the crate's `None` ("never set") is the faithful
    encoding. The `calculate` contract is settled:
    code 2 for a null body, code 2 for no face to mesh, code 2 on any
    faceter-setter failure; the faceter is configured in the settled order. The crate fails `calculate` with code 2 on
@@ -133,8 +132,7 @@ stating what to compare against Fusion.
    test `ungrouped_temp_ids_stored_as_given` (active regression).
 10. **`wallThickness` direction and no-hit value** (register 48) —
    **resolved 2026-12-22**. Confirmed: the thickness kernel is local to
-   Fusion's mesh bodies — the compute step is an in-process dispatch
-   over a local analysis object, not a serialized request. Rays are cast
+   Fusion's mesh bodies. Rays are cast
    around the FLIPPED (inward) vertex normal; rays fan in a fixed
    multi-ring cone with origins inset along the normal as a self-hit guard. A value is the unsigned distance
    from origin to ray hit;
@@ -285,7 +283,7 @@ stating what to compare against Fusion.
     `TessellateFeature`; test `tessellate_presets_have_no_numeric_values`.
 24. **The six Repair rebuild styles** (register 03) — **pin stands, ignored**. Settled: all six
     `MeshRepairRebuildTypes` values (0 to 5) are accepted by the input and
-    feature setters (validator settled [N]). Open:
+    feature setters (validator settled). Open:
     does each of the six behave distinctly, given that the Rebuild comment
     mentions four styles? The crate accepts all six and reads each back.
     Acceptance is settled
@@ -308,7 +306,7 @@ stating what to compare against Fusion.
     under Wine. Isolated in `MeshTimeline` / the collections' `add`; test
     `timeline_names_are_generated`.
 26. **ModelParameter identifiers outside Reduce** (proposed row 90) — **pin stands, ignored**. Reduce's
-    three parameter names are settled [N] (§8.7): `maxdev`, `proportion`,
+    three parameter names are settled (§8.7): `maxdev`, `proportion`,
     `facecount`. For every other feature the crate names the `ModelParameter`
     after the property identifier (`angleThreshold`, `numberOfFaces`,
     `thickness`, ...) — inferred from the names [I], not confirmed. Compare:
