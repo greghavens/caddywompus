@@ -249,9 +249,9 @@ mod tests {
 
     fn sketches() -> Sketches {
         let mut c = Sketches::new();
-        c.push(Sketch::new("Sketch1", Matrix4::IDENTITY));
-        c.push(Sketch::new("Sketch2", Matrix4::IDENTITY));
-        c.push(Sketch::new("sketch1", Matrix4::IDENTITY));
+        c.push(Sketch::new("Bracket", Matrix4::IDENTITY));
+        c.push(Sketch::new("Hinge", Matrix4::IDENTITY));
+        c.push(Sketch::new("bracket", Matrix4::IDENTITY));
         c
     }
 
@@ -268,14 +268,14 @@ mod tests {
     fn item_by_name_is_exact_and_case_sensitive() {
         let c = sketches();
         assert!(
-            matches!(c.item_by_name(Some("Sketch1")).unwrap(), Some(s) if s.name() == "Sketch1")
+            matches!(c.item_by_name(Some("Bracket")).unwrap(), Some(s) if s.name() == "Bracket")
         );
         assert!(
-            matches!(c.item_by_name(Some("sketch1")).unwrap(), Some(s) if s.name() == "sketch1")
+            matches!(c.item_by_name(Some("bracket")).unwrap(), Some(s) if s.name() == "bracket")
         );
         // No trimming, no partial match.
-        assert!(c.item_by_name(Some("Sketch1 ")).unwrap().is_none());
-        assert!(c.item_by_name(Some("Sketch")).unwrap().is_none());
+        assert!(c.item_by_name(Some("Bracket ")).unwrap().is_none());
+        assert!(c.item_by_name(Some("Brack")).unwrap().is_none());
     }
 
     #[test]
