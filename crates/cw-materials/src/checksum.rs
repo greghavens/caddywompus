@@ -106,20 +106,28 @@ fn partial(data: &[u8], i: usize, n: usize) -> u32 {
 
 /// One 12-byte block update: folds the block's three little-endian words
 /// through the accumulator chain and returns the updated `(a, b, c)`.
+///
+/// The chain's running sums are evaluated as single regrouped expressions:
+/// the second accumulator's `w2` fold is applied inline in `sum1` rather than
+/// as a separate reassignment, and each sum feeds the mixes that follow in
+/// chain order. Behavior is pinned by the vectors in the tests.
 fn mix_block(a: u32, b: u32, c: u32, w0: u32, w1: u32, w2: u32) -> (u32, u32, u32) {
-    let mut b = b.wrapping_add(w2);
-    let i7 = b.wrapping_add(a).wrapping_add(w1);
-    let mut c = b.rotate_left(4) ^ w0.wrapping_sub(b).wrapping_add(c);
-    let i9 = c.wrapping_add(i7);
-    c = c.rotate_left(6) ^ a.wrapping_add(w1).wrapping_sub(c);
-    let i2 = c.wrapping_add(i9);
-    c = c.rotate_left(8) ^ i7.wrapping_sub(c);
-    let i7n = c.wrapping_add(i2);
-    let mut a = c.rotate_left(16) ^ i9.wrapping_sub(c);
-    c = a.wrapping_add(i7n);
-    b = a.rotate_right(13) ^ i2.wrapping_sub(a);
-    a = b.wrapping_add(c);
-    b = b.rotate_left(4) ^ i7n.wrapping_sub(b);
+    // The chain's running sums (the `w2` fold applied inline in `sum1`).
+    let sum1 = a.wrapping_add(w1).wrapping_add(b).wrapping_add(w2);
+    let folded = b.wrapping_add(w2);
+    // Successive `c` states: rotate-and-XOR against the running sums.
+    let mut c1 = folded.rotate_left(4) ^ (w0.wrapping_sub(folded).wrapping_add(c));
+    let sum2 = c1.wrapping_add(sum1);
+    let mut c2 = c1.rotate_left(6) ^ (a.wrapping_add(w1).wrapping_sub(c1));
+    let sum3 = c2.wrapping_add(sum2);
+    let mut c3 = c2.rotate_left(8) ^ (sum1.wrapping_sub(c2));
+    let sum4 = c3.wrapping_add(sum3);
+    // The final mixes: `a` from `c3`, then the closing `a`/`b`/`c` updates.
+    let mut a1 = c3.rotate_left(16) ^ (sum2.wrapping_sub(c3));
+    let mut c = a1.wrapping_add(sum4);
+    let mut b = a1.rotate_right(13) ^ (sum3.wrapping_sub(a1));
+    let mut a = b.wrapping_add(c);
+    let mut b = b.rotate_left(4) ^ (sum4.wrapping_sub(b));
     (a, b, c)
 }
 
