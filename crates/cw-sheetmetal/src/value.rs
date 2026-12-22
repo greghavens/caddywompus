@@ -2,39 +2,26 @@
 //! the API boundary every public member that can fail runs inside.
 //!
 //! A real is already in internal units (cm for lengths, radians for angles, unitless for
-//! counts and fractions, §1.5). An expression string is evaluated with no variables in
-//! scope: bare numbers read in the member's default unit (cm for lengths, **degrees** for
-//! angles, §6.5), explicit units win, and a result of the wrong dimension or an unknown
-//! identifier does not evaluate. Non-finite results never evaluate.
+//! counts and fractions, §1.5). An expression string reads a bare number in the member's
+//! own unit — millimetres for a length (centimetres for the lofted flange's facet distance
+//! and chord tolerance), radians for an angle — whatever the design's display units;
+//! explicit units win, and a result of the wrong dimension or an unknown identifier does
+//! not evaluate. Non-finite results never evaluate. Values are evaluated in the design's
+//! parameter scope (`Thickness` and the `dN` parameters, `crate::parameters`).
 
-use cw_expr::{NoVariables, evaluate_expression};
-use cw_features::{CallScope, ValueInput, log_error};
-use cw_units::{UnitContext, UnitSystem};
+use cw_features::{CallScope, log_error};
 
 use crate::error::SheetMetalError;
 
-/// The unit context of a length member: bare numbers in cm.
-pub(crate) const LENGTH: &str = "cm";
-/// The unit context of an angle member: bare numbers in degrees, the value in radians.
-pub(crate) const ANGLE: &str = "deg";
+/// The unit context of a length member: a bare number is in millimetres.
+pub(crate) const LENGTH: &str = "mm";
+/// The unit context of the lofted flange's facet distance and chord tolerance: a bare
+/// number is in centimetres.
+pub(crate) const LOFT_LENGTH: &str = "cm";
+/// The unit context of an angle member: a bare number is in radians.
+pub(crate) const ANGLE: &str = "rad";
 /// The unit context of a unitless member (counts, fractions).
 pub(crate) const UNITLESS: &str = "";
-
-fn unit_context() -> UnitContext {
-    UnitContext::for_system(UnitSystem::CentimeterGram)
-}
-
-/// The value of `value` in internal units, or `None` when it does not evaluate in the
-/// `units` context (wrong dimension, unknown identifier, parse error) or is not finite.
-pub(crate) fn evaluate(value: &ValueInput, units: &str) -> Option<f64> {
-    let number = match value {
-        ValueInput::Real(number) => *number,
-        ValueInput::Expression(text) => {
-            evaluate_expression(text, units, &unit_context(), &NoVariables).ok()?
-        }
-    };
-    number.is_finite().then_some(number)
-}
 
 /// The API boundary of a public member: the member runs inside a [`CallScope`] (the
 /// outermost call clears the last-error record before it runs, nested calls do not), and
@@ -55,19 +42,26 @@ pub(crate) fn api<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_features::{FeatureErrorCode, get_last_error};
+    use crate::parameters::Scope;
+    use cw_features::{FeatureErrorCode, ValueInput, get_last_error};
+
+    fn evaluate(value: &ValueInput, units: &str) -> Option<f64> {
+        Scope::empty().evaluate(value, units)
+    }
 
     #[test]
     fn expressions_evaluate_in_their_unit_context() {
         let length = |text: &str| evaluate(&ValueInput::Expression(text.to_owned()), LENGTH);
         let angle = |text: &str| evaluate(&ValueInput::Expression(text.to_owned()), ANGLE);
-        assert_eq!(length("2"), Some(2.0));
+        // A bare length is in millimetres.
+        assert!((length("2").unwrap() - 0.2).abs() < 1e-12);
         assert!((length("10 mm").unwrap() - 1.0).abs() < 1e-12);
+        assert!((length("2 cm").unwrap() - 2.0).abs() < 1e-12);
         // A length member refuses an angle and an unknown identifier.
         assert_eq!(length("25 deg"), None);
         assert_eq!(length("width"), None);
-        // An angle string reads bare numbers in degrees and evaluates to radians.
-        assert!((angle("180").unwrap() - std::f64::consts::PI).abs() < 1e-12);
+        // An angle string reads a bare number in radians; explicit degrees convert.
+        assert!((angle("1.5").unwrap() - 1.5).abs() < 1e-12);
         assert!((angle("180 deg").unwrap() - std::f64::consts::PI).abs() < 1e-12);
         assert_eq!(angle("2 cm"), None);
         // Non-finite reals never evaluate.
