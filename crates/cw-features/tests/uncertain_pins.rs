@@ -5961,7 +5961,7 @@ fn direct_edit_default_name_keys_provisional() {
     assert_eq!(FeatureClass::ReplaceFace.index(), 44);
     assert_eq!(FeatureClass::ReverseNormal.index(), 45);
     assert_eq!(FeatureClass::Remove.index(), 46);
-    assert_eq!(FeatureClass::COUNT, 49);
+    assert_eq!(FeatureClass::COUNT, 53);
     assert_eq!(
         FeatureClass::OffsetFaces.default_name_key(),
         "FeatureOffsetFaces"
