@@ -34,17 +34,36 @@ pub struct TextCommandResult {
     pub ok: bool,
     /// The result value.
     pub value: Value,
+    /// Whether the JSON keeps its own key order when written (the electronics
+    /// payload); a design tool's JSON is written with its keys in ascending order.
+    pub keeps_key_order: bool,
 }
 
 impl TextCommandResult {
     fn ok(value: Value) -> Self {
-        Self { ok: true, value }
+        Self {
+            ok: true,
+            value,
+            keeps_key_order: false,
+        }
     }
 
     fn failed(message: impl Into<String>) -> Self {
         Self {
             ok: false,
             value: Value::String(message.into()),
+            keeps_key_order: false,
+        }
+    }
+
+    /// The text the command writes: a string result as is, a tool's JSON formatted
+    /// the way the protocol carries it (keys in ascending order, 4-space indents).
+    #[must_use]
+    pub fn text(&self) -> String {
+        match &self.value {
+            Value::String(text) => text.clone(),
+            other if self.keeps_key_order => crate::transport::pretty(other),
+            other => crate::transport::format_tool_output(other),
         }
     }
 }
@@ -193,6 +212,7 @@ pub fn run(server: &mut Server, line: &str) -> TextCommandResult {
         return TextCommandResult {
             ok: output.ok,
             value: Value::String(output.lines.join("\n")),
+            keeps_key_order: false,
         };
     }
     TextCommandResult::failed(format!("Unknown command {name}."))
@@ -212,6 +232,7 @@ fn electronics_command(server: &mut Server, parameters: &[String]) -> TextComman
     TextCommandResult {
         ok: value.get("error").is_none(),
         value,
+        keeps_key_order: true,
     }
 }
 
@@ -219,6 +240,7 @@ fn electronics_error(error: &ElectronicsError) -> TextCommandResult {
     TextCommandResult {
         ok: false,
         value: json!({"error": error.message()}),
+        keeps_key_order: true,
     }
 }
 
