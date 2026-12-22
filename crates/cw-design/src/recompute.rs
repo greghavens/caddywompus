@@ -468,10 +468,16 @@ mod tests {
             assert_eq!(bits & m, 0, "{bits:#x}");
         }
         assert_ne!(0x3001 & m, 0);
-        // Every mask admits the parameter bit and the default geometry bit.
+        // Edit propagation follows parameter edges and default entry dependencies.
+        assert_ne!(m & DEP_PARAMETER, 0);
+        assert_ne!(m & DEP_GEOMETRY, 0);
+        // Every selector admits the parameter bit; selectors 2 to 4 do not follow the
+        // default entry dependency bit.
         for s in 1..=6 {
             assert_ne!(supported_dependencies(s) & DEP_PARAMETER, 0);
-            assert_ne!(supported_dependencies(s) & DEP_GEOMETRY, 0);
+        }
+        for s in 2..=4 {
+            assert_eq!(supported_dependencies(s) & DEP_GEOMETRY, 0);
         }
     }
 
