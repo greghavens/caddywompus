@@ -270,7 +270,12 @@ mod tests {
         // The edge curves and patches touching it follow.
         let edge = cage.find_edge(ids[1][1], ids[1][2]).unwrap();
         let curve = edge_curve(&cage, edge);
-        assert_eq!(curve.control_points()[0], after);
+        let end = if cage.raw_edge(edge).unwrap().start().index() == v {
+            0
+        } else {
+            3
+        };
+        assert_eq!(curve.control_points()[end], after);
         let face = cage.raw_vertex_faces(v)[0];
         let patch = &face_patches(&cage, face)[0];
         assert!(patch.control_points().contains(&after));
