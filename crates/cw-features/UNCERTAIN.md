@@ -603,3 +603,38 @@ the roll-back gate is unsettled.
 **Needs:** differential confirmation of `LoftSection.endCondition` on a rolled-back
 loft feature.
 **Pin:** `loft_end_condition_getter_gating`.
+
+### CF-59 — boundary-fill cell generation is a placeholder
+§15.2/§15.3 settle the generation protocol (lazy rebuild through the
+cell-source callbacks `0x18036_f550`/`0x18036_f5e0` into the builder
+`0x18036_ea90`; a failed generation on the count path fails code 2) but the
+cell geometry itself is the compute layer's selective-boolean request
+(`SMI_SELECTIVE_BOOLEAN`, §15.3, §24.4). The model settles the protocol and
+models each cell as a placeholder: tools that define no closed region fail
+generation with code 2, and each tool yields one cell bounded by that tool.
+The per-tool cell mapping, the cell order (U-BF2: the API order is the
+ascending kernel `BODY*` pointer map — a memory artifact, so tests must match
+cells by geometry, not position) and the transient cell bodies are unsettled.
+`add` triggers generation when the input never enumerated cells — whether
+`add` without a prior `bRepCells` access generates or fails is unsettled.
+**Needs:** differential confirmation of the cell count, the per-cell
+`sourceTools` and the `cellBody` for the §15.1 fixtures (box + XZ plane → 2
+cells; volumes 32 − 2π and 16 − π), and of `add` without enumeration.
+**Pin:** `boundary_fill_cell_generation_placeholder`.
+
+### CF-60 — boundary-fill default cell selection
+§15.3 settles `isSelected` as a get/set member and §15.1 fixture F selects
+cell 0 before `add`, but the map settles no initial selection state for
+freshly generated cells (the silent path, §15.3). The model defaults every
+generated cell to unselected.
+**Needs:** differential confirmation of `isSelected` on cells right after
+generation, before any selection edit.
+**Pin:** `boundary_fill_default_cell_selection`.
+
+### CF-61 — applyCellChanges nothing-pending code
+§24.7 lists "applyCellChanges with nothing pending" as a throw site on
+`BoundaryFillFeature` but settles no code for it; the §24.7 convention is code
+3 for caller mistakes. The model returns code 3 with the settled text.
+**Needs:** differential confirmation of the last-error code after
+`applyCellChanges` with no pending selection edits.
+**Pin:** `apply_cell_changes_nothing_pending`.

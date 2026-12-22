@@ -1665,3 +1665,74 @@ fn loft_end_condition_getter_gating() {
             .is_some()
     );
 }
+
+/// CF-59: the cell generation is a placeholder — one cell per tool, no cell
+/// bodies; `add` triggers generation when the input never enumerated cells.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn boundary_fill_cell_generation_placeholder() {
+    use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
+    use cw_features::extrude::FeatureOperations;
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let tools = vec![
+        BoundaryFillTool::BRepBody(BodyId::new(0)),
+        BoundaryFillTool::BRepBody(BodyId::new(1)),
+    ];
+    let mut input =
+        BoundaryFillFeatures::create_input(tools, FeatureOperations::NewBodyFeatureOperation);
+    // Lazy generation: counting the cells rebuilds the list (one cell per tool).
+    assert_eq!(input.b_rep_cells().count().unwrap(), 2);
+    let cell = input.b_rep_cells().item(0).unwrap();
+    assert_eq!(cell.source_tools().len(), 1);
+    assert_eq!(cell.cell_body(), None);
+    // `add` without a prior enumeration also generates (unsettled).
+    let mut fresh = BoundaryFillFeatures::create_input(
+        vec![BoundaryFillTool::BRepBody(BodyId::new(2))],
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    assert!(fresh.cells().is_none());
+    let id = cw_features::add_boundary_fill(&mut comp, &mut fresh).unwrap();
+    assert_eq!(comp.boundary_fill_state(id).unwrap().cells().len(), 1);
+}
+
+/// CF-60: freshly generated cells default to unselected (the silent path).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn boundary_fill_default_cell_selection() {
+    use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
+    use cw_features::extrude::FeatureOperations;
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = BoundaryFillFeatures::create_input(
+        vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    assert_eq!(input.b_rep_cells().count().unwrap(), 1);
+    assert!(!input.b_rep_cells().item(0).unwrap().is_selected());
+    let id = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
+    assert!(!comp.boundary_fill_state(id).unwrap().cells()[0].is_selected());
+}
+
+/// CF-61: `applyCellChanges` with nothing pending throws code 3 (the modeled
+/// code for the settled throw site).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn apply_cell_changes_nothing_pending() {
+    use cw_features::boundary_fill::{BoundaryFillFeature, BoundaryFillFeatures, BoundaryFillTool};
+    use cw_features::extrude::FeatureOperations;
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let mut input = BoundaryFillFeatures::create_input(
+        vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
+        FeatureOperations::NewBodyFeatureOperation,
+    );
+    input.b_rep_cells().count().unwrap();
+    let id = cw_features::add_boundary_fill(&mut comp, &mut input).unwrap();
+    comp.roll_to(id).unwrap();
+    let err = BoundaryFillFeature::apply_cell_changes(&mut comp, id).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}

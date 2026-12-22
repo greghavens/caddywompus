@@ -40,6 +40,7 @@
 //! (`#[ignore = "needs differential confirmation"]`).
 
 pub mod assembly;
+pub mod boundary_fill;
 pub mod chamfer;
 pub mod clearance;
 pub mod collections;
@@ -62,6 +63,10 @@ pub mod thread;
 pub mod thread_add;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+pub use boundary_fill::{
+    BRepCell, BRepCells, BoundaryFillFeature, BoundaryFillFeatureInput, BoundaryFillFeatures,
+    BoundaryFillState, BoundaryFillTool, SculptRequest, add_boundary_fill,
+};
 pub use chamfer::{
     ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSetInput, ChamferEdgeSetInputs,
     ChamferEdgeSetKind, ChamferEdgeSets, ChamferFeature, ChamferFeatureInput, ChamferFeatures,

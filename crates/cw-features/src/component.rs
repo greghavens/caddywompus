@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cw_units::UnitContext;
 
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+use crate::boundary_fill::BoundaryFillState;
 use crate::chamfer::ChamferState;
 use crate::compute::Computed;
 use crate::error::{FeatureError, call_member};
@@ -162,6 +163,9 @@ pub struct Component {
     /// The stored loft state (A-L §14.6), indexed by [`FeatureId`]; `None` for features
     /// that are not lofts or that have been deleted.
     loft_states: Vec<Option<LoftState>>,
+    /// The stored boundary fill state (A-L §15.4), indexed by [`FeatureId`]; `None` for
+    /// features that are not boundary fills or that have been deleted.
+    boundary_fill_states: Vec<Option<BoundaryFillState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -195,6 +199,7 @@ impl Component {
             fillet_states: Vec::new(),
             chamfer_states: Vec::new(),
             loft_states: Vec::new(),
+            boundary_fill_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -684,6 +689,43 @@ impl Component {
         self.loft_states[idx] = Some(state);
     }
 
+    /// The stored boundary fill state of a live boundary fill feature (A-L §15.4),
+    /// when it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn boundary_fill_state(&self, id: FeatureId) -> Option<&BoundaryFillState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.boundary_fill_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored boundary fill state of a live boundary fill feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn boundary_fill_state_mut(&mut self, id: FeatureId) -> Option<&mut BoundaryFillState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.boundary_fill_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the boundary fill state of a boundary fill feature (the boundary fill `add`
+    /// path allocates the state; the table is parallel to the feature arena, `None` for
+    /// non-boundary-fills). A foreign handle stores nothing here (finding 2).
+    pub fn set_boundary_fill_state(&mut self, id: FeatureId, state: BoundaryFillState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.boundary_fill_states.len() <= idx {
+            self.boundary_fill_states.resize(idx + 1, None);
+        }
+        self.boundary_fill_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -942,6 +984,10 @@ impl Component {
         }
         // The loft table loses the feature with it too (A-L §14.6).
         if let Some(slot) = self.loft_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The boundary fill table loses the feature with it too (A-L §15.4).
+        if let Some(slot) = self.boundary_fill_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {
