@@ -33,6 +33,7 @@ fn top_face() -> ConstructionEntity {
         centroid: [0.0, 0.0, 3.0],
         axial_extent: None,
         edge_ids: vec![7],
+        boundary: Vec::new(),
         context: Vec::new(),
     })
 }
@@ -252,6 +253,7 @@ fn non_planar_faces_and_curves_check_their_key_points() {
             centroid: [0.0, 0.0, 1.0],
             axial_extent: Some([0.0, 4.0]),
             edge_ids: Vec::new(),
+            boundary: Vec::new(),
             context: Vec::new(),
         })
     };
