@@ -52,14 +52,7 @@ fn generated() -> Vec<Vec<u8>> {
             .unwrap();
             if history {
                 common::history::write_history_attrib(&mut w, 1);
-                common::history::write_history_section(
-                    &mut w,
-                    h.marker_word(),
-                    3,
-                    1,
-                    2,
-                    true,
-                );
+                common::history::write_history_section(&mut w, h.marker_word(), 3, 1, 2, true);
             }
             w.end_marker(h.marker_word()).unwrap();
             w.into_inner()

@@ -64,10 +64,16 @@ pub fn write_history_section(
     modern: bool,
 ) {
     w.marker(Marker::BeginHistory, word).unwrap();
-    w.record([&b"history_stream"[..]], history_stream_fields(attrib, modern))
-        .unwrap();
-    w.record([&b"delta_state"[..]], delta_state_fields(0, old, new, modern))
-        .unwrap();
+    w.record(
+        [&b"history_stream"[..]],
+        history_stream_fields(attrib, modern),
+    )
+    .unwrap();
+    w.record(
+        [&b"delta_state"[..]],
+        delta_state_fields(0, old, new, modern),
+    )
+    .unwrap();
     w.marker(Marker::EndHistory, word).unwrap();
 }
 
@@ -75,7 +81,11 @@ pub fn write_history_section(
 pub fn write_history_attrib(w: &mut Writer, owner: i64) {
     w.record(
         [&b"history"[..], b"attrib"],
-        [Token::Pointer(-1), Token::Pointer(-1), Token::Pointer(owner)],
+        [
+            Token::Pointer(-1),
+            Token::Pointer(-1),
+            Token::Pointer(owner),
+        ],
     )
     .unwrap();
 }
