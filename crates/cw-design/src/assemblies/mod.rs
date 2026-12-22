@@ -2,6 +2,7 @@
 //! with their motions and limits, as-built joints, rigid groups, motion links, tangent
 //! relationships, contact sets and assembly constraints.
 
+pub mod align;
 pub mod contact;
 pub mod frame;
 pub mod geometry;
