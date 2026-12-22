@@ -539,7 +539,7 @@ impl State {
                     return Err(UcsFailure::Origin);
                 };
                 let z = z.ok_or(UcsFailure::Origin)?;
-                match (def.key, edge) {
+                match (def.key, edge.as_ref()) {
                     (UcsKeyPointType::Center, None) => Ok((*centroid, z, world_x)),
                     (UcsKeyPointType::Center, Some(Geo::Curve(c))) if c.is_conic() => {
                         Ok((c.center().ok_or(UcsFailure::Internal)?, z, world_x))
@@ -556,7 +556,7 @@ impl State {
                                     _ => v3(l.direction),
                                 }
                             })
-                            .or_else(|| natural_axis(&g))
+                            .or_else(|| natural_axis(g))
                             .unwrap_or(world_x);
                         Ok((o, z, x))
                     }
@@ -595,10 +595,10 @@ impl State {
                     return Err(UcsFailure::Origin);
                 };
                 let z = z.ok_or(UcsFailure::Origin)?;
-                match (def.key, edge) {
+                match (def.key, edge.as_ref()) {
                     (UcsKeyPointType::Center, _) | (_, None) => Ok((*point, z, world_x)),
                     (key, Some(Geo::Curve(c))) => {
-                        Ok((curve_key_point(&c, key, false).ok_or(UcsFailure::Internal)?, z, world_x))
+                        Ok((curve_key_point(c, key, false).ok_or(UcsFailure::Internal)?, z, world_x))
                     }
                     _ => Err(UcsFailure::Internal),
                 }
@@ -1014,7 +1014,7 @@ impl Design {
             let c = match curve {
                 None => return Err(DesignError::bad_call("the key point must be Center when the sketch curve is null")),
                 Some(ConstructionEntity::SketchCurve(c)) => c,
-                Some(_) => return Err(DesignError::new(ErrorCode::InternalValidationError, "the curve is not a sketch curve")),
+                Some(_) => return Err(DesignError::new(ErrorCode::InternalValidation, "the curve is not a sketch curve")),
             };
             if !p.curves.iter().any(|pc| pc.curve == c.curve) {
                 return Err(DesignError::bad_call("the sketch curve is not on the profile"));
@@ -1519,7 +1519,9 @@ impl Design {
             let r = self.ucs_record(k)?;
             let folder = self
                 .state
-                .folder_bulb(r.component, crate::types::ComponentFolder::Construction);
+                .components
+                .get(&r.component)
+                .is_some_and(|c| c.folder_bulb(crate::types::ComponentFolder::Construction));
             let path = k.context.is_empty() || self.state.path_visible(&k.context);
             Ok(r.light_bulb && folder && path)
         })
@@ -1533,7 +1535,7 @@ impl Design {
         api(|| {
             let parametric = self.ucs_record(k)?.parametric;
             let op = if parametric {
-                Op::DeleteEntry(k.index)
+                Op::DeleteEntries(vec![k.index])
             } else {
                 Op::Construction(ConstructionOp::DeleteUcs(k.index))
             };
