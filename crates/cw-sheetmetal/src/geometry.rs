@@ -1777,8 +1777,10 @@ pub(crate) fn rip_face(
 }
 
 /// Cuts a slot of width `gap` along the bend-tangent edge `edge`, centred on it and
-/// running the whole way across the sheet there: the flat face beside the edge and the
-/// bend beyond it each lose `gap / 2`.
+/// running the whole way across the sheet there, through the thickness: the slot holds
+/// the points of the surface the edge lies on within a straight-line distance of
+/// `gap / 2` from the edge, so the flat face beside the edge loses `gap / 2` and the bend
+/// beyond it the arc whose chord is `gap / 2`.
 pub(crate) fn rip_along_edge(
     mut body: SheetBody,
     edge: EdgeRef,
@@ -1808,19 +1810,19 @@ pub(crate) fn rip_along_edge(
             (false, z.start.add(z.across.scale(z.width))),
         ] {
             let line_end = line_start.add(z.along.scale(z.length));
-            let hits = [0.0, t].iter().any(|&w| {
+            let hit = [0.0, t].into_iter().find(|&w| {
                 on_line(body.model_point(i, line_start, w), ea, eb)
                     && on_line(body.model_point(i, line_end, w), ea, eb)
             });
-            if hits {
-                found = Some((i, at_start, line_start, z.along));
+            if let Some(w) = hit {
+                found = Some((i, at_start, line_start, z.along, w));
             }
         }
         if found.is_some() {
             break;
         }
     }
-    let (zone_index, at_start, p, d) = found.ok_or_else(not_tangent)?;
+    let (zone_index, at_start, p, d, edge_w) = found.ok_or_else(not_tangent)?;
     let h = gap / 2.0;
     // The panel beside the line keeps its placement; cut every coplanar piece the strip
     // crosses.
@@ -1852,27 +1854,43 @@ pub(crate) fn rip_along_edge(
                 }
             }
             Piece::Zone(z) if i == zone_index => {
-                if h >= z.width - EPS * 10.0 {
+                // The slot reaches the points of the bend surface the edge lies on within
+                // a straight-line distance of h from the edge: on a surface of radius r
+                // that is the angle 2·asin(h / 2r) of the bend, the same share of its
+                // flat width.
+                let cut_width = if z.is_bent() {
+                    let concave_w = if z.angle > 0.0 { t } else { 0.0 };
+                    let r = if (edge_w - concave_w).abs() < EPS {
+                        z.radius
+                    } else {
+                        z.radius + t
+                    };
+                    let swept = 2.0 * (h / (2.0 * r)).min(1.0).asin();
+                    z.width * (swept / z.angle.abs())
+                } else {
+                    h
+                };
+                if cut_width >= z.width - EPS * 10.0 {
                     continue;
                 }
-                let keep = (z.width - h) / z.width;
+                let keep = (z.width - cut_width) / z.width;
                 if at_start {
                     // The removed part's crossing carries the frame to the new start.
                     let cut = Zone {
-                        width: h,
-                        angle: z.angle * (h / z.width),
+                        width: cut_width,
+                        angle: z.angle * (cut_width / z.width),
                         ..*z
                     };
                     pieces.push(Piece::Zone(Zone {
-                        start: z.start.add(z.across.scale(h)),
-                        width: z.width - h,
+                        start: z.start.add(z.across.scale(cut_width)),
+                        width: z.width - cut_width,
                         angle: z.angle * keep,
                         ..*z
                     }));
                     kept_frames.push(frames[i].compose(&cut.crossing(t)));
                 } else {
                     pieces.push(Piece::Zone(Zone {
-                        width: z.width - h,
+                        width: z.width - cut_width,
                         angle: z.angle * keep,
                         ..*z
                     }));
@@ -1890,8 +1908,10 @@ pub(crate) fn rip_along_edge(
     Ok(body.into_components(&kept_frames, new_key))
 }
 
-/// Cuts a slot of width `gap` along the line through the model points `a` and `b`,
-/// through the flat face of the sheet that holds both and on to that face's boundary.
+/// Cuts a slot of width `gap`, centred on the straight path between the model points `a`
+/// and `b` and through the thickness, across the flat face of the sheet that holds both.
+/// The points lie on the face's boundary and the path must cross the face's outline
+/// exactly there, so the slot runs from one point to the other.
 pub(crate) fn rip_between_points(
     mut body: SheetBody,
     a: Point3,
