@@ -1,6 +1,7 @@
 //! The format engines (translators-and-derivatives.md §6, ui-commands-file-io.md §10).
 
 pub mod construct;
+pub mod drawing;
 pub mod exchange;
 pub mod iges;
 pub mod mesh;
@@ -11,6 +12,7 @@ pub mod raster;
 pub mod sat;
 pub mod step;
 pub mod stl;
+pub mod system_fonts;
 pub mod tmf;
 pub mod ttf;
 pub mod usd;
