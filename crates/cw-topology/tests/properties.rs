@@ -113,7 +113,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         shell: ShellId::new(*shell),
                         loops: loop_ids.iter().map(|l| LoopId::new(*l)).collect(),
                         reversed: false,
-                        double_sided: true,
+                        sides: cw_topology::FaceSides::Sheet,
                     })
                     .collect();
                 let shells: Vec<Shell> = raw_shells
@@ -277,7 +277,7 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             shell: ShellId::new(0),
             loops: vec![LoopId::new(0)],
             reversed: false,
-            double_sided: true,
+            sides: cw_topology::FaceSides::Sheet,
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0)],
