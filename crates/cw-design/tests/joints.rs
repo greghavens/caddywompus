@@ -33,7 +33,8 @@ fn origin_point(d: &Design, o: &OccurrencePath) -> JointSide {
         .construction_create_for_assembly_context(&k, o)
         .expect("proxy");
     JointSide::Geometry(
-        JointGeometry::create_by_point(Some(&ConstructionEntity::Construction(proxy))).expect("geometry"),
+        JointGeometry::create_by_point(Some(&ConstructionEntity::Construction(proxy)))
+            .expect("geometry"),
     )
 }
 
@@ -42,7 +43,10 @@ fn x_of(d: &Design, o: &OccurrencePath) -> f64 {
 }
 
 /// Two free occurrences after a first one, and a joint between their origin points.
-fn joined(d: &mut Design, motion: Option<InputMotion>) -> (OccurrencePath, OccurrencePath, AssemblyKey) {
+fn joined(
+    d: &mut Design,
+    motion: Option<InputMotion>,
+) -> (OccurrencePath, OccurrencePath, AssemblyKey) {
     // The first occurrence of a component may be held; the joint uses the next two.
     occurrence(d, -50.0);
     let a = occurrence(d, 0.0);
@@ -51,13 +55,21 @@ fn joined(d: &mut Design, motion: Option<InputMotion>) -> (OccurrencePath, Occur
     let one = origin_point(d, &a);
     let two = origin_point(d, &b);
     let r = root(d);
-    let mut input = d.create_joint_input(r, Some(one), Some(two)).expect("input");
+    let mut input = d
+        .create_joint_input(r, Some(one), Some(two))
+        .expect("input");
     match motion {
         Some(InputMotion::Revolute(InputDirection::Z)) => {
-            input.motion_mut().set_as_revolute(2, None).expect("revolute");
+            input
+                .motion_mut()
+                .set_as_revolute(2, None)
+                .expect("revolute");
         }
         Some(InputMotion::Cylindrical(InputDirection::Z)) => {
-            input.motion_mut().set_as_cylindrical(2, None).expect("cylindrical");
+            input
+                .motion_mut()
+                .set_as_cylindrical(2, None)
+                .expect("cylindrical");
         }
         Some(InputMotion::Slider(InputDirection::X)) => {
             input.motion_mut().set_as_slider(0, None).expect("slider");
@@ -79,11 +91,15 @@ fn null_sides_and_a_grounded_first_side_are_refused() {
     assert_eq!(code(d.create_joint_input(r, Some(one.clone()), None)), 3);
     d.set_occurrence_grounded(a.clone(), true).unwrap();
     let two = origin_point(&d, &b);
-    let input = d.create_joint_input(r, Some(one.clone()), Some(two)).unwrap();
+    let input = d
+        .create_joint_input(r, Some(one.clone()), Some(two))
+        .unwrap();
     assert_eq!(code(d.add_joint(&input)), 3);
     // Both sides on one occurrence.
     d.set_occurrence_grounded(a.clone(), false).unwrap();
-    let input = d.create_joint_input(r, Some(one.clone()), Some(one)).unwrap();
+    let input = d
+        .create_joint_input(r, Some(one.clone()), Some(one))
+        .unwrap();
     assert_eq!(code(d.add_joint(&input)), 3);
 }
 
@@ -102,9 +118,19 @@ fn a_joint_moves_side_one_onto_a_grounded_side_two_and_names_its_parameters() {
         .collect();
     assert_eq!(
         roles,
-        ["alignAngleX", "alignAngleY", "alignAngle", "alignOffsetX", "alignOffsetY", "alignOffsetZ"]
+        [
+            "alignAngleX",
+            "alignAngleY",
+            "alignAngle",
+            "alignOffsetX",
+            "alignOffsetY",
+            "alignOffsetZ"
+        ]
     );
-    assert_eq!(d.assembly_health_state(&j).unwrap(), HealthState::HealthyFeatureHealthState);
+    assert_eq!(
+        d.assembly_health_state(&j).unwrap(),
+        HealthState::HealthyFeatureHealthState
+    );
     assert_eq!(d.joint_motion(&j).unwrap().joint_type, JointType::Rigid);
 }
 
@@ -123,7 +149,10 @@ fn driving_a_revolute_joint_turns_side_one_and_locking_stops_it() {
     let mut d = Design::new_parametric();
     let (a, _, j) = joined(&mut d, Some(InputMotion::Revolute(InputDirection::Z)));
     assert_eq!(d.assembly_name(&j).unwrap(), "Revolute 1");
-    assert!(d.set_joint_value(&j, 0, std::f64::consts::FRAC_PI_2).unwrap());
+    assert!(
+        d.set_joint_value(&j, 0, std::f64::consts::FRAC_PI_2)
+            .unwrap()
+    );
     assert!((d.joint_value(&j, 0).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-7);
     let t = d.occurrence_transform2(a.clone()).unwrap();
     // X of side one turned onto Y.
@@ -195,12 +224,25 @@ fn a_linked_cylindrical_joint_slides_by_the_value_ratio() {
     // The drive is passed on as 57.3 deg; the slide follows at 5/2 cm per radian.
     let rotation = d.joint_value(&j, 0).unwrap();
     let slide = d.joint_value(&j, 1).unwrap();
-    assert!((rotation - 1.000_073_661_392_750_8).abs() < 1e-9, "{rotation}");
+    assert!(
+        (rotation - 1.000_073_661_392_750_8).abs() < 1e-9,
+        "{rotation}"
+    );
     assert!((slide - 2.500_184_153_481_877).abs() < 1e-9, "{slide}");
     let (p1, p2) = d.motion_link_values(&link).unwrap().unwrap();
     // Reversal is refused on a link of one joint's two motions.
     assert_eq!(code(d.set_motion_link_is_reversed(&link, true)), 3);
-    assert_eq!(code(d.set_motion_link_data(&link, JointMotionType::CylindricalRotate, Some("2"), JointMotionType::CylindricalSlide, Some("5"), false)), 3);
+    assert_eq!(
+        code(d.set_motion_link_data(
+            &link,
+            JointMotionType::CylindricalRotate,
+            Some("2"),
+            JointMotionType::CylindricalSlide,
+            Some("5"),
+            false
+        )),
+        3
+    );
     assert_eq!(d.parameter_role(p1).unwrap().as_deref(), Some("Value1"));
     assert_eq!(d.parameter_role(p2).unwrap().as_deref(), Some("Value2"));
 }
@@ -241,7 +283,9 @@ fn a_rigid_group_moves_its_members_together() {
     let b = occurrence(&mut d, 10.0);
     d.set_occurrence_grounded(b.clone(), true).unwrap();
     let r = root(&d);
-    let g = d.add_rigid_group(r, Some(&[a.clone(), c.clone()]), false).unwrap();
+    let g = d
+        .add_rigid_group(r, Some(&[a.clone(), c.clone()]), false)
+        .unwrap();
     assert_eq!(d.assembly_name(&g).unwrap(), "Rigid Group 1");
     assert_eq!(code(d.add_rigid_group(r, Some(&[]), false)), 3);
     assert_eq!(code(d.add_rigid_group(r, None, false)), 3);
@@ -266,7 +310,9 @@ fn an_as_built_joint_keeps_the_current_positions() {
         .unwrap();
     input.motion_mut().set_as_revolute(2, None).unwrap();
     assert_eq!(code(d.add_as_built_joint(&input)), 3);
-    let input = d.create_as_built_joint_input(r, a.clone(), b.clone(), None).unwrap();
+    let input = d
+        .create_as_built_joint_input(r, a.clone(), b.clone(), None)
+        .unwrap();
     let j = d.add_as_built_joint(&input).unwrap();
     assert_eq!(d.assembly_name(&j).unwrap(), "Rigid 1");
     assert!((x_of(&d, &a)).abs() < 1e-9);
@@ -309,11 +355,13 @@ fn a_default_joint_name_follows_the_joint_type_and_keeps_its_number() {
     assert_eq!(d.assembly_name(&j).unwrap(), "Rigid 1");
     let entry = d.assembly_timeline_object(&j).unwrap().unwrap();
     d.roll_to(entry, true).unwrap();
-    d.set_joint_motion(&j, &InputMotion::Revolute(InputDirection::Z), None).unwrap();
+    d.set_joint_motion(&j, &InputMotion::Revolute(InputDirection::Z), None)
+        .unwrap();
     assert_eq!(d.assembly_name(&j).unwrap(), "Revolute 1");
     // A name set explicitly is kept.
     d.set_assembly_name(&j, "Hinge").unwrap();
-    d.set_joint_motion(&j, &InputMotion::Slider(InputDirection::Z), None).unwrap();
+    d.set_joint_motion(&j, &InputMotion::Slider(InputDirection::Z), None)
+        .unwrap();
     assert_eq!(d.assembly_name(&j).unwrap(), "Hinge");
 }
 
@@ -351,7 +399,10 @@ fn enabled_limits_become_model_parameters_named_by_motion_and_limit() {
     // Turning the minimum off removes its parameter.
     limits.minimum_enabled = false;
     d.set_joint_limits(&j, 0, limits).unwrap();
-    assert_eq!(limit_roles(&d), vec![("SlideMaximum".to_owned(), "10 mm".to_owned())]);
+    assert_eq!(
+        limit_roles(&d),
+        vec![("SlideMaximum".to_owned(), "10 mm".to_owned())]
+    );
     assert!(d.joint_limits(&j, 0).unwrap().maximum_enabled);
 }
 
