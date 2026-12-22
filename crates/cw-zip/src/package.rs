@@ -36,6 +36,7 @@ use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 
+use crate::casefold::{CaseFolding, Fold};
 use crate::codepages::CodePages;
 use crate::error::{Result, ZipError};
 use crate::format::{DosDateTime, Method};
@@ -57,50 +58,6 @@ const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
 const DOS_DIRECTORY: u32 = 0x10;
 const UNIX_DIRECTORY_BIT: u32 = 0x4000;
-
-/// How names are compared without regard to case.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum CaseFolding {
-    /// The C runtime's default ("C") locale: only `A`–`Z` fold, to lower case.
-    #[default]
-    Ascii,
-}
-
-impl CaseFolding {
-    /// One UTF-16 unit as the wide case-insensitive comparison folds it.
-    fn wide(self, unit: u16) -> u16 {
-        match self {
-            Self::Ascii => ascii_lower(unit),
-        }
-    }
-
-    /// One UTF-16 unit as the narrow `tolower` folds it for a folder's file lookup.
-    fn narrow(self, unit: u16) -> u16 {
-        match self {
-            Self::Ascii => ascii_lower(unit),
-        }
-    }
-
-    /// True when `a` sorts before `b`.
-    fn less(self, a: &[u16], b: &[u16]) -> bool {
-        a.iter()
-            .map(|&u| self.wide(u))
-            .lt(b.iter().map(|&u| self.wide(u)))
-    }
-
-    fn equal(self, a: &[u16], b: &[u16]) -> bool {
-        a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| self.wide(x) == self.wide(y))
-    }
-}
-
-const fn ascii_lower(unit: u16) -> u16 {
-    if unit >= b'A' as u16 && unit <= b'Z' as u16 {
-        unit + 32
-    } else {
-        unit
-    }
-}
 
 /// Settings of the system a package is opened on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,7 +186,7 @@ pub struct PackageMember<'p, 'a> {
 pub struct Package<'a> {
     folders: Vec<Folder>,
     files: Vec<PackageFile<'a>>,
-    case: CaseFolding,
+    case: Fold,
 }
 
 impl<'a> Package<'a> {
@@ -252,11 +209,11 @@ impl<'a> Package<'a> {
     /// Any error reading a file other than [`ZipError::UnsupportedMethod`], and
     /// [`ZipError::PackageRefused`] for the names Fusion stops on.
     pub fn open_with(archive: &ZipArchive<'a>, options: OpenOptions) -> Result<Self> {
-        let case = options.case;
+        let case = Fold::new(options.case, options.pages.ansi);
         let mut package = Self {
             folders: vec![Folder::new(Vec::new(), NO_ORIGIN)],
             files: Vec::new(),
-            case,
+            case: case.clone(),
         };
         let mut sorted = Vec::new();
         let mut files = Vec::new();
