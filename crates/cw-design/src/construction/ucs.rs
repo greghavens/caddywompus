@@ -1598,7 +1598,7 @@ impl Design {
             true,
             vec![Op::Construction(ConstructionOp::RedefineUcs {
                 index: k.index,
-                definition: def,
+                definition: Box::new(def),
             })],
         )?;
         Ok(true)
