@@ -14,6 +14,8 @@ use crate::settings::{CenterLineOptions, CenterMarkOptions};
 #[allow(missing_docs)]
 pub struct GlobalPreferences {
     omit_keywords: String,
+    /// Stored and read back; detecting fasteners by geometry needs a remote service, so
+    /// locally the option omits nothing.
     pub is_detect_and_omit_fasteners: bool,
     pub is_main_assembly_sheet_generated: bool,
     pub is_sub_assembly_sheet_generated: bool,
