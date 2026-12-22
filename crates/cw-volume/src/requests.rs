@@ -81,12 +81,14 @@ mod tests {
         });
         log.push(GraphRequest::Connect {
             source: crate::graph::PinRef {
+                model: 1,
                 graph: crate::types::GraphTypes::Primary,
                 node: 7,
                 is_input: false,
                 index: 0,
             },
             target: crate::graph::PinRef {
+                model: 1,
                 graph: crate::types::GraphTypes::Primary,
                 node: 1,
                 is_input: true,
