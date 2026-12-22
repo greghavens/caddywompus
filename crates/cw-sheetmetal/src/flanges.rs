@@ -26,7 +26,7 @@ use std::rc::{Rc, Weak};
 use crate::body::EdgeRef;
 use cw_features::extrude::{ProfileGeometry, ProfileId, ProfileShape};
 use cw_features::{Component, ValueInput};
-use cw_math::tolerance::application_point_tolerance;
+use cw_math::tolerance::kernel::resabs;
 use cw_math::{Point3, Vector3};
 
 use crate::body::{BodyKey, FaceRef, VertexRef};
@@ -1529,10 +1529,10 @@ impl FlangeFeature {
 /// §6.11 the flange-angle test: an angle whose magnitude is within ε of π folds the
 /// flange flat back onto the sheet and is refused with `FLANGE_PROFILE_REJECTED`; every
 /// other angle passes (a negative angle folds the other way, 0 extends the sheet flat).
-/// ε is [`application_point_tolerance`] (the kernel `resabs`).
+/// ε is the kernel [`resabs`].
 #[must_use]
 pub fn flange_angle_check(angle: f64) -> Option<&'static str> {
-    let eps = application_point_tolerance();
+    let eps = resabs();
     ((angle.abs() - std::f64::consts::PI).abs() < eps).then_some(failure::FLANGE_PROFILE_REJECTED)
 }
 
@@ -2788,7 +2788,7 @@ mod tests {
     #[test]
     fn angle_test_boundaries() {
         // §6.11: refused exactly when |angle| is within ε of π, whatever the sign.
-        let eps = application_point_tolerance();
+        let eps = resabs();
         let pi = std::f64::consts::PI;
         assert_eq!(
             flange_angle_check(pi),
