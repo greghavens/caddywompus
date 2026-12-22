@@ -125,7 +125,11 @@ impl State {
                 self.contacts.sets.get_mut(i).ok_or_else(missing)?.name = n.clone();
             }
             ContactOp::Suppress(i, s) => {
-                self.contacts.sets.get_mut(i).ok_or_else(missing)?.suppressed = *s;
+                self.contacts
+                    .sets
+                    .get_mut(i)
+                    .ok_or_else(missing)?
+                    .suppressed = *s;
             }
             ContactOp::Delete(i) => {
                 self.contacts.sets.remove(i).ok_or_else(missing)?;
@@ -153,7 +157,9 @@ impl Design {
 
     fn contact_record(&self, k: ContactSetKey) -> DesignResult<&ContactSetRecord> {
         if k.design != self.state().uid {
-            return Err(DesignError::bad_call("the contact set belongs to another design"));
+            return Err(DesignError::bad_call(
+                "the contact set belongs to another design",
+            ));
         }
         self.state()
             .contacts
@@ -168,7 +174,9 @@ impl Design {
     /// the whole occurrence.
     fn stored_members(&self, members: &[ContactMember]) -> DesignResult<Vec<StoredMember>> {
         if members.is_empty() {
-            return Err(DesignError::bad_call("invalid argument occurrencesAndBodies"));
+            return Err(DesignError::bad_call(
+                "invalid argument occurrencesAndBodies",
+            ));
         }
         let mut out: Vec<StoredMember> = Vec::new();
         for m in members {
@@ -177,9 +185,9 @@ impl Design {
                 ContactMember::Body { body, context } => {
                     self.body_check(*body)?;
                     let path = match context {
-                        Some(p) => self
-                            .path_indices(p)
-                            .map_err(|_| DesignError::internal("the body's path does not resolve"))?,
+                        Some(p) => self.path_indices(p).map_err(|_| {
+                            DesignError::internal("the body's path does not resolve")
+                        })?,
                         None => Vec::new(),
                     };
                     StoredMember::Body(body.source, body.ordinal, path)
@@ -218,9 +226,9 @@ impl Design {
                 .filter(|b| b.component == component)
                 .map(|b| (b.source, b.ordinal))
                 .collect();
-            let listed = all.iter().all(|(s, o)| {
-                out.contains(&StoredMember::Body(*s, *o, path.clone()))
-            });
+            let listed = all
+                .iter()
+                .all(|(s, o)| out.contains(&StoredMember::Body(*s, *o, path.clone())));
             if listed && !all.is_empty() {
                 let first = out
                     .iter()
@@ -420,7 +428,11 @@ impl Design {
     pub fn delete_contact_set(&mut self, k: ContactSetKey) -> DesignResult<bool> {
         api(|| {
             self.contact_record(k)?;
-            self.commit("Delete", true, vec![Op::Contact(ContactOp::Delete(k.index))])?;
+            self.commit(
+                "Delete",
+                true,
+                vec![Op::Contact(ContactOp::Delete(k.index))],
+            )?;
             Ok(true)
         })
     }
@@ -485,10 +497,7 @@ impl Design {
         if !c.set_analysis {
             return true;
         }
-        let (Ok(sa), Ok(sb)) = (
-            self.stored_member(a),
-            self.stored_member(b),
-        ) else {
+        let (Ok(sa), Ok(sb)) = (self.stored_member(a), self.stored_member(b)) else {
             return false;
         };
         c.sets
