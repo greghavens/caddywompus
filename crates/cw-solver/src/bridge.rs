@@ -25,9 +25,8 @@ pub const DISTURBANCE_TOLERANCE: f64 = 0.0002;
 /// ends at CLEAN, success or failure.
 ///
 /// The recorded traces (what `solve_transitions` records here):
-/// - [`SketchSolveBridge::solve`]: `(1,0,0)` entry, `(0,0,0)` terminus;
-/// - [`SketchSolveBridge::solve_subset`]: `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)`
-///   terminus, success or failure.
+/// - [`SketchSolveBridge::solve`] and [`SketchSolveBridge::solve_subset`]: `(1,0,0)` entry
+///   → `(1,1,0)` entered → `(0,0,0)` terminus, success or failure.
 ///
 /// The offset phase belongs to offset curves and their dimensions, which this crate does
 /// not model, so no path here produces `(1,0,1)`.
@@ -67,6 +66,12 @@ impl SolvePhase {
         offset: 0,
     };
 }
+
+/// The tolerance a sketch solve runs at, linear and angular alike.
+pub const SKETCH_SOLVE_TOLERANCE: f64 = 1e-6;
+
+/// The linear and angular tolerances a sketch solve leaves behind (the defaults).
+pub const SKETCH_RESTORED_TOLERANCES: (f64, f64) = (1e-5, 1e-4);
 
 /// The error code reporting an over-constrained (redundant) failure.
 pub const OVER_CONSTRAINED: i32 = 14;
@@ -219,14 +224,27 @@ impl SketchSolveBridge {
         self.error_message = format!("{}: {detail}", class.message());
     }
 
-    /// Solves the whole sketch: status triple `(1,0,0)` on entry, `(0,0,0)` on every exit.
-    /// A failure leaves the poses as they were, marks the unmet constraints
-    /// [`ConstraintStatus::Inconsistent`] (statuses are never reset) and records the error
-    /// code and message.
+    /// Runs `f` at the sketch solve tolerance (`1e-6` linear and angular), then sets the
+    /// tolerances to the defaults (`1e-5` linear, `1e-4` angular) — whatever they were
+    /// before.
+    fn at_sketch_tolerance<T>(&mut self, f: impl FnOnce(&mut ConstraintSystem) -> T) -> T {
+        self.system
+            .set_tolerances(SKETCH_SOLVE_TOLERANCE, SKETCH_SOLVE_TOLERANCE);
+        let out = f(&mut self.system);
+        let (lin, ang) = SKETCH_RESTORED_TOLERANCES;
+        self.system.set_tolerances(lin, ang);
+        out
+    }
+
+    /// Solves the whole sketch at the sketch solve tolerance: status triple `(1,0,0)` →
+    /// `(1,1,0)` → `(0,0,0)`, on success and on failure. A failure leaves the poses as
+    /// they were, marks the unmet constraints [`ConstraintStatus::Inconsistent`]
+    /// (statuses are never reset) and records the error code and message.
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
-        let result = self.system.solve();
+        self.set_phase(SolvePhase::ENTERED);
+        let result = self.at_sketch_tolerance(ConstraintSystem::solve);
         self.set_phase(SolvePhase::CLEAN);
         match result {
             Ok(_) => {
@@ -248,7 +266,7 @@ impl SketchSolveBridge {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
         self.set_phase(SolvePhase::ENTERED);
-        let result = self.system.solve_constraint_set(cons);
+        let result = self.at_sketch_tolerance(|s| s.solve_constraint_set(cons));
         self.set_phase(SolvePhase::CLEAN);
         match result {
             Ok(_) => {
@@ -272,9 +290,8 @@ impl SketchSolveBridge {
         c: Constraint2D,
     ) -> Result<(ConstraintHandle, bool), SolverError> {
         let h = self.system.add_constraint(c)?;
-        let status = self
-            .system
-            .least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true);
+        let status =
+            self.at_sketch_tolerance(|s| s.least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true));
         let solved = if status.is_success() {
             self.record_success();
             true
@@ -299,7 +316,7 @@ impl SketchSolveBridge {
     /// Drags a body to the target pose while the rest of the system follows.
     /// The code and the message are always updated together.
     pub fn drag(&mut self, body: usize, target: (f64, f64, f64)) -> bool {
-        match self.system.drag(body, target) {
+        match self.at_sketch_tolerance(|s| s.drag(body, target)) {
             Ok(_) => {
                 self.record_success();
                 true
@@ -638,7 +655,7 @@ mod tests {
         assert_eq!(s.phase(), SolvePhase::CLEAN);
         assert_eq!(
             s.solve_transitions(),
-            &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
         );
         assert_eq!(s.error_code(), ConstraintStatus::Inconsistent.as_i32());
         assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
@@ -656,7 +673,7 @@ mod tests {
         assert!(s.solve());
         assert_eq!(
             s.solve_transitions(),
-            &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+            &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
         );
     }
 
