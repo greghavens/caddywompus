@@ -6,9 +6,9 @@
 //! top of G331) and features lie at the current cycle depth.
 
 use super::results::{
-    AngleValue, Circle2, ExtractionStatus, Grammar, LineParser, Plane3, PositionValue,
-    RecordCode, ResultsCallbacks, ResultsUnits, SinCos, SizeValue, Workplane, parse_range,
-    read_lines, split_sections,
+    AngleValue, Circle2, ExtractionStatus, Grammar, LineParser, Plane3, PositionValue, RecordCode,
+    ResultsCallbacks, ResultsUnits, SinCos, SizeValue, Workplane, parse_range, read_lines,
+    split_sections,
 };
 
 /// Status bit: the data ends inside a section (a START without its END).
@@ -297,12 +297,16 @@ impl Builder {
     /// Whether a feature may be added: inside a section and not a repeat of the last result.
     fn feature_allowed(&mut self, code: &RecordCode) -> bool {
         if !self.in_section {
-            self.status.set(super::results::STATUS_DATA_OUTSIDE_SECTION, true);
+            self.status
+                .set(super::results::STATUS_DATA_OUTSIDE_SECTION, true);
             return false;
         }
         if let Some(last) = self.last.map(|i| &self.data.toolpath_results[i]) {
             if last.toolpath_id == self.toolpath_id {
-                if let ResultBody::Feature { code: last_code, .. } = &last.body {
+                if let ResultBody::Feature {
+                    code: last_code, ..
+                } = &last.body
+                {
                     if last_code == code && last.pattern_instance == self.pattern_instance {
                         self.status.set(STATUS_TOOLPATH_MISMATCH, true);
                         return false;
@@ -322,12 +326,16 @@ impl Builder {
     }
 
     fn add_feature(&mut self, code: &RecordCode, kind: FeatureKind) {
-        self.push(ResultBody::Feature { code: code.clone(), kind });
+        self.push(ResultBody::Feature {
+            code: code.clone(),
+            kind,
+        });
     }
 
     fn outside(&mut self) -> bool {
         if !self.in_section {
-            self.status.set(super::results::STATUS_DATA_OUTSIDE_SECTION, true);
+            self.status
+                .set(super::results::STATUS_DATA_OUTSIDE_SECTION, true);
             return true;
         }
         false
@@ -349,7 +357,12 @@ impl Builder {
         let mut dir = [0.0; 3];
         dir[axis] = 1.0;
         let dir = self.direction(dir);
-        let entity = |p: [f64; 3], d: f64| Distance3 { point: p, normal: z, direction: dir, distance: d };
+        let entity = |p: [f64; 3], d: f64| Distance3 {
+            point: p,
+            normal: z,
+            direction: dir,
+            distance: d,
+        };
         let kind = FeatureKind::PerpendicularDistance {
             wcs_axis: axis,
             nominal: entity(self.at_depth(nominal), size.nominal),
@@ -365,7 +378,8 @@ impl ResultsCallbacks for Builder {
     fn start(&mut self) {
         if self.sections_seen != 0 {
             self.status = ExtractionStatus::default();
-            self.status.set(super::results::STATUS_MULTIPLE_SECTIONS, true);
+            self.status
+                .set(super::results::STATUS_MULTIPLE_SECTIONS, true);
         }
         self.reset_model();
         self.sections_seen += 1;
@@ -405,7 +419,9 @@ impl ResultsCallbacks for Builder {
         }
         match self.path_state(false) {
             0 => {
-                let at = self.push(ResultBody::ProbePath(ProbePath { inspection_points: Vec::new() }));
+                let at = self.push(ResultBody::ProbePath(ProbePath {
+                    inspection_points: Vec::new(),
+                }));
                 self.current_path = Some(at);
             }
             1 => {}
@@ -418,15 +434,24 @@ impl ResultsCallbacks for Builder {
         let frame = self.frame;
         let result = &mut self.data.toolpath_results[at];
         let (id, instance) = (result.toolpath_id, result.pattern_instance);
-        let ResultBody::ProbePath(path) = &mut result.body else { return };
-        if path.inspection_points.last().is_some_and(|p| p.measured.is_none()) {
+        let ResultBody::ProbePath(path) = &mut result.body else {
+            return;
+        };
+        if path
+            .inspection_points
+            .last()
+            .is_some_and(|p| p.measured.is_none())
+        {
             self.status.set(STATUS_UNMEASURED_POINT, true);
         }
         let mut name = format!("Path {id}");
         if let Some(i) = instance {
             name.push_str(&format!(" ({i})"));
         }
-        name.push_str(&format!(": Inspection Point {}", path.inspection_points.len() + 1));
+        name.push_str(&format!(
+            ": Inspection Point {}",
+            path.inspection_points.len() + 1
+        ));
         path.inspection_points.push(InspectionPoint {
             name,
             point: frame_point(&frame, point),
@@ -493,7 +518,11 @@ impl ResultsCallbacks for Builder {
             return;
         }
         let normal = self.direction([0.0, 0.0, 1.0]);
-        let circle = |c: [f64; 3], r: f64| Circle3 { center: c, normal, radius: r };
+        let circle = |c: [f64; 3], r: f64| Circle3 {
+            center: c,
+            normal,
+            radius: r,
+        };
         let kind = FeatureKind::Circle {
             nominal: circle(self.at_depth(nominal.center), nominal.radius),
             actual: circle(self.at_depth(actual.center), actual.radius),
@@ -524,8 +553,16 @@ impl ResultsCallbacks for Builder {
             width: w,
         };
         let kind = FeatureKind::Rectangle {
-            nominal: rect(self.at_depth([x.nominal, y.nominal]), length.nominal, width.nominal),
-            actual: rect(self.at_depth([x.actual, y.actual]), length.actual, width.actual),
+            nominal: rect(
+                self.at_depth([x.nominal, y.nominal]),
+                length.nominal,
+                width.nominal,
+            ),
+            actual: rect(
+                self.at_depth([x.actual, y.actual]),
+                length.actual,
+                width.actual,
+            ),
             length_tolerance: length.tolerance,
             width_tolerance: width.tolerance,
             position_tolerance: x.tolerance,
@@ -543,7 +580,14 @@ impl ResultsCallbacks for Builder {
         if self.outside() {
             return;
         }
-        self.perpendicular(code, 0, size, [x.nominal, y_nominal], [x.actual, y_nominal], x.tolerance);
+        self.perpendicular(
+            code,
+            0,
+            size,
+            [x.nominal, y_nominal],
+            [x.actual, y_nominal],
+            x.tolerance,
+        );
     }
 
     fn perpendicular_y(
@@ -556,7 +600,14 @@ impl ResultsCallbacks for Builder {
         if self.outside() {
             return;
         }
-        self.perpendicular(code, 1, size, [x_nominal, y.nominal], [x_nominal, y.actual], y.tolerance);
+        self.perpendicular(
+            code,
+            1,
+            size,
+            [x_nominal, y.nominal],
+            [x_nominal, y.actual],
+            y.tolerance,
+        );
     }
 
     fn surface(
@@ -595,8 +646,14 @@ impl ResultsCallbacks for Builder {
         }
         let direction = self.direction([0.0, 0.0, 1.0]);
         let kind = FeatureKind::Corner {
-            nominal_edge: Edge3 { point: self.at_depth(nominal), direction },
-            actual_edge: Edge3 { point: self.at_depth(actual), direction },
+            nominal_edge: Edge3 {
+                point: self.at_depth(nominal),
+                direction,
+            },
+            actual_edge: Edge3 {
+                point: self.at_depth(actual),
+                direction,
+            },
             true_position_tolerance: tolerance,
         };
         self.add_feature(code, kind);
@@ -641,20 +698,23 @@ fn build(parser: &LineParser<'_>, lines: &[String], from: usize, to: usize) -> R
 pub fn extract_results(bytes: &[u8], units_code: i32) -> Result<ResultsData, i32> {
     let units = ResultsUnits::from_code(units_code)?;
     let grammar = Grammar::new();
-    let parser = LineParser { grammar: &grammar, units };
+    let parser = LineParser {
+        grammar: &grammar,
+        units,
+    };
     let lines = read_lines(bytes);
     Ok(build(&parser, &lines, 0, lines.len()))
 }
 
 /// Extracts one results set per section of a file. The status gathers the split's and every
 /// section's bits, without the no-data bit when any section has results.
-pub fn extract_multiple_results(
-    bytes: &[u8],
-    units_code: i32,
-) -> Result<MultipleResultsData, i32> {
+pub fn extract_multiple_results(bytes: &[u8], units_code: i32) -> Result<MultipleResultsData, i32> {
     let units = ResultsUnits::from_code(units_code)?;
     let grammar = Grammar::new();
-    let parser = LineParser { grammar: &grammar, units };
+    let parser = LineParser {
+        grammar: &grammar,
+        units,
+    };
     let lines = read_lines(bytes);
     let sections = split_sections(&parser, &lines);
     let mut status = sections.status;
@@ -691,8 +751,12 @@ mod tests {
             panic!("feature expected")
         };
         assert_eq!((code.component, code.feature), (1, 4));
-        let FeatureKind::Circle { nominal, actual, diameter_tolerance, true_position_tolerance } =
-            kind
+        let FeatureKind::Circle {
+            nominal,
+            actual,
+            diameter_tolerance,
+            true_position_tolerance,
+        } = kind
         else {
             panic!("circle expected")
         };
@@ -712,7 +776,10 @@ mod tests {
         let (r, path) = data.probe_paths().next().unwrap();
         assert_eq!((r.toolpath_id, r.pattern_instance), (3, Some(2)));
         assert_eq!(path.inspection_points[1].point, [50.8, 0.0, 0.0]);
-        assert_eq!(path.inspection_points[1].name, "Path 3 (2): Inspection Point 2");
+        assert_eq!(
+            path.inspection_points[1].name,
+            "Path 3 (2): Inspection Point 2"
+        );
     }
 
     #[test]
@@ -720,9 +787,20 @@ mod tests {
         let text = format!("{FILE}G801 N2 X1 Y2 Z3.5 R0.5\n{FILE}");
         let multi = extract_multiple_results(text.as_bytes(), 0).unwrap();
         assert_eq!(multi.results.len(), 2);
-        assert!(multi.status.test(super::super::results::STATUS_MULTIPLE_SECTIONS));
-        assert!(multi.status.test(super::super::results::STATUS_DATA_OUTSIDE_SECTION));
+        assert!(
+            multi
+                .status
+                .test(super::super::results::STATUS_MULTIPLE_SECTIONS)
+        );
+        assert!(
+            multi
+                .status
+                .test(super::super::results::STATUS_DATA_OUTSIDE_SECTION)
+        );
         assert!(!multi.status.test(super::super::results::STATUS_NO_DATA));
-        assert_eq!(extract_results(b"", 2), Err(super::super::results::ERROR_BAD_UNITS));
+        assert_eq!(
+            extract_results(b"", 2),
+            Err(super::super::results::ERROR_BAD_UNITS)
+        );
     }
 }

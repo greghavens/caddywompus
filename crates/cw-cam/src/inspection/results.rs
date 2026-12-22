@@ -321,7 +321,10 @@ pub trait ResultsCallbacks {
 
 /// One plus the highest-numbered group that took part, or `None` without a match.
 fn count(caps: &Captures<'_>) -> usize {
-    (0..caps.len()).rev().find(|&i| caps.get(i).is_some()).map_or(0, |i| i + 1)
+    (0..caps.len())
+        .rev()
+        .find(|&i| caps.get(i).is_some())
+        .map_or(0, |i| i + 1)
 }
 
 fn group<'a>(caps: &Captures<'a>, i: usize) -> &'a str {
@@ -480,7 +483,10 @@ pub fn split_values(line: &str, keyword: &str, fields: &str) -> Option<Vec<Strin
         .collect();
     let at = mapped.find(keyword)?;
     let mut rest = format!("{}{}", &mapped[..at], &mapped[at + keyword.len()..]);
-    rest = rest.trim_start_matches(' ').trim_end_matches([' ', '\\']).to_owned();
+    rest = rest
+        .trim_start_matches(' ')
+        .trim_end_matches([' ', '\\'])
+        .to_owned();
     let value_shape = Regex::new(r"^ *[+-]? *[\d.]+ *$").expect("value pattern");
     let letters: Vec<char> = fields.chars().collect();
     let mut values = Vec::with_capacity(letters.len());
@@ -596,8 +602,7 @@ impl LineParser<'_> {
                 return true;
             }
         }
-        for (keyword, fields, g331) in [("G330", G330_FIELDS, false), ("G331", G331_FIELDS, true)]
-        {
+        for (keyword, fields, g331) in [("G330", G330_FIELDS, false), ("G331", G331_FIELDS, true)] {
             if let Some(v) = split_values(line, keyword, fields) {
                 let (a, b, c) = (
                     clean_number(&v[1]),
@@ -667,7 +672,11 @@ impl LineParser<'_> {
         if let Some(c) = g.header_a.captures(line).filter(|c| count(c) == 3) {
             let feature = parse_count(group(&c, 2))?;
             let component = parse_count(group(&c, 1))?;
-            return Some(RecordCode { component, feature, name: None });
+            return Some(RecordCode {
+                component,
+                feature,
+                name: None,
+            });
         }
         let c = g.header_b.captures(line).filter(|c| count(c) == 3)?;
         let feature = parse_count(group(&c, 1))?;
@@ -675,7 +684,11 @@ impl LineParser<'_> {
         if name.is_empty() {
             return None;
         }
-        Some(RecordCode { component: -1, feature, name: Some(name.to_owned()) })
+        Some(RecordCode {
+            component: -1,
+            feature,
+            name: Some(name.to_owned()),
+        })
     }
 
     /// The record header from line `at`: a separator line, the header, and a separator line
@@ -853,8 +866,15 @@ impl LineParser<'_> {
         }
         let other = self.axis_nominal(&lines[c], 1)?;
         let last = self.past_out_of_pos(lines, c, end);
-        same_tolerance(position.tolerance, other.tolerance)
-            .then_some((Single { code, size, position, other }, last))
+        same_tolerance(position.tolerance, other.tolerance).then_some((
+            Single {
+                code,
+                size,
+                position,
+                other,
+            },
+            last,
+        ))
     }
 
     /// Header, size, POSN X not measured, POSN Y measured, optional OUT OF POS.
@@ -873,8 +893,15 @@ impl LineParser<'_> {
         }
         let position = self.position(&lines[c], &self.grammar.posn[1])?;
         let last = self.past_out_of_pos(lines, c, end);
-        same_tolerance(other.tolerance, position.tolerance)
-            .then_some((Single { code, size, position, other }, last))
+        same_tolerance(other.tolerance, position.tolerance).then_some((
+            Single {
+                code,
+                size,
+                position,
+                other,
+            },
+            last,
+        ))
     }
 
     /// Header, size (diameter), POSN X, POSN Y, optional OUT OF POS.
@@ -902,8 +929,14 @@ impl LineParser<'_> {
         if !same_tolerance(x.tolerance, y.tolerance) {
             return None;
         }
-        let nominal = Circle2 { center: [x.nominal, y.nominal], radius: size.nominal * 0.5 };
-        let actual = Circle2 { center: [x.actual, y.actual], radius: size.actual * 0.5 };
+        let nominal = Circle2 {
+            center: [x.nominal, y.nominal],
+            radius: size.nominal * 0.5,
+        };
+        let actual = Circle2 {
+            center: [x.actual, y.actual],
+            radius: size.actual * 0.5,
+        };
         cb.circle(&code, nominal, actual, size.tolerance, x.tolerance);
         Some(last)
     }
@@ -928,7 +961,12 @@ impl LineParser<'_> {
         if !same_tolerance(x.tolerance, y.tolerance) {
             return None;
         }
-        cb.corner(&code, [x.nominal, y.nominal], [x.actual, y.actual], x.tolerance);
+        cb.corner(
+            &code,
+            [x.nominal, y.nominal],
+            [x.actual, y.actual],
+            x.tolerance,
+        );
         Some(last)
     }
 
@@ -954,8 +992,7 @@ impl LineParser<'_> {
                 if p.tolerance.is_some() {
                     return None;
                 }
-                if axis == 0 && c + 1 < end && self.position(&lines[c + 1], &g.posn[1]).is_some()
-                {
+                if axis == 0 && c + 1 < end && self.position(&lines[c + 1], &g.posn[1]).is_some() {
                     return None;
                 }
                 (p.nominal, p.actual, None, c)
@@ -969,8 +1006,14 @@ impl LineParser<'_> {
         cb.surface(
             &code,
             axis,
-            Plane3 { normal, point: nominal_point },
-            Plane3 { normal, point: actual_point },
+            Plane3 {
+                normal,
+                point: nominal_point,
+            },
+            Plane3 {
+                normal,
+                point: actual_point,
+            },
             tolerance,
         );
         Some(last)
@@ -1127,7 +1170,10 @@ pub fn split_sections(parser: &LineParser<'_>, lines: &[String]) -> Sections {
     let mut status = ExtractionStatus::default();
     if lines.is_empty() {
         status.set(STATUS_NO_DATA, true);
-        return Sections { ranges: Vec::new(), status };
+        return Sections {
+            ranges: Vec::new(),
+            status,
+        };
     }
     let mut ranges = Vec::new();
     let mut open: Option<usize> = None;
@@ -1135,7 +1181,9 @@ pub fn split_sections(parser: &LineParser<'_>, lines: &[String]) -> Sections {
     let check_outside = |outside: Option<usize>, upto: usize, status: &mut ExtractionStatus| {
         if let Some(from) = outside {
             if from != upto {
-                let mut id = OutsideIdentifier { status: ExtractionStatus::default() };
+                let mut id = OutsideIdentifier {
+                    status: ExtractionStatus::default(),
+                };
                 parse_range(parser, lines, from, upto, &mut id);
                 status.merge(id.status);
             }
@@ -1194,7 +1242,11 @@ impl ResultsFileVersion {
         };
         match (number(a), number(b), number(c)) {
             (Some(major), Some(minor), Some(build)) if major > 0 && minor >= 0 && build >= 0 => {
-                Self { major: major as u32, minor: minor as u32, build: build as u32 }
+                Self {
+                    major: major as u32,
+                    minor: minor as u32,
+                    build: build as u32,
+                }
             }
             _ => Self::default(),
         }
@@ -1255,8 +1307,15 @@ pub fn extract_file_references(bytes: &[u8]) -> FileReferences {
             break;
         }
     }
-    let [results_file_version, cad_file_name, cldata_file_name, settings_file_name, document_id, document_version, model_version] =
-        found;
+    let [
+        results_file_version,
+        cad_file_name,
+        cldata_file_name,
+        settings_file_name,
+        document_id,
+        document_version,
+        model_version,
+    ] = found;
     FileReferences {
         results_file_version,
         cad_file_name,
