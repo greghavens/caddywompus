@@ -87,30 +87,31 @@ use crate::rules;
 use crate::value::api;
 
 /// The null-stationary-face message of `createFlatPattern`.
-const INVALID_ARGUMENT_STATIONARY_FACE_MSG: &str = "Invalid argument stationaryFace";
+const INVALID_ARGUMENT_STATIONARY_FACE_MSG: &str = "a flat pattern needs a stationary face";
 /// The one-per-component refusal (code 3; the component API also exposes a
 /// `flatPattern` getter the message points at).
-const FLAT_PATTERN_ALREADY_EXISTS_MSG: &str = "Flat pattern already exists for component, you may want to use flatPattern instead of createFlatPattern";
+const FLAT_PATTERN_ALREADY_EXISTS_MSG: &str =
+    "the component already has a flat pattern; read it instead of creating another";
 /// The body-type refusal (geometric; `BRepBody.isSheetMetal` tells whether a
 /// body can be flattened, §16.4 — unmodeled).
 #[allow(dead_code)]
-const BODY_NOT_SHEETMETAL_MSG: &str = "Body of selected face is not sheetmetal type";
+const BODY_NOT_SHEETMETAL_MSG: &str = "the stationary face does not lie on a sheet-metal body";
 /// The side-face refusal (geometric, unmodeled).
 #[allow(dead_code)]
 const STATIONARY_FACE_NOT_VALID_MSG: &str =
-    "stationaryFace is not valid, a side face may have been selected.";
+    "the stationary face must be a flat face of the sheet, not a side face";
 /// The flat-pattern component's create refusal.
 const CREATE_FLAT_PATTERN_NOT_ALLOWED_MSG: &str =
-    "createFlatPattern not allowed for FlatPatternComponent";
+    "a flat-pattern component cannot make a flat pattern of its own";
 /// `getBendInfo`'s null-edge message (unrepresentable in the typed model).
 #[allow(dead_code)]
-const INVALID_INPUT_BEND_EDGE_MSG: &str = "Invalid input bendEdge";
+const INVALID_INPUT_BEND_EDGE_MSG: &str = "bend information needs an edge";
 /// `getBendInfo`'s null-center-lines-body message.
-const NO_BENDS_FOUND_MSG: &str = "No bends found in flatpattern";
+const NO_BENDS_FOUND_MSG: &str = "the flat pattern has no bends";
 /// `getBendInfo`'s edge-ownership message (the edge must come from the
 /// bend-lines body).
 const BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG: &str =
-    "bendEdge must be from flat pattern bendLinesBody";
+    "the edge is not one of this flat pattern's bend lines";
 /// The default flat-pattern name the model applies — unmeasured (UNCERTAIN
 /// SM-46).
 const DEFAULT_FLAT_PATTERN_NAME: &str = "FlatPattern";
