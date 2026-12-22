@@ -127,7 +127,9 @@ impl FeatureAspect {
     /// The aspect with an ordinal.
     #[must_use]
     pub fn from_ordinal(v: i32) -> Option<Self> {
-        usize::try_from(v).ok().and_then(|i| Self::ALL.get(i).copied())
+        usize::try_from(v)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
     }
 
     /// The aspect's display name (a column title is `<feature name> <aspect name>`).
@@ -155,7 +157,10 @@ impl FeatureAspect {
     pub const fn is_boolean(self) -> bool {
         matches!(
             self,
-            Self::ThreadModeled | Self::ThreadFullLength | Self::ThreadIsRightHanded | Self::JointFlip
+            Self::ThreadModeled
+                | Self::ThreadFullLength
+                | Self::ThreadIsRightHanded
+                | Self::JointFlip
         )
     }
 
@@ -168,7 +173,10 @@ impl FeatureAspect {
     /// Whether the aspect belongs to a joint.
     #[must_use]
     pub const fn is_joint(self) -> bool {
-        matches!(self, Self::JointFlip | Self::JointSnapOne | Self::JointSnapTwo)
+        matches!(
+            self,
+            Self::JointFlip | Self::JointSnapOne | Self::JointSnapTwo
+        )
     }
 
     /// Whether the aspect belongs to a thread (a thread feature or a tapped hole).
@@ -359,7 +367,8 @@ pub enum TableError {
 /// free of the characters `" : > < | ? * / [ \ ]`.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && !name.contains(['"', ':', '>', '<', '|', '?', '*', '/', '[', '\\', ']'])
+    !name.trim().is_empty()
+        && !name.contains(['"', ':', '>', '<', '|', '?', '*', '/', '[', '\\', ']'])
 }
 
 /// `name` itself when free, otherwise the first free `name (n)` from 1.
@@ -456,7 +465,11 @@ impl Table {
 
     /// Appends a row whose cells are copied from the row at `from`.
     pub fn push_row(&mut self, row: Row, from: usize) {
-        let at = self.rows.iter().position(|r| r.test).unwrap_or(self.rows.len());
+        let at = self
+            .rows
+            .iter()
+            .position(|r| r.test)
+            .unwrap_or(self.rows.len());
         self.insert_row(at, row, from);
     }
 
@@ -464,7 +477,11 @@ impl Table {
     /// before the insertion).
     pub fn insert_row(&mut self, at: usize, row: Row, from: usize) {
         for c in &mut self.columns {
-            let cell = c.cells.get(from).cloned().or_else(|| c.cells.last().cloned());
+            let cell = c
+                .cells
+                .get(from)
+                .cloned()
+                .or_else(|| c.cells.last().cloned());
             if let Some(cell) = cell {
                 c.cells.insert(at.min(c.cells.len()), cell);
             }
@@ -630,7 +647,10 @@ impl ConfigStore {
         let mut combos: Vec<Vec<Cell>> = Vec::new();
         let mut row_of: Vec<String> = Vec::new();
         for p in 0..top.rows.len() {
-            let combo: Vec<Cell> = sorted.iter().map(|&c| top.columns[c].cells[p].clone()).collect();
+            let combo: Vec<Cell> = sorted
+                .iter()
+                .map(|&c| top.columns[c].cells[p].clone())
+                .collect();
             let k = if let Some(k) = combos.iter().position(|x| *x == combo) {
                 k
             } else {
@@ -680,7 +700,13 @@ impl ConfigStore {
                 let p = source.row_pos(&row).unwrap_or(0);
                 columns
                     .iter()
-                    .map(|&c| source.columns[c].cells.get(p).cloned().unwrap_or(Cell::Bool(false)))
+                    .map(|&c| {
+                        source.columns[c]
+                            .cells
+                            .get(p)
+                            .cloned()
+                            .unwrap_or(Cell::Bool(false))
+                    })
                     .collect()
             })
             .collect()
@@ -705,7 +731,10 @@ impl ConfigStore {
         let mut sorted = columns.to_vec();
         sorted.sort_unstable();
         let values = self.values_per_top_row(from, &sorted);
-        let moved: Vec<Column> = sorted.iter().map(|&c| self.tables[from].columns[c].clone()).collect();
+        let moved: Vec<Column> = sorted
+            .iter()
+            .map(|&c| self.tables[from].columns[c].clone())
+            .collect();
         for &c in sorted.iter().rev() {
             self.tables[from].columns.remove(c);
         }
@@ -885,7 +914,9 @@ mod tests {
     #[test]
     fn names_reject_blank_and_reserved_characters() {
         assert!(valid_name("Small-2"));
-        for bad in ["", "   ", "a:b", "a/b", "a[b", "a]b", "a\\b", "a?b", "a*b", "a\"b", "a|b", "a<b"] {
+        for bad in [
+            "", "   ", "a:b", "a/b", "a[b", "a]b", "a\\b", "a?b", "a*b", "a\"b", "a|b", "a<b",
+        ] {
             assert!(!valid_name(bad), "{bad}");
         }
     }
@@ -911,21 +942,30 @@ mod tests {
                 col("w", &[text("k"), text("k"), text("m")]),
             ],
         );
-        s.make_theme("t1", "Theme Table 1", &[1, 0], &mut ids()).unwrap();
+        s.make_theme("t1", "Theme Table 1", &[1, 0], &mut ids())
+            .unwrap();
         let top = &s.tables[0];
         assert_eq!(top.columns.len(), 2);
         assert_eq!(top.columns[0].target, Target::Theme("t1".into()));
         assert_eq!(top.columns[1].id, "w");
         let theme = &s.tables[1];
         assert_eq!(
-            theme.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            theme
+                .rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
             ["Theme 1", "Theme 2"]
         );
         assert_eq!(theme.columns[0].cells, [text("1"), text("2")]);
         assert_eq!(theme.columns[1].cells, [text("x"), text("y")]);
         assert_eq!(
             top.columns[0].cells,
-            [Cell::Row("id100".into()), Cell::Row("id101".into()), Cell::Row("id100".into())]
+            [
+                Cell::Row("id100".into()),
+                Cell::Row("id101".into()),
+                Cell::Row("id100".into())
+            ]
         );
         let (t, c) = s.find_column("q").unwrap();
         assert_eq!(s.effective(t, c, "r2"), Some(&text("y")));
@@ -940,7 +980,8 @@ mod tests {
                 col("w", &[text("k"), text("m"), text("k")]),
             ],
         );
-        s.make_theme("t1", "Theme Table 1", &[0], &mut ids()).unwrap();
+        s.make_theme("t1", "Theme Table 1", &[0], &mut ids())
+            .unwrap();
         assert_eq!(s.tables[1].rows.len(), 2);
         // Move w (now at position 1 of the top table) into the theme.
         s.move_columns(0, &[1], 1, &mut (200..).map(|n| format!("n{n}")))
@@ -948,7 +989,10 @@ mod tests {
         let theme = &s.tables[1];
         assert_eq!(theme.rows.len(), 3);
         assert_eq!(theme.rows[2].name, "Theme 3");
-        for (r, (p, w)) in ["r1", "r2", "r3"].iter().zip([("1", "k"), ("1", "m"), ("2", "k")]) {
+        for (r, (p, w)) in ["r1", "r2", "r3"]
+            .iter()
+            .zip([("1", "k"), ("1", "m"), ("2", "k")])
+        {
             let (t, c) = s.find_column("p").unwrap();
             assert_eq!(s.effective(t, c, r), Some(&text(p)));
             let (t, c) = s.find_column("w").unwrap();
@@ -957,16 +1001,26 @@ mod tests {
         s.remove_theme(1, true);
         assert_eq!(s.tables.len(), 1);
         let top = &s.tables[0];
-        assert_eq!(top.columns.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["p", "w"]);
+        assert_eq!(
+            top.columns
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["p", "w"]
+        );
         assert_eq!(top.columns[1].cells, [text("k"), text("m"), text("k")]);
     }
 
     #[test]
     fn deleting_theme_rows_repoints_and_the_last_removes_the_table() {
         let mut s = store(&["r1", "r2"], vec![col("p", &[text("1"), text("2")])]);
-        s.make_theme("t1", "Theme Table 1", &[0], &mut ids()).unwrap();
+        s.make_theme("t1", "Theme Table 1", &[0], &mut ids())
+            .unwrap();
         s.delete_theme_row(1, "id101");
-        assert_eq!(s.tables[0].columns[0].cells, [Cell::Row("id100".into()), Cell::Row("id100".into())]);
+        assert_eq!(
+            s.tables[0].columns[0].cells,
+            [Cell::Row("id100".into()), Cell::Row("id100".into())]
+        );
         s.delete_theme_row(1, "id100");
         assert_eq!(s.tables.len(), 1);
         assert!(s.tables[0].columns.is_empty());
