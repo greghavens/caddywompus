@@ -516,8 +516,9 @@ pub struct FlangeEdgeDefinition {
     temporary: bool,
 }
 
-/// Modeled feature-side setter literals for the edge-definition `xxxValue` setters
-/// (UNCERTAIN SM-23; the override messages of §1.6 are the pattern).
+/// Refusals of the edge-definition setters on a created feature's definition (code 3).
+const EDGE_SET_MSG: &str =
+    "the edge is set on an input's edge definition only, not on a created feature's";
 const WIDTH_VALUE_MSG: &str =
     "widthValue is set on an input's edge definition only, not on a created feature's";
 const DISTANCE_ONE_VALUE_MSG: &str =
@@ -541,17 +542,23 @@ impl FlangeEdgeDefinition {
         }
     }
 
-    /// `edge` (§6.9): must be straight and on the outside (geometry checks are UNCERTAIN
-    /// SM-23).
+    /// `edge` (§6.9): add checks that it is a straight edge along the outline of a flat
+    /// face of the sheet.
     #[must_use]
     pub const fn edge(&self) -> EdgeRef {
         self.edge
     }
 
-    /// The `edge` setter (§6.9).
-    pub const fn set_edge(&mut self, edge: EdgeRef) -> bool {
-        self.edge = edge;
-        true
+    /// The `edge` setter (§6.9): input context only; a created feature's definition
+    /// refuses it with code 3.
+    pub fn set_edge(&mut self, edge: EdgeRef) -> Result<bool, SheetMetalError> {
+        api(|| {
+            if !self.temporary {
+                return Err(SheetMetalError::BadApi(EDGE_SET_MSG));
+            }
+            self.edge = edge;
+            Ok(true)
+        })
     }
 
     /// `widthType` (§6.9).
@@ -826,10 +833,8 @@ impl EdgeFlangeInput {
         self.edge_definitions.len() - 1
     }
 
-    /// `deleteMe` (§6.9): removes the definition at `index` from the collection. The
-    /// stated rule is "the last definition may be removed from an input; on a rolled-back
-    /// feature that removal fails with 3" — the modeled input path removes any in-range
-    /// index and the restriction is UNCERTAIN SM-23.
+    /// `deleteMe` (§6.9): removes the definition at `index` from the input, the last one
+    /// included (add then refuses an input with no edges).
     pub fn delete_definition(&mut self, index: usize) -> bool {
         if index >= self.edge_definitions.len() {
             return false;
@@ -2661,7 +2666,7 @@ mod tests {
     fn edge_definition_dual_accessors() {
         // §6.9/§1.6: the input context reads the xxxValue side; the created feature keeps
         // feature-side definitions whose xxxValue getters read null and whose xxxValue
-        // setters are refused (the modeled setter messages are UNCERTAIN SM-23).
+        // and edge setters are refused with code 3.
         let (timeline, mut features) = on_plate();
         let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
         let _ = input.add_symmetric_edge(
@@ -2684,6 +2689,17 @@ mod tests {
         let err = def.set_width_value(ValueInput::Real(2.0)).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), WIDTH_VALUE_MSG);
+        let near = crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        let err = def.set_edge(near).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), EDGE_SET_MSG);
+        // On an input the edge is set, and the last definition can be deleted.
+        let mut input = EdgeFlangeInput::new(vec![near], Some(ValueInput::Real(2.0)));
+        let mut def = input.edge_definitions()[0].clone();
+        assert!(def.set_edge(crate::testing::loose_edge(3)).unwrap());
+        assert_eq!(def.edge(), crate::testing::loose_edge(3));
+        assert!(input.delete_definition(0));
+        assert!(input.edge_definitions().is_empty());
         // The created feature's overrides are feature-side too.
         assert!(!created.bend_radius_override().is_temporary());
         assert!(!created.bend_relief_override().is_temporary());
