@@ -2494,6 +2494,92 @@ fn air_wires(s: SignalId, pieces: &[Piece]) -> Vec<AirWire> {
     out
 }
 
+/// The scope facts of a board object, for the design-rule scopes.
+pub mod scope_facts {
+    use super::{CopperWire, PolyPour, Signal, Via};
+    use crate::scope::{ObjectKind, ScopeObject, ViaSpan};
+
+    fn layer(l: usize) -> u16 {
+        u16::try_from(l).unwrap_or(u16::MAX)
+    }
+
+    fn base(kind: ObjectKind, object_type: i32, signal: &Signal) -> ScopeObject {
+        ScopeObject {
+            kind,
+            object_type,
+            layer: None,
+            on_layers: Vec::new(),
+            span: None,
+            signal: Some((
+                signal.name().to_owned(),
+                i32::try_from(signal.net_class()).unwrap_or(i32::MAX),
+            )),
+            element: None,
+            element_attribute: None,
+            via: None,
+            ringless_layers: Vec::new(),
+            bounds: (0, 0, 0, 0),
+        }
+    }
+
+    /// A copper wire: on its layer, bounded by its ends widened by half its width.
+    #[must_use]
+    pub fn wire(w: &CopperWire, signal: &Signal) -> ScopeObject {
+        let mut o = base(ObjectKind::Wire, 56, signal);
+        o.layer = Some(layer(w.layer()));
+        o.on_layers = vec![layer(w.layer())];
+        let h = w.width() / 2;
+        let (a, b) = (w.start(), w.end());
+        o.bounds = (
+            a.x().min(b.x()) - h,
+            a.y().min(b.y()) - h,
+            a.x().max(b.x()) + h,
+            a.y().max(b.y()) + h,
+        );
+        o
+    }
+
+    /// A via: spanning its layers, bounded by its diameter.
+    #[must_use]
+    pub fn via(v: &Via, signal: &Signal) -> ScopeObject {
+        let mut o = base(ObjectKind::Via, 54, signal);
+        let (s, e) = (layer(v.start_layer()), layer(v.end_layer()));
+        let span: Vec<u16> = (s.min(e)..=s.max(e)).collect();
+        o.on_layers.clone_from(&span);
+        o.span = Some(span);
+        o.via = Some(ViaSpan {
+            start: s,
+            end: e,
+            drill: v.drill(),
+        });
+        let (c, r) = (v.center(), v.diameter() / 2);
+        o.bounds = (c.x() - r, c.y() - r, c.x() + r, c.y() + r);
+        o
+    }
+
+    /// A copper pour: on its layer, bounded by its outline.
+    #[must_use]
+    pub fn pour(p: &PolyPour, signal: &Signal) -> ScopeObject {
+        let mut o = base(ObjectKind::Pour, 42, signal);
+        o.layer = Some(layer(p.layer()));
+        o.on_layers = vec![layer(p.layer())];
+        let v = p.vertices();
+        if let Some(f) = v.first() {
+            let mut b = (f.x(), f.y(), f.x(), f.y());
+            for q in v {
+                b = (
+                    b.0.min(q.x()),
+                    b.1.min(q.y()),
+                    b.2.max(q.x()),
+                    b.3.max(q.y()),
+                );
+            }
+            o.bounds = b;
+        }
+        o
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2655,6 +2741,25 @@ mod tests {
         // A failing step leaves the input unchanged.
         assert!(ri.arc_to(p(0, 0), 0.0, 0).is_err());
         assert_eq!(ri.current_point(), p(mil2u(450.0), 0));
+    }
+
+    #[test]
+    fn board_objects_give_their_scope_facts() {
+        use crate::scope::{ScopeContext, parse_scope, scope_holds};
+        let (mut b, s, _, _) = board();
+        let v = b
+            .add_via_by_center_drill(s, p(0, mil2u(300.0)), mil2u(12.0), 0)
+            .unwrap();
+        let via = b.copper.vias().iter().find(|x| x.id() == v).unwrap();
+        let sig = b.copper.signal(s).unwrap();
+        let o = scope_facts::via(via, sig);
+        assert_eq!(o.object_type, 54);
+        assert_eq!(o.signal.as_ref().unwrap().0, sig.name());
+        let r = via.diameter() / 2;
+        assert_eq!(o.bounds, (-r, mil2u(300.0) - r, r, mil2u(300.0) + r));
+        let ctx = ScopeContext::default();
+        assert!(scope_holds(&parse_scope("is_via").unwrap(), &o, &ctx));
+        assert!(!scope_holds(&parse_scope("is_pad").unwrap(), &o, &ctx));
     }
 
     #[test]

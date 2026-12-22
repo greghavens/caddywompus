@@ -47,6 +47,7 @@ pub mod module;
 pub mod names;
 pub mod net;
 pub mod primitives;
+pub mod rule;
 pub mod rules;
 pub mod schematic;
 pub mod scope;
