@@ -1514,8 +1514,9 @@ impl Drawing {
         self.regenerate_view(id)
     }
 
-    /// The scale setting of a view as reported: the effective scale (the automatic or
-    /// inherited value when the setting is 0).
+    /// The scale setting of a view as stored: 0 for an automatic (or, on dependent views,
+    /// inherited) scale. [`view_effective_scale`](Self::view_effective_scale) gives the scale
+    /// the view is drawn at.
     pub fn view_scale(&self, id: ViewId) -> DrawingResult<f64> {
         Ok(self.view(id)?.scale)
     }
