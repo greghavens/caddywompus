@@ -6,6 +6,7 @@
 //! precedence, its own unit table with a fixed base unit per quantity, its own function library
 //! (`Math.*`, `Util.*`) and its own error codes.
 
+pub mod parse;
 pub mod units;
 pub mod value;
 
