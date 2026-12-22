@@ -44,7 +44,7 @@
 //!   scales it (§22.1 item 14).
 
 use cw_brep::{BRepBody, TemporaryBRepManager};
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::{Matrix4, Point3};
 use cw_topology::{BodyId, VertexId};
 
 use crate::assembly::OccurrenceId;
@@ -919,8 +919,8 @@ pub fn compute_scale(comp: &Component, feature: FeatureId) -> Result<ScaleComput
 
 /// The unit vector helper the tests use to build oriented boxes.
 #[cfg(test)]
-fn axis(x: f64, y: f64, z: f64) -> Vector3 {
-    Vector3::new(x, y, z)
+fn axis(x: f64, y: f64, z: f64) -> cw_math::Vector3 {
+    cw_math::Vector3::new(x, y, z)
 }
 
 #[cfg(test)]
