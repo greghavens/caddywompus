@@ -350,7 +350,6 @@ fn temperatures_are_absolute() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn text_comparisons() {
     // "if('a' == 'a'; 1; 2)" is 1; "'a' < 'b'" does not evaluate.
     assert_eq!(ev("if('a' == 'a'; 1; 2)", "").unwrap(), 1.0);

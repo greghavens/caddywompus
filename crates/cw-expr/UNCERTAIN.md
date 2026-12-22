@@ -328,6 +328,13 @@ and each has a test in `tests/uncertain.rs` marked
     `false`. `policy::TEXT_CONCAT_FORMATS_NUMBERS`; test `text_concatenation_of_numbers`.
 28. **Text comparisons.** `==` and `<>` compare texts; ordering comparisons on text do not
     evaluate. Compiler `binary`; test `text_comparisons`.
+    RESOLVED: the equality dispatch compares two text operands by exact case-sensitive byte
+    comparison and yields a boolean; the ordering comparisons (and their inclusive variants)
+    require both operands to be numbers, so a text operand is a type error. cw matches: `Eq`
+    and `Ne` on texts yield a boolean without unit unification, and the ordering comparisons
+    fail unit unification on the text operand (`UnitsDontEval` documents the wrong-type case).
+    `if('a'=='a'; 1; 2)` is 1 (the boolean condition selects the first branch) and `'a' < 'b'`
+    is rejected on both sides. The test is active.
 
 ## Results and formatting
 
