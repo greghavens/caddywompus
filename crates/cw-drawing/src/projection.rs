@@ -83,7 +83,8 @@ impl ViewFrame {
             ViewOrientationTypes::Front => (v(0.0, 0.0, 1.0), Vector3::Y),
             ViewOrientationTypes::Back => (v(0.0, 0.0, -1.0), Vector3::Y),
             ViewOrientationTypes::Top => (v(0.0, 1.0, 0.0), v(0.0, 0.0, -1.0)),
-            ViewOrientationTypes::Bottom => (v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0)),
+            // Top and bottom both keep the design front (-Z) up on the sheet.
+            ViewOrientationTypes::Bottom => (v(0.0, -1.0, 0.0), v(0.0, 0.0, -1.0)),
             ViewOrientationTypes::Right => (v(1.0, 0.0, 0.0), Vector3::Y),
             ViewOrientationTypes::Left => (v(-1.0, 0.0, 0.0), Vector3::Y),
             ViewOrientationTypes::IsoTopRight => (v(1.0, 1.0, 1.0), Vector3::Y),
@@ -184,13 +185,38 @@ impl Projector {
         extent: (Point3, Point3),
         lens: PerspectiveLensLengthTypes,
     ) -> Self {
-        let center = extent.0.midpoint(extent.1);
-        let diag = extent.0.distance_to(extent.1).max(1e-9);
-        // The model's half-diagonal fills the half height of a 24 mm frame at the lens
-        // focal length: distance = half-diagonal · focal / 12 mm.
-        let focus = 0.5 * diag * lens.millimeters() / 12.0;
-        let eye = center + frame.z * focus;
-        Projector::Perspective { frame, eye, focus }
+        // The camera frames the model box grown by 2.5 % of its diagonal on every side with
+        // the lens's field of view, 2·atan(18 mm / focal length) (a 36 mm frame), and looks
+        // at the box centre from d = depth/2 + max(width, height) / (2·tan(fov/2)). Image
+        // sizes are kept at the target distance.
+        let (a, b) = extent;
+        let center = a.midpoint(b);
+        let grow = 0.025 * a.distance_to(b);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for i in 0..8 {
+            let c = Point3::new(
+                if i & 1 == 0 { a.x } else { b.x },
+                if i & 2 == 0 { a.y } else { b.y },
+                if i & 4 == 0 { a.z } else { b.z },
+            ) - center;
+            for (k, axis) in [frame.x, frame.y, frame.z].iter().enumerate() {
+                let v = c.dot(*axis);
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        let w = hi[0] - lo[0] + 2.0 * grow;
+        let h = hi[1] - lo[1] + 2.0 * grow;
+        let dz = hi[2] - lo[2] + 2.0 * grow;
+        let half_fov = (18.0 / lens.millimeters()).atan();
+        let distance = (0.5 * dz + w.max(h) / (2.0 * half_fov.tan())).max(1e-9);
+        let eye = center + frame.z * distance;
+        Projector::Perspective {
+            frame,
+            eye,
+            focus: distance,
+        }
     }
 
     /// The frame.
@@ -293,7 +319,7 @@ pub struct ProjectedCurve {
 }
 
 /// Fraction of each end trimmed from a tangent edge shown shortened.
-pub const SHORTENED_TANGENT_FRACTION: f64 = 0.15;
+pub const SHORTENED_TANGENT_FRACTION: f64 = 0.05;
 
 // ---------------------------------------------------------------------------------------
 // Scene preparation
@@ -826,6 +852,50 @@ impl Scene {
             }
         }
         false
+    }
+}
+
+impl Scene {
+    /// Number of face crossings of the ray from `p` toward the viewer.
+    fn crossings(&self, p: Point3, projector: &Projector) -> usize {
+        let (dir, _) = projector.ray(p);
+        let q2 = projector.project(p);
+        let depth = projector.depth(p);
+        let far = 4.0 * self.diag + depth.abs();
+        let mut hits: Vec<f64> = Vec::new();
+        for f in &self.faces {
+            if q2.x < f.proj_lo.x || q2.x > f.proj_hi.x || q2.y < f.proj_lo.y || q2.y > f.proj_hi.y
+            {
+                continue;
+            }
+            if f.depth_max <= depth + self.eps {
+                continue;
+            }
+            if let Some((o, n)) = f.plane {
+                let denom = n.dot(dir);
+                if denom.abs() <= 1e-12 {
+                    continue;
+                }
+                let t = n.dot(o - p) / denom;
+                if t > self.eps && t <= far && f.contains(p + dir * t, self.strict_tol) {
+                    hits.push(t);
+                }
+                continue;
+            }
+            let Ok(line) = Line3D::create(p, p + dir * far) else {
+                continue;
+            };
+            for h in line.intersect_with_surface(&f.surface).as_slice() {
+                let t = (*h - p).dot(dir);
+                if t > self.eps && t <= far && f.contains(*h, self.strict_tol) {
+                    hits.push(t);
+                }
+            }
+        }
+        // A crossing exactly on a shared edge is found once per face: merge equal hits.
+        hits.sort_by(f64::total_cmp);
+        hits.dedup_by(|a, b| (*a - *b).abs() <= self.eps);
+        hits.len()
     }
 }
 
@@ -1468,7 +1538,8 @@ pub fn project_bodies(
             };
             let full = body.edge(*eid).is_some_and(|e| e.is_closed())
                 && matches!(curve, Curve3D::Circle(_) | Curve3D::Ellipse(_));
-            if tangent && options.tangent == TangentEdgeDisplayTypes::Shortened {
+            // Closed circles and ellipses are not shortened.
+            if tangent && options.tangent == TangentEdgeDisplayTypes::Shortened && !full {
                 let cut = SHORTENED_TANGENT_FRACTION * (t1 - t0);
                 t0 += cut;
                 t1 -= cut;
@@ -1479,10 +1550,13 @@ pub fn project_bodies(
             let strict = |p: Point3| scene.occluded(p, projector, None, 0.0, scene.strict_tol);
             let pieces = visibility_pieces(t0, t1, n, &eval, &hidden, &strict, scene.boundary_tol);
             let whole = pieces.len() == 1;
+            // Without hidden lines, an edge that is hidden everywhere is dropped; the hidden
+            // pieces of a partly visible edge stay in the list as invisible curves.
+            let any_visible = pieces.iter().any(|p| p.2);
+            if !options.hidden && !any_visible {
+                continue;
+            }
             for (a, b, visible) in pieces {
-                if !visible && !options.hidden {
-                    continue;
-                }
                 if let Some(g) = project_edge_piece(curve, a, b, projector, full && whole, tol) {
                     out.push(ProjectedCurve {
                         geometry: g,
@@ -1527,7 +1601,7 @@ pub fn project_bodies(
                 let strict =
                     |p: Point3| scene.occluded(p, projector, own, self_tol, scene.strict_tol);
                 let probes = piece.len() - 1;
-                for (a, b, visible) in visibility_pieces(
+                let pieces = visibility_pieces(
                     0.0,
                     last,
                     probes,
@@ -1535,10 +1609,11 @@ pub fn project_bodies(
                     &hidden,
                     &strict,
                     scene.boundary_tol,
-                ) {
-                    if !visible && !options.hidden {
-                        continue;
-                    }
+                );
+                if !options.hidden && !pieces.iter().any(|p| p.2) {
+                    continue;
+                }
+                for (a, b, visible) in pieces {
                     let mut pts: Vec<Point2> = Vec::new();
                     if let Some(p) = eval(a) {
                         pts.push(projector.project(p));
@@ -1597,6 +1672,20 @@ fn drop_covered_hidden(curves: &mut Vec<ProjectedCurve>, tol: f64) {
         i += 1;
         !covered[i - 1]
     });
+}
+
+/// Whether a point lies inside the material of placed bodies: the parity of the crossings
+/// of a ray from the point with the bodies' faces.
+#[must_use]
+pub fn point_in_solids(bodies: &[(BRepBody, Matrix4)], p: Point3) -> bool {
+    // A direction unlikely to graze edges of axis-aligned models.
+    let dir = Vector3::new(0.5212, 0.6371, 0.5679);
+    let Some(frame) = ViewFrame::from_eye(dir, Vector3::Z) else {
+        return false;
+    };
+    let projector = Projector::Orthographic(frame);
+    let (scene, _) = build_scene(bodies, &projector);
+    scene.crossings(p, &projector) % 2 == 1
 }
 
 /// Points spread along a curve, including the interior of straight segments.
@@ -1912,5 +2001,82 @@ mod tests {
         assert!((a - 0.0).abs() < 1e-12 && (b - 1.0).abs() < 1e-12);
         let (a, b) = oriented_sweep(0.0, 3.0, 1.0);
         assert!((a - 1.0).abs() < 1e-12 && (b - TAU).abs() < 1e-12);
+    }
+
+    #[test]
+    fn orientation_view_directions_and_up_vectors() {
+        let f = |o| ViewFrame::for_orientation(o).unwrap();
+        let close = |a: Vector3, b: Vector3| (a - b).length() < 1e-12;
+        assert!(close(f(ViewOrientationTypes::Front).z, Vector3::Z));
+        assert!(close(f(ViewOrientationTypes::Top).y, -Vector3::Z));
+        assert!(close(f(ViewOrientationTypes::Bottom).y, -Vector3::Z));
+        assert!(close(f(ViewOrientationTypes::Bottom).z, -Vector3::Y));
+        assert!(close(f(ViewOrientationTypes::Left).z, -Vector3::X));
+        let iso = f(ViewOrientationTypes::IsoTopRight);
+        let k = 1.0 / 3f64.sqrt();
+        assert!(close(iso.z, Vector3::new(k, k, k)));
+        let up = Vector3::new(-1.0, 2.0, -1.0) * (1.0 / 6f64.sqrt());
+        assert!(close(iso.y, up));
+    }
+
+    #[test]
+    fn containment_by_ray_parity() {
+        let b = vec![(unit_box(2.0, 2.0, 2.0), Matrix4::IDENTITY)];
+        assert!(point_in_solids(&b, Point3::new(1.0, 1.0, 1.0)));
+        assert!(point_in_solids(&b, Point3::new(0.1, 1.9, 0.5)));
+        assert!(!point_in_solids(&b, Point3::new(3.0, 1.0, 1.0)));
+        assert!(!point_in_solids(&b, Point3::new(1.0, 1.0, -0.1)));
+    }
+
+    #[test]
+    fn visible_only_keeps_hidden_pieces_of_partly_visible_edges() {
+        let front_box = unit_box(2.0, 4.0, 1.0);
+        let back = unit_box(4.0, 1.0, 1.0);
+        let shift = Matrix4::from_translation(Vector3::new(-1.0, 1.0, -3.0));
+        let bodies = vec![(front_box, Matrix4::IDENTITY), (back, shift)];
+        let opts = HlrOptions {
+            hidden: false,
+            tangent: TangentEdgeDisplayTypes::Off,
+        };
+        let curves = project_bodies(&bodies, &front(), &opts);
+        // The back box's near top edge is partly covered: its hidden piece stays listed.
+        let top: Vec<_> = curves
+            .iter()
+            .filter(|c| matches!(c.origin, CurveOrigin::Edge { body: 1, .. }))
+            .filter(|c| match &c.geometry {
+                ViewGeometry::Line { start, end } => {
+                    (start.y - 2.0).abs() < 1e-9 && (end.y - 2.0).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .collect();
+        assert!(top.iter().any(|c| c.visible));
+        assert!(top.iter().any(|c| !c.visible));
+        // Edges hidden everywhere (the back box's far face) are dropped.
+        let with_hidden = project_bodies(
+            &bodies,
+            &front(),
+            &HlrOptions {
+                hidden: true,
+                tangent: TangentEdgeDisplayTypes::Off,
+            },
+        );
+        assert!(with_hidden.len() > curves.len());
+    }
+
+    #[test]
+    fn perspective_camera_follows_the_lens_field_of_view() {
+        let frame = ViewFrame::for_orientation(ViewOrientationTypes::Front).unwrap();
+        let ext = (Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0));
+        let Projector::Perspective { eye, focus, .. } =
+            Projector::perspective(frame, ext, PerspectiveLensLengthTypes::Lens50mm)
+        else {
+            panic!()
+        };
+        let grow = 0.025 * 12f64.sqrt();
+        let size = 2.0 + 2.0 * grow;
+        let expected = size / 2.0 + size / (2.0 * (18.0f64 / 50.0).atan().tan());
+        assert!((focus - expected).abs() < 1e-9);
+        assert!((eye.z - expected).abs() < 1e-9);
     }
 }
