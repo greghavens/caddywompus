@@ -64,7 +64,7 @@ use cw_math::Point3;
 use crate::enums::RipFeatureDefinitionTypes;
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
-use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
+use crate::timeline::{BodySet, ComputeStep, NameClass, Timeline, TimelineObject};
 use crate::value::{api, evaluate};
 
 /// §9.2: the null-face message of `setByFace`.
@@ -888,7 +888,6 @@ impl RipFeature {
 #[derive(Debug, Default)]
 pub struct RipFeatures {
     records: Rc<RefCell<Vec<Rc<RefCell<RipRecord>>>>>,
-    count: u32,
     timeline: Timeline,
 }
 
@@ -1018,14 +1017,7 @@ impl RipFeatures {
                 initial: data.clone(),
             });
             let timeline = self.timeline.add_step(step.clone())?;
-            self.count += 1;
-            // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
-            // unmeasured for rips (UNCERTAIN SM-32).
-            let name = if self.count <= 1 {
-                "Rip".to_owned()
-            } else {
-                format!("Rip{}", self.count)
-            };
+            let name = format!("Rip{}", self.timeline.take_name_number(NameClass::Rip));
             let record = Rc::new(RefCell::new(RipRecord {
                 id: RipId::new(self.records.borrow().len() as u32),
                 name,
@@ -1559,8 +1551,8 @@ mod tests {
     }
 
     #[test]
-    fn naming_is_modeled_by_convention() {
-        // First plain, nth "Rip{n}"; a failed add takes no name.
+    fn names_count_up_from_one() {
+        // Rips are numbered on their own counter from 1; a failed add takes no number.
         let timeline = crate::testing::plate();
         crate::testing::add_plate(
             &timeline,
@@ -1574,7 +1566,7 @@ mod tests {
         );
         let mut features = RipFeatures::with_timeline(&timeline);
         let first = features.add(vertex_vertex_input(&timeline)).unwrap();
-        assert_eq!(first.name(), "Rip");
+        assert_eq!(first.name(), "Rip1");
         let mut bad = RipFeatureInput::new();
         bad.set_by_face(Some(crate::testing::loose_face(0)))
             .unwrap();
