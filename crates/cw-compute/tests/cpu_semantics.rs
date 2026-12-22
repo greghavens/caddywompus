@@ -83,27 +83,19 @@ fn same_bits(a: &[f64], b: &[f64]) -> bool {
 
 /// `cw-math`'s inverse of each 3×3 matrix of a batch, flattened row-major.
 fn cw_math_inverse3(mats: &[f64]) -> Vec<f64> {
-    mats.chunks_exact(9)
-        .flat_map(|c| {
-            to_matrix3(c.try_into().expect("nine cells"))
-                .inverse()
-                .m
-                .into_iter()
-                .flatten()
-        })
+    mats.as_chunks::<9>()
+        .0
+        .iter()
+        .flat_map(|c| to_matrix3(c).inverse().m.into_iter().flatten())
         .collect()
 }
 
 /// `cw-math`'s inverse of each 4×4 matrix of a batch, flattened row-major.
 fn cw_math_inverse4(mats: &[f64]) -> Vec<f64> {
-    mats.chunks_exact(16)
-        .flat_map(|c| {
-            to_matrix4(c.try_into().expect("sixteen cells"))
-                .inverse()
-                .m
-                .into_iter()
-                .flatten()
-        })
+    mats.as_chunks::<16>()
+        .0
+        .iter()
+        .flat_map(|c| to_matrix4(c).inverse().m.into_iter().flatten())
         .collect()
 }
 
