@@ -7,8 +7,8 @@ use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_angles_are_valid, arc_sweep, circle_radius, circle_reference_direction,
-    curve_radius_is_valid, degenerate_three_point_diameter, degenerate_three_point_normal,
+    arc_angles_are_valid, arc_sweep, circle_radius, circle_radius_flips_reference,
+    circle_reference_direction, curve_radius_is_valid, degenerate_three_point_circle,
     three_point_arc3d_reference, three_point_circle3d_reference,
 };
 use crate::error::{GeomError, invalid};
@@ -39,20 +39,6 @@ pub(crate) fn circumcircle3(p1: Point3, p2: Point3, p3: Point3) -> Option<(Point
     let off = (b.cross(n) * a.length_squared() + n.cross(a) * b.length_squared()) / (2.0 * n2);
     let unit = unit_scaled3(unit_scaled3(a).cross(unit_scaled3(b)));
     finite3(off).then_some((p1 + off, unit))
-}
-
-/// The circle the three-point factories build for a coincident or collinear triple: centre,
-/// radius and unit normal of the circle on the diameter
-/// [`degenerate_three_point_diameter`] picks, with the normal from
-/// [`degenerate_three_point_normal`]. `None` when all three points coincide.
-pub(crate) fn degenerate_circle3(
-    p1: Point3,
-    p2: Point3,
-    p3: Point3,
-) -> Option<(Point3, f64, Vector3)> {
-    let (a, b) = degenerate_three_point_diameter(p1, p2, p3)?;
-    let c = a.midpoint(b);
-    Some((c, c.distance_to(a), degenerate_three_point_normal(b - a)))
 }
 
 /// Applies a similarity to an orthonormal frame `(x, n × x)` and returns the new
@@ -88,13 +74,14 @@ pub struct Circle3D {
 }
 
 impl Circle3D {
-    /// Creates the circle with the given centre, normal and radius. A zero radius is kept and
-    /// a negative radius is stored as its absolute value (see
-    /// [`circle_radius`](crate::conventions::circle_radius)).
+    /// Creates the circle with the given centre, normal and radius. The radius is never
+    /// rejected: its absolute value is stored (see
+    /// [`circle_radius`](crate::conventions::circle_radius)), without turning the parameter
+    /// origin.
     ///
     /// # Errors
     /// `argument center is invalid` (non-finite), `argument normal is invalid` (zero-length under
-    /// the global tolerance or non-finite), `argument radius is invalid` (non-finite).
+    /// the global tolerance or non-finite).
     pub fn create_by_center(
         center: Point3,
         normal: Vector3,
@@ -104,9 +91,7 @@ impl Circle3D {
             return invalid("argument center is invalid");
         }
         let n = unit3(normal, "argument normal is invalid")?;
-        let Some(radius) = circle_radius(radius) else {
-            return invalid("argument radius is invalid");
-        };
+        let radius = circle_radius(radius);
         Ok(Self {
             center,
             normal: n,
@@ -120,23 +105,24 @@ impl Circle3D {
     /// the arbitrary perpendicular of the computed unit normal — normalisation precedes the
     /// rule, so unlike the centre-and-normal constructor the raw components cannot reach it
     /// (see [`three_point_circle3d_reference`](crate::conventions::three_point_circle3d_reference)).
-    /// Coincident or collinear points still give a circle: the one on the diameter
-    /// [`degenerate_three_point_diameter`](crate::conventions::degenerate_three_point_diameter)
-    /// picks, in the plane
-    /// [`degenerate_three_point_normal`](crate::conventions::degenerate_three_point_normal)
-    /// gives.
+    /// Coincident or collinear points still give a circle, with the centre, radius and normal
+    /// of [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle)
+    /// (three coincident points give radius 0 at the first point).
     ///
     /// # Errors
-    /// [`GeomError::CollinearPoints`] when all three points coincide.
+    /// [`GeomError::CollinearPoints`] when a regular triple has no finite circumcircle.
     pub fn create_by_three_points(
         point_one: Point3,
         point_two: Point3,
         point_three: Point3,
     ) -> Result<Self, GeomError> {
-        let (c, r, n) = match circumcircle3(point_one, point_two, point_three) {
-            Some((c, n)) => (c, c.distance_to(point_one), n),
-            None => degenerate_circle3(point_one, point_two, point_three)
-                .ok_or(GeomError::CollinearPoints)?,
+        let (c, r, n) = match degenerate_three_point_circle(point_one, point_two, point_three) {
+            Some(d) => (d.center, d.radius, d.normal),
+            None => {
+                let (c, n) = circumcircle3(point_one, point_two, point_three)
+                    .ok_or(GeomError::CollinearPoints)?;
+                (c, c.distance_to(point_one), n)
+            }
         };
         let mut circle = Self::create_by_center(c, n, r)?;
         circle.reference = three_point_circle3d_reference(circle.normal);
@@ -201,15 +187,17 @@ impl Circle3D {
         self.radius
     }
 
-    /// Replaces the radius; a negative value is stored as its absolute value.
+    /// Replaces the radius; never rejected. The absolute value is stored, and a negative value
+    /// turns the parameter origin by half a turn
+    /// ([`circle_radius_flips_reference`](crate::conventions::circle_radius_flips_reference)).
     ///
     /// # Errors
-    /// `argument value is invalid` for a non-finite radius.
+    /// None in practice; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        let Some(radius) = circle_radius(value) else {
-            return invalid("argument value is invalid");
-        };
-        self.radius = radius;
+        if circle_radius_flips_reference(value) {
+            self.reference = -self.reference;
+        }
+        self.radius = circle_radius(value);
         Ok(())
     }
 
@@ -240,7 +228,7 @@ impl Circle3D {
         let (x, n) = transform_frame(matrix, s.scale, self.reference, self.normal);
         let center = matrix.transform_point(self.center);
         let radius = self.radius * s.scale;
-        if !(finite_p3(center) && circle_radius(radius).is_some()) {
+        if !finite_p3(center) {
             return invalid(MATRIX_MESSAGE);
         }
         self.center = center;
@@ -355,25 +343,35 @@ impl Arc3D {
     /// `(p2 − p1) × (p3 − p1)`, normalised; the reference vector and angles follow
     /// [`three_point_arc3d_reference`](crate::conventions::three_point_arc3d_reference).
     ///
-    /// Coincident or collinear points still give an arc: half of the circle on the diameter
-    /// [`degenerate_three_point_diameter`](crate::conventions::degenerate_three_point_diameter)
-    /// picks, in the plane
-    /// [`degenerate_three_point_normal`](crate::conventions::degenerate_three_point_normal)
-    /// gives, from `point_one` (angle 0) to the far end of that diameter (angle `π`).
+    /// Coincident or collinear points still give an arc with the centre, radius, normal and
+    /// reference vector of
+    /// [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle) and
+    /// angles `0` to `π`: it starts at the far end of the diameter and ends at `point_one`.
+    /// Three coincident points give radius 0 at `point_one`.
     ///
     /// # Errors
-    /// [`ARC3D_OVERLOAD_MESSAGE`] when all three points coincide or the result is not finite.
+    /// [`ARC3D_OVERLOAD_MESSAGE`] when a regular triple has no finite circumcircle or the
+    /// result is not finite.
     pub fn create_by_three_points(
         point_one: Point3,
         point_two: Point3,
         point_three: Point3,
     ) -> Result<Self, GeomError> {
         let fail = GeomError::InvalidArgument(ARC3D_OVERLOAD_MESSAGE);
-        let Some((c, n)) = circumcircle3(point_one, point_two, point_three) else {
-            let (c, r, n) = degenerate_circle3(point_one, point_two, point_three).ok_or(fail)?;
-            let x = three_point_arc3d_reference(c, point_one);
-            return Self::create_by_center(c, n, x, r, 0.0, std::f64::consts::PI).map_err(|_| fail);
-        };
+        if let Some(d) = degenerate_three_point_circle(point_one, point_two, point_three) {
+            if !(finite_p3(d.center) && d.radius.is_finite()) {
+                return Err(fail);
+            }
+            return Ok(Self {
+                center: d.center,
+                normal: d.normal,
+                reference: d.reference,
+                radius: d.radius,
+                start_angle: 0.0,
+                end_angle: std::f64::consts::PI,
+            });
+        }
+        let (c, n) = circumcircle3(point_one, point_two, point_three).ok_or(fail)?;
         let x = three_point_arc3d_reference(c, point_one);
         let y = n.cross(x);
         let w = point_three - c;
@@ -637,10 +635,9 @@ mod tests {
             Circle3D::create_by_center(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
             GeomError::InvalidArgument("argument normal is invalid")
         );
-        assert_eq!(
-            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, f64::INFINITY).unwrap_err(),
-            GeomError::InvalidArgument("argument radius is invalid")
-        );
+        let inf =
+            Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, f64::NEG_INFINITY).unwrap();
+        assert_eq!(inf.radius(), f64::INFINITY);
     }
 
     #[test]
@@ -654,10 +651,11 @@ mod tests {
         assert!(close(c.center(), Point3::new(0.0, 0.0, 5.0)));
         assert_eq!(c.normal(), Vector3::Z);
         assert!((c.radius() - 1.0).abs() < 1e-15);
+        let z = Circle3D::create_by_three_points(Point3::ORIGIN, Point3::ORIGIN, Point3::ORIGIN)
+            .unwrap();
         assert_eq!(
-            Circle3D::create_by_three_points(Point3::ORIGIN, Point3::ORIGIN, Point3::ORIGIN)
-                .unwrap_err(),
-            GeomError::CollinearPoints
+            (z.center(), z.radius(), z.normal()),
+            (Point3::ORIGIN, 0.0, Vector3::Z)
         );
         let t = c.parameter_at_point(Point3::new(0.0, -3.0, 9.0)).unwrap();
         assert!((t - 1.5 * PI).abs() < 1e-15);
