@@ -348,8 +348,8 @@ impl SketchSolveBridge {
 
     /// The constraints recorded as failed by the last failed solve.
     #[must_use]
-    pub fn failed_constraints(&self) -> &[usize] {
-        self.system.failed_constraints()
+    pub fn rejected_constraints(&self) -> &[usize] {
+        self.system.rejected_constraints()
     }
 
     /// The bodies the last solve moved.
