@@ -303,6 +303,8 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     {
         return Err(format!("unexpected manifest constants {m:?}"));
     }
+    // The format constant selects the grammar every other part of the document follows.
+    let is_2707 = m.format_constant == FORMAT_CONSTANT_2707;
     let mut seen = std::collections::HashSet::new();
     if !m.version_history.iter().all(|v| seen.insert(v)) {
         return Err("version history has duplicates".into());
@@ -332,7 +334,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     // and with deflate by the older builds.
     let expected = if raw.len() <= 4 {
         Method::Stored
-    } else if m.format_constant == FORMAT_CONSTANT_2707 {
+    } else if is_2707 {
         Method::Zstd
     } else {
         Method::Deflated
@@ -547,32 +549,34 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             }
             continue;
         }
-        for want in [SMALL_PREVIEW, BIG_PREVIEW] {
-            if !previews.iter().any(|(f, _)| *f == want) {
+        // Older builds store the small preview only.
+        let wanted: &[&str] = if is_2707 {
+            &[SMALL_PREVIEW, BIG_PREVIEW]
+        } else {
+            &[SMALL_PREVIEW]
+        };
+        for want in wanted {
+            if !previews.iter().any(|(f, _)| f == want) {
                 return Err(format!("{}: no {want} preview", sub.folder()));
             }
         }
         for (file, png) in &previews {
             let size = match *file {
                 SMALL_PREVIEW => PREVIEW_SIZE,
-                BIG_PREVIEW => BIG_PREVIEW_SIZE,
+                BIG_PREVIEW if is_2707 => BIG_PREVIEW_SIZE,
                 other => return Err(format!("unexpected preview member {other}")),
             };
             check_preview(png, size).map_err(|e| format!("{}: {e}", sub.folder()))?;
             totals.previews += 1;
         }
     }
-    // Preview selection: both rules pick the active sub-asset's previews. Every sample's
-    // active sub-asset carries both previews, and where a document has further sub-assets
-    // their previews come later in archive order, so the small rule picks the active
-    // small.png and the big rule the active big.png.
+    // Preview selection: both rules pick the active sub-asset's previews. Every 2707
+    // sample's active sub-asset carries both previews, and where a document has further
+    // sub-assets their previews come later in archive order, so the small rule picks the
+    // active small.png and the big rule the active big.png; older samples have no big.png.
     let want = active.preview_member();
-    let want_big = Some(format!(
-        "{}/{}/{}",
-        active.folder(),
-        PREVIEWS_FOLDER,
-        BIG_PREVIEW
-    ));
+    let want_big =
+        is_2707.then(|| format!("{}/{}/{}", active.folder(), PREVIEWS_FOLDER, BIG_PREVIEW));
     for set in [PreviewPatterns::Shell, PreviewPatterns::InApp] {
         if doc.preview_member(set, PreviewSize::Small) != want {
             return Err(format!(
