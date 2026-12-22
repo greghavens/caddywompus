@@ -691,7 +691,7 @@ impl CurveGeometry {
     pub fn start_point(&self) -> Option<[f64; 3]> {
         let c = self.curve()?;
         let r = c.parameter_range();
-        c.point_at(r.min()).ok().map(pa)
+        c.point_at(r.start).ok().map(pa)
     }
 
     /// The end point.
@@ -699,7 +699,7 @@ impl CurveGeometry {
     pub fn end_point(&self) -> Option<[f64; 3]> {
         let c = self.curve()?;
         let r = c.parameter_range();
-        c.point_at(r.max()).ok().map(pa)
+        c.point_at(r.end).ok().map(pa)
     }
 
     /// The point at the parameter midpoint of the curve.
@@ -707,7 +707,7 @@ impl CurveGeometry {
     pub fn parameter_midpoint(&self) -> Option<[f64; 3]> {
         let c = self.curve()?;
         let r = c.parameter_range();
-        c.point_at((r.min() + r.max()) * 0.5).ok().map(pa)
+        c.point_at((r.start + r.end) * 0.5).ok().map(pa)
     }
 
     /// A point on the curve nearest `p`.
@@ -716,7 +716,7 @@ impl CurveGeometry {
         let c = self.curve()?;
         let t = c.parameter_at_point(p3(p)).ok()?;
         let r = c.parameter_range();
-        c.point_at(t.clamp(r.min(), r.max())).ok().map(pa)
+        c.point_at(t.clamp(r.start, r.end)).ok().map(pa)
     }
 
     /// The plane the curve lies in, when it is planar and not straight.
@@ -994,8 +994,8 @@ impl SurfaceGeometry {
             knots_u,
             knots_v,
             weights,
-            cw_geom::NurbsSurfaceProperties::empty(),
-            cw_geom::NurbsSurfaceProperties::empty(),
+            cw_geom::NurbsSurfaceProperties::NONE,
+            cw_geom::NurbsSurfaceProperties::NONE,
         )
         .ok()
     }
@@ -1356,7 +1356,7 @@ pub(crate) fn chain_length(curves: &[Curve3D]) -> f64 {
         .iter()
         .map(|c| {
             let r = c.parameter_range();
-            c.length_between(r.min(), r.max()).unwrap_or(0.0)
+            c.length_between(r.start, r.end).unwrap_or(0.0)
         })
         .sum()
 }
@@ -1376,11 +1376,11 @@ pub(crate) fn chain_position(curves: &[Curve3D], t: f64) -> Option<PathPosition>
     let mut chosen = None;
     for (k, c) in curves.iter().enumerate() {
         let r = c.parameter_range();
-        let len = c.length_between(r.min(), r.max()).ok()?;
+        let len = c.length_between(r.start, r.end).ok()?;
         if before + len >= target || k + 1 == curves.len() {
             let along = (target - before).clamp(0.0, len);
-            let param = c.parameter_at_length(r.min(), along).ok()?;
-            chosen = Some((c, param.clamp(r.min(), r.max())));
+            let param = c.parameter_at_length(r.start, along).ok()?;
+            chosen = Some((c, param.clamp(r.start, r.end)));
             break;
         }
         before += len;
@@ -1410,12 +1410,12 @@ pub(crate) fn chain_fraction_of(curves: &[Curve3D], p: [f64; 3]) -> Option<f64> 
     let mut before = 0.0;
     for c in curves {
         let r = c.parameter_range();
-        let len = c.length_between(r.min(), r.max()).ok()?;
+        let len = c.length_between(r.start, r.end).ok()?;
         if let Ok(param) = c.parameter_at_point(p3(p)) {
-            let param = param.clamp(r.min(), r.max());
+            let param = param.clamp(r.start, r.end);
             if let Ok(q) = c.point_at(param) {
                 let dist = q.distance_to(p3(p));
-                let along = c.length_between(r.min(), param).unwrap_or(0.0);
+                let along = c.length_between(r.start, param).unwrap_or(0.0);
                 if best.is_none_or(|(d, _)| dist < d - POINT_TOLERANCE) {
                     best = Some((dist, (before + along) / total));
                 }
@@ -1607,10 +1607,15 @@ mod tests {
 
     #[test]
     fn plane_at_angle_rotates_the_reference_normal_right_handed() {
-        let f = plane_at_angle(&AxisLine::X, [0.0; 3], [0.0, 0.0, 1.0], 0.5).unwrap();
+        // The recorded result of a 0.5 rad angle about X from the XY plane: the parameter
+        // holds the angle as shown in degrees to one decimal, 28.6°.
+        let f = plane_at_angle(&AxisLine::X, [0.0; 3], [0.0, 0.0, 1.0], 28.6f64.to_radians())
+            .unwrap();
         let n = f.normal();
+        assert!(n[0].abs() < 1e-15);
         assert!((n[1] - (-0.4786918579406068)).abs() < 1e-12);
         assert!((n[2] - 0.8779829754279805).abs() < 1e-12);
+        assert!(close(f.u_direction, [1.0, 0.0, 0.0]));
     }
 
     #[test]
