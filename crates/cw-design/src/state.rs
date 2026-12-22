@@ -1,4 +1,8 @@
-//! The materialized design state and the application of history operations to it.
+//! The materialized desig            BulbTarget::Construction(i) => self
+                .construction_live(i)
+                .then(|| self.construction.records.get(&i).map(|r| r.light_bulb))
+                .flatten(),
+n state and the application of history operations to it.
 //!
 //! [`State::apply`] is the only writer of design state. It is deterministic: the same
 //! seed and the same operations always give the same state, which is what undo, redo
@@ -1029,6 +1033,15 @@ impl State {
             Op::SetLightBulbs(items) => {
                 for (target, on) in items {
                     match target {
+                        BulbTarget::Construction(i) => {
+                            self.construction
+                                .records
+                                .get_mut(i)
+                                .ok_or_else(|| {
+                                    DesignError::internal("light bulb of an unknown construction")
+                                })?
+                                .light_bulb = *on;
+                        }
                         BulbTarget::Sketch(i) => match self.entry_mut(*i).map(|e| &mut e.data) {
                             Some(EntryData::Sketch { light_bulb, .. }) => *light_bulb = *on,
                             _ => return Err(DesignError::internal("light bulb of a non-sketch")),
