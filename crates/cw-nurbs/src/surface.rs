@@ -737,8 +737,8 @@ impl NurbsSurface {
             let ia = self.row_point(dir, 0, k);
             let ib = self.row_point(dir, last, k);
             let (a, b) = (self.points[ia], self.points[ib]);
-            let mut d2 = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)
-                + (a.z - b.z) * (a.z - b.z);
+            let mut d2 =
+                (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z);
             if let Some(w) = &self.weights {
                 d2 += (w[ia] - w[ib]) * (w[ia] - w[ib]);
             }
