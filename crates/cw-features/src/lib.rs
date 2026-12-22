@@ -8,6 +8,10 @@
 //! - [`feature`]: the feature base (§3.1), `FeatureList` (§3.2), the `classType` strings
 //!   (§1.10), the default-name table (§23.3) and the unique-name helper;
 //! - [`collections`]: the shared typed-collection pattern (§1.2);
+//! - [`chamfer`]: the chamfer family model (§8, m-z §16.1–16.2): the two settled
+//!   enums, the edge-set inputs and feature-side sets (§24.6 parameter roles, the
+//!   settled add-time checks), the [`chamfer::ChamferFeatures`] collection and the
+//!   retired single-type members with their settled failure codes;
 //! - [`extent`]: the extent definitions (§4.1–4.5, M-Z §8/§13/§15);
 //! - [`parameter`]: the parameter model (§24.6, U-GEN4): `d1, d2, ...` in the feature's
 //!   fixed source order, monotonic per component, never compacted;
@@ -32,6 +36,7 @@
 //! (`#[ignore = "needs differential confirmation"]`).
 
 pub mod assembly;
+pub mod chamfer;
 pub mod clearance;
 pub mod collections;
 pub mod component;
@@ -52,6 +57,11 @@ pub mod thread;
 pub mod thread_add;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+pub use chamfer::{
+    ChamferCornerTypes, ChamferEdgeSet, ChamferEdgeSetInput, ChamferEdgeSetInputs,
+    ChamferEdgeSetKind, ChamferEdgeSets, ChamferFeature, ChamferFeatureInput, ChamferFeatures,
+    ChamferState, ChamferTypeDefinition, ChamferTypes, LegacyChamferSetting, add_chamfer,
+};
 pub use collections::{CollectionKind, TypedCollection, copy_to};
 pub use component::{Component, ComponentId, TimelineNode};
 pub use error::{

@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cw_units::UnitContext;
 
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+use crate::chamfer::ChamferState;
 use crate::compute::Computed;
 use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
@@ -150,6 +151,9 @@ pub struct Component {
     /// The stored fillet state (§7.5), indexed by [`FeatureId`]; `None` for features
     /// that are not fillets or that have been deleted.
     fillet_states: Vec<Option<FilletState>>,
+    /// The stored chamfer state (§8.5), indexed by [`FeatureId`]; `None` for features
+    /// that are not chamfers or that have been deleted.
+    chamfer_states: Vec<Option<ChamferState>>,
     /// The stored thread state (§14.3), indexed by [`FeatureId`]: a tapped hole's hidden
     /// thread (no timeline node) and standalone thread features. `None` for features that
     /// are not threads or that have been deleted.
@@ -185,6 +189,7 @@ impl Component {
             extrude_states: Vec::new(),
             hole_states: Vec::new(),
             fillet_states: Vec::new(),
+            chamfer_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -600,6 +605,43 @@ impl Component {
         self.fillet_states[idx] = Some(state);
     }
 
+    /// The stored chamfer state of a live chamfer feature (§8.5), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn chamfer_state(&self, id: FeatureId) -> Option<&ChamferState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.chamfer_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored chamfer state of a live chamfer feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn chamfer_state_mut(&mut self, id: FeatureId) -> Option<&mut ChamferState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.chamfer_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the chamfer state of a chamfer feature (the chamfer `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None` for
+    /// non-chamfers). A foreign handle stores nothing here (finding 2).
+    pub fn set_chamfer_state(&mut self, id: FeatureId, state: ChamferState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.chamfer_states.len() <= idx {
+            self.chamfer_states.resize(idx + 1, None);
+        }
+        self.chamfer_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -847,6 +889,10 @@ impl Component {
         }
         // The fillet table loses the feature with it too (§7.5).
         if let Some(slot) = self.fillet_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The chamfer table loses the feature with it too (§8.5).
+        if let Some(slot) = self.chamfer_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.thread_states.get_mut(id.index() as usize) {
