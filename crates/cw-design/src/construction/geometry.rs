@@ -468,7 +468,9 @@ impl CurveGeometry {
     /// The evaluable curve.
     pub(crate) fn curve(&self) -> Option<Curve3D> {
         Some(match self {
-            Self::Line { start, end } => Curve3D::Line(Line3D::create_proper(p3(*start), p3(*end)).ok()?),
+            Self::Line { start, end } => {
+                Curve3D::Line(Line3D::create_proper(p3(*start), p3(*end)).ok()?)
+            }
             Self::Arc {
                 center,
                 normal,
