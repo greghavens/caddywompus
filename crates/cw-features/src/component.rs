@@ -198,6 +198,9 @@ pub struct Component {
     /// The geometry of construction planes the geometry layer registered: the
     /// to-entity extents terminate on them.
     plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
+    /// The geometry of construction axes the geometry layer registered: a
+    /// pattern direction along an axis reads it.
+    axis_geometries: HashMap<crate::sweep::ConstructionAxisId, cw_geom::InfiniteLine3D>,
     /// The plane normals of sketches the sketch layer registered: a hole on a sketch
     /// point drills against its sketch's normal.
     sketch_normals: HashMap<crate::hole::SketchRef, cw_math::Vector3>,
@@ -445,6 +448,7 @@ impl Component {
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
             plane_geometries: HashMap::new(),
+            axis_geometries: HashMap::new(),
             sketch_normals: HashMap::new(),
             sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
@@ -2697,6 +2701,32 @@ impl Component {
     #[must_use]
     pub fn plane_geometry(&self, plane: crate::extent::PlaneId) -> Option<&cw_geom::Plane> {
         self.plane_geometries.get(&plane)
+    }
+
+    /// The registered construction planes in plane-id order.
+    pub(crate) fn plane_geometries_by_id(&self) -> Vec<(crate::extent::PlaneId, &cw_geom::Plane)> {
+        let mut out: Vec<_> = self.plane_geometries.iter().map(|(id, p)| (*id, p)).collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// Registers the geometry of a construction axis (the geometry layer's
+    /// axis-creation event).
+    pub fn register_axis_geometry(
+        &mut self,
+        axis: crate::sweep::ConstructionAxisId,
+        geometry: cw_geom::InfiniteLine3D,
+    ) {
+        self.axis_geometries.insert(axis, geometry);
+    }
+
+    /// The geometry of a registered construction axis.
+    #[must_use]
+    pub fn axis_geometry(
+        &self,
+        axis: crate::sweep::ConstructionAxisId,
+    ) -> Option<&cw_geom::InfiniteLine3D> {
+        self.axis_geometries.get(&axis)
     }
 
     /// Registers the plane normal of a sketch (the sketch layer's sketch-creation
