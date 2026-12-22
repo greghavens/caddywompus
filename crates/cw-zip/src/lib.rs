@@ -16,13 +16,13 @@
 //!   breadth first through the folder tree, folders before files, in creation order.
 //!
 //! ```
-//! use cw_zip::{ArchiveBuilder, DosDateTime, WriterOptions, ZipArchive};
+//! use cw_zip::{ArchiveBuilder, Clock, DosDateTime, WriterOptions, ZipArchive};
 //!
 //! let mut builder = ArchiveBuilder::new();
 //! builder.add_file("Manifest.dat", b"top-level manifest").unwrap();
 //! builder.add_file("Design[Active]/Manifest.dat", b"sub-asset manifest").unwrap();
 //! let options = WriterOptions {
-//!     modified: DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap(),
+//!     clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 18, 30, 0).unwrap()),
 //!     ..WriterOptions::default()
 //! };
 //! let bytes = builder.to_vec(options).unwrap();
@@ -53,8 +53,9 @@ pub use layout::{ArchiveBuilder, member_order, reopened_member_order};
 pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
 pub use write::{
-    DEFAULT_FLAGS, MAX_ENTRIES, STORED_MAX_SIZE, WRITABLE_FLAGS, WriterOptions, ZSTD_EXTENSIONS,
-    ZipWriter, archive_method_for_extension, method_for, method_for_size,
+    Clock, FLAGS, MAX_ENTRIES, STORED_MAX_SIZE, WriterOptions, ZSTD_EXTENSIONS, ZipWriter,
+    archive_method_for_extension, method_for, method_for_size, set_zstd_for_design_files,
+    zstd_for_design_files,
 };
 pub use zstd::{
     ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,

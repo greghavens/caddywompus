@@ -1,7 +1,8 @@
 //! Writing archives byte-identical to the ones Fusion saves.
 //!
 //! Every entry gets: "version made by" Unix / 4.6; "version needed" 1.0 for directories and 2.0
-//! for files, whatever their method; the archive's general-purpose flags; the save time; CRC
+//! for files, whatever their method; general-purpose flags 0; the UTC time at which the entry
+//! is written, read from the writer's [`Clock`] separately for every entry; CRC
 //! and sizes in the local header (no data descriptor); no comment; internal attributes 0; the
 //! Unix mode in the high half of the external attributes, plus the MS-DOS directory bit on
 //! directories. Names are written as their UTF-8 bytes with backslashes turned into `/`; a
@@ -13,18 +14,21 @@
 //! even when compression makes them larger: Deflate (zlib level 6 raw deflate) by default, or
 //! Zstandard (method 93) at [`ZstdOptions`] (by default level 3 with a frame checksum, no
 //! content size and no dictionary). [`archive_method_for_extension`] gives zstd for `.f3d`,
-//! `.f2d` and `.f2t` files and Deflate for every other package.
+//! `.f2d` and `.f2t` files and Deflate for every other package, while the process-wide switch
+//! [`set_zstd_for_design_files`] is on (the default); with it off every package is Deflate.
 //! The central directory follows the last member and the end record has no comment.
 
 use std::borrow::Cow;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use crate::deflate::Deflater;
 use crate::error::{Result, ZipError};
 use crate::format::{
     CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE,
     DOS_DIRECTORY_ATTRIBUTE, DosDateTime, END_OF_CENTRAL_DIRECTORY_LEN,
-    END_OF_CENTRAL_DIRECTORY_SIGNATURE, FLAG_UTF8, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE,
+    END_OF_CENTRAL_DIRECTORY_SIGNATURE, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE,
     Method, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
 };
 use crate::names::{UNICODE_PATH_OVERHEAD, unicode_path_extra};
@@ -37,15 +41,10 @@ use crate::zstd::{ZstdDeflater, ZstdOptions};
 /// it smaller. Member kind and folder play no part.
 pub const STORED_MAX_SIZE: u64 = 4;
 
-/// General-purpose flags written by default: 0. Fusion never sets the UTF-8 flag (names
-/// outside ASCII get a Unicode Path extra field instead), never writes a data descriptor and
-/// sets no deflate option bits at level 6.
-pub const DEFAULT_FLAGS: u16 = 0;
-
-/// General-purpose flag bits the writer can honour: only the UTF-8 name flag. Every other bit
-/// announces something the writer does not do (encryption, a data descriptor, deflate options,
-/// ...), so options that set one are rejected.
-pub const WRITABLE_FLAGS: u16 = FLAG_UTF8;
+/// General-purpose flags written on every entry: 0. The UTF-8 flag is never set (names
+/// outside ASCII get a Unicode Path extra field instead), there is no encryption, no data
+/// descriptor and no deflate option bit.
+pub const FLAGS: u16 = 0;
 
 /// Most entries one archive can hold: an entry count of 65,535 in the end record marks a ZIP64
 /// archive, which this crate neither writes nor reads.
@@ -71,13 +70,30 @@ pub const fn method_for_size(size: u64) -> Method {
     method_for(size, Method::Deflated)
 }
 
-/// The method of an archive Fusion writes to a file with extension `extension` (without the
-/// dot, any case): zstd for `.f3d`, `.f2d` and `.f2t`, Deflate for everything else.
+/// The process-wide switch that gives design files zstd; on unless turned off.
+static ZSTD_FOR_DESIGN_FILES: AtomicBool = AtomicBool::new(true);
+
+/// Turn the process-wide zstd switch on or off. While it is off,
+/// [`archive_method_for_extension`] gives Deflate for every extension.
+pub fn set_zstd_for_design_files(enabled: bool) {
+    ZSTD_FOR_DESIGN_FILES.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether the process-wide zstd switch is on (it is by default).
+#[must_use]
+pub fn zstd_for_design_files() -> bool {
+    ZSTD_FOR_DESIGN_FILES.load(Ordering::Relaxed)
+}
+
+/// The method of an archive written to a file with extension `extension` (without the dot,
+/// any case): zstd for `.f3d`, `.f2d` and `.f2t` while [`zstd_for_design_files`] is on,
+/// Deflate for everything else.
 #[must_use]
 pub fn archive_method_for_extension(extension: &str) -> Method {
-    if ZSTD_EXTENSIONS
-        .iter()
-        .any(|e| e.eq_ignore_ascii_case(extension))
+    if zstd_for_design_files()
+        && ZSTD_EXTENSIONS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(extension))
     {
         Method::Zstd
     } else {
@@ -85,14 +101,49 @@ pub fn archive_method_for_extension(extension: &str) -> Method {
     }
 }
 
+/// Where the writer takes each entry's timestamp from. It is read once per entry, at the moment
+/// the entry is written.
+#[derive(Clone, Copy, Debug)]
+pub enum Clock {
+    /// The system clock, in UTC.
+    System,
+    /// The same timestamp on every entry (to reproduce an archive written earlier).
+    Fixed(DosDateTime),
+    /// A function returning the current UTC time, called once per entry.
+    Custom(fn() -> SystemTime),
+}
+
+/// Two custom clocks are equal when they are the same function.
+impl PartialEq for Clock {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::System, Self::System) => true,
+            (Self::Fixed(a), Self::Fixed(b)) => a == b,
+            (Self::Custom(a), Self::Custom(b)) => std::ptr::fn_addr_eq(*a, *b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Clock {}
+
+impl Clock {
+    /// The timestamp of an entry written now.
+    #[must_use]
+    pub fn now(self) -> DosDateTime {
+        match self {
+            Self::System => DosDateTime::from_system_time(SystemTime::now()),
+            Self::Fixed(t) => t,
+            Self::Custom(f) => DosDateTime::from_system_time(f()),
+        }
+    }
+}
+
 /// Settings shared by every entry of one archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriterOptions {
-    /// Save time, written on every entry.
-    pub modified: DosDateTime,
-    /// General-purpose flags, written on every entry. Only bits in [`WRITABLE_FLAGS`] are
-    /// accepted.
-    pub flags: u16,
+    /// Where each entry's timestamp comes from.
+    pub clock: Clock,
     /// Unix mode of directory entries, including the file-type bits (for example `0o040775`).
     pub directory_mode: u32,
     /// Unix mode of file entries, including the file-type bits (for example `0o100664`).
@@ -100,11 +151,10 @@ pub struct WriterOptions {
 }
 
 impl Default for WriterOptions {
-    /// The 1980 epoch, [`DEFAULT_FLAGS`], [`DEFAULT_DIRECTORY_MODE`] and [`DEFAULT_FILE_MODE`].
+    /// The system clock, [`DEFAULT_DIRECTORY_MODE`] and [`DEFAULT_FILE_MODE`].
     fn default() -> Self {
         Self {
-            modified: DosDateTime::default(),
-            flags: DEFAULT_FLAGS,
+            clock: Clock::System,
             directory_mode: DEFAULT_DIRECTORY_MODE,
             file_mode: DEFAULT_FILE_MODE,
         }
@@ -215,8 +265,7 @@ impl<W: Write> ZipWriter<W> {
     /// # Errors
     ///
     /// [`ZipError::InvalidName`], [`ZipError::TooLarge`] (sizes, offsets, or more than
-    /// [`MAX_ENTRIES`] entries), [`ZipError::Unsupported`] for flags outside
-    /// [`WRITABLE_FLAGS`], or [`ZipError::Io`].
+    /// [`MAX_ENTRIES`] entries), or [`ZipError::Io`].
     pub fn add_directory(&mut self, name: &str) -> Result<()> {
         self.check_room()?;
         let name = entry_name(name, true)?;
@@ -314,14 +363,8 @@ impl<W: Write> ZipWriter<W> {
         self.write_entry(name, &header, raw)
     }
 
-    /// Check, before anything is compressed or written, that the options are writable and
-    /// that one more entry fits.
+    /// Check, before anything is compressed or written, that one more entry fits.
     fn check_room(&self) -> Result<()> {
-        if self.options.flags & !WRITABLE_FLAGS != 0 {
-            return Err(ZipError::Unsupported(
-                "general-purpose flags other than the UTF-8 flag",
-            ));
-        }
         if usize::from(self.entries) >= MAX_ENTRIES {
             return Err(ZipError::TooLarge(
                 "more than 65,534 entries (65,535 marks ZIP64)",
@@ -333,15 +376,15 @@ impl<W: Write> ZipWriter<W> {
     fn write_entry(&mut self, name: &str, h: &Header, data: &[u8]) -> Result<()> {
         let local_offset = to_u32(self.offset, "local header offset")?;
         let name_len = name.len() as u16;
-        let opts = &self.options;
+        let modified = self.options.clock.now();
 
         let mut local = [0u8; LOCAL_HEADER_LEN];
         put32(&mut local, 0, LOCAL_HEADER_SIGNATURE);
         put16(&mut local, 4, h.version_needed);
-        put16(&mut local, 6, opts.flags);
+        put16(&mut local, 6, FLAGS);
         put16(&mut local, 8, h.method.code());
-        put16(&mut local, 10, opts.modified.time);
-        put16(&mut local, 12, opts.modified.date);
+        put16(&mut local, 10, modified.time);
+        put16(&mut local, 12, modified.date);
         put32(&mut local, 14, h.crc32);
         put32(&mut local, 18, h.compressed_size);
         put32(&mut local, 22, h.size);
