@@ -93,8 +93,9 @@ fn format_is_decided_by_extension_only() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 3/4: 3MF build items, components, and the micron quirk
-// (register 83). Item 3 (build-item order and composition) is still open;
-// item 4 (the micron quirk) is an active regression since 2026-12-21.
+// (register 83). Both settled 2026-12-21 and active regressions: item 3
+// (build-item order, per-item results, transform composition) and item 4
+// (the micron quirk, 100x-too-large import).
 // ---------------------------------------------------------------------------
 
 /// Builds a minimal 3MF package zip (one stored entry), as in tmf.rs tests.
@@ -358,11 +359,14 @@ fn polygon_mesh_normals_are_per_node() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — active
-// regression since 2026-12-22: group ids are 1-based with 0 reserved for "no
-// group"; the per-triangle record area is zero-initialized and the builder
-// writes the group slot only when the input carries group info, so ungrouped
-// triangles read 0. Getters pass values through verbatim at every layer.
+// UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
+// 2026-12-22 from mmsdk. Face-group ids are 1-based with 0 for "no group"
+// (native workers assign from 1; the ML-segmentation clear path writes 0).
+// The per-triangle record area is zero-initialized when chunks are created,
+// so ungrouped triangles read 0. Internal group-id validity scans accept only
+// 1 <= id <= 0x7ffffffe (signed `0 < v && v != 0x7fffffff`); the per-triangle
+// getter passes values through verbatim, and the setter stores whatever it
+// is given (0, negative values included).
 // ---------------------------------------------------------------------------
 
 #[test]
