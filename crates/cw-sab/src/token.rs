@@ -51,6 +51,12 @@ pub mod tag {
     pub const PARAM_POSITION: u8 = 0x16;
     /// Signed integer, always 8 bytes.
     pub const INT64: u8 = 0x17;
+
+    /// Whether `t` ends a record where the kernel reads the tokens after a record's fields:
+    /// the end-of-record tag, and every byte that is no token tag (0x00, and 0x18 and above).
+    pub const fn ends_record(t: u8) -> bool {
+        t == END_RECORD || t == 0 || t > INT64
+    }
 }
 
 /// The bound on the lengths of the stream-width forms (their lengths are signed 32-bit values,
