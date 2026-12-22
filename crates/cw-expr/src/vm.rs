@@ -347,3 +347,28 @@ pub(crate) fn run<V: VariableValues + ?Sized>(
     }
     Ok(stack[0])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RANDOM_STATE, next_random};
+
+    #[test]
+    fn random_follows_the_c_runtime_sequence_from_a_fixed_seed() {
+        // Seeded with 1 (the C runtime's default seed), the generator's first whole numbers
+        // are 41, 18467, 6334, 26500, 19169; `random()` divides each by 32767.
+        std::thread::spawn(|| {
+            RANDOM_STATE.with(|c| c.set(Some(1)));
+            let draws: Vec<f64> = (0..5).map(|_| next_random()).collect();
+            let want: Vec<f64> = [41u32, 18467, 6334, 26500, 19169]
+                .iter()
+                .map(|&n| f64::from(n) / 32767.0)
+                .collect();
+            assert_eq!(draws, want);
+            // From seed 0 the first state is the increment itself, whose bits 16 to 30 are 38.
+            RANDOM_STATE.with(|c| c.set(Some(0)));
+            assert_eq!(next_random(), 38.0 / 32767.0);
+        })
+        .join()
+        .unwrap();
+    }
+}
