@@ -1,7 +1,7 @@
 # Unconfirmed behavior in cw-brep
 
-Each item below is the choice the crate makes where the decompiled `FusionXLayer10` /
-`XLayer10` bodies leave a behaviour open. Each has a test in `tests/uncertain.rs` marked
+Each item below is the choice the crate makes where the reference implementation leaves a
+behaviour open. Each has a test in `tests/uncertain.rs` marked
 `#[ignore = "needs differential confirmation"]` that states what to compare against Fusion.
 Section references are to the B-Rep construction feature map (§ numbers).
 
@@ -62,7 +62,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
     of a sphere/cylinder by an offset plane. Isolated in `manager::plane_intersection`; test
     `plane_intersection_disk_sizing`.
 11. **Silhouette kernel tolerance and order.** The "at right angles" tolerance and the curve
-    order live inside the kernel silhouette and edge-making routines (`ASMINTR232`); the API
+    order live inside the kernel silhouette and edge-making routines; the API
     layer's checks and the two-stage zero-direction behaviour are settled (§8, §17 #30).
     Compare: silhouette curve sets and order on curved faces. Isolated in
     `kernel::silhouette_curves`; test `silhouette_tolerance_and_order`.
@@ -75,7 +75,7 @@ Section references are to the B-Rep construction feature map (§ numbers).
      tests that pin it. The number is left unused. -->
 14. **Outline tolerance clamping.** `createProjectedBodyOutline` passes `tolerance` unchanged
     (settled, §8 round 3); the negative-means-default rule (1/1000 of the bbox diagonal) and the
-    1e-6 threshold live in the kernel call (`SMI_APPROX_OUTLINE::set_tolerance`). The recorded
+    1e-6 threshold live in the kernel's outline-approximation call. The recorded
     probes cannot distinguish internal clamping on a straight outline (§16.1a). Compare: a
     curved silhouette at tolerances across the threshold. Isolated in
     `manager::create_projected_body_outline`; test `outline_tolerance_passthrough`.
