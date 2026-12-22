@@ -1185,8 +1185,8 @@ mod tests {
         let body = TemporaryBRepManager::get()
             .create_box(&obb)
             .expect("zero height returns a body");
-        // Only "zero volume" is recorded (§8 table); the sheet topology is pinned in
-        // UNCERTAIN.md. The extent keeps the positive X and Y extent of the box.
+        // The double-sided bottom sheet: one face, four edges, four vertices.
+        // The extent keeps the positive X and Y extent of the box.
         assert_eq!(body.faces().len(), 1);
         assert_eq!(body.edges().len(), 4);
         assert_eq!(body.vertices().len(), 4);
@@ -1237,7 +1237,7 @@ mod tests {
                 .any(|p| matches!(p, TopologyError::FaceWithoutLoops { .. })),
             "the loopless face is flagged: {problems:?}"
         );
-        // The extent is the exact box: centre ± radius (not recorded; the kernel's
+        // The extent is the exact box: centre ± radius (the kernel's
         // getEntityBox is exact per §8).
         assert_eq!(body.bounding_box().min, Point3::new(-2.0, -2.0, -2.0));
         assert_eq!(body.bounding_box().max, Point3::new(2.0, 2.0, 2.0));
@@ -1477,8 +1477,7 @@ mod tests {
     fn create_cylinder_or_cone_pointed_cone_has_an_apex_pole() {
         // §16.1a: reversing the radius pair to (1, 0) produces a pointed cone (of
         // volume π — not assertable, the crate has no volume computation). The apex
-        // follows the recorded degenerate-edge example (the apex "edge" of a cone);
-        // its placement is registered in UNCERTAIN.md.
+        // is a degenerate edge at pointTwo whose start and end vertex are the apex.
         let body = TemporaryBRepManager::get()
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 0.0)
             .expect("the pointed cone builds");
@@ -2130,9 +2129,7 @@ mod tests {
     fn plane_intersection_sections_a_sphere() {
         // A non-planar face keeps the geometry library's section curve: the
         // sphere sectioned at z = 0.5 gives one closed circular edge (the
-        // crate's extent rule samples vertices only, so a closed curve's
-        // extent is its vertex — the pinned sampling rule, not a section
-        // property).
+        // extent is exact: the circle of radius √0.75 at z = 0.5).
         let sphere = TemporaryBRepManager::get()
             .create_sphere(Point3::ORIGIN, 1.0)
             .expect("the sphere builds");
@@ -2145,6 +2142,10 @@ mod tests {
         let edge = section.edge(section.edges()[0]).expect("the edge resolves");
         assert!(matches!(edge.curve, Curve3D::Circle(_)));
         assert!(edge.is_closed());
+        let r = 0.75f64.sqrt();
+        let bb = section.bounding_box();
+        assert!(bb.min.distance_to(Point3::new(-r, -r, 0.5)) < 1e-9);
+        assert!(bb.max.distance_to(Point3::new(r, r, 0.5)) < 1e-9);
     }
 
     fn circle_wire(radius: f64, center: Point3) -> BRepBody {
@@ -2947,9 +2948,9 @@ mod tests {
     #[test]
     fn outline_box_projected_onto_xy() {
         // The recorded case (§16.1a scratch run): the 2×4×6 box projected onto
-        // XY gives one face at every tolerance probed — the tolerance passes
-        // through unchanged (UNCERTAIN.md item 14) and a straight outline
-        // cannot distinguish internal clamping.
+        // XY gives one face at every tolerance probed: each is below the floor
+        // (7.48e-5 for this box) or not positive, so each selects the default, and a
+        // straight outline needs no approximation anyway.
         let mgr = TemporaryBRepManager::get();
         let obb = OrientedBoundingBox3D::create(
             Point3::new(1.0, 2.0, 3.0),
@@ -3407,7 +3408,7 @@ mod tests {
         assert_eq!(out.overlapping_edges_one.len(), 4);
     }
 
-    /// The M1 engine refuses the operand classes it cannot represent — the
+    /// The planar engine refuses the operand classes it cannot represent — the
     /// same classes `booleanOperation` refuses, through the shared operand
     /// extraction: a non-planar operand face (here the ruled sheet's bilinear
     /// NURBS face) is a code-2 internal error.
