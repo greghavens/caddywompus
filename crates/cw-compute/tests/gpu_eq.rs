@@ -4,8 +4,8 @@
 //! every property prints one skip notice and passes trivially; the CPU-vs-`cw-math` checks in
 //! `cpu_semantics.rs` always run regardless.
 //!
-//! GPU arithmetic may contract multiply-add into an FMA, so results are compared with a small
-//! relative tolerance rather than bit equality. The singular-index lists are exact.
+//! Every kernel keeps its products from fusing into multiply-adds, so results are compared bit
+//! for bit, as are the singular-index lists.
 //!
 //! Every available GPU backend is selected once and its client reused across all cases (the
 //! [`Compute`] facade re-selects per call, which would measure device opening, not kernels);
@@ -87,14 +87,15 @@ fn each_gpu(mut f: impl FnMut(&Selected, &Client)) {
     }
 }
 
-/// Relative-tolerance cell comparison (GPU compilers may fuse multiply-add).
-fn near(x: f64, y: f64) -> bool {
-    let scale = x.abs().max(y.abs()).max(1.0);
-    (x - y).abs() <= 1e-9 * scale
+/// Bit-exact cell comparison: the GPU kernels keep products from fusing into multiply-adds, so
+/// every cell must carry the CPU reference's bits (any two NaNs count as equal, since NaN
+/// payloads are not part of the contract).
+fn same_bits(x: f64, y: f64) -> bool {
+    x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
 }
 
-fn cells_near(a: &[f64], b: &[f64]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| near(*x, *y))
+fn cells_same(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_bits(*x, *y))
 }
 
 proptest! {
@@ -111,7 +112,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len()];
             cpu::transform_points(&m, &src, &mut expect);
             gpu::transform_points(client, &m, &src, &mut got).expect("gpu transform_points");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -127,7 +128,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len()];
             cpu::transform_points_multi(&mats, &src, &mut expect);
             gpu::transform_points_multi(client, &mats, &src, &mut got).expect("gpu multi");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -145,7 +146,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len()];
             cpu::transform_vectors(&m, &src, &mut expect);
             gpu::transform_vectors(client, &m, &src, &mut got).expect("gpu transform_vectors");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -161,7 +162,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len()];
             cpu::transform_vectors_multi(&mats, &src, &mut expect);
             gpu::transform_vectors_multi(client, &mats, &src, &mut got).expect("gpu multi vec");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -177,7 +178,7 @@ proptest! {
             let mut got = vec![0.0f64; a.len() / 3];
             cpu::dot(&a, &b, &mut expect);
             gpu::dot(client, &a, &b, &mut got).expect("gpu dot");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -193,7 +194,7 @@ proptest! {
             let mut got = vec![0.0f64; a.len()];
             cpu::cross(&a, &b, &mut expect);
             gpu::cross(client, &a, &b, &mut got).expect("gpu cross");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -209,7 +210,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len()];
             cpu::normalize(&src, &mut expect);
             gpu::normalize(client, &src, &mut got).expect("gpu normalize");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -225,7 +226,7 @@ proptest! {
             let mut got = vec![0.0f64; src.len() / 3];
             cpu::lengths(&src, &mut expect);
             gpu::lengths(client, &src, &mut got).expect("gpu lengths");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -241,7 +242,7 @@ proptest! {
             let mut got = vec![0.0f64; 9];
             cpu::matmul3(&a, &b, &mut expect);
             gpu::matmul3(client, &a, &b, &mut got).expect("gpu matmul3");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -257,7 +258,7 @@ proptest! {
             let mut got = vec![0.0f64; 16];
             cpu::matmul4(&a, &b, &mut expect);
             gpu::matmul4(client, &a, &b, &mut got).expect("gpu matmul4");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -292,7 +293,7 @@ proptest! {
             let mut got = vec![0.0f64; M * N];
             cpu::gemm(&a, &b, &mut expect, M, N, K);
             gpu::gemm(client, &a, &b, &mut got, M, N, K).expect("gpu gemm");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -308,7 +309,7 @@ proptest! {
             let mut got = vec![0.0f64; mats.len() / 9];
             cpu::determinant3(&mats, &mut expect);
             gpu::determinant3(client, &mats, &mut got).expect("gpu det3");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -324,7 +325,7 @@ proptest! {
             let mut got = vec![0.0f64; mats.len() / 16];
             cpu::determinant4(&mats, &mut expect);
             gpu::determinant4(client, &mats, &mut got).expect("gpu det4");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -345,7 +346,7 @@ proptest! {
                 if expect_singular.contains(&i) {
                     mismatch |= !got[9 * i..9 * i + 9].iter().all(|x| x.is_nan());
                 } else {
-                    mismatch |= !cells_near(&got[9 * i..9 * i + 9], &expect[9 * i..9 * i + 9]);
+                    mismatch |= !cells_same(&got[9 * i..9 * i + 9], &expect[9 * i..9 * i + 9]);
                 }
             }
             if mismatch {
@@ -369,7 +370,7 @@ proptest! {
                 if expect_singular.contains(&i) {
                     mismatch |= !got[16 * i..16 * i + 16].iter().all(|x| x.is_nan());
                 } else {
-                    mismatch |= !cells_near(&got[16 * i..16 * i + 16], &expect[16 * i..16 * i + 16]);
+                    mismatch |= !cells_same(&got[16 * i..16 * i + 16], &expect[16 * i..16 * i + 16]);
                 }
             }
             if mismatch {
@@ -388,21 +389,21 @@ proptest! {
             let mut got = vec![0.0f64; a.len() / 3];
             cpu::pair_distances(&a, &b, &mut expect);
             gpu::pair_distances(client, &a, &b, &mut got).expect("gpu pair_distances");
-            if !cells_near(&got, &expect) {
+            if !cells_same(&got, &expect) {
                 bad.get_or_insert(selected.backend);
             }
         });
         prop_assert!(bad.is_none(), "parity mismatch on {bad:?}");
     }
 
-    /// GPU `min_distance` matches the CPU reference (index exact, distance within tolerance).
+    /// GPU `min_distance` matches the CPU reference (same index, same distance bits).
     #[test]
     fn gpu_min_distance(a in cells(3 * 6), b in cells(3 * 6)) {
         let mut bad: Option<Backend> = None;
         each_gpu(|selected, client| {
             let expect = cpu::min_distance(&a, &b).expect("cpu min_distance");
             let got = gpu::min_distance(client, &a, &b).expect("gpu min_distance");
-            if got.index != expect.index || !near(got.distance, expect.distance) {
+            if got.index != expect.index || !same_bits(got.distance, expect.distance) {
                 bad.get_or_insert(selected.backend);
             }
         });
@@ -462,7 +463,7 @@ fn facade_gpu_matches_cpu_reference() {
         cpu::transform_points(&m, &src, &mut expect);
         Compute::transform_points(target, &m, &src, &mut got).expect("facade gpu transform_points");
         assert!(
-            cells_near(&got, &expect),
+            cells_same(&got, &expect),
             "{target:?} transform_points mismatch"
         );
 
@@ -470,6 +471,6 @@ fn facade_gpu_matches_cpu_reference() {
         Compute::dot(target, &src, &src, &mut d).expect("facade gpu dot");
         let mut expect_dot = vec![0.0f64; 3];
         cpu::dot(&src, &src, &mut expect_dot);
-        assert!(cells_near(&d, &expect_dot), "{target:?} dot mismatch");
+        assert!(cells_same(&d, &expect_dot), "{target:?} dot mismatch");
     }
 }
