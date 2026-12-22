@@ -60,11 +60,15 @@ impl SketchPlane {
     pub fn from_normal(origin: [f64; 3], normal: [f64; 3]) -> Option<Self> {
         let n = Vector3::new(normal[0], normal[1], normal[2]);
         let len = n.length();
-        if !(len > 1e-12) {
+        if !exceeds(len, 1e-12) {
             return None;
         }
         let n = n * (1.0 / len);
-        let seed = if n.x.abs() < 0.9 { Vector3::X } else { Vector3::Y };
+        let seed = if n.x.abs() < 0.9 {
+            Vector3::X
+        } else {
+            Vector3::Y
+        };
         let x = seed - n * seed.dot(n);
         let x = x * (1.0 / x.length());
         let y = n.cross(x);
@@ -265,6 +269,9 @@ pub enum FeatureGeometry {
 #[derive(Clone, Debug)]
 struct Tool {
     body: BRepBody,
+    /// The same tool reaching a little past its ends, for faces the kernel cannot
+    /// resolve where they coincide with a target's.
+    padded: Option<BRepBody>,
     operation: BodyOperation,
 }
 
@@ -298,11 +305,13 @@ pub(crate) fn build_bodies<'a>(
                 let Some(profile) = geometry.profiles().into_iter().nth(*profile) else {
                     continue;
                 };
-                let Some(body) = extrude_body(&geometry.plane, &profile, distance) else {
+                let Some(body) = extrude_body(&geometry.plane, &profile, distance, 0.0) else {
                     continue;
                 };
+                let pad = distance.abs() * 1e-4 + 1e-5;
                 let tool = Tool {
                     body,
+                    padded: extrude_body(&geometry.plane, &profile, distance, pad),
                     operation: *operation,
                 };
                 apply_tool(&mut bodies, &tool);
@@ -320,6 +329,7 @@ pub(crate) fn build_bodies<'a>(
                 };
                 let tool = Tool {
                     body,
+                    padded: None,
                     operation: BodyOperation::Cut,
                 };
                 apply_tool(&mut bodies, &tool);
@@ -337,7 +347,7 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let count = count.round();
-                if !(count >= 2.0) || count > 10_000.0 {
+                if !exceeds(count, 1.5) || count > 10_000.0 {
                     continue;
                 }
                 let count = count as usize;
@@ -350,7 +360,7 @@ pub(crate) fn build_bodies<'a>(
                     angle / (count - 1) as f64
                 };
                 let axis_v = vec3(*axis);
-                if !(axis_v.length() > 1e-12) {
+                if !exceeds(axis_v.length(), 1e-12) {
                     continue;
                 }
                 let sources: Vec<Tool> = inputs
@@ -361,15 +371,19 @@ pub(crate) fn build_bodies<'a>(
                 for k in 1..count {
                     let matrix = Matrix4::rotation(step * k as f64, axis_v, point3(*origin));
                     for source in &sources {
-                        let mut body = source.body.clone();
-                        if TemporaryBRepManager::get()
-                            .transform(Some(&mut body), Some(matrix))
-                            .is_err()
-                        {
+                        let turn = |b: &BRepBody| {
+                            let mut b = b.clone();
+                            TemporaryBRepManager::get()
+                                .transform(Some(&mut b), Some(matrix))
+                                .ok()
+                                .map(|_| b)
+                        };
+                        let Some(body) = turn(&source.body) else {
                             continue;
-                        }
+                        };
                         let tool = Tool {
                             body,
+                            padded: source.padded.as_ref().and_then(turn),
                             operation: source.operation,
                         };
                         apply_tool(&mut bodies, &tool);
@@ -419,11 +433,27 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
             continue;
         }
         touched = true;
+        // A cut or intersect reaches a little past its ends first: faces that coincide
+        // with the target's are what the kernel resolves least well, and the cut reads
+        // the same.
+        let order: Vec<&BRepBody> = match (&tool.padded, tool.operation) {
+            (Some(p), BodyOperation::Cut | BodyOperation::Intersect) => vec![p, &tool.body],
+            (Some(p), _) => vec![&tool.body, p],
+            (None, _) => vec![&tool.body],
+        };
         let mut target = bodies[k].clone();
-        if manager
-            .boolean_operation(Some(&mut target), Some(&tool.body), kind.to_raw())
-            .is_ok()
-        {
+        let mut done = false;
+        for candidate in order {
+            target = bodies[k].clone();
+            if manager
+                .boolean_operation(Some(&mut target), Some(candidate), kind.to_raw())
+                .is_ok()
+            {
+                done = true;
+                break;
+            }
+        }
+        if done {
             if target.faces().is_empty() {
                 bodies.remove(k);
                 continue;
@@ -473,16 +503,21 @@ fn boxes_meet(a: &BRepBody, b: &BRepBody) -> bool {
         && b.min.z <= a.max.z + TOL
 }
 
-/// The solid an extrude of a profile sweeps: the outer loop's prism or cylinder less the
-/// void loops'.
-fn extrude_body(plane: &SketchPlane, profile: &SketchProfile, distance: f64) -> Option<BRepBody> {
-    if !(distance.abs() > 1e-9) {
+/// The solid an extrude of a profile sweeps, reaching `pad` past both ends: the outer
+/// loop's prism or cylinder less the void loops'.
+fn extrude_body(
+    plane: &SketchPlane,
+    profile: &SketchProfile,
+    distance: f64,
+    pad: f64,
+) -> Option<BRepBody> {
+    if !exceeds(distance.abs(), 1e-9) {
         return None;
     }
     let (start, end) = if distance > 0.0 {
-        (0.0, distance)
+        (-pad, distance + pad)
     } else {
-        (distance, 0.0)
+        (distance - pad, pad)
     };
     let mut body = loop_solid(plane, &profile.outer, start, end)?;
     for void in &profile.voids {
@@ -558,7 +593,9 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
         .map(|p| def.create_vertex_definition(point3v(*p)))
         .collect();
     let line = |a: Vector3, b: Vector3| -> Option<Curve3D> {
-        Line3D::create(point3v(a), point3v(b)).ok().map(Curve3D::Line)
+        Line3D::create(point3v(a), point3v(b))
+            .ok()
+            .map(Curve3D::Line)
     };
     let mut eb = Vec::with_capacity(count);
     let mut et = Vec::with_capacity(count);
@@ -583,10 +620,14 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
     }
     let shell = def.lump_definitions().add().shell_definitions().add();
     let plane = |origin: Vector3, normal: Vector3| -> Option<Surface> {
-        Plane::create(point3v(origin), normal).ok().map(Surface::Plane)
+        Plane::create(point3v(origin), normal)
+            .ok()
+            .map(Surface::Plane)
     };
     // The bottom cap faces −n: its loop runs the bottom edges backwards.
-    let face = shell.face_definitions().add(plane(bottom[0], n * -1.0)?, false);
+    let face = shell
+        .face_definitions()
+        .add(plane(bottom[0], n * -1.0)?, false);
     let lp = face.loop_definitions().add();
     for i in (0..count).rev() {
         lp.b_rep_co_edge_definitions().add(eb[i].clone(), true);
@@ -603,7 +644,7 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
         let d = bottom[j] - bottom[i];
         let out = d.cross(n);
         let len = out.length();
-        if !(len > 1e-12) {
+        if !exceeds(len, 1e-12) {
             return None;
         }
         let face = shell
@@ -623,7 +664,7 @@ fn prism(polygon: &[Vector3], n: Vector3, start: f64, end: f64) -> Option<BRepBo
 fn hole_body(point: [f64; 3], direction: [f64; 3], diameter: f64, depth: f64) -> Option<BRepBody> {
     let d = vec3(direction);
     let len = d.length();
-    if !(len > 1e-12) || !(diameter > 1e-9) || !(depth > 1e-9) {
+    if !exceeds(len, 1e-12) || !exceeds(diameter, 1e-9) || !exceeds(depth, 1e-9) {
         return None;
     }
     let d = d * (1.0 / len);
@@ -643,7 +684,9 @@ fn hole_body(point: [f64; 3], direction: [f64; 3], diameter: f64, depth: f64) ->
 /// A copy of a body (the kernel's own copy, so the result is temporary).
 #[must_use]
 pub fn copy_body(body: &BRepBody) -> Option<BRepBody> {
-    TemporaryBRepManager::get().copy(BRepEntity::Body(body)).ok()
+    TemporaryBRepManager::get()
+        .copy(BRepEntity::Body(body))
+        .ok()
 }
 
 fn vec3(v: [f64; 3]) -> Vector3 {
@@ -656,4 +699,9 @@ fn point3(v: [f64; 3]) -> Point3 {
 
 fn point3v(v: Vector3) -> Point3 {
     Point3::new(v.x, v.y, v.z)
+}
+
+/// Whether `value` is above `limit` (false for NaN).
+pub(crate) fn exceeds(value: f64, limit: f64) -> bool {
+    value > limit
 }
