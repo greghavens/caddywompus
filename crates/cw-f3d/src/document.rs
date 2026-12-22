@@ -1051,8 +1051,8 @@ impl<'a> F3dDocument<'a> {
     }
 
     /// Parse every typed part (the JSON of the properties and component references
-    /// included), every segment the sub-asset manifests list, every body part and every
-    /// preview, reporting the first error. Useful to load a document completely up front.
+    /// included), every segment the sub-asset manifests list and every body part, and read
+    /// every preview (kept as bytes, never decoded), reporting the first error. Useful to load a document completely up front.
     ///
     /// # Errors
     ///
@@ -1076,9 +1076,9 @@ impl<'a> F3dDocument<'a> {
                     s.body(&b)?;
                 }
             }
-            if let Some(png) = s.preview()? {
-                Png::parse(png)?;
-            }
+            // Previews are opaque: the product hands their bytes to the system image library
+            // and never rejects a document for them, so only reading the member can fail.
+            s.preview()?;
         }
         Ok(())
     }
