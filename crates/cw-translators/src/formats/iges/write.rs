@@ -235,7 +235,7 @@ impl W<'_> {
         ];
         p.extend(reals(n.knots()));
         match n.weights() {
-            Some(w) => p.extend(reals(w)),
+            Some(w) => p.extend(reals(&w)),
             None => p.extend(reals(&vec![1.0; cps.len()])),
         }
         for c in cps {
@@ -320,7 +320,7 @@ impl W<'_> {
                 let t = trim_curve(other, p0, p1, closed).ok()?;
                 let mut n = t.as_nurbs_curve().ok()?;
                 if reversed {
-                    n.reverse().ok()?;
+                    n.reverse();
                 }
                 self.nurbs_curve(&n)
             }
@@ -732,7 +732,7 @@ impl W<'_> {
                 let t = trim_curve(&e.curve, a, b, e.start == e.end).ok()?;
                 let mut nc = t.as_nurbs_curve().ok()?;
                 if !c.forward {
-                    nc.reverse().ok()?;
+                    nc.reverse();
                 }
                 let (pts, w) = construct::parts(&nc);
                 let uv: Vec<Point3> = pts.iter().map(|p| pp.uv(*p)).collect();
