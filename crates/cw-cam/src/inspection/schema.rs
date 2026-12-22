@@ -106,7 +106,7 @@ impl Schema {
 
     #[allow(clippy::too_many_lines)]
     fn check(&self, schema: &Value, v: &Value, path: &str, out: &mut Vec<SchemaError>, depth: u32) {
-        let mut fail = |kw: &str, out: &mut Vec<SchemaError>| {
+        let fail = |kw: &str, out: &mut Vec<SchemaError>| {
             out.push(SchemaError {
                 instance_path: path.to_string(),
                 keyword: kw.to_string(),

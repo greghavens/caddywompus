@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::error::{CamError, CamResult};
-use crate::extended_enums::{AdditiveFEAAnalysisType, AdditiveFEACard};
+use crate::extended_enums::{AdditiveFEAAnalysisType, AdditiveFEACard, AdditiveFEAMaterial};
 
 /// Keyword of each card type, indexed by the enum value. The warp-input card has no entry:
 /// only [`DeckBuilder::create_warp_input_card`] makes it.
@@ -246,18 +246,69 @@ impl Convection {
     }
 }
 
-#[derive(Debug)]
 struct BuilderData {
     cards: Vec<DeckCard>,
     analysis_type: i32,
     mechanical_relaxation: Option<(i32, f64)>,
+    materials: Option<Rc<dyn MaterialData>>,
 }
 
 /// An Additive FEA deck builder (`AdditiveFEADeckBuilder`). A plain in-memory object; clones
 /// name the same builder.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DeckBuilder {
     data: Rc<RefCell<BuilderData>>,
+}
+
+/// The lower-case file identifier of each material preset, in enum order.
+const MATERIAL_IDS: [&str; 10] = [
+    "alloysteel4340",
+    "alsi10mg",
+    "cocr",
+    "inc625",
+    "inc718",
+    "inc718plus",
+    "sae304",
+    "stainlesssteel174ph",
+    "steel316",
+    "ti64",
+];
+
+/// The file identifier of a material preset (`alsi10mg`, `steel316`, ...).
+#[must_use]
+pub fn material_file_id(material: AdditiveFEAMaterial) -> &'static str {
+    MATERIAL_IDS[usize::try_from(material.value()).unwrap_or(0)]
+}
+
+/// Source of the solver property text of each material preset: the thermal and mechanical
+/// property tables (conductivity, density, specific heat, elasticity, expansion, plasticity
+/// and so on) in solver keyword form. A text starts with a `#` comment line and ends with a
+/// final `#` line that has no trailing LF. The data is supplied locally; the crate ships none.
+pub trait MaterialData {
+    /// The property text of a preset, `None` when this source has none for it.
+    fn property_text(&self, material: AdditiveFEAMaterial) -> Option<String>;
+}
+
+/// Material data read from a directory holding one `<file id>.txt` per preset.
+#[derive(Clone, Debug)]
+pub struct MaterialDirectory(pub std::path::PathBuf);
+
+impl MaterialData for MaterialDirectory {
+    fn property_text(&self, material: AdditiveFEAMaterial) -> Option<String> {
+        std::fs::read_to_string(self.0.join(format!("{}.txt", material_file_id(material)))).ok()
+    }
+}
+
+impl std::fmt::Debug for DeckBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let d = self.data.borrow();
+        f.debug_struct("DeckBuilder")
+            .field("cards", &d.cards)
+            .field("analysis_type", &d.analysis_type)
+            .field("mechanical_relaxation", &d.mechanical_relaxation)
+            .field("materials", &d.materials.is_some())
+            .finish()
+    }
 }
 
 impl Default for DeckBuilder {
@@ -276,6 +327,7 @@ impl DeckBuilder {
                 cards: Vec::new(),
                 analysis_type: AdditiveFEAAnalysisType::Thermal.value(),
                 mechanical_relaxation: None,
+                materials: None,
             })),
         }
     }
@@ -620,6 +672,41 @@ impl DeckBuilder {
         )
     }
 
+    /// Sets the source of the material property texts used by
+    /// [`DeckBuilder::create_material_card`].
+    pub fn set_material_data(&self, data: Rc<dyn MaterialData>) {
+        self.data.borrow_mut().materials = Some(data);
+    }
+
+    /// `*MATE`: a material preset. The value is `*MATI`, LF, the material id, LF, the preset's
+    /// property text; for material id 1 it continues with LF, `*MNAM`, LF, `0`, LF and the
+    /// quoted file identifier of the preset (no LF after the closing quote).
+    ///
+    /// # Errors
+    /// Code 1 for a material value outside the presets or a preset the material data source
+    /// does not provide.
+    pub fn create_material_card(&self, material: i32, material_id: i32) -> CamResult<DeckCard> {
+        let preset = AdditiveFEAMaterial::from_value(material)
+            .ok_or_else(|| CamError::unexpected(format!("material {material} is not a preset")))?;
+        let text = self
+            .data
+            .borrow()
+            .materials
+            .as_ref()
+            .and_then(|m| m.property_text(preset))
+            .ok_or_else(|| {
+                CamError::unexpected(format!(
+                    "no property data for material '{}'",
+                    material_file_id(preset)
+                ))
+            })?;
+        let mut value = format!("*MATI\n{material_id}\n{text}");
+        if material_id == 1 {
+            value.push_str(&format!("\n*MNAM\n0\n\"{}\"", material_file_id(preset)));
+        }
+        Ok(DeckCard::new("*MATE", value))
+    }
+
     /// `*INPU` for a warp run: the study file stem of a thermal (`pan_thermal`) or mechanical
     /// (`pan_mechanical`) analysis.
     ///
@@ -823,7 +910,7 @@ mod tests {
         let c = b.create_mechanical_relaxation_card(0, 5, 0.5);
         assert_eq!(c.string_value(), "0, 5, 0.500000");
         assert_eq!(b.mechanical_relaxation(), None);
-        b.create_mechanical_relaxation_card(1, 7, 0.25);
+        let _ = b.create_mechanical_relaxation_card(1, 7, 0.25);
         assert_eq!(b.mechanical_relaxation(), Some((7, 0.25)));
     }
 
@@ -843,6 +930,64 @@ mod tests {
             b.create_warp_input_card(24).unwrap_err().code,
             ErrorCode::BadApiCall
         );
+    }
+
+    struct Fixed;
+    impl MaterialData for Fixed {
+        fn property_text(&self, material: AdditiveFEAMaterial) -> Option<String> {
+            (material != AdditiveFEAMaterial::Ti6Al4V).then(|| "# props\n*DENSITY\n1.0\n#".into())
+        }
+    }
+
+    #[test]
+    fn material_cards_name_the_preset_for_material_one() {
+        let b = DeckBuilder::create();
+        let none = b.create_material_card(1, 1).unwrap_err();
+        assert_eq!(none.code, ErrorCode::Unexpected);
+        b.set_material_data(Rc::new(Fixed));
+        let c = b.create_material_card(1, 1).unwrap();
+        assert_eq!(c.name(), "*MATE");
+        assert_eq!(
+            c.string_value(),
+            "*MATI\n1\n# props\n*DENSITY\n1.0\n#\n*MNAM\n0\n\"alsi10mg\""
+        );
+        let c = b.create_material_card(8, 2).unwrap();
+        assert_eq!(c.string_value(), "*MATI\n2\n# props\n*DENSITY\n1.0\n#");
+        assert_eq!(
+            b.create_material_card(10, 1).unwrap_err().code,
+            ErrorCode::Unexpected
+        );
+        assert_eq!(
+            b.create_material_card(-1, 1).unwrap_err().code,
+            ErrorCode::Unexpected
+        );
+        assert_eq!(
+            b.create_material_card(9, 1).unwrap_err().code,
+            ErrorCode::Unexpected
+        );
+        assert_eq!(
+            material_file_id(AdditiveFEAMaterial::StainlessSteel174PH),
+            "stainlesssteel174ph"
+        );
+        assert_eq!(
+            material_file_id(AdditiveFEAMaterial::AISI4340AlloySteel),
+            "alloysteel4340"
+        );
+    }
+
+    #[test]
+    fn material_directory_reads_one_file_per_preset() {
+        let dir = std::env::temp_dir().join(format!("cw-cam-mat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cocr.txt"), "# cocr\n#").unwrap();
+        let m = MaterialDirectory(dir.clone());
+        assert_eq!(
+            m.property_text(AdditiveFEAMaterial::CobaltChrome)
+                .as_deref(),
+            Some("# cocr\n#")
+        );
+        assert_eq!(m.property_text(AdditiveFEAMaterial::Inconel625), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
