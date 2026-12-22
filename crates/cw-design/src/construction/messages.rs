@@ -193,8 +193,6 @@ pub(crate) const NOT_PARAMETRIC: &str =
     "the definition of a construction entity without history cannot be redefined";
 /// A retired definition.
 pub(crate) const RETIRED: &str = "this definition is retired and cannot be redefined";
-/// An index out of range.
-pub(crate) const INDEX_RANGE: &str = "the index is out of range";
 /// A proportional distance outside [0, 1].
 pub(crate) const PROPORTIONAL_RANGE: &str = "a proportional distance must lie between 0 and 1";
 /// A distance expression of the wrong kind.
@@ -232,8 +230,6 @@ pub(crate) const PATH_KIND: &str = "the path must be an edge, a sketch curve or 
 /// A to-object argument of an unsupported kind.
 pub(crate) const TO_OBJECT_KIND: &str =
     "invalid argument toObject: give a BRepVertex, a ConstructionPoint or a SketchPoint";
-/// The to-object entity cannot be projected onto the path.
-pub(crate) const TO_OBJECT_PROJECT: &str = "the toObject entity could not be projected onto the path";
 /// The planar entity of a perpendicular plane of an unsupported kind.
 pub(crate) const PERPENDICULAR_PLANAR_KIND: &str = "invalid argument planarEntity: give a BRepFace, a ConstructionPlane, a Profile or a Sketch";
 /// A sketch without profiles.
@@ -258,8 +254,6 @@ pub(crate) fn must_be_parametric(argument: &str) -> String {
 }
 /// A value input that is a boolean.
 pub(crate) const BOOLEAN_VALUE: &str = "a boolean value cannot define a construction value";
-/// A tangent plane whose pick point cannot be found.
-pub(crate) const TANGENT_PICK_POINT: &str = "the point on the face could not be found";
 
 /// A snap-point message: the method name, a colon, a space and the text.
 pub(crate) fn snap(method: &str, text: &str) -> String {
@@ -274,13 +268,6 @@ pub(crate) fn snap_null(method: &str, argument: &str) -> String {
     )
 }
 
-/// The snap-point consumer message for an argument that is not a snap point.
-pub(crate) fn snap_invalid(method: &str, argument: &str) -> String {
-    snap(
-        method,
-        &format!("{argument} is not a valid snap point; build one with ConstructionSnapPoint.create"),
-    )
-}
 
 /// The snap-point consumer message for a host with no object path in the target design.
 pub(crate) fn snap_no_path(method: &str, argument: &str) -> String {
