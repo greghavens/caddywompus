@@ -16,7 +16,7 @@
 //!   feature (`isRolledBack`; adjacency not tested), and code 3 when that
 //!   feature is suppressed;
 //! - reading the *selection* properties also requires the marker position
-//!   (UNCERTAIN-79 resolved, [N]): `mesh` on Reduce, Remesh, Repair,
+//!   (UNCERTAIN-79 resolved): `mesh` on Reduce, Remesh, Repair,
 //!   ReverseNormal, Separate, Shell and Smooth; `inputFaceGroups` on
 //!   CombineFaceGroups; `inputBodies` on Tessellate. All other getters make no
 //!   marker check;
@@ -415,7 +415,7 @@ fn unset_value_input(property: &str) -> MeshError {
 /// A numeric parameter on an existing feature (§8.1 item 7): it appears in the
 /// design's parameter table and is persisted and editable. The name is the
 /// property identifier — except Reduce's three, whose names are settled as
-/// `maxdev`, `proportion` and `facecount` (§8.7 [N]).
+/// `maxdev`, `proportion` and `facecount` (§8.7).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelParameter {
     name: String,
@@ -2212,7 +2212,7 @@ impl MeshReduceFeature {
             mesh: input.mesh.clone(),
             method_type: input.method_type,
             target_type: input.target_type,
-            // §8.7 [N]: the execute helper creates the model parameters named
+            // §8.7: the execute helper creates the model parameters named
             // `maxdev`, `proportion` and `facecount`.
             maximum_deviation: input
                 .maximum_deviation
@@ -2992,8 +2992,8 @@ impl MeshRepairFeatureInput {
     }
 
     /// `meshRepairRebuildType` (rw). Default `FastMeshRepairRebuildType`;
-    /// Rebuild only. All six declared values are accepted (validator settled
-    /// [N]; UNCERTAIN-03).
+    /// Rebuild only. All six declared values are accepted (validator settled;
+    /// UNCERTAIN-03).
     pub fn set_rebuild_type(&mut self, value: MeshRepairRebuildTypes) -> &Self {
         self.rebuild_type = value;
         self
@@ -4118,7 +4118,7 @@ impl MeshSmoothFeatures {
 
 /// The `TessellateFeatureInput` (§8.15): converts B-Rep bodies into mesh
 /// bodies. The settled non-zero default: `tessellateRefinementType` defaults
-/// to `MediumTessellateRefinementType` (=1, constructor settled [N]); the
+/// to `MediumTessellateRefinementType` (=1, constructor settled); the
 /// setter accepts 0..=3, otherwise code 3. `createQuads` defaults false.
 ///
 /// The four Custom `ValueInput` setters reject only null; all four start **unset** and
