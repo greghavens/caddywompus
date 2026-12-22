@@ -75,6 +75,38 @@ pub const MINIMUM_TOTAL_BREAK_PERCENTAGE: f64 = 25.0;
 pub const FINAL_ASPECT_RATIO: f64 = 1.0;
 /// Auto-break: cells along the longest view of a chain.
 const BREAK_CELLS: f64 = 512.0;
+/// Automatic drawing creation: the long side is shortened to this multiple of the short side.
+pub const AUTOMATIC_FINAL_ASPECT_RATIO: f64 = 4.0;
+/// Automatic drawing creation: share the counted stretches must cover together (percent).
+pub const AUTOMATIC_MINIMUM_TOTAL_BREAK_PERCENTAGE: f64 = 75.0;
+/// Automatic drawing creation: share one stretch must cover to count (percent).
+pub const AUTOMATIC_MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE: f64 = 30.0;
+
+/// The thresholds of one auto-break run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BreakLimits {
+    /// The long side is shortened to this multiple of the short side.
+    pub final_aspect_ratio: f64,
+    /// Share the counted stretches must cover together (percent).
+    pub minimum_total_percentage: f64,
+    /// Share one stretch must cover to count (percent).
+    pub minimum_individual_percentage: f64,
+}
+
+impl BreakLimits {
+    /// The limits of [`Drawing::auto_break`] on a sheet.
+    pub const SHEET: Self = Self {
+        final_aspect_ratio: FINAL_ASPECT_RATIO,
+        minimum_total_percentage: MINIMUM_TOTAL_BREAK_PERCENTAGE,
+        minimum_individual_percentage: MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE,
+    };
+    /// The stricter limits automatic drawing creation uses.
+    pub const AUTOMATIC: Self = Self {
+        final_aspect_ratio: AUTOMATIC_FINAL_ASPECT_RATIO,
+        minimum_total_percentage: AUTOMATIC_MINIMUM_TOTAL_BREAK_PERCENTAGE,
+        minimum_individual_percentage: AUTOMATIC_MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE,
+    };
+}
 
 /// The gap (mm) left between the two halves of a break: 6 mm on metric drawings, 6 mm
 /// expressed in inches (0.2362204724 in) on inch drawings.
@@ -2197,7 +2229,17 @@ impl Drawing {
             };
             ids.push(*v);
         }
-        for id in ids {
+        self.auto_break_with(sheet, &ids, BreakLimits::SHEET)
+    }
+
+    /// [`auto_break`](Self::auto_break) over a checked list of views with the given limits.
+    pub(crate) fn auto_break_with(
+        &mut self,
+        sheet: SheetId,
+        ids: &[ViewId],
+        limits: BreakLimits,
+    ) -> DrawingResult<bool> {
+        for &id in ids {
             if self.view_sheet(id)? != sheet {
                 return check_status(EngineStatus::InvalidInput, "automatic break").map(|()| false);
             }
@@ -2205,7 +2247,7 @@ impl Drawing {
             if v.parent().is_some() {
                 continue;
             }
-            let windows = self.break_windows(id)?;
+            let windows = self.break_windows(id, limits)?;
             let gap = break_gap_mm(self.standard());
             let horizontal = v.breaks_horizontal();
             let (lo, hi) = v.extent_mm().unwrap_or((Point2::ORIGIN, Point2::ORIGIN));
@@ -2237,7 +2279,7 @@ impl Drawing {
     }
 
     /// The break windows of a view (paper mm along its longer side).
-    fn break_windows(&self, id: ViewId) -> DrawingResult<Vec<(f64, f64)>> {
+    fn break_windows(&self, id: ViewId, limits: BreakLimits) -> DrawingResult<Vec<(f64, f64)>> {
         let v = self.view(id)?;
         let Some((lo, hi)) = v.extent_mm() else {
             return Ok(Vec::new());
@@ -2248,7 +2290,7 @@ impl Drawing {
         } else {
             (hi.y - lo.y, hi.x - lo.x)
         };
-        if cross <= 0.0 || length / cross < FINAL_ASPECT_RATIO {
+        if cross <= 0.0 || length / cross < limits.final_aspect_ratio {
             return Ok(Vec::new());
         }
         let cell = length / BREAK_CELLS;
@@ -2324,15 +2366,15 @@ impl Drawing {
         }
         let qualifying: Vec<(usize, usize)> = runs
             .into_iter()
-            .filter(|(a, b)| (b - a) as f64 >= MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE / 100.0 * l)
+            .filter(|(a, b)| (b - a) as f64 >= limits.minimum_individual_percentage / 100.0 * l)
             .collect();
         let total: usize = qualifying.iter().map(|(a, b)| b - a).sum();
-        if (total as f64) < MINIMUM_TOTAL_BREAK_PERCENTAGE / 100.0 * l {
+        if (total as f64) < limits.minimum_total_percentage / 100.0 * l {
             return Ok(Vec::new());
         }
         let s_cells = rows as f64;
-        let shortening = l - (s_cells * FINAL_ASPECT_RATIO).round();
-        if shortening < MINIMUM_INDIVIDUAL_BREAK_PERCENTAGE / 100.0 * l {
+        let shortening = l - (s_cells * limits.final_aspect_ratio).round();
+        if shortening < limits.minimum_individual_percentage / 100.0 * l {
             return Ok(Vec::new());
         }
         let origin = if horizontal { lo.x } else { lo.y };
@@ -3343,5 +3385,37 @@ mod tests {
         let (mut d2, s2, v2) = drawing(6.0, 6.0, 1.0);
         d2.auto_break(s2, Some(&[Some(v2)])).unwrap();
         assert!(d2.view(v2).unwrap().breaks().is_empty());
+    }
+
+    #[test]
+    fn automatic_creation_breaks_only_much_longer_views() {
+        // On paper 10:1 is long enough for both limit sets; 3:1 only for the sheet's own.
+        let bar = |l: f64| {
+            let model = StaticModel::new("Bar").with_body(ModelBody::new(
+                "b",
+                "c",
+                crate::test_support::block(l, 4.0, 2.0),
+            ));
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            d.set_model_reference(model.into_ref(), None);
+            let s = d.active_sheet();
+            let mut input = d.create_base_view_input();
+            input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 160.0)));
+            input.view_parameters.set_scale_value(0.5).unwrap();
+            let v = d.add_base_view(s, &input).unwrap();
+            (d, s, v)
+        };
+        for (l, limits, broken) in [
+            (40.0, BreakLimits::AUTOMATIC, true),
+            (12.0, BreakLimits::AUTOMATIC, false),
+            (12.0, BreakLimits::SHEET, true),
+        ] {
+            let (mut d, s, v) = bar(l);
+            assert!(d.auto_break_with(s, &[v], limits).unwrap());
+            assert_eq!(!d.view(v).unwrap().breaks().is_empty(), broken, "{l} {limits:?}");
+        }
+        assert_eq!(BreakLimits::AUTOMATIC.final_aspect_ratio, 4.0);
+        assert_eq!(BreakLimits::AUTOMATIC.minimum_total_percentage, 75.0);
+        assert_eq!(BreakLimits::AUTOMATIC.minimum_individual_percentage, 30.0);
     }
 }
