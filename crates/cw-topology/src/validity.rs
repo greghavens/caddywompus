@@ -1044,7 +1044,12 @@ fn check_face_loops(
             failed.push(problem);
         }
     };
-    if outers.len() > 1 {
+    // An outer loop beside any separating loop ends the check: no
+    // containment is asked of it.
+    let outer_with_separation = !outers.is_empty() && !separations.is_empty();
+    if outer_with_separation {
+        fail(FaceLoopProblem::OuterWithSeparation);
+    } else if outers.len() > 1 {
         fail(FaceLoopProblem::TooManyOuterLoops);
     } else if let Some(outer) = outers.first()
         && holes
@@ -1054,16 +1059,16 @@ fn check_face_loops(
     {
         fail(FaceLoopProblem::HoleOutsideOuter);
     }
-    for (i, a) in holes.iter().enumerate() {
+    for (i, a) in holes.iter().enumerate().filter(|_| !outer_with_separation) {
         for (j, b) in holes.iter().enumerate() {
             if i != j && !a.contains_loop(b) {
                 fail(FaceLoopProblem::HolesNotDisjoint);
             }
         }
     }
-    if separations.len() > 2 {
+    if !outer_with_separation && separations.len() > 2 {
         fail(FaceLoopProblem::TooManySeparationLoops);
-    } else if separations.len() == 2 {
+    } else if !outer_with_separation && separations.len() == 2 {
         let (a, b) = (separations[0], separations[1]);
         if !a.contains_loop(b)
             || !b.contains_loop(a)
