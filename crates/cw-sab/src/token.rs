@@ -53,11 +53,13 @@ pub mod tag {
     pub const INT64: u8 = 0x17;
 }
 
-/// The largest length a string or text block of the stream-width forms may carry: the kernel
-/// refuses to read a longer one (its lengths are signed 32-bit values, on 8-byte streams too).
+/// The bound on the lengths of the stream-width forms (their lengths are signed 32-bit values,
+/// on 8-byte streams too): a string read as a typed value or a text block may be this long, a
+/// string token read whole must be shorter.
 pub const MAX_WIDE_LEN: usize = 1_000_000_000;
 
-/// The three encodings of a string token, which differ only in the size of the length prefix.
+/// The encodings of a string: the three string tokens, which differ only in the size of the
+/// length prefix, and the text block a typed string read may take it from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrForm {
     /// Tag 0x07, unsigned 1-byte length (the only form seen in the sample corpus).
@@ -67,6 +69,14 @@ pub enum StrForm {
     /// Tag 0x09, signed length of the stream's integer width in its byte order (0 to
     /// [`MAX_WIDE_LEN`], on 8-byte streams too).
     Long,
+    /// Read from an embedded text block (tag 0x12) by a typed string read: a length, then that
+    /// many bytes of the block. When `nul` is set the string ends with one more byte, a zero,
+    /// that the kernel appends to the block and counts as part of the string. A string in this
+    /// form cannot be written as a token.
+    Text {
+        /// Whether a zero byte follows the borrowed bytes.
+        nul: bool,
+    },
 }
 
 impl StrForm {
@@ -76,6 +86,7 @@ impl StrForm {
             Self::Short => tag::STR_SHORT,
             Self::Medium => tag::STR_MEDIUM,
             Self::Long => tag::STR_LONG,
+            Self::Text { .. } => tag::TEXT,
         }
     }
 
@@ -84,7 +95,7 @@ impl StrForm {
         match self {
             Self::Short => u8::MAX as usize,
             Self::Medium => i16::MAX as usize,
-            Self::Long => MAX_WIDE_LEN,
+            Self::Long | Self::Text { .. } => MAX_WIDE_LEN,
         }
     }
 
@@ -115,7 +126,8 @@ impl StrForm {
 pub struct Str<'a> {
     /// Encoding of the length prefix.
     pub form: StrForm,
-    /// The string's bytes, without prefix or terminator.
+    /// The string's bytes, without prefix or terminator (for [`StrForm::Text`] with `nul`, without
+    /// the trailing zero byte).
     pub bytes: &'a [u8],
 }
 
@@ -201,6 +213,10 @@ pub enum Token<'a> {
     ParamPosition([f64; 2]),
     /// Tag 0x17: a signed integer that is 8 bytes wide whatever the stream's width.
     Int64(i64),
+    /// A byte that is not a token tag (0x00 or 0x18 to 0xFF): the kernel reads it as a token
+    /// of its own, without payload. Where it ends a record it stands for the end-of-record
+    /// token.
+    Unknown(u8),
 }
 
 impl Token<'_> {
@@ -228,6 +244,7 @@ impl Token<'_> {
             Self::Enum(_) => tag::ENUM,
             Self::ParamPosition(_) => tag::PARAM_POSITION,
             Self::Int64(_) => tag::INT64,
+            Self::Unknown(t) => *t,
         }
     }
 
@@ -245,12 +262,12 @@ impl Token<'_> {
                     + match s.form {
                         StrForm::Short => 1,
                         StrForm::Medium => 2,
-                        StrForm::Long => width as usize,
+                        StrForm::Long | StrForm::Text { .. } => width as usize,
                     }
             }
             Self::Text(b) => width as usize + b.len(),
             Self::Ident(b) | Self::SubIdent(b) => 1 + b.len(),
-            Self::Bool(_) | Self::SubtypeOpen | Self::SubtypeClose | Self::EndRecord => 0,
+            Self::Bool(_) | Self::SubtypeOpen | Self::SubtypeClose | Self::EndRecord | Self::Unknown(_) => 0,
             Self::ParamPosition(_) => 16,
             Self::Position(_) | Self::Vector(_) => 24,
         }
