@@ -457,6 +457,7 @@ fn compute_edited(
     events: &mut Vec<DesignEvent>,
 ) -> DesignResult<()> {
     events.push(DesignEvent::ComputeStarted);
+    state.last_computed.clear();
     // Parameters first: the table settles every value in evaluation order.
     state.params.recompute_all();
     state.write_through();
@@ -497,6 +498,7 @@ fn compute_edited(
             .cloned()
             .unwrap_or_default();
         computer.pre_compute(key);
+        let started = std::time::Instant::now();
         let construction = matches!(entry.data, EntryData::Construction { .. });
         let ucs = matches!(entry.data, EntryData::Ucs);
         let output = if ucs {
@@ -519,6 +521,7 @@ fn compute_edited(
                 lost_references: &lost,
             })
         };
+        let seconds = started.elapsed().as_secs_f64();
         let mut output = output;
         // An entry that lost an input fails: one error per lost reference, no bodies.
         for identifier in lost.iter().filter(|_| !construction) {
@@ -543,6 +546,8 @@ fn compute_edited(
         r.solids = output.solids;
         r.values = parameters;
         r.computations += 1;
+        r.compute_seconds = seconds;
+        state.last_computed.push(index);
         state.edited.remove(&Node::Entry(index));
         events.push(DesignEvent::EntryComputed {
             entry: key,
@@ -566,6 +571,59 @@ pub(crate) fn compute_minimum(
     }
     propagate_edited(state, false);
     compute_edited(state, computer, events)
+}
+
+/// The smallest compute time a cluster is given, in seconds.
+const MIN_CLUSTER_SECONDS: f64 = 0.0001;
+
+/// The compute time of one parallel cluster: the last compute times of its live
+/// entries (not suppressed, not rolled back), at least [`MIN_CLUSTER_SECONDS`].
+fn cluster_seconds(state: &State, entries: &[u64]) -> f64 {
+    let total: f64 = entries
+        .iter()
+        .filter(|i| {
+            !state.is_rolled_back(**i) && state.entry(**i).is_some_and(|e| !e.suppressed)
+        })
+        .filter_map(|i| state.results.get(i))
+        .map(|r| r.compute_seconds)
+        .sum();
+    total.max(MIN_CLUSTER_SECONDS)
+}
+
+/// The predicted serial and parallel compute times, in seconds, from the last compute
+/// times, with `cores` workers. The entries are grouped into parallel clusters, one per
+/// component that owns features; every feature of this design belongs to the root
+/// component, so there is one cluster. The serial time is the sum of the cluster
+/// times. With fewer than two cores the parallel time equals the serial time;
+/// otherwise the clusters are scheduled on the cores as their predecessors finish,
+/// and the parallel time is when the last one finishes. `None` for a direct design.
+pub(crate) fn compute_time_in_theory(state: &State, cores: usize) -> Option<(f64, f64)> {
+    if !state.parametric() {
+        return None;
+    }
+    let entries: Vec<u64> = state.entries.iter().map(|e| e.index).collect();
+    let clusters: Vec<f64> = if entries.is_empty() {
+        Vec::new()
+    } else {
+        vec![cluster_seconds(state, &entries)]
+    };
+    let serial: f64 = clusters.iter().sum();
+    if cores < 2 {
+        return Some((serial, serial));
+    }
+    // One cluster per component and no dependencies between them: each core takes the
+    // next cluster as soon as it is free.
+    let mut finish = vec![0.0_f64; cores];
+    for time in &clusters {
+        let slot = finish
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(i, _)| i);
+        finish[slot] += time;
+    }
+    let parallel = finish.iter().copied().fold(0.0, f64::max);
+    Some((serial, parallel))
 }
 
 /// Compute all: every node is marked edited (the dependency map is rebuilt on every
