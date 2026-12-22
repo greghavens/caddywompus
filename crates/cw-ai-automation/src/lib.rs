@@ -29,6 +29,7 @@ pub mod registry;
 pub mod screenshot;
 pub mod server;
 pub mod settings;
+pub mod stl_sort;
 pub mod text_command;
 pub mod tokens;
 pub mod transport;
