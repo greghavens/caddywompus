@@ -38,27 +38,12 @@ pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     let mut c = a;
 
     let mut k = 0usize;
-    if len > 12 {
-        let nblocks = (len - 13) / 12 + 1;
-        for _ in 0..nblocks {
-            let w0 = word(data, k);
-            let w1 = word(data, k + 4);
-            let w2 = word(data, k + 8);
-            b = b.wrapping_add(w2);
-            let i7 = b.wrapping_add(a).wrapping_add(w1);
-            c = b.rotate_left(4) ^ w0.wrapping_sub(b).wrapping_add(c);
-            let i9 = c.wrapping_add(i7);
-            c = c.rotate_left(6) ^ a.wrapping_add(w1).wrapping_sub(c);
-            let i2 = c.wrapping_add(i9);
-            c = c.rotate_left(8) ^ i7.wrapping_sub(c);
-            let i7n = c.wrapping_add(i2);
-            a = c.rotate_left(16) ^ i9.wrapping_sub(c);
-            c = a.wrapping_add(i7n);
-            b = a.rotate_right(13) ^ i2.wrapping_sub(a);
-            a = b.wrapping_add(c);
-            b = b.rotate_left(4) ^ i7n.wrapping_sub(b);
-            k += 12;
-        }
+    while len - k as u64 >= 13 {
+        let (na, nb, nc) = mix_block(a, b, c, word(data, k), word(data, k + 4), word(data, k + 8));
+        a = na;
+        b = nb;
+        c = nc;
+        k += 12;
     }
     let r = (len - k as u64) as usize;
 
@@ -117,6 +102,25 @@ fn partial(data: &[u8], i: usize, n: usize) -> u32 {
         v |= (data[i + j] as u32) << (8 * j);
     }
     v
+}
+
+/// One 12-byte block update: folds the block's three little-endian words
+/// through the accumulator chain and returns the updated `(a, b, c)`.
+fn mix_block(a: u32, b: u32, c: u32, w0: u32, w1: u32, w2: u32) -> (u32, u32, u32) {
+    let mut b = b.wrapping_add(w2);
+    let i7 = b.wrapping_add(a).wrapping_add(w1);
+    let mut c = b.rotate_left(4) ^ w0.wrapping_sub(b).wrapping_add(c);
+    let i9 = c.wrapping_add(i7);
+    c = c.rotate_left(6) ^ a.wrapping_add(w1).wrapping_sub(c);
+    let i2 = c.wrapping_add(i9);
+    c = c.rotate_left(8) ^ i7.wrapping_sub(c);
+    let i7n = c.wrapping_add(i2);
+    let mut a = c.rotate_left(16) ^ i9.wrapping_sub(c);
+    c = a.wrapping_add(i7n);
+    b = a.rotate_right(13) ^ i2.wrapping_sub(a);
+    a = b.wrapping_add(c);
+    b = b.rotate_left(4) ^ i7n.wrapping_sub(b);
+    (a, b, c)
 }
 
 #[cfg(test)]

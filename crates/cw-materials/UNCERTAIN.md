@@ -156,17 +156,17 @@ missing); the invariant is asserted by the active fixture test
 Runtime resolution is settled: URI-typed property values
 are resolved through the platform asset library manager.
 The URI-property resolvers route through the manager with a relative-path check
-(the manager-first call order and the check mechanics are recorded in the private
+(the call order and the check mechanics are recorded in the private
 registry); values passing the check fall back to the
-base-prepend resolver, which walks up to the `2011` content folder and prepends
-`<base>/assetlibrary_base.fbm` for relative values (the walk-up mechanics are recorded
+base-prepend resolver, which locates the `2011` content folder and prepends
+`<base>/assetlibrary_base.fbm` for relative values (the walk mechanics are recorded
 in the private registry). The content
 root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common` +
 `Material Library` + the current material library GUID + an optional `_REDUCEDLIB` suffix,
 joined with `assetlibrary_base.fbm`; the base member defaults to the literal
 `assetlibrary_base.adsklib` (the native member storage and defaulting are recorded in
-the private registry). The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`, registered
-with the manager under the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD` (the
+the private registry). The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`;
+its manager entry pairs it with the fixed GUID `D121259-C03E-4A1D-92D8-59A22B4807AD` (the
 registration mechanics and the folder's derivation rule are recorded in the private
 registry).
 
@@ -222,7 +222,7 @@ valid domain of `interior_model` is
 exactly 0..5, and stored 4 is a valid domain value. The default lobe registration
 covers `layered_*`, metal (`metal_f0`), `opaque_*`,
 `transparent_*`, `wood_*`, `glazing_*`; `surface_anisotropy`/
-`surface_rotation` belong to every model's lobe set (the unconditional registration is
+`surface_rotation` belong to every model's lobe set (the registration coverage is
 recorded in the private registry). The dispatch maps all
 five previously known stored models onto their matching lobes (0→opaque, 1→metal,
 2→layered, 3→transparent, 5→glazing), so stored 4 → `wood_*` is settled: interior_model 4
@@ -244,8 +244,8 @@ Resolved 2026-12-22. The favourites fallback search walks a fixed list of older 
 compiled into the program; all 21 entries are recorded verbatim from the
 binary: `15050701` plus 20 forty-hex-digit hashes, and `migrator::default_fallback_ids`
 returns them in binary order. The open loop-bound question is settled: the search covers
-exactly the compiled-in id count of 21, including the last id (the native bound/count
-identity and its write-site analysis are recorded in the private registry). The feature map
+exactly the compiled-in id count of 21, including the last id (the loop-bound
+derivation and its write-site analysis are recorded in the private registry). The feature map
 §9.4 says 20 identifiers; the binary assigns 21 and the search covers all 21 — the binary is
 authoritative and the feature map's count is a recorded divergence. The former ignored pin
 is removed (settled evidence); the resolved contract — the search covers the whole
@@ -337,9 +337,10 @@ load the old pair read-only, create the export pair, copy-and-override for
 every definition whose identifier is in the filter set, commit both (the native operation
 order is recorded in the private registry) — but they run only
 after a gate that precedes any platform action. The
-gate runs its five steps — history read+parse, manager init, content-root build, filter-file
-read (`<base>/<tag>/ReducedLibraryContent.xml`, where `<tag>` is the history's current tag),
-both Mats-folder stats (the native step order is recorded in the private registry); both
+gate runs its five steps — history read+parse, manager init, content-root build,
+filter-file read (`<base>/<tag>/ReducedLibraryContent.xml`, where `<tag>` is the history's current
+tag), stat check on both Mats folders (the execution order is recorded in the private
+registry) — and the platform actions run only when all five succeed; both
 Mats folders of the current tag (`assetlibrary_base.fbm/1/Mats` and `assetlibrary_base.fbm/Mats`)
 are REQUIRED. Any
 gate failure produces a silent exit with status 1 before any platform action, with no
@@ -401,15 +402,15 @@ gating, never by comparing or merging versions.
 `migratelib`: the old library's `AssetData/AssetTableOfContents.bin` is read through an
 in-memory archive stack; if it cannot be opened the whole operation
 throws and the dispatcher's fixed failure path returns 1 (§9.2). The per-record loop reads
-a fixed field set per record into a name-keyed table (truncation throws a read-failure
-exception; the field count and the record-storage structure are recorded in the private
-registry); duplicate names inside the source TOC are skipped. A config scan matches the
-opened library name and resolves its data-directory field (the last-match selection rule
+a fixed field set per record into a table (truncation throws a read-failure
+exception; the field count, the record-storage structure and the keying are recorded in the
+private registry); duplicate names inside the source TOC are skipped. A config scan matches the
+opened library name and resolves its data-directory field (the selection rule
 and the field's private role are recorded in the private registry).
-The write phase reads `<dir>/data` into an in-memory VFS built from that field (the archive
+The write phase reads `<dir>/data` into an in-memory VFS (the archive
 copy runs through a shared copy helper), opens `<dir>/data.temp` for writing, and the
-writer processes that tree (the traversal mechanics are recorded in the private
-registry). For each entry named exactly `asset` it
+writer processes that tree (the feed from the resolved field and the traversal mechanics
+are recorded in the private registry). For each entry named exactly `asset` it
 looks the name
 up in the source TOC table: miss → the entry is silently skipped; hit → it is emitted as
 `[length][name][content]` blocks. No content comparison, no newer-wins, no merge of
@@ -422,9 +423,8 @@ each copied into an in-memory VFS (the copy helper throws a read-failure excepti
 truncation). The `schema` children of both VFSes are enumerated into a name map (an
 ordered tree); two hardcoded schema-name literals (both inline) are checked (the
 selector roles and the check order are recorded in the private registry). If neither is
-present, non-matching assets are discarded unread at
-function end (the scratch-collection structure and the per-asset branch are recorded in
-the private registry). Finally
+present, the scratch collection goes unread (the discard timing, the per-asset
+branch and the scratch-collection structure are recorded in the private registry). Finally
 both `/slib/resource` and `/user` trees are copied between the two config directories by
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
