@@ -76,7 +76,7 @@ pub enum ConstraintStatus {
 }
 
 /// One journaled API call: the call name plus its COMPLETE argument list and the object
-/// identities it acted on. P-F8: the old string records dropped operands and targets (two
+/// identities it acted on. The old string records dropped operands and targets (two
 /// different constraint creations produced identical records), omitted arguments entirely
 /// (drag, one-body solve) and whole calls (activation changes). The record shape is the
 /// crate's journaling convention; the wire format and binary serialization stay open
@@ -150,7 +150,7 @@ pub struct ConstraintSystem {
     tol: Tolerances,
     next_handle: usize,
     next_body: usize,
-    /// N5: groups live in stable slots — `groups[id]` is `None` once deleted, and a
+    /// Groups live in stable slots — `groups[id]` is `None` once deleted, and a
     /// slot is never reused or shifted, so a surviving group keeps its id for life.
     groups: Vec<Option<Vec<usize>>>,
     next_group: usize,
@@ -164,7 +164,7 @@ pub struct ConstraintSystem {
     external_profile_rigid: bool,
     journaling: bool,
     journal_sink: Option<String>,
-    /// P-F8: typed records with complete call arguments and object identities.
+    /// Typed records with complete call arguments and object identities.
     transcript: Vec<JournalRecord>,
     version: String,
     infers_constraints: bool,
@@ -248,11 +248,11 @@ impl ConstraintSystem {
     /// Removes a body and every constraint that touches it, then renumbers
     /// the body indices of the surviving constraints so they still address the right bodies.
     ///
-    /// F6: handle geometry metadata is rebuilt from the remapped constraint (never left
+    /// Handle geometry metadata is rebuilt from the remapped constraint (never left
     /// pointing at the deleted body), and the cached body-index collections (`groups`) are
     /// remapped in the same operation; a group left empty is dropped with it.
     ///
-    /// N4: every other body-indexed collection follows the renumbering in the same
+    /// Every other body-indexed collection follows the renumbering in the same
     /// operation — the armed quick-solve change set, the reported changed geometries and
     /// the prioritized-drag solve order drop the deleted body and shift the survivors, so
     /// a pending quick solve or change report cannot address the wrong body; a stored
@@ -283,10 +283,10 @@ impl ConstraintSystem {
                 .filter(|&&mut i| i > body)
                 .for_each(|i| *i -= 1);
         }
-        // N5: a group left empty by the deletion keeps its slot (empty membership is a
+        // A group left empty by the deletion keeps its slot (empty membership is a
         // legal group state — `add_group(vec![])` makes one directly); dropping the
         // slot would shift every surviving group id.
-        // N4: the remaining body-indexed state shifts with the renumbering.
+        // The remaining body-indexed state shifts with the renumbering.
         self.changed_since_init.retain(|&i| i != body);
         self.changed_since_init
             .iter_mut()
@@ -311,7 +311,7 @@ impl ConstraintSystem {
                 }
             }
         }
-        // F8: mutations are journaled — P-F8: typed record with the object identity.
+        // Mutations are journaled — typed record with the object identity.
         self.journal(
             "remove_body",
             vec![JournalArg::Body(body)],
@@ -324,7 +324,7 @@ impl ConstraintSystem {
 
     /// Constraint creation: adds a constraint, returns its handle.
     ///
-    /// F6: operands are validated at insertion — a missing geometry-pair operand or an
+    /// Operands are validated at insertion — a missing geometry-pair operand or an
     /// out-of-range body index would otherwise panic residual evaluation later. The error
     /// variant is `InvalidHandle`.
     pub fn add_constraint(&mut self, c: Constraint2D) -> Result<ConstraintHandle, SolverError> {
@@ -339,7 +339,7 @@ impl ConstraintSystem {
         if !matches!(c, Constraint2D::PointLineDistance { .. }) && !c.pair_operands_present() {
             return Err(SolverError::InvalidHandle);
         }
-        // P-F6: the optional metadata indices are validated too. A PointLineDistance stores its
+        // The optional metadata indices are validated too. A PointLineDistance stores its
         // geom pair as metadata nothing evaluates, so it may legitimately carry `None` —
         // but a PRESENT index outside the body range is invalid state: it would flow into
         // the handle metadata and only fail much later (or silently, if a future path
@@ -365,12 +365,12 @@ impl ConstraintSystem {
             body_b: g.body_b,
         };
         let kind = c.kind_name();
-        // P-F8: the record carries the handle identity AND the complete construction
+        // The record carries the handle identity AND the complete construction
         // arguments (variant, every body operand, target value, signed flag), so two
         // different creations no longer produce identical records.
         let mut args = constraint_journal_args(&c);
         args.insert(0, JournalArg::Handle(id));
-        // F8: mutations are journaled.
+        // Mutations are journaled.
         self.journal(
             "add_constraint",
             args,
@@ -387,7 +387,7 @@ impl ConstraintSystem {
         if self.constraints.len() == before {
             return Err(SolverError::InvalidHandle);
         }
-        // F8: mutations are journaled — P-F8: typed record with the handle identity.
+        // Mutations are journaled — typed record with the handle identity.
         self.journal(
             "remove_constraint",
             vec![JournalArg::Handle(handle)],
@@ -418,7 +418,7 @@ impl ConstraintSystem {
             .find(|(h, _)| h.id == id)
             .map(|(h, _)| h.active = active)
             .ok_or(SolverError::InvalidHandle)?;
-        // P-F8: activation changes were absent from the journal entirely.
+        // Activation changes were absent from the journal entirely.
         self.journal(
             "set_handle_active",
             vec![JournalArg::Handle(id), JournalArg::Flag(active)],
@@ -441,7 +441,7 @@ impl ConstraintSystem {
             _ => {}
         }
         h.value_changed = true;
-        // F8: mutations are journaled — P-F8: typed record with the handle and the new
+        // Mutations are journaled — typed record with the handle and the new
         // value.
         self.journal(
             "set_value",
@@ -462,7 +462,7 @@ impl ConstraintSystem {
             *signed = sense;
         }
         h.sense = sense;
-        // P-F8: handle-state changes are journaled like activation changes.
+        // Handle-state changes are journaled like activation changes.
         self.journal(
             "set_sense",
             vec![JournalArg::Handle(id), JournalArg::Flag(sense)],
@@ -481,7 +481,7 @@ impl ConstraintSystem {
                 h.bias_b = bias_b;
             })
             .ok_or(SolverError::InvalidHandle)?;
-        // P-F8: handle-state changes are journaled like activation changes.
+        // Handle-state changes are journaled like activation changes.
         self.journal(
             "set_bias",
             vec![
@@ -497,7 +497,7 @@ impl ConstraintSystem {
     // ------------------------------------------------------------------- solve
 
     /// Full solve: Newton iteration over every active constraint's residual rows. On
-    /// return the active constraint handles carry the outcome as their status (F7):
+    /// return the active constraint handles carry the outcome as their status:
     /// satisfied constraints flip to `Met`, the rest to `Conflict`. One-body and
     /// least-motion solves are partial problems and do not update statuses.
     pub fn solve(&mut self) -> Result<SolveReport, SolverError> {
@@ -509,7 +509,7 @@ impl ConstraintSystem {
         if result.is_ok() {
             self.track_changes(&before);
         }
-        // F7: the solve outcome is observable through the handle statuses. On failure
+        // The solve outcome is observable through the handle statuses. On failure
         // the crate's recorded abort outcome resets them at the abort boundary.
         self.update_handle_statuses();
         result
@@ -546,11 +546,7 @@ impl ConstraintSystem {
     /// when its current pose differs from the snapshot remembered by
     /// [`RigidBody::save_pose`]; bodies without a snapshot never count as changed.
     pub fn arm_quick_solve(&mut self) {
-        self.journal(
-            "arm_quick_solve",
-            Vec::new(),
-            "arm_quick_solve".to_string(),
-        );
+        self.journal("arm_quick_solve", Vec::new(), "arm_quick_solve".to_string());
         self.quick_solve_armed = true;
         self.changed_since_init.clear();
         for (i, b) in self.bodies.iter().enumerate() {
@@ -717,7 +713,7 @@ impl ConstraintSystem {
     }
 
     /// Shared least-motion body: journals the six-input begin record, runs the Newton solve,
-    /// applies the disturbance band (satisfaction-preserving, F9) or the restore, and
+    /// applies the disturbance band (satisfaction-preserving) or the restore, and
     /// tracks the changes from the committed pose.
     #[allow(clippy::too_many_arguments)]
     fn least_motion_run(
@@ -768,7 +764,7 @@ impl ConstraintSystem {
                         b.angle = a0;
                     }
                 }
-                // F9: the band must not undo a successful correction — if the snapped
+                // The band must not undo a successful correction — if the snapped
                 // pose reintroduces a violation, discard the band and keep the Newton
                 // result.
                 if !self.pose_satisfies_active_set() {
@@ -790,7 +786,7 @@ impl ConstraintSystem {
             }
             Err(_) => {}
         }
-        // F9: report the changes from the committed pose (the old path skipped change
+        // Report the changes from the committed pose (the old path skipped change
         // tracking entirely).
         self.track_changes(&before);
         true
@@ -821,7 +817,7 @@ impl ConstraintSystem {
     /// the bodies the solver may move (`None` = every non-grounded, non-external body).
     /// `priority` optionally weights the step distribution by solve order (see
     /// [`ConstraintSystem::drag_with_priorities`]).
-    /// Every body pose is finite (P-F2): a NaN/inf coordinate poisons every residual
+    /// Every body pose is finite: a NaN/inf coordinate poisons every residual
     /// it touches, and a path that bypasses evaluation (an empty problem) would report
     /// success over a broken state. Checked before evaluation at each solve entry so
     /// invalid state is rejected before any write or iteration. `skip` excludes one
@@ -845,7 +841,7 @@ impl ConstraintSystem {
         movable: Option<&[usize]>,
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, SolverError> {
-        // P-F2: validate the poses BEFORE the empty-problem shortcut below — a solve
+        // Validate the poses BEFORE the empty-problem shortcut below — a solve
         // with nothing to satisfy must not report success over a poisoned state.
         self.validate_poses(None)?;
         // The subset IS the problem: an empty subset (e.g. a quick solve with no changed
@@ -997,7 +993,7 @@ impl ConstraintSystem {
                 for row in 0..rows {
                     let mut d = r_plus[row] - r_minus[row];
                     if row_angular[row] {
-                        // F10: wrapped residuals jump by 2π across the branch cut; wrap
+                        // Wrapped residuals jump by 2π across the branch cut; wrap
                         // the difference so the central difference sees the slope, not
                         // the cut.
                         let two_pi = 2.0 * std::f64::consts::PI;
@@ -1077,7 +1073,7 @@ impl ConstraintSystem {
         self.newton_solve_with(&cons, None, None)
     }
 
-    /// The single constraint selection (P-F1): active handles in system order,
+    /// The single constraint selection: active handles in system order,
     /// optionally minus the excluded handle ids.
     /// Every path that picks the constraints a solve or diagnostic works on goes
     /// through here, so the active/exclusion predicate cannot drift between paths.
@@ -1150,7 +1146,7 @@ impl ConstraintSystem {
         target: (f64, f64, f64),
         priority: Option<&[usize]>,
     ) -> Result<SolveReport, SolverError> {
-        // P-F8: drag carries the body and the full target — HEAD journaled a bare
+        // Drag carries the body and the full target — HEAD journaled a bare
         // "drag" with no arguments.
         self.journal(
             "drag",
@@ -1174,7 +1170,7 @@ impl ConstraintSystem {
         if !target.0.is_finite() || !target.1.is_finite() || !target.2.is_finite() {
             return Err(SolverError::Numerical);
         }
-        // P-F2: the rest of the system is validated before the target is written — the
+        // The rest of the system is validated before the target is written — the
         // dragged body's own pose is excluded because the target replaces it (and the
         // target is finite above).
         self.validate_poses(Some(body))?;
@@ -1184,7 +1180,7 @@ impl ConstraintSystem {
         // successful drag never reported the dragged body as changed).
         let before: Vec<(f64, f64, f64)> =
             self.bodies.iter().map(|b| (b.x, b.y, b.angle)).collect();
-        // N3/P-F4: save the prior flag — the caller may have pinned the body before
+        // Save the prior flag — the caller may have pinned the body before
         // the drag, and an unconditional clear on exit would make it movable.
         let prior = self.bodies[body].externally_driven;
         {
@@ -1266,7 +1262,7 @@ impl ConstraintSystem {
     /// `explosion_scale × (position − centroid)`.
     pub fn explode(&mut self, factor: f64) {
         if self.bodies.is_empty() {
-            // P-F8: typed record — the factor is the call argument; the affected bodies
+            // Typed record — the factor is the call argument; the affected bodies
             // are an outcome and stay in the legacy projection only.
             self.journal(
                 "explode",
@@ -1287,7 +1283,7 @@ impl ConstraintSystem {
             b.y += factor * (b.y - cy);
             moved.push(i);
         }
-        // F8: structured record — call name plus the arguments and the affected bodies.
+        // Structured record — call name plus the arguments and the affected bodies.
         let ids = if moved.is_empty() {
             "none".to_string()
         } else {
@@ -1306,7 +1302,7 @@ impl ConstraintSystem {
 
     /// Records the explode factor in the journal.
     pub fn set_explosion_scale(&mut self, factor: f64) {
-        // P-F8: the factor is journaled — HEAD dropped the argument entirely, so
+        // The factor is journaled — HEAD dropped the argument entirely, so
         // different factors produced identical records.
         self.journal(
             "set_explosion_scale",
@@ -1389,7 +1385,7 @@ impl ConstraintSystem {
 
     /// True when every residual row of `c` is finite and within its per-row tolerance
     /// (angular rows against `angular_tolerance`, the rest against `linear_tolerance`) — the same verdict
-    /// the solve applies to its final pose. Non-finite rows (F6 poisoning) count as
+    /// the solve applies to its final pose. Non-finite rows (poisoned poses) count as
     /// unsatisfied.
     fn rows_satisfied(&self, c: &Constraint2D, rows: &[f64]) -> bool {
         (0..c.rows()).all(|row| {
@@ -1410,7 +1406,7 @@ impl ConstraintSystem {
         rows
     }
 
-    /// F7: the solve outcome recorded on the handles — every active constraint is
+    /// The solve outcome recorded on the handles — every active constraint is
     /// evaluated at the current pose; satisfied rows flip the handle to `Met`, an
     /// unsatisfied one to `Conflict`. Inactive handles keep their status.
     fn update_handle_statuses(&mut self) {
@@ -1465,7 +1461,7 @@ impl ConstraintSystem {
     }
 
     /// Per-body freedom report: per-body DOF count versus independent
-    /// constraints. Both variants share one rank-wise computation (P-F7): each
+    /// constraints. Both variants share one rank-wise computation: each
     /// movable body's status comes from the projection of the Jacobian
     /// null space onto the body's DOF columns, the FULL active Jacobian and its
     /// null space rebuilt per body (exclusions applied BEFORE the Jacobian is
@@ -1520,7 +1516,7 @@ impl ConstraintSystem {
     /// Conflicts for a single body — the active
     /// constraints touching it whose residual rows are not satisfied at the current
     /// pose. Satisfied (including redundant) touching constraints are not conflicts
-    /// (F7: the query used to return every touching handle).
+    /// (the query used to return every touching handle).
     #[must_use]
     pub fn conflicts_for_body(&self, body: usize) -> Vec<ConstraintHandle> {
         self.active_iter(&[])
@@ -1552,7 +1548,7 @@ impl ConstraintSystem {
     }
 
     /// Constraint Jacobian (rows × vars) at the current pose, by central differences.
-    /// Angular rows have their difference wrapped into [-π, π) (F10), so a branch cut
+    /// Angular rows have their difference wrapped into [-π, π), so a branch cut
     /// does not corrupt the slope. Shared by the rank diagnostics
     /// ([`ConstraintSystem::jacobian_rank`], [`ConstraintSystem::projected_motion`]).
     fn build_jacobian(&self, cons: &[Constraint2D], vars: &[(usize, Axis)]) -> Vec<f64> {
@@ -1637,7 +1633,7 @@ impl ConstraintSystem {
     }
 
     /// Dimension of the projection of the FULL active Jacobian's null space onto
-    /// the variable columns `start..end` (P-F7): how many independent directions
+    /// the variable columns `start..end`: how many independent directions
     /// the bodies in that span can still move while every active constraint stays
     /// satisfied. The remaining bodies are NOT frozen — they are free to
     /// compensate, so coupled motion (two free bodies translating together)
@@ -1673,7 +1669,7 @@ impl ConstraintSystem {
         Ok(rank)
     }
 
-    /// Retained motion of one body (F7/P-F7): the dimension of the projection of
+    /// Retained motion of one body: the dimension of the projection of
     /// the FULL active constraint Jacobian's null space onto the body's own DOF
     /// columns — how many independent directions the body can still move while
     /// every active constraint stays satisfied. The other bodies are NOT frozen:
@@ -1807,7 +1803,7 @@ impl ConstraintSystem {
     // ------------------------------------------------------------ groups/misc
 
     /// Creates a body group. The id is the stable slot index; it is never reused after a
-    /// delete (N5).
+    /// delete.
     pub fn add_group(&mut self, bodies: Vec<usize>) -> usize {
         let id = self.next_group;
         self.next_group += 1;
@@ -1815,8 +1811,8 @@ impl ConstraintSystem {
         id
     }
 
-    /// Deletes a body group. The slot is emptied but kept: surviving group ids do not shift
-    /// (N5). A second delete of the same id — or any id that never existed — is
+    /// Deletes a body group. The slot is emptied but kept: surviving group ids do not shift.
+    /// A second delete of the same id — or any id that never existed — is
     /// `InvalidHandle`.
     pub fn remove_group(&mut self, id: usize) -> Result<(), SolverError> {
         match self.groups.get_mut(id) {
@@ -1917,7 +1913,7 @@ impl ConstraintSystem {
         self.journal_sink.as_deref()
     }
 
-    /// The journal collected so far (P-F8: typed records — call name plus the complete
+    /// The journal collected so far (typed records — call name plus the complete
     /// arguments and object identities).
     #[must_use]
     pub fn transcript(&self) -> &[JournalRecord] {
@@ -2012,7 +2008,7 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
 }
 
 /// Journal-record rendering of an id list: `none` when empty, otherwise the comma-joined
-/// ids (F8/F9 least-motion begin record).
+/// ids (least-motion begin record).
 fn fmt_id_list(ids: &[usize]) -> String {
     if ids.is_empty() {
         "none".to_string()
@@ -2024,7 +2020,7 @@ fn fmt_id_list(ids: &[usize]) -> String {
     }
 }
 
-/// P-F8: the typed construction arguments of a constraint — the variant name, the body
+/// The typed construction arguments of a constraint — the variant name, the body
 /// operands it evaluates against, and the variant's scalar arguments (target value,
 /// signed/internal flag). Local points are geometry detail, not object identity; the
 /// record keeps the operand bodies and the scalars that change the residual.
@@ -2552,7 +2548,7 @@ mod tests {
 
     #[test]
     fn solve_body_moves_the_requested_body() {
-        // F4: the requested body is the movable one. Ground body 0, put body 1 at
+        // The requested body is the movable one. Ground body 0, put body 1 at
         // distance 5 from a target of 10, and solve body 1: it must move to the target
         // distance while body 0 stays put. (The old code froze body 1 and moved its
         // neighbours — here that leaves nothing movable and the solve fails.)
@@ -2582,7 +2578,7 @@ mod tests {
 
     #[test]
     fn empty_subsets_are_empty_problems() {
-        // F4: an empty subset is an empty problem, not a fall-back to the whole system.
+        // An empty subset is an empty problem, not a fall-back to the whole system.
         // Unsatisfiable constraints must NOT be pulled on by a one-body solve of a body
         // they do not touch, nor by a quick solve with no changed bodies.
         // solve_body of a body no constraint touches: empty subset, empty problem.
@@ -2618,7 +2614,7 @@ mod tests {
 
     #[test]
     fn failed_drag_clears_the_external_flag() {
-        // F4: a failed drag must not leave the temporary `externally_driven` flag
+        // A failed drag must not leave the temporary `externally_driven` flag
         // set. Two grounded bodies with an unsatisfiable distance: the drag pins body 1,
         // nothing movable remains, the residual check fails.
         let mut s = two_bodies();
@@ -2642,7 +2638,7 @@ mod tests {
 
     #[test]
     fn drag_restores_a_preexisting_external_flag() {
-        // N3/P-F4: the external-positioning flag belongs to the drag only for the
+        // The external-positioning flag belongs to the drag only for the
         // duration of the solve — a body the caller had already pinned must come back
         // pinned. Both starting values on both outcomes (the failed-drag test above
         // covers false+failure; the three remaining quadrants here).
@@ -2686,7 +2682,7 @@ mod tests {
 
     #[test]
     fn drag_reports_the_dragged_body_as_changed() {
-        // F4: the dragged body's own movement is part of change tracking — the snapshot
+        // The dragged body's own movement is part of change tracking — the snapshot
         // must be taken before the target is applied.
         let mut s = two_bodies();
         s.add_constraint(Constraint2D::CoincidentPoints {
@@ -2708,7 +2704,7 @@ mod tests {
 
     #[test]
     fn drag_with_priorities_changes_the_step_distribution() {
-        // F4: the solve order must actually feed the solve. Two over-constrained
+        // The solve order must actually feed the solve. Two over-constrained
         // distance rows with two movable bodies: the priority weights shift which body
         // absorbs the error, so the two orders must land on different poses.
         let drag_result = |order_ids: [i32; 3]| {
@@ -2748,7 +2744,7 @@ mod tests {
 
     #[test]
     fn solve_by_dependencies_validates_and_uses_dependencies() {
-        // F4: the stored parametric dependencies drive the solve order and are validated.
+        // The stored parametric dependencies drive the solve order and are validated.
         let mut s = two_bodies();
         s.body_mut(0).unwrap().dependency_a = Some(1);
         // Out-of-range dependency id.
@@ -2764,7 +2760,7 @@ mod tests {
             s.solve_by_dependencies(),
             Err(SolverError::InvalidHandle)
         ));
-        // Valid chain with a REAL equation (P-F4: the old valid case had zero
+        // Valid chain with a REAL equation (the old valid case had zero
         // equations, so the dependency order had nothing to distribute): body 0
         // depends on body 1, and the distance row pulls the pair from distance 5
         // to distance 10. The solve must converge on the constraint, not merely
@@ -2801,7 +2797,7 @@ mod tests {
 
     #[test]
     fn dependency_order_changes_the_step_distribution() {
-        // P-F4: the dependency order must feed the solve like the priority weights
+        // The dependency order must feed the solve like the priority weights
         // do. Two dependency graphs that order the bodies differently, over the
         // same conflicting distance system, must land on different poses.
         let solve_with_chain = |dep1: Option<usize>, dep2: Option<usize>| {
@@ -2888,7 +2884,7 @@ mod tests {
 
     #[test]
     fn angle_congruent_mod_two_pi_is_satisfied() {
-        // F10: an orientation a full turn away from the target is the same angle —
+        // An orientation a full turn away from the target is the same angle —
         // the wrapped residual vanishes, the pose is already satisfied, and the
         // solve must not move the body.
         let mut s = ConstraintSystem::new();
@@ -3058,7 +3054,7 @@ mod tests {
 
     #[test]
     fn add_constraint_rejects_missing_or_out_of_range_operands() {
-        // F6: insertion validates operands — a missing geometry pair or an out-of-range
+        // Insertion validates operands — a missing geometry pair or an out-of-range
         // body index would panic residual evaluation later.
         let mut s = two_bodies();
         let out_of_range = s
@@ -3135,7 +3131,7 @@ mod tests {
             })
             .is_ok()
         );
-        // P-F6: the OPTIONAL metadata indices are validated too — a PointLineDistance whose
+        // The OPTIONAL metadata indices are validated too — a PointLineDistance whose
         // stored (unevaluated) geom pair carries an out-of-range index is rejected,
         // while a present IN-RANGE metadata index is accepted.
         let out_of_range_metadata = s
@@ -3175,7 +3171,7 @@ mod tests {
 
     #[test]
     fn remove_body_rebuilds_handle_metadata_and_updates_groups() {
-        // F6: a PointLineDistance whose stored geometry pair references the deleted body while its
+        // A PointLineDistance whose stored geometry pair references the deleted body while its
         // explicit operands survive must keep its constraint but never keep stale handle
         // metadata; the cached body-index collections are remapped in the same operation.
         let mut s = ConstraintSystem::new();
@@ -3208,7 +3204,7 @@ mod tests {
         assert_eq!(hc.body_a, None);
         assert_eq!(hc.body_b, None);
         // The groups cache was updated in the same operation. The group emptied by the
-        // deletion keeps its slot with an empty membership (N5: slots are stable).
+        // deletion keeps its slot with an empty membership (slots are stable).
         assert_eq!(s.group_bodies(gid), Some([0, 1].as_slice()));
         assert_eq!(s.group_bodies(empty_gid), Some(<&[usize]>::default()));
         // The surviving constraint still evaluates without panicking.
@@ -3221,7 +3217,7 @@ mod tests {
 
     #[test]
     fn group_ids_survive_deletions() {
-        // N5: the dispatch vector — groups 0=[0], 1=[1]; deleting body 0 used to drop
+        // The dispatch vector — groups 0=[0], 1=[1]; deleting body 0 used to drop
         // the (now empty) group 0 and shift group 1 into its slot, so group_bodies(1)
         // returned None even though group 1 still existed.
         let mut s = ConstraintSystem::new();
@@ -3289,7 +3285,7 @@ mod tests {
         s.set_journaling(true);
         s.solve().unwrap();
         s.explode(0.5);
-        // F8: structured records — call name plus arguments/affected bodies.
+        // Structured records — call name plus arguments/affected bodies.
         let t = s.transcript();
         assert_eq!(t.len(), 2);
         assert!(t[0].starts_with("solve"), "{}", t[0]);
@@ -3299,7 +3295,7 @@ mod tests {
         assert_eq!(s.transcript().len(), 2);
     }
 
-    /// P-F8: typed records carry the complete call arguments and object identities —
+    /// Typed records carry the complete call arguments and object identities —
     /// two creations with different targets no longer produce identical records, and
     /// the calls HEAD dropped arguments from (drag, one-body solve) or never journaled
     /// (activation) are recorded with their arguments. The legacy string projection
@@ -3369,8 +3365,7 @@ mod tests {
         // The legacy projection still renders the HEAD string shapes.
         assert!(
             t.iter()
-                .any(|r| r.call == "set_value"
-                    && r.to_string().starts_with("set_value(handle=")),
+                .any(|r| r.call == "set_value" && r.to_string().starts_with("set_value(handle=")),
             "{t:?}"
         );
     }
@@ -3460,7 +3455,7 @@ mod tests {
         );
         assert_eq!(now, before, "a disabled constraint moved the geometry");
         // Diagnostics ignore the inactive row, and the rank query excludes it too.
-        // P-F1: the numeric rank pin — the `!is_fully_constrained()` assertion below
+        // The numeric rank pin — the `!is_fully_constrained()` assertion below
         // passes even if a disabled row leaked into the Jacobian (6 free DOF), so pin
         // the rank itself: disabled means rank 0, not rank 1.
         assert!(s.all_constraints_met());
@@ -3481,7 +3476,7 @@ mod tests {
 
     #[test]
     fn disabling_the_last_independent_row_unconstrains_the_fixture() {
-        // P-F1: the fully constrained fixture (grounded body + free body; the coincidence
+        // The fully constrained fixture (grounded body + free body; the coincidence
         // removes the two translation DOF, the angle the last one). Disabling the
         // last independent row must flip the check — an implementation that kept the
         // disabled row in the Jacobian selection would still read rank 3 and stay
@@ -3588,7 +3583,7 @@ mod tests {
 
     #[test]
     fn a_nan_row_is_not_erased_by_later_finite_rows() {
-        // P-F2: the multi-row fixture the one-row NaN test misses — the poisoned row
+        // The multi-row fixture the one-row NaN test misses — the poisoned row
         // is followed by finite, satisfied rows, the exact order where a plain max
         // fold (NaN.max(finite) -> finite) reported a finite residual for a broken
         // system. The solve must reject, the diagnostics must not bless the pose.
@@ -3627,7 +3622,7 @@ mod tests {
 
     #[test]
     fn a_poisoned_pose_is_rejected_before_evaluation() {
-        // P-F2: the evaluation-bypass paths. A solve with no active constraints used
+        // The evaluation-bypass paths. A solve with no active constraints used
         // to return success over a NaN pose without evaluating anything; pose
         // validation now rejects before evaluation at every solve entry.
         let mut s = ConstraintSystem::new();
@@ -3680,7 +3675,7 @@ mod tests {
 
     #[test]
     fn ls_solve_keeps_a_weak_but_independent_direction() {
-        // N1: A = diag(1, 1e-7), b = [0, 1e-7] — the second direction is ten million
+        // A = diag(1, 1e-7), b = [0, 1e-7] — the second direction is ten million
         // times weaker than the first but perfectly independent. The normal-equations
         // path squared the condition number (G = diag(1, 1e-14)) and the 1e-12 cutoff
         // dropped it: rank 1, x = [0, 0] — a silent wrong answer. Eliminating on A
@@ -3693,7 +3688,7 @@ mod tests {
 
     #[test]
     fn ls_solve_pivots_beyond_the_first_column() {
-        // N6: forces the pivot to land beyond column 0 (the strongest column, 2, is
+        // Forces the pivot to land beyond column 0 (the strongest column, 2, is
         // pivoted first; the old fixture only ever swapped at column zero).
         // A = [[1,0,0],[0,0,5],[0,1,2]], b = [1,1,2] → rank 3, exact x = [1, 1.6, 0.2].
         let (x, rank) = ls_solve(
@@ -3711,7 +3706,7 @@ mod tests {
 
     #[test]
     fn ls_solve_rejects_non_finite_inputs() {
-        // N2: a non-finite entry is a numerical error, never a result. The old path
+        // A non-finite entry is a numerical error, never a result. The old path
         // erased a NaN matrix entry behind a scan maximum and returned Some([0, 0])
         // with rank 0 — silent success on a poisoned system.
         assert_eq!(
@@ -3735,7 +3730,7 @@ mod tests {
 
     #[test]
     fn max_abs_residual_is_nan_terminal() {
-        // N2: `f64::max` returns the non-NaN operand, so the old fold erased a NaN as
+        // `f64::max` returns the non-NaN operand, so the old fold erased a NaN as
         // soon as a later finite row arrived (max_abs_residual([NaN, 0]) == 0.0) and
         // reported a finite residual for a poisoned pose. A NaN is now terminal; an
         // infinity dominates every finite maximum.
@@ -3747,7 +3742,7 @@ mod tests {
 
     #[test]
     fn drag_rejects_a_non_finite_target() {
-        // N2: with no active rows the empty-problem path never evaluates the pose, so
+        // With no active rows the empty-problem path never evaluates the pose, so
         // the old code wrote the NaN target and returned success. The target must be
         // validated before it is written; the rejected drag leaves the pose untouched.
         let mut s = ConstraintSystem::new();
@@ -3791,8 +3786,6 @@ mod tests {
         assert!(s.all_constraints_met());
     }
 
-    // --------------------------------------------------------------------- F7
-
     fn f7_dist(value: f64) -> Constraint2D {
         Constraint2D::PointPointDistance {
             geom: BodyPair {
@@ -3809,7 +3802,7 @@ mod tests {
 
     #[test]
     fn solve_flips_handle_statuses_from_the_outcome() {
-        // F7: a successful solve marks every satisfied active constraint Met.
+        // A successful solve marks every satisfied active constraint Met.
         let mut s = two_bodies();
         let h = s.add_constraint(f7_dist(10.0)).unwrap();
         assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Unsolved);
@@ -3830,7 +3823,7 @@ mod tests {
 
     #[test]
     fn freedom_report_uses_active_constraints_and_exclusions() {
-        // F7/P-F7: the analysis counts INDEPENDENT rows from ACTIVE, non-excluded
+        // The analysis counts INDEPENDENT rows from ACTIVE, non-excluded
         // constraints. Body 0 is grounded so the counts stay body-local; the distance
         // and the coincidence address the same point pair, so the distance row is a radial
         // combination of the coincidence rows and counts as ONE dependent row, not two.
@@ -3866,7 +3859,7 @@ mod tests {
 
     #[test]
     fn one_body_conflict_query_returns_only_unsatisfied_touching_constraints() {
-        // F7: satisfied (including redundant) touching constraints are not conflicts.
+        // Satisfied (including redundant) touching constraints are not conflicts.
         let mut s = ConstraintSystem::new();
         s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
@@ -3884,7 +3877,7 @@ mod tests {
 
     #[test]
     fn retained_motion_is_the_full_jacobian_null_space_projection() {
-        // F7/P-F7: retained motion = dimension of the projection of the FULL active
+        // Retained motion = dimension of the projection of the FULL active
         // Jacobian's null space onto the body's own DOF columns — the other bodies
         // are free to compensate, so coupled motion counts.
         let mut s = two_bodies();
@@ -3940,7 +3933,7 @@ mod tests {
 
     #[test]
     fn redundant_rows_do_not_count_as_independent_constraints() {
-        // P-F7: three copies of one satisfied distance mark a free 3-DOF body
+        // Three copies of one satisfied distance mark a free 3-DOF body
         // constrained under the old row count; rank-wise the three identical rows
         // are ONE independent constraint and the body keeps 2 DOF.
         let mut s = ConstraintSystem::new();
@@ -3962,7 +3955,7 @@ mod tests {
 
     #[test]
     fn coupled_motion_keeps_both_bodies_of_a_free_pair_constrained_free() {
-        // P-F7: two free bodies joined at their origins translate together; the
+        // Two free bodies joined at their origins translate together; the
         // freedom report must not freeze the partner — neither body is
         // constrained, and each retains all 3 of its DOF.
         let mut s = ConstraintSystem::new();
@@ -3987,7 +3980,7 @@ mod tests {
 
     #[test]
     fn motion_queries_reject_a_non_finite_jacobian() {
-        // P-F7/N2: a poisoned pose makes the Jacobian non-finite; the rank-wise
+        // A poisoned pose makes the Jacobian non-finite; the rank-wise
         // queries propagate the numerical error instead of answering silently.
         let mut s = two_bodies();
         s.add_constraint(f7_dist(10.0)).unwrap();
@@ -4002,7 +3995,7 @@ mod tests {
 
     #[test]
     fn rows_satisfied_rejects_non_finite_rows() {
-        // F6/F7: poisoned (NaN) rows are unsatisfied, never silently met.
+        // Poisoned (NaN) rows are unsatisfied, never silently met.
         let s = two_bodies();
         let c = f7_dist(10.0);
         assert!(s.rows_satisfied(&c, &[0.0]));
