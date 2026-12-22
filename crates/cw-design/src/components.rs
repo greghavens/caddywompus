@@ -656,13 +656,21 @@ impl State {
         if others || o.component == ROOT {
             return Ok(());
         }
-        // The component goes with its last occurrence: first its own entries (their
-        // deletion removes the occurrences they created), then the occurrences it
-        // holds without an entry, then its bodies.
+        self.release_component(o.component, events)
+    }
+
+    /// Removes a component that no occurrence places any more: first its own entries
+    /// (their deletion removes the occurrences they created), then the occurrences it
+    /// holds without an entry, then its bodies.
+    pub(crate) fn release_component(
+        &mut self,
+        component: u64,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
         let owned: Vec<u64> = self
             .entries
             .iter()
-            .filter(|e| e.component == o.component)
+            .filter(|e| e.component == component)
             .map(|e| e.index)
             .collect();
         for e in owned {
@@ -673,19 +681,19 @@ impl State {
         let held: Vec<u64> = self
             .occurrences
             .iter()
-            .filter(|(_, x)| x.parent == o.component)
+            .filter(|(_, x)| x.parent == component)
             .map(|(i, _)| *i)
             .collect();
         for h in held {
             self.remove_occurrence(h, events)?;
         }
-        self.direct_bodies.retain(|b| b.component != o.component);
-        self.fixed_bodies.retain(|b| b.component != o.component);
-        self.components.remove(&o.component);
+        self.direct_bodies.retain(|b| b.component != component);
+        self.fixed_bodies.retain(|b| b.component != component);
+        self.components.remove(&component);
         events.push(DesignEvent::ComponentDeleted {
             component: ComponentKey {
                 design: self.uid,
-                index: o.component,
+                index: component,
             },
         });
         Ok(())
@@ -839,7 +847,7 @@ impl State {
         Ok(Some(occurrence))
     }
 
-    fn write_contents(
+    pub(crate) fn write_contents(
         &mut self,
         component: u64,
         tree: &ComponentTree,
