@@ -3198,7 +3198,7 @@ fn column_norm(work: &[f64], rows: usize, cols: usize, col: usize, from: usize) 
 /// rank is the number of pivots whose column norm exceeds `1e-12 * max |A|` — the
 /// policy is explicit and shared by solving and diagnostics. Eliminating on `A`
 /// directly (not on the normal equations `AᵀA`) keeps the condition number
-/// unsquared, so a direction weaker than the square root of the old cutoff still
+/// unsquared, so a direction weaker than the square root of the cutoff still
 /// pivots (`A = diag(1, 1e-7)` has rank 2). Pivoting covers whole columns; the
 /// retained pivots give the particular solution by back-substitution, and the free
 /// columns are projected out to minimise `‖x‖` over the whole solution set, so
@@ -3631,8 +3631,7 @@ mod tests {
     fn solve_body_moves_the_requested_body() {
         // The requested body is the movable one. Ground body 0, put body 1 at
         // distance 5 from a target of 10, and solve body 1: it must move to the target
-        // distance while body 0 stays put. (The old code froze body 1 and moved its
-        // neighbours — here that leaves nothing movable and the solve fails.)
+        // distance while body 0 stays put.
         let mut s = ConstraintSystem::new();
         let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
         anchored.set_grounded(true);
@@ -4330,11 +4329,10 @@ mod tests {
         assert_eq!(s.transcript().len(), 3);
     }
 
-    /// Typed records carry the complete call arguments and object identities —
-    /// two creations with different targets no longer produce identical records, and
-    /// the calls HEAD dropped arguments from (drag, one-body solve) or never journaled
-    /// (activation) are recorded with their arguments. The legacy string projection
-    /// still renders, so string consumers keep working.
+    /// Typed records carry the complete call arguments and object identities: two
+    /// creations with different targets produce different records, and drag, one-body
+    /// solve and activation are recorded with their arguments. Every record also has a
+    /// readable line.
     #[test]
     fn journal_records_carry_complete_typed_arguments() {
         let mut s = two_bodies();
@@ -4375,7 +4373,7 @@ mod tests {
         assert!(creations[0].args.contains(&JournalArg::Body(1)));
         assert!(creations[0].args.contains(&JournalArg::Number(5.0)));
         assert!(creations[1].args.contains(&JournalArg::Number(7.0)));
-        // Activation — a call HEAD never journaled.
+        // Activation.
         assert_eq!(
             rec("set_handle_active").args,
             vec![JournalArg::Handle(h1.id), JournalArg::Flag(false)]
@@ -4397,7 +4395,7 @@ mod tests {
             rec("set_value").args,
             vec![JournalArg::Handle(h2.id), JournalArg::Number(9.0)]
         );
-        // The legacy projection still renders the HEAD string shapes.
+        // The readable line names the call and its arguments.
         assert!(
             t.iter()
                 .any(|r| r.call == "set_value" && r.to_string().starts_with("set_value(handle=")),
@@ -4491,10 +4489,8 @@ mod tests {
             s.body(1).unwrap().y,
         );
         assert_eq!(now, before, "a disabled constraint moved the geometry");
-        // Diagnostics ignore the inactive row, and the rank query excludes it too.
-        // The numeric rank pin — the `!is_fully_constrained()` assertion below
-        // passes even if a disabled row leaked into the Jacobian (6 free DOF), so pin
-        // the rank itself: disabled means rank 0, not rank 1.
+        // Diagnostics ignore the inactive row, and the rank excludes it too: a disabled
+        // row means rank 0, not rank 1.
         assert!(s.all_constraints_met());
         assert_eq!(
             s.rank_of(&s.active_constraints()).unwrap(),
@@ -4515,9 +4511,7 @@ mod tests {
     fn disabling_the_last_independent_row_unconstrains_the_fixture() {
         // The fully constrained fixture (grounded body + free body; the coincidence
         // removes the two translation DOF, the angle the last one). Disabling the
-        // last independent row must flip the check — an implementation that kept the
-        // disabled row in the Jacobian selection would still read rank 3 and stay
-        // "fully constrained", so every step pins the numeric rank as well.
+        // last independent row flips the check, and every step checks the rank as well.
         let mut s = ConstraintSystem::new();
         let mut anchored = RigidBody::new(0, 0.0, 0.0, 0.0);
         anchored.set_grounded(true);
@@ -4726,7 +4720,7 @@ mod tests {
     #[test]
     fn ls_solve_pivots_beyond_the_first_column() {
         // Forces the pivot to land beyond column 0 (the strongest column, 2, is
-        // pivoted first; the old fixture only ever swapped at column zero).
+        // pivoted first).
         // A = [[1,0,0],[0,0,5],[0,1,2]], b = [1,1,2] → rank 3, exact x = [1, 1.6, 0.2].
         let (x, rank) = ls_solve(
             &[1.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 1.0, 2.0],
@@ -4743,9 +4737,7 @@ mod tests {
 
     #[test]
     fn ls_solve_rejects_non_finite_inputs() {
-        // A non-finite entry is a numerical error, never a result. The old path
-        // erased a NaN matrix entry behind a scan maximum and returned Some([0, 0])
-        // with rank 0 — silent success on a poisoned system.
+        // A non-finite entry is a numerical error, never a result.
         assert_eq!(
             ls_solve(&[f64::NAN, 1.0], &[1.0], 1, 2),
             Err(SolverError::Numerical)
@@ -4831,9 +4823,9 @@ mod tests {
 
     #[test]
     fn drag_rejects_a_non_finite_target() {
-        // With no active rows the empty-problem path never evaluates the pose, so
-        // the old code wrote the NaN target and returned success. The target must be
-        // validated before it is written; the rejected drag leaves the pose untouched.
+        // With no active rows the empty-problem path never evaluates the pose, so the
+        // target is validated before it is written; the rejected drag leaves the pose
+        // untouched.
         let mut s = ConstraintSystem::new();
         s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
@@ -4976,8 +4968,7 @@ mod tests {
         assert_eq!(s.retained_motion(1).unwrap(), Some(3)); // no constraints
         assert_eq!(s.retained_motion(9).unwrap(), None); // unknown body
         // A distance between two free bodies removes no direction from either body:
-        // the partner translates along, keeping the distance (the old frozen-partner
-        // query reported 2).
+        // the partner translates along, keeping the distance.
         s.add_constraint(f7_dist(10.0)).unwrap();
         assert_eq!(s.retained_motion(1).unwrap(), Some(3));
         assert_eq!(s.retained_motion(0).unwrap(), Some(3));
