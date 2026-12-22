@@ -338,7 +338,8 @@ pub fn half_plane_fan(faces: &[(f64, bool)]) -> (Topology, EdgeId, Vec<CoEdgeId>
         let face = topo
             .add_face(Surface::Plane(Plane::create(a, normal).unwrap()), shell)
             .unwrap();
-        topo.set_face_sides(face, cw_topology::FaceSides::Single).unwrap();
+        topo.set_face_sides(face, cw_topology::FaceSides::Single)
+            .unwrap();
         let loop_id = topo.add_loop(face).unwrap();
         if forward {
             uses.push(topo.add_coedge(shared, loop_id, true).unwrap());
