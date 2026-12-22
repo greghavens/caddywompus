@@ -122,7 +122,7 @@ fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
     assert_eq!(s.phase(), SolvePhase::CLEAN);
     assert_eq!(
         s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
     assert_eq!(s.error_code(), 11);
     assert_eq!(s.error(), Some(FailureClass::SolvingFailed));
@@ -148,12 +148,30 @@ fn a_failed_solve_restores_the_poses_and_marks_the_unmet_constraints() {
 }
 
 #[test]
+fn a_sketch_solve_runs_at_the_sketch_tolerance_and_restores_the_defaults() {
+    // A 5e-6 gap is met at the default 1e-5 linear tolerance but not at the sketch
+    // solve tolerance of 1e-6: the sketch solve closes it.
+    let mut s = SketchSolveBridge::new();
+    let sys = s.system_mut();
+    sys.add_body(grounded(0, 0.0, 0.0));
+    sys.add_body(RigidBody::new(1, 5e-6, 0.0, 0.0));
+    sys.add_constraint(dist(0.0)).unwrap();
+    sys.set_tolerances(1e-3, 1e-3);
+    assert!(sys.all_constraints_met());
+    assert!(s.solve());
+    let x = s.system().body(1).unwrap().x;
+    assert!(x.abs() < 1e-6, "{x}");
+    assert_eq!(s.system().linear_tolerance(), 1e-5);
+    assert_eq!(s.system().angular_tolerance(), 1e-4);
+}
+
+#[test]
 fn the_offset_phase_is_never_produced_here() {
     let mut s = two_body_solver(10.0);
     assert!(s.solve());
     assert_eq!(
         s.solve_transitions(),
-        &[SolvePhase::ENTRY, SolvePhase::CLEAN]
+        &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
     );
     let mut m = two_body_solver(10.0);
     assert!(m.solve_subset(&[]));
