@@ -434,7 +434,7 @@ pub fn check_json_object(text: &str, code: RuntimeErrorCode) -> Result<(), Scrip
 }
 
 /// The Node-compatibility `process` object: title, platform and reported version.
-pub const PROCESS_TITLE: &str = "Fusion TypeScript";
+pub const PROCESS_TITLE: &str = "caddywompus TypeScript";
 /// `process.platform`.
 pub const PROCESS_PLATFORM: &str = "win32";
 /// `process.versions.node`.
