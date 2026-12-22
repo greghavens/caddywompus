@@ -58,12 +58,10 @@ fn last_error_message_shapes() {
     assert_eq!(get_last_error().message(), "");
 }
 
-/// CF-2: a later feature with different options (thin wall) continues the component-wide
-/// high-water mark; the allocation order beyond the confirmed switches is the modeled
-/// choice. The foundation settles options at add time (no in-place option-change path),
-/// so this is the closest fixture to the registered question (finding 16).
+/// Parameter names come from one counter: a later feature with different options (a thin
+/// wall) continues the high-water mark in its role-creation order, a user parameter uses up
+/// a number, and a taken name is skipped.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn param_allocation_beyond_fixtures() {
     let mut c = Component::new();
     // Plain extrude: the confirmed shape (d1 AlongDistance, d2 TaperAngle).
@@ -73,8 +71,7 @@ fn param_allocation_beyond_fixtures() {
     let plain_params = c.feature(plain).unwrap().parameters().to_vec();
     assert_eq!(c.param(plain_params[0]).unwrap().name(), "d1");
     assert_eq!(c.param(plain_params[1]).unwrap().name(), "d2");
-    // Thin extrude in the same component: Side1WallThickness first (U-EX5), and the
-    // allocation continues the high-water mark (the modeled choice).
+    // Thin extrude in the same component: Side1WallThickness first, then the plain roles.
     let thin_profile = c.add_profile(circle_geometry());
     let mut thin_input = distance_input(&c, thin_profile);
     thin_input
@@ -94,6 +91,28 @@ fn param_allocation_beyond_fixtures() {
     assert_eq!(
         c.param(thin_params[0]).unwrap().role(),
         "Side1WallThickness"
+    );
+    assert_eq!(c.param(thin_params[1]).unwrap().role(), "AlongDistance");
+    assert_eq!(c.param(thin_params[2]).unwrap().role(), "TaperAngle");
+    // A user parameter uses up d6; the next feature starts at d7.
+    c.add_user_parameter("width", "10 mm").unwrap();
+    let next_profile = c.add_profile(circle_geometry());
+    let next_input = distance_input(&c, next_profile);
+    let next = ExtrudeFeatures::add(&mut c, &next_input).unwrap();
+    let next_params = c.feature(next).unwrap().parameters().to_vec();
+    assert_eq!(c.param(next_params[0]).unwrap().name(), "d7");
+    // A user parameter named like the next model parameter makes the allocator skip it.
+    c.add_user_parameter("d10", "1 mm").unwrap();
+    let skip_profile = c.add_profile(circle_geometry());
+    let skip_input = distance_input(&c, skip_profile);
+    let skip = ExtrudeFeatures::add(&mut c, &skip_input).unwrap();
+    let skip_params = c.feature(skip).unwrap().parameters().to_vec();
+    assert_eq!(c.param(skip_params[0]).unwrap().name(), "d11");
+    assert_eq!(c.param(skip_params[1]).unwrap().name(), "d12");
+    // A taken user-parameter name is refused with code 3.
+    assert_eq!(
+        c.add_user_parameter("width", "1").unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
     );
 }
 
