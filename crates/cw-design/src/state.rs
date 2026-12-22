@@ -2161,6 +2161,12 @@ fn rebuild_units(mut units: DesignUnits, seed: &Seed) -> DesignUnits {
     units
 }
 
+/// The next process-wide state revision.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2297,10 +2303,4 @@ mod tests {
         let i = s.params.index_by_name("p").unwrap();
         assert!(s.params.record(i).unwrap().number > 5);
     }
-}
-
-/// The next process-wide state revision.
-fn next_revision() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
