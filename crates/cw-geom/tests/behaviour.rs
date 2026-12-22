@@ -1001,7 +1001,13 @@ fn plane_section_curves() {
     }
     let cone = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
     let through_axis = Plane::create(Point3::ORIGIN, Vector3::X).unwrap();
-    assert!(through_axis.intersect_with_surface(&cone).is_err());
+    let generators = through_axis.intersect_with_surface(&cone).unwrap();
+    assert_eq!(generators.len(), 2);
+    assert!(
+        generators
+            .iter()
+            .all(|x| matches!(curve_of(x), Curve3D::InfiniteLine(_)))
+    );
     let below = Plane::create(p3(0.0, 0.0, -2.0), Vector3::Z).unwrap();
     assert!(below.intersect_with_surface(&cone).unwrap().is_empty());
     let strip = Surface::EllipticalCylinder(
