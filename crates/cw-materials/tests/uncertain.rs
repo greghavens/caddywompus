@@ -246,9 +246,9 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
 
 /// U-MIG-4 (texture-folder semantics, RESOLVED 2026-12-22): the decoded order holds —
 /// working folder stat required; preferred Mats optional (clears
-/// the preferred global on a miss and continues); fallback Mats required; both exported
+/// the preferred state on a miss and continues); fallback Mats required; both exported
 /// files stat; both open, and a second-open failure unloads the first and clears the
-/// opened-library global. The stat check is type-classified (status >= 2: file, directory
+/// opened-library state. The stat check is type-classified (status >= 2: file, directory
 /// or resolved symlink pass; not-found and unknown fail) — see UNCERTAIN.md U-MIG-4.
 #[test]
 fn texture_probe_decoded_order_holds() {
@@ -288,7 +288,7 @@ fn texture_probe_decoded_order_holds() {
     assert!(!migrator::texture_probe(&working, &mut env));
     assert_eq!(env.cleared_preferred, 0);
 
-    // Second open fails → unload the first, clear the opened-library global, fail.
+    // Second open fails → unload the first, clear the opened-library state, fail.
     let mut env = ProbeEnv::new();
     env.stat_ok.push(working.clone());
     env.stat_ok.push(fallback.clone());
@@ -300,7 +300,7 @@ fn texture_probe_decoded_order_holds() {
     assert_eq!(env.cleared_opened, 1);
 }
 
-/// U-MIG-5 (T-MIG-1 fixed wording): only two log lines are verbatim from the binary — the
+/// U-MIG-5 (T-MIG-1 fixed wording): only two log lines are verbatim — the
 /// history failure line (typo included, 35 characters) and the favourites copy line
 /// (`"Favorites Library: Copy from  "` + source + `"to"` + dest, two spaces after "from",
 /// bare "to"). Every other message is this port's own wording.
@@ -514,8 +514,7 @@ fn binary_content_location_environment_dependent() {
 /// U-AL-5 (library identity, OPEN): the schema and identity of the `ProteinLibrary`
 /// library are runtime state, not observable from the shipped artifacts. Current best
 /// understanding, asserted below so a differential run can refute it: the writer side
-/// spells the target library literally `ProteinLibrary` (the writer's UI labels describe
-/// it as an external protein library parameter not shown in the spdc); every
+/// spells the target library literally `ProteinLibrary`; every
 /// cross-library link in prism_library.spdc carries that prefix
 /// (945/945 — the active fixture test pins the full profile); no shipped file
 /// self-identifies as ProteinLibrary — the literal occurs only inside link-typed values

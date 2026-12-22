@@ -480,9 +480,8 @@ fn binary_property_values_name_binary_table_entries() {
 #[test]
 fn shipped_libraries_have_unique_asset_names() {
     // U-AL-28: the native reader enforces uniqueness only for container-index names — a
-    // duplicate `<spdentry>` name throws with the same exception class as every other
-    // archive error and fails the whole open (enforced by `spd::parse_index_xml`, so a
-    // successful read below already pins TOC-entry uniqueness). No asset-name mechanism
+    // duplicate `<spdentry>` name fails the whole open (enforced by `spd::parse_index_xml`,
+    // so a successful read below already pins TOC-entry uniqueness). No asset-name mechanism
     // exists in the binaries, and the shipped libraries carry no duplicates to collide:
     // this test pins the sample-side fact behind that finding.
     let Some((root, paths)) = samples() else {
@@ -937,10 +936,9 @@ fn protein_library_link_contract_matches_documented_facts() {
 #[test]
 fn interior_model_values_match_documented_facts() {
     // U-AL-6 (§6): the renderer settles interior_model 4 as the wood lobe set — the
-    // dispatch accepts exactly stored 0..5 (anything else: an invalid-interior-model
-    // diagnostic) and the renderer registers the `wood_*` parameter set for case 4 (the
-    // full registration facts are in UNCERTAIN.md U-AL-6). The sample-side facts this
-    // test pins:
+    // dispatch accepts exactly stored 0..5 (anything else: a diagnostic) and the renderer
+    // registers the `wood_*` parameter set for case 4 (the full registration facts are in
+    // UNCERTAIN.md U-AL-6). The sample-side facts this test pins:
     // - library.spdc stores 603 interior_model values, {0: 417, 1: 104, 2: 20, 3: 38,
     //   5: 24}; prism_library.spdc stores 741, {0: 594, 1: 97, 2: 16, 3: 34};
     // - every stored value is an integer within 0..=5 — the renderer's valid domain — and

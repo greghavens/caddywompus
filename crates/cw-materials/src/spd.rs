@@ -62,8 +62,7 @@ pub enum SpdError {
     Corrupt(&'static str),
     /// The index XML does not have the expected `spdindex` shape.
     BadIndex(&'static str),
-    /// A duplicate `<spdentry>` name in the index: the native reader fails at the same
-    /// level as every other archive error, so the whole open fails (U-AL-28).
+    /// A duplicate `<spdentry>` name in the index: the whole open fails (U-AL-28).
     DuplicateEntry(String),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
@@ -281,7 +280,7 @@ pub struct IndexEntry {
 /// The document must have an `<spdindex>` root whose children are `<spdentry>` elements;
 /// entries under any other root, nested entries, and entries inside comments or processing
 /// instructions are rejected. Character references in the `name` attribute are decoded.
-/// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the native reader
+/// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the parser
 /// keeps a name map while walking the entries and fails the whole open on a collision
 /// (U-AL-28). Names differing only in case are distinct.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
@@ -307,8 +306,8 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         }
         let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
         let name = decode_entities(&name_attr);
-        // The native reader inserts each entry name into a map (reader + 0xd8) and fails
-        // the whole open on a collision (U-AL-28).
+        // Each entry name goes into the seen-name set; a collision fails the whole
+        // open (U-AL-28).
         if !seen_names.insert(name.clone()) {
             return Err(SpdError::DuplicateEntry(name));
         }
@@ -1127,9 +1126,8 @@ mod tests {
 
     #[test]
     fn duplicate_index_entry_names_fail_the_whole_read() {
-        // U-AL-28: the native reader keeps a map of <spdentry> names while walking the
-        // index and fails the whole open on a collision — at the same level as every
-        // other archive error.
+        // U-AL-28: the parser keeps a map of <spdentry> names while walking the index
+        // and fails the whole open on a collision.
         let entry = "\t<spdentry name=\"dup\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
         let dup = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{entry}{entry}</spdindex>\n"

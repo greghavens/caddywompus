@@ -6,8 +6,8 @@
 //! by exact length, e.g. a nine-character compare for `terminate`), the history slot
 //! layout (§9.2), the source-candidate walk (§9.3), the three-argument worker invocation with
 //! its 30-minute wait (§9.4), the log file name and line format (§9.5) and the four-way state
-//! decision with its per-state actions (§9.6). Two log lines are reproduced verbatim from the
-//! binary (`Faild : GetMaterialLibraryHistory()` and the favourites copy line); every other
+//! decision with its per-state actions (§9.6). Two log lines are reproduced verbatim
+//! (`Faild : GetMaterialLibraryHistory()` and the favourites copy line); every other
 //! log message is this port's own wording (T-MIG-1: capture the original's full wording from
 //! a log under Wine).
 
@@ -31,12 +31,12 @@ pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 
 /// The first of the 21 older identifiers compiled into the program for the favourites
 /// fallback search (§9.4). The other 20 are 40-hex-digit hashes, all
-/// recorded from the binary's static initialiser.
+/// recorded from the binary.
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
 /// Total number of compiled-in fallback identifiers. The binary assigns 21
-/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the native loop-bound global
-/// is a static image initializer set to 21, so the bound equals the id count; the feature
+/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the loop bound has
+/// no runtime write site, so the bound equals the id count; the feature
 /// map §9.4 "20" is a recorded divergence, the binary is authoritative.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
@@ -122,7 +122,7 @@ impl History {
 
 /// Parse the history file (§9.2). Failure modes, all of which make `migratelib`/
 /// `migratecache` log the verbatim `"Faild : GetMaterialLibraryHistory()"` line and return
-/// 1 (§9.2 step 5, confirmed at the dispatch site):
+/// 1 (§9.2 step 5):
 ///
 /// - the root element key is not `MaterialLibraryHistory`;
 /// - a `Legacy` element has no `ID`, a non-numeric `ID`, or `ID ≥ n − 1`;
@@ -180,8 +180,8 @@ pub fn parse_history(data: &[u8]) -> Result<History> {
     })
 }
 
-/// The verbatim failure line the binary logs when the history file cannot be read or parsed
-/// (§9.2 step 5; the typo "Faild" is the binary's own, 35 characters).
+/// The verbatim failure line logged when the history file cannot be read or parsed
+/// (§9.2 step 5; the typo "Faild" is verbatim, 35 characters).
 pub const HISTORY_FAILURE_LINE: &str = "Faild : GetMaterialLibraryHistory()";
 
 /// The source choice of one migration (§9.3): the first existing `adexmtsv.cfg` and the
@@ -515,10 +515,10 @@ pub fn resolve_favourites(
     let Some(source) = source else {
         return FavouritesResult::Missing;
     };
-    // Verbatim copy-log wording of the binary: `"Favorites Library:
+    // Copy-log wording: `"Favorites Library:
     // Copy from  "` + source + `"to"` + dest — two spaces after "from", bare "to". The
-    // original rendered Windows separators; the port renders the native paths it actually
-    // probed (divergence noted in UNCERTAIN.md U-MIG-5).
+    // embedded paths render with the separators of the paths actually probed (divergence
+    // noted in UNCERTAIN.md U-MIG-5).
     env.log(&format!(
         "Favorites Library: Copy from  {}to{}",
         source.display(),
@@ -553,19 +553,18 @@ pub enum MigrationState {
 ///
 /// 1. the working folder must stat (fail otherwise);
 /// 2. the preferred texture folder `<working>\assetlibrary_base.fbm/1/Mats` is OPTIONAL: on
-///    a miss the preferred-texture global is cleared and the probe continues;
+///    a miss the preferred-texture state is cleared and the probe continues;
 /// 3. the fallback texture folder `<working>\assetlibrary_base.fbm/Mats` is REQUIRED: on a
 ///    miss the probe fails;
 /// 4. both `ExportedPhysicalMaterial.adsklib` and `ExportedAssetlibrary_base.adsklib` of
 ///    the working folder must stat (≥ 2 of 2);
 /// 5. both open for writing; if the second open fails, the first is unloaded, the opened
-///    library global is cleared and the probe fails; when both open the probe succeeds.
+///    library state is cleared and the probe fails; when both open the probe succeeds.
 ///
 /// The stat check behind all five sites is the type-classified status of the stat hook:
 /// unknown/error (including access-denied on a reparse point), not found, regular file,
 /// directory, symlink/mount point (reopened following the link, so the final
-/// status is the target's) or sharing violation. Every site requires status >= 2 —
-/// three sites test `< 2` to fail, the two export-file sites test `1 < status` to pass:
+/// status is the target's) or sharing violation. Every site requires status >= 2:
 /// file, directory and resolved symlink all pass, directory-ness is never required, and
 /// a sharing violation passes (its class clears the same threshold). This port's
 /// `Env::stat_ok` bool models that pass/fail outcome.
@@ -577,7 +576,7 @@ pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
     }
     let preferred = working_folder.join(files::TEXTURE_PREFERRED);
     if !env.stat_ok(&preferred) {
-        // Optional: clear the preferred-texture global and continue.
+        // Optional: clear the preferred-texture state and continue.
         env.clear_preferred_textures();
     }
     let fallback = working_folder.join(files::TEXTURE_FALLBACK);
@@ -594,7 +593,7 @@ pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
         return false;
     }
     if !env.open_for_writing(&base) {
-        // The second open failed: unload the first and clear the opened-library global.
+        // The second open failed: unload the first and clear the opened-library state.
         env.unload_library(&physical);
         env.clear_opened_export_library();
         return false;
@@ -842,9 +841,9 @@ pub trait Env {
     fn open_for_writing(&mut self, path: &Path) -> bool;
     /// §9.6 probe primitive: unload a previously opened library.
     fn unload_library(&mut self, path: &Path);
-    /// §9.6 probe primitive: clear the preferred-texture global.
+    /// §9.6 probe primitive: clear the preferred-texture state.
     fn clear_preferred_textures(&mut self);
-    /// §9.6 probe primitive: clear the opened-export-library global.
+    /// §9.6 probe primitive: clear the opened-export-library state.
     fn clear_opened_export_library(&mut self);
     /// §9.6 probe primitive: the folder can create the export.
     fn creatable(&mut self, folder: &Path) -> bool;
@@ -966,8 +965,8 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 }
 
 /// The gate (§9.6). Every step must succeed; the first
-/// failure returns `None` (the original zeroes the gate result, so
-/// the dispatch exits 1). The steps, in the original's order:
+/// failure returns `None`, producing a silent exit with status 1 before any
+/// platform action. The steps, in the original's order:
 ///
 /// 1. read + parse the history file;
 /// 2. initialise the asset-library manager;
@@ -1425,8 +1424,7 @@ mod tests {
             FavouritesResult::Copied(source.clone())
         );
         assert_eq!(env.copies.len(), 1);
-        // Verbatim copy-log wording of the binary; the port renders the native paths it
-        // actually probed.
+        // Copy-log wording; the port renders the paths it actually probed.
         let dest = under("/base", "5.0.0", "Favorites.adsklib");
         assert!(
             env.logs.iter().any(|l| l
@@ -1442,9 +1440,9 @@ mod tests {
 
     #[test]
     fn fallback_search_covers_the_whole_compiled_in_list() {
-        // U-MIG-1 (resolved 2026-12-22): the native loop bound is a static image
-        // initializer equal to the id count (21), so the search must reach the LAST
-        // compiled-in id — a bound of 20 (the feature map §9.4 count) would miss it.
+        // U-MIG-1 (resolved 2026-12-22): the loop bound equals the id count (21), so
+        // the search must reach the LAST compiled-in id — a bound of 20 (the feature
+        // map §9.4 count) would miss it.
         let mut env = FakeEnv::new();
         let ids = default_fallback_ids();
         let source = under("/base", ids[ids.len() - 1], "Favorites.adsklib");

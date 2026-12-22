@@ -11,11 +11,10 @@
 //! Fusion's call sites seed the primary with 33 and the secondary with 0. The result is
 //! combined with the primary output as the high word and the secondary as the low word.
 //!
-//! The native code branches on the data pointer's alignment, but both branches assemble the
-//! same little-endian words and apply the same accumulator updates, so the result depends
-//! only on the bytes — the single-path implementation below is byte-equivalent. One edge
-//! case differs nowhere observable in practice: a length that is a nonzero multiple of 12
-//! skips the finalization chain (pinned by the synthetic vectors below).
+//! The implementation is single-path: the block loop and tail switch assemble the
+//! little-endian words and apply the accumulator updates, so the result depends
+//! only on the bytes. Finalization runs for every input except the empty one
+//! (pinned by the synthetic vectors below).
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;
@@ -62,7 +61,7 @@ pub fn hashlittle2(data: &[u8], seed1: u32, seed2: u32) -> u64 {
     let r = (len - k as u64) as usize;
 
     match r {
-        // Both code paths write the accumulators straight out; no finalization.
+        // Empty input: accumulators written straight out; no finalization.
         0 => return (b as u64) << 32 | a as u64,
         1..=3 => c = c.wrapping_add(partial(data, k, r)),
         4 => c = c.wrapping_add(word(data, k)),
