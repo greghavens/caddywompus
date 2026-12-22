@@ -99,12 +99,30 @@ fn marker_setter_checks() {
     assert!(d.move_to_previous_step().unwrap());
     assert_eq!(d.marker_position().unwrap(), 2);
     assert!(d.move_to_beginning().unwrap());
-    assert!(!d.move_to_previous_step().unwrap());
+    // Stepping past the beginning is true, with no change, no error and no undo step.
+    let undo = d.undo_labels().len();
+    assert!(d.move_to_previous_step().unwrap());
+    assert_eq!(cw_design::last_error().0, 0);
+    assert_eq!(d.marker_position().unwrap(), 0);
+    assert_eq!(d.undo_labels().len(), undo);
     assert!(d.move_to_next_step().unwrap());
     assert_eq!(d.marker_position().unwrap(), 1);
+    // Play rolls to the beginning first, then one undo step per item.
+    let undo = d.undo_labels().len();
     assert!(d.play().unwrap());
     assert_eq!(d.marker_position().unwrap(), 3);
-    assert!(!d.move_to_next_step().unwrap());
+    assert_eq!(d.undo_labels().len(), undo + 4);
+    assert!(
+        d.undo_labels()[undo..]
+            .iter()
+            .all(|l| l == cw_design::ROLL_LABEL)
+    );
+    // Stepping past the end is true, with no change and no undo step.
+    let undo = d.undo_labels().len();
+    assert!(d.move_to_next_step().unwrap());
+    assert_eq!(cw_design::last_error().0, 0);
+    assert_eq!(d.marker_position().unwrap(), 3);
+    assert_eq!(d.undo_labels().len(), undo);
 }
 
 #[test]
