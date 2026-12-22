@@ -6,7 +6,7 @@
 //! `BulkStream.dat`; no known document references the physical-material member, and an image
 //! part no record references is dropped when the document is saved.
 
-use cw_sab::SabFile;
+use cw_sab::{Restore, SabFile};
 use cw_zip::ZipArchive;
 
 use crate::error::Result;
@@ -195,13 +195,20 @@ pub fn scan_blob_references(bulk: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
-/// A binary body part, parsed with the body format reader.
+/// A binary body part of `kind`, parsed with the body format reader as Fusion restores it:
+/// a body with history ([`BlobKind::BodyHistory`]) with its history section, any other
+/// without, both carrying on past problems.
 ///
 /// # Errors
 ///
 /// The body reader's error for a malformed stream.
-pub fn parse_body(data: &[u8]) -> Result<SabFile<'_>> {
-    Ok(SabFile::parse(data)?)
+pub fn parse_body(data: &[u8], kind: BlobKind) -> Result<SabFile<'_>> {
+    let restore = if kind == BlobKind::BodyHistory {
+        Restore::FUSION_HISTORY
+    } else {
+        Restore::FUSION_BODY
+    };
+    Ok(SabFile::parse(data, restore)?)
 }
 
 /// A material package opened as the ZIP archive it is. Its content is not interpreted.
