@@ -23,7 +23,7 @@ use crate::error::{ErrorKind, Result, SabError};
 use crate::format::Format;
 use crate::header::{ASM_MARKER_MIN_FULL_VERSION, Header};
 use crate::read::{Tokenizer, int_value};
-use crate::restore::{Restore, is_root_type};
+use crate::restore::{Problems, Restore, is_root_type};
 use crate::token::{Token, tag};
 use crate::typed::TypedReader;
 use crate::write::Writer;
@@ -198,6 +198,7 @@ pub struct Record<'a> {
     end_len: usize,
     restored: bool,
     format: Format,
+    problems: Problems,
 }
 
 impl<'a> Record<'a> {
@@ -208,9 +209,10 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The field tokens, without the name and the token that ends the record.
+    /// The field tokens, without the name and the token that ends the record, read with the
+    /// problem choice of the restore that read the record.
     pub fn fields(&self) -> Tokenizer<'a> {
-        Tokenizer::new(self.field_bytes(), self.format)
+        Tokenizer::new(self.field_bytes(), self.format).with_problems(self.problems)
     }
 
     /// The encoded field tokens.
@@ -619,6 +621,7 @@ impl<'a> Items<'a> {
             end_len,
             restored,
             format: self.r.tokenizer().format(),
+            problems: self.restore.problems,
         }
     }
 
