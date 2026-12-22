@@ -138,12 +138,12 @@ impl Design {
         Ok(())
     }
 
-    fn user_index(&self, k: &ConstructionKey) -> DesignResult<Option<u64>> {
+    pub(super) fn user_index(&self, k: &ConstructionKey) -> DesignResult<Option<u64>> {
         self.construction_check(k)?;
         Ok(k.index())
     }
 
-    fn record(&self, index: u64) -> DesignResult<&ConstructionRecord> {
+    pub(super) fn record(&self, index: u64) -> DesignResult<&ConstructionRecord> {
         self.state
             .construction
             .records
@@ -419,21 +419,27 @@ impl Design {
             })))],
         )?;
         if parametric {
-            // The design-capture request creates the feature and computes it; a compute
-            // that fails withdraws the creation.
-            let failed = self.state.results.get(&index).and_then(|r| {
-                r.statuses
-                    .iter()
-                    .find(|s| s.severity == crate::health::Severity::Error)
-                    .cloned()
-            });
-            if let Some(status) = failed {
-                self.retract_last()?;
-                let text = m::text(&status.identifier).unwrap_or("the construction feature could not be computed");
-                return Err(DesignError::bad_call(text));
-            }
+            self.withdraw_failed_compute(index)?;
         }
         Ok(self.construction_key(kind, Target::User(index)))
+    }
+
+    /// The design-capture request creates or changes the feature and computes it; a
+    /// compute of entry `index` that fails withdraws the last transaction and fails the
+    /// call with the compute's message.
+    pub(super) fn withdraw_failed_compute(&mut self, index: u64) -> DesignResult<()> {
+        let failed = self.state.results.get(&index).and_then(|r| {
+            r.statuses
+                .iter()
+                .find(|s| s.severity == crate::health::Severity::Error)
+                .cloned()
+        });
+        if let Some(status) = failed {
+            self.retract_last()?;
+            let text = m::text(&status.identifier).unwrap_or("the construction feature could not be computed");
+            return Err(DesignError::bad_call(text));
+        }
+        Ok(())
     }
 
     /// The checks a request makes on its inputs beyond the geometric rule.
@@ -1000,12 +1006,12 @@ impl Design {
 pub const DEFAULT_BOUNDS: [f64; 4] = [-5.0, -5.0, 5.0, 5.0];
 
 /// The message of a failed request.
-fn request_failure(k: KeyedMessage) -> DesignError {
+pub(super) fn request_failure(k: KeyedMessage) -> DesignError {
     DesignError::bad_call(k.text)
 }
 
 /// A parametric design takes no transient plane, line or point and no fixed definition.
-fn check_parametric_inputs(def: &Definition) -> DesignResult<()> {
+pub(super) fn check_parametric_inputs(def: &Definition) -> DesignResult<()> {
     let message = |kind: ConstructionKind| match kind {
         ConstructionKind::Plane => m::PLANE_INPUT_PARAMETRIC,
         ConstructionKind::Axis => m::LINE_INPUT_PARAMETRIC,
