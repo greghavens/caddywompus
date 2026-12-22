@@ -1043,8 +1043,8 @@ mod tests {
     }
 
     #[test]
-    fn item_by_name_and_default_name() {
-        // The provisional display name (§23.3 has no Offset key — CF-131): the
+        // The display name is "SurfaceOffset" with the per-class running
+        // number appended.
         // per-class running number appends to "Offset".
         let mut comp = Component::new();
         let input = OffsetFeatures::create_input(
@@ -1064,9 +1064,9 @@ mod tests {
         let collection = OffsetFeatures::new(&comp);
         assert_eq!(collection.count(), 2);
         let first = collection.item(0).unwrap();
-        assert_eq!(first.feature().unwrap().name(), "Offset1");
-        assert!(collection.item_by_name("Offset1").is_some());
-        assert!(collection.item_by_name("Offset2").is_some());
+        assert_eq!(first.feature().unwrap().name(), "SurfaceOffset1");
+        assert!(collection.item_by_name("SurfaceOffset1").is_some());
+        assert!(collection.item_by_name("SurfaceOffset2").is_some());
         assert!(collection.item_by_name("Nope").is_none());
         assert!(collection.item(2).is_err());
     }
