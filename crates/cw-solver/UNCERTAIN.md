@@ -50,10 +50,11 @@ whole system. Both entry points clear and record their transition sequence
 ## U-SOL-2 — Convergence internals and status analysis
 
 **Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not
-attributable to the constraint Newton loop. The `< 100` iteration loops found
-in the solver library are classified (loop identities and classifications:
-registry §11); none is confirmed as the main constraint Newton loop. The cap
-stays a crate convention.
+attributable to the constraint Newton loop. The candidate native iteration
+loops found in the solver library were examined and classified as
+non-Newton (loop identities, the exact bound each carries, and
+classifications: registry §11); none is confirmed as the main constraint
+Newton loop. The cap stays a crate convention.
 **Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
 new evidence this wave for the full `bodyConstrainedStatusAnalysis` variant or
 the parametric dependency ordering.
@@ -201,10 +202,11 @@ success or failure, and records its local transition sequence separately.
 
 **Resolved (2026-12-21):** `VCSSystem::versionNumber` is a static getter
 returning a fixed build string (native literal: registry §11) — the crate's
-default is its own package version (`env!("CARGO_PKG_VERSION")`). The second
-version-like string is referenced by no solver body and carries no
-solver-version role (its identity: registry §11). The export table carries no
-version setter, so the host-settable round trip stays a crate convention.
+default is its own package version (`env!("CARGO_PKG_VERSION")`). A second
+version-like string exists in the binary but carries no solver-version role
+(its identity and the cross-reference evidence: registry §11). The export
+table carries no version setter, so the host-settable round trip stays a
+crate convention.
 **Pins:** `pin_version_string_roundtrip` (active).
 
 ## U-TOL-1 — Tolerance defaults

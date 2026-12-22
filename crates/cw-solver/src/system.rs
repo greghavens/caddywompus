@@ -1939,10 +1939,11 @@ impl VcssSystem {
 
     /// `versionNumber`. Verified (F12): the native static getter returns a fixed
     /// build string (native literal: private registry §11); the crate default is
-    /// its own package version. A second version-like string is referenced by no
-    /// solver body and carries no solver-version role (its identity: private
-    /// registry §11); the export table carries no version setter, so the
-    /// host-settable round trip stays a crate convention (U-SOL-8, resolved).
+    /// its own package version. A second version-like string exists in the binary
+    /// but carries no solver-version role (its identity and the cross-reference
+    /// evidence: private registry §11); the export table carries no version
+    /// setter, so the host-settable round trip stays a crate convention
+    /// (U-SOL-8, resolved).
     #[must_use]
     pub fn version_number(&self) -> &str {
         &self.version
