@@ -1,31 +1,29 @@
 //! `cw-sheetmetal`: the sheet-metal feature layer of the caddywompus Fusion
 //! reimplementation.
 //!
-//! The crate models the settled parts of the sheet-metal API surface (the sheet-metal
-//! spec §§3–13 and 16, plus the tolerance window the sheet-metal geometry runs in):
+//! The crate covers the sheet-metal API surface (the sheet-metal spec §§3–13 and 16):
 //!
-//! - [`enums`]: the §3 enum reference (API numeric values) and the persisted numbering
-//!   where the two differ;
+//! - [`enums`]: the §3 enum reference (API numeric values) and the numbering a saved
+//!   design uses where the two differ;
 //! - [`rules`]: [`rules::SheetMetalRule`], the value objects ([`rules::SheetMetalRuleValue`]),
-//!   the rule collections, the built-in library (ADSKRule1–6 with their fixed GUIDs), the
-//!   fail-safe rule, the unfold-method record that stores the K factor, and the set-time
-//!   value checks of §4.3;
+//!   the rule collections, the built-in library (six rules with fixed GUIDs) kept in a
+//!   profile file, the fail-safe rule, the unfold method that stores the K factor, and the
+//!   set-time value checks of §4.3;
 //! - [`overrides`]: the §5 rule-override objects (bend radius, bend relief, two-bend and
-//!   three-bend corner) and the owner support matrix;
-//! - [`flanges`]: base, contour and edge flanges (§6), the edge-flange compute-time rule
-//!   and override validation (§6.10) and the flange-angle test (§6.11);
+//!   three-bend corner) and which features may carry each;
+//! - [`flanges`]: base, contour and edge flanges (§6), the edge-flange rule and override
+//!   checks (§6.10) and the flange-angle test (§6.11);
 //! - [`lofted`]: the lofted flange (§7);
-//! - [`hem`]: the six hem types (§8) and the compute-time hem value tests (§8.5);
+//! - [`hem`]: the six hem types (§8) and their value tests (§8.5);
 //! - [`rip`]: face, along-edge and between-points rips (§9);
 //! - [`corner`]: corner closure (§10) with the collect-all validation of §10.4;
 //! - [`join`]: join by bend (§11);
-//! - [`fold`]: the fold feature (§12) with the compute-time input validation of §12.6;
+//! - [`fold`]: the fold feature (§12) with the input validation of §12.6;
 //! - [`unfold`]: unfold and refold (§13);
-//! - [`flatpattern`]: the flat-pattern unfold/fold geometry (§16): bend allowance
-//!   `BA = θ(R + K·T)`, setback, deduction and the flat layout;
+//! - [`flatpattern`]: the flat pattern (§16): bend allowance `BA = θ(R + K·T)` and the
+//!   flat layout of a sheet;
+//! - [`body`]: the sheet bodies the features build, kept in unfolded form;
 //! - [`timeline`]: the timeline the features sit in and the roll-back edit gate (§1.4);
-//! - [`tolerance`]: the sheet-metal tolerance guard — the tolerance window (point and
-//!   vector tolerance set to the kernel `resabs`, restored on exit);
 //! - [`error`]: the compute failure identifiers (`fold_angle_out_of_range`, …) and the
 //!   mapping onto the feature-layer error model.
 //!
@@ -54,6 +52,5 @@ pub mod rules;
 #[cfg(test)]
 mod testing;
 pub mod timeline;
-pub mod tolerance;
 pub mod unfold;
 mod value;
