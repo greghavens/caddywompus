@@ -3662,7 +3662,12 @@ mod tests {
         let first = path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "", FAIL).unwrap();
         let tee = path(&mut sch, s, &[p(5 * IN, 0), p(5 * IN, 5 * IN)], "", FAIL).unwrap();
         assert_eq!(tee.net, first.net);
-        assert_eq!(tee.split_wires, first.wires);
+        // A tee lists both halves: the shortened wire and the split-off piece.
+        assert_eq!(tee.split_wires.len(), 2);
+        assert_eq!(tee.split_wires[0], first.wires[0]);
+        let piece = sch.wire(tee.split_wires[1]).unwrap();
+        assert_eq!((piece.start(), piece.end()), (p(5 * IN, 0), p(10 * IN, 0)));
+        assert_eq!(sch.wire(first.wires[0]).unwrap().end(), p(5 * IN, 0));
         assert_eq!(tee.junctions.len(), 1);
         assert_eq!(
             sch.junction(tee.junctions[0]).unwrap().position(),
