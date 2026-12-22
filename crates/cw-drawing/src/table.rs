@@ -726,7 +726,8 @@ impl Drawing {
         )
     }
 
-    /// Writes one cell of a custom table. A cell outside the table fails.
+    /// Writes one cell of a custom table. A negative index fails; a cell past the end is
+    /// accepted and nothing is written.
     pub fn set_custom_table_cell(
         &mut self,
         table: EntityId,
@@ -743,8 +744,12 @@ impl Drawing {
         else {
             return Err(DrawingError::bad_call("the table is not a custom table"));
         };
-        if row < 0 || column < 0 || row >= *rows || column >= *columns {
+        if row < 0 || column < 0 {
             return Err(DrawingError::bad_call("the cell data could not be written"));
+        }
+        // A cell past the end is accepted and nothing is written.
+        if row >= *rows || column >= *columns {
+            return Ok(true);
         }
         if data.is_empty() {
             cells.remove(&(row, column));
@@ -1512,7 +1517,15 @@ mod tests {
         // Default anchor: 10 mm in from the top-right corner of the A3 sheet.
         assert_eq!(d.table(t).unwrap().anchor_mm(), Point2::new(410.0, 287.0));
         assert!(d.set_custom_table_cell(t, 1, 2, "x").unwrap());
-        assert!(d.set_custom_table_cell(t, 2, 0, "y").is_err());
+        // Past the end: accepted, nothing written; a negative index fails.
+        assert!(d.set_custom_table_cell(t, 2, 0, "y").unwrap());
+        assert!(d.set_custom_table_cell(t, 0, 3, "y").unwrap());
+        assert_eq!(
+            d.set_custom_table_cell(t, -1, 0, "y").unwrap_err().code(),
+            cw_geom::ErrorCode::BadApiCallError
+        );
+        assert_eq!(d.custom_table_cell(t, 2, 0), "");
+        assert_eq!(d.custom_table_cell(t, 0, 0), "");
         assert_eq!(d.custom_table_cell(t, 1, 2), "x");
         assert_eq!(d.custom_table_cell(t, -1, 2), "");
         assert_eq!(d.table_row_count(t).unwrap(), 2);
