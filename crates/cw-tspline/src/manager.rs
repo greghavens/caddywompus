@@ -13,7 +13,7 @@
 //! occurrence (§2 proxies). A cage id resolves only on the body whose cage
 //! issued it; an id of a cage the manager does not hold is "outside the
 //! parent" (code 3) and an id whose slot no longer holds a live entity is a
-//! missing cage element (code 2). Every mutator validates its whole input
+//! deleted entity (code 4). Every mutator validates its whole input
 //! before it changes anything and runs as one undoable transaction: a failure
 //! part-way restores every body it touched.
 
@@ -156,14 +156,14 @@ enum Located {
     Body(usize),
     /// The id's cage belongs to no body of the manager (code 3).
     Outside,
-    /// The id's cage is held, but the slot holds no live entity (code 2).
+    /// The id's cage is held, but the slot holds no live entity (code 4).
     Stale,
     /// The null entity.
     Null,
 }
 
-fn missing_element() -> TsplineError {
-    TsplineError::internal("a missing cage element")
+fn deleted_element() -> TsplineError {
+    TsplineError::deleted("the cage element no longer exists")
 }
 
 fn outside() -> TsplineError {
@@ -284,7 +284,7 @@ impl<'a> Manager<'a> {
             let index = match self.locate(entity) {
                 Located::Body(index) => index,
                 Located::Outside => return Err(outside()),
-                Located::Stale => return Err(missing_element()),
+                Located::Stale => return Err(deleted_element()),
                 Located::Null => {
                     return Err(TsplineError::validation_message("a null entity"));
                 }
@@ -432,7 +432,7 @@ impl<'a> Manager<'a> {
     /// quad and the set has a consistent UV mapping, propagated across the
     /// shared edges. An empty array, a non-face entry, a face outside the
     /// manager's parent or faces from two bodies are errors (code 3); a
-    /// missing cage face is code 2.
+    /// deleted cage face is code 4.
     pub fn has_consistent_orientation(&self, faces: &[Entity]) -> Result<bool, TsplineError> {
         if faces.is_empty() {
             return Err(TsplineError::validation_message("an empty array of faces"));
@@ -900,8 +900,8 @@ impl<'a> Manager<'a> {
 
     /// `insertPoint` (§6.5): inserts the recorded points. Simple mode
     /// returns every new vertex; exact mode the vertex on the recorded edge.
-    /// An empty input is code 3; a recorded entity that no longer resolves is
-    /// code 2; in exact mode a `parallelEdge` that is not on the ring of the
+    /// An empty input is code 3; a recorded entity that no longer exists is
+    /// code 4; in exact mode a `parallelEdge` that is not on the ring of the
     /// recorded edge is code 3. With `isObjectSnap` (simple mode only) the
     /// new vertices snap. One undoable transaction.
     pub fn insert_point(
@@ -932,7 +932,7 @@ impl<'a> Manager<'a> {
                 let entity = Entity::edge(edge);
                 match self.locate(&entity) {
                     Located::Body(i) if i == index => Some(edge.index()),
-                    Located::Stale => return Err(missing_element()),
+                    Located::Stale => return Err(deleted_element()),
                     _ => {
                         return Err(TsplineError::validation_message(
                             "parallelEdge is not an edge of the recorded body",
@@ -1030,7 +1030,7 @@ impl<'a> Manager<'a> {
             };
             let index = match self.locate(entity) {
                 Located::Body(index) => index,
-                Located::Stale => return Err(missing_element()),
+                Located::Stale => return Err(deleted_element()),
                 _ => {
                     return Err(TsplineError::validation_message(
                         "a face outside the parent",
@@ -1352,7 +1352,7 @@ impl FormInsertPointInput {
     fn check_owner(&self, manager: &Manager<'_>, entity: &Entity) -> Result<usize, TsplineError> {
         let index = match manager.locate(entity) {
             Located::Body(index) => index,
-            Located::Stale => return Err(missing_element()),
+            Located::Stale => return Err(deleted_element()),
             _ => return Err(outside()),
         };
         if let Some(first) = self.locations.first() {
@@ -1373,7 +1373,7 @@ impl FormInsertPointInput {
     /// in simple mode an immobilized edge; an edge of another body than the
     /// first location; an edge already recorded, unless the very first
     /// location is that edge (closing a loop); in exact mode a second edge
-    /// location. A stale edge is code 2. Every check runs before anything is
+    /// location. A deleted edge is code 4. Every check runs before anything is
     /// appended.
     pub fn add_edge_point_at_fraction(
         &mut self,
@@ -1452,7 +1452,7 @@ impl FormInsertPointInput {
         };
         let index = match manager.locate(edge) {
             Located::Body(index) => index,
-            Located::Stale => return (false, Some(missing_element())),
+            Located::Stale => return (false, Some(deleted_element())),
             _ => return (false, Some(outside())),
         };
         let body_point = match manager.context_matrix(index, edge.occurrence) {
@@ -2452,11 +2452,11 @@ mod tests {
             code(manager.subdivide(&input(vec![foreign])).1),
             ErrorCode::BadApiCallError
         );
-        // Subdivide once; the original face handle is then stale: code 2.
+        // Subdivide once; the original face handle is then deleted: code 4.
         assert!(manager.subdivide(&input(vec![face])).0);
         assert_eq!(
             code(manager.subdivide(&input(vec![face])).1),
-            ErrorCode::InternalValidationError
+            ErrorCode::UnderlyingObjectDeletedError
         );
         // Object snap with exact insertion is refused.
         let fresh = Entity::face(
