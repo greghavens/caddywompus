@@ -460,8 +460,8 @@ impl VCSInterface {
         self.system.as_mut().map(|s| s.add_body(body))
     }
 
-    /// The ordinary solve slot. None when the system is null (the wrapper returns 0 for a
-    /// null system); otherwise the solve report or the solver error.
+    /// Solves the system. None when the system is null; otherwise the solve report or the
+    /// solver error.
     pub fn solve(&mut self) -> Option<Result<SolveReport, VcssError>> {
         self.system.as_mut().map(|s| s.solve())
     }
@@ -471,10 +471,9 @@ impl VCSInterface {
         self.system.as_mut().map(|s| s.solve1body(body))
     }
 
-    /// The min-movement solve slot: the crate's wrapper defaults are option 0,
-    /// redundancy check on, disturbance tolerance 0.0002 and restore on. The replay
-    /// returns true unconditionally; the wrapper returns false only when the system is
-    /// null.
+    /// Runs a min-movement solve with the crate's defaults: option 0, redundancy check
+    /// on, disturbance tolerance 0.0002 and restore on. The replay returns true
+    /// unconditionally; this method returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
         // The crate's assembly-side wrapper defaults (F9).
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
