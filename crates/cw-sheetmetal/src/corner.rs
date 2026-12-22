@@ -94,8 +94,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::body::EdgeRef;
 use cw_features::ValueInput;
-use cw_topology::EdgeId;
 
 use crate::enums::{
     BendTransitionTypes, CornerClosureAlignmentTypes, CornerClosureTypes, ThreeBendReliefShapes,
@@ -204,8 +204,8 @@ impl CornerClosureId {
 /// does not exercise.
 #[derive(Clone, Debug)]
 pub struct CornerData {
-    dominant_edge: Option<EdgeId>,
-    submissive_edge: Option<EdgeId>,
+    dominant_edge: Option<EdgeRef>,
+    submissive_edge: Option<EdgeRef>,
     alignment: CornerClosureAlignmentTypes,
     overlap: f64,
     is_overlap_flipped: bool,
@@ -256,13 +256,13 @@ impl CornerData {
 
     /// The dominant edge reference (empty until the request copies it).
     #[must_use]
-    pub const fn dominant_edge(&self) -> Option<EdgeId> {
+    pub const fn dominant_edge(&self) -> Option<EdgeRef> {
         self.dominant_edge
     }
 
     /// The submissive edge reference.
     #[must_use]
-    pub const fn submissive_edge(&self) -> Option<EdgeId> {
+    pub const fn submissive_edge(&self) -> Option<EdgeRef> {
         self.submissive_edge
     }
 
@@ -446,8 +446,8 @@ impl CornerData {
 /// (the modeling hook) stores it.
 #[derive(Clone, Debug)]
 pub struct CornerClosureFeatureInput {
-    dominant_edge: Option<EdgeId>,
-    submissive_edge: Option<EdgeId>,
+    dominant_edge: Option<EdgeRef>,
+    submissive_edge: Option<EdgeRef>,
     closure_type: CornerClosureTypes,
     alignment: CornerClosureAlignmentTypes,
     overlap: Option<ValueInput>,
@@ -460,11 +460,11 @@ pub struct CornerClosureFeatureInput {
 }
 
 impl CornerClosureFeatureInput {
-    /// Builds the input from the factory (both edges required — §10.1).
-    fn new(dominant_edge: EdgeId, submissive_edge: EdgeId) -> Self {
+    /// An input with no edges yet; the factory sets both through the setters (§10.1).
+    fn empty() -> Self {
         Self {
-            dominant_edge: Some(dominant_edge),
-            submissive_edge: Some(submissive_edge),
+            dominant_edge: None,
+            submissive_edge: None,
             closure_type: CornerClosureTypes::Undefined,
             alignment: CornerClosureAlignmentTypes::SymmetricGap,
             overlap: None,
@@ -479,14 +479,14 @@ impl CornerClosureFeatureInput {
 
     /// The dominant edge (§10.2).
     #[must_use]
-    pub const fn dominant_edge(&self) -> Option<EdgeId> {
+    pub const fn dominant_edge(&self) -> Option<EdgeRef> {
         self.dominant_edge
     }
 
     /// `dominantEdge(value)` (§10.2): set — a null edge throws "Invalid
     /// dominantEdge argument" (code 3). Setting the edge reworks the
     /// closure kind from the geometry (unmodeled — UNCERTAIN SM-37).
-    pub fn set_dominant_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
+    pub fn set_dominant_edge(&mut self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_DOMINANT_EDGE_ARG_MSG))?;
             self.dominant_edge = Some(edge);
@@ -496,13 +496,13 @@ impl CornerClosureFeatureInput {
 
     /// The submissive edge (§10.2).
     #[must_use]
-    pub const fn submissive_edge(&self) -> Option<EdgeId> {
+    pub const fn submissive_edge(&self) -> Option<EdgeRef> {
         self.submissive_edge
     }
 
     /// `submissiveEdge(value)` (§10.2): set — a null edge throws "Invalid
     /// submissiveEdge argument" (code 3).
-    pub fn set_submissive_edge(&mut self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
+    pub fn set_submissive_edge(&mut self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_SUBMISSIVE_EDGE_ARG_MSG))?;
             self.submissive_edge = Some(edge);
@@ -909,7 +909,7 @@ impl CornerClosureFeature {
 
     /// The dominant edge (§10.3).
     #[must_use]
-    pub fn dominant_edge(&self) -> Option<EdgeId> {
+    pub fn dominant_edge(&self) -> Option<EdgeRef> {
         self.input().dominant_edge()
     }
 
@@ -918,13 +918,13 @@ impl CornerClosureFeature {
     ///
     /// # Errors
     /// The roll-back gate, the null-edge literal or a failing §10.4 check (code 3).
-    pub fn set_dominant_edge(&self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
+    pub fn set_dominant_edge(&self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
         api(|| self.edit(|input| input.set_dominant_edge(edge)))
     }
 
     /// The submissive edge (§10.3).
     #[must_use]
-    pub fn submissive_edge(&self) -> Option<EdgeId> {
+    pub fn submissive_edge(&self) -> Option<EdgeRef> {
         self.input().submissive_edge()
     }
 
@@ -933,7 +933,7 @@ impl CornerClosureFeature {
     ///
     /// # Errors
     /// As [`Self::set_dominant_edge`].
-    pub fn set_submissive_edge(&self, edge: Option<EdgeId>) -> Result<bool, SheetMetalError> {
+    pub fn set_submissive_edge(&self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
         api(|| self.edit(|input| input.set_submissive_edge(edge)))
     }
 
@@ -1226,11 +1226,11 @@ impl CornerClosureFeatures {
     /// an edge is null.
     pub fn create_corner_closure_feature_input(
         &self,
-        dominant_edge: Option<EdgeId>,
-        submissive_edge: Option<EdgeId>,
+        dominant_edge: Option<EdgeRef>,
+        submissive_edge: Option<EdgeRef>,
     ) -> Result<CornerClosureFeatureInput, SheetMetalError> {
         api(|| {
-            let mut input = CornerClosureFeatureInput::new(EdgeId::new(0), EdgeId::new(0));
+            let mut input = CornerClosureFeatureInput::empty();
             input.set_dominant_edge(dominant_edge)?;
             input.set_submissive_edge(submissive_edge)?;
             Ok(input)
@@ -1309,13 +1309,25 @@ mod tests {
     }
 
     fn two_bend_input() -> CornerClosureFeatureInput {
-        let mut input = CornerClosureFeatureInput::new(EdgeId::new(1), EdgeId::new(2));
+        let mut input = CornerClosureFeatureInput::empty();
+        input
+            .set_dominant_edge(Some(crate::testing::loose_edge(1)))
+            .unwrap();
+        input
+            .set_submissive_edge(Some(crate::testing::loose_edge(2)))
+            .unwrap();
         input.set_closure_type(CornerClosureTypes::TwoBend);
         input
     }
 
     fn three_bend_input() -> CornerClosureFeatureInput {
-        let mut input = CornerClosureFeatureInput::new(EdgeId::new(3), EdgeId::new(4));
+        let mut input = CornerClosureFeatureInput::empty();
+        input
+            .set_dominant_edge(Some(crate::testing::loose_edge(3)))
+            .unwrap();
+        input
+            .set_submissive_edge(Some(crate::testing::loose_edge(4)))
+            .unwrap();
         input.set_closure_type(CornerClosureTypes::ThreeBend);
         input
     }
@@ -1325,12 +1337,12 @@ mod tests {
         // §10.1 messages: dominant first, then submissive.
         let features = CornerClosureFeatures::new();
         let err = features
-            .create_corner_closure_feature_input(None, Some(EdgeId::new(2)))
+            .create_corner_closure_feature_input(None, Some(crate::testing::loose_edge(2)))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), "Invalid dominantEdge argument");
         let err = features
-            .create_corner_closure_feature_input(Some(EdgeId::new(1)), None)
+            .create_corner_closure_feature_input(Some(crate::testing::loose_edge(1)), None)
             .unwrap_err();
         assert_eq!(err.message(), "Invalid submissiveEdge argument");
         // Both null: the dominant literal surfaces first.
@@ -1344,10 +1356,13 @@ mod tests {
     fn defaults_match_the_spec() {
         // §10.1/§10.2 API input defaults (U-39 resolved).
         let input = CornerClosureFeatures::new()
-            .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_corner_closure_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
-        assert_eq!(input.dominant_edge(), Some(EdgeId::new(1)));
-        assert_eq!(input.submissive_edge(), Some(EdgeId::new(2)));
+        assert_eq!(input.dominant_edge(), Some(crate::testing::loose_edge(1)));
+        assert_eq!(input.submissive_edge(), Some(crate::testing::loose_edge(2)));
         assert_eq!(
             input.alignment_type(),
             CornerClosureAlignmentTypes::SymmetricGap
@@ -1446,7 +1461,10 @@ mod tests {
     fn validation_order() {
         // §10.4 step 4: the Undefined kind fails with the bend-type code.
         let input = CornerClosureFeatures::new()
-            .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_corner_closure_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         let mut features = CornerClosureFeatures::new();
         let err = features.add(input).unwrap_err();
@@ -1579,7 +1597,10 @@ mod tests {
         assert_eq!(err.message(), "Not a three-bend corner closure");
         // The Undefined kind fails the same way (the raw check is kind != 1).
         let input = CornerClosureFeatures::new()
-            .create_corner_closure_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .create_corner_closure_feature_input(
+                Some(crate::testing::loose_edge(1)),
+                Some(crate::testing::loose_edge(2)),
+            )
             .unwrap();
         let err = input.two_bend_corner_override().unwrap_err();
         assert_eq!(err.message(), "Not a two-bend corner closure");
@@ -1649,8 +1670,8 @@ mod tests {
         // The feature carries its input; the record state is observable through
         // a re-validation of the same state.
         let mut data = CornerData::new();
-        data.dominant_edge = Some(EdgeId::new(1));
-        data.submissive_edge = Some(EdgeId::new(2));
+        data.dominant_edge = Some(crate::testing::loose_edge(1));
+        data.submissive_edge = Some(crate::testing::loose_edge(2));
         data.closure_type = CornerClosureTypes::TwoBend;
         data.two_bend_shape = TwoBendReliefShapes::Round;
         data.two_bend_size = 0.5;
@@ -1681,8 +1702,8 @@ mod tests {
         // §10.4: a bad gap and a bad relief placement both reach the status, in order;
         // the first is raised.
         let mut data = CornerData::new();
-        data.dominant_edge = Some(EdgeId::new(1));
-        data.submissive_edge = Some(EdgeId::new(2));
+        data.dominant_edge = Some(crate::testing::loose_edge(1));
+        data.submissive_edge = Some(crate::testing::loose_edge(2));
         data.miter_gap = Some(0.0);
         data.closure_type = CornerClosureTypes::TwoBend;
         data.two_bend_shape = TwoBendReliefShapes::Square;
