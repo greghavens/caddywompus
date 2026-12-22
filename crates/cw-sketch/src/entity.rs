@@ -110,10 +110,10 @@ impl SketchLine {
     }
 
     /// The endpoints as a `cw_geom::Line3D`; `None` for a zero-length line (which has no
-    /// valid `Line3D` representation).
+    /// direction).
     #[must_use]
     pub fn to_line3d(&self) -> Option<cw_geom::Line3D> {
-        cw_geom::Line3D::create(self.start, self.end).ok()
+        cw_geom::Line3D::create_proper(self.start, self.end).ok()
     }
 }
 
@@ -861,7 +861,7 @@ mod tests {
         // An arc whose centre lies at z = 0 but whose normal is tilted out of ±Z is not 2D.
         let normal = Vector3::new(1.0, 1.0, 0.0).normalized();
         let reference = Vector3::new(-1.0, 1.0, 0.0).normalized();
-        let arc = Arc3D::create_by_center(Point3::ORIGIN, normal, reference, 1.0, 0.0, 1.0)
+        let arc = Arc3D::create_proper(Point3::ORIGIN, normal, reference, 1.0, 0.0, 1.0)
             .expect("valid arc");
         let curve = SketchCurve {
             id: 0,
@@ -964,13 +964,13 @@ mod tests {
 
     fn ellipse_at(center: Point3, normal: Vector3, major_axis: Vector3) -> CurveGeometry {
         CurveGeometry::Ellipse(
-            Ellipse3D::create(center, normal, major_axis, 3.0, 2.0).expect("valid ellipse"),
+            Ellipse3D::create_proper(center, normal, major_axis, 3.0, 2.0).expect("valid ellipse"),
         )
     }
 
     fn elliptical_arc_at(center: Point3, normal: Vector3, major_axis: Vector3) -> CurveGeometry {
         CurveGeometry::EllipticalArc(
-            EllipticalArc3D::create(
+            EllipticalArc3D::create_proper(
                 center,
                 normal,
                 major_axis,
