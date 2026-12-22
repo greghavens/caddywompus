@@ -35,8 +35,8 @@ const MAX_LOOP_POINTS: usize = 8192;
 
 /// Refinement stops only once every span midpoint is this far below the acceptance tolerance.
 /// The Hermite fit's largest deviation from the true section can sit between two seed midpoints,
-/// so the midpoint sample underestimates the true error; the margin keeps the true error under
-/// [`TRACER_FIT_TOLERANCE`]. Current choice: a factor of four.
+/// so the midpoint sample underestimates the true error; the margin buffers the
+/// underestimation rather than bounding the true error. Current choice: a factor of four.
 const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
@@ -785,10 +785,11 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
 /// Re-measures every span of every fitted curve against the true section — the caller's
 /// `measure` gives the deviation of a point from the section — and requires the worst
 /// deviation to sit within [`TRACER_FIT_TOLERANCE`]. A span whose midpoint already sits in
-/// the upper half of the tolerance is re-checked at its quarter points, so between-midpoint
-/// bulges cannot slip past the gate. The refinement loop stops on its (tighter) target, on
-/// stagnating insertions or on the round cap, and its last re-fit is never measured inside
-/// the loop; this is the single enforcement of the fit tolerance.
+/// the upper half of the tolerance is re-checked at its quarter points. The check is a
+/// sampled acceptance criterion: a bulge between the sampled points can still escape it. The
+/// refinement loop stops on its (tighter) target, on stagnating insertions or on the round
+/// cap, and its last re-fit is never measured inside the loop; this is the single enforcement
+/// of the fit tolerance.
 fn validate_fit(
     measure: &dyn Fn(Point3) -> f64,
     loops: &[(Vec<Point2>, Vec<Point3>, bool)],
