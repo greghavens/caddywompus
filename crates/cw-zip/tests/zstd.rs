@@ -11,39 +11,39 @@ use cw_zip::{
     ZipArchive, ZipError, ZipWriter, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,
 };
 
-/// A synthetic member payload: a binary-shaped header, two GUID-shaped tokens and repeated
-/// text tokens — 203 bytes, the shape a small design member has. Nothing here came from a
-/// sample; the byte-exact match against real members is the private corpus test's job
-/// (`corpus.rs`), and this fixture anchors the round trips and the byte-level frame checks.
-fn synthetic_payload() -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"BMAP");
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&0x24u32.to_le_bytes());
-    out.extend_from_slice(b"5A1C9D3E-7B24-4F68-A051-77E3B2C94D16");
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&0x87u32.to_le_bytes());
-    out.extend_from_slice(b"0F4E8A61-3C92-4B7D-8526-1A9FE0D47B33");
-    out.extend_from_slice(b"5640_Post2015_Post2015_Post2015_Post2015_Post2015_");
-    while out.len() < 199 {
-        out.extend_from_slice(b"Post2015_");
-    }
-    out.truncate(199);
-    out.extend_from_slice(&1u32.to_le_bytes());
-    assert_eq!(out.len(), 203, "the fixture pins the recorded size at 203");
-    out
+/// A synthetic 203-byte payload and its frame as the stock `zstd` 1.5.7 command line writes it
+/// from a pipe at level 3 with the checksum on and no content size (the parameters Fusion's
+/// members show). The payload is the crate's own; the byte-exact match against real members
+/// is the private corpus test's job (`corpus.rs`). The frame comes from an encoder outside the
+/// crate, so recompressing the payload checks the deflater against it.
+const GOLDEN_FRAME: &str = concat!(
+    "28b52ffd0458750200b403435746580100000073616d706c655f726f775f3031",
+    "5f616c7068615f626574613b323334353637656e642d6f662d66697874757265",
+    "2d303030300a07008013001e0019000580074016e6261904dd3d76"
+);
+const GOLDEN_OUTPUT: &str = concat!(
+    "435746580100000073616d706c655f726f775f30315f616c7068615f62657461",
+    "3b73616d706c655f726f775f30325f616c7068615f626574613b73616d706c65",
+    "5f726f775f30335f616c7068615f626574613b73616d706c655f726f775f3034",
+    "5f616c7068615f626574613b73616d706c655f726f775f30355f616c7068615f",
+    "626574613b73616d706c655f726f775f30365f616c7068615f626574613b7361",
+    "6d706c655f726f775f30375f616c7068615f626574613b656e642d6f662d6669",
+    "78747572652d303030300a"
+);
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
-/// The golden frame: the synthetic payload compressed with the default options, so the
-/// fixture stays in step with the pinned encoder.
 fn golden_frame() -> Vec<u8> {
-    frame_of(&synthetic_payload())
+    hex(GOLDEN_FRAME)
 }
 
 fn golden_output() -> Vec<u8> {
-    synthetic_payload()
+    hex(GOLDEN_OUTPUT)
 }
 
 fn options() -> WriterOptions {
@@ -118,7 +118,7 @@ fn golden_frame_decodes_and_recompresses() {
     assert_eq!(out, expected);
 
     // The deflater reproduces the frame byte for byte: recompressing the payload with the
-    // default options yields the same frame.
+    // default options yields the frame the stock command line wrote.
     let mut recompressed = Vec::new();
     ZstdDeflater::default()
         .compress_into(&expected, &mut recompressed)
