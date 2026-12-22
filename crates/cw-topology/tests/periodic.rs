@@ -687,3 +687,139 @@ fn full_sphere_and_torus_faces_need_no_loops() {
         }
     }
 }
+
+/// A face on `surface` in an open shell whose loops are each one closed
+/// edge: the curve and whether its co-edge runs along it.
+fn face_of_closed_edges(
+    surface: Surface,
+    loops: &[(Curve3D, bool)],
+) -> (Topology, Vec<cw_topology::LoopId>) {
+    use cw_math::eval::CurveEvaluator;
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(surface, shell).unwrap();
+    let mut ids = Vec::new();
+    for (curve, forward) in loops {
+        let start = curve.point_at(curve.parameter_range().start).unwrap();
+        let v = topo.add_vertex(start);
+        let e = topo.add_edge(curve.clone(), v, v).unwrap();
+        let l = topo.add_loop(face).unwrap();
+        topo.add_coedge(e, l, *forward).unwrap();
+        ids.push(l);
+    }
+    (topo, ids)
+}
+
+#[test]
+fn cylinder_with_one_rim_lacks_its_apex() {
+    // a cylinder side bounded by a single rim cannot close: it is reported
+    // as a face missing its apex
+    let (topo, _) = face_of_closed_edges(unit_cylinder(), &[(circle_at(0.0, 1.0), true)]);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::ConeApexMissing { face: 0 }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn torus_bounded_by_one_tube_circle_is_rejected() {
+    let torus = Torus::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 2.0, 0.5).unwrap();
+    let tube = Curve3D::Circle(
+        Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
+    );
+    let (topo, loops_) = face_of_closed_edges(Surface::Torus(torus), &[(tube, true)]);
+    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationV);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::FaceLoopError {
+            face: 0,
+            problem: cw_topology::FaceLoopProblem::LoneSeparation,
+        }),
+        "{problems:?}"
+    );
+}
+
+/// The unit sphere's northern cap: the equator run anticlockwise seen from
+/// above (material to the north), plus a small hole around the point on the
+/// sphere in direction (0, 1, ±1), clockwise seen from outside.
+fn sphere_cap_with_hole(north: bool) -> (Topology, Vec<cw_topology::LoopId>) {
+    let s = if north { 1.0 } else { -1.0 };
+    let d = v3(0.0, 1.0, s) * std::f64::consts::FRAC_1_SQRT_2;
+    let centre = p3(0.0, 0.0, 0.0) + d * 0.9;
+    let radius = (1.0_f64 - 0.81).sqrt();
+    let hole = Curve3D::Circle(Circle3D::create_by_center(centre, -d, radius).unwrap());
+    face_of_closed_edges(unit_sphere(), &[(circle_at(0.0, 1.0), true), (hole, true)])
+}
+
+#[test]
+fn sphere_cap_holds_its_hole() {
+    let (topo, loops_) = sphere_cap_with_hole(true);
+    assert_eq!(loops::loop_type(&topo, loops_[0]), LoopType::SeparationU);
+    assert_eq!(loops::loop_type(&topo, loops_[1]), LoopType::Hole);
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn sphere_cap_hole_beyond_its_rim_is_rejected() {
+    // a single rim must hold every hole on its material side
+    let (topo, loops_) = sphere_cap_with_hole(false);
+    assert_eq!(loops::loop_type(&topo, loops_[1]), LoopType::Hole);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::FaceLoopError {
+            face: 0,
+            problem: cw_topology::FaceLoopProblem::SeparationContainment,
+        }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn separating_loops_on_a_spline_are_rejected() {
+    // a spline tube, periodic in v and linear in u, bounded by its two rims
+    // (the iso curves at u = 0 and u = 1)
+    let base = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    let row = |z: f64| -> Vec<cw_math::Point3> {
+        (0..7)
+            .map(|j| {
+                let (x, y) = base[j % 4];
+                p3(x, y, z)
+            })
+            .collect()
+    };
+    let pts: Vec<_> = row(0.0).into_iter().chain(row(1.0)).collect();
+    let kv: Vec<f64> = (0..11).map(f64::from).collect();
+    let nurbs = NurbsSurface::create(
+        1,
+        3,
+        2,
+        7,
+        &pts,
+        &[0.0, 0.0, 1.0, 1.0],
+        &kv,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::PERIODIC,
+    )
+    .unwrap();
+    let rim = |z: f64| {
+        Curve3D::Nurbs(cw_geom::NurbsCurve3::create_non_rational(&row(z), 3, &kv, true).unwrap())
+    };
+    let (topo, loops_) = face_of_closed_edges(
+        Surface::Nurbs(nurbs),
+        &[(rim(0.0), true), (rim(1.0), false)],
+    );
+    assert!(loops::loop_type(&topo, loops_[0]).is_separation());
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::FaceLoopError {
+            face: 0,
+            problem: cw_topology::FaceLoopProblem::SeparationOnSpline,
+        }),
+        "{problems:?}"
+    );
+}
