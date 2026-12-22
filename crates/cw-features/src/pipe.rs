@@ -95,7 +95,7 @@ use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
-use crate::extrude::{FeatureOperations, value_text};
+use crate::extrude::FeatureOperations;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::loft::Path;
 use crate::parameter::{ModelParameter, ParamId};
@@ -758,11 +758,8 @@ impl<'a> PipeFeature<'a> {
                 state.set_is_hollow(false);
             }
         }
-        if hollow
-            && let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
-            && let Some(param) = comp.param_mut(pid)
-        {
-            param.set_expression(&value_text(&ValueInput::Real(0.1)));
+        if hollow && let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
+            comp.write_value(pid, &ValueInput::Real(0.1));
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -796,10 +793,8 @@ impl<'a> PipeFeature<'a> {
         if let Some(state) = comp.pipe_state_mut(feature) {
             state.set_is_hollow(true);
         }
-        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness)
-            && let Some(param) = comp.param_mut(pid)
-        {
-            param.set_expression(&value_text(&thickness));
+        if let Some(pid) = comp.pipe_state(feature).map(PipeState::section_thickness) {
+            comp.write_value(pid, &thickness);
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -941,10 +936,10 @@ fn create_pipe(
         ));
     }
     let param_ids = [param_ids[0], param_ids[1], param_ids[2], param_ids[3]];
-    write_expr(comp, param_ids[0], &value_text(input.distance_one()));
-    write_expr(comp, param_ids[1], &value_text(input.distance_two()));
-    write_expr(comp, param_ids[2], &value_text(input.section_size()));
-    write_expr(comp, param_ids[3], &value_text(input.section_thickness()));
+    comp.write_value(param_ids[0], input.distance_one());
+    comp.write_value(param_ids[1], input.distance_two());
+    comp.write_value(param_ids[2], input.section_size());
+    comp.write_value(param_ids[3], input.section_thickness());
 
     // The state is stored on parametric designs only (§7.3's state pattern):
     // a direct feature has no timeline object, so its readbacks return null.
@@ -954,13 +949,6 @@ fn create_pipe(
     }
 
     Ok(id)
-}
-
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
@@ -1107,7 +1095,7 @@ mod tests {
         PipeFeature::set_is_hollow(&mut comp, id, true).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert!(pipe.is_hollow().unwrap());
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.1");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.10 cm");
     }
 
     #[test]
@@ -1129,7 +1117,7 @@ mod tests {
         let id = add_pipe(&mut comp, &mut input).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.2");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.20 cm");
     }
 
     #[test]
@@ -1144,7 +1132,7 @@ mod tests {
         PipeFeature::set_thickness(&mut comp, id, ValueInput::Real(0.3)).unwrap();
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert!(pipe.is_hollow().unwrap());
-        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.3");
+        assert_eq!(pipe.section_thickness().unwrap().expression(), "0.30 cm");
     }
 
     #[test]
@@ -1159,7 +1147,7 @@ mod tests {
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
         assert!(pipe.distance_two().is_none());
-        assert_eq!(pipe.distance_one().unwrap().expression(), "1");
+        assert_eq!(pipe.distance_one().unwrap().expression(), "1.00");
 
         // Closed path: distanceTwo readable; the closed bounds hold (§7.5).
         let mut i2 = PipeFeatureInput::new();
@@ -1171,7 +1159,7 @@ mod tests {
         let pipe2 = PipeFeatures::new(&comp).item(1).unwrap();
         assert_eq!(pipe2.id(), id2);
         assert!(pipe2.distance_two().is_some());
-        assert_eq!(pipe2.distance_one().unwrap().expression(), "0.6");
+        assert_eq!(pipe2.distance_one().unwrap().expression(), "0.60");
         assert_eq!(pipe2.distance_two().unwrap().expression(), "0.25");
     }
 
@@ -1217,7 +1205,7 @@ mod tests {
         {
             let pipe = PipeFeatures::new(&comp).item(0).unwrap();
             assert_eq!(pipe.distance_one().unwrap().role(), "DistanceOne");
-            assert_eq!(pipe.section_size().unwrap().expression(), "1");
+            assert_eq!(pipe.section_size().unwrap().expression(), "1.00 cm");
         }
         // The edit path is the parameter itself.
         let pid = comp.pipe_state(id).unwrap().distance_one();
