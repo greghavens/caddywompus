@@ -1,0 +1,242 @@
+//! Drawing and template files (`.f2d`, `.f2t`) in caddywompus's own format: a ZIP archive
+//! with one JSON member describing the whole document (settings, sheets with views and
+//! annotations, title-block and sketch-symbol definitions) and the embedded image files.
+//!
+//! View geometry is stored as computed, so a drawing opens without its design. The design
+//! is bound again with [`Drawing::rebind_model_reference`]; a design that changed since the
+//! drawing was saved is picked up by [`Drawing::update_all_references`].
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::datafile::DataFile;
+use crate::drawing::{Drawing, ModelReference, Sheet, SheetId};
+use crate::error::{DrawingError, DrawingResult};
+use crate::model::ModelRef;
+use crate::settings::DocumentSettings;
+use crate::title_block::TitleBlockDefinition;
+
+/// Name of the JSON member.
+pub const DOCUMENT_MEMBER: &str = "drawing.json";
+/// Format tag written into every file.
+pub const FORMAT_TAG: &str = "caddywompus-drawing";
+/// Current format version.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// What a file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileKind {
+    /// A drawing (`.f2d`).
+    Drawing,
+    /// A template (`.f2t`).
+    Template,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ModelInfo {
+    name: String,
+    configuration: Option<String>,
+    revision: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DrawingFile {
+    format: String,
+    version: u32,
+    kind: FileKind,
+    name: String,
+    settings: DocumentSettings,
+    sheets: Vec<Sheet>,
+    active: SheetId,
+    title_blocks: Vec<TitleBlockDefinition>,
+    model: Option<ModelInfo>,
+    next_id: u64,
+}
+
+fn io_error(what: &str) -> DrawingError {
+    DrawingError::bad_call(format!("the drawing file could not be {what}"))
+}
+
+impl Drawing {
+    /// The document as file bytes.
+    pub fn to_bytes(&self, kind: FileKind) -> DrawingResult<Vec<u8>> {
+        let file = DrawingFile {
+            format: FORMAT_TAG.to_string(),
+            version: FORMAT_VERSION,
+            kind,
+            name: self.name.clone(),
+            settings: self.settings.clone(),
+            sheets: self.sheets.clone(),
+            active: self.active,
+            title_blocks: self.title_blocks.clone(),
+            model: self.reference.as_ref().map(|r| ModelInfo {
+                name: r.model.name(),
+                configuration: r.configuration.clone(),
+                revision: r.revision,
+            }),
+            next_id: self.next_id,
+        };
+        let json = serde_json::to_vec_pretty(&file).map_err(|_| io_error("written"))?;
+        let mut builder = cw_zip::ArchiveBuilder::new();
+        builder
+            .add_file(DOCUMENT_MEMBER, &json)
+            .map_err(|_| io_error("written"))?;
+        builder
+            .to_vec(cw_zip::WriterOptions::default())
+            .map_err(|_| io_error("written"))
+    }
+
+    /// Reads a document from file bytes.
+    pub fn from_bytes(bytes: &[u8]) -> DrawingResult<(Drawing, FileKind)> {
+        let archive = cw_zip::ZipArchive::new(bytes).map_err(|_| io_error("read"))?;
+        let entry = archive
+            .by_name(DOCUMENT_MEMBER)
+            .ok_or_else(|| io_error("read"))?;
+        let data = archive.read(entry).map_err(|_| io_error("read"))?;
+        let file: DrawingFile = serde_json::from_slice(&data).map_err(|_| io_error("read"))?;
+        if file.format != FORMAT_TAG || file.version > FORMAT_VERSION {
+            return Err(io_error("read"));
+        }
+        let mut d = Drawing::new(file.settings.standard(), file.settings.units());
+        d.name = file.name;
+        d.settings = file.settings;
+        d.sheets = file.sheets;
+        d.active = file.active;
+        d.title_blocks = file.title_blocks;
+        d.next_id = file.next_id;
+        d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
+        if d.sheets.is_empty() || d.sheet(d.active).is_err() {
+            return Err(io_error("read"));
+        }
+        Ok((d, file.kind))
+    }
+
+    /// Saves to a path; a `.f2t` extension writes a template.
+    pub fn save(&self, path: &Path) -> DrawingResult<()> {
+        let kind = if path.extension().is_some_and(|e| e == "f2t") {
+            FileKind::Template
+        } else {
+            FileKind::Drawing
+        };
+        let bytes = self.to_bytes(kind)?;
+        std::fs::write(path, bytes).map_err(|_| io_error("written"))
+    }
+
+    /// Opens a drawing or template file.
+    pub fn open(path: &Path) -> DrawingResult<(Drawing, FileKind)> {
+        let bytes = std::fs::read(path).map_err(|_| io_error("read"))?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// The design name, configuration and revision recorded in an opened file.
+    #[must_use]
+    pub fn stored_model(&self) -> Option<&(String, Option<String>, u64)> {
+        self.stored_model.as_ref()
+    }
+
+    /// Binds the design of an opened drawing without recomputing its views. When the
+    /// design's revision differs from the saved one,
+    /// [`update_all_references`](Self::update_all_references) recomputes them.
+    pub fn rebind_model_reference(&mut self, model: ModelRef) {
+        let (configuration, revision) = match &self.stored_model {
+            Some((_, c, r)) => (c.clone(), *r),
+            None => (None, model.revision()),
+        };
+        self.reference = Some(ModelReference {
+            model,
+            configuration,
+            revision,
+        });
+    }
+}
+
+/// Opens a local source file (title-block and sketch-symbol imports). The file must exist
+/// and be a drawing file of the expected extension.
+pub fn open_source_file(file: &DataFile, expected_extension: &str) -> DrawingResult<Drawing> {
+    if file.file_extension() != expected_extension || !file.path().is_file() {
+        return Err(DrawingError::bad_call(
+            "the source file could not be resolved",
+        ));
+    }
+    Drawing::open(file.path())
+        .map(|(d, _)| d)
+        .map_err(|_| DrawingError::bad_call("the source file could not be read"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::SheetInput;
+    use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, SheetSizes};
+
+    #[test]
+    fn round_trip_keeps_sheets_settings_and_title_blocks() {
+        let mut d = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let b = d
+            .add_sheet(&SheetInput {
+                name: "Details".into(),
+            })
+            .unwrap();
+        d.set_sheet_size(b, SheetSizes::DAsme).unwrap();
+        d.document_settings_mut()
+            .border
+            .set_line_width(0.5)
+            .unwrap();
+        let mut input = d.create_title_block_input();
+        input.origin_title_block = "ANSI_TITLEBLOCK".into();
+        input.name = "Shop".into();
+        d.add_title_block(&input).unwrap();
+        let bytes = d.to_bytes(FileKind::Drawing).unwrap();
+        let (back, kind) = Drawing::from_bytes(&bytes).unwrap();
+        assert_eq!(kind, FileKind::Drawing);
+        assert_eq!(back.sheet_count(), 2);
+        assert_eq!(back.active_sheet(), b);
+        assert_eq!(back.sheet(b).unwrap().sheet_size(), SheetSizes::DAsme);
+        assert_eq!(back.document_settings().border.line_width(), 0.5);
+        assert!(back.title_block_by_name("shop").unwrap().is_some());
+        assert_eq!(back.standard(), DrawingStandardTypes::Asme);
+        // Ids continue after the saved ones.
+        let mut back = back;
+        let c = back.add_sheet(&SheetInput::default()).unwrap();
+        assert!(c.0 > b.0);
+        assert!(Drawing::from_bytes(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn source_files_must_exist_with_the_right_extension() {
+        let dir = std::env::temp_dir().join(format!("cw-drawing-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shop.f2t");
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let mut input = d.create_title_block_input();
+        input.origin_title_block = "ISO_TITLEBLOCK".into();
+        input.name = "Shop".into();
+        d.add_title_block(&input).unwrap();
+        d.save(&path).unwrap();
+        assert!(open_source_file(&DataFile::new(&path), "f2d").is_err());
+        assert!(open_source_file(&DataFile::new(dir.join("missing.f2t")), "f2t").is_err());
+        let t = open_source_file(&DataFile::new(&path), "f2t").unwrap();
+        assert!(t.title_block_by_name("Shop").unwrap().is_some());
+        // Import into another ISO drawing.
+        let mut target = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let mut imp = target.create_title_block_input();
+        imp.source = crate::enums::TitleBlockSourceTypes::Reference;
+        imp.reference_template_data_file = Some(DataFile::new(&path));
+        assert_eq!(target.add_title_block(&imp).unwrap(), "Shop");
+        // A second import collides: nothing imported.
+        assert!(target.add_title_block(&imp).is_err());
+        assert_eq!(target.title_block_count(), 3);
+        // Another standard: nothing compatible.
+        let mut asme = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        assert!(asme.add_title_block(&imp).is_err());
+        imp.origin_title_block = "Shop".into();
+        assert!(
+            asme.add_title_block(&imp)
+                .unwrap_err()
+                .message()
+                .contains("standard")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
