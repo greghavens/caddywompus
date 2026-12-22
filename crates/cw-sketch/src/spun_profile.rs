@@ -193,11 +193,11 @@ impl SpunProfileInput {
     }
 
     /// `tolerance` setter (§16.2): values below 1e-6 cm fail code 3 (the message
-    /// embeds the formatted limit — UNCERTAIN item 78). A rejected value leaves the
+    /// names the limit, as the reference's does). A rejected value leaves the
     /// input unchanged.
     ///
     /// # Errors
-    /// Code 3 (`InvalidArgument("tolerance")`, item 78) when `tolerance < 1e-6`.
+    /// Code 3 (`InvalidArgument("tolerance")`) when `tolerance < 1e-6`.
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<(), SketchError> {
         if tolerance < MIN_SPUN_TOLERANCE_CM {
             return Err(SketchError::InvalidArgument("tolerance"));
@@ -354,33 +354,71 @@ mod tests {
         assert!(!input.is_centerline_added());
     }
 
-    /// Item 77 pin: the constructor-gate messages. §16.1 records code 3 and the null
-    /// result; the crate words the messages itself, naming the rejected argument.
+    /// §16.1/§16.2: every settled gate fails with code 3 through the public entry points,
+    /// and a rejected setter leaves the previously stored value in place.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn constructor_gate_messages_unconfirmed() {
+    fn gates_report_code_3_and_keep_the_stored_values() {
+        let code = |r: Result<SpunProfileInput, SketchError>| r.unwrap_err().code();
         assert_eq!(
-            SketchError::InvalidArgument("entities").message(),
-            "entities has an unacceptable value"
+            code(SpunProfileInput::new(Vec::new(), Some(axis()))),
+            SketchErrorCode::BadApiCallError
         );
         assert_eq!(
-            SketchError::InvalidParameter("axis").message(),
-            "required argument axis was not supplied"
+            code(SpunProfileInput::new(
+                vec![SpunProfileEntityArg::Null],
+                Some(axis())
+            )),
+            SketchErrorCode::BadApiCallError
         );
         assert_eq!(
-            SketchError::InvalidArgument("axis").message(),
-            "axis has an unacceptable value"
+            code(SpunProfileInput::new(vec![SpunProfileEntityArg::Body], None)),
+            SketchErrorCode::BadApiCallError
         );
+        assert_eq!(
+            code(SpunProfileInput::new(
+                vec![SpunProfileEntityArg::Body],
+                Some(SpunProfileAxisArg::NonLinearEdge)
+            )),
+            SketchErrorCode::BadApiCallError
+        );
+        let mut input =
+            SpunProfileInput::new(vec![SpunProfileEntityArg::Face], Some(axis())).unwrap();
+        let err = input.set_tolerance(1e-7).unwrap_err();
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        // The rejection names the limit (§16.2: the message carries the lower bound).
+        assert!(err.message().contains("1e-6 cm"), "{}", err.message());
+        assert_eq!(input.tolerance(), DEFAULT_SPUN_TOLERANCE_CM);
+        let err = input
+            .set_entities(vec![SpunProfileEntityArg::Null])
+            .unwrap_err();
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(input.entities(), &[SpunProfileEntityArg::Face]);
+        let err = input.set_axis(None).unwrap_err();
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(input.axis(), Some(&axis()));
     }
 
-    /// Item 78 pin: the tolerance setter's message embeds the formatted limit (§16.2
-    /// [X]); the crate words its own message and does not embed the limit.
+    /// Item 77 pin: which argument each constructor gate names is not recorded (§16.1
+    /// records code 3 and the null result only). The crate names the rejected argument;
+    /// compare the reported argument against the reference for each gate.
     #[test]
     #[ignore = "needs differential confirmation"]
-    fn tolerance_message_unconfirmed() {
+    fn constructor_gate_arguments_unconfirmed() {
         assert_eq!(
-            SketchError::InvalidArgument("tolerance").message(),
-            "tolerance has an unacceptable value"
+            SpunProfileInput::new(Vec::new(), Some(axis())).unwrap_err(),
+            SketchError::InvalidArgument("entities")
+        );
+        assert_eq!(
+            SpunProfileInput::new(vec![SpunProfileEntityArg::Body], None).unwrap_err(),
+            SketchError::InvalidParameter("axis")
+        );
+        assert_eq!(
+            SpunProfileInput::new(
+                vec![SpunProfileEntityArg::Body],
+                Some(SpunProfileAxisArg::NonLinearEdge)
+            )
+            .unwrap_err(),
+            SketchError::InvalidArgument("axis")
         );
     }
 }
