@@ -10,16 +10,18 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{
     BodyOperation, FeatureGeometry, LiveFeature, SketchCurve, SketchGeometry, SketchPlane,
-    SketchProfile, build_bodies,
+    SketchProfile, build_bodies, exceeds,
 };
 use crate::journal::Op;
 use crate::state::EntryData;
 use crate::types::EntryKey;
 
+/// Built bodies of one design state: the design uid, the state revision and the bodies.
+type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>);
+
 thread_local! {
-    /// The bodies last built, by design uid and state revision.
-    static BODIES: RefCell<Vec<(u64, u64, std::rc::Rc<Vec<BRepBody>>)>> =
-        const { RefCell::new(Vec::new()) };
+    /// The bodies last built.
+    static BODIES: RefCell<Vec<CachedBodies>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Design {
@@ -81,9 +83,9 @@ impl Design {
             let index = self.sketch_index(sketch)?;
             let degenerate = match curve {
                 SketchCurve::Line { start, end } => {
-                    !((start[0] - end[0]).hypot(start[1] - end[1]) > 1e-9)
+                    !exceeds((start[0] - end[0]).hypot(start[1] - end[1]), 1e-9)
                 }
-                SketchCurve::Circle { radius, .. } => !(radius > 1e-9),
+                SketchCurve::Circle { radius, .. } => !exceeds(radius, 1e-9),
             };
             if degenerate {
                 return Err(DesignError::bad_call("the curve has no size"));
@@ -151,7 +153,7 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            if !(direction.iter().map(|c| c * c).sum::<f64>() > 1e-24) {
+            if !exceeds(direction.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
                 return Err(DesignError::bad_call("the hole direction has no length"));
             }
             self.add_feature_with_geometry(
@@ -181,7 +183,7 @@ impl Design {
             if features.is_empty() {
                 return Err(DesignError::bad_call("a pattern needs features"));
             }
-            if !(axis.iter().map(|c| c * c).sum::<f64>() > 1e-24) {
+            if !exceeds(axis.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
                 return Err(DesignError::bad_call("the pattern axis has no length"));
             }
             let mut indexes = Vec::with_capacity(features.len());
@@ -242,7 +244,13 @@ impl Design {
                 state.entry(index).map(|e| &e.data),
                 Some(EntryData::Sketch { .. })
             )
-            .then(|| state.sketch_geometry.get(&index).cloned().unwrap_or_default())
+            .then(|| {
+                state
+                    .sketch_geometry
+                    .get(&index)
+                    .cloned()
+                    .unwrap_or_default()
+            })
         };
         let bodies = std::rc::Rc::new(build_bodies(&live, &lookup));
         BODIES.with(|cache| {
