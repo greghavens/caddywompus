@@ -32,8 +32,8 @@
 //!
 //! [`validity::check`] runs every structural check and collects all problems
 //! as [`TopologyError`] values, each carrying the crate-owned diagnostic slug
-//! it maps to where one exists (`inconsistent-coedges`, `nonmanifold-edge`,
-//! `spur-at-both-ends`, the import outcome codes 33/41/43, and others).
+//! it maps to where one exists (`broken-coedge-structure`, `edge-used-more-than-twice`,
+//! `degenerate-edge-used-both-ways`, the import outcome codes 33/41/43, and others).
 //! [`repair`] holds the in-place fixes (loop reversal, co-edge flipping).
 //! Behaviour choices not yet confirmed against Fusion are listed in the
 //! crate's `UNCERTAIN.md`.
