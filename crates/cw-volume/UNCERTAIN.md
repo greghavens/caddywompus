@@ -205,7 +205,7 @@ the volumetric feature map (section 12) where an item exists there.
     `outputNode` never assigns one, and no built-in output-node name is known — whether
     graph initialisation names the channel nodes is runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
     original counterpart.
-14. **canEvaluateGraph for model type 3.** The reference branch checks every channel node for
+14. **canEvaluateGraph for model type 3.** The original checks every channel node for
     `VolFieldModelType::TexturedLattice` and no required-channel presence test runs; the feature
     map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every
     channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
