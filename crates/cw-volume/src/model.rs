@@ -888,7 +888,7 @@ mod tests {
         assert_eq!(model.boundary_sdf_source().unwrap(), src);
     }
 
-    /// `d = x`.
+    /// `d = x + 10·y`.
     struct XHandler;
 
     impl CustomSDFCallbackEventHandler for XHandler {
@@ -896,13 +896,13 @@ mod tests {
             false
         }
 
-        fn signed_distance_at(&self, x: f64, _y: f64, _z: f64) -> f64 {
-            x
+        fn signed_distance_at(&self, x: f64, y: f64, _z: f64) -> f64 {
+            x + 10.0 * y
         }
     }
 
-    /// A lattice model whose boundary channel is a ReferencedGeometrySDF on the custom SDF
-    /// `d = x`; returns the model and the node.
+    /// A lattice model with a ReferencedGeometrySDF on the custom SDF `d = x + 10·y`;
+    /// returns the model and the node.
     fn referenced_model() -> (VolFieldModel, NodeId) {
         let mut model = VolFieldModel::new(VolFieldModelType::Lattice);
         model
@@ -996,7 +996,7 @@ mod tests {
         model
             .set_transform_reference(GraphTypes::Primary, r, "target tfm ref", Some("t"))
             .unwrap();
-        // q = Rz(−90°)·(1, 0, 0) = (0, −1, 0); d = x = 0 up to rounding.
-        assert!(sdf_at_origin(&model, r).abs() < 1e-15);
+        // q = Rz(−90°)·(1, 0, 0) = (0, −1, 0), so d = −10.
+        assert!((sdf_at_origin(&model, r) + 10.0).abs() < 1e-14);
     }
 }
