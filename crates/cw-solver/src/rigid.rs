@@ -13,32 +13,32 @@ pub enum DofMode {
     Fixed,
 }
 
-/// The state triple of a rigid body: `n_dof` total, `n_rdof` rotational, `n_tdof`
-/// translational, plus the fixed flags (`is_d_fixed`, `is_o_fixed`, `fixed`) and the
-/// incremental-only flag (`inc_only`) — crate field names.
+/// The state triple of a rigid body: `dof` total, `rotation_dof` rotational, `translation_dof`
+/// translational, plus the fixed flags (`translation_fixed`, `rotation_fixed`, `fixed`) and the
+/// incremental-only flag (`incremental_only`) — crate field names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RigidBodyState {
-    pub n_dof: usize,
-    pub n_rdof: usize,
-    pub n_tdof: usize,
-    pub is_d_fixed: bool,
-    pub is_o_fixed: bool,
+pub struct BodyDof {
+    pub dof: usize,
+    pub rotation_dof: usize,
+    pub translation_dof: usize,
+    pub translation_fixed: bool,
+    pub rotation_fixed: bool,
     pub fixed: bool,
-    pub inc_only: bool,
+    pub incremental_only: bool,
 }
 
-impl RigidBodyState {
+impl BodyDof {
     /// State of a free 2D body: 2 translational + 1 rotational DOF.
     #[must_use]
     pub fn free2d() -> Self {
         Self {
-            n_dof: 3,
-            n_rdof: 1,
-            n_tdof: 2,
-            is_d_fixed: false,
-            is_o_fixed: false,
+            dof: 3,
+            rotation_dof: 1,
+            translation_dof: 2,
+            translation_fixed: false,
+            rotation_fixed: false,
             fixed: false,
-            inc_only: false,
+            incremental_only: false,
         }
     }
 
@@ -46,13 +46,13 @@ impl RigidBodyState {
     #[must_use]
     pub fn grounded() -> Self {
         Self {
-            n_dof: 0,
-            n_rdof: 0,
-            n_tdof: 0,
-            is_d_fixed: true,
-            is_o_fixed: true,
+            dof: 0,
+            rotation_dof: 0,
+            translation_dof: 0,
+            translation_fixed: true,
+            rotation_fixed: true,
             fixed: true,
-            inc_only: false,
+            incremental_only: false,
         }
     }
 
@@ -62,13 +62,13 @@ impl RigidBodyState {
         match mode {
             DofMode::Full => Self::free2d(),
             DofMode::NoRotation => Self {
-                n_dof: 2,
-                n_rdof: 0,
+                dof: 2,
+                rotation_dof: 0,
                 ..Self::free2d()
             },
             DofMode::NoTranslation => Self {
-                n_dof: 1,
-                n_tdof: 0,
+                dof: 1,
+                translation_dof: 0,
                 ..Self::free2d()
             },
             DofMode::Fixed => Self::grounded(),
@@ -91,18 +91,18 @@ pub struct RigidBody {
     pub fully_constrained: bool,
     pub dof_mode: DofMode,
     /// Solve preference and solve order id values (preference enum UNCERTAIN, U-SOL-3).
-    pub solve_preference: i32,
-    pub solve_order_id: i32,
+    pub move_preference: i32,
+    pub solve_rank: i32,
     /// The body is driven from outside and not moved by the solver.
-    pub externally_positioned: bool,
+    pub externally_driven: bool,
     /// Whether the body may scale.
     pub scalable: bool,
-    /// The pose remembered by [`Self::cache_body_state`], restored by
-    /// [`Self::restore_body_state`] and dropped by [`Self::reset_body_state`].
+    /// The pose remembered by [`Self::save_pose`], restored by
+    /// [`Self::restore_saved_pose`] and dropped by [`Self::forget_saved_pose`].
     cached: Option<(f64, f64, f64)>,
-    /// Parametric dependency ids (first and second).
-    pub parametric_dependency1: Option<usize>,
-    pub parametric_dependency2: Option<usize>,
+    /// Dependency ids (first and second).
+    pub dependency_a: Option<usize>,
+    pub dependency_b: Option<usize>,
 }
 
 impl RigidBody {
@@ -117,13 +117,13 @@ impl RigidBody {
             grounded: false,
             fully_constrained: false,
             dof_mode: DofMode::Full,
-            solve_preference: 0,
-            solve_order_id: 0,
-            externally_positioned: false,
+            move_preference: 0,
+            solve_rank: 0,
+            externally_driven: false,
             scalable: false,
             cached: None,
-            parametric_dependency1: None,
-            parametric_dependency2: None,
+            dependency_a: None,
+            dependency_b: None,
         }
     }
 
@@ -146,39 +146,39 @@ impl RigidBody {
     /// is already removed fixes the body completely (the removals accumulate; the exact
     /// DOF-mode encoding is UNCERTAIN U-SOL-3). Removals never give DOF back: a body that
     /// is already `Fixed` stays `Fixed`.
-    pub fn remove_rotation_freedom(&mut self) {
+    pub fn lock_rotation(&mut self) {
         self.set_dof_mode(match self.dof_mode {
             DofMode::NoTranslation | DofMode::Fixed => DofMode::Fixed,
             _ => DofMode::NoRotation,
         });
     }
 
-    /// Removes the translation freedom (accumulates like `remove_rotation_freedom`).
-    pub fn remove_translation_freedom(&mut self) {
+    /// Removes the translation freedom (accumulates like `lock_rotation`).
+    pub fn lock_translation(&mut self) {
         self.set_dof_mode(match self.dof_mode {
             DofMode::NoRotation | DofMode::Fixed => DofMode::Fixed,
             _ => DofMode::NoTranslation,
         });
     }
 
-    pub fn restore_dof(&mut self) {
+    pub fn unlock_all(&mut self) {
         self.set_dof_mode(DofMode::Full);
     }
 
     /// Remembers the current pose.
-    pub fn cache_body_state(&mut self) {
+    pub fn save_pose(&mut self) {
         self.cached = Some((self.x, self.y, self.angle));
     }
 
-    /// The pose remembered by [`Self::cache_body_state`], if any. The light-solve arming compares
+    /// The pose remembered by [`Self::save_pose`], if any. The quick-solve arming compares
     /// current poses against this snapshot to find the changed bodies.
     #[must_use]
-    pub fn cached_pose(&self) -> Option<(f64, f64, f64)> {
+    pub fn saved_pose(&self) -> Option<(f64, f64, f64)> {
         self.cached
     }
 
     /// Puts the cached pose back. False when nothing was cached.
-    pub fn restore_body_state(&mut self) -> bool {
+    pub fn restore_saved_pose(&mut self) -> bool {
         match self.cached {
             Some((x, y, a)) => {
                 self.x = x;
@@ -191,7 +191,7 @@ impl RigidBody {
     }
 
     /// Drops the cache.
-    pub fn reset_body_state(&mut self) {
+    pub fn forget_saved_pose(&mut self) {
         self.cached = None;
     }
 
@@ -204,11 +204,11 @@ impl RigidBody {
 
     /// The DOF count the solver sees for this body.
     #[must_use]
-    pub fn state(&self) -> RigidBodyState {
-        if self.grounded || self.dof_mode == DofMode::Fixed || self.externally_positioned {
-            RigidBodyState::grounded()
+    pub fn state(&self) -> BodyDof {
+        if self.grounded || self.dof_mode == DofMode::Fixed || self.externally_driven {
+            BodyDof::grounded()
         } else {
-            RigidBodyState::for_mode(self.dof_mode)
+            BodyDof::for_mode(self.dof_mode)
         }
     }
 
@@ -218,13 +218,13 @@ impl RigidBody {
     pub fn dof_vars(&self) -> Vec<DofVar> {
         let s = self.state();
         let mut out = Vec::new();
-        if s.n_tdof >= 2 {
+        if s.translation_dof >= 2 {
             out.push(DofVar::Body(self.id, Axis::Tx));
             out.push(DofVar::Body(self.id, Axis::Ty));
-        } else if s.n_tdof == 1 {
+        } else if s.translation_dof == 1 {
             out.push(DofVar::Body(self.id, Axis::Tx));
         }
-        if s.n_rdof >= 1 {
+        if s.rotation_dof >= 1 {
             out.push(DofVar::Body(self.id, Axis::Rot));
         }
         out
@@ -253,9 +253,9 @@ mod tests {
     fn free_body_has_three_dof() {
         let b = RigidBody::new(0, 0.0, 0.0, 0.0);
         let s = b.state();
-        assert_eq!(s.n_dof, 3);
-        assert_eq!(s.n_rdof, 1);
-        assert_eq!(s.n_tdof, 2);
+        assert_eq!(s.dof, 3);
+        assert_eq!(s.rotation_dof, 1);
+        assert_eq!(s.translation_dof, 2);
         assert!(!s.fixed);
         assert_eq!(b.dof_vars().len(), 3);
     }
@@ -264,18 +264,18 @@ mod tests {
     fn grounded_body_has_no_dof() {
         let mut b = RigidBody::new(0, 1.0, 2.0, 0.3);
         b.set_grounded(true);
-        assert_eq!(b.state().n_dof, 0);
+        assert_eq!(b.state().dof, 0);
         assert!(b.dof_vars().is_empty());
     }
 
     #[test]
     fn dof_mode_restricts_vars() {
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
-        b.remove_rotation_freedom();
+        b.lock_rotation();
         assert_eq!(b.dof_vars().len(), 2);
-        b.remove_translation_freedom();
+        b.lock_translation();
         assert_eq!(b.dof_vars().len(), 0);
-        b.restore_dof();
+        b.unlock_all();
         assert_eq!(b.dof_vars().len(), 3);
     }
 
@@ -283,33 +283,33 @@ mod tests {
     fn removals_on_a_fixed_body_stay_fixed() {
         // F10: removals accumulate but never give DOF back — once Fixed, stays Fixed.
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
-        b.remove_rotation_freedom();
-        b.remove_translation_freedom();
+        b.lock_rotation();
+        b.lock_translation();
         assert_eq!(b.dof_mode, DofMode::Fixed);
-        b.remove_rotation_freedom();
+        b.lock_rotation();
         assert_eq!(b.dof_mode, DofMode::Fixed);
-        b.remove_translation_freedom();
+        b.lock_translation();
         assert_eq!(b.dof_mode, DofMode::Fixed);
-        assert_eq!(b.state().n_dof, 0);
+        assert_eq!(b.state().dof, 0);
         assert!(b.dof_vars().is_empty());
     }
 
     #[test]
-    fn cache_restore_roundtrip() {
+    fn saved_pose_roundtrip() {
         let mut b = RigidBody::new(0, 1.0, 2.0, 0.5);
-        assert!(!b.restore_body_state());
-        b.cache_body_state();
+        assert!(!b.restore_saved_pose());
+        b.save_pose();
         b.set_transform(9.0, 9.0, 9.0);
-        assert!(b.restore_body_state());
+        assert!(b.restore_saved_pose());
         assert_eq!((b.x, b.y, b.angle), (1.0, 2.0, 0.5));
-        b.reset_body_state();
-        assert!(!b.restore_body_state());
+        b.forget_saved_pose();
+        assert!(!b.restore_saved_pose());
     }
 
     #[test]
     fn external_body_is_not_moved_by_solver() {
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
-        b.externally_positioned = true;
-        assert_eq!(b.state().n_dof, 0);
+        b.externally_driven = true;
+        assert_eq!(b.state().dof, 0);
     }
 }
