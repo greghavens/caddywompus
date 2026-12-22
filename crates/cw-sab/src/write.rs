@@ -5,7 +5,7 @@ use std::io;
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format};
 use crate::header::Header;
-use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag, written_len};
+use crate::token::{Str, StrForm, Token, tag, written_len};
 
 /// Appends tokens to a byte buffer in a given format.
 ///
@@ -169,10 +169,12 @@ impl Writer {
         self.out.extend_from_slice(&b);
     }
 
-    /// Writes an embedded text block: tag, stream-width length, bytes.
+    /// Writes an embedded text block: tag, stream-width length, bytes. The length is a signed
+    /// 32-bit value on every stream, so a block may hold up to `i32::MAX` bytes (a restore that
+    /// carries on past problems reads blocks above [`crate::token::MAX_WIDE_LEN`]).
     fn text(&mut self, bytes: &[u8]) -> Result<()> {
         let len = bytes.len();
-        if len > MAX_WIDE_LEN {
+        if len > i32::MAX as usize {
             return Err(self.error(ErrorKind::StringTooLong {
                 tag: tag::TEXT,
                 len,
