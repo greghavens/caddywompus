@@ -659,8 +659,8 @@ impl Sketch {
     /// second)`. There is no coincident-point check — identical inputs give a valid
     /// zero-length line.
     ///
-    /// A MidPoint constraint is created between a point and the new line. Checked
-    /// (2026-12-21): for a raw Point3D input Fusion makes a sketch point at the line's middle
+    /// A MidPoint constraint is created between a point and the new line:
+    /// for a raw Point3D input Fusion makes a sketch point at the line's middle
     /// and constrains it to the new line; for a SketchPoint input it constrains the caller's
     /// point. The crate matches: it constrains the point at the midpoint's location — the
     /// caller's point when the input was a handle, a fresh point otherwise.
