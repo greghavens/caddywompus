@@ -254,8 +254,8 @@ pub enum ParameterEdit {
 /// An edit is refused, changing nothing, when the edited text does not parse, does not fit the
 /// parameter's unit, names a missing parameter or forms a cycle. Otherwise it is accepted and
 /// everything downstream recomputes; a parameter that then fails to evaluate (a non-finite
-/// value, a unit that no longer fits) keeps its text and its last good value and is marked in
-/// error ([`Parameter::error`]) until a later recompute succeeds.
+/// value, a division by zero) keeps its text and its last good value and is marked in error
+/// ([`Parameter::error`]) until a later recompute succeeds.
 #[derive(Debug, Clone)]
 pub struct ParameterTable {
     context: UnitContext,
@@ -945,16 +945,23 @@ impl ParameterTable {
                 texts: &self.texts,
                 text_overrides: &text_overrides,
             };
-            let compiled = match edit {
-                NO_EDIT => self.compile(&target, &p.expression, &scope),
-                k => Ok(self.compile_rebuilt(&target, &texts[k as usize].1, &scope)?),
-            };
-            let (e, result) = match compiled {
-                Ok(e) => {
+            // A dependent re-evaluates its stored program: units are judged when a text is
+            // compiled and not checked again (`(3 mm)^n` follows `n`). A text that did not
+            // compile is compiled again.
+            let (e, result) = match (edit, &p.compiled) {
+                (NO_EDIT, Some(c)) => (None, self.evaluate_into(c, p.unit, &scope)),
+                (NO_EDIT, None) => match self.compile(&target, &p.expression, &scope) {
+                    Ok(e) => {
+                        let r = self.evaluate_into(&e, p.unit, &scope);
+                        (Some(e), r)
+                    }
+                    Err(err) => (None, Err(err)),
+                },
+                (k, _) => {
+                    let e = self.compile_rebuilt(&target, &texts[k as usize].1, &scope)?;
                     let r = self.evaluate_into(&e, p.unit, &scope);
                     (Some(e), r)
                 }
-                Err(err) => (None, Err(err)),
             };
             match result {
                 Ok((v, t)) => {
@@ -1138,10 +1145,10 @@ impl ParameterTable {
     }
 
     /// Re-evaluates every parameter in dependency order. Numeric parameters evaluate their
-    /// stored program without allocation; a text that did not compile is compiled again (it
-    /// recovers once, say, the parameter it names exists), and so is a program that fails (a
-    /// unit that depends on a value that moved, such as `(3 cm)^n`). A parameter that fails
-    /// keeps its last good value and is marked in error; the number of failures is returned.
+    /// stored program without allocation (units are not checked again, so `(3 cm)^n` follows
+    /// `n`); a text that did not compile is compiled again (it recovers once, say, the
+    /// parameter it names exists). A parameter that fails keeps its last good value and is
+    /// marked in error; the number of failures is returned.
     pub fn recompute_all(&mut self) -> usize {
         // A text that does not compile may name parameters created after it: refresh its
         // references and the order.
@@ -1195,8 +1202,8 @@ impl ParameterTable {
                 _ => self.evaluate_into(c, p.unit, &scope),
             });
             let (r, recompiled) = match stored {
-                Some(Ok(r)) => (Ok(r), None),
-                _ => {
+                Some(r) => (r, None),
+                None => {
                     let target = Target {
                         name: &p.name,
                         unit: p.unit,
