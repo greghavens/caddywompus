@@ -57,7 +57,7 @@ fn segment_folder_naming() {
 /// Compare: thumbnails of archives whose preview member names differ only in case
 /// (`fusion/previews/SMALL.PNG`), in the shell and in the application.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, sample names match either way; archive-DLL stub analysis in the registry (H1/M3)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, sample names match either way; archive-default attribution + case-rule analysis in the registry (H1/M3)"]
 fn preview_matching_ignores_case() {
     const { assert!(preview_match_ignores_case()) };
 }
@@ -83,7 +83,7 @@ fn properties_form_of_new_documents() {
 /// Compare: `ComponentReferenceData.json` of a design with an external component reference,
 /// saved locally (member order, whitespace, key spelling).
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, no non-empty sample; DLL-derived vocabulary + writer-order evidence in the registry (M3/M4)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, no non-empty sample; vocabulary + writer-order evidence in the registry (M3/M4)"]
 fn component_reference_formatting() {
     let r = ComponentReference {
         entity_id: "42".into(),

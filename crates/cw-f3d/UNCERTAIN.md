@@ -4,11 +4,11 @@ Each item below is the choice the sample documents support where Fusion's exact 
 yet confirmed. Every choice is isolated behind one named constant or function, and each has a
 test in `tests/uncertain.rs` marked `#[ignore]` with an `UNCERTAIN:` annotation that states what
 to compare against Fusion. A resolution wave on 2026-12-21 re-examined every item against the
-decompiled data model and archive DLLs; no dumped body settles any of them, so all pins stand
-(see each item's `Checked` note). Target-content classifications from the wave — what the
-decompiled targets do or do not contain — are consolidated in the review registry
-(`CONSOLIDATED-UNCERTAIN-REGISTRY.md`, the cw-f3d relocation subsection); the `Checked` notes
-below keep the corpus observations, project-owned choices, differential checks and dispositions.
+decompiled data model and archive DLLs; all pins stand (see each item's `Checked` note).
+Target-content classifications from the wave — what the decompiled targets do or do not
+contain — are consolidated in the review registry (`CONSOLIDATED-UNCERTAIN-REGISTRY.md`, the
+cw-f3d relocation subsection); the `Checked` notes below keep the corpus observations,
+project-owned choices, differential checks and dispositions.
 
 1. **Which modules take part in the secondary index.** An object gets an embedded base section
    (and a secondary-index entry pointing at it) exactly when its type belongs to an application
@@ -31,16 +31,15 @@ below keep the corpus observations, project-owned choices, differential checks a
    **Checked (2026-12-21, decompiled):** the segment unique-name path's counter construction
    and exact format strings are in the registry (H2). Every 2707 sample stores every segment
    in a folder whose suffix is the constant `1` whatever its index — which a per-segment
-   counter that is always 1 (each segment name unique) also explains — but no dumped body
-   settles counter-versus-constant; the pin stands. Needs a document that actually saves a
-   second segment.
+   counter that is always 1 (each segment name unique) also explains; the pin stands. Needs a
+   document that actually saves a second segment.
 3. **Case in preview member matching.** The thumbnail patterns are matched ignoring letter
    case (cw-f3d's chosen rule; the archive-default attribution is in the registry, H1). All
    sample names match either way. Isolated in
    `preview::preview_match_ignores_case`; test `preview_matching_ignores_case`.
    **Checked (2026-12-21, decompiled):** corpus fact — every sample preview name matches the
-   patterns either way, so case-insensitivity is never decisive. The archive-DLL stub analysis
-   and the missing case rule are in the registry (H1/M3); the pin stands. Needs an archive
+   patterns either way, so case-insensitivity is never decisive. The archive-default attribution
+   and the case-rule analysis are in the registry (H1/M3); the pin stands. Needs an archive
    whose preview member names differ only in case.
 4. **Which thumbnail the document reports.** `F3dDocument::preview` applies the application's
    own patterns for the small preview. The desktop shell uses different patterns (both are
@@ -65,8 +64,8 @@ below keep the corpus observations, project-owned choices, differential checks a
    any other members after them. Stored text is always kept as it is. Isolated in
    `properties::reference_json`; test `component_reference_formatting`.
    **Checked (2026-12-21, decompiled):** every sample's `ComponentReferenceData.json` is the
-   empty object `{}`, so the non-empty layout is unobserved; the writer-order evidence and the
-   DLL-derived vocabulary are in the registry (M3/M4); the pin stands. Needs a design with an
+   empty object `{}`, so the non-empty layout is unobserved; the writer-order evidence and
+   the vocabulary are in the registry (M3/M4); the pin stands. Needs a design with an
    external component reference.
 7. **Unknown container versions.** Every sample has container version `3-2-0-0`; documents
    with any other value are accepted and the value is written back unchanged. Isolated in
@@ -74,9 +73,8 @@ below keep the corpus observations, project-owned choices, differential checks a
    **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in
    the data-model strings; the meta-stream load path's version gate — its comparisons,
    abort branches and verbatim diagnostics — is in the registry (H2), and it gates a different
-   field from the manifest container-version string. No dumped body settles whether an unknown
-   container version is accepted; the pin stands. Needs a document saved with a non-`3-2-0-0`
-   container version.
+   field from the manifest container-version string; the pin stands. Needs a document saved
+   with a non-`3-2-0-0` container version.
 8. **Member order after edits.** The order of members inside one sub-asset differs between
    similar samples and follows no visible rule. Saving keeps the opened archive's order; once
    members are added or removed, the archive is regrouped in Fusion's order (folders, top-level
@@ -99,9 +97,8 @@ below keep the corpus observations, project-owned choices, differential checks a
      known. Stored texts are kept. Isolated in `manifest::DOCUMENT_TYPE_NAME` and
      `manifest::DOCUMENT_TYPE_DESCRIPTION`; test `document_type_names`.
      **Checked (2026-12-21, decompiled):** the literal scan and the resource/localization
-     classifications for the type id and display texts are in the registry (M3/M4). No dumped
-     body settles whether a non-English Fusion writes translated texts; the pin stands. Needs
-     a manifest written by a non-English Fusion.
+     classifications for the type id and display texts are in the registry (M3/M4); the pin
+     stands. Needs a manifest written by a non-English Fusion.
 11. **The file-name flag.** The last byte of the document manifest is 1 (no original file name
      follows) or 0 (a file name follows) in the samples. Other values are rejected. Isolated in
      `Manifest::parse`; test `file_name_flag_values`.
@@ -135,9 +132,9 @@ below keep the corpus observations, project-owned choices, differential checks a
      **Checked (2026-12-21, decompiled):** the corpus stores members of 2 and 4 bytes
      uncompressed and zstd-compresses everything from 60 bytes up, with no member between 5 and
      59 bytes uncompressed, so the cut-off is only established to lie in that gap; the
-     archive-DLL compression scan is in the registry (M3), so no dumped body sets the cut-off;
-     `STORED_MAX_SIZE` (4) is this workspace's own zip constant; the pin stands. Needs members
-     of 5 through 59 bytes uncompressed from Fusion.
+     archive-DLL compression scan is in the registry (M3); `STORED_MAX_SIZE` (4) is this
+     workspace's own zip constant; the pin stands. Needs members of 5 through 59 bytes
+     uncompressed from Fusion.
 15. **Blob references in the c3d mapping.** The container's save policy is pure set membership
      both ways: every staged `blob/*` section must appear in the commit's `blob_refs`, and every
      reference must name a staged blob (`cw_c3d::Container::save`). The f3d rule is different —
