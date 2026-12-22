@@ -841,36 +841,61 @@ struct CornerRecord {
     history_based: bool,
 }
 
-/// A corner closure's step in the timeline: each compute works the corner kind out again
-/// from the bodies before the feature and checks it against the kind the feature was made
-/// for. A corner that cannot be analysed, whose kind has changed, or that forms no two- or
-/// three-bend corner fails, and the feature keeps its kind.
+/// A corner closure's step in the timeline. Each compute rebuilds the feature's values
+/// against the collection's active rule (so expressions and rule defaults are evaluated
+/// again), runs every §10.4 check, and works the corner kind out again from the bodies
+/// before the feature: a corner that cannot be analysed, or whose kind differs from the
+/// kind the feature was made for, adds its failure in the kind check's place. One
+/// failing check is reported as [`SheetMetalError::Compute`], several as
+/// [`SheetMetalError::ComputeAll`] in check order; the feature keeps its kind.
 struct CornerStep {
     record: OnceCell<Weak<RefCell<CornerRecord>>>,
-    initial: (EdgeRef, EdgeRef, CornerClosureTypes),
+    initial: CornerClosureFeatureInput,
+    shared: Weak<RefCell<CornerShared>>,
 }
+
+/// The §10.4 failures that belong to the kind check or come after it; a classification
+/// failure goes before the first of them.
+const KIND_AND_RELIEF_FAILURES: [&str; 4] = [
+    failure::CORNER_KIND_UNRESOLVED,
+    failure::CORNER_SQUARE_RELIEF_TANGENT,
+    failure::CORNER_TWO_BEND_RELIEF_TOO_SMALL,
+    failure::CORNER_THREE_BEND_RELIEF_TOO_SMALL,
+];
 
 impl ComputeStep for CornerStep {
     fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
-        let (dominant, submissive, kind) = match self.record.get().and_then(Weak::upgrade) {
-            Some(record) => {
-                let record = record.borrow();
-                match (record.input.dominant_edge, record.input.submissive_edge) {
-                    (Some(d), Some(s)) => (d, s, record.input.closure_type),
-                    _ => return Err(SheetMetalError::Compute(failure::CORNER_EDGE_MISSING)),
-                }
-            }
-            None => self.initial,
+        let input = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => record.borrow().input.clone(),
+            None => self.initial.clone(),
         };
-        let found = geometry::classify_corner(bodies, dominant, submissive)
-            .map_err(|_| SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?;
-        if found != kind {
-            return Err(SheetMetalError::Compute(failure::CORNER_KIND_CHANGED));
+        let rule = self
+            .shared
+            .upgrade()
+            .map_or_else(SheetMetalRule::fail_safe, |shared| {
+                effective_rule(shared.borrow().active_rule.rule())
+            });
+        let data = build_record(&input, &rule)?;
+        let mut failures = data.validate_all();
+        if let (Some(dominant), Some(submissive)) = (input.dominant_edge, input.submissive_edge) {
+            let kind_failure = match geometry::classify_corner(bodies, dominant, submissive) {
+                Err(_) => Some(failure::CORNER_NOT_ANALYSED),
+                Ok(found) if found != input.closure_type => Some(failure::CORNER_KIND_CHANGED),
+                Ok(_) => None,
+            };
+            if let Some(kind_failure) = kind_failure {
+                let at = failures
+                    .iter()
+                    .position(|f| KIND_AND_RELIEF_FAILURES.contains(f))
+                    .unwrap_or(failures.len());
+                failures.insert(at, kind_failure);
+            }
         }
-        if found == CornerClosureTypes::Undefined {
-            return Err(SheetMetalError::Compute(failure::CORNER_KIND_UNRESOLVED));
+        match failures.as_slice() {
+            [] => Ok(()),
+            [only] => Err(SheetMetalError::Compute(only)),
+            _ => Err(SheetMetalError::ComputeAll(failures)),
         }
-        Ok(())
     }
 }
 
@@ -1317,13 +1342,12 @@ impl CornerClosureFeatures {
             let mut input = input;
             input.two_bend_override = input.two_bend_override.materialized();
             input.three_bend_override = input.three_bend_override.materialized();
-            let (Some(dominant), Some(submissive)) = (input.dominant_edge, input.submissive_edge)
-            else {
-                return Err(SheetMetalError::Compute(failure::CORNER_EDGE_MISSING));
-            };
+            let mut initial = input.clone();
+            initial.timeline = None;
             let step = Rc::new(CornerStep {
                 record: OnceCell::new(),
-                initial: (dominant, submissive, input.closure_type),
+                initial,
+                shared: Rc::downgrade(&self.shared),
             });
             let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
@@ -2142,5 +2166,37 @@ mod tests {
         assert!(left_flange.timeline_object().set_suppressed(false));
         assert!(corner.timeline_object().compute_error().is_none());
         assert_eq!(corner.closure_type(), CornerClosureTypes::TwoBend);
+    }
+
+    #[test]
+    fn the_compute_reports_every_failing_check_in_order() {
+        // A record whose gap and relief both fail, computed where the corner cannot be
+        // analysed: the gap failure, then the classification failure in the kind check's
+        // place, then the relief failure.
+        let mut input = two_bend_input();
+        input.set_gap(Some(real(0.0))).unwrap();
+        input
+            .two_bend_corner_override_mut()
+            .unwrap()
+            .set_override(
+                TwoBendReliefShapes::Square,
+                Some(real(0.5)),
+                TwoBendCornerOverridePlacements::Tangent,
+            )
+            .unwrap();
+        input.timeline = None;
+        let step = CornerStep {
+            record: OnceCell::new(),
+            initial: input,
+            shared: Weak::new(),
+        };
+        assert_eq!(
+            step.compute(&mut BodySet::default()),
+            Err(SheetMetalError::ComputeAll(vec![
+                failure::CORNER_GAP_TOO_SMALL,
+                failure::CORNER_NOT_ANALYSED,
+                failure::CORNER_SQUARE_RELIEF_TANGENT,
+            ]))
+        );
     }
 }
