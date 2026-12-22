@@ -72,7 +72,7 @@ below keep the corpus observations, project-owned choices, differential checks a
    with any other value are accepted and the value is written back unchanged. Isolated in
    `manifest::container_version_supported`; test `unknown_container_versions_are_accepted`.
    **Checked (2026-12-21, decompiled):** the container version `3-2-0-0` is not a literal in
-   the data-model strings; the meta-stream load path's only version gate — its comparisons,
+   the data-model strings; the meta-stream load path's version gate — its comparisons,
    abort branches and verbatim diagnostics — is in the registry (H2), and it gates a different
    field from the manifest container-version string. No dumped body settles whether an unknown
    container version is accepted; the pin stands. Needs a document saved with a non-`3-2-0-0`
