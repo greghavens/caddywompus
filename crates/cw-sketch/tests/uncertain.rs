@@ -1,7 +1,7 @@
 //! Choices the crate makes where the XLayer bodies leave a behaviour open (see
 //! `UNCERTAIN.md`). Each test pins the current choice and is ignored until a differential run
 //! against Fusion confirms it; the choices with direct evidence (items 3, 4, 11, 12, 14, 15,
-//! 16, 17) are active regressions here.
+//! 16, 17, 18) are active regressions here.
 //!
 //! Four choices are pinned by ignored unit tests inside the crate instead, because the public
 //! API cannot construct them: the legacy-text `is2D` rule (item 2, `entity.rs`), the
@@ -746,4 +746,70 @@ fn fillet_line_line_trim_and_tangents() {
         })
         .collect();
     assert_eq!(tangents, vec![(arc, ab), (arc, bd)]);
+}
+
+/// Blend-curve validation and the unimplemented-solver stub. The reference facts are settled
+/// (item 18): the blend is a constrained spline (`SketchFittedSpline` at the API level), not
+/// a tangent arc; the request adds one continuity constraint per end (tangent under G1,
+/// curvature under G2) and no trims; every failure is code 3 — a null curve or point, the
+/// same curve twice, a foreign curve, a closed curve, an uncomputable blend. The validation
+/// arms below pin the verified reference behaviour; the last assertion pins the crate's
+/// current stub (a valid pair fails with the solver-failure string, adding nothing) and
+/// flips when the solver lands.
+#[test]
+fn blend_curve_validation_and_stub() {
+    let mut s = sketch();
+    let l1 = s
+        .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
+        .unwrap();
+    let l2 = s
+        .add_line_by_two_points(Some(raw(0.0, 1.0)), Some(raw(2.0, 1.0)))
+        .unwrap();
+    // The same curve twice: the verified "must be different curves" error, code 3.
+    let err = s
+        .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l1), raw(2.0, 0.0), false)
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(
+        err.message(),
+        "firstCurve and secondCurve must be different curves"
+    );
+    // A missing curve: the §8 null-argument pattern, code 3.
+    let err = s
+        .add_blend_curve(None, raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Invalid parameter firstCurve");
+    // A closed curve (the circle's kind is among the closed kinds): code 3. The circle's
+    // geometry also pins the circumcentre solve: centre (2,0), radius 2√2, equidistant from
+    // all three input points.
+    let circle = s
+        .add_three_point_circle(
+            Point3::new(0.0, -2.0, 0.0),
+            Point3::new(4.0, -2.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+        )
+        .unwrap();
+    let circle_geom = match curve_of(&s, circle).geometry() {
+        CurveGeometry::Circle(c) => c,
+        _ => panic!("not a circle"),
+    };
+    assert!((circle_geom.center().x - 2.0).abs() < 1e-12);
+    assert!(circle_geom.center().y.abs() < 1e-12);
+    assert!((circle_geom.radius() - 2.0 * std::f64::consts::SQRT_2).abs() < 1e-12);
+    let err = s
+        .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(circle), raw(0.0, -2.0), false)
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Failed to create blend curve geometry");
+    // Two distinct open curves: the stub rejects the otherwise-valid pair — the reference
+    // would build a spline with two tangent constraints. The stub adds nothing.
+    let entities_before = s.iter().count();
+    let err = s
+        .add_blend_curve(Some(l1), raw(2.0, 0.0), Some(l2), raw(2.0, 1.0), false)
+        .unwrap_err();
+    assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+    assert_eq!(err.message(), "Failed to create blend curve geometry");
+    assert_eq!(s.iter().count(), entities_before);
+    assert!(s.constraints().is_empty());
 }

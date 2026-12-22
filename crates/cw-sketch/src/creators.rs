@@ -871,6 +871,8 @@ impl Sketch {
             return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
         }
         // The circumcentre: solve the perpendicular-bisector system in the plane.
+        // Bisector i is the locus (X - mi)·di = 0; the 2×2 system's determinant is
+        // d1.x*d2.y - d1.y*d2.x (= cross.z), kept away from zero by the guard above.
         let m1 = Point3::new(
             (point_one.x + point_two.x) * 0.5,
             (point_one.y + point_two.y) * 0.5,
@@ -881,14 +883,17 @@ impl Sketch {
             (point_one.y + point_three.y) * 0.5,
             0.0,
         );
-        let b1 = Vector3::new(-d1.y, d1.x, 0.0);
-        let b2 = Vector3::new(-d2.y, d2.x, 0.0);
-        let denom = b1.dot(b2);
-        if denom.abs() < 1e-15 {
+        let rhs1 = m1.x * d1.x + m1.y * d1.y;
+        let rhs2 = m2.x * d2.x + m2.y * d2.y;
+        let det = d1.x * d2.y - d1.y * d2.x;
+        if det.abs() < 1e-15 {
             return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
         }
-        let t = (m2 - m1).dot(b2) / denom;
-        let centre = m1 + b1 * t;
+        let centre = Point3::new(
+            (rhs1 * d2.y - rhs2 * d1.y) / det,
+            (d1.x * rhs2 - d2.x * rhs1) / det,
+            0.0,
+        );
         let radius = point_one.distance_to(centre);
         if !is_finite(radius) || radius <= GEOMETRY_TOL {
             return Err(SketchError::InvalidGeometry("center_point_not_on_plane"));
@@ -1276,12 +1281,14 @@ impl Sketch {
 
     /// §8.8 `SketchAddBlendCurveRequest::add(SketchCurve firstCurve, SketchCurvePoint
     /// firstCurvePoint, SketchCurve secondCurve, SketchCurvePoint secondCurvePoint, bool
-    /// isCurvatureContinuity)`: the blend curve between the ends of two open curves, the ends
-    /// chosen by the nearby points. G1 continuity stores two Tangent constraints; G2 stores two
-    /// Smooth constraints.
-    ///
-    /// Null curves/points, the same curve twice, a foreign curve, a closed curve and an
-    /// uncomputable blend are all code 3 (the blend solver is registered).
+    /// isCurvatureContinuity)`: the blend between the ends of two open curves, the ends
+    /// chosen by the nearby points. The reference builds a constrained spline
+    /// (`ConstrainedSpline3D`; the API's return type is `SketchFittedSpline`) and submits one
+    /// continuity constraint per end — tangent under G1, curvature under G2 — with no trims;
+    /// every failure is code 3 (null curve/point, the same curve twice, a foreign curve, a
+    /// closed curve, an uncomputable blend). The crate's blend solver is registered but not
+    /// implemented: this arm validates the inputs, then rejects every otherwise-valid pair
+    /// with the solver-failure string (it adds no entities or constraints).
     pub fn add_blend_curve(
         &mut self,
         first_curve: Option<EntityId>,

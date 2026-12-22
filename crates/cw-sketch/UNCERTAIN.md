@@ -169,9 +169,24 @@ that state what to compare against Fusion.
     premises were stale: the crate added no constraints at all and its trim was a no-op (stub
     side-ids returned entity 0).
 
-18. **Blend-curve geometry, trims, and G2 constraint type.** §22.1 verifies the default blend
-    at a spline adds two tangency constraints; the geometry (a tangent arc? a spline?) is not
-    verified — the crate models a tangent arc for supported planar pairs and does NOT trim the
-    inputs (the feature map never says blend trims; fillet does). The layer's Smooth
-    constraint code is 0x200 (verified); the crate's G2 blend adds Smooth constraints, but
-    whether the real G2 blend produces a G2-constrained curve is unverified.
+18. **Blend-curve geometry, trims, and G2 constraint type. RESOLVED (verified) — the crate's
+    blend is a registered stub, and the reference produces a spline, not an arc.** The
+    reference facts are settled from `BlendCurveSketchRequest::onExecute` (@181601160) and the
+    solver's `SKs::SplineUtil::createBlendCurve` (@1802b9bf0): the request builds a
+    `ConstrainedSpline3D` from the blend's fitted NURBS (the API's return type is
+    `SketchFittedSpline`, feature map), loops the two input curves, reads each end's connect
+    info, and submits one `CurveContinuityConstraint` per end — no trims anywhere in the body.
+    In the solver, the tangent constraints' magnitudes are equalized under G1, the curvature
+    constraint is submitted only under the G2 flag, and the handle scale is distance/10 gated
+    by the runtime `getResabs()` value; the feature map's U-49 resolution records the G2
+    result as two smooth constraints, and §22.1's default blend adds two tangencies. All
+    failure modes are code 3: a null curve or point, the same curve twice, a foreign curve, a
+    closed curve, an uncomputable blend. The crate's `add_blend_curve` is an always-Err stub:
+    it validates the points and both curves (a missing curve → "Invalid parameter firstCurve";
+    the same curve twice → "firstCurve and secondCurve must be different curves"; a closed
+    kind → "Failed to create blend curve geometry") and then rejects every otherwise-valid
+    pair with the solver-failure string, adding no entities or constraints. The previous
+    register text's premises were stale: the crate models no tangent arc and adds no Smooth
+    constraints (the stub adds nothing); when the solver lands it must build a spline and
+    submit the continuity constraints, not an arc. Active regression
+    `blend_curve_validation_and_stub` in `tests/uncertain.rs`.
