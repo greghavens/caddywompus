@@ -5,8 +5,12 @@
 //! script management, collections and the event family). Product namespaces register the
 //! classes their crates define, each with its settled `classType` string; the feature
 //! classes come straight from the feature layer, so a class added there reaches the binding
-//! through this table.
+//! through this table. The construction entities and their definitions come from the design
+//! layer the same way: every definition class takes its `classType` from the design crate,
+//! and its base is the abstract definition class of its entity kind.
 
+use cw_design::construction::ConstructionKind;
+use cw_design::construction::defs::DefinitionClass;
 use cw_features::FeatureClass;
 
 use crate::binding::{BASE_CLASS, BindingResult, NAMESPACES, TypeRegistry};
@@ -121,6 +125,109 @@ pub const CORE_CLASSES: [(&str, &str, &[&str]); 14] = [
 /// The base class of every feature.
 pub const FEATURE_BASE: &str = "cw::fusion::Feature";
 
+/// Every construction definition class of the design layer.
+pub const DEFINITION_CLASSES: [DefinitionClass; 25] = [
+    DefinitionClass::PlaneByPlane,
+    DefinitionClass::PlaneOffset,
+    DefinitionClass::PlaneAtAngle,
+    DefinitionClass::PlaneAtAngleOnCurvedFace,
+    DefinitionClass::PlaneTangent,
+    DefinitionClass::PlaneMidplane,
+    DefinitionClass::PlaneTwoEdges,
+    DefinitionClass::PlaneThreePoints,
+    DefinitionClass::PlaneTangentAtPoint,
+    DefinitionClass::PlanePath,
+    DefinitionClass::PlaneOffsetThroughPoint,
+    DefinitionClass::PlanePerpendicular,
+    DefinitionClass::AxisByLine,
+    DefinitionClass::AxisCircularFace,
+    DefinitionClass::AxisPerpendicularAtPoint,
+    DefinitionClass::AxisTwoPlane,
+    DefinitionClass::AxisTwoPoint,
+    DefinitionClass::AxisEdge,
+    DefinitionClass::AxisNormalToFaceAtPoint,
+    DefinitionClass::PointPoint,
+    DefinitionClass::PointTwoEdges,
+    DefinitionClass::PointThreePlanes,
+    DefinitionClass::PointEdgePlane,
+    DefinitionClass::PointCenter,
+    DefinitionClass::PointPath,
+];
+
+/// The construction entity kinds.
+pub const CONSTRUCTION_KINDS: [ConstructionKind; 3] = [
+    ConstructionKind::Plane,
+    ConstructionKind::Axis,
+    ConstructionKind::Point,
+];
+
+/// The entity kind a definition class defines. The match has no catch-all arm, so a
+/// definition class added to the design layer stops this crate compiling until it is
+/// listed here and in [`DEFINITION_CLASSES`].
+#[must_use]
+pub const fn definition_kind(class: DefinitionClass) -> ConstructionKind {
+    match class {
+        DefinitionClass::PlaneByPlane
+        | DefinitionClass::PlaneOffset
+        | DefinitionClass::PlaneAtAngle
+        | DefinitionClass::PlaneAtAngleOnCurvedFace
+        | DefinitionClass::PlaneTangent
+        | DefinitionClass::PlaneMidplane
+        | DefinitionClass::PlaneTwoEdges
+        | DefinitionClass::PlaneThreePoints
+        | DefinitionClass::PlaneTangentAtPoint
+        | DefinitionClass::PlanePath
+        | DefinitionClass::PlaneOffsetThroughPoint
+        | DefinitionClass::PlanePerpendicular => ConstructionKind::Plane,
+        DefinitionClass::AxisByLine
+        | DefinitionClass::AxisCircularFace
+        | DefinitionClass::AxisPerpendicularAtPoint
+        | DefinitionClass::AxisTwoPlane
+        | DefinitionClass::AxisTwoPoint
+        | DefinitionClass::AxisEdge
+        | DefinitionClass::AxisNormalToFaceAtPoint => ConstructionKind::Axis,
+        DefinitionClass::PointPoint
+        | DefinitionClass::PointTwoEdges
+        | DefinitionClass::PointThreePlanes
+        | DefinitionClass::PointEdgePlane
+        | DefinitionClass::PointCenter
+        | DefinitionClass::PointPath => ConstructionKind::Point,
+    }
+}
+
+/// The construction entity class of a kind and its settable properties. Planes and axes
+/// carry `isExtended`; points do not have it.
+#[must_use]
+pub const fn construction_class(kind: ConstructionKind) -> (&'static str, &'static [&'static str]) {
+    match kind {
+        ConstructionKind::Plane => (
+            "cw::fusion::ConstructionPlane",
+            &[
+                "name",
+                "isLightBulbOn",
+                "transform",
+                "displayBounds",
+                "isExtended",
+            ],
+        ),
+        ConstructionKind::Axis => (
+            "cw::fusion::ConstructionAxis",
+            &["name", "isLightBulbOn", "isExtended"],
+        ),
+        ConstructionKind::Point => ("cw::fusion::ConstructionPoint", &["name", "isLightBulbOn"]),
+    }
+}
+
+/// The abstract definition class every definition of a kind derives from.
+#[must_use]
+pub const fn definition_base(kind: ConstructionKind) -> &'static str {
+    match kind {
+        ConstructionKind::Plane => "cw::fusion::ConstructionPlaneDefinition",
+        ConstructionKind::Axis => "cw::fusion::ConstructionAxisDefinition",
+        ConstructionKind::Point => "cw::fusion::ConstructionPointDefinition",
+    }
+}
+
 /// A registry with every namespace loaded (core first) and every class the host and the
 /// product crates provide.
 pub fn api_registry() -> BindingResult<TypeRegistry> {
@@ -134,6 +241,14 @@ pub fn api_registry() -> BindingResult<TypeRegistry> {
     registry.register(FEATURE_BASE, BASE_CLASS, &["name", "isSuppressed"])?;
     for class in FEATURE_CLASSES {
         registry.register(class.class_type(), FEATURE_BASE, &["name", "isSuppressed"])?;
+    }
+    for kind in CONSTRUCTION_KINDS {
+        let (class_type, properties) = construction_class(kind);
+        registry.register(class_type, BASE_CLASS, properties)?;
+        registry.register(definition_base(kind), BASE_CLASS, &[])?;
+    }
+    for class in DEFINITION_CLASSES {
+        registry.register(class.class_type(), definition_base(definition_kind(class)), &[])?;
     }
     Ok(registry)
 }
