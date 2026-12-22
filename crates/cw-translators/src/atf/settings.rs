@@ -24,11 +24,11 @@ impl UnitScaleSettings {
     /// the target is a known length unit; otherwise the file unit.
     #[must_use]
     pub fn output_unit(&self, file_unit: Option<AtfUnit>) -> Option<AtfUnit> {
-        if self.want_unit_scale && self.unit_scale_type == 1 {
-            if let Some(u) = AtfUnit::from_code(self.constant_target_unit).filter(|u| u.is_length())
-            {
-                return Some(u);
-            }
+        if self.want_unit_scale
+            && self.unit_scale_type == 1
+            && let Some(u) = AtfUnit::from_code(self.constant_target_unit).filter(|u| u.is_length())
+        {
+            return Some(u);
         }
         file_unit
     }

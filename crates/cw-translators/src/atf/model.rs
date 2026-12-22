@@ -283,7 +283,7 @@ impl AtfMesh {
             let [a, b, c] = t.map(|k| self.positions[k as usize]);
             let n = (b - a).cross(c - a);
             for &k in t {
-                acc[k as usize] = acc[k as usize] + n;
+                acc[k as usize] += n;
             }
         }
         acc.into_iter()
@@ -390,7 +390,7 @@ pub enum AtfData {
     /// `IBrep`: a B-Rep body; `solid` false means a surface (sheet) body.
     Brep {
         /// The body.
-        body: BRepBody,
+        body: Box<BRepBody>,
         /// Solid (true) or surface body.
         solid: bool,
     },
