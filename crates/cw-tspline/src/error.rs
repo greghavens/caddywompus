@@ -12,10 +12,10 @@
 
 use cw_geom::ErrorCode;
 
-/// The Fusion error code of a failure (§2 `GenericErrors`).
+/// The API error code of a failure (§2 `GenericErrors`).
 pub use cw_geom::ErrorCode as GenericErrorCode;
 
-/// A failure of the T-Spline layer: a message plus its Fusion error code.
+/// A failure of the T-Spline layer: a message plus its API error code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TsplineError {
     message: String,
@@ -80,7 +80,7 @@ impl TsplineError {
         &self.message
     }
 
-    /// The Fusion error code.
+    /// The API error code.
     pub fn code(&self) -> ErrorCode {
         self.code
     }
