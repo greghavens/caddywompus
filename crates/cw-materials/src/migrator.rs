@@ -1450,7 +1450,7 @@ mod tests {
     }
 
     #[test]
-    fn terminate_wmic_args_matches_the_decoded_form() {
+    fn terminate_wmic_args_matches_the_settled_form() {
         // U-MIG-2 (resolved 2026-12-22): the native argv is exactly
         // [process, WHERE, ExecutablePath='<escaped>', DELETE] — no `call`
         // token, single-quoted filter, every `\` doubled before the quoting.
