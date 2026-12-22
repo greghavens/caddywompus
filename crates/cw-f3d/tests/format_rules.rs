@@ -158,14 +158,52 @@ fn unknown_container_versions_are_accepted() {
     assert_eq!(parsed.to_vec().unwrap(), written);
 }
 
-/// Compare: save an opened document after adding a body and after deleting one, and compare
-/// the member order with Fusion's.
+/// An opened document keeps its order; once members were added or removed the save walks the
+/// folder tree breadth-first: every folder level by level, then the top-level files, then
+/// each folder's files in the same folder order, creation order inside each folder.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, order follows no rule; regrouping on edit is a cw-f3d choice"]
 fn member_order_of_edited_documents() {
-    let names = ["A[Active]/x.dat", "A[Active]/", "Manifest.dat"];
-    assert_eq!(save_order(&names, false), [0, 1, 2]);
-    assert_eq!(save_order(&names, true), [1, 2, 0]);
+    let names = [
+        "Manifest.dat",
+        "A/",
+        "A/x/",
+        "A/x/f",
+        "A/x/deep/",
+        "A/x/deep/i",
+        "A/y/",
+        "A/y/g",
+        "A/Manifest.dat",
+        "B/",
+        "B/x/",
+        "B/x/h",
+        "B/Manifest.dat",
+    ];
+    assert_eq!(
+        save_order(&names, false),
+        (0..names.len()).collect::<Vec<_>>()
+    );
+    let ordered: Vec<&str> = save_order(&names, true)
+        .into_iter()
+        .map(|i| names[i])
+        .collect();
+    assert_eq!(
+        ordered,
+        [
+            "A/",
+            "B/",
+            "A/x/",
+            "A/y/",
+            "B/x/",
+            "A/x/deep/",
+            "Manifest.dat",
+            "A/Manifest.dat",
+            "B/Manifest.dat",
+            "A/x/f",
+            "A/y/g",
+            "B/x/h",
+            "A/x/deep/i",
+        ]
+    );
 }
 
 /// Image parts are named `Image.<lowercase guid>.<extension>`; records refer to them by file
