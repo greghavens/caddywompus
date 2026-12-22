@@ -588,10 +588,10 @@ fn create_rib(comp: &mut Component, input: &RibFeatureInput) -> Result<FeatureId
         .as_ref()
         .filter(|_| distance)
         .map(|d| comp.allocate_value_param(DEPTH_ROLE, d));
-    let draft_angle = comp.allocate_value_param(DRAFT_ROLE, input.draft_angle.as_ref().unwrap_or(&zero),
-    );
-    let fillet_radius = comp.allocate_value_param(FILLET_ROLE, input.fillet_radius.as_ref().unwrap_or(&zero),
-    );
+    let draft_angle =
+        comp.allocate_value_param(DRAFT_ROLE, input.draft_angle.as_ref().unwrap_or(&zero));
+    let fillet_radius =
+        comp.allocate_value_param(FILLET_ROLE, input.fillet_radius.as_ref().unwrap_or(&zero));
     comp.set_sketch_driven_state(
         id,
         SketchDrivenState::Rib(RibState {
