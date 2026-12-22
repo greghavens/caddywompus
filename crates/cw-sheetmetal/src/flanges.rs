@@ -20,6 +20,9 @@
 //! Units: lengths in cm, angles in radians (§1.5). The edge-flange `angle` reads a real
 //! in radians and a string in degrees (§6.5).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_features::extrude::{ProfileId, ProfileShape};
 use cw_features::{Component, ExtentEntity, ValueInput};
 use cw_math::tolerance::application_point_tolerance;
@@ -35,6 +38,7 @@ use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
+use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// Identity of a created flange feature, allocated by [`FlangeFeatures::add`].
@@ -951,41 +955,123 @@ impl FlangeFeatureInput {
 // §6.6 FlangeFeature (created feature record)
 // ---------------------------------------------------------------------------
 
-/// §6.6 FlangeFeature: the created feature record. It keeps its identity and its timeline
-/// position across `changeFlangeType` (expected, not stated). The snapshot is the input as
-/// added; Fusion's ModelParameters are not modeled (U-4, U-30 — UNCERTAIN SM-21).
-#[derive(Clone, Debug)]
-pub struct FlangeFeature {
+/// The one record every handle of a created flange shares.
+#[derive(Debug)]
+struct FlangeRecord {
     id: FlangeId,
     name: String,
     kind: FlangeFeatureDefinitionTypes,
     input: FlangeFeatureInput,
+    timeline: TimelineObject,
+}
+
+/// The collection state the feature handles see: the records, the naming counters and the
+/// rule `add` and `changeFlangeType` validate against.
+#[derive(Debug, Default)]
+struct FlangeShared {
+    records: Vec<Rc<RefCell<FlangeRecord>>>,
+    /// The naming counter per definition kind (index = kind as usize; UNCERTAIN SM-21).
+    kind_counts: [u32; 4],
+    /// The component's active rule; `None` validates against the fail-safe rule.
+    active_rule: RuleBinding,
+}
+
+impl FlangeShared {
+    /// The next name of a `kind` flange.
+    fn next_name(&mut self, kind: FlangeFeatureDefinitionTypes) -> String {
+        let index = kind as usize;
+        self.kind_counts[index] += 1;
+        kind_name(kind, self.kind_counts[index])
+    }
+}
+
+/// §6.6 FlangeFeature: the created feature — a handle onto the one record the collection
+/// keeps, so the handle `add` returned, `item`, `itemByName` and every clone see the same
+/// state, `changeFlangeType` included. It keeps its identity and its timeline position
+/// across `changeFlangeType` (expected, not stated). The snapshot is the input as added;
+/// Fusion's ModelParameters are not modeled (U-4, U-30 — UNCERTAIN SM-21).
+#[derive(Clone, Debug)]
+pub struct FlangeFeature {
+    record: Rc<RefCell<FlangeRecord>>,
+    shared: Rc<RefCell<FlangeShared>>,
 }
 
 impl FlangeFeature {
     /// The flange identity.
     #[must_use]
-    pub const fn id(&self) -> FlangeId {
-        self.id
+    pub fn id(&self) -> FlangeId {
+        self.record.borrow().id
     }
 
     /// The feature name.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
+    }
+
+    /// `canBeEdited`: the feature is rolled back to and not suppressed.
+    #[must_use]
+    pub fn can_be_edited(&self) -> bool {
+        self.record.borrow().timeline.can_be_edited()
     }
 
     /// `definitionType` (§6.6): Edge, Base or Contour.
     #[must_use]
-    pub const fn definition_type(&self) -> FlangeFeatureDefinitionTypes {
-        self.kind
+    pub fn definition_type(&self) -> FlangeFeatureDefinitionTypes {
+        self.record.borrow().kind
     }
 
-    /// `definition` (§6.6): the input snapshot this feature was created from; cast it to
-    /// the matching subclass.
+    /// `definition` (§6.6): the input snapshot this feature was created from (or last
+    /// changed to); cast it to the matching subclass.
     #[must_use]
-    pub fn input(&self) -> &FlangeFeatureInput {
-        &self.input
+    pub fn input(&self) -> FlangeFeatureInput {
+        self.record.borrow().input.clone()
+    }
+
+    /// §6.6 `changeFlangeType(input)`: replaces this flange's type and all its settings
+    /// with the given input, then recomputes. Build the input with the
+    /// `create*Input` factories. The feature keeps its identity and its timeline position
+    /// (expected, not stated).
+    ///
+    /// An edit of an existing feature (§1.4, §1.10): the feature must be rolled back to
+    /// (code 3 otherwise). The replacement is then validated exactly as `add` validates a
+    /// new input **before** anything is written: an invalid replacement (an edge input
+    /// with no edges, an angle of π, an invalid override, …) fails with code 3 and leaves
+    /// the feature unchanged.
+    ///
+    /// Measured (§22.1): edge→base returns true, the type reads 2, the name becomes
+    /// `BaseFlange2` and the old distance/angle parameters are gone. The parameter fate,
+    /// body tokens and downstream references are UNCERTAIN SM-21 (U-30); the crate has no
+    /// ModelParameters to delete. The `"Unsupported flange type"` and
+    /// `"input must be created by calling ..."` literals cannot fire on the closed
+    /// [`FlangeFeatureInput`] enum (UNCERTAIN SM-24).
+    ///
+    /// # Errors
+    /// The roll-back gate or the first failing validation (code 3).
+    pub fn change_flange_type(&self, input: FlangeFeatureInput) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.record
+                .borrow()
+                .timeline
+                .edit_gate(CANNOT_BE_EDITED_MSG)?;
+            let mut shared = self.shared.borrow_mut();
+            validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
+            let kind = input.definition_type();
+            // Re-name through the target kind's counter (measured `BaseFlange2`; the exact
+            // semantics are UNCERTAIN SM-21).
+            let name = shared.next_name(kind);
+            let mut record = self.record.borrow_mut();
+            record.kind = kind;
+            record.input = input.materialized();
+            record.name = name;
+            Ok(true)
+        })
     }
 }
 
@@ -1483,21 +1569,34 @@ fn validate_input(
 /// The collection lists features in creation order (§22.1 measured); `itemByName` is an
 /// exact match (measured: a lower-case lookup returns null). `add` and `changeFlangeType`
 /// validate against the active rule set with [`FlangeFeatures::set_active_rule`], or the
-/// fail-safe rule when none is set (§4.4).
-#[derive(Clone, Debug, Default)]
+/// fail-safe rule when none is set (§4.4). The features go into the collection's
+/// timeline.
+#[derive(Debug, Default)]
 pub struct FlangeFeatures {
-    features: Vec<FlangeFeature>,
-    /// The naming counter per definition kind (index = kind as usize; UNCERTAIN SM-21).
-    kind_counts: [u32; 4],
-    /// The component's active rule; `None` validates against the fail-safe rule.
-    active_rule: RuleBinding,
+    shared: Rc<RefCell<FlangeShared>>,
+    timeline: Timeline,
 }
 
 impl FlangeFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            timeline: timeline.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
     }
 
     /// Sets the rule `add` and `changeFlangeType` validate against (the component's
@@ -1506,25 +1605,40 @@ impl FlangeFeatures {
     /// While set, the rule is used by the component: its `isUsed` reads true and its
     /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.active_rule.set(rule);
+        self.shared.borrow_mut().active_rule.set(rule);
     }
 
     /// `count` (§6.1).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.shared.borrow().records.len()
+    }
+
+    fn handle(&self, record: Rc<RefCell<FlangeRecord>>) -> FlangeFeature {
+        FlangeFeature {
+            record,
+            shared: Rc::clone(&self.shared),
+        }
     }
 
     /// `item` (§6.1): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&FlangeFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<FlangeFeature> {
+        let record = Rc::clone(self.shared.borrow().records.get(index)?);
+        Some(self.handle(record))
     }
 
     /// `itemByName` (§6.1): exact-name match, null when absent (§22.1 measured).
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&FlangeFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<FlangeFeature> {
+        let record = self
+            .shared
+            .borrow()
+            .records
+            .iter()
+            .find(|record| record.borrow().name == name)
+            .cloned()?;
+        Some(self.handle(record))
     }
 
     /// `createBaseFlangeInput(profiles)` (§6.1): closed profiles in parallel planes,
@@ -1572,63 +1686,49 @@ impl FlangeFeatures {
     /// is this crate's `Err`, with the logged message. The angle test of §6.11 and the
     /// §6.10 rule/override validation run at add for edge flanges (§22.1 measured the π
     /// failure at add). The created feature keeps feature-side copies of the edge
-    /// definitions and overrides (`isTemporary` false, §1.6).
+    /// definitions and overrides (`isTemporary` false, §1.6) and goes into the timeline at
+    /// the marker.
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         api(|| {
-            validate_input(&input, &effective_rule(self.active_rule.rule()))?;
+            let mut shared = self.shared.borrow_mut();
+            validate_input(&input, &effective_rule(shared.active_rule.rule()))?;
             let kind = input.definition_type();
-            let index = kind as usize;
-            self.kind_counts[index] += 1;
-            let count = self.kind_counts[index];
-            let feature = FlangeFeature {
-                id: FlangeId::new(self.features.len() as u32),
-                name: kind_name(kind, count),
+            let name = shared.next_name(kind);
+            let record = Rc::new(RefCell::new(FlangeRecord {
+                id: FlangeId::new(shared.records.len() as u32),
+                name,
                 kind,
                 input: input.materialized(),
-            };
-            self.features.push(feature.clone());
-            Ok(feature)
+                timeline: self.timeline.insert(),
+            }));
+            shared.records.push(Rc::clone(&record));
+            drop(shared);
+            Ok(self.handle(record))
         })
     }
 
-    /// §6.6 `changeFlangeType(input)`: replaces this flange's type and all its settings
-    /// with the given input, then recomputes. Build the input with the
-    /// `create*Input` factories. The feature keeps its identity and its timeline position
-    /// (expected, not stated).
+    /// §6.6 `changeFlangeType(input)` on the feature `id` of this collection: the
+    /// feature's [`FlangeFeature::change_flange_type`].
     ///
-    /// The replacement is validated exactly as `add` validates a new input **before**
-    /// anything is written: an invalid replacement (an edge input with no edges, an angle
-    /// of π, an invalid override, …) fails with code 3 and leaves the feature unchanged.
-    ///
-    /// Measured (§22.1): edge→base returns true, the type reads 2, the name becomes
-    /// `BaseFlange2` and the old distance/angle parameters are gone. The parameter fate,
-    /// body tokens and downstream references are UNCERTAIN SM-21 (U-30); the crate has no
-    /// ModelParameters to delete. The `"Unsupported flange type"` and
-    /// `"input must be created by calling ..."` literals cannot fire on the closed
-    /// [`FlangeFeatureInput`] enum (UNCERTAIN SM-24).
+    /// # Errors
+    /// [`SheetMetalError::Deleted`] for an id that names no feature of the collection;
+    /// otherwise the feature member's errors.
     pub fn change_flange_type(
         &mut self,
         id: FlangeId,
         input: FlangeFeatureInput,
     ) -> Result<bool, SheetMetalError> {
-        api(|| {
-            let position = self
-                .features
-                .iter()
-                .position(|feature| feature.id == id)
-                .ok_or(SheetMetalError::Deleted)?;
-            validate_input(&input, &effective_rule(self.active_rule.rule()))?;
-            let feature = &mut self.features[position];
-            feature.kind = input.definition_type();
-            feature.input = input.materialized();
-            // Re-name through the target kind's counter (measured `BaseFlange2`; the exact
-            // semantics are UNCERTAIN SM-21).
-            let index = feature.kind as usize;
-            self.kind_counts[index] += 1;
-            let count = self.kind_counts[index];
-            feature.name = kind_name(feature.kind, count);
-            Ok(true)
-        })
+        let record = self
+            .shared
+            .borrow()
+            .records
+            .iter()
+            .find(|record| record.borrow().id == id)
+            .cloned();
+        match record {
+            Some(record) => self.handle(record).change_flange_type(input),
+            None => api(|| Err(SheetMetalError::Deleted)),
+        }
     }
 }
 
@@ -2247,6 +2347,17 @@ mod tests {
         let feature = features
             .add(FlangeFeatureInput::Edge(edge_input()))
             .unwrap();
+        // At the end of the timeline the edit is refused before any validation.
+        let err = feature
+            .change_flange_type(FlangeFeatureInput::Base(base_input()))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        assert_eq!(
+            feature.definition_type(),
+            FlangeFeatureDefinitionTypes::Edge
+        );
+        assert!(feature.timeline_object().roll_to(true));
         let empty = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.0)));
         let err = features
             .change_flange_type(feature.id(), FlangeFeatureInput::Edge(empty))
@@ -2277,5 +2388,11 @@ mod tests {
             features.item(0).unwrap().definition_type(),
             FlangeFeatureDefinitionTypes::Base
         );
+        // The handle `add` returned sees the change too.
+        assert_eq!(
+            feature.definition_type(),
+            FlangeFeatureDefinitionTypes::Base
+        );
+        assert_eq!(feature.name(), "BaseFlange");
     }
 }
