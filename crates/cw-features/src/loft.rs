@@ -3,22 +3,22 @@
 //! `LoftCenterLineOrRails`/`LoftCenterLineOrRail` and the feature-side views of
 //! §14.6.
 //!
-//! Settled from the disassembly (§14.1–14.6, §24.6, §24.7, §28):
+//! Settled behaviour (§14.1–14.6, §24.6, §24.7, §28):
 //!
-//! - the input constructor `1805aa100` initializes `isSolid` true, `isClosed`
+//! - the input constructor initializes `isSolid` true, `isClosed`
 //!   false and `isTangentEdgesMerged` true (U-LO3);
 //! - `createInput(operation)` stores the operation through the input setter; an
 //!   operation above 4 makes that setter fail and `createInput` reports code
 //!   **2** (not 3), returning null (§14.1);
 //! - `add` with fewer than two sections fails with code 3 before any request
-//!   runs (`FUN_1805aac20`, §14.2);
+//!   runs (§14.2);
 //! - the section-add type test also accepts a single BRepEdge and a single
 //!   SketchCurve on the **input** path (§14.3);
-//! - after adding, the input sets the new section's default end condition
-//!   (`FUN_1805b3ff0`): PointSharp for a SketchPoint or ConstructionPoint
+//! - after adding, the input sets the new section's default end condition:
+//!   PointSharp for a SketchPoint or ConstructionPoint
 //!   section, Free for every other kind (U-LO4 settled for the input);
 //! - the end-condition setters run the settled checks on both the input and the
-//!   feature side (`LoftSection*::set*EndCondition_raw`, U-LO1): a direction
+//!   feature side (U-LO1): a direction
 //!   condition on anything but a sketch curve or profile, a point condition on
 //!   anything but a sketch or construction point, and a tangent or smooth
 //!   condition on anything but a non-empty `Path` whose entities all resolve to
@@ -951,7 +951,7 @@ impl LoftCenterLineOrRailsInput {
 }
 
 /// `LoftFeatureInput` (§14.2): the settled defaults are the constructor's
-/// `1805aa100` (isSolid true, isClosed false, isTangentEdgesMerged true,
+/// (isSolid true, isClosed false, isTangentEdgesMerged true,
 /// U-LO3) and the alignment defaults (U-LO5: FreeEdges).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoftFeatureInput {
@@ -980,7 +980,7 @@ pub struct LoftFeatureInput {
 }
 
 impl LoftFeatureInput {
-    /// The constructor `1805aa100` (§14.2, U-LO3): isSolid true, isClosed
+    /// The constructor (§14.2, U-LO3): isSolid true, isClosed
     /// false, isTangentEdgesMerged true, alignments FreeEdges (U-LO5).
     #[must_use]
     pub fn new() -> Self {
@@ -1784,8 +1784,7 @@ impl<'a> LoftCenterLineOrRails<'a> {
 }
 
 /// `LoftFeature` (§14.6): the feature-side handle. The scalar setters run the
-/// roll-back gate first (**[RB]**, `18046e3b0`, `18046e980`,
-/// `180470de0`, `18046d150`).
+/// roll-back gate first (**[RB]**).
 #[derive(Clone, Copy, Debug)]
 pub struct LoftFeature<'a> {
     comp: &'a Component,
@@ -2052,7 +2051,7 @@ impl<'a> LoftFeatures<'a> {
     }
 
     /// §14.1 `add(input)`: creates the loft feature. Fewer than two sections
-    /// fails with code 3 before any request runs (`FUN_1805aac20`, §14.2).
+    /// fails with code 3 before any request runs (§14.2).
     pub fn add(comp: &mut Component, input: &LoftFeatureInput) -> Result<FeatureId, FeatureError> {
         add_loft(comp, input)
     }
@@ -2075,7 +2074,7 @@ pub fn add_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Featur
 }
 
 /// The loft §24.6 role parameters, in the fixed source order the
-/// `DcLoftFeature::make` routine uses.
+/// loft creation uses.
 const LOFT_ROLES: &[&str] = &[
     "Start Weight",
     "Start TakeOff Angle",
@@ -2084,7 +2083,7 @@ const LOFT_ROLES: &[&str] = &[
 ];
 
 /// The loft creation checks and the feature creation (§14.2): fewer than two
-/// sections fails with code 3 before any request runs (`FUN_1805aac20`).
+/// sections fails with code 3 before any request runs.
 fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<FeatureId, FeatureError> {
     if input.loft_sections.count() < 2 {
         return Err(FeatureError::RequestFailed(
@@ -2191,7 +2190,7 @@ mod tests {
     }
 
     /// §14.2: `add` with fewer than two sections fails with code 3 before any
-    /// request runs (`FUN_1805aac20`).
+    /// request runs.
     #[test]
     fn add_needs_two_sections() {
         let mut comp = Component::new();
