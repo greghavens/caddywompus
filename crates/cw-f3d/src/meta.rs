@@ -1101,6 +1101,30 @@ mod tests {
     }
 
     #[test]
+    fn type_versions_are_checked_against_the_registry() {
+        let id = |s: &str| NarrowString::from(s);
+        // A value type from a simulation add-in, registered at version 2: equal and older
+        // versions load, a newer one is a newer schema.
+        let sim = "5B0ACE71 - 4983 - 471B - AEBC - 2F615DD84434";
+        assert!(check_type_version(&id(sim), 2).is_ok());
+        assert!(check_type_version(&id(sim), 0).is_ok());
+        assert!(matches!(
+            check_type_version(&id(sim), 3),
+            Err(F3dError::NewerSchema(_))
+        ));
+        // The internal test type refuses its version 0 data but reads its current version.
+        let test = NOT_MIGRATABLE_TYPE.0;
+        assert!(matches!(
+            check_type_version(&id(test), 0),
+            Err(F3dError::NotMigratable(_))
+        ));
+        assert!(check_type_version(&id(test), 1).is_ok());
+        // Unregistered ids, including a registered id in another case, are not checked.
+        assert!(check_type_version(&id(&test.to_lowercase()), 99).is_ok());
+        assert!(check_type_version(&id("not a type"), u32::MAX).is_ok());
+    }
+
+    #[test]
     fn hierarchy_resolves_parents() {
         let m = sample();
         let h = m.hierarchy().unwrap();
