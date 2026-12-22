@@ -163,8 +163,8 @@ impl RectangularPatternConstraintInput {
 
     /// `setDirectionOne(line, quantityOne, distanceOne)` — the compound setter (§12.1)
     /// setting all three. The null direction property denotes the implicit axis on the
-    /// individual setter, but the combined setter with null fails (§22.3: "a null first
-    /// direction passed to setDirectionOne raises code 3"); a null quantity or distance
+    /// individual setter, but the combined setter rejects a missing line with code 3 (§22.3);
+    /// a null quantity or distance
     /// also fails code 3. A line from another sketch fails code 3 (unrepresentable).
     pub fn set_direction_one_compound(
         &mut self,
@@ -571,13 +571,13 @@ impl Sketch {
     /// 2. quantityOne/distanceOne must be set and evaluate (§12.1: the quantity is
     ///    evaluated and must be ≥ 1; an unset or unevaluable input fails — the unset case
     ///    is extrapolated from §22.4's unused-direction-two rule, item 24).
-    /// 3. direction two unset → quantity 1 and distance 0 parameters (§22.4: "unused
-    ///    direction two still gets quantity 1 and distance 0 mm parameters").
+    /// 3. direction two unset → quantity 1 and distance 0 parameters (§22.4: an unused
+    ///    second direction is still given those two parameters).
     /// 4. a real step of 0 collapses the recorded quantity to 1 with no copies on that
     ///    axis (§22.5; verified for direction one only — item 27).
     ///
-    /// Suppressed instances are created hidden (`is_visible = false`, §12.1: "true hides
-    /// that instance") and omitted from `createdEntities` (§22.6); whether Fusion keeps
+    /// Suppressed instances are created hidden (`is_visible = false`, §12.1: a set flag
+    /// hides its instance) and omitted from `createdEntities` (§22.6); whether Fusion keeps
     /// the hidden geometry in the sketch at all is item 25.
     pub fn add_rectangular_pattern(
         &mut self,
@@ -617,8 +617,8 @@ impl Sketch {
             unreachable!("recorded distance is Real by construction")
         };
 
-        // --- 3. Direction two: unset → quantity 1 and distance 0 (§22.4: "unused
-        // direction two still gets quantity 1 and distance 0 mm parameters"). ---
+        // --- 3. Direction two: unset → quantity 1 and distance 0 (§22.4: an unused second
+        // direction is still given those two parameters). ---
         let (quantity_two, recorded_distance_two) =
             match (input.quantity_two.as_ref(), input.distance_two.as_ref()) {
                 (Some(q), Some(d)) => {
@@ -640,9 +640,9 @@ impl Sketch {
             unreachable!("recorded distance is Real by construction")
         };
 
-        // --- 4. Steps: spacing is the pitch; extent is the total span (§12@454: "the
-        // distance is the total span from first to last instance"). The extent step
-        // extent/(n−1) is inferred with no evidence anywhere (item 23). ---
+        // --- 4. Steps: spacing is the pitch; in extent mode the distance covers the whole
+        // run from the first instance to the last (§12.1). The extent step extent/(n−1) is
+        // the crate's inference (item 23). ---
         let (step1, step2) = match input.distance_type {
             PatternDistanceType::Spacing => (distance_one_value, distance_two_value),
             PatternDistanceType::Extent => (
@@ -805,9 +805,8 @@ mod tests {
             vec![(-0.7, 0.0), (0.7, 0.0), (-0.7, 0.2), (0.0, 0.2), (0.7, 0.2),]
         );
         // A 4×4 pattern has 15 entries and entry 3 is the first of the second row
-        // (§12.1: "for a 4×4 pattern there are 15 entries; entry 3 is the first element
-        // of the second row": indices 0…2 are the rest of the first row along direction
-        // one, the next q1 entries are the second row).
+        // (§12.1): indices 0…2 are the rest of the first row along direction one, the
+        // next q1 entries are the second row.
         let cells = pattern_cells(4, 4, 0.7, 0.2, false, false);
         assert_eq!(cells.len(), 15);
         assert_eq!(cells[3], (0.0, 0.2)); // first entry of the second row: original column,
@@ -824,8 +823,8 @@ mod tests {
         input
             .set_suppressed(vec![false; 5])
             .expect("correct length");
-        // Before quantity two is set → code 3 (§22.4: "suppression assignment before
-        // setting quantity two raises code 3").
+        // Before quantity two is set → code 3 (§22.4: a mask cannot be assigned until
+        // the second quantity exists).
         let mut fresh = input_with(3.0, 0.7);
         assert!(fresh.set_suppressed(vec![false; 5]).is_err());
     }
@@ -1042,8 +1041,8 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn pattern_extent_step_is_inferred() {
-        // Item 23: extent-mode step = extent/(n−1) is inferred with no evidence anywhere
-        // (§12@454 only says the distance is the total span). A 3-instance extent of 1.4
+        // Item 23: extent-mode step = extent/(n−1) is the crate's inference (§12.1 only
+        // says the distance covers the whole run). A 3-instance extent of 1.4
         // is assumed to give step 0.7 → copies at 0.7 and 1.4.
         let mut s = sketch();
         let ab = push_ab(&mut s);
