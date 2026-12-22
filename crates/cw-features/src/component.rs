@@ -35,6 +35,7 @@ use crate::circular_pattern::CircularPatternState;
 use crate::combine::CombineState;
 use crate::compute::Computed;
 use crate::draft::DraftState;
+use crate::emboss::EmbossState;
 use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
@@ -197,6 +198,10 @@ pub struct Component {
     /// features that are not drafts or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     draft_states: Vec<Option<DraftState>>,
+    /// The stored emboss state (A-L §12), indexed by [`FeatureId`]; `None` for
+    /// features that are not embosses or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    emboss_states: Vec<Option<EmbossState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -238,6 +243,7 @@ impl Component {
             combine_states: Vec::new(),
             circular_pattern_states: Vec::new(),
             draft_states: Vec::new(),
+            emboss_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1031,6 +1037,43 @@ impl Component {
         self.draft_states[idx] = Some(state);
     }
 
+    /// The stored emboss state of a live emboss feature (A-L §12), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn emboss_state(&self, id: FeatureId) -> Option<&EmbossState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.emboss_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored emboss state of a live emboss feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn emboss_state_mut(&mut self, id: FeatureId) -> Option<&mut EmbossState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.emboss_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the emboss state of an emboss feature (the emboss `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-embosses). A foreign handle stores nothing here (finding 2).
+    pub fn set_emboss_state(&mut self, id: FeatureId, state: EmbossState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.emboss_states.len() <= idx {
+            self.emboss_states.resize(idx + 1, None);
+        }
+        self.emboss_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1320,6 +1363,10 @@ impl Component {
         }
         // The draft table loses the feature with it too (A-L §11).
         if let Some(slot) = self.draft_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The emboss table loses the feature with it too (A-L §12).
+        if let Some(slot) = self.emboss_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

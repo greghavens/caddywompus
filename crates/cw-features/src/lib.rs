@@ -49,6 +49,7 @@ pub mod combine;
 pub mod component;
 pub mod compute;
 pub mod draft;
+pub mod emboss;
 pub mod error;
 pub mod extent;
 pub mod extrude;
@@ -95,6 +96,7 @@ pub use draft::{
     DraftPlane, DraftRequestSides, DraftState, FixedPlaneAngleModes, MovingPartingLineDirections,
     PartingLineTypes, add_draft,
 };
+pub use emboss::{EmbossFeature, EmbossFeatureInput, EmbossFeatures, EmbossState, add_emboss};
 pub use error::{
     CallScope, FeatureError, FeatureErrorCode, LastErrorRecord, call_member, clear_last_error,
     get_last_error, log_error, log_error_at, record_feature_error,

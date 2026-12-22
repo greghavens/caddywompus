@@ -2486,3 +2486,94 @@ fn draft_face_planarity_unmodelled() {
     assert_eq!(input.input_faces(), &[FaceId::new(0)][..]);
     assert_eq!(input.plane(), Some(DraftPlane::BRepFace(FaceId::new(1))));
 }
+
+/// CF-90: §12.1 requires the emboss profiles to be all co-planar, but
+/// co-planarity is a kernel property this layer cannot read — the model
+/// accepts any profile reference at the type check.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn emboss_profiles_coplanarity_unmodelled() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{Component, EmbossFeatures};
+    use cw_math::{Point3, Vector3};
+
+    let mut comp = Component::new();
+    let geometry = ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    };
+    let p1 = comp.add_profile(geometry.clone());
+    let p2 = comp.add_profile(geometry);
+    // Any two profiles pass the type check; co-planarity is not modelled.
+    let input = EmbossFeatures::create_input(
+        vec![p1, p2],
+        Vec::new(),
+        cw_features::extent::ValueInput::Real(0.2),
+    );
+    assert_eq!(input.profiles(), &[p1, p2][..]);
+}
+
+/// CF-91: §12.2 requires the emboss input faces to be all on the same body and
+/// §24.7 lists "input faces that are not connected" as a failure, but both are
+/// kernel properties this layer cannot read — the model accepts any face
+/// reference.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn emboss_input_faces_same_body_unmodelled() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{Component, EmbossFeatures};
+    use cw_math::{Point3, Vector3};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let geometry = ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    };
+    let p = comp.add_profile(geometry);
+    // Any faces pass; the same-body/connected rules are not modelled.
+    let input = EmbossFeatures::create_input(
+        vec![p],
+        vec![FaceId::new(0), FaceId::new(1)],
+        cw_features::extent::ValueInput::Real(0.2),
+    );
+    assert_eq!(input.input_faces(), &[FaceId::new(0), FaceId::new(1)][..]);
+}
+
+/// CF-92: §24.7's emboss row says `add` reports "a failed creation" as code 3,
+/// but what makes the creation fail (the request execution and the geometry
+/// kernel) is a harness item: the model's `add` checks only the missing depth.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn emboss_add_creation_failure() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{Component, EmbossFeatures, add_emboss};
+    use cw_math::{Point3, Vector3};
+
+    let mut comp = Component::new();
+    let geometry = ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Circle {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        },
+    };
+    let p = comp.add_profile(geometry);
+    let input = EmbossFeatures::create_input(
+        vec![p],
+        Vec::new(),
+        cw_features::extent::ValueInput::Real(0.2),
+    );
+    // The model's add succeeds for a structurally valid input; whether the real
+    // add fails (and how) is unsettled.
+    assert!(add_emboss(&mut comp, &input).is_ok());
+}

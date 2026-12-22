@@ -928,3 +928,31 @@ type check. Whether the real path rejects a non-planar face with code 3 (or
 how) is unsettled.
 **Needs:** differential confirmation of `createInput` with a non-planar face.
 **Pin:** `draft_face_planarity_unmodelled`.
+
+### CF-90 — emboss profile co-planarity unmodelled
+§12.1 requires `createInput`'s profiles to be all co-planar, but co-planarity
+is a kernel property this layer cannot read: the model accepts any profile
+reference at the type check. Whether the real path rejects non-co-planar
+profiles with code 3 (or how) is unsettled.
+**Needs:** differential confirmation of `createInput` with non-co-planar
+profiles.
+**Pin:** `emboss_profiles_coplanarity_unmodelled`.
+
+### CF-91 — emboss input faces same-body/connected unmodelled
+§12.2 requires the input faces to be all on the same body and §24.7 lists
+"input faces that are not connected" as a failure, but both are kernel
+properties this layer cannot read: the model accepts any face reference. How
+the real path rejects faces on different bodies or not connected (or whether at
+`createInput` or `add`) is unsettled.
+**Needs:** differential confirmation of `createInput` with input faces on
+different bodies.
+**Pin:** `emboss_input_faces_same_body_unmodelled`.
+
+### CF-92 — emboss creation-failure report
+§24.7's emboss row says `add` reports "a failed creation" as code 3, but what
+makes the creation fail (the request execution and the geometry kernel) is a
+harness item: the model's `add` checks only the missing depth and otherwise
+succeeds. Whether the real `add` fails for a valid input (and how) is
+unsettled.
+**Needs:** oracle compute/health report for an emboss created by `add`.
+**Pin:** `emboss_add_creation_failure`.
