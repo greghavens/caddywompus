@@ -11,7 +11,7 @@ use cw_units::{UnitContext, UnitSystem};
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
-use crate::extent::ExtentKindData;
+use crate::extent::{ExtentKindData, GeometryIdentity};
 use crate::extrude::{
     ExtrudeFeatureInput, ExtrudeState, FeatureOperations, ProfileShape, ThinExtrudeState,
     value_text,
@@ -135,6 +135,20 @@ fn create_extrude(
             return Err(FeatureError::RequestFailed(health));
         }
     }
+
+    // §3.5: a to-entity body or a creation occurrence an active Remove has
+    // removed is absent in the current timeline state (code 3).
+    let to_bodies: Vec<cw_topology::BodyId> =
+        [&input.start_extent, &input.extent_one, &input.extent_two]
+            .into_iter()
+            .flatten()
+            .filter_map(|def| match def.to_entity_identity() {
+                Ok(Some(GeometryIdentity::Body(body))) => Some(body),
+                _ => None,
+            })
+            .collect();
+    comp.check_body_inputs(&to_bodies)?;
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
     // Check 6: the request executes. The parameter roles follow the settled shape
     // (§24.6): a thin extrude settles Side1WallThickness first (U-EX5); the generic
