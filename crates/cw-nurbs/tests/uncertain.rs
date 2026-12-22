@@ -206,13 +206,13 @@ fn merge_keeps_gap_and_removes_junction_knots() {
 
 #[test]
 fn extract_rules() {
-    // Confirmed (decompiled): the kernel trim worker has no failure path — it wraps both
-    // parameters on a periodic curve, inserts a knot of multiplicity degree+1 at each trim
-    // parameter and truncates knots/cps/weights there, so the result is clamped and keeps the
-    // original parameter values (the [0.25, 0.25, 0.75, 0.75] below). A reversed range just
-    // truncates to a degenerate result instead of failing, and out-of-range parameters pass
-    // through unclamped; the error codes below are this crate's validation layer, which
-    // rejects those cases before trimming.
+    // Confirmed: the kernel trim worker has no failure path — it wraps both parameters on a
+    // periodic curve, inserts a knot of multiplicity degree+1 at each trim parameter and
+    // truncates knots/cps/weights there, so the result is clamped and keeps the original
+    // parameter values (the [0.25, 0.25, 0.75, 0.75] below). A reversed range just truncates
+    // to a degenerate result instead of failing, and out-of-range parameters pass through
+    // unclamped; the error codes below are this crate's validation layer, which rejects
+    // those cases before trimming.
     let c = convert::line_segment(p2(0.0, 0.0), p2(1.0, 0.0)).unwrap();
     const { assert!(policy::EXTRACT_REVERSED_RANGE_FAILS) };
     assert_eq!(
@@ -229,11 +229,11 @@ fn extract_rules() {
 
 #[test]
 fn reverse_keeps_the_parameter_range() {
-    // Confirmed (decompiled): the curve's reverse maps knot k to start + end − k over the
-    // reversed knot array (it computes the same values incrementally and leaves the first
-    // knot untouched, which equals start for a clamped curve), reverses the control points
-    // and the weights, and keeps the domain. For a curve with knots [0, 0, 0, 1, 3, 3, 3]
-    // the result is [0, 0, 0, 2, 3, 3, 3].
+    // Confirmed: the curve's reverse maps knot k to start + end − k over the reversed knot
+    // array (it computes the same values incrementally and leaves the first knot untouched,
+    // which equals start for a clamped curve), reverses the control points and the weights,
+    // and keeps the domain. For a curve with knots [0, 0, 0, 1, 3, 3, 3] the result is
+    // [0, 0, 0, 2, 3, 3, 3].
     let pts = [
         p3(0.0, 0.0, 0.0),
         p3(1.0, 1.0, 0.0),
@@ -338,12 +338,12 @@ fn surface_properties() {
 
 #[test]
 fn conic_conversion_layout() {
-    // Confirmed (decompiled): Fusion's asNurbsCurve builds a degree-2 rational quadratic with
-    // one segment per started quarter turn, interior knots of multiplicity 2, end weights 1 and
-    // middle weights cos(Δθ/2); a full circle (0..2π) has 9 points. Fusion's knots lie over the
-    // arc's raw angular range [start_angle, end_angle] (setToUnitArc writes the angle range; the
-    // API copies knotAt verbatim — no normalisation). This crate normalises the knots to [0, 1]
-    // (CONIC_KNOTS_NORMALISED), a documented representation choice; the asserted knots
+    // Confirmed: Fusion's asNurbsCurve builds a degree-2 rational quadratic with one segment
+    // per started quarter turn, interior knots of multiplicity 2, end weights 1 and middle
+    // weights cos(Δθ/2); a full circle (0..2π) has 9 points. Fusion's knots lie over the
+    // arc's raw angular range [start_angle, end_angle] (setToUnitArc writes the angle range;
+    // the API copies knotAt verbatim — no normalisation). This crate normalises the knots to
+    // [0, 1] (CONIC_KNOTS_NORMALISED), a documented representation choice; the asserted knots
     // [0,0,0,0.5,0.5,1,1,1] are this crate's layout (Fusion: [0,0,0,π/2,π/2,π,π,π] for 0..π).
     const { assert!(policy::CONIC_KNOTS_NORMALISED) };
     let arc = convert::circular_arc(
@@ -376,7 +376,7 @@ fn polyline_conversion_uses_chord_length_knots() {
 }
 
 #[test]
-#[ignore = "no confirmation found: the core projection evaluator is not in the decompiled corpus (UNCERTAIN.md item 18)"]
+#[ignore = "no confirmation found: the core projection evaluator is not in the reference corpus (UNCERTAIN.md item 18)"]
 fn off_geometry_projection() {
     // Fusion: getParameterAtPoint for a point equidistant from two curve points (the centre
     // of a full circle: here any circle point may be returned, whichever seed converges best)
