@@ -24,8 +24,7 @@ use crate::journal::{BulbTarget, Op, Seed};
 use crate::params::{ParamOwner, ParamStore, request_error};
 use crate::types::{
     DesignIntent, DesignType, EntryKey, EntryKind, OccurrenceKey, ParamKey, SketchDimensionKind,
-    Transform,
-    feature_class_from_index,
+    Transform, feature_class_from_index,
 };
 use crate::units::DesignUnits;
 
@@ -1330,8 +1329,7 @@ impl State {
         if next.parent_group != Some(group) {
             return;
         }
-        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
-        {
+        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data) {
             let at = members
                 .iter()
                 .position(|m| *m == prev_index)
@@ -1354,8 +1352,7 @@ impl State {
             .enumerate()
             .map(|(p, e)| (e.index, p))
             .collect();
-        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
-        {
+        if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data) {
             members.sort_by_key(|m| positions.get(m).copied().unwrap_or(usize::MAX));
         }
     }
