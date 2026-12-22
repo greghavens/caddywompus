@@ -1,13 +1,12 @@
-//! The five SDF primitive evaluators (the `avkmodel::AVK*` SDF classes).
+//! The five SDF primitive evaluators.
 //!
-//! Sign convention [N, settled]: every built-in SDF node is **negative inside and positive
-//! outside**. Defaults and formulas of the five primitives are settled (section 10); the
-//! individual per-term expressions of the cylinder's cap-style branches and the `PlaneSDF`
-//! formula are UNCERTAIN-84 / registered in the crate's UNCERTAIN register and pinned by
-//! `uncertain_plane_sdf` and the cylinder branch test below.
+//! Sign convention: every built-in SDF node is **negative inside and positive outside**.
+//! The individual expressions of the cylinder's cap-style branches are the crate's own
+//! (`UNCERTAIN.md` item 5), and the `PlaneSDF` formula differs from Fusion's for non-unit
+//! normals (`UNCERTAIN.md` item 15, pinned by `uncertain_plane_sdf`).
 //!
-//! All values are in AVK's own length units; how the host scales them to centimetres is not
-//! settled (the crate treats them as cm).
+//! The crate treats all lengths as centimetres; how Fusion scales the node values is not
+//! confirmed.
 
 use crate::types::Point3D;
 
@@ -121,11 +120,10 @@ impl TorusSdf {
 
 /// `PlaneSDF`: defaults `origin` (0, 0, 0), `normal` (0, 0, 1).
 ///
-/// The evaluation formula is settled (UNCERTAIN register item 15): the original evaluator is a
-/// plain dot product `dot(p − origin, normal)` with no normalization. The crate
-/// normalizes, `dot(p − origin, normal/|normal|)`, so it matches the original only for unit
-/// normals. A zero-length normal is not refused by the crate; the division yields NaN (the
-/// original returns 0).
+/// Fusion's plane distance is the raw dot product `dot(p − origin, normal)` with no
+/// normalization (`UNCERTAIN.md` item 15). The crate normalizes,
+/// `dot(p − origin, normal/|normal|)`, so it matches Fusion only for unit normals. A
+/// zero-length normal is not refused by the crate; the division yields NaN (Fusion gives 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneSdf {
     /// The plane origin (default (0, 0, 0)).
@@ -160,7 +158,7 @@ impl PlaneSdf {
 /// The cylinder cap styles of the `cap style` property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CapStyle {
-    /// No caps (style 0): its own expression (a crate stand-in, UNCERTAIN-84).
+    /// No caps (style 0): its own expression (the crate's own, `UNCERTAIN.md` item 5).
     NoCaps = 0,
     /// Flat caps (style 1): clamp t and combine a cap distance and a cone distance.
     FlatCaps = 1,
@@ -168,19 +166,17 @@ pub enum CapStyle {
     RoundCaps = 2,
 }
 
-/// `CylinderSDF`: the formula writer projects the point onto the axis (parameter t, 0 at
-/// the start point and 1 at the end point) and blends the two radii linearly, then branches
-/// on `cap style` (the writer sequence recorded in the registry). Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
+/// `CylinderSDF`: the crate projects the point onto the axis (parameter t, 0 at the start
+/// point and 1 at the end point), blends the two radii linearly and then branches on
+/// `cap style`. Defaults: `start point` (0, 0, 0), `end point` (0, 0, 1), both radii
 /// 0.1, `cap style` 2 (round).
 ///
-/// The projection, the linear radius blend and the branch structure are settled; the
-/// individual expressions are UNCERTAIN-84 (term-by-term reading of the writer still
-/// needed). The crate implements documented stand-ins:
+/// The individual expressions are the crate's own (`UNCERTAIN.md` item 5):
 ///
 /// - **round caps (2)**: `t < 0` → `|p − start| − start radius` (start cap region);
 ///   `0 ≤ t ≤ 1` → the side `radial − blended radius`; `t > 1` → `|p − end| − end radius`.
 /// - **flat caps (1)**: the cone distance and the axial excess beyond the slab (negative
-///   inside the slab), combined as the settled text says: Euclidean norm of the two when
+///   inside the slab), combined as the Euclidean norm of the two when
 ///   both are positive, otherwise their maximum.
 /// - **no caps (0)**: the side expression with the clamped blend radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,7 +248,7 @@ impl CylinderSdf {
                     (t - 1.0) * axis_len
                 } else {
                     // Inside the slab the cap distance is a stand-in that always loses
-                    // to the cone distance (UNCERTAIN-84).
+                    // to the cone distance (`UNCERTAIN.md` item 5).
                     cone - 1.0 - radial
                 };
                 if cone > 0.0 && cap > 0.0 {
@@ -381,21 +377,20 @@ mod tests {
 
     #[test]
     fn uncertain_plane_sdf() {
-        // UNCERTAIN register item 15 (resolved 2026-12-21): the original evaluator is a plain
-        // dot product dot(p − origin, normal) with no normalization. The crate
-        // normalizes, so the two agree for unit normals and diverge otherwise.
+        // `UNCERTAIN.md` item 15: Fusion uses the raw dot product dot(p − origin, normal);
+        // the crate normalizes, so the two agree for unit normals and diverge otherwise.
         let p = PlaneSdf::default();
         assert_eq!(p.evaluate(Point3D::new(1.0, 2.0, 3.0)), 3.0);
         let mut tilted = p;
         tilted.normal = crate::types::Vector3D::new(1.0, 0.0, 0.0);
         // Crate: dot((1,2,3),(1,0,0))/1 = 1.
         assert_eq!(tilted.evaluate(Point3D::new(1.0, 2.0, 3.0)), 1.0);
-        // Divergence: a non-unit normal is used as-is by the original (raw dot product),
+        // Divergence: a non-unit normal is used as-is by Fusion (raw dot product),
         // normalised by the crate.
         let mut scaled = p;
         scaled.normal = crate::types::Vector3D::new(0.0, 2.0, 0.0);
         assert_eq!(scaled.evaluate(Point3D::new(0.0, 5.0, 0.0)), 5.0);
-        // Divergence: a zero-length normal yields the raw dot product 0 in the original;
+        // Divergence: a zero-length normal yields the raw dot product 0 in Fusion;
         // the crate divides by the zero length and yields NaN.
         let mut zero = p;
         zero.normal = crate::types::Vector3D::new(0.0, 0.0, 0.0);
