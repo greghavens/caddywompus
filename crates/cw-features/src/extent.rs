@@ -293,6 +293,10 @@ pub enum ExtentKindData {
     /// `OneSideToExtentDefinition` (RETIRED; m-z §8).
     OneSideTo {
         to_entity: Option<ExtentEntity>,
+        /// The typed identity of the target (the face, body, vertex or plane itself).
+        identity: Option<GeometryIdentity>,
+        /// The optional direction hint.
+        direction_hint: Option<Vector3D>,
         match_shape: bool,
     },
     /// `TwoSidesAngleExtentDefinition` (m-z §15): read-only view for revolve two-side
@@ -1252,8 +1256,42 @@ impl ExtentDefinition {
             parent: None,
             kind: ExtentKindData::OneSideTo {
                 to_entity,
+                identity: None,
+                direction_hint: None,
                 match_shape,
             },
+        }
+    }
+
+    /// A one-side-to definition that keeps the target itself and the optional
+    /// direction hint (the hole face-target path).
+    #[must_use]
+    pub const fn create_one_side_to_identity(
+        identity: GeometryIdentity,
+        match_shape: bool,
+        direction_hint: Option<Vector3D>,
+    ) -> Self {
+        Self {
+            parent: None,
+            kind: ExtentKindData::OneSideTo {
+                to_entity: Some(identity.class()),
+                identity: Some(identity),
+                direction_hint,
+                match_shape,
+            },
+        }
+    }
+
+    /// The target identity and direction hint a one-side-to definition keeps.
+    #[must_use]
+    pub const fn one_side_to_target(&self) -> Option<(Option<GeometryIdentity>, Option<Vector3D>)> {
+        match &self.kind {
+            ExtentKindData::OneSideTo {
+                identity,
+                direction_hint,
+                ..
+            } => Some((*identity, *direction_hint)),
+            _ => None,
         }
     }
 
@@ -1264,6 +1302,7 @@ impl ExtentDefinition {
             ExtentKindData::OneSideTo {
                 to_entity,
                 match_shape,
+                ..
             } => Some((*to_entity, *match_shape)),
             _ => None,
         }
