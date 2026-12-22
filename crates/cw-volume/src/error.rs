@@ -1,6 +1,6 @@
 //! Error type of the volumetric layer.
 //!
-//! The API layer wraps every validation failure as `Xl::Exception(file, line, message, code)`;
+//! The API layer wraps every validation failure as an API exception carrying (file, line, message, code);
 //! implementation methods raise it inside the client-call scope and the caller sees the method's
 //! neutral value (null, `false`, empty array) plus the code and message in `getLastError`. The
 //! volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
@@ -22,7 +22,7 @@ use std::fmt;
 pub enum VolumeErrorCode {
     /// No error.
     Ok = 0,
-    /// Unexpected failure — the code logged for any non-`Xl::Exception` C++ exception.
+    /// Unexpected failure — the code logged for any failure other than a validation exception.
     UnexpectedError = 1,
     /// An internal post-condition failed; the message is a local diagnostic phrase (the
     /// native message prefix is recorded in the registry).
