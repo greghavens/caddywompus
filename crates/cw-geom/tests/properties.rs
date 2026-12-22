@@ -258,7 +258,7 @@ proptest! {
     #[test]
     fn line_surface_hits_lie_on_both(s in surfaces(), o in point(), d in direction()) {
         let line = InfiniteLine3D::create(o, d).unwrap();
-        for q in line.intersect_with_surface(&s).iter() {
+        for q in line.intersect_with_surface(&s).unwrap().iter() {
             prop_assert!(s.distance_to(*q) < 1e-7, "off surface by {}", s.distance_to(*q));
             let t = line.parameter_at_point(*q).unwrap();
             prop_assert!(close(line.point_at(t).unwrap(), *q, 1e-7));
@@ -331,7 +331,7 @@ proptest! {
             return Ok(());
         }
         let line = InfiniteLine3D::create(p, q - p).unwrap();
-        let hits = line.intersect_with_surface(&s);
+        let hits = line.intersect_with_surface(&s).unwrap();
         for want in [p, q] {
             prop_assert!(
                 hits.iter().any(|h| h.distance_to(want) < 1e-6),
