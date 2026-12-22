@@ -39,6 +39,7 @@ pub(crate) enum CsgOp {
     /// The first solid minus the second.
     Subtract,
     /// The common part of the two solids.
+    #[cfg(test)]
     Intersect,
 }
 
@@ -279,6 +280,7 @@ pub(crate) fn csg(a: Vec<Polygon>, b: Vec<Polygon>, op: CsgOp) -> Vec<Polygon> {
             a.build(b.all_polygons());
             a.invert();
         }
+        #[cfg(test)]
         CsgOp::Intersect => {
             a.invert();
             b.clip_to(&a);
@@ -934,11 +936,13 @@ pub(crate) struct CsgSolid {
     /// The built body.
     pub topology: Topology,
     /// The shells, as built.
+    #[cfg(test)]
     pub shells: Vec<ShellSpec>,
     /// The enclosed volume (cm³).
     pub volume: f64,
 }
 
+#[cfg(test)]
 impl CsgSolid {
     /// The face count.
     pub(crate) fn face_count(&self) -> usize {
@@ -959,6 +963,7 @@ pub(crate) fn polygons_to_solid(polygons: &[Polygon]) -> Result<CsgSolid, Featur
     let volume = crate::polyhedral::signed_volume(&topology)?;
     Ok(CsgSolid {
         topology,
+        #[cfg(test)]
         shells,
         volume,
     })
