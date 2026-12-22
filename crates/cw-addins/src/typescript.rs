@@ -451,7 +451,10 @@ mod tests {
         assert_eq!(namespace_btoa(BtoaInput::Text("fo"), false), "Zm8=");
         assert_eq!(namespace_btoa(BtoaInput::Text("foo"), false), "Zm9v");
         assert_eq!(namespace_btoa(BtoaInput::Text("f"), true), "Zg");
-        assert_eq!(namespace_btoa(BtoaInput::Bytes(&[0xfb, 0xff]), false), "+/8=");
+        assert_eq!(
+            namespace_btoa(BtoaInput::Bytes(&[0xfb, 0xff]), false),
+            "+/8="
+        );
         assert_eq!(namespace_btoa(BtoaInput::Bytes(&[0xfb, 0xff]), true), "-_8");
         assert_eq!(namespace_btoa(BtoaInput::Text("é"), false), "w6k=");
     }
