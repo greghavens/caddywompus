@@ -577,7 +577,7 @@ impl Sketch {
     }
 
     /// §11.2 (retired): `GeometricConstraints.addOffset(curves, offset, basePoint) →
-    /// OffsetConstraint` — the pre-`OffsetConstraintInput` form (§11@1709), replaced by
+    /// OffsetConstraint` — the pre-`OffsetConstraintInput` form (§11.2), replaced by
     /// `createOffsetInput`/`addOffset2`. The check order matches the reference behaviour
     /// (checked 2026-12-21): null-or-empty curves → code 3 `InvalidArgument("curves")`;
     /// null offset → code 3 `InvalidArgument("offset")`; null basePoint → code 3
@@ -625,7 +625,7 @@ impl Sketch {
     /// §6.5 (retired): `Sketch.offset(curves, directionPoint, offset = 0) →
     /// ObjectCollection` — offsets a connected chain to the side indicated by
     /// `directionPoint`; with `offset` 0 or omitted the distance comes from the
-    /// direction point (its distance to the chain). §6.5@738 retires it in favour of
+    /// direction point (its distance to the chain). §6.5 lists it as retired in favour of
     /// `createOffsetInput`/`addOffset2`. The crate returns the new curves' ids (its
     /// "created entities" convention — §6.4/§6.6 return ids too); the reference's
     /// ObjectCollection holds the new SketchCurve entities.
@@ -1207,7 +1207,7 @@ mod tests {
         );
     }
 
-    // --- STEP 4c: the retired GeometricConstraints.addOffset (§11.2@1709). ---
+    // --- STEP 4c: the retired GeometricConstraints.addOffset (§11.2). ---
 
     #[test]
     fn retired_add_offset_topology_matched_false_22_4() {
@@ -1276,11 +1276,11 @@ mod tests {
         assert!(s.offset_constraints().is_empty());
     }
 
-    // --- STEP 4c: the retired Sketch.offset (§6.5@738). ---
+    // --- STEP 4c: the retired Sketch.offset (§6.5). ---
 
     #[test]
     fn retired_offset_side_from_direction_point() {
-        // §6.5@738: the chain offsets to the side indicated by the direction point.
+        // §6.5: the direction point picks the side the chain is offset to.
         // AB flows +X at y=1; the right-of-flow side is −Y (§22.5), so a direction
         // point below the line selects the negative-offset side.
         let mut s = sketch();
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[test]
     fn retired_offset_zero_offset_derives_distance_from_direction_point() {
-        // §6.5@738: with offset 0/omitted the distance comes from the direction point.
+        // §6.5: with no offset (or 0) the direction point sets the distance.
         // The direction point (3, -1) sits 2 units below the chain; the crate's reading
         // is the minimum distance to any input curve (item 49).
         let mut s = sketch();
@@ -1339,7 +1339,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn retired_offset_side_unconfirmed() {
         // Item 48: the spec records the side only as the side directionPoint
-        // indicates (§6.5@738). The crate reads it off the first curve's flow;
+        // indicates (§6.5). The crate reads it off the first curve's flow;
         // the multi-curve-chain and arc/circle radial generalisations are unverified.
         // This pin records the crate's choice on a circle: a direction point farther
         // than the radius is outward (positive, radius grows).
