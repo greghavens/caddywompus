@@ -22,12 +22,17 @@ use crate::preferences::{
 };
 use crate::view::View;
 
-/// Cells along the longer side of the common grid two views are compared on.
-pub const DEDUP_CELLS: f64 = 128.0;
+/// Cells along the longer side of the largest view compared by repeat detection; every view
+/// of the step is rasterised with the same square cell.
+pub const REPEAT_CELLS: f64 = 512.0;
 
-/// A view whose one-sided difference to the other view of its pair is below this share (in
-/// percent of the pair's occupied cells) repeats that view.
-pub const DEDUP_THRESHOLD_PERCENT: f64 = 40.0;
+/// Two grids are tested for containment only when their widths, and their heights, differ by
+/// at most this many cells.
+pub const CONTAINMENT_SIZE_SLACK: usize = 5;
+
+/// A pair whose smaller one-sided difference is below this share (in percent of the pair's
+/// occupied cells) repeats itself.
+pub const REPEAT_THRESHOLD_PERCENT: f64 = 40.0;
 
 /// The printable area (paper mm) used when the paper size is not valid.
 pub const FALLBACK_PRINTABLE_MM: (f64, f64) = (420.0, 297.0);
