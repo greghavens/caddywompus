@@ -485,7 +485,7 @@ impl Build<'_, '_> {
                 let mut sub = self.rd.block(&mut c, &r.name)?;
                 let (mut n, exact) = self.spline_curve(&mut sub, &r.name)?;
                 if reversed {
-                    n.reverse().map_err(|e| bad(format!("{}: {e}", r.name)))?;
+                    n.reverse();
                 }
                 Ok((Curve3D::Nurbs(n), exact))
             }
@@ -514,7 +514,7 @@ impl Build<'_, '_> {
             .map(|p| self.place.point([p.x, p.y, p.z]))
             .collect();
         let r = match n.weights() {
-            Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), w, false),
+            Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), &w, false),
             None => NurbsCurve3::create_non_rational(&pts, n.degree(), n.knots(), false),
         };
         r.map_err(|e| bad(format!("B-spline curve: {e}")))
@@ -740,7 +740,7 @@ fn snap_ends(curve: &mut Curve3D, p0: Point3, p1: Point3) -> Result<()> {
     let last = pts.len() - 1;
     pts[last] = p1;
     let r = match n.weights() {
-        Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), w, false),
+        Some(w) => NurbsCurve3::create_rational(&pts, n.degree(), n.knots(), &w, false),
         None => NurbsCurve3::create_non_rational(&pts, n.degree(), n.knots(), false),
     };
     *n = r.map_err(|e| bad(format!("fitted edge curve: {e}")))?;
