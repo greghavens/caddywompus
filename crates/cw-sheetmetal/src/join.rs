@@ -45,17 +45,18 @@
 //! The standard feature members (`nativeObject`, `createForAssemblyContext`) are
 //! not modeled, mirroring the crate's other feature types.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use crate::body::EdgeRef;
 
 use crate::enums::BendReliefShapes;
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
+use crate::geometry;
 use crate::overrides::{BendRadiusOverride, BendReliefOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{Timeline, TimelineObject};
+use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
 use crate::value::api;
 
 /// The `createInput` null-edge message (first edge).
@@ -307,7 +308,7 @@ struct JoinShared {
 fn join_compute(
     bend_radius_override: &BendRadiusOverride,
     rule: &SheetMetalRule,
-) -> Result<(), SheetMetalError> {
+) -> Result<f64, SheetMetalError> {
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
         .apply_bend_radius(bend_radius_override)
@@ -321,7 +322,57 @@ fn join_compute(
     };
     match join_bend_compute_check(&values) {
         Some(failure) => Err(SheetMetalError::BadApi(failure)),
-        None => Ok(()),
+        None => Ok(effective.bend_radius),
+    }
+}
+
+/// The geometric step of a join: the second edge's body is joined into the first edge's
+/// body with a bend of the effective radius, and the second body goes away.
+struct JoinStep {
+    record: OnceCell<Weak<RefCell<JoinRecord>>>,
+    initial: (EdgeRef, EdgeRef, BendRadiusOverride),
+    shared: Weak<RefCell<JoinShared>>,
+}
+
+impl ComputeStep for JoinStep {
+    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+        let (one, two, radius_override) = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => {
+                let record = record.borrow();
+                (
+                    record.edge_one,
+                    record.edge_two,
+                    record.bend_radius_override.clone(),
+                )
+            }
+            None => self.initial.clone(),
+        };
+        let rule = self
+            .shared
+            .upgrade()
+            .map_or_else(SheetMetalRule::fail_safe, |shared| {
+                effective_rule(shared.borrow().active_rule.rule())
+            });
+        let radius = join_compute(&radius_override, &rule)?;
+        let lost = || SheetMetalError::Compute(failure::JOIN_BY_BEND_EDGE_REFERENCE_LOST);
+        bodies.body_of_edge(one).ok_or_else(lost)?;
+        let other = bodies.body_of_edge(two).ok_or_else(lost)?.clone();
+        if one.body() == two.body() {
+            return Err(SheetMetalError::Compute(failure::SM_BEND_SAME_BODY));
+        }
+        let mut body = bodies.take_copy(one.body()).ok_or_else(lost)?;
+        geometry::join_by_bend(
+            &mut body,
+            one,
+            &other,
+            two,
+            geometry::BendValues {
+                radius,
+                k_factor: rule.k_factor(),
+            },
+        )?;
+        bodies.remove(two.body());
+        bodies.replace(body)
     }
 }
 
@@ -535,7 +586,13 @@ impl JoinByBendFeatures {
         api(|| {
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
             join_compute(&input.bend_radius_override, &rule)?;
-            let timeline = self.timeline.insert();
+            let bend_radius_override = input.bend_radius_override.materialized();
+            let step = Rc::new(JoinStep {
+                record: OnceCell::new(),
+                initial: (input.edge_one, input.edge_two, bend_radius_override.clone()),
+                shared: Rc::downgrade(&self.shared),
+            });
+            let timeline = self.timeline.add_step(step.clone())?;
             let mut shared = self.shared.borrow_mut();
             shared.count += 1;
             // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
@@ -551,9 +608,10 @@ impl JoinByBendFeatures {
                 timeline,
                 edge_one: input.edge_one,
                 edge_two: input.edge_two,
-                bend_radius_override: input.bend_radius_override.materialized(),
+                bend_radius_override,
                 bend_relief_override: input.bend_relief_override.materialized(),
             }));
+            let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
             Ok(JoinBendFeature { record })
         })
@@ -611,36 +669,31 @@ mod tests {
     fn add_copies_edges_and_naming() {
         // §11: the feature carries the input's edges; naming by convention
         // (UNCERTAIN SM-41).
-        let mut features = JoinByBendFeatures::new();
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
         let input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         let first = features.add(input).unwrap();
-        assert_eq!(first.edge_one(), crate::testing::loose_edge(1));
-        assert_eq!(first.edge_two(), crate::testing::loose_edge(2));
+        assert_eq!(first.edge_one(), one);
+        assert_eq!(first.edge_two(), two);
         assert_eq!(first.name(), "JoinByBend");
         assert_eq!(first.id(), JoinBendId::new(0));
+        let (one, two) = crate::testing::join_pair(&timeline, 20.0);
         let input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(3)),
-                Some(crate::testing::loose_edge(4)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         let second = features.add(input).unwrap();
         assert_eq!(second.name(), "JoinByBend2");
         assert_eq!(features.count(), 2);
         assert!(features.item_by_name("JoinByBend2").is_some());
         // The edge setters need the roll-back.
+        let (one, two) = crate::testing::join_pair(&timeline, 40.0);
         let feature = features
             .add(
                 features
-                    .create_join_by_bend_feature_input(
-                        Some(crate::testing::loose_edge(5)),
-                        Some(crate::testing::loose_edge(6)),
-                    )
+                    .create_join_by_bend_feature_input(Some(one), Some(two))
                     .unwrap(),
             )
             .unwrap();
@@ -649,7 +702,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), ROLL_BACK_MSG);
-        assert_eq!(feature.edge_one(), crate::testing::loose_edge(5));
+        assert_eq!(feature.edge_one(), one);
         assert!(feature.timeline_object().roll_to(true));
         assert!(feature.set_edge_one(crate::testing::loose_edge(7)).unwrap());
         assert!(feature.set_edge_two(crate::testing::loose_edge(8)).unwrap());
@@ -661,12 +714,11 @@ mod tests {
     fn override_transfer() {
         // §11: an active input override activates the feature-side override with
         // the same values; an inactive one stays inactive.
-        let mut features = JoinByBendFeatures::new();
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
         let mut input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         assert!(
             input
@@ -695,12 +747,11 @@ mod tests {
         assert_eq!(feature.bend_relief_override().depth(), Some(&real(0.1)));
         assert_eq!(feature.bend_relief_override().remnant(), Some(&real(0.05)));
         // A fresh input without overrides: the feature's overrides stay inactive.
-        let mut features = JoinByBendFeatures::new();
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
         let input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         let feature = features.add(input).unwrap();
         assert!(!feature.bend_radius_override().is_overridden());
@@ -803,12 +854,11 @@ mod tests {
         // §11 at add: an override radius of 0.0005 cm is below the 0.001 cm floor and
         // fails with the radius identifier (code 3); nothing is added. An expression
         // radius is evaluated ("0.05 mm" is 0.005 cm, so it passes).
-        let mut features = JoinByBendFeatures::new();
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
         let mut input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         input
             .bend_radius_override_mut()
@@ -818,36 +868,72 @@ mod tests {
         assert_eq!(err.message(), failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
         assert_eq!(features.count(), 0);
         let mut input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         input
             .bend_radius_override_mut()
             .set_override(Some(ValueInput::Expression("0.05 mm".to_owned())));
         assert!(features.add(input).is_ok());
         // The fail-safe rule's own radius passes.
+        let (one, two) = crate::testing::join_pair(&timeline, 20.0);
         let input = features
-            .create_join_by_bend_feature_input(
-                Some(crate::testing::loose_edge(1)),
-                Some(crate::testing::loose_edge(2)),
-            )
+            .create_join_by_bend_feature_input(Some(one), Some(two))
             .unwrap();
         assert!(features.add(input).is_ok());
     }
 
     #[test]
+    fn a_join_bends_the_second_plate_onto_the_first() {
+        // The 10 × 6 plate (z 0..0.25) and the plate standing at y 7..7.25 from z = 1
+        // meet at a quarter bend of inner radius R = 0.25 centred at y = 6.75, z = 0.5:
+        // the first plate runs on to y = 6.75 and the second down to z = 0.5.
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
+        assert_eq!(timeline.bodies().len(), 2);
+        features
+            .add(
+                features
+                    .create_join_by_bend_feature_input(Some(one), Some(two))
+                    .unwrap(),
+            )
+            .unwrap();
+        let bodies = timeline.bodies();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].key(), one.body());
+        crate::testing::assert_bounds(&timeline, [0.0, 0.0, 0.0, 10.0, 7.25, 5.0]);
+        let allowance = std::f64::consts::FRAC_PI_2 * 0.36;
+        let expected = 10.0 * (6.75 + allowance + 4.5);
+        assert!((bodies[0].flat_area() - expected).abs() < 1e-9);
+        // Both edges on one body fail.
+        let timeline = crate::testing::plate();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let input = features
+            .create_join_by_bend_feature_input(
+                Some(crate::testing::far_bottom_edge(&timeline)),
+                Some(crate::testing::edge(
+                    &timeline,
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                )),
+            )
+            .unwrap();
+        assert_eq!(
+            features.add(input).unwrap_err().message(),
+            failure::SM_BEND_SAME_BODY
+        );
+    }
+
+    #[test]
     fn handles_share_one_record() {
         // An edge edited through the handle add returned reads back through item.
-        let mut features = JoinByBendFeatures::new();
+        let timeline = Timeline::new();
+        let mut features = JoinByBendFeatures::with_timeline(&timeline);
+        let (one, two) = crate::testing::join_pair(&timeline, 0.0);
         let feature = features
             .add(
                 features
-                    .create_join_by_bend_feature_input(
-                        Some(crate::testing::loose_edge(1)),
-                        Some(crate::testing::loose_edge(2)),
-                    )
+                    .create_join_by_bend_feature_input(Some(one), Some(two))
                     .unwrap(),
             )
             .unwrap();
