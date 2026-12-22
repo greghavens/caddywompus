@@ -26,8 +26,8 @@ use crate::journal::{Op, ParamEdit, UserParamSource};
 use crate::params::{ParamOwner, ParamStore, is_text};
 use crate::types::ParamKey;
 
-/// The header row of an export.
-pub const CSV_HEADER: [&str; 6] = ["Name", "Unit", "Expression", "Value", "Comment", "Favorite"];
+/// The header row of an export (the fifth title is plural, as the reference writes it).
+pub const CSV_HEADER: [&str; 6] = ["Name", "Unit", "Expression", "Value", "Comments", "Favorite"];
 
 /// The outcome of one imported row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
