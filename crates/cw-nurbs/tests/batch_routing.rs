@@ -267,7 +267,11 @@ fn routed_batch_with_rejected_parameter_writes_nothing() {
     let mut got = vec![sentinel; params.len()];
     let err = CurveEvaluator::points_at(&c, &params, &mut got).unwrap_err();
     assert_eq!(err, EvalError::ParameterOutOfRange { parameter: 5.0 });
-    assert_eq!(routed_batch_count(), before, "a rejected batch must not route");
+    assert_eq!(
+        routed_batch_count(),
+        before,
+        "a rejected batch must not route"
+    );
     let mut want = vec![sentinel; bad + 1];
     let serial_err = CurveEvaluator::points_at(&c, &params[..bad + 1], &mut want).unwrap_err();
     assert_eq!(err, serial_err);
@@ -398,7 +402,11 @@ fn surface_batches_check_lengths_and_reject_a_bad_uv_before_writing() {
     let mut got_dv = vec![sentinel; big.len()];
     let err = SurfaceEvaluator::first_derivatives(&s, &big, &mut got_du, &mut got_dv).unwrap_err();
     assert_eq!(err, EvalError::NonFinite);
-    assert_eq!(routed_batch_count(), before, "a rejected batch must not route");
+    assert_eq!(
+        routed_batch_count(),
+        before,
+        "a rejected batch must not route"
+    );
     let mut want_du = vec![sentinel; bad + 1];
     let mut want_dv = vec![sentinel; bad + 1];
     let serial_err =
