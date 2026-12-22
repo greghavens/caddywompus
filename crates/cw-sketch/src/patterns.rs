@@ -76,9 +76,10 @@ impl ValueInput {
 /// `createRectangularPatternInput(entities, distanceType)` (§11.2).
 #[derive(Clone, Debug)]
 pub struct RectangularPatternConstraintInput {
-    /// The patterned entities (§12.1: sketch points and curves). Fusion's code-3 rejection of
-    /// an entity from another sketch (§12.1 direction rules family) is unrepresentable
-    /// in Rust (entities are owned values); noted in the report, not registered.
+    /// The patterned entities (§12.1: sketch points and curves). Each entry is identified by
+    /// its entity id: applying the input resolves every id against the receiving sketch and
+    /// uses the entity's live geometry, and an entry that does not name a point or curve of
+    /// that sketch fails with code 3 (Fusion's rejection of an entity from another sketch).
     entities: Vec<SketchEntity>,
     /// §12.1: `null` = sketch X axis. Setting null also clears direction two.
     direction_one: Option<SketchLine>,
