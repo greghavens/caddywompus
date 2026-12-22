@@ -1663,6 +1663,7 @@ impl HemFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::held;
     use cw_features::FeatureErrorCode;
     use crate::enums::{
         BendReliefShapes, ThreeBendReliefShapes, TwoBendCornerOverridePlacements,
@@ -1807,8 +1808,8 @@ mod tests {
             feature.definition().bend_position_type(),
             BendPositionTypes::TangentToSide
         );
-        assert_eq!(feature.definition().rolled_radius().unwrap(), real(0.5));
-        assert_eq!(feature.definition().rolled_angle().unwrap(), real(1.0));
+        assert_eq!(held(Some(feature.definition().rolled_radius().unwrap())), Some(real(0.5)));
+        assert_eq!(held(Some(feature.definition().rolled_angle().unwrap())), Some(real(1.0)));
     }
 
     #[test]
@@ -1935,7 +1936,7 @@ mod tests {
         let feature = features.add(flat_input()).unwrap();
         {
             let definition = feature.definition();
-            assert_eq!(definition.flat_length().unwrap(), real(2.0));
+            assert_eq!(held(Some(definition.flat_length().unwrap())), Some(real(2.0)));
             assert_eq!(definition.open_gap().unwrap_err().message(), NOT_A_OPEN_MSG);
             assert_eq!(
                 definition.rolled_radius().unwrap_err().message(),
@@ -1968,9 +1969,9 @@ mod tests {
         );
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Double);
         let definition = feature.definition();
-        assert_eq!(definition.double_gap().unwrap(), real(0.2));
-        assert_eq!(definition.double_length().unwrap(), real(3.0));
-        assert_eq!(definition.double_setback().unwrap(), real(0.5));
+        assert_eq!(held(Some(definition.double_gap().unwrap())), Some(real(0.2)));
+        assert_eq!(held(Some(definition.double_length().unwrap())), Some(real(3.0)));
+        assert_eq!(held(Some(definition.double_setback().unwrap())), Some(real(0.5)));
         assert_eq!(
             definition.flat_length().unwrap_err().message(),
             NOT_A_FLAT_MSG
@@ -2070,9 +2071,9 @@ mod tests {
         );
         assert_eq!(feature.definition().hem_edge(), edge());
         assert!(feature.definition().is_flipped());
-        assert_eq!(feature.definition().teardrop_radius().unwrap(), real(0.5));
-        assert_eq!(feature.definition().teardrop_length().unwrap(), real(2.0));
-        assert_eq!(feature.definition().teardrop_gap().unwrap(), real(0.2));
+        assert_eq!(held(Some(feature.definition().teardrop_radius().unwrap())), Some(real(0.5)));
+        assert_eq!(held(Some(feature.definition().teardrop_length().unwrap())), Some(real(2.0)));
+        assert_eq!(held(Some(feature.definition().teardrop_gap().unwrap())), Some(real(0.2)));
     }
 
     /// Hems the far bottom edge (y = 6, z = 0) of a fresh plate and returns the bounds.
