@@ -21,5 +21,6 @@
 
 pub mod enums;
 pub mod error;
+pub mod host;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
