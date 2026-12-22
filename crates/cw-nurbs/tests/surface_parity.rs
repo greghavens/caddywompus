@@ -528,12 +528,22 @@ fn singular_parameters_are_never_reported() {
 fn every_limit_normal_branch() {
     let o = p3(0.0, 0.0, 0.0);
     let n = |s: &NurbsSurface, u: f64, v: f64| s.normal_at_parameter(Point2::new(u, v)).unwrap();
-    let z = Vector3::Z;
+    // Compares bit for bit, so the sign of every zero counts.
+    let same = |got: Vector3, want: [f64; 3]| {
+        let bits = |v: [f64; 3]| v.map(f64::to_bits);
+        assert_eq!(
+            bits([got.x, got.y, got.z]),
+            bits(want),
+            "{got:?} vs {want:?}"
+        );
+    };
+    let up = [0.0, 0.0, 1.0];
+    let none = [0.0; 3];
 
     // Su × Sv tiny but well above the surface's typical size: its direction is used.
     let e = 1e-6;
     let s = bilinear(&[o, p3(0.0, e, 0.0), p3(e, 0.0, 0.0), p3(e, e, 0.0)]);
-    assert_eq!(n(&s, 0.5, 0.5), z);
+    same(n(&s, 0.5, 0.5), up);
 
     // Nearly collapsed edge: the cross product there is still taken as regular.
     let s = bilinear(&[
@@ -542,11 +552,11 @@ fn every_limit_normal_branch() {
         p3(1e-3, 0.0, 0.0),
         p3(1e-3, 1e-3, 0.0),
     ]);
-    assert_eq!(n(&s, 0.0, 0.5), z);
+    same(n(&s, 0.0, 0.5), up);
 
     // Collapsed U-high edge: first-order limit without the sign flip of the low edge.
     let s = bilinear(&[o, p3(0.0, 1.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)]);
-    assert_eq!(n(&s, 1.0, 0.5), z);
+    same(n(&s, 1.0, 0.5), up);
 
     // First order where Ms is tiny but dominates the second derivatives.
     let a = 2f64.powi(-25);
@@ -560,7 +570,7 @@ fn every_limit_normal_branch() {
             &[p3(1.0, 0.0, 0.0), p3(1.0, 10.0, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.0, 0.5), z);
+    same(n(&s, 0.0, 0.5), [-0.0, -0.0, 1.0]);
 
     // S = (u, u²v, 0): second-order limit.
     let s = patch(
@@ -572,7 +582,7 @@ fn every_limit_normal_branch() {
             &[p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.0, 0.5), z);
+    same(n(&s, 0.0, 0.5), up);
 
     // S = (u², uv, 0) at the corner: no direction across the edge, so no normal.
     let s = patch(
@@ -584,23 +594,17 @@ fn every_limit_normal_branch() {
             &[p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.0, 0.0), Vector3::ZERO);
+    same(n(&s, 0.0, 0.0), none);
 
     // A surface that is a line: interior point, the U-high edge is chosen, no normal.
     let s = bilinear(&[o, o, p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)]);
-    assert_eq!(n(&s, 0.5, 0.5), Vector3::ZERO);
+    same(n(&s, 0.5, 0.5), none);
 
     // Just off the corner of S = (u + v − uv, uv, uv): the cross product is regular again.
     let s = bilinear(&[o, p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(1.0, 1.0, 1.0)]);
     let r = n(&s, 1e-15, 0.0);
-    assert_eq!(
-        r,
-        Vector3::new(
-            0.0,
-            -std::f64::consts::FRAC_1_SQRT_2,
-            std::f64::consts::FRAC_1_SQRT_2
-        )
-    );
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    same(r, [0.0, -c, c]);
 
     // S = (u + v, (u − 0.25)v + v², 0) at (0.25, 0): Mr and Ms agree, the special case.
     let s = patch(
@@ -611,7 +615,7 @@ fn every_limit_normal_branch() {
             &[p3(1.0, 0.0, 0.0), p3(1.5, 0.375, 0.0), p3(2.0, 1.75, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.25, 0.0), z);
+    same(n(&s, 0.25, 0.0), [-0.0, -0.0, 1.0]);
     // Mirrored about u = 0.5: the U-high edge wins the tie and they disagree.
     let s = patch(
         1,
@@ -621,7 +625,7 @@ fn every_limit_normal_branch() {
             &[p3(1.0, 0.0, 0.0), p3(1.5, 0.125, 0.0), p3(2.0, 1.25, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.75, 0.0), -z);
+    same(n(&s, 0.75, 0.0), [0.0, 0.0, -1.0]);
 
     // S = (u, u(v − ½)² + u²(v − ½), 0): mixed terms send it to the second-order limit.
     let s = patch(
@@ -637,7 +641,7 @@ fn every_limit_normal_branch() {
             &[p3(1.0, -0.25, 0.0), p3(1.0, -0.25, 0.0), p3(1.0, 0.75, 0.0)],
         ],
     );
-    assert_eq!(n(&s, 0.0, 0.5), z);
+    same(n(&s, 0.0, 0.5), up);
 
     // S = (u², u(v − ½), (v − ½)²): the V-high edge has no direction across it.
     let s = patch(
@@ -653,10 +657,10 @@ fn every_limit_normal_branch() {
             &[p3(1.0, -0.5, 0.25), p3(1.0, 0.0, -0.25), p3(1.0, 0.5, 0.25)],
         ],
     );
-    assert_eq!(n(&s, 0.0, 0.5), Vector3::ZERO);
+    same(n(&s, 0.0, 0.5), none);
 
     // Both nearby edges collapsed: whichever is chosen, no normal.
     let s = bilinear(&[o, o, o, p3(1.0, 1.0, 1.0)]);
-    assert_eq!(n(&s, 0.0, 0.0), Vector3::ZERO);
-    assert_eq!(n(&s, 0.25, 0.0), Vector3::ZERO);
+    same(n(&s, 0.0, 0.0), none);
+    same(n(&s, 0.25, 0.0), none);
 }
