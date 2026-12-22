@@ -398,9 +398,11 @@ impl Sketch {
             }
         }
         // Path text follows its path curve: deleting the curve deletes the text with it.
-        while let Some(text) = self.entities.iter().position(
-            |e| matches!(e, SketchEntity::Text(t) if t.format.path() == Some(id)),
-        ) {
+        while let Some(text) = self
+            .entities
+            .iter()
+            .position(|e| matches!(e, SketchEntity::Text(t) if t.format.path() == Some(id)))
+        {
             self.remove_entity_at(text);
         }
     }
@@ -2050,7 +2052,10 @@ pub(crate) fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEn
 /// The curve geometry transform of [`transform_entity`]. `transform_by` fails only on a
 /// degenerate result (overflow or a non-finite/invalid radius); the failure fails the whole
 /// §6.5 call atomically (`degenerate_transform`).
-pub(crate) fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, SketchError> {
+pub(crate) fn transform_curve(
+    g: &CurveGeometry,
+    m: &Matrix4,
+) -> Result<CurveGeometry, SketchError> {
     match g {
         CurveGeometry::Line(l) => {
             // Sketch lines have no transform_by; rebuild from the transformed endpoints.
@@ -2232,7 +2237,9 @@ fn remap_constraint(
         }
         GeometricConstraint::Axis { entity } => GeometricConstraint::Axis { entity: r(*entity) },
         GeometricConstraint::Lock { entity } => GeometricConstraint::Lock { entity: r(*entity) },
-        GeometricConstraint::Horizontal { line } => GeometricConstraint::Horizontal { line: r(*line) },
+        GeometricConstraint::Horizontal { line } => {
+            GeometricConstraint::Horizontal { line: r(*line) }
+        }
         GeometricConstraint::Vertical { line } => GeometricConstraint::Vertical { line: r(*line) },
         GeometricConstraint::Polygon { vertices, center } => GeometricConstraint::Polygon {
             vertices: vertices.iter().map(|&v| r(v)).collect(),
@@ -3949,7 +3956,10 @@ mod tests {
         // and the start part comes back as a new conic (case d).
         let mut s = sketch();
         let conic = push_conic(&mut s);
-        let CurveGeometry::Conic { nurbs: original, .. } = curve_geometry(&s, conic) else {
+        let CurveGeometry::Conic {
+            nurbs: original, ..
+        } = curve_geometry(&s, conic)
+        else {
             panic!("conic")
         };
         s.add_line_by_two_points(Some(raw(3.0, -4.0)), Some(raw(3.0, 4.0)))
@@ -3959,7 +3969,9 @@ mod tests {
         assert!(s.entity_by_id(conic).is_none());
         assert_eq!(curve_of(&s, out[0]).kind(), CurveKind::Conic);
         let CurveGeometry::Conic {
-            nurbs, rho, control_points,
+            nurbs,
+            rho,
+            control_points,
         } = curve_geometry(&s, out[0])
         else {
             panic!("conic")
@@ -4061,7 +4073,9 @@ mod tests {
         );
         let before = s.entity_count();
         for target in [line, fitted] {
-            let err = s.trim(target, Point3::new(1.0, 0.0, 0.0), true).unwrap_err();
+            let err = s
+                .trim(target, Point3::new(1.0, 0.0, 0.0), true)
+                .unwrap_err();
             assert_eq!(err, SketchError::InvalidGeometry("trim_unsupported_curve"));
             assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         }
@@ -4636,15 +4650,19 @@ mod tests {
         // (new = transform · placement). Fusion's composition order is not recorded. A
         // legacy text placed at (2, 0) and turned +90° about the origin sits at (0, 2).
         let mut s = sketch();
-        let input = crate::text::SketchTextInput::create_input("t", 1.0, Point3::new(2.0, 0.0, 0.0))
-            .expect("input");
+        let input =
+            crate::text::SketchTextInput::create_input("t", 1.0, Point3::new(2.0, 0.0, 0.0))
+                .expect("input");
         let text = s.add_text(input).expect("text");
         s.move_entities(&[SketchEntityArg::Entity(text)], &rotation_z_90())
             .expect("move");
         let Some(SketchEntity::Text(t)) = s.entity_by_id(text) else {
             panic!("text")
         };
-        let placed = t.matrix.expect("legacy placement").transform_point(Point3::ORIGIN);
+        let placed = t
+            .matrix
+            .expect("legacy placement")
+            .transform_point(Point3::ORIGIN);
         assert!(placed.distance_to(Point3::new(0.0, 2.0, 0.0)) < 1e-12);
     }
 
@@ -4666,11 +4684,13 @@ mod tests {
         }
         let zero = Point3::ORIGIN;
         assert_eq!(
-            s.scale_entities(&[fixed, text], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[fixed, text], Some(zero), 2.0)
+                .unwrap_err(),
             SketchError::EditInput("fixed_entry")
         );
         assert_eq!(
-            s.scale_entities(&[text, fixed], Some(zero), 2.0).unwrap_err(),
+            s.scale_entities(&[text, fixed], Some(zero), 2.0)
+                .unwrap_err(),
             SketchError::EditInput("text_entry")
         );
         assert_eq!(point_at(&s, fixed), Point3::new(5.0, 0.0, 0.0));
