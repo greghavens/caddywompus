@@ -168,7 +168,7 @@ impl cw_design::properties::physical::SolidSource for Cuboids {
 fn create_bodies_puts_the_solid_results_into_one_new_component() {
     let mut d = Design::new_direct();
     for _ in 0..2 {
-        feature(&mut d, FeatureClass::Box, &[]);
+        d.add_feature(FeatureClass::Box, &[]).unwrap();
     }
     let bodies = d.component_bodies(d.root_component_key()).unwrap();
     let entities: Vec<InterferenceEntity> = bodies
