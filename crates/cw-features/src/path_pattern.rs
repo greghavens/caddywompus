@@ -1352,6 +1352,7 @@ mod tests {
 
     fn full_input() -> PathPatternFeatureInput {
         PathPatternFeatures::create_input(
+            &Component::new(),
             entities(),
             path(),
             quantity(),
@@ -1387,16 +1388,32 @@ mod tests {
 
         // §4.4 null order (argument order): entities, path, quantity, distance
         // (code 3 each).
-        let err = PathPatternFeatures::create_input_raw(None, None, None, None, 0).unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
-        let err = PathPatternFeatures::create_input_raw(Some(entities()), None, None, None, 0)
-            .unwrap_err();
-        assert!(matches!(err, FeatureError::NullArgument("path")));
         let err =
-            PathPatternFeatures::create_input_raw(Some(entities()), Some(path()), None, None, 0)
+            PathPatternFeatures::create_input_raw(&Component::new(), None, None, None, None, 0)
                 .unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("inputEntities")));
+        let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
+            Some(entities()),
+            None,
+            None,
+            None,
+            0,
+        )
+        .unwrap_err();
+        assert!(matches!(err, FeatureError::NullArgument("path")));
+        let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
+            Some(entities()),
+            Some(path()),
+            None,
+            None,
+            0,
+        )
+        .unwrap_err();
         assert!(matches!(err, FeatureError::NullArgument("quantity")));
         let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
             Some(entities()),
             Some(path()),
             Some(quantity()),
@@ -1410,6 +1427,7 @@ mod tests {
     #[test]
     fn create_input_stores_members_and_validates_kinds() {
         let input = PathPatternFeatures::create_input(
+            &Component::new(),
             entities(),
             path(),
             quantity(),
@@ -1427,6 +1445,7 @@ mod tests {
         );
         // The distance type check: only 0/1 exist (the rectangular precedent).
         let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
             Some(entities()),
             Some(path()),
             Some(quantity()),
@@ -1445,6 +1464,7 @@ mod tests {
             PathPatternEntity::BRepBody(BodyId::new(0)),
         ];
         let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
             Some(mixed),
             Some(path()),
             Some(quantity()),
@@ -1462,6 +1482,7 @@ mod tests {
             )),
         ];
         let err = PathPatternFeatures::create_input_raw(
+            &Component::new(),
             Some(two_construction),
             Some(path()),
             Some(quantity()),
@@ -1536,7 +1557,7 @@ mod tests {
             .filter_map(|pid| comp.param(*pid))
             .map(|p| p.role())
             .collect();
-        assert_eq!(roles, vec!["countU", "Distance"]);
+        assert_eq!(roles, vec!["countU", "PathPatternDelta"]);
         // The state readbacks.
         assert_eq!(feature.input_entities().unwrap().len(), 2);
         assert_eq!(feature.path(), Some(&path()));
@@ -1565,7 +1586,7 @@ mod tests {
         assert!(
             feature
                 .distance_param()
-                .is_some_and(|p| p.role() == "Distance")
+                .is_some_and(|p| p.role() == "PathPatternDelta")
         );
         let elements = feature.pattern_elements().unwrap();
         assert_eq!(elements.count(), 3);
@@ -1574,16 +1595,22 @@ mod tests {
 
     #[test]
     fn a_saturated_quantity_stays_readable() {
-        // Finding 5: the creation cast saturates at i64::MAX; the lazy element
-        // view keeps the saturated count readable without allocating.
+        // A huge quantity rounds into the 32-bit range; the lazy element view
+        // keeps the large count readable without allocating.
+
         let mut comp = Component::new();
         let mut input = full_input();
-        input.set_quantity(ValueInput::Real(1e300)).unwrap();
+        input
+            .set_quantity(&Component::new(), ValueInput::Real(1e300))
+            .unwrap();
         let id = add_path_pattern(&mut comp, &input).unwrap();
-        assert_eq!(comp.path_pattern_state(id).unwrap().quantity, i64::MAX);
+        assert_eq!(
+            comp.path_pattern_state(id).unwrap().quantity,
+            i64::from(i32::MAX)
+        );
         let feature = PathPatternFeatures::new(&comp).item(0).unwrap();
         let elements = feature.pattern_elements().unwrap();
-        assert_eq!(elements.count(), i64::MAX as usize);
+        assert_eq!(elements.count(), i32::MAX as usize);
         assert_eq!(elements.item(4).unwrap().id(), 4);
         assert!(elements.item(elements.count()).is_none());
     }
@@ -1631,38 +1658,33 @@ mod tests {
 
     #[test]
     fn add_with_unset_quantity_or_distance_fails() {
-        // §4.4 lists no default for quantity/distance: a still-unset member
-        // fails at add with code 3 (capture item, `UNCERTAIN.md`).
+        // A still-unset quantity or distance fails at add with code 2.
         let mut comp = Component::new();
         let mut input = full_input();
         input.quantity = None;
         let err = add_path_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         let mut input = full_input();
         input.distance = None;
         let err = add_path_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         assert_eq!(PathPatternFeatures::new(&comp).count(), 0);
     }
 
     #[test]
-    fn add_with_expression_quantity_or_distance_fails() {
-        // An expression quantity/distance is not settled at this layer: code 6
-        // (the circular-pattern precedent).
+    fn add_evaluates_expression_quantity_and_distance() {
         let mut comp = Component::new();
         let mut input = full_input();
         input
-            .set_quantity(ValueInput::Expression("3 + 1".to_owned()))
+            .set_quantity(&comp, ValueInput::Expression("3 + 1".to_owned()))
             .unwrap();
-        let err = add_path_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        let mut input = full_input();
         input
-            .set_distance(ValueInput::Expression("2 cm".to_owned()))
+            .set_distance(&comp, ValueInput::Expression("2 cm".to_owned()))
             .unwrap();
-        let err = add_path_pattern(&mut comp, &input).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::ExpressionError);
-        assert_eq!(PathPatternFeatures::new(&comp).count(), 0);
+        let id = add_path_pattern(&mut comp, &input).unwrap();
+        let state = comp.path_pattern_state(id).unwrap();
+        assert_eq!(state.quantity(), 4);
+        assert!((state.distance() - 2.0).abs() < 1e-12);
     }
 
     #[test]
