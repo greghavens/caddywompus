@@ -1215,7 +1215,7 @@ mod tests {
         let view = ScaleFeatures::new(&comp).item(0).unwrap();
         assert!(view.is_uniform());
         assert_eq!(view.scale_factor().unwrap().role(), "ScaleFactor");
-        assert_eq!(view.scale_factor().unwrap().expression(), "2.00");
+        assert_eq!(view.scale_factor().unwrap().expression(), "2");
         assert!(view.x_scale().is_none());
         assert!(view.y_scale().is_none());
         assert!(view.z_scale().is_none());
@@ -1245,7 +1245,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["d1", "d2", "d3"]);
         assert_eq!(view.x_scale().unwrap().role(), "ScaleX");
-        assert_eq!(view.z_scale().unwrap().expression(), "4.00");
+        assert_eq!(view.z_scale().unwrap().expression(), "4");
     }
 
     #[test]
@@ -1467,7 +1467,7 @@ mod tests {
         let view = ScaleFeature::new(&comp, id);
         assert!(!view.is_uniform());
         assert!(view.scale_factor().is_none());
-        assert_eq!(view.y_scale().unwrap().expression(), "3.00");
+        assert_eq!(view.y_scale().unwrap().expression(), "3");
         assert!((volume(&comp, id) - 768.0).abs() < 1e-9);
         assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(0.5)).unwrap());
         let view = ScaleFeature::new(&comp, id);
@@ -1498,7 +1498,7 @@ mod tests {
         let view = ScaleFeature::new(&comp, id);
         assert!(view.is_uniform());
         assert_eq!(view.scale_factor().unwrap().name(), scalar);
-        assert_eq!(view.scale_factor().unwrap().expression(), "0.50");
+        assert_eq!(view.scale_factor().unwrap().expression(), "0.5");
         // A uniform edit keeps the parameter and its name.
         assert!(ScaleFeature::set_to_uniform(&mut comp, id, r(2.0)).unwrap());
         assert_eq!(

@@ -1923,9 +1923,9 @@ mod tests {
             let s = SweepFeatures::new(&comp).item(0).unwrap();
             assert_eq!(s.id(), id);
             assert_eq!(s.distance_one().unwrap().role(), "DistanceOne");
-            assert_eq!(s.distance_one().unwrap().expression(), "0.50");
+            assert_eq!(s.distance_one().unwrap().expression(), "0.5");
             assert_eq!(s.taper_angle().unwrap().expression(), "14.3 deg");
-            assert_eq!(s.distance_two().unwrap().expression(), "1.00");
+            assert_eq!(s.distance_two().unwrap().expression(), "1");
         }
         // The edit path is the parameter itself (§21.1d: ModelParameter edits
         // are not gated).

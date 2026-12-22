@@ -1136,7 +1136,7 @@ mod tests {
         let pipe = PipeFeatures::new(&comp).item(0).unwrap();
         assert_eq!(pipe.id(), id);
         assert!(pipe.distance_two().is_none());
-        assert_eq!(pipe.distance_one().unwrap().expression(), "1.00");
+        assert_eq!(pipe.distance_one().unwrap().expression(), "1");
 
         // Closed path: distanceTwo readable; the closed bounds hold (§7.5).
         let mut i2 = PipeFeatureInput::new();
@@ -1148,7 +1148,7 @@ mod tests {
         let pipe2 = PipeFeatures::new(&comp).item(1).unwrap();
         assert_eq!(pipe2.id(), id2);
         assert!(pipe2.distance_two().is_some());
-        assert_eq!(pipe2.distance_one().unwrap().expression(), "0.60");
+        assert_eq!(pipe2.distance_one().unwrap().expression(), "0.6");
         assert_eq!(pipe2.distance_two().unwrap().expression(), "0.25");
     }
 
