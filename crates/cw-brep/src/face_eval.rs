@@ -482,7 +482,25 @@ impl<'a> FaceEvaluator<'a> {
                 base: self.base(region, true),
             }
         };
-        let inside = self.boundary_integral(region, form)?;
+        let mut inside = self.boundary_integral(region, form)?;
+        let integrated_direction_periodic = match form {
+            Form::AlongU { .. } => pu.is_some(),
+            Form::AlongV { .. } => pv.is_some(),
+        };
+        if integrated_direction_periodic && (wraps_u || wraps_v) {
+            // Each wrapping loop's parameters are unwrapped on their own, so a loop may sit
+            // a whole period away from the others along the integrated direction; every
+            // such shift changes the integral by one whole surface area. The band the
+            // loops bound is the representative in (0, whole].
+            let whole = self.whole_area()?;
+            let tol = 1e-9 * whole;
+            if inside <= tol || inside > whole + tol {
+                inside = inside.rem_euclid(whole);
+                if inside <= tol {
+                    inside += whole;
+                }
+            }
+        }
         if Self::only_holes(region, pu, pv) {
             // Everything outside the holes: the whole surface less the holes.
             if !self.surface_is_closed() {
