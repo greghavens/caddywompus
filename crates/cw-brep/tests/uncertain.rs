@@ -540,25 +540,19 @@ fn face_from_planar_wires_input_rules() {
     assert_eq!(bb.max, Point3::new(2.0, 2.0, 0.0));
 }
 
-/// Silhouette kernel tolerance and order (§8 `createSilhouetteCurves`, item 11):
-/// the kernel silhouette routine decides the curve set and the
-/// order; the API checks and the two-stage zero-direction behaviour are settled.
-/// The crate's current choices, pinned here: a cylindrical face viewed across
-/// its axis gives exactly two lines at ±the radial direction at right angles to
-/// the view (`a × v⊥` first, then its opposite), trimmed to the face's axial
-/// range; the sign of the view direction does not matter; cone and torus faces
-/// give no curves (an empty body, not null); an edge-on planar face gives its
-/// boundary edges (dropped when `returnCoincident` is false); a face-on planar
-/// face gives none. Compare against Fusion: the kernel's curve sets and their
-/// order on curved faces.
+/// Silhouette curve sets and order (§8 `createSilhouetteCurves`): a cylinder or
+/// cone viewed across its axis gives its two generator lines, the one on the
+/// `axis × view` side first, running along the axis; viewed along the axis it
+/// gives none. A torus viewed along its axis gives the circles of radius
+/// major ± minor. A plane gives no curves whatever the view. The view-direction
+/// checks run in two stages: the API's 1e-12 and the kernel's 1e-6.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn silhouette_tolerance_and_order() {
     use cw_brep::error::GenericErrorCode;
     use cw_math::eval::CurveEvaluator;
     let mgr = TemporaryBRepManager::get();
 
-    // Cylinder across its axis: two lines, +Y first (the crate's order).
+    // Cylinder across its axis: two lines, +Y first.
     let cyl = mgr
         .create_cylinder_or_cone(
             Point3::new(0.0, 0.0, 0.0),
@@ -583,20 +577,89 @@ fn silhouette_tolerance_and_order() {
         "the first line sits at +Y, got {first_start:?}"
     );
 
-    // The sign of the view does not matter (always the parallel view).
+    // The −X view: the same two lines, the −Y one first (the line on the
+    // `axis × view` side leads).
     let neg = mgr
         .create_silhouette_curves(&cyl, cyl.faces()[0], Vector3::new(-1.0, 0.0, 0.0), true)
         .expect("the −X view builds");
     assert_eq!(neg.edges().len(), 2);
+    let first = neg.edge(neg.edges()[0]).expect("the first edge");
+    let range = first.curve.parameter_range();
+    let start = first
+        .curve
+        .evaluate(range.start, 0)
+        .expect("evaluates")
+        .point;
+    assert!(
+        (start.y + 1.0).abs() < 1e-12,
+        "the first line sits at −Y, got {start:?}"
+    );
 
-    // Cone and torus: no analytic silhouette at this layer — no curves.
+    // Viewed along its axis the cylinder has no silhouette: an empty body.
+    let axial = mgr
+        .create_silhouette_curves(&cyl, cyl.faces()[0], Vector3::Z, true)
+        .expect("the axial view builds");
+    assert!(axial.edges().is_empty() && axial.faces().is_empty());
+
+    // The cone: its two generator lines, +Y first, from the base to the top.
     let cone = mgr
         .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
         .expect("the cone builds");
     let cone_out = mgr
         .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
         .expect("the cone call builds");
-    assert!(cone_out.edges().is_empty() && cone_out.faces().is_empty());
+    assert_eq!(cone_out.edges().len(), 2);
+    let ends: Vec<(Point3, Point3)> = cone_out
+        .edges()
+        .iter()
+        .map(|&e| {
+            let c = &cone_out.edge(e).expect("edge").curve;
+            let r = c.parameter_range();
+            (
+                c.evaluate(r.start, 0).expect("evaluates").point,
+                c.evaluate(r.end, 0).expect("evaluates").point,
+            )
+        })
+        .collect();
+    assert!(ends[0].0.distance_to(Point3::new(0.0, 1.0, 0.0)) < 1e-9);
+    assert!(ends[0].1.distance_to(Point3::new(0.0, 0.5, 2.0)) < 1e-9);
+    assert!(ends[1].0.distance_to(Point3::new(0.0, -1.0, 0.0)) < 1e-9);
+    assert!(ends[1].1.distance_to(Point3::new(0.0, -0.5, 2.0)) < 1e-9);
+
+    // The torus viewed along its axis: circles of radius major ± minor.
+    let torus = mgr
+        .create_torus(Point3::ORIGIN, Vector3::Z, 2.0, 0.5)
+        .expect("the torus builds");
+    let torus_out = mgr
+        .create_silhouette_curves(&torus, torus.faces()[0], Vector3::Z, true)
+        .expect("the torus call builds");
+    let mut radii: Vec<f64> = torus_out
+        .edges()
+        .iter()
+        .map(|&e| match &torus_out.edge(e).expect("edge").curve {
+            cw_geom::Curve3D::Circle(c) => c.radius(),
+            other => panic!("expected a circle, got {other:?}"),
+        })
+        .collect();
+    radii.sort_by(f64::total_cmp);
+    assert_eq!(radii.len(), 2);
+    assert!((radii[0] - 1.5).abs() < 1e-12 && (radii[1] - 2.5).abs() < 1e-12);
+
+    // A box face viewed edge-on: a plane has no silhouette.
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(0.5, 0.5, 0.5),
+        Vector3::X,
+        Vector3::Y,
+        1.0,
+        1.0,
+        1.0,
+    )
+    .expect("valid oriented box");
+    let box_body = mgr.create_box(&obb).expect("the box builds");
+    let edge_on = mgr
+        .create_silhouette_curves(&box_body, box_body.faces()[5], Vector3::Y, true)
+        .expect("the edge-on call builds");
+    assert!(edge_on.edges().is_empty() && edge_on.faces().is_empty());
 
     // Two-stage direction: L ≤ 1e-12 fails at the API (`viewDirection`);
     // 1e-12 < L ≤ 1e-6 passes the API and fails in the kernel (code 3, the
@@ -623,20 +686,13 @@ fn silhouette_tolerance_and_order() {
     );
 }
 
-/// Outline tolerance clamping (§8 `createProjectedBodyOutline`, item 14): the
-/// crate passes `tolerance` unchanged; the negative-means-default rule (1/1000
-/// of the bbox diagonal) and the 1e-6 threshold live in the kernel's
-/// outline-approximation call. The recorded probes cannot
-/// distinguish internal clamping on a straight outline. The crate's current
-/// choices, pinned here: the box outline is the identical single rectangle at
-/// every probed tolerance (−1, 0, 1e−9, 1e−6, 2e−6) with no approximation, and
-/// the sphere outline is the identical great-circle face at the same
-/// tolerances (its silhouette circle is parallel to the projection plane, so
-/// it projects exactly). Compare against Fusion: a curved, non-parallel
-/// silhouette at tolerances across the 1e-6 threshold — unreachable for the
-/// primitive silhouettes at this layer, which is exactly what is open.
+/// Outline tolerance (§8 `createProjectedBodyOutline`): `tolerance` passes
+/// through to the kernel, where a value at or below zero, or below the floor (the
+/// larger of 2e-6 and 1e-5 of the body's box diagonal), selects the default of a
+/// thousandth of the diagonal. Straight and parallel-circle outlines are exact at
+/// every tolerance; a curved silhouette that is neither is replaced by straight
+/// segments and reported as an approximation.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn outline_tolerance_passthrough() {
     use cw_geom::Plane;
     let mgr = TemporaryBRepManager::get();
@@ -675,6 +731,18 @@ fn outline_tolerance_passthrough() {
         assert_eq!(outline.faces().len(), 1);
         assert_eq!(outline.edges().len(), 1);
     }
+
+    // An oblique torus: its silhouette loops are freeform, so the projected
+    // outline is made of straight segments and flagged as an approximation.
+    let torus = mgr
+        .create_torus(Point3::ORIGIN, Vector3::Z, 2.0, 0.5)
+        .expect("the torus builds");
+    let tilted = Plane::create(Point3::ORIGIN, Vector3::new(1.0, 0.0, 1.0)).expect("valid plane");
+    let (outline, approximation) = mgr
+        .create_projected_body_outline(&torus, &tilted, 0.0)
+        .expect("the torus outline builds");
+    assert!(approximation);
+    assert!(outline.edges().len() > 2);
 }
 
 /// `imprintOverlapBodies` pairing, tolerance and operand classes (UNCERTAIN
