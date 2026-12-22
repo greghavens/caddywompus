@@ -10,13 +10,13 @@ pub use revolved::{Sphere, Torus};
 pub use ruled::{Cone, Cylinder, EllipticalCone, EllipticalCylinder};
 
 use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator};
-use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
+use cw_math::{BoundingBox2, Interval, Matrix4, Point2, Point3, Vector3};
 use cw_nurbs::NurbsSurface;
 
 use crate::curve2d::from_variant;
-use crate::error::{GeomError, invalid};
+use crate::error::GeomError;
 use crate::types::SurfaceType;
-use crate::util::MATRIX_MESSAGE;
+use crate::util::similarity4;
 
 /// Any surface (Fusion's abstract `Surface`).
 ///
@@ -74,15 +74,27 @@ impl Surface {
         }
     }
 
-    /// Transforms the surface in place (see each type's `transform_by`; a NURBS surface
-    /// accepts any matrix that keeps it valid).
+    /// Transforms the surface in place (see each type's `transform_by`). Every call succeeds:
+    /// a plane takes any matrix, every other surface (NURBS included) takes a similarity and
+    /// is left unchanged by any other matrix (a non-uniform scale, a shear or a projective
+    /// matrix), which is what the geometry API does for these types. Callers that must know
+    /// whether a matrix was applied use [`transform_proper`](Self::transform_proper). This
+    /// transforms free-standing surfaces only; transforming bodies is the modelling kernel's
+    /// job (`cw-brep`).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS surface);
-    /// unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
-            Surface::Nurbs(s) => s.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Surface::Nurbs(s) => {
+                if similarity4(matrix).is_some() {
+                    let mut t = s.clone();
+                    if t.transform_by(matrix).is_ok() {
+                        *s = t;
+                    }
+                }
+                Ok(())
+            }
             Surface::Plane(s) => s.transform_by(matrix),
             Surface::Cylinder(s) => s.transform_by(matrix),
             Surface::Cone(s) => s.transform_by(matrix),
@@ -90,6 +102,32 @@ impl Surface {
             Surface::Torus(s) => s.transform_by(matrix),
             Surface::EllipticalCylinder(s) => s.transform_by(matrix),
             Surface::EllipticalCone(s) => s.transform_by(matrix),
+        }
+    }
+
+    /// True for a cylinder or cone (circular or elliptical) whose major radius is zero: it
+    /// evaluates to NaN, and nothing intersects it.
+    pub(crate) fn is_degenerate_ruled(&self) -> bool {
+        match self {
+            Surface::Cylinder(s) => s.core().is_degenerate(),
+            Surface::Cone(s) => s.core().is_degenerate(),
+            Surface::EllipticalCylinder(s) => s.core().is_degenerate(),
+            Surface::EllipticalCone(s) => s.core().is_degenerate(),
+            _ => false,
+        }
+    }
+
+    /// The parametric range as the reference reports it: none for a surface unbounded and
+    /// non-periodic in both directions (the plane), otherwise the
+    /// [`SurfaceEvaluator::parametric_range`] box.
+    #[must_use]
+    pub fn reported_parametric_range(&self) -> Option<BoundingBox2> {
+        let unbounded = |r: Interval, p: Option<f64>| p.is_none() && !r.is_bounded();
+        if unbounded(self.u_range(), self.period_u()) && unbounded(self.v_range(), self.period_v())
+        {
+            None
+        } else {
+            Some(self.parametric_range())
         }
     }
 
