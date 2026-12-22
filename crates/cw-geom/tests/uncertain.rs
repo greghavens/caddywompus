@@ -373,14 +373,15 @@ fn circle_parameter_origin() {
         c(-Vector3::Z).point_at(0.0).unwrap(),
         p3(-1.0, 0.0, 0.0)
     ));
-    // (0.01, 0.01, 1) normalised has |x|, |y| < 1/64, so the rule gives (z, 0, −x).
+    // (0.01, 0.01, 1) normalised selects the (z, 0, −x) branch of the rule (the threshold
+    // comparison and both branch recipes: registry §14 M4).
     let n = v3(0.01, 0.01, 1.0).normalized();
     let expect = v3(n.z, 0.0, -n.x).normalized();
     assert!(near3(c(n).point_at(0.0).unwrap(), Point3::ORIGIN + expect));
     // The check that separates the two readings of the rule: the same direction given with
-    // length 2. As given, |x| = 0.02 >= 1/64 selects (−y, x, 0) = +Y; normalised first,
-    // |x| ≈ 0.01 < 1/64 selects (z, 0, −x) ≈ +X. The rule is applied to the raw components,
-    // so +Y wins.
+    // length 2. As given, it selects (−y, x, 0) = +Y; normalised first, it would select
+    // (z, 0, −x) ≈ +X. cw-geom applies the rule to the raw components, so +Y wins (branch
+    // thresholds: registry §14 M4).
     let scaled = c(v3(0.02, 0.0, 2.0)).point_at(0.0).unwrap();
     assert!(near3(scaled, p3(0.0, 1.0, 0.0)), "{scaled:?}");
     let t =
@@ -411,7 +412,7 @@ fn is_circular_tolerance() {
     // inputs with it.
     assert!(mk(1.0 - 5e-11).is_circular());
     assert!(!mk(1.0 - 2e-10).is_circular());
-    // The kernel compares the translated points, not the radii: with the centre at 1e8 the
+    // cw-geom compares the translated points, not the radii: with the centre at 1e8 the
     // two points along +X round to the same coordinates (the ulp there is ≈ 1.49e-8), so a
     // 2e-10 radius gap still reads circular.
     let far = EllipticalArc2D::create(
@@ -434,7 +435,7 @@ fn colinear_rule() {
     let c = Line3D::create(p3(0.0, 1.0, 0.0), p3(1.0, 1.0, 0.0)).unwrap();
     assert!(a.is_colinear_to(&b));
     assert!(!a.is_colinear_to(&c));
-    // The kernel checks the other line's origin and direction only: a far endpoint can
+    // The check covers the other line's origin and direction only: a far endpoint can
     // leave the line by more than the point tolerance while the directions still read
     // parallel (offset 1e-7 on the X axis, direction angle ~1e-13 within the vector
     // tolerance 1e-12).

@@ -60,8 +60,8 @@ needed and remove the `#[ignore]`.
     angle 0 and end angle equal to the sweep, with the normal `(p2 − p1) × (p3 − p1)`. Where:
     `three_point_arc2d_angles`, `three_point_arc3d_reference`. Test: `three_point_arc_frames`.
 13. **Circle parameter origin**: a 3D circle starts at the arbitrary perpendicular of its
-    normal **as given** — the rule is applied to the raw components and the result is
-    normalised, not the other way round — also when built from three points. A normal given
+    normal **as given** — cw-geom applies the rule to the raw components and normalises the
+    result, not the other way round — also when built from three points. A normal given
     with a large enough length can therefore land in a different rule branch than its unit
     direction: `(0.02, 0, 2)` gives `+Y`, while the
     unit direction gives about `+X`. Where: `circle_reference_direction`,

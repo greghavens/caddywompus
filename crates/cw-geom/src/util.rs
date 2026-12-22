@@ -61,8 +61,9 @@ pub(crate) fn unit_scaled2(v: Vector2) -> Vector2 {
     w * (1.0 / w.length())
 }
 
-/// Fusion's guarded normalisation (scaled to unit length only when the length is above the
-/// equal-vector tolerance, otherwise unchanged), without overflow for huge vectors.
+/// Guarded normalisation: scales to unit length only when the length is above the equal-vector
+/// tolerance, otherwise returns the vector unchanged; no overflow for huge vectors (the native
+/// decision is recorded in the registry).
 #[inline]
 pub(crate) fn normalized_guarded3(v: Vector3) -> Vector3 {
     if v.length() > cw_math::Tolerance::GLOBAL.equal_vector {

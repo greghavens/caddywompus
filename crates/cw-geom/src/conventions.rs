@@ -221,11 +221,11 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 /// flags of `param_anomaly` carrying the information that the range is unbounded.
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
-/// True when `half_angle` is a valid cone half-angle. Fusion's facade performs no half-angle
-/// validation at all: any value is accepted, including `0`, angles beyond
-/// `π/2` and NaN). A zero half-angle is the cylinder of the same radii (a cylinder is a
-/// zero-half-angle cone), so `0` must be accepted. Current choice: accept all values; the
-/// stored angle is normalised by [`cone_half_angle_reflect`].
+/// True when `half_angle` is a valid cone half-angle. The facade performs no half-angle
+/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN (the native
+/// no-validation decision is recorded in the registry). A zero half-angle is the cylinder of
+/// the same radii (a cylinder is a zero-half-angle cone), so `0` must be accepted. Current
+/// choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
 #[inline]
 #[must_use]
 pub fn cone_half_angle_is_valid(_half_angle: f64) -> bool {

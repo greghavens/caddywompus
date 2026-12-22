@@ -173,7 +173,8 @@ fn oblique_torus_planes_that_miss_or_touch() {
 fn tiny_plane_directions_still_make_a_plane() {
     let p = Plane::create_using_directions(p3(0.0, 0.0, 1.0), Vector3::X * 1e-8, Vector3::Y * 1e-8)
         .unwrap();
-    // The getter keeps Fusion's guarded normalisation ...
+    // The getter keeps the guarded normalisation — scaled only above the equal-vector
+    // tolerance, unchanged below it (native decision: registry) ...
     assert_eq!(p.normal(), Vector3::new(0.0, 0.0, 1e-8 * 1e-8));
     // ... while the geometry uses a unit normal.
     assert_eq!(p.unit_normal(), Vector3::Z);

@@ -204,9 +204,9 @@ impl Plane {
     }
 
     /// Replaces the normal. The origin is kept and U, V are recomputed from the new normal as
-    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (as in
-    /// Fusion's setter, which does not check the length): it stores zero U and V, and every
-    /// direction then reads back as the zero vector.
+    /// in [`create`](Self::create), discarding the old U. A zero normal is accepted (the
+    /// setter does not check the length; native decision: registry): it stores zero U and V,
+    /// and every direction then reads back as the zero vector.
     ///
     /// # Errors
     /// `invalid argument value` for a non-finite vector; the plane is unchanged.
