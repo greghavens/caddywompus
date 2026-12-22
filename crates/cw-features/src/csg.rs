@@ -39,7 +39,6 @@ pub(crate) enum CsgOp {
     /// The first solid minus the second.
     Subtract,
     /// The common part of the two solids.
-    #[cfg(test)]
     Intersect,
 }
 
@@ -76,6 +75,59 @@ impl Polygon {
         self.points.reverse();
         self.plane = self.plane.flipped();
     }
+
+    /// The vertices, counter-clockwise about the outward normal.
+    pub(crate) fn points(&self) -> &[Point3] {
+        &self.points
+    }
+
+    /// The mean of the vertices: inside the polygon, which is convex.
+    pub(crate) fn center(&self) -> Point3 {
+        let mut sum = Vector3::new(0.0, 0.0, 0.0);
+        for p in &self.points {
+            sum += p.as_vector();
+        }
+        Point3::ORIGIN + sum / self.points.len().max(1) as f64
+    }
+
+    /// Whether `p` lies on this polygon, within `tol` of its plane and inside
+    /// its edges.
+    pub(crate) fn contains(&self, p: Point3, tol: f64) -> bool {
+        if self.plane.distance(p).abs() > tol {
+            return false;
+        }
+        let n = self.plane.n;
+        let m = self.points.len();
+        (0..m).all(|i| {
+            let a = self.points[i];
+            let b = self.points[(i + 1) % m];
+            (b - a).cross(p - a).dot(n) >= -tol * (b - a).length().max(1.0)
+        })
+    }
+}
+
+/// The boundary polygons of the box spanned by the orthonormal right-handed
+/// frame `(u, v, n)` at `origin` over the ranges `ru`, `rv` and `rn`.
+pub(crate) fn cuboid_polygons(
+    origin: Point3,
+    (u, v, n): (Vector3, Vector3, Vector3),
+    ru: [f64; 2],
+    rv: [f64; 2],
+    rn: [f64; 2],
+) -> Vec<Polygon> {
+    let c = |i: usize, j: usize, k: usize| origin + u * ru[i] + v * rv[j] + n * rn[k];
+    let faces = [
+        (-u, [c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)]),
+        (u, [c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)]),
+        (-v, [c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)]),
+        (v, [c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)]),
+        (-n, [c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)]),
+        (n, [c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)]),
+    ];
+    faces
+        .into_iter()
+        .flat_map(|(normal, ring)| face_polygons(normal, &[ring.to_vec()]))
+        .collect()
 }
 
 /// How a polygon sits against a partition plane.
@@ -280,7 +332,6 @@ pub(crate) fn csg(a: Vec<Polygon>, b: Vec<Polygon>, op: CsgOp) -> Vec<Polygon> {
             a.build(b.all_polygons());
             a.invert();
         }
-        #[cfg(test)]
         CsgOp::Intersect => {
             a.invert();
             b.clip_to(&a);
