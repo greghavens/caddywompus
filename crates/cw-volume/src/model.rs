@@ -34,7 +34,9 @@ use cw_math::{BoundingBox3, Matrix4};
 use crate::error::VolumeError;
 use crate::graph::{Graph, NodeId};
 use crate::properties::{GeometryKind, GeometrySlot, NodePropertyValue};
-use crate::refstore::{CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore};
+use crate::refstore::{
+    CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore,
+};
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 
@@ -736,7 +738,9 @@ mod tests {
             .unwrap()
             .value
         {
-            NodePropertyValue::TransformRef(t) => (t.occurrence().map(str::to_owned), t.transform().copied()),
+            NodePropertyValue::TransformRef(t) => {
+                (t.occurrence().map(str::to_owned), t.transform().copied())
+            }
             _ => unreachable!(),
         };
         assert_eq!(source_ref(&model), (Some("o1".to_owned()), Some(placement)));
@@ -752,7 +756,10 @@ mod tests {
         let ctx = EditContext::editable();
         let (upstream, c) = {
             let g = model.get_graph_mut(GraphTypes::Primary);
-            let upstream = g.add_node(Some("u"), Some("ConstantScalar"), &ctx).unwrap().id();
+            let upstream = g
+                .add_node(Some("u"), Some("ConstantScalar"), &ctx)
+                .unwrap()
+                .id();
             let c = g
                 .add_node(Some("c"), Some("FunctionScalarToScalar"), &ctx)
                 .unwrap()
@@ -941,13 +948,15 @@ mod tests {
     #[test]
     fn transform_references_pick_up_moves_at_recompute() {
         let (mut model, r) = referenced_model();
-        model.set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
         model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o1"))
             .unwrap();
         assert_eq!(sdf_at_origin(&model, r), 1.0);
         // A move is not seen before the next recompute.
-        model.set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0)));
+        model
+            .set_occurrence_transform("o1", Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0)));
         assert_eq!(sdf_at_origin(&model, r), 1.0);
         model.recompute();
         assert_eq!(sdf_at_origin(&model, r), 5.0);
@@ -957,7 +966,8 @@ mod tests {
         model.recompute();
         assert_eq!(sdf_at_origin(&model, r), 5.0);
         // A move below six significant digits is not picked up.
-        model.set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
+        model
+            .set_occurrence_transform("o2", Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)));
         model
             .set_transform_reference(GraphTypes::Primary, r, "source tfm ref", Some("o2"))
             .unwrap();
