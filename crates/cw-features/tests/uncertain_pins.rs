@@ -4107,95 +4107,185 @@ fn draft_accepts_any_face_as_plane() {
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-90: §12.1 requires the emboss profiles to be all co-planar, but
-/// co-planarity is a kernel property this layer cannot read — the model
-/// accepts any profile reference at the type check.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn emboss_profiles_coplanarity_unmodelled() {
-    use cw_features::extrude::{ProfileGeometry, ProfileShape};
-    use cw_features::{Component, EmbossFeatures};
-    use cw_math::{Point3, Vector3};
-
-    let mut comp = Component::new();
-    let geometry = ProfileGeometry {
-        normal: Vector3::new(0.0, 0.0, 1.0),
-        origin: Point3::ORIGIN,
+/// A small circular profile centred on `origin` with normal `normal`.
+fn emboss_profile_at(origin: Point3, normal: Vector3) -> ProfileGeometry {
+    ProfileGeometry {
+        normal,
+        origin,
         shape: ProfileShape::Circle {
-            center: Point3::ORIGIN,
-            radius: 1.0,
+            center: origin,
+            radius: 0.25,
         },
-    };
-    let p1 = comp.add_profile(geometry.clone());
-    let p2 = comp.add_profile(geometry);
-    // Any two profiles pass the type check; co-planarity is not modelled.
-    let input = EmbossFeatures::create_input(
-        vec![p1, p2],
-        Vec::new(),
-        cw_features::extent::ValueInput::Real(0.2),
-    );
-    assert_eq!(input.profiles(), &[p1, p2][..]);
+    }
 }
 
-/// CF-91: §12.2 requires the emboss input faces to be all on the same body and
-/// §24.7 lists "input faces that are not connected" as a failure, but both are
-/// kernel properties this layer cannot read — the model accepts any face
-/// reference.
+/// The emboss profiles must be co-planar with the first one: a parallel
+/// normal of either sign and an origin on the first plane pass; an offset
+/// plane or a tilted normal fails with code 3 and keeps the previous list.
+/// An empty list fails with code 3 at every entry point, before the roll-back
+/// gate of the feature setter.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn emboss_input_faces_same_body_unmodelled() {
-    use cw_features::extrude::{ProfileGeometry, ProfileShape};
-    use cw_features::{Component, EmbossFeatures};
-    use cw_math::{Point3, Vector3};
-    use cw_topology::FaceId;
+fn emboss_profiles_must_be_coplanar() {
+    use cw_features::{EmbossFeature, EmbossFeatures, add_emboss};
 
     let mut comp = Component::new();
-    let geometry = ProfileGeometry {
-        normal: Vector3::new(0.0, 0.0, 1.0),
-        origin: Point3::ORIGIN,
-        shape: ProfileShape::Circle {
-            center: Point3::ORIGIN,
-            radius: 1.0,
-        },
-    };
-    let p = comp.add_profile(geometry);
-    // Any faces pass; the same-body/connected rules are not modelled.
-    let input = EmbossFeatures::create_input(
-        vec![p],
-        vec![FaceId::new(0), FaceId::new(1)],
-        cw_features::extent::ValueInput::Real(0.2),
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let p1 = comp.add_profile(emboss_profile_at(Point3::ORIGIN, up));
+    let beside = comp.add_profile(emboss_profile_at(Point3::new(5.0, 3.0, 0.0), up));
+    let flipped = comp.add_profile(emboss_profile_at(
+        Point3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 0.0, -1.0),
+    ));
+    let raised = comp.add_profile(emboss_profile_at(Point3::new(0.0, 0.0, 1.0), up));
+    let tilted = comp.add_profile(emboss_profile_at(
+        Point3::ORIGIN,
+        Vector3::new(1.0, 0.0, 0.0),
+    ));
+    let faces = vec![cw_topology::FaceId::new(0)];
+    let depth = ValueInput::Real(0.2);
+
+    let mut input =
+        EmbossFeatures::create_input(&comp, vec![p1, beside], faces.clone(), depth.clone())
+            .unwrap();
+    assert_eq!(input.profiles(), &[p1, beside][..]);
+    assert!(
+        EmbossFeatures::create_input(&comp, vec![p1, flipped], faces.clone(), depth.clone())
+            .is_ok()
     );
-    assert_eq!(input.input_faces(), &[FaceId::new(0), FaceId::new(1)][..]);
+    for bad in [raised, tilted] {
+        let err = EmbossFeatures::create_input(&comp, vec![p1, bad], faces.clone(), depth.clone())
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = input.set_profiles(&comp, Some(vec![p1, bad])).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(input.profiles(), &[p1, beside][..]);
+    }
+
+    let err =
+        EmbossFeatures::create_input(&comp, vec![], faces.clone(), depth.clone()).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = input.set_profiles(&comp, Some(vec![])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(input.profiles(), &[p1, beside][..]);
+
+    let id = add_emboss(&mut comp, &input).unwrap();
+    // The marker is at the end, yet the empty list is reported, not the gate.
+    let err = EmbossFeature::set_profiles(&mut comp, id, Some(vec![])).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("profiles")));
+    let err = EmbossFeature::set_profiles(&mut comp, id, Some(vec![p1])).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    comp.roll_to(id).unwrap();
+    let err = EmbossFeature::set_profiles(&mut comp, id, Some(vec![p1, raised])).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(
+        EmbossFeatures::new(&comp).item(0).unwrap().profiles(),
+        Some(&[p1, beside][..])
+    );
+    EmbossFeature::set_profiles(&mut comp, id, Some(vec![p1, flipped])).unwrap();
+    assert_eq!(
+        EmbossFeatures::new(&comp).item(0).unwrap().profiles(),
+        Some(&[p1, flipped][..])
+    );
 }
 
-/// CF-92: §24.7's emboss row says `add` reports "a failed creation" as code 3,
-/// but what makes the creation fail (the request execution and the geometry
-/// kernel) is a harness item: the model's `add` checks only the missing depth.
+/// The emboss input faces must all be faces of the first face's body and form
+/// one edge-connected set: the top and a side of the box pass; the top and the
+/// bottom, a face that the box does not hold, or an empty list fail with
+/// code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn emboss_add_creation_failure() {
-    use cw_features::extrude::{ProfileGeometry, ProfileShape};
-    use cw_features::{Component, EmbossFeatures, add_emboss};
-    use cw_math::{Point3, Vector3};
+fn emboss_input_faces_are_one_connected_set_on_one_body() {
+    use cw_features::EmbossFeatures;
 
-    let mut comp = Component::new();
-    let geometry = ProfileGeometry {
-        normal: Vector3::new(0.0, 0.0, 1.0),
-        origin: Point3::ORIGIN,
-        shape: ProfileShape::Circle {
-            center: Point3::ORIGIN,
-            radius: 1.0,
-        },
-    };
-    let p = comp.add_profile(geometry);
-    let input = EmbossFeatures::create_input(
-        vec![p],
-        Vec::new(),
-        cw_features::extent::ValueInput::Real(0.2),
+    let mut comp = blend_box();
+    let p = comp.add_profile(emboss_profile_at(
+        Point3::new(0.0, 0.0, 2.0),
+        Vector3::new(0.0, 0.0, 1.0),
+    ));
+    let (top, bottom, front) = (top_face(&comp), bottom_face(&comp), front_face(&comp));
+    let elsewhere = cw_topology::FaceId::new(40);
+    let depth = ValueInput::Real(0.2);
+
+    let input =
+        EmbossFeatures::create_input(&comp, vec![p], vec![top, front], depth.clone()).unwrap();
+    assert_eq!(input.input_faces(), &[top, front][..]);
+    for bad in [vec![top, bottom], vec![top, elsewhere], vec![]] {
+        let err = EmbossFeatures::create_input(&comp, vec![p], bad, depth.clone()).unwrap_err();
+        assert!(matches!(err, FeatureError::InvalidArgument("inputFaces")));
+    }
+    // Without the tangent chain the box faces still meet only at sharp edges.
+    let mut input = cw_features::EmbossFeatureInput::new();
+    input.set_is_tangent_chain(false);
+    let err = input
+        .set_input_faces(&comp, Some(vec![top, bottom]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(input.input_faces().is_empty());
+}
+
+/// A parametric emboss is created with its four role parameters whatever its
+/// geometry; a profile that misses every input face leaves an error on its
+/// health. On a direct design the same input fails `add` with code 3 and
+/// creates nothing.
+#[test]
+fn emboss_profile_that_misses_the_faces_fails_direct_add() {
+    use cw_features::emboss::EMBOSS_NOT_PLACED;
+    use cw_features::feature::FeatureHealthState;
+    use cw_features::{EmbossFeatures, add_emboss};
+
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let mut comp = blend_box();
+    let on_top = comp.add_profile(emboss_profile_at(Point3::new(0.2, 0.3, 2.0), up));
+    let off_box = comp.add_profile(emboss_profile_at(Point3::new(10.0, 0.0, 2.0), up));
+    let top = top_face(&comp);
+    let good = EmbossFeatures::create_input(&comp, vec![on_top], vec![top], ValueInput::Real(0.2))
+        .unwrap();
+    let missing =
+        EmbossFeatures::create_input(&comp, vec![off_box], vec![top], ValueInput::Real(0.2))
+            .unwrap();
+
+    let id = add_emboss(&mut comp, &good).unwrap();
+    let feature = comp.feature(id).unwrap();
+    assert_eq!(feature.parameters().len(), 4);
+    assert_eq!(
+        feature.health_state(),
+        FeatureHealthState::HealthyFeatureHealthState
     );
-    // The model's add succeeds for a structurally valid input; whether the real
-    // add fails (and how) is unsettled.
-    assert!(add_emboss(&mut comp, &input).is_ok());
+    let id = add_emboss(&mut comp, &missing).unwrap();
+    assert_eq!(EmbossFeatures::new(&comp).count(), 2);
+    let feature = comp.feature(id).unwrap();
+    assert_eq!(
+        feature.health_state(),
+        FeatureHealthState::ErrorFeatureHealthState
+    );
+    assert_eq!(feature.error_or_warning_message(), EMBOSS_NOT_PLACED);
+
+    let mut direct = Component::new_direct();
+    let obb = cw_brep::OrientedBoundingBox3D::create(
+        Point3::ORIGIN,
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        2.0,
+        3.0,
+        4.0,
+    )
+    .unwrap();
+    let body = cw_brep::TemporaryBRepManager::get()
+        .create_box(&obb)
+        .unwrap();
+    direct.register_body_geometry(cw_topology::BodyId::new(1), body);
+    let on_top = direct.add_profile(emboss_profile_at(Point3::new(0.2, 0.3, 2.0), up));
+    let off_box = direct.add_profile(emboss_profile_at(Point3::new(10.0, 0.0, 2.0), up));
+    let good =
+        EmbossFeatures::create_input(&direct, vec![on_top], vec![top], ValueInput::Real(0.2))
+            .unwrap();
+    let missing =
+        EmbossFeatures::create_input(&direct, vec![off_box], vec![top], ValueInput::Real(0.2))
+            .unwrap();
+    let err = add_emboss(&mut direct, &missing).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(EmbossFeatures::new(&direct).count(), 0);
+    assert!(add_emboss(&mut direct, &good).is_ok());
+    assert_eq!(EmbossFeatures::new(&direct).count(), 1);
 }
 
 /// CF-93: §24.7's extend row lists no `add` failure, but the model's `add`
@@ -7859,8 +7949,13 @@ fn draft_emboss_extend_have_no_compute() {
         DraftFeatures::create_input(before.side_faces.clone(), DraftPlane::BRepFace(start), true);
     let draft_id = add_draft(&mut comp, &draft).unwrap();
     let emboss_profile = comp.add_profile(square_geometry(0.5));
-    let emboss =
-        EmbossFeatures::create_input(vec![emboss_profile], vec![side], ValueInput::Real(0.2));
+    let emboss = EmbossFeatures::create_input(
+        &comp,
+        vec![emboss_profile],
+        vec![side],
+        ValueInput::Real(0.2),
+    )
+    .unwrap();
     let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
     let extend = ExtendFeatures::create_input(
         vec![edge],
@@ -8548,9 +8643,15 @@ fn zero_thickness_emboss_and_coincident_bodies_unverified() {
     let mut comp = Component::new();
     let face = FaceId::new(1);
     // A zero-depth emboss: the creation accepts it (only a *missing* depth
-    // fails, code 3) and records the handle-only state — the profile list
-    // cannot carry an id at this layer.
-    let emboss = EmbossFeatures::create_input(vec![], vec![face], ValueInput::Real(0.0));
+    // fails, code 3) and records the handle-only state.
+    let emboss_profile = comp.add_profile(square_geometry(0.5));
+    let emboss = EmbossFeatures::create_input(
+        &comp,
+        vec![emboss_profile],
+        vec![face],
+        ValueInput::Real(0.0),
+    )
+    .unwrap();
     let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
 
     // The modelled state: the selection reads back as given and no compute
