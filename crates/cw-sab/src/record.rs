@@ -103,46 +103,98 @@ pub enum Section {
     Unread,
 }
 
-/// The type name of a record: the bytes of its sub-identifier and identifier tokens.
+/// The type name of a record: the bytes of its sub-identifier and identifier tokens, with any
+/// text blocks (holding only whitespace) between them.
+///
+/// The kernel works with the name as one text: the parts joined by `-`, ending at the first
+/// zero byte. It splits that text at each `-` into [`TypeName::segments`]; the last segment
+/// names the base type and the ones before it derived types, right to left.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeName<'a> {
     bytes: &'a [u8],
+    format: Format,
 }
 
 impl<'a> TypeName<'a> {
+    /// The name whose encoded tokens are `bytes`, in a stream of `format`.
+    pub const fn new(bytes: &'a [u8], format: Format) -> Self {
+        Self { bytes, format }
+    }
+
     /// The encoded name tokens.
     pub const fn bytes(&self) -> &'a [u8] {
         self.bytes
     }
 
-    /// The parts, first to last (`ATTRIB_CUSTOM`, `attrib`).
+    /// The parts as stored, first to last (`ATTRIB_CUSTOM`, `attrib`).
     pub fn parts(&self) -> NameParts<'a> {
-        NameParts { rest: self.bytes }
-    }
-
-    /// The last part (the identifier token), which names the base type (`attrib`).
-    pub fn base(&self) -> &'a [u8] {
-        self.parts().last().unwrap_or_default()
-    }
-
-    /// Whether the name, with its parts joined by `-`, equals `name`
-    /// (`"ATTRIB_CUSTOM-attrib"`). Does not allocate.
-    pub fn is(&self, name: &str) -> bool {
-        let mut rest = name.as_bytes();
-        let mut parts = self.parts().peekable();
-        while let Some(part) = parts.next() {
-            let Some(tail) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = tail;
-            if parts.peek().is_some() {
-                let Some(tail) = rest.strip_prefix(b"-") else {
-                    return false;
-                };
-                rest = tail;
-            }
+        NameParts {
+            rest: self.bytes,
+            format: self.format,
         }
-        rest.is_empty()
+    }
+
+    /// The segments of the kernel's name text: the parts joined by `-` up to the first zero
+    /// byte, split at each `-` (`my-face` stored as one part gives `my`, `face`).
+    pub fn segments(&self) -> Segments<'a> {
+        Segments {
+            parts: self.parts(),
+            part: None,
+            done: false,
+        }
+    }
+
+    /// The last segment, which names the base type (`attrib`).
+    pub fn base(&self) -> &'a [u8] {
+        self.segments().last().unwrap_or_default()
+    }
+
+    /// Whether the kernel's name text equals `name` (`"ATTRIB_CUSTOM-attrib"`). Does not
+    /// allocate.
+    pub fn is(&self, name: &str) -> bool {
+        self.segments().eq(name.as_bytes().split(|&b| b == b'-'))
+    }
+
+    /// Whether the kernel's name text is the parts of `parts` joined by `-`.
+    pub fn is_parts(&self, parts: &[&[u8]]) -> bool {
+        self.segments()
+            .eq(parts.iter().flat_map(|p| p.split(|&b| b == b'-')))
+    }
+}
+
+/// Iterator over the [`TypeName::segments`] of a name.
+#[derive(Debug, Clone)]
+pub struct Segments<'a> {
+    parts: NameParts<'a>,
+    /// What is left of the current part.
+    part: Option<&'a [u8]>,
+    done: bool,
+}
+
+impl<'a> Iterator for Segments<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.done {
+            return None;
+        }
+        let rest = match self.part.take() {
+            Some(rest) => rest,
+            None => self.parts.next()?,
+        };
+        let end = rest.iter().position(|&b| b == b'-' || b == 0);
+        match end {
+            Some(i) if rest[i] == b'-' => {
+                self.part = Some(&rest[i + 1..]);
+                Some(&rest[..i])
+            }
+            Some(i) => {
+                // A zero byte ends the whole text.
+                self.done = true;
+                Some(&rest[..i])
+            }
+            None => Some(rest),
+        }
     }
 }
 
@@ -169,17 +221,28 @@ impl fmt::Debug for TypeName<'_> {
 #[derive(Debug, Clone)]
 pub struct NameParts<'a> {
     rest: &'a [u8],
+    format: Format,
 }
 
 impl<'a> Iterator for NameParts<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        // A `TypeName` only holds whole name tokens: tag, 1-byte length, bytes.
-        let (&len, rest) = self.rest.get(1..)?.split_first()?;
-        let (part, rest) = rest.split_at_checked(usize::from(len))?;
-        self.rest = rest;
-        Some(part)
+        loop {
+            // A `TypeName` holds whole name tokens (tag, 1-byte length, bytes) and text
+            // blocks (tag, stream-width length, bytes), which are skipped.
+            let (&t, rest) = self.rest.split_first()?;
+            if t == tag::TEXT {
+                let mut tk = Tokenizer::new(rest, self.format);
+                let len = usize::try_from(tk.raw_int().ok()?).ok()?;
+                self.rest = rest.get(tk.offset() + len..)?;
+                continue;
+            }
+            let (&len, rest) = rest.split_first()?;
+            let (part, rest) = rest.split_at_checked(usize::from(len))?;
+            self.rest = rest;
+            return Some(part);
+        }
     }
 }
 
@@ -206,6 +269,7 @@ impl<'a> Record<'a> {
     pub fn type_name(&self) -> TypeName<'a> {
         TypeName {
             bytes: &self.bytes[..self.name_len],
+            format: self.format,
         }
     }
 
@@ -265,64 +329,6 @@ pub enum Item<'a> {
     /// record count has been reached, or a second begin-history marker follows the history
     /// section. It is the last item.
     Stop(usize),
-}
-
-/// The encoded form of a bare name (sub-identifiers then an identifier).
-fn encoded_name<const N: usize>(parts: [&[u8]; N], out: &mut [u8]) -> usize {
-    let mut n = 0;
-    for (i, part) in parts.iter().enumerate() {
-        out[n] = if i + 1 == N {
-            tag::IDENT
-        } else {
-            tag::SUB_IDENT
-        };
-        out[n + 1] = part.len() as u8;
-        out[n + 2..n + 2 + part.len()].copy_from_slice(part);
-        n += 2 + part.len();
-    }
-    n
-}
-
-/// The encoded names of the three markers of one product word, for fast comparison.
-#[derive(Clone, Copy)]
-struct MarkerNames {
-    buf: [u8; 96],
-    end: (usize, usize),
-    begin_history: (usize, usize),
-    end_history: (usize, usize),
-}
-
-impl MarkerNames {
-    fn new(word: &[u8]) -> Self {
-        let mut buf = [0; 96];
-        let a = encoded_name(end_marker_parts(word), &mut buf);
-        let b = a + encoded_name(Marker::BeginHistory.parts(word), &mut buf[a..]);
-        let c = b + encoded_name(Marker::EndHistory.parts(word), &mut buf[b..]);
-        Self {
-            buf,
-            end: (0, a),
-            begin_history: (a, b),
-            end_history: (b, c),
-        }
-    }
-
-    fn get(&self, r: (usize, usize)) -> &[u8] {
-        &self.buf[r.0..r.1]
-    }
-}
-
-impl fmt::Debug for MarkerNames {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("MarkerNames")
-    }
-}
-
-/// The encoded name of a single-part type name.
-fn single_name(name: &[u8]) -> Option<&[u8]> {
-    match name {
-        [tag::IDENT, len, rest @ ..] if usize::from(*len) == rest.len() => Some(rest),
-        _ => None,
-    }
 }
 
 /// Where the reader is in the stream.
@@ -403,7 +409,8 @@ struct Board {
 pub struct Items<'a> {
     r: TypedReader<'a>,
     restore: Restore,
-    markers: MarkerNames,
+    /// The product word of the stream's markers.
+    word: &'static [u8],
     full_version: i64,
     /// The header's record count, or 0.
     limit: usize,
@@ -431,7 +438,7 @@ impl<'a> Items<'a> {
         Self {
             r: TypedReader::new(t),
             restore,
-            markers: MarkerNames::new(header.marker_word()),
+            word: header.marker_word(),
             full_version: header.full_version(),
             limit: usize::try_from(header.record_count).unwrap_or(0),
             phase: Phase::Before,
@@ -479,7 +486,8 @@ impl<'a> Items<'a> {
     fn named(&mut self, name: &[u8]) -> Result<()> {
         let at = self.r.offset();
         let read = self.r.type_name()?;
-        if single_name(read) == Some(name) {
+        let read = self.name(read);
+        if read.is_parts(&[name]) {
             Ok(())
         } else {
             Err(SabError::new(ErrorKind::BadBulletinName, at))
@@ -625,19 +633,28 @@ impl<'a> Items<'a> {
         }
     }
 
+    /// The name whose encoded tokens are `bytes`.
+    fn name(&self, bytes: &'a [u8]) -> TypeName<'a> {
+        TypeName::new(bytes, self.r.tokenizer().format())
+    }
+
     /// The next item inside the history section.
     fn history_item(&mut self, start: usize, name: &'a [u8]) -> Result<Item<'a>> {
-        if name == self.markers.get(self.markers.end_history) {
+        if self
+            .name(name)
+            .is_parts(&Marker::EndHistory.parts(self.word))
+        {
             self.phase = Phase::After;
             return Ok(Item::Marker(Marker::EndHistory, start));
         }
-        let (section, end_len) = match single_name(name) {
-            Some(n) if n == HISTORY_STREAM.as_bytes() => {
-                (Section::HistoryStreams, self.history_stream()?)
-            }
-            Some(n) if n == DELTA_STATE.as_bytes() => (Section::DeltaStates, self.delta_state()?),
+        let typed = self.name(name);
+        let (section, end_len) = if typed.is(HISTORY_STREAM) {
+            (Section::HistoryStreams, self.history_stream()?)
+        } else if typed.is(DELTA_STATE) {
+            (Section::DeltaStates, self.delta_state()?)
+        } else {
             // Any other name is read alone; another name must follow it.
-            _ => return Ok(Item::Skipped(TypeName { bytes: name }, start)),
+            return Ok(Item::Skipped(typed, start));
         };
         Ok(Item::Record(self.record(
             section,
@@ -650,11 +667,14 @@ impl<'a> Items<'a> {
 
     /// The next item from the history section's begin marker on, read without history.
     fn unread_item(&mut self, start: usize, name: &'a [u8]) -> Result<Item<'a>> {
-        if name == self.markers.get(self.markers.end) {
+        if self.name(name).is_parts(&end_marker_parts(self.word)) {
             self.done = true;
             return Ok(Item::End(start));
         }
-        if name == self.markers.get(self.markers.end_history) {
+        if self
+            .name(name)
+            .is_parts(&Marker::EndHistory.parts(self.word))
+        {
             return Ok(Item::Marker(Marker::EndHistory, start));
         }
         // Any other name, a begin marker too, is read past with the rest of its record.
@@ -677,12 +697,15 @@ impl<'a> Items<'a> {
             Phase::Before | Phase::After => {}
         }
         // With a record count the end marker is not looked for: its name is an unknown type.
-        if self.limit == 0 && name == self.markers.get(self.markers.end) {
+        if self.limit == 0 && self.name(name).is_parts(&end_marker_parts(self.word)) {
             // The kernel stops reading here: whatever follows is never read.
             self.done = true;
             return Ok(Item::End(start));
         }
-        if name == self.markers.get(self.markers.begin_history) {
+        if self
+            .name(name)
+            .is_parts(&Marker::BeginHistory.parts(self.word))
+        {
             if self.phase == Phase::After {
                 // A second section is never read: reading stops at its marker.
                 self.done = true;
@@ -698,7 +721,7 @@ impl<'a> Items<'a> {
             self.has_history_section = true;
             return Ok(Item::Marker(Marker::BeginHistory, start));
         }
-        let base = TypeName { bytes: name }.base();
+        let base = self.name(name).base();
         if !is_root_type(base) {
             // A record of an unknown type (a history record or a history section's end
             // marker outside the section too).
@@ -1035,11 +1058,11 @@ impl<'a> SabFile<'a> {
     }
 }
 
-/// Whether a record of type `name` is a history attribute: its name ends with the parts
-/// `history` and `attrib` (any further leading parts name a derived type).
+/// Whether a record of type `name` is a history attribute: its name text ends with the
+/// segments `history` and `attrib` (any further leading segments name a derived type).
 fn is_history_attrib(name: TypeName<'_>) -> bool {
     let (derived, base) = name
-        .parts()
+        .segments()
         .fold((None, None), |(_, last), part| (last, Some(part)));
     base == Some(b"attrib") && derived == Some(b"history")
 }
