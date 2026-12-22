@@ -1,4 +1,4 @@
-//! `model`: `NaVF::VolFieldModel` — the document model of one volumetric model
+//! `model`: `VolFieldModel` — the document model of one volumetric model
 //! (section 10.1).
 //!
 //! The model belongs to one component and holds a **primary graph** and a **cell graph**;
@@ -41,7 +41,7 @@ struct OccurrenceEntry {
     transform: Matrix4,
 }
 
-/// `NaVF::VolFieldModel`: the document model of one volumetric model.
+/// `VolFieldModel`: the document model of one volumetric model.
 #[derive(Clone, Debug)]
 pub struct VolFieldModel {
     model_type: VolFieldModelType,
