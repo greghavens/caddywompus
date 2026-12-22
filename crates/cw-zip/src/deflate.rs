@@ -13,7 +13,8 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 
 use crate::error::{Result, ZipError};
 
-/// Deflate compression level Fusion uses.
+/// Deflate compression level (stock zlib level 6 recompresses the sample deflate members
+/// byte-exactly).
 pub const DEFLATE_LEVEL: u32 = 6;
 /// Base-two logarithm of the deflate window size (raw deflate, no zlib wrapper).
 pub const WINDOW_BITS: u8 = 15;
