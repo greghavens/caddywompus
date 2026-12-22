@@ -177,13 +177,16 @@ pub fn save_version(major: i64, minor: i64) -> Result<i64> {
     }
     let (major, minor) = (requested / 100, requested % 100);
     let limit = minor_limit(major).map_err(|()| unsupported)?;
-    let collapsed = (220..=222).contains(&major) || (major >= 223 && minor <= CURRENT_KERNEL_MINOR);
+    // From 223 on a minor up to the current kernel's is stored as 0 before any check; 220 to
+    // 222 check the minor, then store 0.
+    let current = major >= 223 && minor <= CURRENT_KERNEL_MINOR;
     if let Some((low, high)) = limit
-        && !collapsed
+        && !current
         && (minor < low || minor > high)
     {
         return Err(unsupported);
     }
+    let collapsed = current || (220..=222).contains(&major);
     Ok(major * 100 + if collapsed { 0 } else { minor })
 }
 
