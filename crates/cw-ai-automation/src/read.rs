@@ -6,8 +6,8 @@
 //! one entry per input token). List queries (§3.3) apply pagination, filtering and
 //! sorting (§3.4); the eligible results of §3.5 compress into TokenBuffers.
 //!
-//! The geometry queries run against the measurement seam (§3.2, §3.3 pin): without it
-//! they fail with the seam's absence. The `screenshot` query runs against the
+//! The geometry queries run against the measurement seam (§3.2, §3.3): without an
+//! attached geometry kernel they report that no geometry backend is attached. The `screenshot` query runs against the
 //! graphics-view seam (§3.10). The parameter, feature, timeline and
 //! active-command queries run against the design layer directly.
 
@@ -323,6 +323,24 @@ fn maybe_compress(
     })
 }
 
+/// Attaches the pagination metadata to an inline page; a page that compresses into a
+/// TokenBuffer is replaced by the buffer object alone, without the metadata (§3.5).
+fn paged_compress(
+    query_type: &str,
+    array_key: &str,
+    page: Vec<Value>,
+    pagination: Option<Value>,
+    buffers: &mut TokenBufferStore,
+) -> Value {
+    let mut value = maybe_compress(query_type, array_key, page, buffers);
+    if let (Some(pagination), Some(object)) = (pagination, value.as_object_mut())
+        && object.contains_key(array_key)
+    {
+        object.insert("pagination".to_owned(), pagination);
+    }
+    value
+}
+
 /// Whether the query's result is TokenBuffer-eligible (§3.5). The six eligible queries
 /// are the only callers of `maybe_compress`.
 #[must_use]
@@ -368,11 +386,11 @@ pub fn run(
         "selectionSets" => selection_sets(),
         "selectionSet" => selection_set(args),
         "userParameters" => user_parameters(design, args),
-        "circularPattern" => pattern_query(design, args, "circular"),
+        "circularPattern" => pattern_query(design, args, "circular", tokens),
         "feature" => feature_query(design, args, tokens),
         "licensing" => error("licensing is a cloud feature and is excluded (§1.5)"),
         "modelParameters" => model_parameters(design, args),
-        "rectangularPattern" => pattern_query(design, args, "rectangular"),
+        "rectangularPattern" => pattern_query(design, args, "rectangular", tokens),
         "revolve" => {
             error("revolve feature details are unavailable: the design layer has no revolve state")
         }
@@ -493,22 +511,7 @@ fn edges(
                 Ok(pair) => pair,
                 Err(message) => return error(message),
             };
-            let compressed = maybe_compress("edges", "edges", page, buffers);
-            match pagination {
-                Some(pagination) => {
-                    let mut object = match compressed {
-                        Value::Object(map) => map,
-                        other => {
-                            let mut map = Map::new();
-                            map.insert("edges".to_owned(), other);
-                            map
-                        }
-                    };
-                    object.insert("pagination".to_owned(), pagination);
-                    Value::Object(object)
-                }
-                None => compressed,
-            }
+            paged_compress("edges", "edges", page, pagination, buffers)
         }
         TokenInput::Single(_) | TokenInput::Batch(_) => {
             // A body token yields its edges; a face token its bounding edges. Filtering,
@@ -558,67 +561,93 @@ fn similar(
     let Some(seam) = geometry else {
         return error("no geometry backend is attached");
     };
-    let item = match token_input(args, "entityToken") {
-        TokenInput::None => return error("missing required parameter entityToken"),
-        TokenInput::Single(item) => item,
-        TokenInput::Batch(items) => match items.into_iter().next() {
-            Some(item) => item,
-            None => return error("missing required parameter entityToken"),
-        },
-    };
     let tolerance = arg_f64(args, "tolerance").unwrap_or_else(crate::geometry::default_tolerance);
-    let api_token = match resolve_item(tokens, &item) {
-        Ok(token) => token,
-        Err(message) => return error(message),
-    };
-    // The reference kind decides the measure and the candidate scope (U-19 pin:
-    // candidates are the whole model of that kind).
-    let (measure_key, candidates): (&str, Vec<(String, f64)>) =
-        if seam.edge_length(&api_token).is_some() {
-            (
-                "length",
-                seam.list_edges()
-                    .into_iter()
-                    .map(|e| (e.token, e.length_cm))
-                    .collect(),
-            )
-        } else if seam.face_area(&api_token).is_some() {
-            (
-                "area",
-                seam.list_faces()
-                    .into_iter()
-                    .map(|f| (f.token, f.area_cm2))
-                    .collect(),
-            )
-        } else if seam.body_volume(&api_token).is_some() {
-            (
-                "volume",
-                seam.list_bodies()
-                    .into_iter()
-                    .map(|b| (b.token, b.volume_cm3))
-                    .collect(),
-            )
-        } else {
-            return error("the reference entity is not an edge, a face or a body");
-        };
-    let reference = candidates
-        .iter()
-        .find(|(t, _)| t == &api_token)
-        .map(|(_, v)| *v)
-        .unwrap_or(0.0);
-    let found: Vec<Value> = candidates
-        .iter()
-        .filter(|(t, _)| *t != api_token)
-        .filter(|(_, v)| crate::geometry::are_measurements_similar(reference, *v, tolerance))
-        .map(|(t, v)| {
-            let mut object = Map::new();
-            object.insert("entityToken".to_owned(), json!(tokens.encode(t)));
-            object.insert(measure_key.to_owned(), json!(v));
-            Value::Object(object)
-        })
-        .collect();
-    // The reference entity itself is excluded (§3.2).
-    maybe_compress("similar", "similar", found, buffers)
+    match token_input(args, "entityToken") {
+        TokenInput::None => error("missing required parameter entityToken"),
+        TokenInput::Single(item) => match similar_to(seam, tokens, &item, tolerance) {
+            Ok(found) => {
+                // Only the `similar` array is TokenBuffer-eligible; an inline result
+                // also echoes the reference handle.
+                let mut value = maybe_compress("similar", "similar", found, buffers);
+                if value.get("similar").is_some() {
+                    value["entityToken"] = item.echo();
+                }
+                value
+            }
+            Err(message) => error(message),
+        },
+        TokenInput::Batch(items) => {
+            let results: Vec<Value> = items
+                .iter()
+                .map(|item| match similar_to(seam, tokens, item, tolerance) {
+                    Ok(found) => json!({"entityToken": item.echo(), "similar": found}),
+                    Err(message) => json!({"entityToken": item.echo(), "error": message}),
+                })
+                .collect();
+            json!({"results": results})
+        }
+    }
+}
+
+/// The entities like the reference (§3.2), the reference itself excluded, candidates
+/// in body order. An edge matches on the same curve type and a similar length; a face
+/// on the same surface type and a similar area; a body on a similar volume and a
+/// similar surface area.
+fn similar_to(
+    seam: &dyn GeometrySeam,
+    tokens: &mut TokenCache,
+    item: &TokenItem,
+    tolerance: f64,
+) -> Result<Vec<Value>, String> {
+    let api_token = resolve_item(tokens, item).map_err(str::to_owned)?;
+    let like = |a: f64, b: f64| crate::geometry::are_measurements_similar(a, b, tolerance);
+    let mut found: Vec<Value> = Vec::new();
+    if let Some(length) = seam.edge_length(&api_token) {
+        let kind = seam.edge_curve_type(&api_token);
+        for edge in seam.list_edges() {
+            if edge.token != api_token
+                && kind.is_some()
+                && seam.edge_curve_type(&edge.token) == kind
+                && like(length, edge.length_cm)
+            {
+                found.push(json!({
+                    "entityToken": tokens.encode(&edge.token),
+                    "length": edge.length_cm,
+                }));
+            }
+        }
+    } else if let Some(area) = seam.face_area(&api_token) {
+        let kind = seam.face_surface_type(&api_token);
+        for face in seam.list_faces() {
+            if face.token != api_token
+                && kind.is_some()
+                && seam.face_surface_type(&face.token) == kind
+                && like(area, face.area_cm2)
+            {
+                found.push(json!({
+                    "entityToken": tokens.encode(&face.token),
+                    "area": face.area_cm2,
+                }));
+            }
+        }
+    } else if let Some(volume) = seam.body_volume(&api_token) {
+        let area = seam.body_surface_area(&api_token).unwrap_or(0.0);
+        for body in seam.list_bodies() {
+            if body.token != api_token
+                && like(volume, body.volume_cm3)
+                && like(area, seam.body_surface_area(&body.token).unwrap_or(0.0))
+            {
+                found.push(json!({
+                    "name": body.name,
+                    "entityToken": tokens.encode(&body.token),
+                    "volume": body.volume_cm3,
+                }));
+            }
+        }
+    } else {
+        return Err("the reference entity is not an edge, a face or a body".to_owned());
+    }
+    Ok(found)
 }
 
 // =================================================================== §3.3 lists
@@ -646,24 +675,7 @@ fn faces(
         Ok(pair) => pair,
         Err(message) => return error(message),
     };
-    // The page compresses into a TokenBuffer when it is larger than the inline limit
-    // (§3.5); the pagination metadata and the buffer interact (U-26 fixture).
-    let compressed = maybe_compress("faces", "faces", page, buffers);
-    match pagination {
-        Some(pagination) => {
-            let mut object = match compressed {
-                Value::Object(map) => map,
-                other => {
-                    let mut map = Map::new();
-                    map.insert("faces".to_owned(), other);
-                    map
-                }
-            };
-            object.insert("pagination".to_owned(), pagination);
-            Value::Object(object)
-        }
-        None => compressed,
-    }
+    paged_compress("faces", "faces", page, pagination, buffers)
 }
 
 fn bodies(
@@ -695,22 +707,7 @@ fn bodies(
         Ok(pair) => pair,
         Err(message) => return error(message),
     };
-    let compressed = maybe_compress("bodies", "bodies", page, buffers);
-    match pagination {
-        Some(pagination) => {
-            let mut object = match compressed {
-                Value::Object(map) => map,
-                other => {
-                    let mut map = Map::new();
-                    map.insert("bodies".to_owned(), other);
-                    map
-                }
-            };
-            object.insert("pagination".to_owned(), pagination);
-            Value::Object(object)
-        }
-        None => compressed,
-    }
+    paged_compress("bodies", "bodies", page, pagination, buffers)
 }
 
 fn selection(buffers: &mut TokenBufferStore) -> Value {
@@ -774,8 +771,7 @@ fn range(args: &Value, min_key: &str, max_key: &str) -> Option<(f64, f64)> {
 // =================================================================== §3.3 selection sets
 
 fn selection_sets() -> Value {
-    // The design layer has no named-selection-set API (pin, U-21): discovery returns
-    // the empty list.
+    // The design holds no named selection sets: discovery returns the empty list.
     json!({"selectionSets": []})
 }
 
@@ -783,8 +779,8 @@ fn selection_set(args: &Value) -> Value {
     let Some(name) = arg_str(args, "setName") else {
         return error("missing required parameter setName");
     };
-    // No selection-set API exists, so every name is unknown; the result for an unknown
-    // setName is not documented (§3.3, fixture).
+    // The design holds no named selection sets, so every name is unknown: an error
+    // naming the set.
     error(format!("unknown selection set {name}"))
 }
 
@@ -1142,95 +1138,144 @@ fn feature_page(mut features: Vec<Value>, args: &Value) -> Value {
     }
 }
 
-fn pattern_query(design: &Design, args: &Value, kind: &str) -> Value {
+fn pattern_query(design: &Design, args: &Value, kind: &str, tokens: &mut TokenCache) -> Value {
     let Some(feature_name) = arg_str(args, "featureName") else {
         return error("missing required parameter featureName");
     };
-    let key = design
-        .entries()
-        .into_iter()
-        .find(|k| {
-            design
-                .entry_name(*k)
-                .map(|n| n == feature_name)
-                .unwrap_or(false)
-        })
-        .and_then(|k| {
-            design
-                .entry_kind(k)
-                .is_some_and(|kind| matches!(kind, EntryKind::Feature(_)))
-                .then_some(k)
-        });
-    let Some(key) = key else {
-        return error(format!("unknown feature {feature_name}"));
-    };
-    let Some(feature_id) = design.feature_id(key) else {
-        return error(format!("unknown feature {feature_name}"));
-    };
     let component = design.root_component();
-    let health = component
-        .feature(feature_id)
-        .map(|f| health_state_string(f.health_state()))
-        .unwrap_or("Unknown");
-    let index = timeline_index_of(design, key);
-    let suppressed = design.is_suppressed(key).unwrap_or(false);
-    let mut object = Map::new();
-    if kind == "circular" {
-        let Some(state) = component.circular_pattern_state(feature_id) else {
-            return error(format!("feature {feature_name} is not a circular pattern"));
+    // The pattern is looked up by name in the root component's collection of its kind.
+    let (feature_id, mut object) = if kind == "circular" {
+        let Some(pattern) =
+            cw_features::CircularPatternFeatures::new(component).item_by_name(feature_name)
+        else {
+            return error(format!("circular pattern {feature_name} not found"));
         };
-        object.insert("quantity".to_owned(), json!(state.quantity()));
-        object.insert("totalAngle".to_owned(), json!(state.total_angle()));
-        object.insert("isSymmetric".to_owned(), json!(state.is_symmetric()));
-        // computeType/patternEntityType renderings are not documented (pin).
-        object.insert(
-            "computeType".to_owned(),
-            json!(state.pattern_compute_option().api_value()),
-        );
+        let mut object = Map::new();
         object.insert(
             "patternEntityType".to_owned(),
-            json!(state.pattern_compute_option().api_value()),
+            json!(pattern_entity_type_name(pattern.pattern_entity_type())),
+        );
+        if let Some(param) = pattern.quantity_param() {
+            object.insert("quantity".to_owned(), json!(param.expression()));
+        }
+        if let Some(param) = pattern.total_angle_param() {
+            object.insert("totalAngle".to_owned(), json!(param.expression()));
+        }
+        object.insert(
+            "isSymmetric".to_owned(),
+            json!(pattern.is_symmetric().unwrap_or(false)),
+        );
+        object.insert(
+            "computeType".to_owned(),
+            json!(compute_type_name(pattern.pattern_compute_option())),
         );
         object.insert(
             "suppressedElementIds".to_owned(),
-            json!(state.suppressed_element_ids()),
+            json!(pattern.suppressed_element_ids().unwrap_or_default()),
         );
+        (pattern.id(), object)
     } else {
-        let Some(state) = component.rectangular_pattern_state(feature_id) else {
-            return error(format!(
-                "feature {feature_name} is not a rectangular pattern"
-            ));
+        let Some(pattern) =
+            cw_features::RectangularPatternFeatures::new(component).item_by_name(feature_name)
+        else {
+            return error(format!("rectangular pattern {feature_name} not found"));
         };
-        object.insert("quantityOne".to_owned(), json!(state.quantity_one()));
-        object.insert("quantityTwo".to_owned(), json!(state.quantity_two()));
-        object.insert("distanceOne".to_owned(), json!(state.distance_one()));
-        object.insert("distanceTwo".to_owned(), json!(state.distance_two()));
+        let mut object = Map::new();
+        object.insert(
+            "patternEntityType".to_owned(),
+            json!(pattern_entity_type_name(pattern.pattern_entity_type())),
+        );
+        for (key, param) in [
+            ("quantityOne", pattern.quantity_one_param()),
+            ("quantityTwo", pattern.quantity_two_param()),
+            ("distanceOne", pattern.distance_one_param()),
+            ("distanceTwo", pattern.distance_two_param()),
+        ] {
+            if let Some(param) = param {
+                object.insert(key.to_owned(), json!(param.expression()));
+            }
+        }
+        object.insert(
+            "distanceType".to_owned(),
+            json!(match pattern.pattern_distance_type() {
+                Some(cw_features::PatternDistanceType::ExtentPatternDistanceType) => "Extent",
+                _ => "Spacing",
+            }),
+        );
         object.insert(
             "isSymmetricInDirectionOne".to_owned(),
-            json!(state.is_symmetric_in_direction_one()),
+            json!(pattern.is_symmetric_in_direction_one().unwrap_or(false)),
         );
         object.insert(
             "isSymmetricInDirectionTwo".to_owned(),
-            json!(state.is_symmetric_in_direction_two()),
+            json!(pattern.is_symmetric_in_direction_two().unwrap_or(false)),
         );
         object.insert(
             "computeType".to_owned(),
-            json!(state.pattern_compute_option().api_value()),
-        );
-        object.insert(
-            "patternEntityType".to_owned(),
-            json!(state.pattern_compute_option().api_value()),
+            json!(compute_type_name(pattern.pattern_compute_option())),
         );
         object.insert(
             "suppressedElementIds".to_owned(),
-            json!(state.suppressed_element_ids()),
+            json!(pattern.suppressed_element_ids().unwrap_or_default()),
+        );
+        (pattern.id(), object)
+    };
+    let feature = component.feature(feature_id);
+    if let Some(feature) = feature {
+        object.insert(
+            "entityToken".to_owned(),
+            json!(tokens.encode(feature.entity_token())),
         );
     }
-    object.insert("healthState".to_owned(), json!(health));
-    object.insert("timelineIndex".to_owned(), json!(index));
-    object.insert("isSuppressed".to_owned(), json!(suppressed));
-    // bodies: no body list API (pin).
+    // Healthy only for the healthy state; every other state reports Error.
+    let healthy = feature.is_some_and(|f| {
+        f.health_state() == cw_features::FeatureHealthState::HealthyFeatureHealthState
+    });
+    object.insert(
+        "healthState".to_owned(),
+        json!(if healthy { "Healthy" } else { "Error" }),
+    );
+    // The names of the feature's bodies; the design layer reports no body names.
+    object.insert("bodies".to_owned(), json!([]));
+    // The timeline fields appear only when the feature has a timeline object.
+    if let Some(key) = design
+        .entries()
+        .into_iter()
+        .find(|k| design.feature_id(*k) == Some(feature_id))
+    {
+        object.insert(
+            "timelineIndex".to_owned(),
+            json!(timeline_index_of(design, key)),
+        );
+        object.insert(
+            "isSuppressed".to_owned(),
+            json!(design.is_suppressed(key).unwrap_or(false)),
+        );
+    }
     Value::Object(object)
+}
+
+/// The `patternEntityType` rendering of the pattern queries.
+fn pattern_entity_type_name(kind: Option<cw_features::PatternEntityTypes>) -> &'static str {
+    use cw_features::PatternEntityTypes as P;
+    match kind {
+        Some(P::FacesPatternType) => "Faces",
+        Some(P::FeaturesPatternType) => "Features",
+        Some(P::BodiesPatternType) => "Bodies",
+        Some(P::OccurrencesPatternType) => "Occurrences",
+        Some(P::ConstructionGeometryPatternType) => "ConstructionGeometry",
+        None => "Unknown",
+    }
+}
+
+/// The `computeType` rendering of the pattern queries.
+fn compute_type_name(option: Option<cw_features::PatternComputeOptions>) -> &'static str {
+    use cw_features::PatternComputeOptions as C;
+    match option {
+        Some(C::OptimizedPatternCompute) => "Optimized",
+        Some(C::IdenticalPatternCompute) => "Identical",
+        _ => "Adjust",
+    }
 }
 
 // =================================================================== §3.3 sketches
@@ -1467,6 +1512,12 @@ mod tests {
                 .iter()
                 .find(|e| e.token == token)
                 .map(|e| e.length_cm)
+        }
+        fn edge_curve_type(&self, token: &str) -> Option<i32> {
+            self.edge_length(token).map(|_| 0)
+        }
+        fn face_surface_type(&self, token: &str) -> Option<i32> {
+            self.face_area(token).map(|_| 0)
         }
         fn centroid(&self, _token: &str) -> Option<[f64; 3]> {
             Some([1.0, 2.0, 3.0])
