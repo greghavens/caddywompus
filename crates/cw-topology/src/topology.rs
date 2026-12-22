@@ -437,16 +437,16 @@ impl Topology {
 
     /// True when the body is a closed solid: it has at least one lump, every
     /// lump has at least one shell and every shell is closed. Fails with
-    /// `BodyHasNoGeometry` when the body has no lumps (the kernel's solid
+    /// `MissingOrEmptyBody` when the body has no lumps (the kernel's solid
     /// check fails on an empty body).
     pub fn is_solid(&self, body: BodyId) -> Result<bool, TopologyError> {
         let Some(part) = self.body(body) else {
-            return Err(TopologyError::BodyHasNoGeometry {
+            return Err(TopologyError::MissingOrEmptyBody {
                 index: body.index(),
             });
         };
         if part.lumps.is_empty() {
-            return Err(TopologyError::BodyHasNoGeometry {
+            return Err(TopologyError::MissingOrEmptyBody {
                 index: body.index(),
             });
         }
