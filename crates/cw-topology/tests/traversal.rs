@@ -63,12 +63,14 @@ fn edge_used_more_than_twice_contributes_every_face_use() {
     );
     let topo = Topology::from_parts(parts);
     let (f0, f1, f2) = (FaceId::new(0), FaceId::new(1), FaceId::new(2));
-    // The first face misses neither of the other two uses.
-    assert_eq!(traversal::adjacent_faces(&topo, f0), vec![f1, f2]);
+    // The first face misses neither of the other two uses. The faces come
+    // in ring order: the coplanar uses tie in angle and the forward ones
+    // (faces 0 and 2) come before the opposed one (face 1).
+    assert_eq!(traversal::adjacent_faces(&topo, f0), vec![f2, f1]);
     assert_eq!(traversal::adjacent_faces(&topo, f1), vec![f0, f2]);
     assert_eq!(traversal::adjacent_faces(&topo, f2), vec![f0, f1]);
     // Every seed floods the same connected set, whatever the order.
-    assert_eq!(traversal::connected_faces(&topo, f0), vec![f0, f1, f2]);
+    assert_eq!(traversal::connected_faces(&topo, f0), vec![f0, f2, f1]);
     assert_eq!(traversal::connected_faces(&topo, f2), vec![f2, f0, f1]);
     assert_eq!(traversal::connected_faces(&topo, f1), vec![f1, f0, f2]);
     // All three faces lie in one plane: the two forward uses turn into
