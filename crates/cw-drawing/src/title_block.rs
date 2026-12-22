@@ -88,19 +88,18 @@ fn listed_default() -> bool {
     true
 }
 
-/// The attribute tags a non-default title block accepts on ASME drawings. ISO drawings take
-/// `CREATED_BY` and `CREATED_DATE` in place of `DRAWN_BY` and `DRAWN_DATE`
-/// ([`dynamic_tags`]).
+/// The attribute tags a non-default title block accepts on ASME drawings, in table order.
+/// ISO drawings take `CREATED_BY` and `CREATED_DATE` in place of `DRAWN_BY` and
+/// `DRAWN_DATE` ([`dynamic_tags`]).
 pub const DYNAMIC_TAGS: [&str; 22] = [
     "SCALE",
     "PROJECT",
-    "PROJECT_FOLDER",
     "SIZE",
-    "SHEET",
-    "TITLE_1",
     "DRAWN_BY",
     "DRAWN_DATE",
     "MODIFIED_DATE",
+    "TITLE_1",
+    "SHEET",
     "MNG_LIFECYCLE",
     "MNG_DWG_NO",
     "MNG_REVISION",
@@ -114,7 +113,48 @@ pub const DYNAMIC_TAGS: [&str; 22] = [
     "MODEL_MASS",
     "MODEL_MATERIAL",
     "MODEL_DESCRIPTION",
+    "PROJECT_FOLDER",
 ];
+
+/// Block names whose attributes cannot be changed (compared without letter case): the
+/// default title blocks, the standard sheet frames, the balloons and the detail callout.
+pub const RESERVED_BLOCK_NAMES: [&str; 27] = [
+    "ANSI_TITLEBLOCK",
+    "ISO_TITLEBLOCK",
+    "_DETAILCALLOUT",
+    "ANSI_A(H)_SHEET",
+    "ANSI_A(V)_SHEET",
+    "ANSI_B_SHEET",
+    "ANSI_C_SHEET",
+    "ANSI_D_SHEET",
+    "ANSI_E_SHEET",
+    "ISO_A0_SHEET",
+    "ISO_A1_SHEET",
+    "ISO_A2_SHEET",
+    "ISO_A3_SHEET",
+    "ISO_A4(L)_SHEET",
+    "ISO_A4(P)_SHEET",
+    "ANSI_BALLOON_CIRCULAR_12",
+    "ANSI_BALLOON_CIRCULAR_24",
+    "ANSI_BALLOON_REFLINE_12",
+    "ANSI_BALLOON_REFLINE_24",
+    "ISO_BALLOON_CIRCULAR_10",
+    "ISO_BALLOON_CIRCULAR_35",
+    "ISO_BALLOON_CIRCULAR_50",
+    "ISO_BALLOON_CIRCULAR_70",
+    "ISO_BALLOON_REFLINE_10",
+    "ISO_BALLOON_REFLINE_35",
+    "ISO_BALLOON_REFLINE_50",
+    "ISO_BALLOON_REFLINE_70",
+];
+
+/// Whether a block name is reserved.
+#[must_use]
+pub fn is_reserved_block_name(name: &str) -> bool {
+    RESERVED_BLOCK_NAMES
+        .iter()
+        .any(|r| names_equal_ignoring_case(r, name))
+}
 
 /// The attribute tags a non-default title block accepts on a drawing of a standard.
 #[must_use]
@@ -707,6 +747,9 @@ impl Drawing {
         {
             return Err(DrawingError::bad_call("an attribute has no name"));
         }
+        if is_reserved_block_name(name) {
+            return Ok(false);
+        }
         let Some(index) = self
             .title_blocks
             .iter()
@@ -1049,6 +1092,10 @@ mod tests {
         let after = d.title_block_attributes("Company").unwrap();
         assert_eq!(after.len(), 19);
         assert_eq!(after[16].attribute_name(), "SCALE");
+        assert!(!d.set_title_block_attributes("iso_a3_sheet", &after[..1]).unwrap());
+        assert!(is_reserved_block_name("ansi_balloon_refline_24"));
+        assert_eq!(dynamic_tags(DrawingStandardTypes::Iso)[3], "CREATED_BY");
+        assert_eq!(dynamic_tags(DrawingStandardTypes::Asme)[21], "PROJECT_FOLDER");
         // A missing block gives false.
         assert!(!d.set_title_block_attributes("Nowhere", &after[..1]).unwrap());
         assert!(d.set_title_block_attributes("Company", &[]).is_err());
