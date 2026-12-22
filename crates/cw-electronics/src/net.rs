@@ -3760,8 +3760,6 @@ mod tests {
     #[test]
     fn bus_member_names_never_join_other_names() {
         let (mut sch, s) = sch1();
-        sch.insert_bus(s, "D[0..3]", &[(p(0, 50 * IN), p(10 * IN, 50 * IN))])
-            .unwrap();
         path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "D1", FAIL).unwrap();
         path(
             &mut sch,
@@ -3771,19 +3769,42 @@ mod tests {
             FAIL,
         )
         .unwrap();
-        assert!(path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "Y", MERGE).is_err());
+        // A bus elsewhere does not lift D1: the given name just renames under Merge.
+        sch.insert_bus(s, "D[0..3]", &[(p(0, 50 * IN), p(10 * IN, 50 * IN))])
+            .unwrap();
+        let mut free = sch.clone();
+        assert!(path(&mut free, s, &[p(0, 0), p(0, 10 * IN)], "Y", MERGE).is_ok());
+        // A bus through D1's wire end makes D1 a bus member name: no join, any policy.
+        sch.insert_bus(s, "D[0..3]", &[(p(10 * IN, -5 * IN), p(10 * IN, 5 * IN))])
+            .unwrap();
+        let before = sch.clone();
+        let e = path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "Y", MERGE).unwrap_err();
+        assert_eq!(e.kind(), Some("net.bus_join"));
+        assert_eq!(e.code(), 3);
+        let e = path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "", MERGE).unwrap_err();
+        assert_eq!(e.kind(), Some("net.bus_join"), "against a named net too");
+        assert_eq!(sch, before);
     }
 
     #[test]
     fn class_conflicts_under_fail_policy() {
         let (mut sch, s) = sch1();
         let c = sch.classes_mut().add("power", 0, 0, 0).unwrap();
+        // Two generated nets: no name conflict and no class conflict, even under Fail;
+        // the class travels with the surviving name.
         let a = path(&mut sch, s, &[p(0, 0), p(10 * IN, 0)], "", FAIL).unwrap();
         sch.set_net_class(a.net, c).unwrap();
         path(&mut sch, s, &[p(0, 10 * IN), p(10 * IN, 10 * IN)], "", FAIL).unwrap();
-        assert!(path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "", FAIL).is_err());
-        let m = path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "", MERGE).unwrap();
+        let m = path(&mut sch, s, &[p(0, 0), p(0, 10 * IN)], "", FAIL).unwrap();
+        assert_eq!(sch.net(m.net).unwrap().name(), "N$1");
         assert_eq!(sch.net(m.net).unwrap().net_class(), c);
+        assert_eq!(m.merged_net_names, ["N$2"]);
+        // Two named nets of different classes: the name conflict is recorded first.
+        let x = path(&mut sch, s, &[p(0, 30 * IN), p(10 * IN, 30 * IN)], "X", FAIL).unwrap();
+        sch.set_net_class(x.net, c).unwrap();
+        path(&mut sch, s, &[p(0, 40 * IN), p(10 * IN, 40 * IN)], "Y", FAIL).unwrap();
+        let e = path(&mut sch, s, &[p(0, 30 * IN), p(0, 40 * IN)], "", FAIL).unwrap_err();
+        assert_eq!(e.kind(), Some("net.merge_name_conflict"));
         assert!(sch.set_net_class(m.net, 9).is_err());
     }
 
