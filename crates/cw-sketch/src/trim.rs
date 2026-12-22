@@ -490,7 +490,7 @@ fn refine(a: &Shape, b: &Shape, mut t: f64, mut u: f64) -> Option<(f64, f64)> {
 }
 
 /// The parameters on `target` where `cutter` crosses it.
-fn crossings(target: &Shape, cutter: &Shape) -> Vec<f64> {
+pub(crate) fn crossings(target: &Shape, cutter: &Shape) -> Vec<f64> {
     match (target, cutter) {
         (Shape::Line(l1), Shape::Line(l2)) => line_line_param(l1, l2).into_iter().collect(),
         (Shape::Line(l), c) if c.circle().is_some() => {
@@ -537,7 +537,7 @@ fn crossings(target: &Shape, cutter: &Shape) -> Vec<f64> {
 
 /// The geometry of the target between `t0` and `t1`; on a closed curve `t1` may pass the
 /// end of the domain, and the piece then runs through the seam.
-fn piece(
+pub(crate) fn piece(
     original: &CurveGeometry,
     shape: &Shape,
     t0: f64,
@@ -807,7 +807,7 @@ impl Sketch {
     /// The point references of a piece of `original` with `geometry`: a boundary point at a
     /// cut end, the original's point at an unchanged defining point (its centre only when
     /// `keep_centre`), a new point otherwise.
-    fn piece_refs(
+    pub(crate) fn piece_refs(
         &mut self,
         original: &SketchCurve,
         geometry: &CurveGeometry,
