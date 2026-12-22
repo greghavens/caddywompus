@@ -51,8 +51,8 @@ fn precedence_and_associativity() {
     assert_eq!(ev_any("2*3^2"), 18.0);
     assert_eq!(ev_any("2^-1"), 0.5);
     assert_eq!(ev_any("--2"), 2.0);
-    // A leading unary plus is a syntax error (the atom dispatch's missing unary-plus case is
-    // recorded in the private registry).
+    // A leading unary plus is a syntax error (the missing dispatch case is recorded in the
+    // private registry).
     assert!(parse("+2").is_err());
     assert_eq!(ev_any("3 - -2"), 5.0);
     // Comparisons bind looser than arithmetic, `and` tighter than `or`.

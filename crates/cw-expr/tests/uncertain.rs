@@ -50,12 +50,11 @@ fn percent_sign_versus_modulo() {
     // "50%" with units "%" is 50 percent; "7 % 3" is 1; "50% + 1" is 51 percent.
     // Native: `%` is unconditionally the modulo operator — `50%` tokenizes as the number,
     // the modulo token and the end token (the token spellings are recorded in the private
-    // registry): the multiply level returns the left value when the right-operand parse
-    // fails and the post-parse check reports the failed-parse classification (the parse
-    // classification and the flag are recorded in the private registry); `50% + 1`
-    // leaves the check silent but the driver still discards the node (no value, no error);
-    // `7 % 3` matches cw. The cw percent-unit reading diverges in the three `%`-unit
-    // assertions (item 4).
+    // registry): the failed right-operand parse resolves `50%` to no value (the multiply
+    // level's left-value return and the post-parse check's failed-parse classification are
+    // recorded in the private registry); `50% + 1` is likewise no value with no error (the
+    // post-parse check stays silent there); `7 % 3` matches cw. The cw percent-unit reading
+    // diverges in the three `%`-unit assertions (item 4).
     close(ev("50%", "%").unwrap(), 0.5);
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
     close(ev("50% + 1", "%").unwrap(), 0.51);
@@ -181,17 +180,17 @@ fn rounding_rules() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path unit-evaluates both operands and requires them dimensionally equivalent, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the unit-evaluation order is recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands (settled divergence): the native modulo path requires dimensionally equivalent operands, with no adoption of a dimensionless operand's sibling unit (unlike the additive path; the operand unit-evaluation and its order are recorded in the private registry), so 7 in % 2 fails unit evaluation and Fusion gives no value, where cw's unify adopts in onto the bare 2 (2 in = 5.08 cm) and returns fmod(17.78, 5.08) = 2.54 = 1 in; the value half matches: -7 % 3 = -1 in both (fmod on the raw internal values, sign of the dividend, empty result unit)"]
 fn modulo_rules() {
     // "-7 % 3" is -1 (sign of the dividend); "7 in % 2" is 1 in, computed in cm.
-    // Native modulo unit-evaluates both operands with no unit adoption, so the 7 in % 2 half
+    // Native modulo requires dimensionally equivalent operands with no unit adoption, so the 7 in % 2 half
     // fails there (no value) while cw returns 1 in (item 17); the dividend-sign half matches.
     assert_eq!(ev("-7 % 3", "").unwrap(), -1.0);
     close(ev("7 in % 2", "in").unwrap(), 2.54);
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's raw evaluated values (the instruction-level comparison is recorded in the private registry) and builds the result as a bare success result with an empty unit, so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native max/min fold compares the first two children's values (the raw-value comparison and the result construction are recorded in the private registry), so a multi-argument max/min is dimensionless and only a single argument copies through with its unit; cw returns the first dimensioned argument's unit, so max(1; 2 in; 3 mm) carries in in cw and no unit in Fusion"]
 fn max_min_arity_and_unit() {
     // "max(4)" is 4; the result unit is the first dimensioned argument's.
     assert_eq!(ev("max(4)", "").unwrap(), 4.0);
@@ -261,7 +260,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence and ends in a per-node reconstruction walk (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the walk's exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization runs its full sequence — a per-node reconstruction walk followed by a caller-string conversion (the full execution sequence — the validation stages, the parse-context build, the walk's precision configuration, the caller-string conversion and the unparseable-units-string, failed-parse and failed-evaluation diagnostics — is recorded in the private registry); the exact output strings for the pin's standardizer assertions are not decoded from the tree and stay differential targets (the equation-constructor assertion is separate)"]
 fn standardized_layout() {
     // The standardization entry's outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();
@@ -292,7 +291,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and routes the value through the units-manager standardizer — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text is applied as an expression edit (the reparse, the unparseable-result diagnostic and the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only and numeric-type-only — both gate diagnostics are recorded in the private registry) and standardizes the value — a bare number formats at the standard fixed precision, a unit-bearing value converts into the parameter's unit — then the text replaces the parameter's expression (the standardizer route, the reparse, the unparseable-result diagnostic and the full validation order and write path are recorded in the private registry); the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded and stay differential targets"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());
