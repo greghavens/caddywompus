@@ -11,8 +11,8 @@
 //!   the model's **unit**, and turns the unit into a scale to cm (settled
 //!   table below);
 //! - a mesh object with **no triangles adds nothing**;
-//! - a components object is expanded through a recursive helper that carries
-//!   the accumulated transform; at each mesh leaf the same unit scale is
+//! - a components object is expanded recursively, carrying the accumulated
+//!   transform; at each mesh leaf the same unit scale is
 //!   applied;
 //! - the `units` argument of `MeshBodies.add` is **not used** on this path;
 //! - a reference to a missing object (build item or component) fails the
@@ -56,7 +56,7 @@ use crate::body::MeshBody;
 use crate::mesh_data::{PolygonFace, PolygonMesh};
 
 /// The settled unit table (§7.1 step 8): millimetres per file unit
-/// (bit-identical to Fusion's table).
+/// (the same values as Fusion, at 32-bit float precision).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
 /// is Fusion's value — so micrometre files come in 100 times too large.
@@ -108,7 +108,7 @@ struct BuildItem {
 ///
 /// # Errors
 /// Code 2 for any failure: an unreadable zip, a missing or malformed model
-/// part, or invalid XML (the settled error texts are UNCERTAIN-01).
+/// part, or invalid XML (the settled error texts are UNCERTAIN.md item 1).
 pub fn read(bytes: &[u8]) -> Result<Vec<MeshBody>, MeshError> {
     // The file is read with a model and reader; a read failure fails the
     // import.
