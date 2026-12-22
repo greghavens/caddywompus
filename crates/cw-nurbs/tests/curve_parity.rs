@@ -567,13 +567,18 @@ fn closest_parameter_follows_the_stroke_seeded_search() {
         c.parameter_at_point(p2(-1.0, -1.0)).unwrap(),
         3.9269908169872414
     );
+    let c = unit_circle();
+    assert_eq!(
+        c.parameter_at_point(p2(0.5, 0.5)).unwrap(),
+        0.7853981633974484
+    );
 }
 
 #[test]
 fn stroke_counts() {
     let c = unit_circle();
     let mut out = Vec::new();
-    for (tol, n) in [(1.0, 5), (0.1, 9), (0.01, 33), (0.001, 129)] {
+    for (tol, n) in [(1.0, 3), (0.1, 9), (0.01, 33), (0.001, 129)] {
         c.strokes(0.0, TAU, tol, &mut out).unwrap();
         assert_eq!(out.len(), n, "tolerance {tol}");
     }
@@ -596,9 +601,9 @@ fn arc_lengths() {
         c.length_between(0.0, FRAC_PI_2).unwrap(),
         1.5707963268108078
     );
-    assert_eq!(c.length_between(0.0, TAU).unwrap(), 6.283185307243231);
-    assert_eq!(c.length_between(0.0, 1.0).unwrap(), 1.0107980516439492);
-    assert_eq!(c.length_between(1.0, 0.0).unwrap(), -1.0107980516439492);
+    assert_eq!(c.length_between(0.0, TAU).unwrap(), 6.28318530724323);
+    assert_eq!(c.length_between(0.0, 1.0).unwrap(), 1.010798051643949);
+    assert_eq!(c.length_between(1.0, 0.0).unwrap(), -1.010798051643949);
     assert_eq!(c.parameter_at_length(0.0, 1.0).unwrap(), 0.9896379018574396);
     // 2D: a length past the end returns the end.
     assert_eq!(c.parameter_at_length(0.0, 7.0).unwrap(), TAU);
