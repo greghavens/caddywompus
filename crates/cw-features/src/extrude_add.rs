@@ -51,19 +51,10 @@ fn create_extrude(
             "extrude profile reference is not live",
         ))?;
 
-    // Check 1: the target base feature (§1.4): code 3 when it is not a base feature or
-    // not in edit state. The edit state itself is not modelled in this layer (the
-    // base-feature workstream tracks startEdit/finishEdit): a live base-feature target
-    // is accepted.
+    // Check 1: the target base feature (§1.4): it must be a live base feature between
+    // startEdit and finishEdit.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // Check 2: surface extrudes accept only NewBody or NewComponent.
