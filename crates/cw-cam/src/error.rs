@@ -92,9 +92,92 @@ impl std::error::Error for CamError {}
 /// Result alias for CAM API members.
 pub type CamResult<T> = Result<T, CamError>;
 
+thread_local! {
+    static LAST_ERROR: std::cell::RefCell<(i32, String)> =
+        const { std::cell::RefCell::new((0, String::new())) };
+    static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The calling thread's last-error record (`Application.getLastError`): code (0 when no
+/// error) and message.
+#[must_use]
+pub fn last_error() -> (i32, String) {
+    LAST_ERROR.with(|r| r.borrow().clone())
+}
+
+/// Resets the calling thread's last-error record to code 0.
+pub fn clear_last_error() {
+    LAST_ERROR.with(|r| *r.borrow_mut() = (0, String::new()));
+}
+
+/// Writes the calling thread's last-error record, except that a code-3 record is not
+/// replaced by a later record with another code.
+pub fn log_error(code: ErrorCode, message: &str) {
+    LAST_ERROR.with(|r| {
+        let mut rec = r.borrow_mut();
+        if rec.0 == ErrorCode::BadApiCall.value() && code != ErrorCode::BadApiCall {
+            return;
+        }
+        *rec = (code.value(), message.to_string());
+    });
+}
+
+/// Runs one API member the way the API layer does: the outermost call resets the thread's
+/// last-error record, nested calls keep it, and a failure is logged into it (see
+/// [`log_error`]) before it is returned.
+///
+/// # Errors
+/// The member's own error.
+pub fn api_call<T>(f: impl FnOnce() -> CamResult<T>) -> CamResult<T> {
+    let outermost = CALL_DEPTH.with(|d| {
+        let depth = d.get();
+        d.set(depth + 1);
+        depth == 0
+    });
+    if outermost {
+        clear_last_error();
+    }
+    let result = f();
+    CALL_DEPTH.with(|d| d.set(d.get() - 1));
+    if let Err(e) = &result {
+        log_error(e.code, &e.message);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_error_follows_the_api_layer_rules() {
+        let ok: CamResult<i32> = api_call(|| Ok(1));
+        assert_eq!(ok.unwrap(), 1);
+        assert_eq!(last_error().0, 0);
+        let r: CamResult<()> = api_call(|| Err(CamError::internal("inner")));
+        assert!(r.is_err());
+        assert_eq!(last_error(), (2, "inner".to_string()));
+        // A new outermost call starts from code 0.
+        let _ = api_call(|| Ok(()));
+        assert_eq!(last_error().0, 0);
+        // A nested call's code-3 record survives the outer call's code-1 failure.
+        let r: CamResult<()> = api_call(|| {
+            let inner: CamResult<()> = api_call(|| Err(CamError::bad_call("specific")));
+            assert!(inner.is_err());
+            Err(CamError::unexpected("outer"))
+        });
+        assert!(r.is_err());
+        assert_eq!(last_error(), (3, "specific".to_string()));
+        // A success that logs a note keeps the note.
+        let r = api_call(|| {
+            log_error(ErrorCode::BadApiCall, "note");
+            Ok(5)
+        });
+        assert_eq!(r.unwrap(), 5);
+        assert_eq!(last_error(), (3, "note".to_string()));
+        clear_last_error();
+        assert_eq!(last_error().0, 0);
+    }
 
     #[test]
     fn codes_have_the_documented_values() {
