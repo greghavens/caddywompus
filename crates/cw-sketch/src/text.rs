@@ -487,13 +487,13 @@ mod tests {
     #[test]
     fn create_input3_height_is_value_input() {
         let input =
-            SketchTextInput::create_input3("'Width = ' + d3", ValueInput::Real(1.0)).expect("in");
-        assert_eq!(input.expression(), "'Width = ' + d3");
+            SketchTextInput::create_input3("'Gap ' + g1", ValueInput::Real(1.0)).expect("in");
+        assert_eq!(input.expression(), "'Gap ' + g1");
         assert_eq!(input.height(), Some(1.0));
         assert!(input.requires_definition());
         // An expression height is unevaluable at the input level.
         let input =
-            SketchTextInput::create_input3("e", ValueInput::Expression("d3".into())).expect("in");
+            SketchTextInput::create_input3("e", ValueInput::Expression("g1".into())).expect("in");
         assert_eq!(input.height(), None);
     }
 
@@ -598,7 +598,7 @@ mod tests {
         // §22.2: add fails code 2 for a createInput3 input without any definition.
         let mut s = Sketch::new("Text", M4::IDENTITY);
         let input =
-            SketchTextInput::create_input3("'L' + d3", ValueInput::Real(1.0)).expect("input");
+            SketchTextInput::create_input3("'Q' + g1", ValueInput::Real(1.0)).expect("input");
         let err = s.add_text(input).expect_err("no definition");
         assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
     }
