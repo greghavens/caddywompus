@@ -381,12 +381,18 @@ impl EllipticalArc2D {
         self.clockwise
     }
 
-    /// True when the radii are equal within
-    /// [`IS_CIRCULAR_TOLERANCE`](crate::conventions::IS_CIRCULAR_TOLERANCE).
+    /// True when the points obtained by translating the centre along the major axis by each
+    /// radius agree within
+    /// [`IS_CIRCULAR_TOLERANCE`](crate::conventions::IS_CIRCULAR_TOLERANCE). The kernel
+    /// compares the two translated points rather than the radii, so with a far centre the
+    /// points can round to the same coordinates even when the radius difference exceeds the
+    /// tolerance.
     #[inline]
     #[must_use]
     pub fn is_circular(&self) -> bool {
-        (self.major_radius - self.minor_radius).abs() <= IS_CIRCULAR_TOLERANCE
+        let major_point = self.center + self.major_axis * self.major_radius;
+        let minor_point = self.center + self.major_axis * self.minor_radius;
+        major_point.distance_to(minor_point) <= IS_CIRCULAR_TOLERANCE
     }
 
     /// Point at the start angle.

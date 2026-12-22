@@ -8,11 +8,11 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use cw_geom::conventions::{
     AS_INFINITE_LINE_NORMALIZES, CONE_SECTION_CAP_EXTENT,
     CONE_SECTION_DIRECTION_FOLLOWS_N_CROSS_AXIS, CONE_SECTION_KNOT_RANGE, CONIC_NURBS_IS_PERIODIC,
-    INTERSECTION_TOLERANCE, IS_CIRCULAR_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS,
-    OVERLAP_REPORTS_NOTHING, PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START,
-    TORUS_ALLOWS_SPINDLE, TRACER_FIT_TOLERANCE, TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER,
-    TRACER_SECTION_KNOT_RANGE, VILLARCEAU_PLUS_SIDE_FIRST, arc_sweep, cone_half_angle_is_valid,
-    conic_nurbs_knot_range, curve_radius_is_valid,
+    INTERSECTION_TOLERANCE, LINE_REJECTS_COINCIDENT_POINTS, OVERLAP_REPORTS_NOTHING,
+    PLANE_EVALUATOR_USES_UNIT_DIRECTIONS, SURFACE_ANGLE_START, TORUS_ALLOWS_SPINDLE,
+    TRACER_FIT_TOLERANCE, TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER, TRACER_SECTION_KNOT_RANGE,
+    VILLARCEAU_PLUS_SIDE_FIRST, arc_sweep, cone_half_angle_is_valid, conic_nurbs_knot_range,
+    curve_radius_is_valid,
 };
 use cw_geom::{
     Arc2D, Arc3D, Circle2D, Circle3D, Cone, Curve3D, Cylinder, Ellipse2D, Ellipse3D,
@@ -408,8 +408,23 @@ fn is_circular_tolerance() {
     let mk =
         |b: f64| EllipticalArc2D::create(Point2::ORIGIN, Vector2::X, 1.0, b, 0.0, 1.0).unwrap();
     assert!(mk(1.0).is_circular());
-    assert!(mk(1.0 - 0.5 * IS_CIRCULAR_TOLERANCE).is_circular());
-    assert!(!mk(1.0 - 2.0 * IS_CIRCULAR_TOLERANCE).is_circular());
+    // Literal offsets around 1e-10: changing the production tolerance cannot move the test
+    // inputs with it.
+    assert!(mk(1.0 - 5e-11).is_circular());
+    assert!(!mk(1.0 - 2e-10).is_circular());
+    // The kernel compares the translated points, not the radii: with the centre at 1e8 the
+    // two points along +X round to the same coordinates (the ulp there is ≈ 1.49e-8), so a
+    // 2e-10 radius gap still reads circular.
+    let far = EllipticalArc2D::create(
+        Point2::new(1e8, 0.0),
+        Vector2::X,
+        1.0,
+        1.0 - 2e-10,
+        0.0,
+        1.0,
+    )
+    .unwrap();
+    assert!(far.is_circular());
 }
 
 /// Item 16.

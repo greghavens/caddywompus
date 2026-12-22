@@ -68,8 +68,11 @@ needed and remove the `#[ignore]`.
     `circle_parameter_origin`.
 14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Where:
     `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
-15. **`isCircular` tolerance** is the global point tolerance on the radius difference. Where:
-    `IS_CIRCULAR_TOLERANCE`. Test: `is_circular_tolerance`.
+15. **`isCircular` compares translated points**: the centre translated along the major axis by
+    each radius gives two points, and the arc is circular when they agree within the global
+    point tolerance — not when the radii differ by the tolerance, so with a far centre the two
+    points can round to the same coordinates and a radius gap beyond the tolerance still reads
+    circular. Where: `IS_CIRCULAR_TOLERANCE`. Test: `is_circular_tolerance`.
 16. **Colinearity**: parallel directions and the other line's points on this line, under the
     global tolerances. Where: `Line3D::is_colinear_to`, `InfiniteLine3D::is_colinear_to`.
     Test: `colinear_rule`.
