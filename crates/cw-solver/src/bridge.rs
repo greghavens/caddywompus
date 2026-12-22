@@ -290,8 +290,8 @@ impl SketchSolveBridge {
         c: Constraint2D,
     ) -> Result<(ConstraintHandle, bool), SolverError> {
         let h = self.system.add_constraint(c)?;
-        let status =
-            self.at_sketch_tolerance(|s| s.least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true));
+        let status = self
+            .at_sketch_tolerance(|s| s.least_motion_solve(Some(h.id), DISTURBANCE_TOLERANCE, true));
         let solved = if status.is_success() {
             self.record_success();
             true
