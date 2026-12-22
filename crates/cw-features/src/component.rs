@@ -2724,6 +2724,34 @@ impl Component {
         out
     }
 
+    /// The one resolved body whose geometry holds a face with this id: `None`
+    /// when no body, or more than one, does.
+    #[must_use]
+    pub fn face_owner(&self, face: cw_topology::FaceId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.face(face).is_some())
+    }
+
+    /// The one resolved body whose geometry holds an edge with this id: `None`
+    /// when no body, or more than one, does.
+    #[must_use]
+    pub fn edge_owner(&self, edge: cw_topology::EdgeId) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        self.unique_owner(|body| body.edge(edge).is_some())
+    }
+
+    fn unique_owner(
+        &self,
+        holds: impl Fn(&cw_brep::BRepBody) -> bool,
+    ) -> Option<(BodyId, &cw_brep::BRepBody)> {
+        let mut found = self
+            .resolved_body_geometries()
+            .into_iter()
+            .filter(|(_, body)| holds(body));
+        match (found.next(), found.next()) {
+            (Some(owner), None) => Some(owner),
+            _ => None,
+        }
+    }
+
     /// The geometry of a registered body that resolves in the current
     /// timeline state (§3.5): `None` for a body that does not resolve or was
     /// registered without geometry.
