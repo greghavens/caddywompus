@@ -62,7 +62,7 @@ fn user_parameter_creation() {
             "{name}"
         );
     }
-    assert_eq!(d.user_parameters().len(), 5);
+    assert_eq!(d.user_parameters().len(), 6);
 }
 
 #[test]
