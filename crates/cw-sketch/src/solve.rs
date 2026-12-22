@@ -598,7 +598,7 @@ impl Sketch {
                 } else {
                     (axis, major, minor)
                 };
-                let rebuilt = Ellipse3D::create(e.center(), e.normal(), stored_axis, a, b)
+                let rebuilt = Ellipse3D::create_proper(e.center(), e.normal(), stored_axis, a, b)
                     .map_err(|_| SketchError::InvalidArgument("dimensionValue"))?;
                 self.plan_reshape(&mut plan, *ellipse, CurveGeometry::Ellipse(rebuilt))?;
                 if let Some(SketchEntity::Curve(c)) = plan.planned(*ellipse).cloned() {
