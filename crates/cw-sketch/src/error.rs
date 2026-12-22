@@ -300,6 +300,9 @@ impl SketchError {
                 "entity_not_a_point" => "a sketch point is required",
                 "entity_not_a_line" => "a sketch line is required",
                 "unsupported_curve_kind" => "this curve kind is not accepted here",
+                // The §12 pattern resource and range limits.
+                "pattern_too_large" => "the pattern would create too many entities",
+                "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
                 _ => "the geometry is not usable",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -316,6 +319,7 @@ impl SketchError {
                 "unreducible_mirror_line" => "mirrorLine does not project to a line in this sketch",
                 "foreign_mirror_line" => "the mirrorLine sketch line belongs to a different sketch",
                 "mirror_line_in_entities" => "mirrorLine is also listed in sketchEntities",
+                "degenerate_mirror" => "the mirrored geometry is not usable",
                 _ => "the mirror input is not usable",
             },
             Self::EditInput(cond) => match *cond {
