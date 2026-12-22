@@ -1,10 +1,10 @@
 //! The two bridge call shapes over [`ConstraintSystem`](crate::system::ConstraintSystem):
 //!
 //! - the sketch-side [`SketchSolveBridge`]: the solve protocol with the status triple,
-//!   the phase transitions and the abort behaviour observed in the bridge replay;
+//!   the phase transitions and the abort behaviour of a sketch solve;
 //! - the assembly-side [`AssemblySolveBridge`]: one system per assembly solve, null-system guards
-//!   and the least-motion solve call the crate's wrapper forwards (option 0, redundancy
-//!   check on, disturbance tolerance 0.0002, restore on — the crate's wrapper defaults).
+//!   and the least-motion solve with the crate's defaults (no new, excluded or disturbed
+//!   constraints, redundancy check on, disturbance tolerance 0.0002, restore on).
 //!
 //! Convergence details behind the solve status triple are internal to the solver library;
 //! the observable phase transitions and return values are modelled here and the unknowns
