@@ -714,3 +714,43 @@ order are unsettled for both classes.
 **Needs:** differential confirmation of the Pipe and Sweep parameter role
 names and source order.
 **Pin:** `pipe_sweep_parameter_roles_provisional`.
+
+### CF-70 — Split default-name keys
+SplitBody and SplitFace are not in the §23.3 name-key table. The model
+follows the Revolve precedent: the provisional keys "FeatureSplitBody" and
+"FeatureSplitFace", and the provisional display names "Split Body" and
+"Split Face" with the per-class running numbers. The keys and display names
+are unsettled.
+**Needs:** differential confirmation of the SplitBody and SplitFace
+default-name keys and display names.
+**Pin:** `split_default_name_keys`.
+
+### CF-71 — splittingTool-getter gating conflict
+§10.2 and §10.3 attach "needs rollTo" to the `splittingTool` properties of
+both classes, but the §21.1d gate list omits the getters for both classes
+(it carries only `setSplittingTool` and the collection setters/readers). The
+model gates the getters (code 3 outside the roll-back); whether the getters
+are gated in the running build is a differential question.
+**Needs:** differential confirmation of the `splittingTool` getter gating on
+both split classes.
+**Pin:** `split_splitting_tool_getter_gating`.
+
+### CF-72 — empty splitting-tool collection at add
+§10.3's classifier builds with the allow-several flag true and classifies
+each collection item in turn; an empty ObjectCollection tool classifies zero
+items, and the ground truth is silent on what `add` then produces. The model
+rejects the empty collection with code 3.
+**Needs:** differential confirmation of an empty-collection splitting tool at
+SplitFace `add`.
+**Pin:** `split_empty_collection_tool_code_3`.
+
+### CF-73 — alongVector direction geometry check unmodelled
+§22.1 records that a circular edge and a cylinder face failed SplitFace
+`add` with code 3: the alongVector direction entity must be a straight edge
+or a flat face. That check needs the geometry kernel; the API-layer model
+stores the typed direction and runs no geometry check (the pipe create
+precedent has no geometry checks either). The unmodelled check is a
+differential question for the compute layer.
+**Needs:** differential confirmation of the direction straightness/flatness
+check, and where it runs (add vs compute).
+**Pin:** `split_direction_geometry_check_unmodelled`.

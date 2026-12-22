@@ -42,6 +42,7 @@ use crate::loft::LoftState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::pipe::PipeState;
 use crate::rollback::RollBackState;
+use crate::split::{SplitBodyState, SplitFaceState};
 use crate::sweep::SweepState;
 use crate::thread::ThreadState;
 
@@ -174,6 +175,12 @@ pub struct Component {
     /// The stored sweep state (M-Z §12.1), indexed by [`FeatureId`]; `None` for
     /// features that are not sweeps or that have been deleted.
     sweep_states: Vec<Option<SweepState>>,
+    /// The stored SplitBody state (M-Z §10.2), indexed by [`FeatureId`]; `None`
+    /// for features that are not SplitBody features or that have been deleted.
+    split_body_states: Vec<Option<SplitBodyState>>,
+    /// The stored SplitFace state (M-Z §10.3), indexed by [`FeatureId`]; `None`
+    /// for features that are not SplitFace features or that have been deleted.
+    split_face_states: Vec<Option<SplitFaceState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -210,6 +217,8 @@ impl Component {
             boundary_fill_states: Vec::new(),
             pipe_states: Vec::new(),
             sweep_states: Vec::new(),
+            split_body_states: Vec::new(),
+            split_face_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -810,6 +819,82 @@ impl Component {
         self.sweep_states[idx] = Some(state);
     }
 
+    /// The stored SplitBody state of a live SplitBody feature (M-Z §10.2), when
+    /// it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn split_body_state(&self, id: FeatureId) -> Option<&SplitBodyState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.split_body_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored SplitBody state of a live SplitBody feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn split_body_state_mut(&mut self, id: FeatureId) -> Option<&mut SplitBodyState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.split_body_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the SplitBody state of a SplitBody feature (the SplitBody `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-SplitBody). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_split_body_state(&mut self, id: FeatureId, state: SplitBodyState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.split_body_states.len() <= idx {
+            self.split_body_states.resize(idx + 1, None);
+        }
+        self.split_body_states[idx] = Some(state);
+    }
+
+    /// The stored SplitFace state of a live SplitFace feature (M-Z §10.3), when
+    /// it has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn split_face_state(&self, id: FeatureId) -> Option<&SplitFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.split_face_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored SplitFace state of a live SplitFace feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn split_face_state_mut(&mut self, id: FeatureId) -> Option<&mut SplitFaceState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.split_face_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the SplitFace state of a SplitFace feature (the SplitFace `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-SplitFace). A foreign handle stores nothing here
+    /// (finding 2).
+    pub fn set_split_face_state(&mut self, id: FeatureId, state: SplitFaceState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.split_face_states.len() <= idx {
+            self.split_face_states.resize(idx + 1, None);
+        }
+        self.split_face_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1080,6 +1165,13 @@ impl Component {
         }
         // The sweep table loses the feature with it too (M-Z §12.1).
         if let Some(slot) = self.sweep_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The split tables lose the feature with them too (M-Z §10.2/§10.3).
+        if let Some(slot) = self.split_body_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        if let Some(slot) = self.split_face_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

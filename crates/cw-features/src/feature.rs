@@ -67,6 +67,8 @@ pub enum FeatureClass {
     Derive,
     Sweep,
     Pipe,
+    SplitBody,
+    SplitFace,
 }
 
 impl FeatureClass {
@@ -100,11 +102,13 @@ impl FeatureClass {
             Self::Derive => 22,
             Self::Sweep => 23,
             Self::Pipe => 24,
+            Self::SplitBody => 25,
+            Self::SplitFace => 26,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 27;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -136,6 +140,8 @@ impl FeatureClass {
             Self::Derive => "adsk::fusion::DeriveFeature",
             Self::Sweep => "adsk::fusion::SweepFeature",
             Self::Pipe => "adsk::fusion::PipeFeature",
+            Self::SplitBody => "adsk::fusion::SplitBodyFeature",
+            Self::SplitFace => "adsk::fusion::SplitFaceFeature",
         }
     }
 
@@ -193,6 +199,11 @@ impl FeatureClass {
             // below follow the Revolve precedent (provisional, `UNCERTAIN.md`).
             Self::Sweep => "FeatureSweep",
             Self::Pipe => "FeaturePipe",
+            // SplitBody's and SplitFace's keys are not in the §23.3 table either;
+            // the keys below follow the Revolve precedent (provisional,
+            // `UNCERTAIN.md`).
+            Self::SplitBody => "FeatureSplitBody",
+            Self::SplitFace => "FeatureSplitFace",
         }
     }
 
@@ -228,6 +239,10 @@ impl FeatureClass {
             Self::Derive => "Derive",
             Self::Sweep => "Sweep",
             Self::Pipe => "Pipe",
+            // Provisional display strings for the Split classes (same reason as the
+            // keys above; `UNCERTAIN.md`).
+            Self::SplitBody => "Split Body",
+            Self::SplitFace => "Split Face",
         }
     }
 
@@ -676,10 +691,12 @@ mod tests {
         assert!(FeatureClass::Sweep.is_proxyable());
         assert!(FeatureClass::Pipe.is_proxyable());
         // The table covers every modelled class: the six exceptions are the only
-        // non-proxyable classes among the 25 modelled variants (dense indices 0..=24).
+        // non-proxyable classes among the 27 modelled variants (dense indices 0..=26).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
+        assert_eq!(FeatureClass::SplitBody.index(), 25);
+        assert_eq!(FeatureClass::SplitFace.index(), 26);
     }
 
     #[test]

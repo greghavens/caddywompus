@@ -1927,3 +1927,146 @@ fn pipe_sweep_parameter_roles_provisional() {
         vec!["DistanceOne", "DistanceTwo", "TaperAngle", "TwistAngle"]
     );
 }
+
+/// CF-70: SplitBody and SplitFace are not in the §23.3 name-key table; the
+/// model follows the Revolve precedent with the provisional keys
+/// "FeatureSplitBody"/"FeatureSplitFace" and the provisional display names
+/// "Split Body"/"Split Face" with the per-class running numbers.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_default_name_keys() {
+    use cw_features::split::{SplitBodyFeatures, SplitFaceFeatures, SplitTool, SplitToolSource};
+    use cw_features::{Component, FeatureClass, add_split_body, add_split_face};
+    use cw_topology::{BodyId, FaceId};
+
+    assert_eq!(
+        FeatureClass::SplitBody.default_name_key(),
+        "FeatureSplitBody"
+    );
+    assert_eq!(
+        FeatureClass::SplitFace.default_name_key(),
+        "FeatureSplitFace"
+    );
+    let mut comp = Component::new();
+    let tool = SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1)));
+    let mut body_input = SplitBodyFeatures::create_input(vec![BodyId::new(0)], tool.clone(), false);
+    let body_id = add_split_body(&mut comp, &mut body_input).unwrap();
+    assert_eq!(comp.feature(body_id).unwrap().name(), "Split Body1");
+    let mut face_input = SplitFaceFeatures::create_input(vec![FaceId::new(0)], tool, false);
+    let face_id = add_split_face(&mut comp, &mut face_input).unwrap();
+    assert_eq!(comp.feature(face_id).unwrap().name(), "Split Face1");
+}
+
+/// CF-71: §10.2/§10.3 attach "needs rollTo" to the `splittingTool` getters,
+/// but the §21.1d gate list omits them; the model gates them (code 3 outside
+/// the roll-back).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_splitting_tool_getter_gating() {
+    use cw_features::split::{SplitBodyFeatures, SplitFaceFeatures, SplitTool, SplitToolSource};
+    use cw_features::{Component, add_split_body, add_split_face};
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let tool = SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1)));
+    let mut body_input = SplitBodyFeatures::create_input(vec![BodyId::new(0)], tool.clone(), false);
+    let body_id = add_split_body(&mut comp, &mut body_input).unwrap();
+    // Without roll-back: the model gates the getter (code 3).
+    assert!(
+        SplitBodyFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .splitting_tool()
+            .is_err()
+    );
+    // With the marker immediately before the feature: the getter reads
+    // through.
+    comp.roll_to(body_id).unwrap();
+    assert!(
+        SplitBodyFeatures::new(&comp)
+            .item(0)
+            .unwrap()
+            .splitting_tool()
+            .is_ok()
+    );
+
+    let mut face_comp = Component::new();
+    let mut face_input = SplitFaceFeatures::create_input(vec![FaceId::new(0)], tool, false);
+    let face_id = add_split_face(&mut face_comp, &mut face_input).unwrap();
+    assert!(
+        SplitFaceFeatures::new(&face_comp)
+            .item(0)
+            .unwrap()
+            .splitting_tool()
+            .is_err()
+    );
+    face_comp.roll_to(face_id).unwrap();
+    assert!(
+        SplitFaceFeatures::new(&face_comp)
+            .item(0)
+            .unwrap()
+            .splitting_tool()
+            .is_ok()
+    );
+}
+
+/// CF-72: an empty ObjectCollection splitting tool at SplitFace `add` is
+/// unsettled (the ground truth is silent); the model rejects it with code 3.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_empty_collection_tool_code_3() {
+    use cw_features::split::{SplitFaceFeatures, SplitToolSource};
+    use cw_features::{Component, FeatureErrorCode, add_split_face};
+    use cw_topology::{BodyId, FaceId};
+
+    let mut comp = Component::new();
+    let tool = SplitToolSource::Collection(Vec::new());
+    let mut input = SplitFaceFeatures::create_input(vec![FaceId::new(0)], tool, false);
+    let err = add_split_face(&mut comp, &mut input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(SplitFaceFeatures::new(&comp).count(), 0);
+    // The single-entity form is unaffected by the empty-collection rule.
+    let mut input = SplitFaceFeatures::create_input(
+        vec![FaceId::new(0)],
+        SplitToolSource::Entity(cw_features::split::SplitTool::BRepBody(BodyId::new(1))),
+        false,
+    );
+    add_split_face(&mut comp, &mut input).unwrap();
+}
+
+/// CF-73: §22.1 records that a circular edge and a cylinder face failed
+/// SplitFace `add` with code 3 (the alongVector direction must be straight
+/// or flat); the check needs the geometry kernel, so the model layer stores
+/// the typed direction and runs no geometry check.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn split_direction_geometry_check_unmodelled() {
+    use cw_features::split::{
+        SplitFaceDirection, SplitFaceFeatures, SplitFaceSplitTypes, SplitTool, SplitToolSource,
+    };
+    use cw_features::{Component, add_split_face};
+    use cw_topology::{BodyId, EdgeId, FaceId};
+
+    let mut comp = Component::new();
+    // A direction entity the geometry kernel would reject (a circular edge,
+    // §22.1) is stored without a geometry check at the model layer.
+    let mut input = SplitFaceFeatures::create_input(
+        vec![FaceId::new(0)],
+        SplitToolSource::Entity(SplitTool::BRepBody(BodyId::new(1))),
+        false,
+    );
+    input
+        .set_along_vector_split_type(SplitFaceDirection::BRepEdge(EdgeId::new(0)))
+        .unwrap();
+    let id = add_split_face(&mut comp, &mut input).unwrap();
+    comp.roll_to(id).unwrap();
+    let feature = SplitFaceFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.split_type(),
+        Some(SplitFaceSplitTypes::AlongVectorSplitType)
+    );
+    assert_eq!(
+        feature.direction_entity(),
+        Some(&SplitFaceDirection::BRepEdge(EdgeId::new(0)))
+    );
+}
