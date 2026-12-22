@@ -333,6 +333,10 @@ pub struct Column {
     pub snaps: Vec<Snap>,
     /// The replace designs of an insert-standard-design column.
     pub replaces: Vec<ReplaceDesign>,
+    /// The design file an insert-standard-design column's occurrence placed when the
+    /// column was made.
+    #[serde(default)]
+    pub original: Option<String>,
 }
 
 /// A table.
@@ -518,7 +522,7 @@ impl Table {
 }
 
 /// The configuration data of a design.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigStore {
     /// The tables: the top table first, then theme tables in creation order.
     pub tables: Vec<Table>,
@@ -529,8 +533,11 @@ pub struct ConfigStore {
     /// Whether the table was loaded from a saved file (it makes the design configured).
     pub loaded: bool,
     /// While set, model edits are the table's own and are not echoed into the cells.
-    #[serde(skip)]
     pub applying: bool,
+    /// What design files give for configurations, as recorded in the history.
+    pub prepared: std::collections::BTreeMap<(String, Option<String>), crate::journal::ComponentTree>,
+    /// The configuration row each referenced component of a configured design shows.
+    pub reference_rows: std::collections::BTreeMap<u64, String>,
 }
 
 impl ConfigStore {
@@ -683,6 +690,7 @@ impl ConfigStore {
                 cells: row_of.into_iter().map(Cell::Row).collect(),
                 snaps: Vec::new(),
                 replaces: Vec::new(),
+                original: None,
             },
         );
         self.tables.push(theme);
@@ -866,6 +874,7 @@ mod tests {
             cells: cells.to_vec(),
             snaps: Vec::new(),
             replaces: Vec::new(),
+            original: None,
         }
     }
 
