@@ -245,7 +245,9 @@ pub fn add_merge_faces(
 /// not modelled at add) and then the environment probe. Outside the
 /// environment the helper does nothing and reports failure: `add` returns
 /// false with code 2 and a generic internal-validation description. Inside it,
-/// a face-merge request is built and executed — the geometry change is
+/// a creation occurrence an active Remove has removed fails with code 3
+/// (§3.5); otherwise a face-merge request is built and executed — the
+/// geometry change is
 /// the compute layer's (§3.1: the result exists only as modified B-Rep;
 /// nothing is stored as a parameter).
 fn create_merge_faces(
@@ -253,7 +255,7 @@ fn create_merge_faces(
     input: Option<&MergeFacesFeatureInput>,
 ) -> Result<bool, FeatureError> {
     // §3.1 RESOLVED: `add` with a null input fails with code 3.
-    let Some(_input) = input else {
+    let Some(input) = input else {
         return Err(FeatureError::NullArgument("input"));
     };
     if !in_direct_edit_environment(comp) {
@@ -263,6 +265,9 @@ fn create_merge_faces(
             "the design is not in the direct-modeling environment",
         ));
     }
+    // §3.5: a creation occurrence an active Remove has removed is absent
+    // (code 3).
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
     // The request executes (compute layer — not modelled at this layer).
     Ok(true)
 }
@@ -1580,6 +1585,32 @@ mod tests {
             add_merge_faces(&mut comp, Some(&input)).unwrap_err().code(),
             FeatureErrorCode::InternalValidationError
         );
+    }
+
+    #[test]
+    fn merge_faces_refuses_a_creation_occurrence_a_remove_has_removed() {
+        // §3.5: a creation occurrence an active Remove has removed is absent
+        // in the current timeline state, so the merge refuses it (code 3,
+        // recorded); a live occurrence is still accepted.
+        let mut comp = Component::new();
+        let gone = comp.allocate_occurrence();
+        let live = comp.allocate_occurrence();
+        add_remove(&mut comp, Some(RemoveItem::Occurrence(gone))).unwrap();
+        let base = add_base_feature(&mut comp).unwrap();
+        assert!(crate::base_feature::BaseFeature::start_edit(
+            &mut comp, base
+        ));
+        let mut input = MergeFacesFeatures::create_input(vec![face(1)], false);
+        input.set_creation_occurrence(Some(gone));
+        crate::error::clear_last_error();
+        let err = add_merge_faces(&mut comp, Some(&input)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(
+            crate::error::get_last_error().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        input.set_creation_occurrence(Some(live));
+        assert!(add_merge_faces(&mut comp, Some(&input)).unwrap());
     }
 
     // -----------------------------------------------------------------------
