@@ -65,7 +65,7 @@ use crate::enums::{BendReliefShapes, FoldBendLinePositionTypes, TwoBendReliefSha
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::overrides::{BendRadiusOverride, BendReliefOverride, TwoBendCornerOverride};
-use crate::rules::SheetMetalRule;
+use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
@@ -667,7 +667,7 @@ struct FoldRecord {
 struct FoldShared {
     records: Vec<Rc<RefCell<FoldRecord>>>,
     count: u32,
-    active_rule: Option<SheetMetalRule>,
+    active_rule: RuleBinding,
 }
 
 /// §12.5: the created fold feature — a handle onto the one record the collection keeps,
@@ -696,7 +696,7 @@ impl FoldFeature {
             .edit_gate(CANNOT_BE_EDITED_MSG)?;
         let mut candidate = self.record.borrow().state.clone();
         let result = edit(&mut candidate)?;
-        let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+        let rule = effective_rule(self.shared.borrow().active_rule.rule());
         validate_fold(&candidate, &rule)?;
         self.record.borrow_mut().state = candidate;
         Ok(result)
@@ -869,8 +869,11 @@ impl FoldFeatures {
 
     /// Sets the rule `add` and the edits validate against; `None` falls back to the
     /// fail-safe rule (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.shared.borrow_mut().active_rule = rule;
+        self.shared.borrow_mut().active_rule.set(rule);
     }
 
     /// `count` (§12.1).
@@ -949,7 +952,7 @@ impl FoldFeatures {
                 bend_relief_override: input.bend_relief_override.materialized(),
                 two_bend_corner_override: input.two_bend_corner_override.materialized(),
             };
-            let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+            let rule = effective_rule(self.shared.borrow().active_rule.rule());
             validate_fold(&state, &rule)?;
             let timeline = self.timeline.insert();
             let mut shared = self.shared.borrow_mut();
