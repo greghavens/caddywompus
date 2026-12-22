@@ -280,7 +280,7 @@ pub enum MeshRepairTypes {
 
 /// `MeshRepairRebuildTypes` (§3.2). Setter range: 6 values (0..=5) — the
 /// declaration is authoritative even though the Rebuild comment mentions four
-/// styles (§3.2; UNCERTAIN-03). Rebuild only.
+/// styles (§3.2; UNCERTAIN.md item 24). Rebuild only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum MeshRepairRebuildTypes {
@@ -539,7 +539,7 @@ impl MeshRepairTypes {
 
 impl MeshRepairRebuildTypes {
     /// The enum for a raw ordinal, or `None` outside 0..=5 — the validator
-    /// accepts all six declared values (§8.1 item 9; UNCERTAIN-03).
+    /// accepts all six declared values (§8.1 item 9; UNCERTAIN.md item 24).
     #[must_use]
     pub const fn from_raw(value: i32) -> Option<Self> {
         match value {
