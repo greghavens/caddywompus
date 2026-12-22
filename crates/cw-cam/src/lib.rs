@@ -25,6 +25,7 @@
 //! - [`post`]: post engine command line, option parser, exit codes and properties.
 //! - [`sandvik`]: the Sandvik Coromant integration hooks (settings, stock material, events).
 //! - [`additive`]: build platform, arranging, and support generation.
+//! - [`adflow`]: the ADFlow plug-in contract (plug-in identification, node parameter schemas).
 //! - [`document`]: the CAM product tree, generation, validity and machining time.
 //! - [`template`]: CAM templates and their XML.
 //! - [`enums`]: the public CAM enumerations with their integer values.
@@ -36,6 +37,7 @@
 //! [`params::FloatValueType`]).
 
 pub mod additive;
+pub mod adflow;
 pub mod document;
 pub mod enums;
 pub mod error;
