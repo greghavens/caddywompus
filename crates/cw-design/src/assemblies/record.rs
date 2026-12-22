@@ -247,6 +247,8 @@ pub enum AssemblyOp {
     Rename(u64, String),
     /// Suppresses an object without history.
     Delete(u64),
+    /// An operation on an assembly constraint set.
+    Constraint(super::constraint_record::ConstraintOp),
 }
 
 /// One relation of an assembly solve, in terms of solve slots.
@@ -406,6 +408,7 @@ impl State {
             v.extend(self.assemblies.rigid_groups.keys());
             v.extend(self.assemblies.links.keys());
             v.extend(self.assemblies.tangents.keys());
+            v.extend(self.assemblies.sets.keys());
             v.sort_unstable();
             return v;
         }
@@ -524,6 +527,7 @@ impl State {
         let mut scalar_starts: Vec<(f64, bool)> = Vec::new();
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut links: Vec<(u64, usize, u64, usize, f64, bool, f64)> = Vec::new();
+        let mut constraint_rels: Vec<super::constraint_record::ConstraintRelation> = Vec::new();
         for &index in relations {
             if let Some(j) = self.assemblies.joints.get(&index).cloned() {
                 let Some((f1, f2)) = self.refresh_joint_frames(index, statuses) else {
@@ -613,6 +617,14 @@ impl State {
                     }
                     groups.push(members);
                 }
+            } else if let Some(set) = self.assemblies.sets.get(&index) {
+                let owners = instance_paths(self, set.component);
+                let mut slot = |p: &[u64]| slot_of(p, &mut slots);
+                let mut scalar = |v: f64| {
+                    scalar_starts.push((v, false));
+                    scalar_starts.len() - 1
+                };
+                constraint_rels.extend(self.constraint_relations(index, &owners, &mut slot, &mut scalar, statuses));
             } else if let Some(l) = self.assemblies.links.get(&index) {
                 let (_, k1) = l.motion_one.slot();
                 let (_, k2) = l.motion_two.slot();
@@ -663,6 +675,12 @@ impl State {
                     let target = matrix::multiply(&place(1), &align::joint_offset(&m, &alignment));
                     frame_mismatch(&place(0), &target, out);
                 }),
+            });
+        }
+        for rel in constraint_rels {
+            system.add(Relation {
+                rows: rel.rows(),
+                residual: Box::new(move |placements, values, out| rel.residual(placements, values, out)),
             });
         }
         for (j1, k1, j2, k2, ratio, reversed, offset) in links {
@@ -1395,8 +1413,50 @@ impl State {
                 self.forget_assembly_params(*index, events);
                 self.assemblies.forget(*index);
             }
+            AssemblyOp::Constraint(c) => self.apply_constraint_op(c, events)?,
         }
         Ok(())
+    }
+
+    /// A new assembly object's index (its timeline entry in a parametric design).
+    pub(crate) fn new_relation_index(
+        &mut self,
+        kind: AssemblyKind,
+        component: u64,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<u64> {
+        self.new_assembly_index(kind, component, events)
+    }
+
+    /// The next number of the component's shared relationship counter.
+    pub(crate) fn relation_number(&mut self, component: u64) -> u64 {
+        self.next_relation_number(component)
+    }
+
+    /// Computes a new relationship: marked in a parametric design, solved at once in a
+    /// direct one.
+    pub(crate) fn relation_added(&mut self, index: u64) {
+        self.after_relation_added(index, None);
+    }
+
+    /// Recomputes a changed relationship: its entry in a parametric design, the whole
+    /// assembly in a direct one.
+    pub(crate) fn relation_changed(&mut self, index: u64) {
+        if self.parametric() {
+            self.mark_assembly(index);
+        } else {
+            self.solve_direct(None, None);
+        }
+    }
+
+    /// Deletes an assembly object's model parameter.
+    pub(crate) fn drop_assembly_parameter(&mut self, p: u64) {
+        self.drop_model_parameter(p);
+    }
+
+    /// The occurrence path a side moves (see [`moving_path`]).
+    pub(crate) fn moving_path_of(&self, path: &[u64]) -> Vec<u64> {
+        moving_path(self, path)
     }
 
     /// The kind of a motion's degree of freedom.
