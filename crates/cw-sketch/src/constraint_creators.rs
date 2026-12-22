@@ -415,12 +415,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn constraint_rejection_strings_unconfirmed() {
-        // §11.2 records the kind gates as code-3 failures. The crate reports them with its own
-        // keys ("not_a_line", "unsupported_curve_kind", "kind_mismatch",
-        // "entity_not_a_curve"); differential confirmation should check the failing call
-        // and its code.
+    fn constraint_kind_gates_report_code_3_and_record_nothing() {
+        // §11.2 records the kind gates as code-3 failures. Which member Fusion reports for
+        // each is open; the code, the crate's key and the unchanged store are asserted.
         let mut s = sketch();
         let line = push_line(
             &mut s,
@@ -430,11 +427,10 @@ mod tests {
         let circle = push_circle(&mut s, 1.0);
         let err = s.add_collinear(Some(line), Some(circle)).unwrap_err();
         assert_eq!(err, SketchError::InvalidGeometry("not_a_line"));
-        assert_eq!(
-            err.code(),
-            crate::error::SketchErrorCode::BadApiCallError,
-            "the gate is code 3 (checked); the failing case is open"
-        );
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let err = s.add_parallel(Some(line), Some(circle)).unwrap_err();
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert!(s.constraints().is_empty());
     }
 
     #[test]
