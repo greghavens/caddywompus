@@ -1,6 +1,7 @@
-//! The Linux desktop shell: one native window (Wayland or X11) holding the menu bar, the
-//! workspace switcher with its tabs and panels, the browser, the viewport, the timeline bar
-//! and the status line, all drawn from the application model.
+//! The Linux desktop shell: one native window (Wayland or X11) laid out as the reference
+//! application: the application bar, the command toolbar with the workspace switcher, tabs
+//! and panels, the canvas with the browser, view cube and navigation bar over it, and the
+//! timeline ([`crate::chrome`], [`crate::canvas`]).
 //!
 //! Commands from menus, toolbar buttons and shortcuts go through one router
 //! ([`Shell::run_command`]): the application's own commands (new, open, save, export, close,
@@ -17,15 +18,15 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use crate::app::{Application, NATIVE_WORKSPACES, UserFiles};
-use crate::browser::{self, BrowserView, NodeKind};
-use crate::camera::ViewOrientation;
+use crate::browser::{BrowserView, NodeKind};
+use crate::camera::Camera;
+use crate::canvas::CanvasSettings;
+use crate::chrome::{CLOUD_COMMANDS, Chrome, is_chrome_command};
 use crate::documents::{DocId, Prompter, SaveChoice};
-use crate::selection::Selection;
 use crate::shortcuts::{self, KeyOutcome};
+use crate::theme::{Palette, Theme, size};
 use crate::timeline::{self, Action};
-use crate::viewport::{
-    self, DEFAULT_VISUAL_STYLE, Modifiers, Primitive, Shape, Source, VISUAL_STYLES, ViewRect,
-};
+use crate::viewport::{self, DEFAULT_VISUAL_STYLE, Primitive, Source, VISUAL_STYLES, ViewRect};
 
 /// The commands the shell runs itself.
 pub const SHELL_COMMANDS: [&str; 18] = [
@@ -187,7 +188,7 @@ impl Prompter for DesktopPrompter {
 
 /// A drag in the viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Drag {
+pub(crate) enum Drag {
     /// A selection window from this screen point.
     Window([f64; 2]),
 }
@@ -196,14 +197,26 @@ enum Drag {
 pub struct Shell {
     /// The application model.
     pub app: Application,
-    browsers: BTreeMap<DocId, BrowserView>,
-    tab: BTreeMap<String, String>,
-    status: String,
+    pub(crate) browsers: BTreeMap<DocId, BrowserView>,
+    pub(crate) tab: BTreeMap<String, String>,
+    pub(crate) status: String,
     visual_style: i32,
-    show_preferences: bool,
-    drag: Option<Drag>,
-    rect: ViewRect,
-    renaming: Option<(cw_design::EntryKey, String)>,
+    pub(crate) show_preferences: bool,
+    pub(crate) drag: Option<Drag>,
+    pub(crate) rect: ViewRect,
+    pub(crate) renaming: Option<(cw_design::EntryKey, String)>,
+    /// The colours in use.
+    pub(crate) pal: Palette,
+    /// The window chrome state.
+    pub chrome: Chrome,
+    /// The canvas settings.
+    pub canvas: CanvasSettings,
+    /// A camera move in progress: from, to, start time.
+    pub(crate) transition: Option<(Camera, Camera, Option<f64>)>,
+    /// The marking menu shows the sketch ring.
+    pub(crate) marking_sketch: bool,
+    /// The window context while a frame is drawn.
+    pub(crate) ctx: Option<egui::Context>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -254,6 +267,12 @@ impl Shell {
                 height: 1.0,
             },
             renaming: None,
+            pal: Palette::of(Theme::LightGray),
+            chrome: Chrome::default(),
+            canvas: CanvasSettings::default(),
+            transition: None,
+            marking_sketch: false,
+            ctx: None,
         }
     }
 
@@ -272,7 +291,15 @@ impl Shell {
     /// Whether a command id can run now.
     #[must_use]
     pub fn is_available(&self, id: &str) -> bool {
-        SHELL_COMMANDS.contains(&id) || self.app.definitions.contains(id)
+        SHELL_COMMANDS.contains(&id) || is_chrome_command(id) || self.app.definitions.contains(id)
+    }
+
+    pub(crate) fn report_result<T>(
+        &mut self,
+        what: &str,
+        r: crate::error::AppResult<T>,
+    ) -> Option<T> {
+        self.report(what, r)
     }
 
     fn report<T>(&mut self, what: &str, r: crate::error::AppResult<T>) -> Option<T> {
@@ -378,6 +405,16 @@ impl Shell {
                 let forward = id == "CycleWorkspacesForwardCommand";
                 self.cycle_workspace(forward);
             }
+            other if is_chrome_command(other) => {
+                self.chrome.run(other, self.ctx.as_ref());
+            }
+            other if CLOUD_COMMANDS.contains(&other) => {
+                self.status = format!(
+                    "{} needs the vendor's cloud service",
+                    crate::labels::label(other)
+                );
+            }
+            other if self.run_canvas_command(other, argument) => {}
             other => {
                 if self.app.definitions.contains(other) {
                     if let Some(doc) = self.app.documents.active_mut() {
@@ -390,7 +427,7 @@ impl Shell {
                         }
                     }
                 } else {
-                    self.status = format!("{} is not available yet", display_label(other));
+                    self.status = format!("{} is not available yet", crate::labels::label(other));
                 }
             }
         }
@@ -402,6 +439,9 @@ impl Shell {
     }
 
     fn cancel(&mut self) {
+        if self.chrome.nav_mode.take().is_some() || self.chrome.marking.take().is_some() {
+            return;
+        }
         let running = !self.app.commands.active_command().is_empty()
             && self.app.commands.active_command() != crate::commands::SELECT_COMMAND_ID;
         if let Some(doc) = self.app.documents.active_mut() {
@@ -506,677 +546,6 @@ impl Shell {
                 self.run_command(&cmd, &arg, &mut DesktopPrompter);
             }
         }
-    }
-
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let mut run: Option<(&'static str, String)> = None;
-        let mut open_recent: Option<PathBuf> = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                for (label, id) in [
-                    ("New Design", "NewDocumentCommand"),
-                    ("Open…", "OpenCommand"),
-                    ("Save", "SaveDocumentCommand"),
-                    ("Save As…", "PLM360SaveAsCommand"),
-                    ("Export…", "ExportCommand"),
-                    ("Close", "CloseCommand"),
-                ] {
-                    if ui.button(label).clicked() {
-                        run = Some((id, String::new()));
-                    }
-                }
-                ui.menu_button("Open Recent", |ui| {
-                    let shown = self.app.recent_shown();
-                    if shown.is_empty() {
-                        ui.label("No recent designs");
-                    }
-                    for e in shown {
-                        let text = if e.pinned {
-                            format!("📌 {}", e.display_name)
-                        } else {
-                            e.display_name.clone()
-                        };
-                        if ui
-                            .button(text)
-                            .on_hover_text(e.path.display().to_string())
-                            .clicked()
-                        {
-                            open_recent = Some(e.path.clone());
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Clear Recent").clicked() {
-                        self.app.recent.clear();
-                    }
-                });
-                ui.separator();
-                if ui.button("Preferences…").clicked() {
-                    run = Some(("PreferencesCommand", String::new()));
-                }
-                if ui.button("Quit").clicked() {
-                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                let doc = self.app.documents.active();
-                let undo = doc
-                    .and_then(|d| d.undo_label())
-                    .map_or_else(|| "Undo".to_owned(), |l| format!("Undo {l}"));
-                let redo = doc
-                    .and_then(|d| d.redo_label())
-                    .map_or_else(|| "Redo".to_owned(), |l| format!("Redo {l}"));
-                if ui.button(undo).clicked() {
-                    run = Some(("UndoCommand", String::new()));
-                }
-                if ui.button(redo).clicked() {
-                    run = Some(("RedoCommand", String::new()));
-                }
-                ui.separator();
-                if ui.button("Delete").clicked() {
-                    run = Some(("FusionDeleteCommand", String::new()));
-                }
-            });
-            ui.menu_button("View", |ui| {
-                for (label, v) in [
-                    ("Home", None),
-                    ("Front", Some(ViewOrientation::Front)),
-                    ("Back", Some(ViewOrientation::Back)),
-                    ("Top", Some(ViewOrientation::Top)),
-                    ("Bottom", Some(ViewOrientation::Bottom)),
-                    ("Left", Some(ViewOrientation::Left)),
-                    ("Right", Some(ViewOrientation::Right)),
-                    ("Top Right Iso", Some(ViewOrientation::IsoTopRight)),
-                ] {
-                    if ui.button(label).clicked()
-                        && let Some(doc) = self.app.documents.active_mut()
-                    {
-                        match v {
-                            Some(v) => {
-                                let scene = doc.scene;
-                                doc.camera.set_view_orientation(v, &scene);
-                            }
-                            None => doc.camera = doc.home,
-                        }
-                    }
-                }
-                ui.separator();
-                ui.menu_button("Visual Style", |ui| {
-                    for (i, s) in VISUAL_STYLES.iter().enumerate() {
-                        let current = usize::try_from(self.visual_style).ok() == Some(i);
-                        if ui
-                            .radio(current, display_label(s.trim_end_matches("VisualStyle")))
-                            .clicked()
-                        {
-                            run = Some(("ViewVisualStyleCommand", (*s).to_owned()));
-                        }
-                    }
-                });
-            });
-        });
-        if let Some(path) = open_recent {
-            self.open(&path);
-        }
-        if let Some((id, arg)) = run {
-            self.run_command(id, &arg, &mut DesktopPrompter);
-        }
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let active_ws = self
-            .app
-            .layout
-            .active_workspace()
-            .unwrap_or_default()
-            .to_owned();
-        let mode = self
-            .app
-            .documents
-            .active()
-            .map_or("", |d| design_mode(d.design()))
-            .to_owned();
-        let mut switch_to: Option<&str> = None;
-        let mut run: Option<String> = None;
-        ui.horizontal(|ui| {
-            let current = NATIVE_WORKSPACES
-                .iter()
-                .find(|w| w.0 == active_ws)
-                .map_or("", |w| w.1);
-            egui::ComboBox::from_id_salt("workspace")
-                .selected_text(current.to_uppercase())
-                .show_ui(ui, |ui| {
-                    for (id, name, _, _) in NATIVE_WORKSPACES {
-                        if ui.selectable_label(id == active_ws, name).clicked() {
-                            switch_to = Some(id);
-                        }
-                    }
-                });
-            let tabs: Vec<String> = self
-                .app
-                .layout
-                .shown_tabs(&active_ws, Some(&active_ws), &mode, &|_| false)
-                .into_iter()
-                .map(|t| t.id.clone())
-                .collect();
-            let selected = self
-                .tab
-                .get(&active_ws)
-                .filter(|t| tabs.contains(t))
-                .cloned()
-                .or_else(|| tabs.first().cloned());
-            for t in &tabs {
-                let label = display_label(t).to_uppercase();
-                if ui
-                    .selectable_label(selected.as_deref() == Some(t), label)
-                    .clicked()
-                {
-                    self.tab.insert(active_ws.clone(), t.clone());
-                }
-            }
-            if let Some(sel) = selected {
-                self.tab.insert(active_ws.clone(), sel);
-            }
-        });
-        let selected = self.tab.get(&active_ws).cloned();
-        if let Some(tab) = selected.and_then(|t| self.app.layout.tab(&active_ws, &t).cloned()) {
-            ui.horizontal_wrapped(|ui| {
-                for panel_id in &tab.panels {
-                    let Some(panel) = self.app.layout.panel(&tab.asset, panel_id) else {
-                        continue;
-                    };
-                    let ids = panel.controls.command_ids();
-                    if ids.is_empty() {
-                        continue;
-                    }
-                    ui.group(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                for id in panel.promoted.iter().filter(|p| !p.is_empty()) {
-                                    if ui.small_button(display_label(id)).clicked() {
-                                        run = Some(id.clone());
-                                    }
-                                }
-                            });
-                            ui.menu_button(
-                                format!("{} ▾", display_label(panel_id).to_uppercase()),
-                                |ui| {
-                                    for id in &ids {
-                                        if ui.button(display_label(id)).clicked() {
-                                            run = Some(id.clone());
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                    });
-                }
-            });
-        }
-        if let Some(ws) = switch_to {
-            let r = self.app.activate_workspace(ws);
-            self.report("Workspace", r);
-        }
-        if let Some(id) = run {
-            self.run_command(&id, "", &mut DesktopPrompter);
-        }
-    }
-
-    fn browser_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(doc_id) = self.app.documents.active_id() else {
-            return;
-        };
-        let Some(doc) = self.app.documents.get(doc_id) else {
-            return;
-        };
-        let units = doc.design().unit_context().length.to_string();
-        let tree = browser::build(doc.design(), doc.name(), &units, &[]);
-        let view = self.browsers.entry(doc_id).or_default();
-        let rows: Vec<(usize, browser::Node, bool)> = view
-            .rows(&tree)
-            .into_iter()
-            .map(|r| (r.depth, r.node.clone(), r.expanded))
-            .collect();
-        let selected: Vec<String> = doc
-            .selection
-            .iter()
-            .map(|s| s.entity.id().to_owned())
-            .collect();
-        let prims = viewport::construction_scene(doc.design());
-        let mut toggle: Option<String> = None;
-        let mut bulb: Option<(NodeKind, bool)> = None;
-        let mut pick: Option<Selection> = None;
-        let mods = ui.input(|i| i.modifiers);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (depth, node, expanded) in rows {
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0 * f32::from(u8::try_from(depth).unwrap_or(u8::MAX)));
-                    if node.children.is_empty() {
-                        ui.add_space(18.0);
-                    } else if ui.small_button(if expanded { "▾" } else { "▸" }).clicked() {
-                        toggle = Some(node.key.clone());
-                    }
-                    if let Some(on) = node.bulb {
-                        let mut v = on;
-                        if ui
-                            .checkbox(&mut v, "")
-                            .on_hover_text("Visibility")
-                            .changed()
-                        {
-                            bulb = Some((node.kind.clone(), v));
-                        }
-                    }
-                    let entity = node_entity(&node.kind, &prims);
-                    let is_sel = entity
-                        .as_ref()
-                        .is_some_and(|e| selected.iter().any(|s| s == e.id()));
-                    if ui.selectable_label(is_sel, &node.label).clicked()
-                        && let Some(e) = entity
-                    {
-                        pick = Some(Selection::new(e, None));
-                    }
-                });
-            }
-        });
-        if let Some(k) = toggle
-            && let Some(v) = self.browsers.get_mut(&doc_id)
-        {
-            v.toggle(&k);
-        }
-        if let Some((kind, on)) = bulb
-            && let Some(d) = self.app.documents.get_mut(doc_id)
-        {
-            let r = browser::set_bulb(d.design_mut(), &kind, on);
-            self.report("Visibility", r);
-        }
-        if let Some(s) = pick
-            && let Some(d) = self.app.documents.get_mut(doc_id)
-        {
-            viewport::click(
-                &mut d.selection,
-                Some(s),
-                Modifiers {
-                    shift: mods.shift,
-                    ctrl: mods.ctrl || mods.command,
-                },
-            );
-        }
-    }
-
-    fn timeline_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(doc) = self.app.documents.active_mut() else {
-            return;
-        };
-        let bar = timeline::bar(doc.design());
-        let mut action: Option<Action> = None;
-        let selected: Vec<String> = doc
-            .selection
-            .iter()
-            .map(|s| s.entity.id().to_owned())
-            .collect();
-        let mut pick: Option<(Selection, Modifiers)> = None;
-        let mut edit: Option<String> = None;
-        ui.horizontal(|ui| {
-            if ui
-                .small_button("⏮")
-                .on_hover_text("Move to beginning")
-                .clicked()
-            {
-                action = Some(Action::ToBeginning);
-            }
-            if ui.small_button("◀").on_hover_text("Step back").clicked() {
-                action = Some(Action::StepBack);
-            }
-            if ui.small_button("▶").on_hover_text("Step forward").clicked() {
-                action = Some(Action::StepForward);
-            }
-            if ui.small_button("⏭").on_hover_text("Move to end").clicked() {
-                action = Some(Action::ToEnd);
-            }
-            ui.separator();
-            if bar.items.is_empty() {
-                ui.label("No timeline");
-            }
-            for (i, item) in bar.items.iter().enumerate() {
-                if i == bar.marker {
-                    ui.label("┃");
-                }
-                let id = timeline_entity_id(item.key);
-                let mut text = egui::RichText::new(if item.is_group {
-                    format!("[{}]", item.name)
-                } else {
-                    item.name.clone()
-                });
-                if item.is_rolled_back || item.is_suppressed {
-                    text = text.weak();
-                }
-                if item.is_suppressed {
-                    text = text.strikethrough();
-                }
-                let r = ui.selectable_label(selected.contains(&id), text);
-                let r = if item.message.is_empty() {
-                    r
-                } else {
-                    r.on_hover_text(&item.message)
-                };
-                if r.double_clicked() {
-                    edit = Some(item.name.clone());
-                } else if r.clicked() {
-                    let m = ui.input(|i| i.modifiers);
-                    pick = Some((
-                        Selection::new(
-                            crate::selection::EntityRef::new("Features", id.clone()),
-                            None,
-                        ),
-                        Modifiers {
-                            shift: m.shift,
-                            ctrl: m.ctrl || m.command,
-                        },
-                    ));
-                }
-                r.context_menu(|ui| {
-                    if ui.button("Roll Timeline Here").clicked() {
-                        action = Some(Action::RollTo(item.key, false));
-                    }
-                    let s = if item.is_suppressed {
-                        "Unsuppress"
-                    } else {
-                        "Suppress"
-                    };
-                    if ui.button(s).clicked() {
-                        action = Some(Action::Suppress(item.key, !item.is_suppressed));
-                    }
-                    if item.is_group {
-                        if ui
-                            .button(if item.is_collapsed {
-                                "Expand Group"
-                            } else {
-                                "Collapse Group"
-                            })
-                            .clicked()
-                        {
-                            action = Some(Action::Collapse(item.key, !item.is_collapsed));
-                        }
-                        if item.is_collapsed && ui.button("Ungroup").clicked() {
-                            action = Some(Action::Ungroup(item.key));
-                        }
-                    }
-                    if ui.button("Rename").clicked() {
-                        self.renaming = Some((item.key, item.name.clone()));
-                    }
-                    if ui.button("Delete").clicked() {
-                        action = Some(Action::Delete(item.key));
-                    }
-                });
-            }
-            if bar.marker == bar.items.len() && !bar.items.is_empty() {
-                ui.label("┃");
-            }
-        });
-        if let Some((key, mut name)) = self.renaming.take() {
-            let mut done = false;
-            let mut keep = true;
-            ui.horizontal(|ui| {
-                ui.label("Name:");
-                let r = ui.text_edit_singleline(&mut name);
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    done = true;
-                }
-                if ui.button("OK").clicked() {
-                    done = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    keep = false;
-                }
-            });
-            if done {
-                action = Some(Action::Rename(key, name));
-            } else if keep {
-                self.renaming = Some((key, name));
-            }
-        }
-        if let Some((s, m)) = pick {
-            viewport::click(&mut doc.selection, Some(s), m);
-        }
-        if let Some(a) = action {
-            let r = timeline::apply(doc.design_mut(), &a);
-            self.report("Timeline", r);
-        }
-        if let Some(name) = edit {
-            self.status = format!("Editing {name} is not available yet");
-        }
-    }
-
-    fn viewport_panel(&mut self, ui: &mut egui::Ui) {
-        let size = ui.available_size();
-        let (response, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
-        let origin = response.rect.min;
-        self.rect = ViewRect {
-            width: f64::from(response.rect.width()),
-            height: f64::from(response.rect.height()),
-        };
-        let rect = self.rect;
-        let dark = ui.visuals().dark_mode;
-        painter.rect_filled(
-            response.rect,
-            0.0,
-            if dark {
-                egui::Color32::from_gray(38)
-            } else {
-                egui::Color32::from_gray(235)
-            },
-        );
-        let prefs_reversed = self.app.preferences.general.is_zoom_direction_reversed;
-        let constrained = self.app.preferences.general.default_orbit() == 0;
-        let touchpad = self.app.preferences.general.is_touchpad_used_for_gestures;
-        let Some(doc) = self.app.documents.active_mut() else {
-            return;
-        };
-        let local = |p: egui::Pos2| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
-        let mods = ui.input(|i| i.modifiers);
-        let ctrl = mods.ctrl || mods.command;
-        // Navigation.
-        if response.dragged_by(egui::PointerButton::Middle) {
-            let d = response.drag_delta();
-            let (dx, dy) = (f64::from(d.x), f64::from(d.y));
-            if mods.shift && ctrl {
-                let f = 1.0 + dy * 0.005;
-                let c = [rect.width / 2.0, rect.height / 2.0];
-                viewport::zoom_at(&mut doc.camera, rect, f, c);
-            } else if mods.shift {
-                let scene = doc.scene;
-                viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
-            } else {
-                viewport::pan(&mut doc.camera, rect, dx, dy);
-            }
-        }
-        if response.double_clicked_by(egui::PointerButton::Middle) {
-            let scene = doc.scene;
-            let mut c = doc.camera;
-            c.fit_box(
-                cw_math::Point3::new(-5.0, -5.0, -5.0),
-                cw_math::Point3::new(5.0, 5.0, 5.0),
-                rect.aspect(),
-            );
-            let _ = scene;
-            doc.camera = c;
-        }
-        if let Some(hover) = response.hover_pos() {
-            let wheel: Vec<(egui::MouseWheelUnit, egui::Vec2)> = ui.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::MouseWheel { unit, delta, .. } => Some((*unit, *delta)),
-                        _ => None,
-                    })
-                    .collect()
-            });
-            for (unit, d) in wheel {
-                if touchpad {
-                    let (dx, dy) = (f64::from(d.x), f64::from(d.y));
-                    if ctrl {
-                        viewport::zoom_at(
-                            &mut doc.camera,
-                            rect,
-                            viewport::wheel_factor(wheel_eighths(unit, d.y), prefs_reversed),
-                            local(hover),
-                        );
-                    } else if mods.shift {
-                        let scene = doc.scene;
-                        viewport::orbit(&mut doc.camera, &scene, dx, dy, constrained);
-                    } else {
-                        viewport::pan(&mut doc.camera, rect, dx, dy);
-                    }
-                } else {
-                    viewport::zoom_at(
-                        &mut doc.camera,
-                        rect,
-                        viewport::wheel_factor(wheel_eighths(unit, d.y), prefs_reversed),
-                        local(hover),
-                    );
-                }
-            }
-        }
-        // The scene.
-        let camera = doc.camera;
-        let mut prims: Vec<Primitive> = viewport::grid(&doc.scene, 1.0, 10);
-        prims.extend(viewport::construction_scene(doc.design()));
-        // Selection.
-        if response.clicked_by(egui::PointerButton::Primary)
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let hit = viewport::pick(&prims, &camera, rect, local(p))
-                .and_then(|h| h.entity.clone())
-                .map(|e| Selection::new(e, None));
-            viewport::click(
-                &mut doc.selection,
-                hit,
-                Modifiers {
-                    shift: mods.shift,
-                    ctrl,
-                },
-            );
-        }
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            self.drag = Some(Drag::Window(local(p)));
-        }
-        if let Some(Drag::Window(a)) = self.drag {
-            if let Some(p) = response
-                .interact_pointer_pos()
-                .or_else(|| response.hover_pos())
-            {
-                let b = local(p);
-                let to = |q: [f64; 2]| egui::pos2(origin.x + q[0] as f32, origin.y + q[1] as f32);
-                let crossing = b[0] < a[0];
-                let color = if crossing {
-                    egui::Color32::from_rgb(80, 180, 80)
-                } else {
-                    egui::Color32::from_rgb(80, 120, 220)
-                };
-                painter.rect_stroke(
-                    egui::Rect::from_two_pos(to(a), to(b)),
-                    0.0,
-                    egui::Stroke::new(1.0, color),
-                    egui::StrokeKind::Middle,
-                );
-                if response.drag_stopped() {
-                    let hits = viewport::window(&prims, &camera, rect, a, b)
-                        .into_iter()
-                        .filter_map(|h| h.entity.clone())
-                        .map(|e| Selection::new(e, None))
-                        .collect();
-                    viewport::window_select(
-                        &mut doc.selection,
-                        hits,
-                        Modifiers {
-                            shift: mods.shift,
-                            ctrl,
-                        },
-                    );
-                    self.drag = None;
-                }
-            } else {
-                self.drag = None;
-            }
-        }
-        let selected: Vec<String> = doc
-            .selection
-            .iter()
-            .map(|s| s.entity.id().to_owned())
-            .collect();
-        let hovered = response
-            .hover_pos()
-            .and_then(|p| viewport::pick(&prims, &camera, rect, local(p)))
-            .and_then(|h| h.entity.as_ref())
-            .map(|e| e.id().to_owned());
-        let to_screen = |p: cw_math::Point3| {
-            viewport::project(&camera, rect, p)
-                .map(|q| egui::pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
-        };
-        let grid_color = if dark {
-            egui::Color32::from_gray(60)
-        } else {
-            egui::Color32::from_gray(205)
-        };
-        for prim in &prims {
-            let id = prim.entity.as_ref().map(|e| e.id().to_owned());
-            let is_sel = id.as_ref().is_some_and(|i| selected.contains(i));
-            let is_hover = id.is_some() && id == hovered;
-            let base = match (&prim.source, &prim.shape) {
-                (Source::Grid, _) => grid_color,
-                (_, Shape::Point(_)) => egui::Color32::from_rgb(230, 200, 60),
-                (_, Shape::Line(..)) => egui::Color32::from_rgb(200, 120, 60),
-                (_, Shape::Polygon(_)) => egui::Color32::from_rgb(220, 150, 60),
-            };
-            let color = if is_sel {
-                egui::Color32::from_rgb(40, 140, 255)
-            } else if is_hover {
-                egui::Color32::from_rgb(120, 190, 255)
-            } else {
-                base
-            };
-            let width = if is_sel || is_hover { 2.5 } else { 1.0 };
-            match &prim.shape {
-                Shape::Point(p) => {
-                    if let Some(q) = to_screen(*p) {
-                        painter.circle_filled(q, if is_sel || is_hover { 5.0 } else { 3.5 }, color);
-                    }
-                }
-                Shape::Line(a, b) => {
-                    if let (Some(a), Some(b)) = (to_screen(*a), to_screen(*b)) {
-                        painter.line_segment([a, b], egui::Stroke::new(width, color));
-                    }
-                }
-                Shape::Polygon(pts) => {
-                    let s: Option<Vec<egui::Pos2>> = pts.iter().map(|p| to_screen(*p)).collect();
-                    if let Some(s) = s {
-                        let fill = egui::Color32::from_rgba_unmultiplied(
-                            color.r(),
-                            color.g(),
-                            color.b(),
-                            40,
-                        );
-                        painter.add(egui::Shape::convex_polygon(
-                            s,
-                            fill,
-                            egui::Stroke::new(width, color),
-                        ));
-                    }
-                }
-            }
-        }
-        let view = camera.view_orientation(&doc.scene);
-        painter.text(
-            response.rect.right_top() + egui::vec2(-12.0, 12.0),
-            egui::Align2::RIGHT_TOP,
-            if view == ViewOrientation::Arbitrary {
-                String::new()
-            } else {
-                display_label(&format!("{view:?}")).to_uppercase()
-            },
-            egui::FontId::proportional(13.0),
-            ui.visuals().text_color(),
-        );
     }
 
     fn preferences_window(&mut self, ctx: &egui::Context) {
@@ -1315,20 +684,6 @@ impl Shell {
         }
     }
 
-    fn apply_theme(&self, ctx: &egui::Context) {
-        let desktop_dark = ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark);
-        let theme = self
-            .app
-            .preferences
-            .general
-            .active_user_interface_theme(desktop_dark);
-        ctx.set_theme(if theme == 1 {
-            egui::Theme::Light
-        } else {
-            egui::Theme::Dark
-        });
-    }
-
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
@@ -1374,7 +729,10 @@ pub fn timeline_entity_id(key: cw_design::EntryKey) -> String {
     format!("{key:?}")
 }
 
-fn node_entity(kind: &NodeKind, prims: &[Primitive]) -> Option<crate::selection::EntityRef> {
+pub(crate) fn node_entity(
+    kind: &NodeKind,
+    prims: &[Primitive],
+) -> Option<crate::selection::EntityRef> {
     match kind {
         NodeKind::Construction(k) => prims
             .iter()
@@ -1417,42 +775,45 @@ impl Shell {
     /// Draws one frame of the window and handles its input.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.apply_theme(&ctx);
+        self.ctx = Some(ctx.clone());
+        self.style(&ctx);
         self.handle_close_request(&ctx);
         self.handle_keys(&ctx);
         let title = self.app.documents.active().map_or_else(
             || "caddywompus".to_owned(),
-            |d| {
-                format!(
-                    "{}{} — caddywompus",
-                    d.name(),
-                    if d.is_modified() { "*" } else { "" }
-                )
-            },
+            |d| format!("{} — caddywompus", d.name()),
         );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
-        egui::Panel::top("menus").show(ui, |ui| {
-            self.menu_bar(ui);
-            self.toolbar(ui);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(d) = self.app.documents.active() {
-                        ui.label(format!("{} selected", d.selection.count()));
-                    }
-                });
-            });
-        });
-        egui::Panel::bottom("timeline").show(ui, |ui| self.timeline_panel(ui));
-        egui::Panel::left("browser")
-            .default_size(260.0)
-            .show(ui, |ui| {
-                ui.strong("BROWSER");
-                self.browser_panel(ui);
-            });
-        egui::CentralPanel::default().show(ui, |ui| self.viewport_panel(ui));
+        let no_frame = egui::Frame::NONE;
+        egui::Panel::top("application-bar")
+            .exact_size(size::APP_BAR)
+            .frame(no_frame)
+            .show_separator_line(false)
+            .show(ui, |ui| self.app_bar(ui));
+        let toolbar_height = if self.chrome.toolbar {
+            size::TOOLBAR
+        } else {
+            size::SWITCHER_HEIGHT + 22.0
+        };
+        egui::Panel::top("command-toolbar")
+            .exact_size(toolbar_height)
+            .frame(no_frame)
+            .show_separator_line(false)
+            .show(ui, |ui| self.command_toolbar(ui));
+        let timeline = self
+            .app
+            .documents
+            .active()
+            .is_some_and(|d| d.design().design_type() != cw_design::DesignType::Direct);
+        if timeline {
+            egui::Panel::bottom("timeline")
+                .exact_size(size::TIMELINE + size::TIMELINE_GAP)
+                .frame(no_frame)
+                .show_separator_line(false)
+                .show(ui, |ui| self.timeline_bar(ui));
+        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
     }
 }
@@ -1460,6 +821,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selection::Selection;
 
     struct NoAnswers;
 
