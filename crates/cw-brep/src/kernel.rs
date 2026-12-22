@@ -19,7 +19,9 @@ use cw_math::{BoundingBox3, Matrix4, OrientedBoundingBox3, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
-use crate::conventions::{POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal};
+use crate::conventions::{
+    KERNEL_POINT_TOL, POINT_EQUALITY_TOL, VECTOR_EQUALITY_TOL, points_equal,
+};
 use crate::error::BRepError;
 
 /// The squared point-equality tolerance: two points are equal when their
@@ -52,7 +54,7 @@ pub fn copy_body(body: &BRepBody) -> BRepBody {
 /// co-edge (the kernel copy fails on incomplete topology).
 pub fn copy_face(body: &BRepBody, face: FaceId) -> Result<BRepBody, BRepError> {
     let src = body.topology();
-    let Some(face_rec) = src.face(face) else {
+    let Some(face_rec) = body.face(face) else {
         return Err(BRepError::validation("bRepEntity"));
     };
     let loops = face_rec.loops.clone();
@@ -172,35 +174,48 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
 /// The temporary solid box of §8 `createBox`. The faces are added in the recorded order
 /// (+height, −height, −width, −length, +width, +length) and every edge is referenced by
 /// exactly the two faces it bounds, so the single shell is closed and the body is a
-/// solid. A zero height collapses the box to its mid-plane rectangle: one planar face,
-/// four edges, four vertices, one open shell (only "zero volume" is recorded; the
-/// topology is pinned in `UNCERTAIN.md`).
+/// solid. Any positive height builds the solid, however small. A height of exactly zero
+/// builds only the bottom face, as a double-sided sheet: one face whose normal is
+/// −height, four edges, four vertices, one open shell, zero volume.
 ///
 /// The recorded entity numbering is flat — faces 0–5, then edges 6–17, then vertices
 /// 18–25 under one counter — which per-array ids do not reproduce; the per-array order
-/// and the relative orders are kept (a divergence, not an open question).
+/// and the relative orders are kept.
 ///
-/// The extent is the box's own axis-aligned extent: the construction knows it exactly,
-/// so the vertex-sampling rule does not apply.
+/// The extent is the box's own axis-aligned extent: the construction knows it exactly.
 ///
 /// # Errors
-/// A geometry rejection of an edge curve when a dimension is below the global point
-/// tolerance: such an edge has coincident ends under it, which the crate's
-/// edge-validity rule rejects (the same rule the builder's curve check applies; the
-/// recorded behaviour for sub-tolerance dimensions is open, `UNCERTAIN.md`). Recorded
-/// inputs (dimensions above the tolerance) never fail: the oriented box validated its
-/// sizes and directions at creation, the manager rejects a zero length or width before
-/// calling in, and the topology references are created in order.
+/// Never for the inputs the manager passes: the oriented box validated its sizes and
+/// directions at creation, the manager rejects a length or width at or below the kernel
+/// point tolerance before calling in, and the topology references are created in order.
 pub fn build_box(obb: &OrientedBoundingBox3) -> Result<BRepBody, BRepError> {
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).expect("the body was just added");
-    if obb.height() > 0.0 {
+    let sheet = if obb.height() > 0.0 {
         add_box_solid(&mut topo, lump, obb)?;
+        None
     } else {
-        add_box_sheet(&mut topo, lump, obb)?;
+        Some(add_box_sheet(&mut topo, lump, obb)?)
+    };
+    let mut out = BRepBody::from_topology(topo, obb.axis_aligned());
+    if let Some(face) = sheet {
+        out.mark_double_sided(face);
     }
-    Ok(BRepBody::from_topology(topo, obb.axis_aligned()))
+    Ok(out)
+}
+
+/// The straight edge curve between two box corners. A line segment needs its ends
+/// apart under the global point tolerance; the vertical edges of a box whose height is
+/// positive but below that tolerance keep a degree-1 NURBS segment between the same
+/// two points instead, so the solid still builds.
+fn box_edge_curve(start: Point3, end: Point3) -> Result<Curve3D, BRepError> {
+    match Line3D::create(start, end) {
+        Ok(line) => Ok(Curve3D::Line(line)),
+        Err(_) => cw_nurbs::convert::line_segment(start, end)
+            .map(Curve3D::Nurbs)
+            .map_err(|_| BRepError::internal("box edge construction failed")),
+    }
 }
 
 /// The eight vertices, twelve edges and six faces of the closed box solid. The corner
@@ -231,7 +246,7 @@ fn add_box_solid(
     ];
     let mut edges: Vec<EdgeId> = Vec::with_capacity(12);
     for &(a, b) in &pairs {
-        let curve = Curve3D::Line(Line3D::create(corners[a], corners[b])?);
+        let curve = box_edge_curve(corners[a], corners[b])?;
         edges.push(
             topo.add_edge(curve, verts[a], verts[b])
                 .expect("vertices added"),
@@ -278,18 +293,20 @@ fn add_box_solid(
     Ok(())
 }
 
-/// The zero-height collapse (§8 `createBox`): the box becomes its mid-plane rectangle —
-/// one planar face (normal +height), four edges, four vertices. Only "zero volume" is
-/// recorded; the topology is pinned in `UNCERTAIN.md`.
+/// The zero-height box (§8 `createBox`): only the bottom face is built, on the plane
+/// through the box centre, reversed so its normal is −height (the bottom face of the
+/// solid faces down). The loop runs, in the box's own (length, width) frame,
+/// (l/2, w/2) → (l/2, −w/2) → (−l/2, −w/2) → (−l/2, w/2) — counter-clockwise about the
+/// face normal — and every co-edge follows its edge. Returns the face, which the caller
+/// marks double-sided.
 fn add_box_sheet(
     topo: &mut Topology,
     lump: LumpId,
     obb: &OrientedBoundingBox3,
-) -> Result<(), BRepError> {
+) -> Result<FaceId, BRepError> {
     let corners = obb.corners();
-    // With zero height the eight corners pair up; the rectangle keeps the −height
-    // half's winding (0, 1, 3, 2).
-    let winding = [0usize, 1, 3, 2];
+    // Corner bits: 0 = +length, 1 = +width. The four corners of the loop.
+    let winding = [3usize, 1, 0, 2];
     let verts: Vec<VertexId> = winding
         .iter()
         .map(|&i| topo.add_vertex(corners[i]))
@@ -308,7 +325,8 @@ fn add_box_sheet(
     let shell = topo
         .add_shell(lump, false)
         .expect("the lump was just added");
-    let plane = Plane::create(obb.center_point(), obb.height_direction()).expect("a unit normal");
+    let plane =
+        Plane::create(obb.center_point(), -obb.height_direction()).expect("a unit normal");
     let face = topo
         .add_face(Surface::Plane(plane), shell)
         .expect("the shell exists");
@@ -317,7 +335,7 @@ fn add_box_sheet(
         topo.add_coedge(edge, loop_id, true)
             .expect("the edge and loop exist");
     }
-    Ok(())
+    Ok(face)
 }
 
 /// The temporary solid sphere of §8 `createSphere`: one body, one lump, one closed
@@ -399,35 +417,29 @@ pub fn build_torus(
 /// The temporary solid of §8 `createCylinderOrCone`: the solid between the two end
 /// circles — a cylinder when the radii are equal, a cone (frustum) otherwise, and the
 /// pointed cone when the second radius is 0 (recorded: `(1, 0)` at separation 3 gives a
-/// pointed cone of volume π, §16.1a — the volume itself cannot be asserted, the crate
-/// has no volume computation).
+/// pointed cone of volume π, §16.1a).
 ///
 /// The recorded topology (§16.1a, unit cylinder 0→2Z): face order side, bottom, top;
 /// the side face has two loops, each a single co-edge on one closed circle edge, and
 /// the bottom/top planar disk faces share those circle edges. The exact face ids
 /// (0, 3, 5) are the flat kernel numbering and are not reproducible with per-array
-/// ids — the divergence already registered for `createBox`. The two side loops are
-/// both reported outer there; in this model the first loop is the outer one and the
-/// question of which reports outer on a periodic face is already open in
-/// cw-topology (`Face::loops`). The loop order bottom-then-top along the axis is not
-/// recorded.
+/// ids, as for `createBox`.
 ///
-/// The pointed cone's apex follows the recorded degenerate-edge example (the apex
-/// "edge" of a cone, §6 edge table): a pole edge at `point_two` with the same vertex
-/// at both ends and a stand-in curve, one co-edge in its own loop of the side face.
-/// That placement is not recorded — `UNCERTAIN.md` registers it.
+/// The pointed cone has two faces (side, base) and no top face. Its apex is a
+/// degenerate edge at `point_two` whose start and end are the one apex vertex; the
+/// side face carries the base-circle loop first and then the apex loop with that
+/// edge's single co-edge. The topology model needs a curve on every edge, so the apex
+/// edge carries a stand-in segment along the axis that no query evaluates.
 ///
 /// The extent is the exact axis-aligned box of the solid: at axis parameter `t` the
 /// cross-section is a disk of radius `r1 + t·(r2 − r1)` perpendicular to the axis, so
-/// the support along a world axis is linear in `t` and the box follows from its ends
-/// (the kernel's `getEntityBox` is exact, §8). The vertex-sampling rule cannot apply:
-/// the closed circle edges carry one vertex each.
+/// the support along a world axis is linear in `t` and the box follows from its ends.
 ///
 /// # Errors
-/// The surface and curve factories' own rejections (a non-finite or zero-length axis
-/// after the subtraction, codes 2/3), propagated through `From<GeomError>`. The
-/// manager's entry conditions (finite distinct points, a strictly positive first
-/// radius and a non-negative second radius) make the common path total.
+/// The surface and curve factories' own rejections, propagated through
+/// `From<GeomError>`. The manager's entry conditions (finite points at least the
+/// kernel point tolerance apart, a first radius at least that tolerance and a
+/// non-negative second radius) make the path total.
 pub fn build_cylinder_or_cone(
     point_one: Point3,
     point_one_radius: f64,
@@ -553,30 +565,33 @@ pub fn build_cylinder_or_cone(
 }
 
 /// The temporary solid of §8 `createEllipticalCylinderOrCone`: the elliptical solid
-/// between the two end ellipses. The recorded rule (§8 table): the minor radius at point
-/// two is derived so that minor/major is the same as at point one. An elliptical
-/// cylinder when the two major radii are equal, an elliptical cone otherwise; the
-/// topology mirrors the circular primitive (side, bottom, top; closed elliptical end
-/// edges shared with the planar disk faces) — the elliptical topology itself is not
-/// recorded, and the pointed case (second major radius 0) is not recorded either: the
-/// end-ellipse factory rejects a zero major radius (code 3), so no pole is built.
+/// between the two end ellipses.
 ///
-/// `major_axis_direction` is passed through unchanged; the surface and curve factories
-/// check it against the axis under the global tolerance and reject a tilted direction
-/// (code 3). Whether Fusion projects or rejects is open (`UNCERTAIN.md` item 12).
+/// The frame: z is the unit axis from `point_one` to `point_two`; x is
+/// `major_axis_direction` with its axis component removed, normalised — a tilted
+/// direction is projected, never rejected; y = z × x. The first major radius lies along
+/// x and the first minor radius along y. At `point_two` the x radius is
+/// `major_radius_two` and the y radius keeps the first end's ratio,
+/// `minor · major_radius_two / major_radius_one` (the recorded rule). A minor radius
+/// larger than the major is accepted: the larger radius then lies along y, and the end
+/// curves and the side surface take y as their major axis.
+///
+/// A second major radius of 0 builds the pointed elliptical cone with the topology of
+/// the pointed circular cone (side and base faces, a degenerate apex edge at
+/// `point_two`). Otherwise the topology mirrors the circular primitive: side, bottom,
+/// top, with the closed elliptical end edges shared between the side and the disks.
 ///
 /// The extent is the exact box of the solid: the frustum is the convex hull of its two
-/// homothetic parallel end ellipses, so the support along each world axis is the larger
-/// of the two end-ellipse supports, `w·c + sqrt(a²(w·M)² + b²(w·Y)²)` for the unit
-/// major axis `M` and the in-plane perpendicular `Y`. The vertex-sampling rule cannot
-/// apply: the closed elliptical edges carry one vertex each.
+/// homothetic parallel end ellipses (or base ellipse and apex), so the support along
+/// each world axis is the larger of the two end supports, `w·c + sqrt(a²(w·M)² +
+/// b²(w·Y)²)` for the unit major axis `M` and the in-plane perpendicular `Y`.
 ///
 /// # Errors
-/// The surface and curve factories' own rejections, propagated through
-/// `From<GeomError>`: a non-finite or tolerance-zero axis (coincident or sub-tolerance
-/// points), a tilted `major_axis_direction`, and the radius rules of each factory (the
-/// cylinder admits radii ≥ 0, the cone strictly positive; the end-ellipse factory also
-/// requires minor ≤ major, so a minor larger than the major fails at the edges).
+/// An internal error (code 2) when the points are closer than the kernel point
+/// tolerance, a first radius is below it, the second major radius is below its
+/// negative, or nothing of `major_axis_direction` is left after the projection (a zero
+/// direction or one along the axis). A second major radius between the negative
+/// tolerance and zero is taken by its magnitude.
 pub fn build_elliptical_cylinder_or_cone(
     point_one: Point3,
     major_radius_one: f64,
@@ -587,11 +602,35 @@ pub fn build_elliptical_cylinder_or_cone(
 ) -> Result<BRepBody, BRepError> {
     let delta = point_two - point_one;
     let sep = delta.length();
-    let axis = delta.normalized();
-    // The recorded derivation: the minor radius at point two keeps the minor/major
-    // ratio of point one. A zero major radius one divides by zero; the factories
-    // reject the resulting non-finite radius with code 2.
-    let minor_radius_two = major_radius_two * (minor_radius_one / major_radius_one);
+    if !(sep >= KERNEL_POINT_TOL) {
+        return Err(BRepError::internal("the two end points coincide"));
+    }
+    if !(major_radius_one >= KERNEL_POINT_TOL) || !(minor_radius_one >= KERNEL_POINT_TOL) {
+        return Err(BRepError::internal("the first end radii must be positive"));
+    }
+    if !(major_radius_two >= -KERNEL_POINT_TOL) || !major_radius_two.is_finite() {
+        return Err(BRepError::internal("the second end radius is negative"));
+    }
+    let major_radius_two = major_radius_two.abs();
+    let axis = delta / sep;
+    let projected = major_axis_direction - axis * major_axis_direction.dot(axis);
+    if !(projected.length() >= KERNEL_POINT_TOL) {
+        return Err(BRepError::internal(
+            "the major axis direction has no component across the axis",
+        ));
+    }
+    let x_dir = projected.normalized();
+    let y_dir = axis.cross(x_dir).normalized();
+    // The radii along x and y at each end; the larger one is the ellipse's major radius.
+    let scale = major_radius_two / major_radius_one;
+    let (a1, b1) = (major_radius_one, minor_radius_one);
+    let (a2, b2) = (major_radius_two, minor_radius_one * scale);
+    let (major_dir, big1, small1, big2, small2) = if a1 >= b1 {
+        (x_dir, a1, b1, a2, b2)
+    } else {
+        (y_dir, b1, a1, b2, a2)
+    };
+    let pointed = major_radius_two == 0.0;
 
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -604,51 +643,35 @@ pub fn build_elliptical_cylinder_or_cone(
     let normal_top = axis;
 
     // The end curves: full ellipses, each a closed edge with the parameter-0 point
-    // (on the major axis) as its single vertex.
-    let ellipse_bottom = Ellipse3D::create(
-        point_one,
-        normal_bottom,
-        major_axis_direction,
-        major_radius_one,
-        minor_radius_one,
-    )?;
-    let ellipse_top = Ellipse3D::create(
-        point_two,
-        normal_top,
-        major_axis_direction,
-        major_radius_two,
-        minor_radius_two,
-    )?;
-    let v_bottom = topo.add_vertex(point_one + major_radius_one * ellipse_bottom.major_axis());
-    let v_top = topo.add_vertex(point_two + major_radius_two * ellipse_top.major_axis());
+    // (on the major axis) as its single vertex; the apex for the pointed case.
+    let ellipse_bottom = Ellipse3D::create(point_one, normal_bottom, major_dir, big1, small1)?;
+    let v_bottom = topo.add_vertex(point_one + big1 * ellipse_bottom.major_axis());
     let edge_bottom = topo
         .add_edge(Curve3D::Ellipse(ellipse_bottom), v_bottom, v_bottom)
         .expect("the vertex was just added");
-    let edge_top = topo
-        .add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
-        .expect("the vertex was just added");
+    let edge_top = if pointed {
+        let apex = topo.add_vertex(point_two);
+        let stand_in = Curve3D::Line(Line3D::create(point_two, point_two + axis)?);
+        topo.add_edge(stand_in, apex, apex)
+            .expect("the vertex was just added")
+    } else {
+        let ellipse_top = Ellipse3D::create(point_two, normal_top, major_dir, big2, small2)?;
+        let v_top = topo.add_vertex(point_two + big2 * ellipse_top.major_axis());
+        topo.add_edge(Curve3D::Ellipse(ellipse_top), v_top, v_top)
+            .expect("the vertex was just added")
+    };
 
-    // The side surface: an elliptical cylinder when the major radii are equal, an
+    // The side surface: an elliptical cylinder when the end sizes are equal, an
     // elliptical cone otherwise. The half-angle is atan of the major-radius slope; the
-    // proportional minor slope follows (ka, kb of the elliptical cone), so the surface
-    // passes through both end ellipses.
-    let side_surface = if major_radius_one == major_radius_two {
+    // proportional minor slope follows, so the surface passes through both ends.
+    let side_surface = if big1 == big2 {
         Surface::EllipticalCylinder(EllipticalCylinder::create(
-            point_one,
-            axis,
-            major_axis_direction,
-            major_radius_one,
-            minor_radius_one,
+            point_one, axis, major_dir, big1, small1,
         )?)
     } else {
-        let half_angle = ((major_radius_two - major_radius_one) / sep).atan();
+        let half_angle = ((big2 - big1) / sep).atan();
         Surface::EllipticalCone(EllipticalCone::create(
-            point_one,
-            axis,
-            major_axis_direction,
-            major_radius_one,
-            minor_radius_one,
-            half_angle,
+            point_one, axis, major_dir, big1, small1, half_angle,
         )?)
     };
 
@@ -674,86 +697,40 @@ pub fn build_elliptical_cylinder_or_cone(
     let bottom_loop = topo.add_loop(bottom).expect("the face exists");
     topo.add_coedge(edge_bottom, bottom_loop, false)
         .expect("the edge and loop exist");
-    let top = topo
-        .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
-        .expect("the shell exists");
-    let top_loop = topo.add_loop(top).expect("the face exists");
-    topo.add_coedge(edge_top, top_loop, false)
-        .expect("the edge and loop exist");
+    if !pointed {
+        let top = topo
+            .add_face(Surface::Plane(Plane::create(point_two, normal_top)?), shell)
+            .expect("the shell exists");
+        let top_loop = topo.add_loop(top).expect("the face exists");
+        topo.add_coedge(edge_top, top_loop, false)
+            .expect("the edge and loop exist");
+    }
 
-    // The exact extent: the support along each world axis is the larger (or smaller)
-    // of the two end-ellipse supports. `m` is the unit major axis, `y` the unit
-    // in-plane perpendicular; the support of an end ellipse along a direction `w` is
-    // w·c + sqrt(a²(w·m)² + b²(w·y)²), and the extent's lower bound is the negated
-    // support along the opposite direction (the same sqrt term).
-    let m = ellipse_bottom.major_axis();
+    // The exact extent: per world axis, the larger of the two end supports. The
+    // support of an end ellipse (centre c, radius a along `m`, b along `y`) along a
+    // direction w is w·c + sqrt(a²(w·m)² + b²(w·y)²); the apex is an ellipse of
+    // radii zero.
+    let m = major_dir;
     let y = axis.cross(m).normalized();
-    let (mx, my, mz) = (m.x, m.y, m.z);
-    let (yx, yy, yz) = (y.x, y.y, y.z);
-    let support = |center: Point3, a: f64, b: f64, wx: f64, wy: f64, wz: f64| -> f64 {
-        let cm = wx * mx + wy * my + wz * mz;
-        let cy = wx * yx + wy * yy + wz * yz;
-        center.x * wx + center.y * wy + center.z * wz + (a * a * cm * cm + b * b * cy * cy).sqrt()
+    let reach = |a: f64, b: f64, w: Vector3| -> f64 {
+        let cm = w.dot(m);
+        let cy = w.dot(y);
+        (a * a * cm * cm + b * b * cy * cy).sqrt()
     };
-    let back = |center: Point3, a: f64, b: f64, wx: f64, wy: f64, wz: f64| -> f64 {
-        let cm = wx * mx + wy * my + wz * mz;
-        let cy = wx * yx + wy * yy + wz * yz;
-        -(center.x * wx + center.y * wy + center.z * wz)
-            + (a * a * cm * cm + b * b * cy * cy).sqrt()
-    };
-    let max = Point3::new(
-        support(point_one, major_radius_one, minor_radius_one, 1.0, 0.0, 0.0).max(support(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            1.0,
-            0.0,
-            0.0,
-        )),
-        support(point_one, major_radius_one, minor_radius_one, 0.0, 1.0, 0.0).max(support(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            0.0,
-            1.0,
-            0.0,
-        )),
-        support(point_one, major_radius_one, minor_radius_one, 0.0, 0.0, 1.0).max(support(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            0.0,
-            0.0,
-            1.0,
-        )),
+    let mut min = [0.0f64; 3];
+    let mut max = [0.0f64; 3];
+    for (k, w) in [Vector3::X, Vector3::Y, Vector3::Z].into_iter().enumerate() {
+        let c1 = Vector3::new(point_one.x, point_one.y, point_one.z).dot(w);
+        let c2 = Vector3::new(point_two.x, point_two.y, point_two.z).dot(w);
+        let r1 = reach(big1, small1, w);
+        let r2 = reach(big2, small2, w);
+        max[k] = (c1 + r1).max(c2 + r2);
+        min[k] = (c1 - r1).min(c2 - r2);
+    }
+    let extent = BoundingBox3::new(
+        Point3::new(min[0], min[1], min[2]),
+        Point3::new(max[0], max[1], max[2]),
     );
-    let min = Point3::new(
-        -(back(point_one, major_radius_one, minor_radius_one, 1.0, 0.0, 0.0).max(back(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            1.0,
-            0.0,
-            0.0,
-        ))),
-        -(back(point_one, major_radius_one, minor_radius_one, 0.0, 1.0, 0.0).max(back(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            0.0,
-            1.0,
-            0.0,
-        ))),
-        -(back(point_one, major_radius_one, minor_radius_one, 0.0, 0.0, 1.0).max(back(
-            point_two,
-            major_radius_two,
-            minor_radius_two,
-            0.0,
-            0.0,
-            1.0,
-        ))),
-    );
-    let extent = BoundingBox3::new(min, max);
     Ok(BRepBody::from_topology(topo, extent))
 }
 
