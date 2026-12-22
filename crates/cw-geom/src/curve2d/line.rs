@@ -49,7 +49,7 @@ mod tests {
         assert_eq!(l.end_point(), Point2::new(4.0, 5.0));
         assert_eq!(
             Line2D::create(Point2::ORIGIN, Point2::ORIGIN).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for endPoint")
+            GeomError::InvalidArgument("argument endPoint is invalid")
         );
         let m = Matrix3::from_translation(Vector2::new(1.0, 0.0));
         l.transform_by(&m).unwrap();
