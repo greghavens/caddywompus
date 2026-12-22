@@ -813,41 +813,6 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
     read_tsm(&read_tagged_text(stream)?)
 }
 
-/// Reads a TSS file: a series of TSM records, each starting with the tag at
-/// the start of a line. The file is read with the same bounds as
-/// [`read_tsm_file`] and split by [`read_tss`].
-pub fn read_tss_file(path: &str) -> Result<Vec<TsmSurface>, TsmError> {
-    let file = std::fs::File::open(path)
-        .map_err(|err| io_failure(&format!("the TSS file cannot be opened: {err}")))?;
-    read_tss(&read_tagged_text(file)?)
-}
-
-/// Parses a TSS text: every line that starts with the tag [`TSM_TAG`] opens
-/// a new record, and each record is read by [`read_tsm`] into its own
-/// surface, in file order. The text must start with the tag; a record that
-/// fails to read fails the whole series.
-pub fn read_tss(text: &str) -> Result<Vec<TsmSurface>, TsmError> {
-    if !text.as_bytes().starts_with(&TSM_TAG) {
-        return Err(TsmError::new(
-            TsmErrorKind::BadTag,
-            "unrecognised TSM version tag",
-        ));
-    }
-    let mut starts = vec![0];
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        if offset > 0 && line.as_bytes().starts_with(&TSM_TAG) {
-            starts.push(offset);
-        }
-        offset += line.len();
-    }
-    starts.push(text.len());
-    starts
-        .windows(2)
-        .map(|w| read_tsm(&text[w[0]..w[1]]))
-        .collect()
-}
-
 /// Reads a tagged text from a stream: the seven-byte tag is read and checked
 /// before anything else is accumulated, then at most [`MAX_TSM_BYTES`] are
 /// read in all.
@@ -2169,27 +2134,20 @@ mod tests {
     }
 
     #[test]
-    fn a_series_splits_at_each_tag_line_and_fails_as_a_whole() {
-        let mut a = TsmSurface::new();
-        a.degree = 3;
-        let mut b = TsmSurface::new();
-        b.degree = 1;
-        let text = format!("{}{}", write_tsm(&a), write_tsm(&b));
-        let series = read_tss(&text).unwrap();
-        assert_eq!(series.len(), 2);
-        assert_eq!(series[0], read_tsm(&write_tsm(&a)).unwrap());
-        assert_eq!(series[1], read_tsm(&write_tsm(&b)).unwrap());
-        assert_eq!(read_tss(&write_tsm(&a)).unwrap().len(), 1);
-        let broken = format!("{}#TS0200\nf 1\n", write_tsm(&a));
-        assert_eq!(
-            read_tss(&broken).unwrap_err().kind(),
-            TsmErrorKind::Malformed
-        );
-        assert_eq!(read_tss("").unwrap_err().kind(), TsmErrorKind::BadTag);
-        assert_eq!(
-            read_tss(" #TS0200\n").unwrap_err().kind(),
-            TsmErrorKind::BadTag
-        );
+    fn a_second_tagged_record_is_read_into_the_same_tables() {
+        let mut cage = Cage::new();
+        let v: Vec<_> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        cage.add_face(&v).unwrap();
+        let one = write_tsm(&encode_cage(&cage, &TsmSurface::new()));
+        let single = read_tsm(&one).unwrap();
+        let double = read_tsm(&format!("{one}{one}")).unwrap();
+        // The second tag line is an unknown keyword; its records are appended.
+        assert_eq!(double.faces.len(), 2 * single.faces.len());
+        assert_eq!(double.links.len(), 2 * single.links.len());
+        assert!(decode_cage(&double).is_err());
     }
 
     #[test]

@@ -9,6 +9,8 @@ cw-geom = { path = "../cw-geom" }
 cw-math = { path = "../cw-math" }
 cw-nurbs = { path = "../cw-nurbs" }
 cw-topology = { path = "../cw-topology" }
+# The zlib streams of compressed TSS entries.
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 
 [lints]
 workspace = true

@@ -1735,6 +1735,7 @@ dependencies = [
  "cw-math",
  "cw-nurbs",
  "cw-topology",
+ "flate2",
 ]
 
 [[package]]

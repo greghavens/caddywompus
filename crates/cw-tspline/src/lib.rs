@@ -31,6 +31,7 @@ pub mod ops;
 pub mod relations;
 pub mod symmetry;
 pub mod tsm;
+pub mod tss;
 
 pub use body::{DerivedBRep, FormFeatureHandle, TsplineBody};
 pub use cage::{
@@ -53,5 +54,5 @@ pub use ops::{SnapKind, SnapTarget};
 pub use symmetry::Symmetry;
 pub use tsm::{
     CapType, TsmError, TsmErrorKind, TsmSurface, VertexDirection, decode_cage, encode_cage,
-    read_tsm, read_tsm_file, read_tsm_stream, read_tss, read_tss_file, write_tsm,
+    read_tsm, read_tsm_file, read_tsm_stream, write_tsm,
 };
