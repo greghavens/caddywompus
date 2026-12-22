@@ -353,7 +353,7 @@ impl Default for TsmSurface {
     }
 }
 
-/// Formats a real the way the kernel writer does: the C++ stream default
+/// Formats a real as TSM text stores it: the C++ stream default
 /// notation at 18 significant digits, i.e. `%.18g` — fixed notation when the
 /// decimal exponent is in −4..17, exponential with a signed exponent of at
 /// least two digits otherwise, trailing zeros stripped.
@@ -582,7 +582,7 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
 /// narrowed one. The text, each table, each `pp` list and each raw line are
 /// bounded ([`MAX_TSM_BYTES`], [`MAX_TABLE_RECORDS`], [`MAX_PP_LIST`],
 /// [`MAX_RAW_LINE`]); a repeated `ec` or `pp` key is a parse error. The
-/// original reader's tolerance for extra whitespace, CR characters, missing
+/// reference reader's tolerance for extra whitespace, CR characters, missing
 /// records and out-of-range ids is UNCERTAIN-13.
 pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
     let bytes = text.as_bytes();
