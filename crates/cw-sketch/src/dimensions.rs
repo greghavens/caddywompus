@@ -33,7 +33,7 @@ pub type DimensionId = usize;
 
 /// Dimension orientation (§4.1): the measurement axis of a point-to-point linear dimension.
 ///
-/// | Fusion name | Value | Crate variant |
+/// | API name | Value | Crate variant |
 /// |---|---|---|
 /// | `AlignedDimensionOrientation` | 0 | [`DimensionOrientations::Aligned`] — measured along the line joining the points |
 /// | `HorizontalDimensionOrientation` | 1 | [`DimensionOrientations::Horizontal`] — measured along sketch X |
@@ -811,7 +811,7 @@ impl Sketch {
     /// `line`) or a SketchLine (the distance along the perpendicular of `line` through the
     /// text point — the two lines need not be parallel; a driving dimension then forces
     /// them). Any other `entityTwo` fails code 3. A zero-length line has no direction and
-    /// fails code 3 (it cannot arise in Fusion, whose sketch lines are never zero-length).
+    /// fails code 3 (it cannot arise in the original, whose sketch lines are never zero-length).
     pub fn add_offset_dimension(
         &mut self,
         line: EntityId,
