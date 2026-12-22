@@ -37,7 +37,6 @@ pub mod table;
 mod test_support;
 pub mod text;
 pub mod title_block;
-pub mod uncertain;
 pub mod units;
 pub mod view;
 pub mod weld;
