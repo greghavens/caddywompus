@@ -470,7 +470,10 @@ fn failing_dependents_can_keep_their_previous_values() {
     let r = t.add("r", "q * 2", "mm", "").unwrap();
     close(t.value(q).unwrap(), 0.5);
     // The plain batch refuses an edit that leaves a dependent without a finite value.
-    assert!(t.modify(&[(p, ParameterEdit::Expression("0".into()))]).is_err());
+    assert!(
+        t.modify(&[(p, ParameterEdit::Expression("0".into()))])
+            .is_err()
+    );
     close(t.value(p).unwrap(), 2.0);
     // The keeping batch applies it; the dependents keep their values and expressions.
     t.modify_keeping_failed_dependents(&[(p, ParameterEdit::Expression("0".into()))])
