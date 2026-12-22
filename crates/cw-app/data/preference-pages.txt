@@ -1,1 +1,27 @@
 # Preferences pages described by data. See src/pref_pages.rs for the format.
+
+# Feature Rule: one string option holding the rule set.
+page General/Feature Rule
+text FeatRules - Feature Rules
+
+# Preview Features: the preview feature packs, each feature a check box. Cloud-only
+# features are left out.
+page Preview Features
+heading Design
+bool enable-pmi-dimension 0 Fusion PMI Dimension (Future Extension Capability)
+bool enable-pmi-gdt 0 Fusion PMI Geometric Tolerance (Future Extension Capability)
+bool browser-organization 1 Organize Browser
+bool show-component-constrained-state 1 Show Constrained State
+bool design-pmi-generalnote 0 Fusion PMI General Note (Future Extension Capability)
+heading General
+bool new-one-fusion-global-ui 0 One Fusion Experience
+bool command-shortcuts-manager 0 Command Shortcuts Manager
+heading Manufacture
+bool machine-configurations 0 Machine Configurations
+bool additive 0 Additive Manufacturing
+heading Weave
+bool legacy-toolbar 1 Application Toolbar (Legacy)
+bool qml-toolbar 0 Application Toolbar (QML)
+bool legacy-command-dialogs 1 Command Dialogs (Legacy)
+bool qml-command-dialogs 0 Command Dialogs (QML)
+bool qml-modal-dialogs 0 Modal Dialogs
