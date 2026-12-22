@@ -206,6 +206,10 @@ pub enum Source {
     Construction(ConstructionKey),
     /// The layout grid (not selectable).
     Grid,
+    /// A curve of a sketch.
+    Sketch(cw_design::EntryKey),
+    /// A profile of a sketch, by its index in the sketch's profile order.
+    Profile(cw_design::EntryKey, usize),
 }
 
 /// The shape of a primitive (model coordinates, cm).
