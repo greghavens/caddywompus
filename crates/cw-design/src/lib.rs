@@ -9,6 +9,7 @@
 //! Behaviour the specification leaves open was settled against the reference application;
 //! `tests/reference.rs` tests each settled rule.
 
+pub mod analyses;
 pub mod assemblies;
 pub mod assembly;
 pub mod components;
