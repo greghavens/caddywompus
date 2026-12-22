@@ -24,7 +24,7 @@ pub fn is_valid_obb_size(value: f64) -> bool {
 /// Confirmed against Fusion (UNCERTAIN.md item 17): Fusion rejects non-perpendicular widths
 /// under the equal-vector tolerance (|dot| <= 1e-12) rather than orthogonalising; cw-math's
 /// threshold matches. Storage difference: the reference's direction read-back is normalised
-/// (storage details in the review registry); cw-math additionally squares the accepted width up
+/// (details in the review registry); cw-math additionally squares the accepted width up
 /// to the length direction, which can affect containment as well as direction read-back. This
 /// function is the single place that decides the rule.
 #[inline]

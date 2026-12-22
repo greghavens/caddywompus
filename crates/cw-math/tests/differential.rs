@@ -213,8 +213,9 @@ fn non_finite_inputs_are_stored() {
 
 #[test]
 fn bounding_box_corner_order() {
-    // Confirmed: the reference bounding-box constructor swaps per axis; bound-setting entry
-    // points re-order too (setter identity in the review registry). Item 15.
+    // Confirmed: the reference bounding-box constructor returns ordered corners per axis so
+    // min <= max; bound-setting entry points also return ordered corners (details in the
+    // review registry). Item 15.
     let b = BoundingBox3::new(Point3::new(1.0, 0.0, 5.0), Point3::new(0.0, 1.0, 2.0));
     assert_eq!(
         (b.min, b.max),
@@ -230,9 +231,9 @@ fn bounding_box_corner_order() {
 
 #[test]
 fn bounding_box_3d_boundaries() {
-    // Confirmed-divergent: contains is boundary-inclusive but Fusion applies an outer tolerance
-    // (details in the review registry); cw-math's exact rule = tol 0. The reference intersects
-    // rule is recorded in the review registry. Item 16.
+    // Confirmed-divergent: contains is boundary-inclusive and admits points slightly beyond
+    // the exact bounds (details in the review registry); cw-math's exact rule = tol 0. The
+    // reference intersects rule is recorded in the review registry. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
@@ -249,8 +250,8 @@ fn bounding_box_3d_boundaries() {
 #[test]
 fn oriented_box_rules() {
     // Confirmed-divergent: all acceptance rules match the reference constructor, with two
-    // differences — the reference's direction read-back is normalised (storage details in the
-    // review registry; cw-math also squares the width up, which can affect containment), and it
+    // differences — the reference's direction read-back is normalised (details in the review
+    // registry; cw-math also squares the width up, which can affect containment), and it
     // accepts positive infinite dimensions while cw-math rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
@@ -379,7 +380,7 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): the reference core's details are recorded in the
+    // Confirmed-divergent (mechanism): the reference's details are recorded in the
     // review registry; exact sphere/umbilic parity is OPEN
     // pending a reference fixture. These sphere assertions are local regressions of cw-math's
     // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic

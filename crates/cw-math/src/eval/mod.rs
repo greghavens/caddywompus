@@ -186,11 +186,11 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// element before the failing one — REMAINS in the caller's slice (not rolled back); elements
 /// after the failure are never written; the `Err` returned is the first error only.
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch fails as a whole on the
-/// first invalid element and publishes no output at all in that case — cw-math keeps the
-/// earlier successful writes (divergence recorded, sentinel-output regression pins it). Scope
-/// note: the reference's range-check details are in the review registry — they establish
-/// fail-not-extrapolate but not cw-math's relative
+/// Confirmed against Fusion (UNCERTAIN.md item 18): the reference batch publishes no output
+/// at all when any element fails — cw-math keeps the earlier successful writes (divergence
+/// recorded, sentinel-output regression pins it). Scope note: the reference's range-check
+/// behaviour is recorded in the review registry — it establishes fail-not-extrapolate but not
+/// cw-math's relative
 /// `1e-10` slack (a cw-math design choice).
 ///
 /// # Errors
