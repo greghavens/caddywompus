@@ -13,7 +13,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y libssl-dev libffi-dev libbz2-dev
           liblzma-dev zlib1g-dev libsqlite3-dev libmpdec-dev uuid-dev libreadline-dev
-          libncurses-dev libgdbm-dev tk-dev
+          libncurses-dev libgdbm-dev libzstd-dev libx11-dev
       - name: Cache the embedded CPython
         uses: actions/cache@v4
         with:
