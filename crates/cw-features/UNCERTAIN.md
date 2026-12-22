@@ -1745,3 +1745,25 @@ setter accepts a null value and stores the unset state. **Needs:**
 differential confirmation of the unset representation and the setter's null
 semantics.
 **Pin:** `custom_definition_edit_command_id_unsettled`.
+
+### CF-179 — setStartAndEndFeatures with a mixed start/end pair
+§22.4/§22.5 document both-null (the empty custom feature; null/null moves
+every item out of the group) and both-non-null (the start-through-end
+range), and §24.7 lists only the "start not before the end" site. A
+start-only or end-only pair is not described. The model rejects a mixed pair
+with code 3 (`InvalidArgument("startFeature")`) on both the input setter and
+the feature setter. **Needs:** differential confirmation of the start-only /
+end-only behaviour.
+**Pin:** `custom_set_start_and_end_mixed_null_unsettled`.
+
+### CF-180 — instance-name counter scope
+§22.2: each new instance is named `defaultName` plus a running number
+(`Gear1`, `Gear2`, ... for a default name of `Gear`). The model keys the
+counter by definition id — each definition counts its own instances, a rename
+mid-series continues the counter, and two definitions sharing a default name
+get independent counters (`unique_name` dedupes a collision). Open questions:
+whether a rename across series resets or continues the counter, and whether
+two definitions sharing a default name share or separate the series.
+**Needs:** differential confirmation of the counter scope on rename and on a
+shared default name.
+**Pin:** `custom_instance_name_counter_scope`.

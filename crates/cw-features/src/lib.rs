@@ -114,7 +114,9 @@ pub use copy_paste::{
     add_copy_paste_bodies, add_cut_paste_bodies,
 };
 pub use custom_feature::{
-    CustomFeatureDefinition, CustomFeatureEvent, CustomFeatureEventArgs, CustomFeatureEventHandler,
+    CustomDependencyEntity, CustomFeature, CustomFeatureDefinition, CustomFeatureEvent,
+    CustomFeatureEventArgs, CustomFeatureEventHandler, CustomFeatureInput, CustomFeatureState,
+    CustomFeatures, CustomParameterSpec, add_custom,
 };
 pub use delete_face::{DeleteFaceFeature, DeleteFaceFeatures, DeleteFaceState, add_delete_face};
 pub use derive::{

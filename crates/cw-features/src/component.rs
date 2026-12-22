@@ -23,7 +23,7 @@
 //! [`RollBackState::PastMarker`] and fails the gate until `rollTo` moves the marker to
 //! it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cw_units::UnitContext;
@@ -36,6 +36,7 @@ use crate::circular_pattern::CircularPatternState;
 use crate::combine::CombineState;
 use crate::compute::Computed;
 use crate::copy_paste::{CopyPasteState, CutPasteState};
+use crate::custom_feature::CustomFeatureState;
 use crate::delete_face::DeleteFaceState;
 use crate::derive::DeriveState;
 use crate::draft::DraftState;
@@ -310,6 +311,17 @@ pub struct Component {
     /// features that are not form features or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     form_states: Vec<Option<FormState>>,
+    /// The stored custom feature state (A-L §22), indexed by [`FeatureId`];
+    /// `None` for features that are not custom features or that have been
+    /// deleted. Stored on parametric designs only (§6.3 state pattern).
+    custom_states: Vec<Option<CustomFeatureState>>,
+    /// The per-definition running number for custom-feature instance names
+    /// (A-L §22.2): each registered definition counts its own instances, and
+    /// the instance name is the definition's current default name plus the
+    /// number (`Gear1`, `Gear2`, ... for a default name of `Gear`). Keyed by
+    /// definition id, so a renamed definition keeps its series. Wide (u64) and
+    /// checked on increment (finding 14).
+    custom_name_counters: HashMap<String, u64>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -369,6 +381,8 @@ impl Component {
             derive_states: Vec::new(),
             base_feature_states: Vec::new(),
             form_states: Vec::new(),
+            custom_states: Vec::new(),
+            custom_name_counters: HashMap::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -419,7 +433,7 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
     ) -> FeatureId {
-        self.add_feature_impl(class, roles, true)
+        self.add_feature_impl(class, roles, true, None)
     }
 
     /// Adds a feature of `class` **without a timeline node** (§14.3: the hole-owned
@@ -434,7 +448,22 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
     ) -> FeatureId {
-        self.add_feature_impl(class, roles, false)
+        self.add_feature_impl(class, roles, false, None)
+    }
+
+    /// Adds a feature whose default-name base is `name_base` instead of the
+    /// class's default-name key: the base carries its own running number
+    /// (§22.2: custom-feature instances are named `defaultName` plus a running
+    /// number, the number being the definition's own). The name is uniqueified
+    /// against the names in use as usual.
+    pub(crate) fn add_feature_with_name_base(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&'static str],
+        with_timeline: bool,
+        name_base: &str,
+    ) -> FeatureId {
+        self.add_feature_impl(class, roles, with_timeline, Some(name_base))
     }
 
     /// The shared add body: name allocation, optional timeline node, parameter
@@ -444,17 +473,25 @@ impl Component {
         class: FeatureClass,
         roles: &[&'static str],
         with_timeline: bool,
+        name_base: Option<&str>,
     ) -> FeatureId {
         // The default name: display value + the per-class running number (finding 14:
-        // the counter is checked, so exhaustion reports before it is written).
-        let class_slot = class.index();
-        self.class_counters[class_slot] =
-            counter_next(self.class_counters[class_slot], class.default_name());
-        let base = format!(
-            "{}{}",
-            class.default_name(),
-            self.class_counters[class_slot]
-        );
+        // the counter is checked, so exhaustion reports before it is written). A name
+        // base carries its own running number instead (§22.2 custom-feature
+        // instances); the class counter is not used.
+        let base = match name_base {
+            Some(name_base) => name_base.to_owned(),
+            None => {
+                let class_slot = class.index();
+                self.class_counters[class_slot] =
+                    counter_next(self.class_counters[class_slot], class.default_name());
+                format!(
+                    "{}{}",
+                    class.default_name(),
+                    self.class_counters[class_slot]
+                )
+            }
+        };
         let name = crate::feature::unique_name(&base, &self.taken_names);
         self.taken_names.insert(name.clone());
 
@@ -1815,6 +1852,58 @@ impl Component {
         self.form_states[idx] = Some(state);
     }
 
+    /// The stored custom feature state of a live custom feature (§22), when it
+    /// has one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn custom_state(&self, id: FeatureId) -> Option<&CustomFeatureState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.custom_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored custom feature state of a live custom
+    /// feature. Foreign handles resolve to nothing here (finding 2).
+    pub fn custom_state_mut(&mut self, id: FeatureId) -> Option<&mut CustomFeatureState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.custom_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the custom feature state of a custom feature (the family `add`
+    /// path allocates the state; the table is parallel to the feature arena,
+    /// `None` for non-members). A foreign handle stores nothing here (finding
+    /// 2).
+    pub fn set_custom_state(&mut self, id: FeatureId, state: CustomFeatureState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.custom_states.len() <= idx {
+            self.custom_states.resize(idx + 1, None);
+        }
+        self.custom_states[idx] = Some(state);
+    }
+
+    /// The per-definition running number for a custom-feature instance name
+    /// (A-L §22.2): each definition counts its own instances; the number is
+    /// checked on increment (finding 14: exhaustion reports before it is
+    /// written). The `add_custom` path pairs it with the definition's current
+    /// default name to build the instance name base.
+    pub(crate) fn counter_next_custom_name(&mut self, definition_id: &str) -> u64 {
+        let entry = self
+            .custom_name_counters
+            .entry(definition_id.to_owned())
+            .or_insert(0);
+        *entry = counter_next(*entry, "custom-feature name");
+        *entry
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -1919,6 +2008,22 @@ impl Component {
     /// timeline reorder (§3.3).
     pub fn iter_creation_order(&self) -> impl Iterator<Item = &Feature> {
         self.features.iter().flatten()
+    }
+
+    /// The live feature ids in timeline order (§1.2): the timeline enumerates
+    /// its nodes in order; non-feature nodes are skipped. A direct design (no
+    /// timeline nodes) enumerates in creation order.
+    pub(crate) fn timeline_ordered_feature_ids(&self) -> Vec<FeatureId> {
+        if !self.parametric {
+            return self.iter_creation_order().map(Feature::id).collect();
+        }
+        self.timeline
+            .iter()
+            .filter_map(|node| match node {
+                TimelineNode::Feature(id) => self.feature(*id).map(|_| *id),
+                TimelineNode::Other(_) => None,
+            })
+            .collect()
     }
 
     /// The number of live features.
@@ -2173,6 +2278,10 @@ impl Component {
         }
         // The form table loses the feature with it too (A-L §17).
         if let Some(slot) = self.form_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The custom table loses the feature with it too (A-L §22).
+        if let Some(slot) = self.custom_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

@@ -4933,3 +4933,58 @@ fn custom_definition_edit_command_id_unsettled() {
     assert!(def.set_edit_command_id(None));
     assert_eq!(def.edit_command_id(), "");
 }
+
+/// CF-179: §22.4/§22.5 document both-null and both-non-null start/end pairs;
+/// a start-only or end-only pair is not described (§24.7 lists only the
+/// order site). The model rejects a mixed pair with code 3.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_set_start_and_end_mixed_null_unsettled() {
+    use cw_features::{CustomFeature, CustomFeatureDefinition, CustomFeatures, add_custom};
+
+    let mut comp = Component::new();
+    let a = comp.add_feature(FeatureClass::Extrude);
+    let def = CustomFeatureDefinition::create("acme.CF179", "Gear", "/icons").unwrap();
+    let input = CustomFeatures::create_input(def);
+    let id = add_custom(&mut comp, Some(&input)).unwrap();
+
+    // The modelled behaviour: a start-only or end-only pair fails code 3 on
+    // both the feature setter and (at add) the input setter.
+    let err = CustomFeature::set_start_and_end_features(&mut comp, id, Some(a), None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = CustomFeature::set_start_and_end_features(&mut comp, id, None, Some(a)).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-180: §22.2 names each new instance `defaultName` plus a running number.
+/// The model keys the counter by definition id — each definition counts its
+/// own instances, a rename mid-series continues the counter, and two
+/// definitions sharing a default name get independent counters.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn custom_instance_name_counter_scope() {
+    use cw_features::{CustomFeatureDefinition, CustomFeatures, add_custom};
+
+    let mut comp = Component::new();
+    let gear = CustomFeatureDefinition::create("acme.CF180a", "Gear", "/icons").unwrap();
+    let input = CustomFeatures::create_input(gear.clone());
+    let id1 = add_custom(&mut comp, Some(&input)).unwrap();
+    let id2 = add_custom(&mut comp, Some(&input)).unwrap();
+    // The counter runs per definition: Gear1, Gear2.
+    assert_eq!(comp.feature(id1).unwrap().name(), "Gear1");
+    assert_eq!(comp.feature(id2).unwrap().name(), "Gear2");
+
+    // A rename mid-series continues the counter (not reset): Cog3.
+    gear.set_default_name(Some("Cog")).unwrap();
+    let id3 = add_custom(&mut comp, Some(&input)).unwrap();
+    assert_eq!(comp.feature(id3).unwrap().name(), "Cog3");
+
+    // Two definitions sharing a default name get independent counters: the
+    // second definition's series restarts at 1 (its first-instance base is
+    // "Gear1", deduped against the first series by unique_name — so the name
+    // still starts with "Gear1", not a continued number like "Gear4").
+    let gear3 = CustomFeatureDefinition::create("acme.CF180c", "Gear", "/icons").unwrap();
+    let input3 = CustomFeatures::create_input(gear3);
+    let b1 = add_custom(&mut comp, Some(&input3)).unwrap();
+    assert!(comp.feature(b1).unwrap().name().starts_with("Gear1"));
+}
