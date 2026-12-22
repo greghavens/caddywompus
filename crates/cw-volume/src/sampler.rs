@@ -1,4 +1,4 @@
-//! `VolumetricSampler`: the sample-point set and the evaluation methods of section 10.11.
+//! `VolumetricSampler`: the sample-point set and the evaluation methods.
 //!
 //! The point set is either **unstructured** (rank 0) or **structured** — a regular 3-D grid
 //! filling a box (rank 3) or a 2-D grid lying in a plane (rank 2). The structured layout
@@ -11,12 +11,12 @@
 //! The evaluation methods ([`VolumetricSampler::evaluate`],
 //! [`VolumetricSampler::evaluate_density`], [`VolumetricSampler::evaluate_color`],
 //! [`VolumetricSampler::evaluate_level_set`]) produce one [`VolumetricSample`] per point.
-//! The original's three sample subtypes (`VolumetricScalarSample`, `VolumetricVectorSample`,
+//! The API's three sample subtypes (`VolumetricScalarSample`, `VolumetricVectorSample`,
 //! `VolumetricColorSample`) map to the variants of [`SampleValue`].
 //!
-//! Error conventions: the original's coded failures map to the crate's error variants (the
-//! code is [`VolumeError::code`]); the original's `bool` return is the `Ok` arm. The
-//! "missing model" failure (code 2 in the original) is unrepresentable: the sampler borrows
+//! Error conventions: the API's coded failures map to the crate's error variants (the code
+//! is [`VolumeError::code`]); the API's `bool` return is the `Ok` arm. The "missing model"
+//! failure (code 2 in Fusion) cannot occur here: the sampler borrows
 //! its model for its lifetime, created only through
 //! [`VolFieldModel::create_sampler`](crate::model::VolFieldModel::create_sampler).
 
@@ -82,13 +82,11 @@ struct StructuredLayout {
 }
 
 /// The point-count budget: a product beyond this fails the allocation with code 2 instead of
-/// exhausting memory (UNCERTAIN item 12 models the allocation failure; the exact threshold
-/// of the original's failure is open).
+/// exhausting memory (`UNCERTAIN.md` item 12; the code Fusion reports is open).
 const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
-/// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
-/// fails the allocation (the path recorded in the registry).
+/// overflowing quotient becomes an enormous count, which fails the allocation.
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
         u64::MAX
@@ -193,7 +191,7 @@ impl<'a> VolumetricSampler<'a> {
     /// [nx, ny, nz], `sampleOrigin` = the box's minimum corner, `sampleAxes` = [X, Y, Z],
     /// `sampleSpacings` = the per-axis spacing `extent / (n − 1)`. A null box or
     /// `elementSize` ≤ 0 is an error (code 3; a NaN element size passes the `≤ 0` test and
-    /// fails the allocation, code 2 — UNCERTAIN item 12). Per axis the count is
+    /// fails the allocation, code 2 — `UNCERTAIN.md` item 12). Per axis the count is
     /// `floor(extent / elementSize)`, truncated with no +1; if any axis gets fewer than 2
     /// points the call fails with code 3 and the sampler is **unchanged**, because all
     /// checks run before the old points are cleared. Points are
@@ -259,9 +257,8 @@ impl<'a> VolumetricSampler<'a> {
     /// `sampleAxes` = [primary, secondary] (unit directions); `sampleSpacings` =
     /// [primary spacing, secondary spacing]. Rejection conditions, all code 3: null or invalid
     /// plane; null or invalid primary axis; any of the three sizes ≤ 0; primary axis **not
-    /// perpendicular** to the plane normal (through the core `isPerpendicularTo` test with
-    /// the global tolerance; a zero-length primary axis raises the core code 100 —
-    /// UNCERTAIN item 11). The axis is **rejected, not projected**. A missing plane origin
+    /// perpendicular** to the plane normal (within the global tolerance; a zero-length
+    /// primary axis fails with code 100 — `UNCERTAIN.md` item 11). The axis is **rejected, not projected**. A missing plane origin
     /// or normal, or a failed secondary-axis construction, is code 2. The secondary
     /// direction is the plane normal crossed with the normalised primary axis, normalised.
     /// Counts are `floor(size / elementSize)` per direction and both must be ≥ 2 (otherwise
@@ -293,15 +290,14 @@ impl<'a> VolumetricSampler<'a> {
         let (Some(origin), Some(normal)) = (plane.origin, plane.normal) else {
             return Err(VolumeError::Internal("plane origin or normal missing"));
         };
-        // The perpendicularity test runs through the core test with the global tolerance; a
-        // zero-length primary axis (or normal) raises the core code 100.
+        // Perpendicularity within the global tolerance; a zero-length primary axis (or
+        // normal) fails with code 100.
         match primary_axis.is_perpendicular_to(normal) {
             Ok(true) => {}
             Ok(false) => return Err(VolumeError::InvalidParameter("primaryAxis")),
             Err(_) => return Err(VolumeError::ZeroLengthPerpendicularTest),
         }
-        // The host works on a normalised copy of the primary axis (recorded in the registry);
-        // the secondary direction is the plane normal crossed with that unit primary, normalised.
+        // The grid uses the normalised primary axis; the secondary direction is the plane normal crossed with that unit primary, normalised.
         let primary = primary_axis.normalized();
         let secondary = normal.cross(primary);
         if secondary.length() == 0.0 {
@@ -390,8 +386,8 @@ impl<'a> VolumetricSampler<'a> {
     /// at 1 in each graph, so the node's own graph type picks the graph); a negative
     /// `index`; `index` not below the pin count; the evaluator cannot be built for the node;
     /// a pin type outside the supported set. The supported set is scalar, vector and colour —
-    /// the only value types the API has — so that check never fires. The original's missing
-    /// model (code 2) is unrepresentable: the sampler borrows its model. No check on the
+    /// the only value types the API has — so that check never fires. Fusion's missing-model
+    /// failure (code 2) cannot occur here: the sampler borrows its model. No check on the
     /// number of sample points exists, so a sampler with zero points returns an empty array.
     pub fn evaluate(
         &self,
@@ -504,10 +500,8 @@ impl<'a> VolumetricSampler<'a> {
     /// texture, `B = boundary_sdf + voltex_cellshape × voltex_density` (the product first),
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
-    /// evaluator-creation failure code 2. The original's `evaluateLevelSet`
-    /// instead evaluates the volume's boundary field per point; the portable formula is
-    /// built only by the export path; whether that field evaluates to the same values is
-    /// kernel-level and not determined — UNCERTAIN item 7 (settled).
+    /// evaluator-creation failure code 2. Whether Fusion's samples equal this formula is not
+    /// confirmed (`UNCERTAIN.md` item 7).
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         let lattice = matches!(
             self.model.model_type(),
@@ -803,14 +797,10 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_nan_element_size() {
-        // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
-        // (`NaN <= 0` is false); the fill ends in an escaping allocation exception that
-        // `setBoundingBoxSampling` does not catch (the path
-        // recorded in the registry). The crate's code-2
-        // allocation failure is a local model (POINT_BUDGET); what code the host logs for
-        // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
-        // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
-        // mechanism applies to `set_plane_sampling`.
+        // `UNCERTAIN.md` item 12: a NaN element size is not refused by the `≤ 0` check
+        // (`NaN <= 0` is false) and sampling fails on the allocation. The crate's code 2
+        // comes from its point budget; the code Fusion reports is open. Isolated in
+        // `sampler::set_bounding_box_sampling`; `set_plane_sampling` behaves the same.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let bbox = BoundingBox3 {
@@ -931,15 +921,9 @@ mod tests {
 
     #[test]
     fn uncertain_plane_sampling_zero_axis() {
-        // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
-        // `isPerpendicularTo` test and its code 100 propagates out of
-        // `setPlaneSampling` unwrapped — the call site (`isPerpendicularTo`,
-        // core layer) has no try/catch. The host runs the axis
-        // normalisation (recorded in the registry),
-        // so a zero-length copy stays zero-length; the guards pass a
-        // zero-length axis (the guard branching recorded in the registry), so the test
-        // runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
-        // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
+        // `UNCERTAIN.md` item 11: a zero-length `primaryAxis` fails with code 100
+        // (zero-length vector), as in Fusion; a non-zero axis that is not perpendicular gives
+        // code 3. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
@@ -1089,14 +1073,10 @@ mod tests {
 
     #[test]
     fn uncertain_level_set_formula() {
-        // UNCERTAIN item 7 (U-66, settled): the crate evaluates the portable formula —
+        // `UNCERTAIN.md` item 7: the crate evaluates the portable formula —
         // with a texture, B = boundary_sdf + cell shape × density (product first); with
         // a lattice, level = max(1 − clamp(density, 0, 1) − clamp(cell shape, 0, 1), B).
-        // The original's `evaluateLevelSet` does not inline the formula:
-        // it evaluates the volume's boundary field per point. The formula is built only by
-        // the export path. The crate's hard-coded formula is a reimplementation-level
-        // equivalence assumption; whether the boundary field evaluates to the same values
-        // is kernel-level and not determined. See UNCERTAIN item 7.
+        // Whether Fusion's samples equal the formula is open.
         let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
         let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
         set_scalar(&mut model, GraphTypes::Primary, b, "value", 0.0);
@@ -1145,7 +1125,7 @@ mod tests {
         assert_eq!(samples[0].value, SampleValue::Scalar(0.125));
     }
 
-    /// The settled half of item 7: the crate evaluates the portable formula exactly. All
+    /// `UNCERTAIN.md` item 7: the crate evaluates the portable formula exactly. All
     /// values below are exact in binary floating point.
     #[test]
     fn level_set_follows_the_portable_formula() {
@@ -1278,13 +1258,9 @@ mod tests {
     /// Item 16 (evaluation half): what `evaluateLevelSet` does when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (2026-12-21; UNCERTAIN.md item 16): Fusion wires a geometry
-    /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet`
-    /// evaluates the boundary field reference (recorded in the registry) per point, and
-    /// that boundary field is built
-    /// from the volume's boundary_sdf descriptor (the evaluation and construction recorded
-    /// in the registry; the export-path builder is export-only, recorded in the registry). Open: whether Fusion fills it from the boundary body's
-    /// own SDF when the output node is unconnected. Compare against Fusion with a
+    /// Settled (`UNCERTAIN.md` item 16): setting the boundary body connects it to the
+    /// `boundary_sdf` channel in Fusion. Open: whether the level-set samples follow the body
+    /// when the output node is unconnected. Compare against Fusion with a
     /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
     /// and check whether the body's SDF fills the channel. Both pins stand; the
     /// automatic-fill trigger stays OPEN.
@@ -1296,6 +1272,6 @@ mod tests {
         // Settled: with no source the crate fails with code 3.
         let err = s.evaluate_level_set().unwrap_err();
         assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
-        // Open: what the original fills boundary_sdf with in this case.
+        // Open: what Fusion's level set samples in this case.
     }
 }
