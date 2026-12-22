@@ -3,7 +3,7 @@
 //! against Fusion confirms it.
 
 use cw_sab::format::LEGACY_FORMAT;
-use cw_sab::header::{FUSION_FORMAT_REVISION, Header, REVISION_MASK, history_units};
+use cw_sab::header::{FUSION_FORMAT_REVISION, HISTORY_FLAG, Header, REVISION_MASK, history_units};
 use cw_sab::record::{HISTORY_HAS_OWN_INDEX_SPACE, marker_word};
 use cw_sab::{Endian, Format, Magic, StrForm};
 
@@ -53,4 +53,25 @@ fn string_form_for_long_strings() {
 #[test]
 fn history_index_space() {
     const { assert!(HISTORY_HAS_OWN_INDEX_SPACE) };
+}
+
+/// Compare: save a body with the current build and inspect the file-format revision the writer
+/// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
+/// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
+/// kernel writes its own save-file-format version there (UNCERTAIN item 6). This pin records
+/// the current contract: the revision lands in bits 1-7 of flags and is independent of the
+/// history bit.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn writer_revision_contract() {
+    let header = Header::fusion("ASM 229.10.0.65535 NT", "", 0, false);
+    // The revision lands in flags bits 1-7 exactly as FUSION_FORMAT_REVISION.
+    assert_eq!(header.format_revision(), FUSION_FORMAT_REVISION);
+    // With no history, nothing outside the revision field is set.
+    assert_eq!(header.flags & !REVISION_MASK, 0);
+    // The history bit (bit 0) is independent of the revision field.
+    let with_history = Header::fusion("ASM 229.10.0.65535 NT", "", 0, true);
+    assert_eq!(with_history.format_revision(), FUSION_FORMAT_REVISION);
+    assert_eq!(with_history.flags & !REVISION_MASK, HISTORY_FLAG);
+    assert!(with_history.has_history());
 }
