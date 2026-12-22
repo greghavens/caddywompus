@@ -33,7 +33,8 @@ const BISECT_BRACKET: f64 = 1e-14;
 const MAX_REFINE_ROUNDS: usize = 32;
 const MAX_LOOP_POINTS: usize = 8192;
 
-/// Refinement stops only once every span midpoint is this far below the acceptance tolerance.
+/// Refinement target: the loop aims to bring every span midpoint within this distance of the
+/// acceptance tolerance, but can also stop on stagnating insertions or on the round cap.
 /// The Hermite fit's largest deviation from the true section can sit between two seed midpoints,
 /// so the midpoint sample underestimates the true error; the margin buffers the
 /// underestimation rather than bounding the true error. Current choice: a factor of four.
