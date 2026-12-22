@@ -1071,6 +1071,27 @@ mod tests {
         assert_eq!(props.count(), 1);
     }
 
+    /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
+    /// Settled (2026-12-21, decompiled): FUN_180295030 (AVKCoreGraph 0x1802_95030) is the
+    /// control-point-map segment evaluator — the caller at dump line 75689 names
+    /// the struct `ControlPointMapEval<double>`; also called from dump lines 12480, 143211
+    /// and 70891/70892/71013/71014 (two-map
+    /// component evals). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
+    /// value; x ≥ last key → last value); entries are 0x58-byte (11-double) records; the
+    /// per-entry interpolation callable sits at entry double offset 7 (byte 0x38) and is
+    /// called as (x, map_ptr); the scan picks the first entry with key ≥ x. The
+    /// interpolation-type strings exist ("CtrlPtMap" 1805f5ec8, "Unsupported interpolation
+    /// type" 1805f5ed8, "cubic" 1805f5f74, "smooth" 1805f5f7c, "linear" 1805f5f84,
+    /// "nearest" 1805f5f90), and a callable region 0x1800_b49b0..0x1800_b4d60 (DAT_1800b4ca0,
+    /// LAB_1800b49b0, LAB_1800b4d60) is referenced as stored function pointers (0x1800_b3c90
+    /// at dump lines 13870/13895; dump line 145627 builds a "linear" record)
+    /// — but the bodies are not emitted in the dump. Open: which of Cubic and Smooth uses
+    /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
+    /// Caution: 0x1800_b3c90/0x1800_b3f90 may be VolCircle-related (RTTI `VolCircleEvalImpl`
+    /// 18074cb18) — verify linkage before citing them. The crate uses the
+    /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
+    /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
+    /// nearest-ties-to-left. Compare these values against Fusion:
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_interpolator_maths() {

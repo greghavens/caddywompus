@@ -10,12 +10,35 @@ feature map (section 12) where an item exists there.
    registry's name-keyed hash map, which depends on the hash of each name, the bucket count and
    the load-time registration order. The crate returns the static registration order. Isolated in
    `registry::all_possible_node_types`; test `uncertain_node_type_order`.
+   **Checked (2026-12-21, decompiled): the mechanism is settled; the exact sequence stands
+   open.** The registry is a name-keyed MSVC unordered_map: insertion hashes the name with
+   FNV-1a (0xcbf29ce484222325 / 0x100000001b3) (18018c4d0; registration helper 180187f80
+   calls 18018c200 then 18018c4d0), with load-factor growth (the "unordered_map/set too
+   long" guard); a parallel uuid-keyed map (16-byte uuid hashed with 0xd96aaa55) backs
+   18018c200. Per-node registration records name + uuid + create/deserialise functors only
+   (e.g. 1800234e0 for "PerlinNoiseScalar" plus its uuid string); pins are not in the
+   registry. `allPossibleNodeTypes_raw` (Graph::vfunction26, 1800218a0) iterates the vector
+   from `avksdk::get_node_descriptions` (18018a4a0), built by 180187fd0 walking the
+   name-map's node chain — 0x38-byte nodes: backward link 0x0, forward link 0x8, name
+   string 0x10, description pointer 0x30 (matching the insert's writes, with a memcmp name
+   comparison on rehash). The chain order within a bucket depends on insertion and rehash
+   history, so the exact sequence is runtime-only; membership (44 visible names) stays
+   settled. The pin stands.
 2. **U-55 — full ordered pin tuples and per-property ranges.** The registry table in the spec
    gives value types and input kinds only where the decompile text says so; for the operator,
    `SmoothMinimum`, Combine/Split and channel-node pins the value type is inferred from the node
    name suffix and the input kind is not recorded. The crate infers those value types from the
    name suffix inside the `PinDecl` table (no separate marker field) and records the input kinds
    as declared. Isolated in `registry.rs`; test `uncertain_full_pin_tuples`.
+   **Checked (2026-12-21, decompiled): the tuples are runtime-only; the inferred names
+   stand.** Registration records name + uuid + create/deserialise functors only (e.g.
+   1800234e0 for "PerlinNoiseScalar", 18018c780 for AVKBinaryOperator); pins live in the
+   node implementation classes, and the TS bridge reads the runtime graph node model through
+   the object creator (`GraphNode::inputPins__get` 18001f900, `outputPins__get` 180020810) —
+   ordered tuples are not statically enumerable from the dump. The literals "sdf_a"/"sdf_b"
+   are absent from every string pool, so the crate's SmoothMinimum pin names are a local
+   convention. The earlier note's addresses 18003c930/18005c7c0 do not exist anywhere in the
+   decompiled tree (stale note; do not cite). The pin stands.
 3. **U-59 — formula engine gaps.** Binary minus and its precedence, associativity of `^`,
    whitespace and error handling, the seeding of the one- and two-argument `rnd` generator, and
    the variable names of `FunctionBinaryVectorScalar` (`t` is the scalar pin name). The crate
@@ -66,6 +89,23 @@ feature map (section 12) where an item exists there.
    midpoint are open. The crate uses the Hermite form for Cubic and Smooth with neighbour
    difference tangents, and nearest-ties-to-left. Isolated in `properties::cpmap_eval`; test
    `uncertain_interpolator_maths`.
+   **Checked (2026-12-21, decompiled): the segment evaluator is settled; the per-type maths
+   stands open.** FUN_180295030 (AVKCoreGraph 180295030) is the control-point-map segment
+   evaluator — the caller at dump line 75689 names the struct `ControlPointMapEval<double>`;
+   other callers at dump lines 12480, 143211 and 70891/70892/71013/71014 (two-map component
+   evals). Structure: empty map → 0.0;
+   clamp at both ends (x ≤ first key → first value; x ≥ last key → last value); entries are
+   0x58-byte (11-double) records; the per-entry interpolation callable sits at entry double
+   offset 7 (byte 0x38), called as (x, map_ptr); the scan picks the first entry with key ≥ x.
+   The interpolation-type strings exist ("CtrlPtMap" 1805f5ec8, "Unsupported interpolation
+   type" 1805f5ed8, "cubic" 1805f5f74, "smooth" 1805f5f7c, "linear" 1805f5f84, "nearest"
+   1805f5f90), and a callable region 1800b49b0..1800b4d60 (DAT_1800b4ca0, LAB_1800b49b0,
+   LAB_1800b4d60) is referenced as stored function pointers (1800b3c90 at dump lines
+   13870/13895; dump line 145627 builds a "linear" record) — but
+   the bodies are not emitted in the dump, so the tangent rules, the Cubic/Smooth Hermite
+   assignment and Nearest's midpoint tie remain open. Caution: 1800b3c90/1800b3f90 may be
+   VolCircle-related (RTTI `VolCircleEvalImpl` 18074cb18); verify linkage before citing them.
+   The pin stands.
 5. **U-84 — defaults and formulas of the remaining nodes.** The noise, falloff, sine-wave,
    coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
    settled defaults or formulas (the five SDF primitives do). The crate implements reference
@@ -118,6 +158,15 @@ feature map (section 12) where an item exists there.
    evaluation uses the box the adapter reads, what happens when the callback throws, and the call
    count/order/batching/threading are open. The crate forwards the callback value unchanged and
    tolerates concurrent calls; test `uncertain_callback_frame`.
+   **Checked (2026-12-21, decompiled): the callback shape is settled; frame, clipping, throw
+   behaviour and scheduling stand open.** `NaVF::CustomCallbackSDF` (NaVolField10,
+   dump line 59427+ region) is a plain struct with two `std::function` members; the
+   mangled ctor decodes to a box callback `()→SDFBBox` plus an SDF callback
+   `(double,double,double)→double`. `AvkRefSDFCustom::getCustomCallbackSDF` (180047260) and
+   `setCustomCallbackSDF` (180047530) wrap/unwrap it. Callbacks receive bare (x, y, z)
+   triples; the coordinate frame, whether evaluation or rendering is clipped to the reported
+   box, the throw behaviour and the call count/order/batching/threading are kernel-side and
+   runtime-only. The pin stands.
 9. **U-81 — transform-reference occurrence semantics.** When evaluation picks up an occurrence
    move, and what happens if the occurrence is deleted, are open; the crate reads the occurrence's
    current transform at evaluation time. Isolated in `model`; test `uncertain_transform_reference`.

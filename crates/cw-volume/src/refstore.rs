@@ -353,6 +353,18 @@ mod tests {
     /// the callback value unchanged and tolerates concurrent calls. Compare against
     /// Fusion with a logging handler: the frame the callback receives, the box the host
     /// clips to, the throw behaviour and the call pattern.
+    /// U-52/U-52b (item 8): the callback shape is settled; frame, clipping, throw
+    /// behaviour and scheduling stand open. Settled (2026-12-21, decompiled):
+    /// `NaVF::CustomCallbackSDF` (NaVolField10, dump line 59427+ region) is a
+    /// plain struct with two `std::function` members; the mangled ctor decodes to a box
+    /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
+    /// `AvkRefSDFCustom::getCustomCallbackSDF` (0x1800_47260) /
+    /// `setCustomCallbackSDF` (0x1800_47530) wrap/unwrap it. Callbacks receive bare
+    /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
+    /// count/order/batching/threading are kernel-side and runtime-only. The crate
+    /// forwards the callback value unchanged and tolerates concurrent calls. Compare
+    /// against Fusion with a logging handler: the frame the callback receives, the box
+    /// the host clips to, the throw behaviour and the call pattern.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_callback_frame() {
