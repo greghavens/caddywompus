@@ -50,6 +50,7 @@ use std::rc::{Rc, Weak};
 use crate::body::{BodyKey, FaceKind, FaceRef, SheetBody};
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
+use crate::parameters::ParameterStore;
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -330,7 +331,11 @@ struct UnfoldStep {
 }
 
 impl ComputeStep for UnfoldStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        _parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let record = self.record.borrow().upgrade();
         if let Some(record) = &record {
             record.borrow_mut().unfolded = None;
@@ -745,7 +750,11 @@ struct RefoldStep {
 }
 
 impl ComputeStep for RefoldStep {
-    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+    fn compute(
+        &self,
+        bodies: &mut BodySet,
+        _parameters: &ParameterStore,
+    ) -> Result<(), SheetMetalError> {
         let unfold = self
             .unfold
             .upgrade()
