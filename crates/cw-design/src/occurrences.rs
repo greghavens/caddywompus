@@ -44,7 +44,7 @@ impl Design {
         Ok(path.path.clone())
     }
 
-    fn path_handle(&self, path: Vec<u64>) -> OccurrencePath {
+    pub(crate) fn path_handle(&self, path: Vec<u64>) -> OccurrencePath {
         OccurrencePath {
             design: self.state.uid,
             path,
