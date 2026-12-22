@@ -515,6 +515,9 @@ pub struct View {
     /// Gap (paper mm) left between the two halves of each break.
     #[serde(default)]
     pub(crate) break_gap: f64,
+    /// The design component the view shows (all visible bodies when unset).
+    #[serde(default)]
+    pub(crate) component: Option<String>,
     pub(crate) label: String,
 }
 
@@ -986,6 +989,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            component: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "base view creation")
@@ -1024,6 +1028,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            component: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "perspective view creation")
@@ -1099,6 +1104,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            component: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "projected view creation")
@@ -1169,6 +1175,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            component: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "auxiliary view creation")
@@ -1207,6 +1214,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            component: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
@@ -1294,10 +1302,28 @@ impl Drawing {
                 .map(|f| vec![(f.body.body, f.body.transform)])
                 .unwrap_or_default();
         }
+        // Dependent views show what their root view shows.
+        let mut root = view;
+        while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
+            root = parent;
+        }
+        let component = root.component.clone();
         self.model_bodies()
             .into_iter()
+            .filter(|b| component.as_ref().is_none_or(|c| *c == b.component))
             .map(|b| (b.body, b.transform))
             .collect()
+    }
+
+    /// Restricts a view (and the views projected from it) to one design component, then
+    /// recomputes it.
+    pub(crate) fn set_view_component(
+        &mut self,
+        id: ViewId,
+        component: Option<String>,
+    ) -> DrawingResult<()> {
+        self.view_mut(id)?.component = component;
+        self.regenerate_view(id)
     }
 
     /// Recomputes a view's curves from the design, then its dependants (children that
