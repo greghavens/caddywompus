@@ -349,48 +349,52 @@ fn helix_conventions() {
     helix(2e-6, 1.0, 0.0).expect("a pitch just past the tolerance builds");
 }
 
-/// `planeIntersection` disk sizing (UNCERTAIN.md item 10): Fusion's section is
-/// inferred to be made by a planar disk sized from the body's bounding box
-/// (`getEntityBox` + `sheetFromFaces`). The crate instead intersects each face
-/// directly with the infinite plane: a planar face is cut along the plane-plane
-/// line (its loop edges' crossings, projected onto the line, sorted,
-/// deduplicated and paired into consecutive segments), a non-planar face keeps
-/// the geometry library's surface-intersection curves. The result is a wire
-/// body — free edges only, no faces, no disk. Open: the disk sizing rule,
-/// tangent contact, and the order/orientation of the section edges. The crate's
-/// order is the body's face order, segments within a face in section-line
-/// parameter order. Compare: section curves of a sphere/cylinder by an offset
-/// plane.
+/// `planeIntersection`: the kernel's disk spans the body's whole box diagonal, so the
+/// section equals the section by the infinite plane — free edges only, in the body's
+/// face order, each running along `plane normal × outward face normal`. A face lying
+/// in the plane contributes its boundary; a plane touching the body only at a point
+/// has no section and raises code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn plane_intersection_disk_sizing() {
+fn plane_intersection_section_conventions() {
+    use cw_brep::error::GenericErrorCode;
     use cw_geom::{Curve3D, Plane};
+    use cw_math::eval::CurveEvaluator;
     let mgr = TemporaryBRepManager::get();
-    let obb = OrientedBoundingBox3D::create(
-        Point3::new(0.5, 0.5, 0.5),
-        Vector3::X,
-        Vector3::Y,
-        1.0,
-        1.0,
-        1.0,
-    )
-    .expect("valid oriented box");
+    let obb = OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2.0, 2.0, 2.0)
+        .expect("valid oriented box");
     let box_body = mgr.create_box(&obb).expect("the box builds");
+
+    // x = 0.5 with normal +X: four lines; the edge on the +Y face runs toward +Z.
     let plane = Plane::create(Point3::new(0.5, 0.0, 0.0), Vector3::X).expect("valid plane");
     let section = mgr
         .plane_intersection(&box_body, &plane)
         .expect("the section builds");
-    // The crate's choice: free edges only, no faces, no disk.
     assert_eq!(section.edges().len(), 4);
     assert!(section.faces().is_empty());
-    // The crate's order: the body's face order; within a face, segments in
-    // section-line parameter order. Every section edge here is a line.
+    let mut on_plus_y = 0;
     for id in section.edges() {
         let edge = section.edge(id).expect("the edge resolves");
-        assert!(matches!(edge.curve, Curve3D::Line(_)));
+        let Curve3D::Line(line) = &edge.curve else {
+            panic!("every box section edge is a line");
+        };
+        let (a, b) = (line.start_point(), line.end_point());
+        assert!((a.x - 0.5).abs() < 1e-12 && (b.x - 0.5).abs() < 1e-12);
+        if (a.y - 1.0).abs() < 1e-12 && (b.y - 1.0).abs() < 1e-12 {
+            on_plus_y += 1;
+            assert!((a.z + 1.0).abs() < 1e-12 && (b.z - 1.0).abs() < 1e-12);
+        }
     }
-    // A non-planar face keeps the geometry library's curve untrimmed: the
-    // sphere sectioned at z = 0.5 is one closed circle.
+    assert_eq!(on_plus_y, 1);
+
+    // The plane x = 1 holds the +X face: its four boundary edges, each once.
+    let plane = Plane::create(Point3::new(1.0, 0.0, 0.0), Vector3::X).expect("valid plane");
+    let section = mgr
+        .plane_intersection(&box_body, &plane)
+        .expect("the face section builds");
+    assert_eq!(section.edges().len(), 4);
+
+    // A sphere sectioned at z = 0.5: one closed circle running counter-clockwise
+    // about +Z.
     let sphere = mgr
         .create_sphere(Point3::ORIGIN, 1.0)
         .expect("the sphere builds");
@@ -400,6 +404,21 @@ fn plane_intersection_disk_sizing() {
         .expect("the section builds");
     assert_eq!(section.edges().len(), 1);
     assert!(section.faces().is_empty());
+    let edge = section.edge(section.edges()[0]).expect("the edge");
+    let range = edge.curve.parameter_range();
+    let d = edge
+        .curve
+        .evaluate(range.start, 1)
+        .expect("the circle evaluates");
+    let radial = d.point - Point3::new(0.0, 0.0, 0.5);
+    assert!(radial.cross(d.d1).z > 0.0, "the circle turns about +Z");
+
+    // The tangent plane z = 1 touches the sphere at one point: code 2.
+    let plane = Plane::create(Point3::new(0.0, 0.0, 1.0), Vector3::Z).expect("valid plane");
+    let err = mgr
+        .plane_intersection(&sphere, &plane)
+        .expect_err("a point contact has no section");
+    assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
 }
 
 /// `createFaceFromPlanarWires` input rules: an empty list fails validation on
