@@ -155,19 +155,27 @@ const fn minor_limit(major: i64) -> Result<Option<(i64, i64)>, ()> {
 
 /// The header version the kernel writes when asked to save for kernel `major.minor`.
 ///
-/// The minor is checked against the major's range and stored as 0 for majors 220 to 222 and,
-/// from 223 on, whenever it is at most [`CURRENT_KERNEL_MINOR`] (so 227.8 saves as 22700,
-/// while 229.10 keeps its minor: 22910). Majors 210 to 219 have no minor limit and keep it.
+/// `0.0` asks for the current kernel and saves like 232.8. The version is encoded as
+/// `major × 100 + minor`, so a minor of 100 or more spills into the major (215.100 saves and
+/// is checked as 216.0). The minor is checked against the major's range and stored as 0 for
+/// majors 220 to 222 and, from 223 on, whenever it is at most [`CURRENT_KERNEL_MINOR`] (so
+/// 227.8 saves as 22700, while 229.10 keeps its minor: 22910). Majors 208 to 219 have no
+/// minor limit and keep it.
 ///
 /// # Errors
 /// [`ErrorKind::UnsupportedVersion`] (with `major × 100 + minor`) for a major the kernel
-/// cannot save for (8 to 207, or past [`CURRENT_KERNEL_MAJOR`]) or a minor outside its range.
+/// cannot save for (0 with a minor other than 0, 8 to 207, or past [`CURRENT_KERNEL_MAJOR`])
+/// or a minor outside its range.
 pub fn save_version(major: i64, minor: i64) -> Result<i64> {
     let requested = major.saturating_mul(100).saturating_add(minor);
     let unsupported = SabError::new(ErrorKind::UnsupportedVersion(requested), 0);
-    if minor < 0 || minor >= 100 {
+    if major == 0 && minor == 0 {
+        return save_version(CURRENT_KERNEL_MAJOR, CURRENT_KERNEL_MINOR);
+    }
+    if major < 0 || minor < 0 || requested >= i64::from(i32::MAX) {
         return Err(unsupported);
     }
+    let (major, minor) = (requested / 100, requested % 100);
     let limit = minor_limit(major).map_err(|()| unsupported)?;
     let collapsed = (220..=222).contains(&major) || (major >= 223 && minor <= CURRENT_KERNEL_MINOR);
     if let Some((low, high)) = limit
