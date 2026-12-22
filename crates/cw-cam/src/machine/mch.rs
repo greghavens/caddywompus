@@ -486,13 +486,25 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
     } else {
         None
     };
+    // A rotary part needs both the point and the direction of its axis, and a linear part its
+    // direction: each must be three numbers.
+    let need = |m: &Map<String, Json>, key: &str| -> R<[f64; 3]> {
+        get_triple(m, key, &path)?
+            .ok_or_else(|| MachineFileError::ExpectedTriple(format!("{path}.{key}")))
+    };
     let axis_of_rotation = match m.get("axis_of_rotation").and_then(Json::as_object) {
-        Some(a) => Some((
-            get_triple(a, "point", &path)?.unwrap_or([0.0; 3]),
-            get_triple(a, "direction", &path)?
-                .ok_or_else(|| MachineFileError::ExpectedTriple(format!("{path}.direction")))?,
-        )),
+        Some(a) => Some((need(a, "point")?, need(a, "direction")?)),
+        None if kind == PartType::Rotary => {
+            return Err(MachineFileError::ExpectedTriple(format!(
+                "{path}.axis_of_rotation"
+            )));
+        }
         None => None,
+    };
+    let direction = if kind == PartType::Linear {
+        Some(need(m, "direction")?)
+    } else {
+        get_triple(m, "direction", &path)?
     };
     let attach_frame = match m.get("attach_frame").and_then(Json::as_object) {
         Some(f) => {
@@ -599,7 +611,7 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
         kind,
         name,
         control,
-        direction: get_triple(m, "direction", &path)?,
+        direction,
         axis_of_rotation,
         offset: get_triple(m, "offset", &path)?.unwrap_or([0.0; 3]),
         min: get_num(m, "min", &path)?,
@@ -1160,6 +1172,15 @@ pub(crate) mod tests {
         assert!(matches!(
             with("\"direction\": [0,1,0]", "\"direction\": [0,1]"),
             Err(MachineFileError::ExpectedTriple(_))
+        ));
+        // The pivot point of a rotary axis and the direction of a linear axis are required.
+        assert!(matches!(
+            with("\"point\": [0,0,0], \"direction\": [-1", "\"direction\": [-1"),
+            Err(MachineFileError::ExpectedTriple(p)) if p.ends_with(".point")
+        ));
+        assert!(matches!(
+            with("\"direction\": [0,1,0], ", ""),
+            Err(MachineFileError::ExpectedTriple(p)) if p.ends_with(".direction")
         ));
         assert!(matches!(
             with("\"min\": -300", "\"min\": \"low\""),
