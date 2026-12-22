@@ -3,8 +3,8 @@
 mod common;
 
 use common::{close, feature};
-use cw_design::properties::physical::{CalculationAccuracy, MassInput};
 use cw_design::properties::interference::InterferenceEntity;
+use cw_design::properties::physical::{CalculationAccuracy, MassInput};
 use cw_design::properties::solid::BodySolid;
 use cw_design::recompute::{ComputeInput, ComputeOutput, FeatureComputer};
 use cw_design::{Design, EntryKind};
@@ -101,7 +101,10 @@ fn interference_reports_overlapping_pairs_and_touching_ones_on_request() {
         3
     );
     assert_eq!(
-        d.create_interference_input(Vec::new()).unwrap_err().code().value(),
+        d.create_interference_input(Vec::new())
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     input.set_are_coincident_faces_included(true);
@@ -186,7 +189,11 @@ fn create_bodies_puts_the_solid_results_into_one_new_component() {
     let results = d.analyze_interference_with(&input, &source).unwrap();
     assert_eq!(results.len(), 1);
     // Nothing is flagged by default.
-    assert!(d.create_interference_bodies(&results, false).unwrap().is_empty());
+    assert!(
+        d.create_interference_bodies(&results, false)
+            .unwrap()
+            .is_empty()
+    );
     let before = d.occurrences().len();
     let made = d.create_interference_bodies(&results, true).unwrap();
     assert_eq!(made.len(), 1);
@@ -217,4 +224,134 @@ fn create_bodies_puts_the_solid_results_into_one_new_component() {
             .value(),
         3
     );
+}
+
+mod area {
+    use super::close;
+    use cw_design::Design;
+    use cw_design::construction::{
+        ConstructionEntity, CurveGeometry, FaceRef, PlaneFrame, ProfileRef, SketchCurveRef,
+        SurfaceGeometry,
+    };
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> CurveGeometry {
+        CurveGeometry::Line { start: a, end: b }
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<CurveGeometry> {
+        vec![
+            line([x0, y0, z], [x1, y0, z]),
+            line([x1, y0, z], [x1, y1, z]),
+            line([x1, y1, z], [x0, y1, z]),
+            line([x0, y1, z], [x0, y0, z]),
+        ]
+    }
+
+    fn face(boundary: Vec<CurveGeometry>, z: f64) -> ConstructionEntity {
+        let plane = PlaneFrame {
+            origin: [0.0, 0.0, z],
+            ..PlaneFrame::XY
+        };
+        ConstructionEntity::Face(FaceRef {
+            body: None,
+            id: 0,
+            surface: SurfaceGeometry::Plane(plane),
+            reversed: false,
+            point_on_face: [0.0, 0.0, z],
+            centroid: [0.0, 0.0, z],
+            axial_extent: None,
+            edge_ids: Vec::new(),
+            boundary,
+            context: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_rectangle_face_gives_world_moments_with_negated_products() {
+        let d = Design::new_parametric();
+        let f = face(rect(1.0, 0.0, 3.0, 3.0, 0.0), 0.0);
+        let p = d.area_properties(Some(&[f]), 3).unwrap();
+        assert_eq!(p.accuracy(), 3);
+        close(p.area(&d).unwrap(), 6.0);
+        close(p.perimeter(&d).unwrap(), 10.0);
+        let c = p.centroid(&d).unwrap();
+        close(c[0], 2.0);
+        close(c[1], 1.5);
+        let (ok, m) = p.moments_of_inertia(&d);
+        assert!(ok);
+        // ∫y² = 18, ∫x² = 26, ∫xy = 18 over x 1…3, y 0…3.
+        for (got, want) in m.iter().zip([18.0, 26.0, 44.0, -18.0, 0.0, 0.0]) {
+            close(*got, want);
+        }
+        let (_, mc) = p.centroid_moments_of_inertia(&d);
+        // About the centroid: 2 x 3 rectangle, Ixx = 2·27/12, Iyy = 3·8/12, no product.
+        for (got, want) in mc.iter().zip([4.5, 2.0, 6.5, 0.0, 0.0, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{mc:?}");
+        }
+        // The principal moments stay in the frame's order (not sorted) and the polar
+        // moment's axis, the normal, is the one left out.
+        let (_, principal) = p.principal_moments_of_inertia(&d);
+        for (got, want) in principal.iter().zip([4.5, 2.0, 6.5]) {
+            assert!((got - want).abs() < 1e-9, "{principal:?}");
+        }
+        assert!(p.rotation_to_principal(&d).unwrap().abs() < 1e-12);
+        let (x, y) = p.principal_axes(&d).unwrap();
+        assert!((x[0] - 1.0).abs() < 1e-12 && x[1].abs() < 1e-12, "{x:?}");
+        assert!((y[1] - 1.0).abs() < 1e-12 && y[0].abs() < 1e-12, "{y:?}");
+        let (_, k) = p.radius_of_gyration(&d);
+        close(k[0], (4.5f64 / 6.0).sqrt());
+    }
+
+    #[test]
+    fn inputs_are_checked_at_every_getter_and_failures_leave_zeros() {
+        let d = Design::new_parametric();
+        assert_eq!(d.area_properties(None, 0).unwrap_err().code().value(), 3);
+        let empty = d.area_properties(Some(&[]), 0).unwrap();
+        assert_eq!(empty.area(&d).unwrap_err().code().value(), 2);
+        let a = face(rect(0.0, 0.0, 1.0, 1.0, 0.0), 0.0);
+        let b = face(rect(0.0, 0.0, 1.0, 1.0, 2.0), 2.0);
+        let p = d.area_properties(Some(&[a.clone(), b]), 0).unwrap();
+        assert_eq!(p.area(&d).unwrap_err().code().value(), 2);
+        assert_eq!(p.moments_of_inertia(&d), (false, [0.0; 6]));
+        // Two coplanar faces (even overlapping ones) are summed.
+        let p = d.area_properties(Some(&[a.clone(), a]), 0).unwrap();
+        close(p.area(&d).unwrap(), 2.0);
+        close(p.perimeter(&d).unwrap(), 8.0);
+    }
+
+    #[test]
+    fn profiles_of_one_sketch_are_measured_in_sketch_coordinates() {
+        let mut d = Design::new_parametric();
+        let sketch = d.add_sketch(None).unwrap();
+        // A sketch whose origin sits at (10, 0, 0), turned so its X is world Y.
+        let plane = PlaneFrame {
+            origin: [10.0, 0.0, 0.0],
+            u_direction: [0.0, 1.0, 0.0],
+            v_direction: [-1.0, 0.0, 0.0],
+        };
+        let curves = rect(10.0 - 2.0, 1.0, 10.0, 4.0, 0.0)
+            .into_iter()
+            .enumerate()
+            .map(|(id, curve)| SketchCurveRef {
+                sketch,
+                id: id as u32,
+                curve,
+            })
+            .collect();
+        let profile = ConstructionEntity::Profile(ProfileRef {
+            sketch,
+            id: 0,
+            plane,
+            centroid: [9.0, 2.5, 0.0],
+            point_on_profile: [9.0, 2.5, 0.0],
+            curves,
+        });
+        let p = d.area_properties(Some(&[profile]), 0).unwrap();
+        close(p.area(&d).unwrap(), 6.0);
+        // World (9, 2.5) is sketch x = 2.5, y = 1.
+        let c = p.centroid(&d).unwrap();
+        close(c[0], 2.5);
+        close(c[1], 1.0);
+        assert_eq!(c[2], 0.0);
+    }
 }
