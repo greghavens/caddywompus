@@ -130,7 +130,13 @@ impl State {
             ContactOp::Delete(i) => {
                 self.contacts.sets.remove(i).ok_or_else(missing)?;
             }
-            ContactOp::SetAnalysisEnabled(v) => self.contacts.analysis_enabled = *v,
+            ContactOp::SetAnalysisEnabled(v) => {
+                self.contacts.analysis_enabled = *v;
+                // Enabling contact analysis switches to contact-set mode.
+                if *v {
+                    self.contacts.set_analysis = true;
+                }
+            }
             ContactOp::SetSetAnalysis(v) => self.contacts.set_analysis = *v,
         }
         Ok(())
@@ -156,26 +162,82 @@ impl Design {
             .ok_or_else(|| DesignError::deleted("the contact set was deleted"))
     }
 
+    /// The stored members of an input. Members are counted by distinct occurrence path:
+    /// every body of one occurrence (or of the root component) counts once, an occurrence
+    /// with a body inside it counts once, and listing every body of an occurrence means
+    /// the whole occurrence.
     fn stored_members(&self, members: &[ContactMember]) -> DesignResult<Vec<StoredMember>> {
-        let mut out = Vec::new();
+        if members.is_empty() {
+            return Err(DesignError::bad_call("invalid argument occurrencesAndBodies"));
+        }
+        let mut out: Vec<StoredMember> = Vec::new();
         for m in members {
-            out.push(match m {
+            let stored = match m {
                 ContactMember::Occurrence(p) => StoredMember::Occurrence(self.path_indices(p)?),
                 ContactMember::Body { body, context } => {
                     self.body_check(*body)?;
-                    StoredMember::Body(
-                        body.source,
-                        body.ordinal,
-                        match context {
-                            Some(p) => self.path_indices(p)?,
-                            None => Vec::new(),
-                        },
-                    )
+                    let path = match context {
+                        Some(p) => self
+                            .path_indices(p)
+                            .map_err(|_| DesignError::internal("the body's path does not resolve"))?,
+                        None => Vec::new(),
+                    };
+                    StoredMember::Body(body.source, body.ordinal, path)
                 }
-            });
+            };
+            if !out.contains(&stored) {
+                out.push(stored);
+            }
         }
-        if out.len() < MIN_MEMBERS {
-            return Err(DesignError::internal(
+        // An occurrence absorbs the bodies listed inside it.
+        let occurrences: Vec<Vec<u64>> = out
+            .iter()
+            .filter_map(|m| match m {
+                StoredMember::Occurrence(p) => Some(p.clone()),
+                StoredMember::Body(..) => None,
+            })
+            .collect();
+        out.retain(|m| match m {
+            StoredMember::Body(_, _, p) => !occurrences.contains(p),
+            StoredMember::Occurrence(_) => true,
+        });
+        // Every body of an occurrence listed means the whole occurrence.
+        let paths: std::collections::BTreeSet<Vec<u64>> = out
+            .iter()
+            .filter_map(|m| match m {
+                StoredMember::Body(_, _, p) if !p.is_empty() => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        for path in paths {
+            let component = self.state().occurrences[&path[path.len() - 1]].component;
+            let all: Vec<(u64, u32)> = self
+                .state()
+                .bodies()
+                .into_iter()
+                .filter(|b| b.component == component)
+                .map(|b| (b.source, b.ordinal))
+                .collect();
+            let listed = all.iter().all(|(s, o)| {
+                out.contains(&StoredMember::Body(*s, *o, path.clone()))
+            });
+            if listed && !all.is_empty() {
+                let first = out
+                    .iter()
+                    .position(|m| matches!(m, StoredMember::Body(_, _, p) if *p == path))
+                    .unwrap_or(out.len());
+                out.retain(|m| !matches!(m, StoredMember::Body(_, _, p) if *p == path));
+                out.insert(first.min(out.len()), StoredMember::Occurrence(path));
+            }
+        }
+        let distinct: std::collections::BTreeSet<Vec<u64>> = out
+            .iter()
+            .map(|m| match m {
+                StoredMember::Occurrence(p) | StoredMember::Body(_, _, p) => p.clone(),
+            })
+            .collect();
+        if distinct.len() < MIN_MEMBERS {
+            return Err(DesignError::bad_call(
                 "a contact set needs at least two occurrences or bodies",
             ));
         }
@@ -185,8 +247,9 @@ impl Design {
     /// `ContactSets.add(occurrencesAndBodies)`.
     ///
     /// # Errors
-    /// Code 3 for a member of another design or one that does not exist; code 2 for fewer
-    /// than two members.
+    /// Code 3 for an empty list, a member of another design or one that does not exist,
+    /// or fewer than two distinct occurrence paths; code 2 for a body whose path does not
+    /// resolve.
     pub fn add_contact_set(&mut self, members: &[ContactMember]) -> DesignResult<ContactSetKey> {
         api(|| {
             let stored = self.stored_members(members)?;
@@ -236,16 +299,32 @@ impl Design {
     /// Code 3 for an empty name; code 4 for a deleted set.
     pub fn set_contact_set_name(&mut self, k: ContactSetKey, name: &str) -> DesignResult<bool> {
         api(|| {
+            if name.is_empty() {
+                return Err(DesignError::bad_call("the name is not valid"));
+            }
             if self.contact_record(k)?.name == name {
                 return Ok(true);
             }
-            if name.trim().is_empty() {
-                return Err(DesignError::bad_call("the name is not valid"));
-            }
+            // A name another set uses gets the first free " (n)" suffix.
+            let taken = |n: &str| {
+                self.state()
+                    .contacts
+                    .sets
+                    .iter()
+                    .any(|(i, s)| *i != k.index && s.name == n)
+            };
+            let unique = if taken(name) {
+                (1..)
+                    .map(|n| format!("{name} ({n})"))
+                    .find(|n| !taken(n))
+                    .unwrap_or_default()
+            } else {
+                name.to_owned()
+            };
             self.commit(
                 "Rename",
                 true,
-                vec![Op::Contact(ContactOp::Rename(k.index, name.to_owned()))],
+                vec![Op::Contact(ContactOp::Rename(k.index, unique))],
             )?;
             Ok(true)
         })
@@ -352,7 +431,8 @@ impl Design {
         self.state().contacts.analysis_enabled
     }
 
-    /// `Design.isContactAnalysisEnabled` setter.
+    /// `Design.isContactAnalysisEnabled` setter: enabling switches to contact-set mode;
+    /// the current value changes nothing.
     ///
     /// # Errors
     /// As the commit.
@@ -375,19 +455,20 @@ impl Design {
         self.state().contacts.set_analysis
     }
 
-    /// `Design.isContactSetAnalysis` setter.
+    /// `Design.isContactSetAnalysis` setter: one transaction even for the current value.
     ///
     /// # Errors
-    /// As the commit.
+    /// Code 3 while contact analysis is off.
     pub fn set_contact_set_analysis(&mut self, v: bool) -> DesignResult<bool> {
         api(|| {
-            if self.state().contacts.set_analysis != v {
-                self.commit(
-                    "Contact Analysis",
-                    true,
-                    vec![Op::Contact(ContactOp::SetSetAnalysis(v))],
-                )?;
+            if !self.state().contacts.analysis_enabled {
+                return Err(DesignError::bad_call("contact analysis is off"));
             }
+            self.commit(
+                "Contact Analysis",
+                true,
+                vec![Op::Contact(ContactOp::SetSetAnalysis(v))],
+            )?;
             Ok(true)
         })
     }
