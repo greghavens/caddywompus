@@ -4,10 +4,10 @@
 //!
 //! Settled facts modelled here:
 //! - §5.2 `createInput(boundaryCurve: Base, operation)`: the input's
-//!   `operation` setter (`1804ad3f0`) accepts only 3 (`NewBodyFeatureOperation`)
+//!   `operation` setter accepts only 3 (`NewBodyFeatureOperation`)
 //!   or 4 (`NewComponentFeatureOperation`) and fails with code 3 for any other
 //!   value; the input constructor stores 3 before `createInput` applies its
-//!   argument, and the rejection happens at `createInput` (`1804af980`, which
+//!   argument, and the rejection happens at `createInput` (which
 //!   calls the setter) — the caller sees the setter's code 3 and text, not
 //!   createInput's own internal code 2 (the §1.2 code-3 rule).
 //! - §5.2 `boundaryCurve` may be a sketch Profile, one sketch curve or one
@@ -18,12 +18,12 @@
 //! - §5.2 input defaults: `continuity`/`groupContinuity`
 //!   ConnectedSurfaceContinuityType, `targetBaseFeature` null,
 //!   `creationOccurrence` null, `interiorRailsAndPoints` null (set null to
-//!   clear), `isGroupEdges` **true**, `groupWeight` **0.5** (code-confirmed,
-//!   constructor `1804a8180`), `groupIsContinuityDirectionFlipped` false.
-//! - §5.2 `groupWeight` setter (`1804ac110`): a value <= 0 fails with code 3,
+//!   clear), `isGroupEdges` **true**, `groupWeight` **0.5** (confirmed, the
+//!   constructor), `groupIsContinuityDirectionFlipped` false.
+//! - §5.2 `groupWeight` setter: a value <= 0 fails with code 3,
 //!   except exactly -1.0 (accepted; matched 0.5 in the grouped circular case).
 //!   No upper bound.
-//! - §5.2 `setContinuity(int[], double[], bool[])` (input, `1804ad7b0`): a
+//! - §5.2 `setContinuity(int[], double[], bool[])` (input): a
 //!   null or empty continuity array, a weight array whose length differs from
 //!   the continuity array, or a flip array whose length differs, each fail
 //!   with code 3; then the arrays are walked in order — a continuity value
@@ -32,7 +32,7 @@
 //!   `groupWeight`). Values are copied into the input's own lists; the length
 //!   against the boundary edge count is decided at `add` or recompute (capture
 //!   item). A successful `setContinuity` cleared the grouping (§22.1 fixtures).
-//! - §5.2/§21.1d: the feature's `setContinuity` (`1804a7000`) runs the rollTo
+//! - §5.2/§21.1d: the feature's `setContinuity` runs the rollTo
 //!   gate **first**, rebuilds an input from the feature, calls the same input
 //!   setter (so every check applies and its code 3 is what the caller sees,
 //!   §1.2), and commits the edit as one named undo step (a failed commit is
@@ -45,7 +45,7 @@
 //!   §5.2 claims rollTo for).
 //! - §5.2: `PatchFeature` has the input's members except `targetBaseFeature`
 //!   and `creationOccurrence` (both input-only; the persisted
-//!   `DcSurfacePatchFeature` data names neither, §21.2) plus `nativeObject`
+//!   patch feature data names neither, §21.2) plus `nativeObject`
 //!   and `createForAssemblyContext` (not modelled, house pattern).
 //! - §5.2 names no `ModelParameter` property and §24.6 has no patch row: the
 //!   family allocates **no** role parameters (capture item, `UNCERTAIN.md`).
@@ -118,10 +118,10 @@ pub enum PatchInteriorEntity {
 ///
 /// The `operation` field stores the raw API integer: the input constructor
 /// stores 3 before `createInput` applies its argument, and the setter
-/// (`1804ad3f0`) filters every value to 3/4, so the stored value is always in
+/// filters every value to 3/4, so the stored value is always in
 /// {3, 4}. The `targetBaseFeature` and `creationOccurrence` fields are
 /// input-only: `PatchFeature` does not expose them and the persisted
-/// `DcSurfacePatchFeature` data names neither (§5.2, §21.2).
+/// patch feature data names neither (§5.2, §21.2).
 #[derive(Clone, Debug)]
 pub struct PatchFeatureInput {
     boundary_curve: Option<PatchBoundaryCurve>,
@@ -152,8 +152,8 @@ impl Default for PatchFeatureInput {
 impl PatchFeatureInput {
     /// A fresh input (§5.2 defaults): operation 3 (the constructor stores 3
     /// before `createInput` applies its argument), continuity/groupContinuity
-    /// Connected, isGroupEdges true, groupWeight 0.5 (code-confirmed,
-    /// constructor `1804a8180`), flip flag false, the two reference fields
+    /// Connected, isGroupEdges true, groupWeight 0.5 (confirmed, the
+    /// constructor), flip flag false, the two reference fields
     /// null.
     #[must_use]
     pub fn new() -> Self {
@@ -206,7 +206,7 @@ impl PatchFeatureInput {
         self.set_operation_raw(operation.api_value())
     }
 
-    /// `operation` (set, §5.2) from the raw API integer (`1804ad3f0`): only
+    /// `operation` (set, §5.2) from the raw API integer: only
     /// 3 (`NewBodyFeatureOperation`) and 4 (`NewComponentFeatureOperation`)
     /// are accepted; every other value fails with code 3.
     ///
@@ -345,14 +345,14 @@ impl PatchFeatureInput {
         Ok(())
     }
 
-    /// `groupWeight` (get, §5.2): default 0.5 (code-confirmed, constructor
-    /// `1804a8180`).
+    /// `groupWeight` (get, §5.2): default 0.5 (confirmed, the
+    /// constructor).
     #[must_use]
     pub const fn group_weight(&self) -> f64 {
         self.group_weight
     }
 
-    /// `groupWeight` (set, §5.2) (`1804ac110`): a value <= 0 fails with code 3,
+    /// `groupWeight` (set, §5.2): a value <= 0 fails with code 3,
     /// except exactly -1.0 (accepted; matched 0.5 in the grouped circular
     /// case). No upper bound is checked.
     ///
@@ -400,7 +400,7 @@ impl PatchFeatureInput {
     }
 
     /// `setContinuity(continuity: int[], weight: double[], isContinuityDirectionFlipped:
-    /// bool[]) -> bool` (§5.2, `1804ad7b0`): the checks run in the settled
+    /// bool[]) -> bool` (§5.2): the checks run in the settled
     /// order — a null or empty continuity array first, then the weight and flip
     /// length mismatches, then the value walk (a continuity value other than
     /// 0/1/2 fails; a weight that is negative and not exactly -1.0 fails; 0 is
@@ -461,7 +461,7 @@ impl PatchFeatureInput {
 /// have no state (§6.3 state pattern): their state readbacks return null.
 ///
 /// `targetBaseFeature` and `creationOccurrence` are **not** stored: the
-/// feature does not expose them and the persisted `DcSurfacePatchFeature`
+/// feature does not expose them and the persisted patch feature
 /// data names neither (§5.2, §21.2). No role parameters are allocated (§5.2
 /// names no ModelParameter property; §24.6 has no patch row — CF-136).
 #[derive(Clone, Debug)]
@@ -675,9 +675,9 @@ impl<'a> PatchFeatures<'a> {
     }
 
     /// §5.2 `createInput(boundaryCurve, operation)`: the two arguments fill
-    /// the input. The operation runs through the input setter (`1804ad3f0`),
+    /// the input. The operation runs through the input setter,
     /// so values outside {3, 4} fail with code 3 here — the rejection happens
-    /// at `createInput` (`1804af980`), and the caller sees the setter's code 3
+    /// at `createInput`, and the caller sees the setter's code 3
     /// and text (§1.2).
     ///
     /// # Errors
@@ -999,7 +999,7 @@ impl<'a> PatchFeature<'a> {
     }
 
     /// `groupWeight` (set [RB], §5.2): the gate first (§1.6), then the input
-    /// setter's value check (`1804ac110`: <= 0 fails, except exactly -1.0),
+    /// setter's value check (<= 0 fails, except exactly -1.0),
     /// then the store.
     ///
     /// # Errors
@@ -1037,8 +1037,8 @@ impl<'a> PatchFeature<'a> {
         Ok(())
     }
 
-    /// `setContinuity(continuity, weight, flipped) -> bool` (set [RB], §5.2,
-    /// `1804a7000`): the roll-back gate runs **first** (§5.2: "runs the rollTo
+    /// `setContinuity(continuity, weight, flipped) -> bool` (set [RB], §5.2):
+    /// the roll-back gate runs **first** (§5.2: "runs the rollTo
     /// gate ... rebuilds an input from the feature, calls this same input
     /// setter"), then the rebuilt input applies every input-setter check (the
     /// caller sees their code 3, §1.2), then the arrays are committed to the
@@ -1115,7 +1115,7 @@ mod tests {
     fn create_input_defaults() {
         // §5.2 defaults: the constructor stores operation 3, continuity and
         // groupContinuity Connected, isGroupEdges true, groupWeight 0.5
-        // (code-confirmed), flip flag false, the reference fields null.
+        // (confirmed), flip flag false, the reference fields null.
         let input = PatchFeatureInput::new();
         assert_eq!(input.operation(), 3);
         assert_eq!(
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn create_input_operation_rule() {
-        // §5.2 (1804ad3f0/1804af980): createInput rejects any operation
+        // §5.2: createInput rejects any operation
         // outside {3, 4} with the setter's code 3.
         for value in [0, 1, 2, 5, -1] {
             let err = PatchFeatures::create_input_raw(Some(curve()), value).unwrap_err();
@@ -1194,7 +1194,7 @@ mod tests {
 
     #[test]
     fn group_weight_setter() {
-        // §5.2 (1804ac110): <= 0 fails except exactly -1.0; no upper bound.
+        // §5.2: <= 0 fails except exactly -1.0; no upper bound.
         let mut input = PatchFeatureInput::new();
         let err = input.set_group_weight(0.0).unwrap_err();
         assert!(matches!(err, FeatureError::InvalidArgument("groupWeight")));
@@ -1236,7 +1236,7 @@ mod tests {
 
     #[test]
     fn set_continuity_input_checks() {
-        // §5.2 (1804ad7b0) check order: null/empty continuity, then the length
+        // §5.2 check order: null/empty continuity, then the length
         // mismatches, then the value walk.
         let mut input = PatchFeatureInput::new();
         let err = input.set_continuity(None, None, None).unwrap_err();
