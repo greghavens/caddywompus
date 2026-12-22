@@ -40,7 +40,7 @@ pub(crate) fn evaluate(value: &ValueInput, units: &str) -> Option<f64> {
 /// outermost call clears the last-error record before it runs, nested calls do not), and
 /// a failure is logged with its message and code, so the last-error record matches the
 /// returned result. Logging keeps an earlier code-3 record when a nested member logs a
-/// different code (the `logError` rule).
+/// different code.
 pub(crate) fn api<R>(
     member: impl FnOnce() -> Result<R, SheetMetalError>,
 ) -> Result<R, SheetMetalError> {
