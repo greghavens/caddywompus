@@ -1366,8 +1366,10 @@ fn chord_deviation_squared(a: cw_math::Point3, b: cw_math::Point3, p: cw_math::P
 /// edge with a curve and no other use (no partner, in this shell or
 /// another). So an empty shell, a shell holding a wire, a shell whose
 /// partners live in another shell and a shell with non-manifold edges are
-/// closed; curve-less edges and loopless faces leave no boundary. A shell
-/// that does not resolve, or a co-edge or edge that dangles, is not closed.
+/// closed; curve-less edges and loopless faces leave no boundary. The
+/// faces are the ones the shell lists, whichever shell each names as its
+/// own. A shell that does not resolve, or a co-edge or edge that dangles,
+/// is not closed.
 #[must_use]
 pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
     let Some(shell) = topo.parts().shells.get(shell_index) else {
@@ -1376,12 +1378,8 @@ pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
     if !shell.wires.is_empty() {
         return true;
     }
-    let faces: Vec<&crate::entities::Face> = shell
-        .faces
-        .iter()
-        .filter_map(|&f| topo.face(f))
-        .filter(|face| face.shell.index() == shell_index as u32)
-        .collect();
+    let faces: Vec<&crate::entities::Face> =
+        shell.faces.iter().filter_map(|&f| topo.face(f)).collect();
     if faces.is_empty() {
         return true;
     }
@@ -1409,9 +1407,9 @@ pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
 }
 
 /// Whether the faces of the shell form one connected set: faces join when
-/// they share an edge or a vertex. A shell with one face or none is
-/// connected; faces that do not resolve, or that another shell owns, do not
-/// take part.
+/// they share an edge or a vertex. The faces are the ones the shell lists;
+/// those that do not resolve take no part. A shell with one face or none is
+/// connected.
 #[must_use]
 pub fn shell_is_connected(topo: &Topology, shell_index: usize) -> bool {
     let Some(shell) = topo.parts().shells.get(shell_index) else {
@@ -1421,10 +1419,7 @@ pub fn shell_is_connected(topo: &Topology, shell_index: usize) -> bool {
         .faces
         .iter()
         .copied()
-        .filter(|&f| {
-            topo.face(f)
-                .is_some_and(|face| face.shell.index() == shell_index as u32)
-        })
+        .filter(|&f| topo.face(f).is_some())
         .collect();
     if faces.len() < 2 {
         return true;
