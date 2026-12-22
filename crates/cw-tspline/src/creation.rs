@@ -1255,21 +1255,21 @@ fn lattice(min: f64, max: f64, i: usize, n: usize) -> f64 {
     }
 }
 
+/// A box lattice point `(i, j, k)`.
+type Lattice = (usize, usize, usize);
+
 /// The two thirds and one third the clamped end rows are blended with.
 const TWO_THIRDS: f64 = 0.666_666_666_666_666_6;
 const ONE_THIRD: f64 = 0.333_333_333_333_333_3;
-/// The literals of the clamped knot fraction list.
-const CLAMP_T: f64 = 0.333_333_333_333_333_314_829_616_256_247;
-const CLAMP_S: f64 = 0.666_666_666_666_666_629_659_232_512_495;
 
 /// The control fractions of a clamped direction of `n` spans: `n + 3`
-/// values, `0`, `(1/n)·T`, `i/n` for `i` in `1..n`, `((n−1)/n)·T + S`, `1`.
+/// values, `0`, `(1/n)/3`, `i/n` for `i` in `1..n`, `((n−1)/n)/3 + 2/3`, `1`.
 fn clamped_fractions(n: usize) -> Vec<f64> {
     let nf = n as f64;
-    let mut out = vec![0.0 / nf, (1.0 / nf) * CLAMP_T];
+    let mut out = vec![0.0, (1.0 / nf) * ONE_THIRD];
     out.extend((1..n).map(|i| i as f64 / nf));
-    out.push(((n - 1) as f64 / nf) * CLAMP_T + CLAMP_S);
-    out.push(nf / nf);
+    out.push(((n - 1) as f64 / nf) * ONE_THIRD + TWO_THIRDS);
+    out.push(1.0);
     out
 }
 
@@ -1357,7 +1357,7 @@ fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
         (on_surface(q.0, q.1, q.2) && shares_side).then_some(q)
     };
     // Edges: X, Y, Z at each point, starting at the lower end.
-    let mut edge: HashMap<((usize, usize, usize), (usize, usize, usize)), u32> = HashMap::new();
+    let mut edge: HashMap<(Lattice, Lattice), u32> = HashMap::new();
     for &p in &points {
         for d in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
             if let Some(q) = step(p, d) {
@@ -1389,7 +1389,7 @@ fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
     }
     // Links, in walk order; each belongs to the edge it runs along.
     let mut next_link = 0u32;
-    let mut leaving: HashMap<((usize, usize, usize), (i64, i64, i64)), u32> = HashMap::new();
+    let mut leaving: HashMap<(Lattice, (i64, i64, i64)), u32> = HashMap::new();
     let mut links: HashMap<u32, [u32; 2]> = HashMap::new();
     for &p in &points {
         for d in BOX_LINK_ORDER {
@@ -1581,21 +1581,20 @@ fn build_grid_cage(
     }
     cage.rebuild_records();
     // Orientation.
-    for j in 0..nv.min(sv) {
-        for i in 0..nu.min(su) {
-            let e = u_edge[j][i];
+    for (j, row) in u_edge.iter().enumerate().take(nv.min(sv)) {
+        for (i, &e) in row.iter().enumerate().take(nu.min(su)) {
             cage.set_orientation(vertex(i, j), Some(2 * e), VertexDirection::East);
         }
     }
     if !v.periodic {
-        for i in 0..nu {
-            let e = v_edge[i][sv - 1];
+        for (i, column) in v_edge.iter().enumerate().take(nu) {
+            let e = column[sv - 1];
             cage.set_orientation(vertex(i, nv - 1), Some(2 * e + 1), VertexDirection::South);
         }
     }
     if !u.periodic {
-        for j in 0..nv {
-            let e = u_edge[j][su - 1];
+        for (j, row) in u_edge.iter().enumerate().take(nv) {
+            let e = row[su - 1];
             cage.set_orientation(vertex(nu - 1, j), Some(2 * e + 1), VertexDirection::West);
         }
     }
