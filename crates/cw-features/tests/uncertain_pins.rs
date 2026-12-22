@@ -4786,3 +4786,54 @@ fn derive_set_source_entities_bool() {
     assert_eq!(state.source_entities().len(), 1);
     assert_eq!(state.excluded_entities().len(), 1);
 }
+
+/// CF-173: the base feature's owned construction/sketch/mesh items are stored
+/// as opaque u64 handles (the DeriveEntity opaque-payload precedent); this
+/// layer models no typed owned-item handles.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn base_owned_items_opaque_handles() {
+    use cw_features::{BaseFeatureFeatures, add_base_feature};
+
+    let mut comp = Component::new();
+    let id = add_base_feature(&mut comp).unwrap();
+    comp.roll_to(id).unwrap();
+
+    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
+    // The getters hand back opaque handles, not typed entities.
+    assert!(feature.construction_planes().unwrap().is_empty());
+    assert!(feature.construction_axes().unwrap().is_empty());
+    assert!(feature.construction_points().unwrap().is_empty());
+    assert!(feature.sketches().unwrap().is_empty());
+    assert!(feature.mesh_bodies().unwrap().is_empty());
+    let state = comp.base_feature_state(id).unwrap();
+    let _: &[u64] = state.construction_planes();
+}
+
+/// CF-174: the finishEdit source→result body copy and the updateBody geometry
+/// copy are compute-layer operations; the state layer stores the source-body
+/// list and the edit mode only, and updateBody validates membership.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn base_body_copies_compute_layer() {
+    use cw_features::{BaseFeature, BaseFeatureFeatures, add_base_feature};
+    use cw_topology::BodyId;
+
+    let mut comp = Component::new();
+    let id = add_base_feature(&mut comp).unwrap();
+    let mut state = cw_features::BaseFeatureState::new();
+    state.set_source_bodies(vec![BodyId::new(0)]);
+    comp.set_base_feature_state(id, state);
+
+    // finishEdit always returns true (finding A) — before the view borrows comp.
+    assert!(BaseFeature::finish_edit(&mut comp, id));
+
+    let feature = BaseFeatureFeatures::new(&comp).item(0).unwrap();
+    // The source-body list survives the edit toggle.
+    assert_eq!(feature.source_bodies().unwrap(), &[BodyId::new(0)][..]);
+    // The membership check passes for a stored source body; the geometry copy
+    // itself is the compute layer.
+    assert!(feature.update_body(BodyId::new(0), BodyId::new(1)));
+    // Unknown handles fail.
+    assert!(!feature.update_body(BodyId::new(7), BodyId::new(1)));
+}

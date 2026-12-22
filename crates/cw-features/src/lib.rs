@@ -40,6 +40,7 @@
 //! (`#[ignore = "needs differential confirmation"]`).
 
 pub mod assembly;
+pub mod base_feature;
 pub mod boundary_fill;
 pub mod chamfer;
 pub mod circular_pattern;
@@ -85,6 +86,7 @@ pub mod thread;
 pub mod thread_add;
 
 pub use assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+pub use base_feature::{BaseFeature, BaseFeatureFeatures, BaseFeatureState, add_base_feature};
 pub use boundary_fill::{
     BRepCell, BRepCells, BoundaryFillFeature, BoundaryFillFeatureInput, BoundaryFillFeatures,
     BoundaryFillState, BoundaryFillTool, SculptRequest, add_boundary_fill,

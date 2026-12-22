@@ -1682,3 +1682,26 @@ both lists together. The model returns true whenever the roll-back gate
 passes; what makes the original return false is unsettled.
 **Needs:** differential confirmation of the false-return condition.
 **Pin:** `derive_set_source_entities_bool`.
+
+### CF-173 — Base feature owned items are opaque handles
+§16: the base feature owns construction planes, construction axes,
+construction points, sketches and mesh bodies. This layer models none of
+those entity types as base-feature-owned handles (the crate has no
+Sketch/MeshBody types; `ConstructionAxisId`/`ConstructionPointId` have no
+public constructors), so the owned-item arrays are opaque `u64` handles
+(the `DeriveEntity` opaque-payload precedent, CF-165).
+**Needs:** differential confirmation of the owned-item handle types and
+their public constructors.
+**Pin:** `base_owned_items_opaque_handles`.
+
+### CF-174 — finishEdit/updateBody body copies are compute-layer
+§16: `finishEdit` makes a parametric copy of each source body (the
+"result bodies", position-correspondent to the sources; `bodies` returns
+the sources while editing and the results otherwise), and
+`updateBody(sourceBody, newBody)` copies `newBody`'s geometry into an
+existing source body. Both are compute/geometry operations (per D-A1/D-B5
+the compute layer owns geometry); the state layer stores the source-body
+list and the edit mode only.
+**Needs:** differential confirmation of the result-body copy semantics
+and the `bodies` switching rule.
+**Pin:** `base_body_copies_compute_layer`.

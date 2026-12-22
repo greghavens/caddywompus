@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cw_units::UnitContext;
 
 use crate::assembly::{OccurrenceId, ProxyHandle, ProxyResult};
+use crate::base_feature::BaseFeatureState;
 use crate::boundary_fill::BoundaryFillState;
 use crate::chamfer::ChamferState;
 use crate::circular_pattern::CircularPatternState;
@@ -300,6 +301,10 @@ pub struct Component {
     /// for features that are not derives or that have been deleted. Stored on
     /// parametric designs only (§6.3 state pattern).
     derive_states: Vec<Option<DeriveState>>,
+    /// The stored base feature state (A-L §16), indexed by [`FeatureId`]; `None`
+    /// for features that are not base features or that have been deleted. Stored
+    /// on parametric designs only (§6.3 state pattern).
+    base_feature_states: Vec<Option<BaseFeatureState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -357,6 +362,7 @@ impl Component {
             copy_paste_states: Vec::new(),
             cut_paste_states: Vec::new(),
             derive_states: Vec::new(),
+            base_feature_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1729,6 +1735,43 @@ impl Component {
         self.derive_states[idx] = Some(state);
     }
 
+    /// The stored base feature state of a live base feature (§16), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn base_feature_state(&self, id: FeatureId) -> Option<&BaseFeatureState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.base_feature_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored base feature state of a live base feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub fn base_feature_state_mut(&mut self, id: FeatureId) -> Option<&mut BaseFeatureState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.base_feature_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the base feature state of a base feature (the family `add` path
+    /// allocates the state; the table is parallel to the feature arena, `None`
+    /// for non-members). A foreign handle stores nothing here (finding 2).
+    pub fn set_base_feature_state(&mut self, id: FeatureId, state: BaseFeatureState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.base_feature_states.len() <= idx {
+            self.base_feature_states.resize(idx + 1, None);
+        }
+        self.base_feature_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2079,6 +2122,10 @@ impl Component {
         }
         // The derive table loses the feature with it too (A-L §18).
         if let Some(slot) = self.derive_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The base feature table loses the feature with it too (A-L §16).
+        if let Some(slot) = self.base_feature_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {
