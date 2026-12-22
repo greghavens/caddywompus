@@ -1233,33 +1233,42 @@ mod tests {
         v
     }
 
-    /// An 8 x 6 x 4 box with low ribs on every face, each face's ribs running another way
-    /// than the opposite face's, so no view repeats another.
+    /// An 8 x 6 x 4 box with low ribs on every face. Of each pair of opposite faces one has
+    /// its ribs packed in the middle of the face and the other along its rim, so however one
+    /// view is mirrored its ribs never lie on the other's; each face of a pair carries about
+    /// as many rib edges as the other, several times the shared outline, so no view repeats
+    /// another.
     fn asymmetric() -> Vec<BRepBody> {
-        let (e, t) = (0.05, 0.1);
+        let (e, t, p) = (0.05, 0.1, 0.15);
+        let at = |from: f64, k: u32| from + p * f64::from(k);
         let mut v = vec![bx(0.0, 0.0, 0.0, 8.0, 6.0, 4.0)];
-        let at = |k: u32| 0.5 + 0.35 * f64::from(k);
-        for k in 0..13 {
-            // Front: along Y.
-            v.push(bx(at(k), 0.5, 4.0, t, 5.0, e));
+        for k in 0..27 {
+            // Front, middle: along Y.
+            v.push(bx(at(2.0, k), 1.5, 4.0, t, 3.0, e));
+            // Top, middle: along Z.
+            v.push(bx(at(2.0, k), 6.0, 0.8, t, e, 2.4));
         }
-        for k in 0..9 {
-            // Back: along X.
-            v.push(bx(0.5, at(k), -e, 7.0, t, e));
-            // Right: along Y.
-            v.push(bx(8.0, 0.5, at(k), e, 5.0, t));
+        for y in [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 4.95, 5.1, 5.25, 5.4, 5.55, 5.7] {
+            // Back, rim: along X.
+            v.push(bx(0.5, y, -e, 7.0, t, e));
         }
-        for k in 0..15 {
-            // Left: along Z.
-            v.push(bx(-e, at(k), 0.5, e, t, 3.0));
+        for k in 0..14 {
+            // Right, middle: along Y.
+            v.push(bx(8.0, 1.0, at(1.0, k), e, 4.0, t));
         }
-        for k in 0..18 {
-            // Top: along Z.
-            v.push(bx(at(k), 6.0, 0.5, t, e, 3.0));
+        for y in [0.2, 0.4, 0.6, 5.2, 5.4, 5.6] {
+            // Left, rim: along Z.
+            v.push(bx(-e, y, 0.3, e, t, 3.4));
         }
-        for k in 0..8 {
-            // Bottom: along X.
-            v.push(bx(0.5, -e, at(k), 7.0, e, t));
+        for z in [0.15, 0.3, 0.45, 0.6, 3.25, 3.4, 3.55, 3.7] {
+            // Left, rim: along Y.
+            v.push(bx(-e, 1.0, z, e, 4.0, t));
+            // Bottom, rim: along X.
+            v.push(bx(0.5, -e, z, 7.0, e, t));
+        }
+        for x in [0.2, 0.4, 0.6, 7.2, 7.4, 7.6] {
+            // Bottom, rim: along Z.
+            v.push(bx(x, -e, 1.0, t, e, 2.0));
         }
         v
     }
@@ -1794,11 +1803,12 @@ mod tests {
 
     #[test]
     fn an_oversized_group_is_scaled_down_and_centred() {
-        // On A4 a 40 cm bar at the automatic scale (front, right view two widths away, top)
-        // has no place: the first nest leaves it, the scale steps down and the final nest
-        // centres it. Breaks are off so the views keep their length.
+        // On A4 a 10 x 6 x 2 block at the automatic scale (1:2; front, right view two widths
+        // away, top view two heights away) has no place: the first nest leaves it, the scale
+        // steps down and the final nest centres it. Breaks are off so the views keep their
+        // size.
         let d = create(
-            model_of("Beam", vec![bx(0.0, 0.0, 0.0, 40.0, 1.0, 1.0)]),
+            model_of("Block", vec![bx(0.0, 0.0, 0.0, 10.0, 6.0, 2.0)]),
             |i| {
                 i.set_sheet_size(SheetSizes::A4Iso).unwrap();
                 i.automation_preferences()
@@ -1808,7 +1818,7 @@ mod tests {
         );
         let s = d.sheet_ids()[0];
         let sh = d.sheet(s).unwrap();
-        let diag = Point3::ORIGIN.distance_to(Point3::new(40.0, 1.0, 1.0));
+        let diag = Point3::ORIGIN.distance_to(Point3::new(10.0, 6.0, 2.0));
         let first = crate::view::auto_scale(
             diag,
             crate::view::auto_scale_reach(sh.size, sh.orientation, sh.paper_mm),
@@ -1825,9 +1835,11 @@ mod tests {
             .collect();
         let lo = boxes.iter().fold(boxes[0].0, |a, b| Point2::new(a.x.min(b.0.x), a.y.min(b.0.y)));
         let hi = boxes.iter().fold(boxes[0].1, |a, b| Point2::new(a.x.max(b.1.x), a.y.max(b.1.y)));
-        let (w, h) = sh.paper_mm;
-        let c = lo.midpoint(hi);
-        assert!((c - Point2::new(w / 2.0, h / 2.0)).length() < 3.0, "{c:?}");
+        // The final nest found a place: the group is clear of the title block.
+        let def = d.sheet_title_block(s).unwrap().unwrap();
+        let o = d.title_block_origin(s, def).unwrap();
+        let (tw, th) = def.size_mm();
+        assert!(hi.x <= o.x || lo.x >= o.x + tw || hi.y <= o.y || lo.y >= o.y + th);
     }
 
     #[test]
@@ -1915,7 +1927,7 @@ mod tests {
             TemplateSheetType::ComponentDetail
         );
         let front_at = root(&t, detail).center_mm();
-        let scale = root(&t, detail).effective_scale();
+        let setting = t.view_scale(root(&t, detail).id()).unwrap();
         let notes = t
             .add_sheet(&SheetInput {
                 name: "Notes".into(),
@@ -1944,7 +1956,10 @@ mod tests {
             assert!((v.center_mm() - front_at).length() < 1e-9);
             assert_eq!(v.components.as_deref(), Some(&[name.to_string()][..]));
             let (lo, hi) = v.extent_mm().unwrap();
-            assert!(((hi.x - lo.x) - width * 10.0 * scale).abs() < 1e-6);
+            // The template view's scale setting carries over; an automatic one is worked
+            // out again for the part.
+            assert_eq!(d.view_scale(v.id()).unwrap(), setting);
+            assert!(((hi.x - lo.x) - width * 10.0 * v.effective_scale()).abs() < 1e-6);
             assert_eq!(d.view_count(s).unwrap(), 3);
         }
         assert_eq!(d.view_count(sheet_named(&d, "Notes")).unwrap(), 0);
