@@ -635,6 +635,32 @@ impl CamDocument {
         self.by_name(&self.setup_groups(), name)
     }
 
+    fn by_operation_id(ids: &[ObjectId], id: ObjectId) -> CamResult<ObjectId> {
+        if id < 0 {
+            return Err(bad("the operation id is negative"));
+        }
+        ids.iter()
+            .copied()
+            .find(|&i| i == id)
+            .ok_or_else(|| CamError::internal(format!("no object has the operation id {id}")))
+    }
+
+    /// `Setups.itemByOperationId`.
+    ///
+    /// # Errors
+    /// Code 3 for a negative id; code 2 when no setup has the id.
+    pub fn setup_by_operation_id(&self, id: ObjectId) -> CamResult<ObjectId> {
+        Self::by_operation_id(&self.setups(), id)
+    }
+
+    /// `SetupGroups.itemByOperationId`.
+    ///
+    /// # Errors
+    /// Code 3 for a negative id; code 2 when no setup group has the id.
+    pub fn setup_group_by_operation_id(&self, id: ObjectId) -> CamResult<ObjectId> {
+        Self::by_operation_id(&self.setup_groups(), id)
+    }
+
     /// `Operations.itemByName`: the first operation directly under `container` with that name.
     ///
     /// # Errors
