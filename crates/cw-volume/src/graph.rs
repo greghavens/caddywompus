@@ -18,7 +18,7 @@
 use crate::error::VolumeError;
 use crate::eval::{self, FalloffShape, SmoothKind};
 use crate::formula;
-use crate::properties::{GeometrySlot, NodePropertyInstance, NodePropertyValue, NodeProperties};
+use crate::properties::{GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue};
 use crate::refstore::{GeometryNeed, ReferenceEnv};
 use crate::registry::NodeRegistry;
 use crate::requests::{GraphRequest, RequestLog};
@@ -398,7 +398,9 @@ impl GraphNode {
                 Some(NodePropertyValue::ColorMap(m)) if m.count() >= 2
             ),
             "ReferencedGeometrySDF" => geometry("geometry", GeometryNeed::DistanceField),
-            "ReferencedCurveLength" | "ReferencedCurveUVW" => geometry("curve", GeometryNeed::Curve),
+            "ReferencedCurveLength" | "ReferencedCurveUVW" => {
+                geometry("curve", GeometryNeed::Curve)
+            }
             "ReferencedSurfaceUVW" => geometry("surface", GeometryNeed::Surface),
             "ReferencedBoundedSurfaceUVW" => geometry("surface", GeometryNeed::BoundedSurface),
             "ReferencedAxialDistance" => {
@@ -798,7 +800,11 @@ impl Graph {
     /// (outcome 24); then each input pin in order — a connected pin recurses into its source
     /// node, an unconnected **required** pin fails (outcome 20) and unconnected optional and
     /// position pins are fine.
-    pub fn node_has_good_inputs(&self, node: NodeId, env: &ReferenceEnv<'_>) -> Result<(), VolumeError> {
+    pub fn node_has_good_inputs(
+        &self,
+        node: NodeId,
+        env: &ReferenceEnv<'_>,
+    ) -> Result<(), VolumeError> {
         self.walk_good_inputs(node, env, &mut Vec::new())
     }
 
@@ -844,7 +850,11 @@ impl Graph {
     /// lattice model (type 3) every channel node. No check requires a channel to be present,
     /// so a graph with no checked channel node is true.
     #[must_use]
-    pub fn can_evaluate_graph(&self, model_type: VolFieldModelType, env: &ReferenceEnv<'_>) -> bool {
+    pub fn can_evaluate_graph(
+        &self,
+        model_type: VolFieldModelType,
+        env: &ReferenceEnv<'_>,
+    ) -> bool {
         use GraphOutputNodeTypes as O;
         let checked = |node: &GraphNode| match model_type {
             VolFieldModelType::Lattice => matches!(
@@ -872,7 +882,10 @@ fn is_channel_node(node: &GraphNode) -> bool {
 
 /// Whether a node type is one of the three hidden channel node types.
 fn is_channel_type(node_type: &str) -> bool {
-    matches!(node_type, "ScalarChannel" | "VectorChannel" | "ColorChannel")
+    matches!(
+        node_type,
+        "ScalarChannel" | "VectorChannel" | "ColorChannel"
+    )
 }
 
 #[cfg(test)]
@@ -1278,8 +1291,14 @@ mod tests {
         ] {
             assert!(!p.can_evaluate_graph(ty, &env()));
         }
-        let d = p.add_node(Some("d"), Some("ConstantScalar"), &ctx).unwrap().id();
-        let m = p.add_node(Some("m"), Some("ConstantVector"), &ctx).unwrap().id();
+        let d = p
+            .add_node(Some("d"), Some("ConstantScalar"), &ctx)
+            .unwrap()
+            .id();
+        let m = p
+            .add_node(Some("m"), Some("ConstantVector"), &ctx)
+            .unwrap()
+            .id();
         let density_in = channel_in(&p, GraphOutputNodeTypes::LatticeDensity);
         let mapping_in = channel_in(&p, GraphOutputNodeTypes::LatticeCoordinates);
         p.connect(out(d, &p), density_in, &ctx).unwrap();
@@ -1289,7 +1308,10 @@ mod tests {
         assert!(!p.can_evaluate_graph(VolFieldModelType::TexturedLattice, &env()));
         assert!(!p.can_evaluate_graph(VolFieldModelType::Textured, &env()));
         // The cell graph with only the lattice cell shape wired.
-        let s = c.add_node(Some("s"), Some("ConstantScalar"), &ctx).unwrap().id();
+        let s = c
+            .add_node(Some("s"), Some("ConstantScalar"), &ctx)
+            .unwrap()
+            .id();
         let shape_in = channel_in(&c, GraphOutputNodeTypes::CellLatticeShape);
         c.connect(out(s, &c), shape_in, &ctx).unwrap();
         assert!(c.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
@@ -1302,7 +1324,12 @@ mod tests {
         p.connect(out(d, &p), inp(f, &p), &ctx).unwrap();
         p.connect(out(f, &p), density_in, &ctx).unwrap();
         assert!(!p.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
-        set(&mut p, f, "function", NodePropertyValue::Str("x".to_owned()));
+        set(
+            &mut p,
+            f,
+            "function",
+            NodePropertyValue::Str("x".to_owned()),
+        );
         assert!(p.can_evaluate_graph(VolFieldModelType::Lattice, &env()));
     }
 
@@ -1340,7 +1367,12 @@ mod tests {
             .unwrap();
         let (base_id, mid1_id, mid2_id, top_id) = (base.id(), mid1.id(), mid2.id(), top.id());
         for mid in [mid1_id, mid2_id] {
-            set(&mut graph, mid, "function", NodePropertyValue::Str("x".to_owned()));
+            set(
+                &mut graph,
+                mid,
+                "function",
+                NodePropertyValue::Str("x".to_owned()),
+            );
         }
         graph
             .connect(out(base_id, &graph), inp(mid1_id, &graph), &ctx)
@@ -1360,7 +1392,12 @@ mod tests {
         let err = graph.node_has_good_inputs(999, &env()).unwrap_err();
         assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
         // Unusable properties are found before the inputs.
-        set(&mut graph, mid1_id, "function", NodePropertyValue::Str("sin(".to_owned()));
+        set(
+            &mut graph,
+            mid1_id,
+            "function",
+            NodePropertyValue::Str("sin(".to_owned()),
+        );
         let err = graph.node_has_good_inputs(top_id, &env()).unwrap_err();
         assert_eq!(err, VolumeError::BadProperty);
     }
@@ -1404,11 +1441,23 @@ mod tests {
         assert!(!usable("ReferencedGeometrySDF", &[]));
         assert!(!usable("Texture2dScalar", &[]));
         // SineWaveVectorScalar.
-        assert!(!usable("SineWaveVectorScalar", &[("direction", v(0.0, 0.0, 0.0))]));
+        assert!(!usable(
+            "SineWaveVectorScalar",
+            &[("direction", v(0.0, 0.0, 0.0))]
+        ));
         assert!(!usable("SineWaveVectorScalar", &[("wavelength", num(0.0))]));
-        assert!(!usable("SineWaveVectorScalar", &[("wavelength", num(-0.0))]));
-        assert!(!usable("SineWaveVectorScalar", &[("direction", v(1e-200, 0.0, 0.0))]));
-        assert!(usable("SineWaveVectorScalar", &[("wavelength", num(f64::NAN))]));
+        assert!(!usable(
+            "SineWaveVectorScalar",
+            &[("wavelength", num(-0.0))]
+        ));
+        assert!(!usable(
+            "SineWaveVectorScalar",
+            &[("direction", v(1e-200, 0.0, 0.0))]
+        ));
+        assert!(usable(
+            "SineWaveVectorScalar",
+            &[("wavelength", num(f64::NAN))]
+        ));
         // SmoothMinimum.
         assert!(usable("SmoothMinimum", &[("tolerance", num(0.0))]));
         assert!(usable("SmoothMinimum", &[("tolerance", num(-0.0))]));
@@ -1420,18 +1469,41 @@ mod tests {
         // FalloffMapping.
         assert!(!usable("FalloffMapping", &[("shape", text("Quadric"))]));
         assert!(!usable("FalloffMapping", &[("shape", text("foo"))]));
-        assert!(usable("FalloffMapping", &[("shape", text("inverse square"))]));
+        assert!(usable(
+            "FalloffMapping",
+            &[("shape", text("inverse square"))]
+        ));
         // Function nodes.
-        for bad in ["", "  ", "+", "()", "sin()", "sin(x", "sin x", "atan2(x)", "clamp(x,1)", "select(1,2,3)"] {
-            assert!(!usable("FunctionScalarToScalar", &[("function", text(bad))]), "{bad:?}");
+        for bad in [
+            "",
+            "  ",
+            "+",
+            "()",
+            "sin()",
+            "sin(x",
+            "sin x",
+            "atan2(x)",
+            "clamp(x,1)",
+            "select(1,2,3)",
+        ] {
+            assert!(
+                !usable("FunctionScalarToScalar", &[("function", text(bad))]),
+                "{bad:?}"
+            );
         }
         for good in [
             "x", "x+1", "1 +", "(1", "x)", "foo", "y", "X", "sign(x)", "x y", "x,y", "sin(x,1)",
             "2^3^2", "1/0", "rnd()", "min()", "-x", "x--1", "1e3", "pi",
         ] {
-            assert!(usable("FunctionScalarToScalar", &[("function", text(good))]), "{good:?}");
+            assert!(
+                usable("FunctionScalarToScalar", &[("function", text(good))]),
+                "{good:?}"
+            );
         }
-        assert!(!usable("FunctionVectorToVector", &[("x", text("x")), ("y", text("y"))]));
+        assert!(!usable(
+            "FunctionVectorToVector",
+            &[("x", text("x")), ("y", text("y"))]
+        ));
         assert!(usable(
             "FunctionVectorToVector",
             &[("x", text("x")), ("y", text("y")), ("z", text("z"))]
@@ -1439,20 +1511,50 @@ mod tests {
         // TransformCoords.
         assert!(!usable("TransformCoords", &[("scaling", v(0.0, 1.0, 1.0))]));
         assert!(!usable("TransformCoords", &[("scaling", v(0.0, 0.0, 0.0))]));
-        assert!(!usable("TransformCoords", &[("scaling", v(1e-200, 1e-200, 1e-200))]));
-        assert!(usable("TransformCoords", &[("scaling", v(1e-300, 1.0, 1.0))]));
-        assert!(usable("TransformCoords", &[("inverse", Bool(false)), ("scaling", v(0.0, 1.0, 1.0))]));
-        assert!(!usable("TransformCoords", &[("translation", v(f64::NAN, 0.0, 0.0))]));
-        assert!(usable("TransformCoords", &[("inverse", Bool(false)), ("translation", v(f64::INFINITY, 0.0, 0.0))]));
-        assert!(!usable("TransformCoords", &[("translation", v(f64::INFINITY, 0.0, 0.0))]));
-        assert!(!usable("TransformCoords", &[("rotation", v(f64::INFINITY, 0.0, 0.0))]));
+        assert!(!usable(
+            "TransformCoords",
+            &[("scaling", v(1e-200, 1e-200, 1e-200))]
+        ));
+        assert!(usable(
+            "TransformCoords",
+            &[("scaling", v(1e-300, 1.0, 1.0))]
+        ));
+        assert!(usable(
+            "TransformCoords",
+            &[("inverse", Bool(false)), ("scaling", v(0.0, 1.0, 1.0))]
+        ));
+        assert!(!usable(
+            "TransformCoords",
+            &[("translation", v(f64::NAN, 0.0, 0.0))]
+        ));
+        assert!(usable(
+            "TransformCoords",
+            &[
+                ("inverse", Bool(false)),
+                ("translation", v(f64::INFINITY, 0.0, 0.0))
+            ]
+        ));
+        assert!(!usable(
+            "TransformCoords",
+            &[("translation", v(f64::INFINITY, 0.0, 0.0))]
+        ));
+        assert!(!usable(
+            "TransformCoords",
+            &[("rotation", v(f64::INFINITY, 0.0, 0.0))]
+        ));
         // Referenced axial distance: the axis must be 0, 1 or 2 (and the geometry resolve).
         assert!(!usable("ReferencedAxialDistance", &[("axis", Int(3))]));
         // Never 22, whatever the values.
         assert!(usable("CylinderSDF", &[("cap style", Int(7))]));
         assert!(usable("PlaneSDF", &[("normal", v(0.0, 0.0, 0.0))]));
-        assert!(usable("VoronoiNoise", &[("FNumber", Int(100)), ("Stride", v(0.0, 0.0, 0.0))]));
-        assert!(usable("PerlinNoiseCell", &[("CountX", Int(0)), ("FractalDepth", Int(-1))]));
+        assert!(usable(
+            "VoronoiNoise",
+            &[("FNumber", Int(100)), ("Stride", v(0.0, 0.0, 0.0))]
+        ));
+        assert!(usable(
+            "PerlinNoiseCell",
+            &[("CountX", Int(0)), ("FractalDepth", Int(-1))]
+        ));
     }
 
     #[test]
@@ -1464,11 +1566,23 @@ mod tests {
             .unwrap()
             .id();
         let mut map = crate::properties::ControlPointMap::new();
-        map.add_point(0.0, crate::types::Color::ZERO, 0, &ctx).unwrap();
-        set(&mut graph, id, "control point map", NodePropertyValue::ColorMap(map.clone()));
+        map.add_point(0.0, crate::types::Color::ZERO, 0, &ctx)
+            .unwrap();
+        set(
+            &mut graph,
+            id,
+            "control point map",
+            NodePropertyValue::ColorMap(map.clone()),
+        );
         assert!(!graph.node_by_id(id).unwrap().has_valid_properties(&env()));
-        map.add_point(1.0, crate::types::Color::ZERO, 0, &ctx).unwrap();
-        set(&mut graph, id, "control point map", NodePropertyValue::ColorMap(map));
+        map.add_point(1.0, crate::types::Color::ZERO, 0, &ctx)
+            .unwrap();
+        set(
+            &mut graph,
+            id,
+            "control point map",
+            NodePropertyValue::ColorMap(map),
+        );
         assert!(graph.node_by_id(id).unwrap().has_valid_properties(&env()));
     }
 
@@ -1480,17 +1594,23 @@ mod tests {
             .add_node(Some("r"), Some("ReferencedGeometrySDF"), &ctx)
             .unwrap()
             .id();
-        if let Some(NodePropertyValue::Geometry(g)) =
-            graph.node_by_id_mut(id).unwrap().properties_mut().value_mut("geometry")
+        if let Some(NodePropertyValue::Geometry(g)) = graph
+            .node_by_id_mut(id)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
         {
             g.set_custom_sdf_callback_id(Some("cb"), &ctx).unwrap();
         }
         let mut store = crate::refstore::ReferenceStore::new();
         let with = |store: &crate::refstore::ReferenceStore| {
-            graph.node_by_id(id).unwrap().has_valid_properties(&ReferenceEnv {
-                store,
-                geometry: None,
-            })
+            graph
+                .node_by_id(id)
+                .unwrap()
+                .has_valid_properties(&ReferenceEnv {
+                    store,
+                    geometry: None,
+                })
         };
         assert!(!with(&store));
         // A blank entry restored from a saved model counts as present.
@@ -1514,7 +1634,10 @@ mod tests {
         assert!(!graph.node_by_id_mut(id).unwrap().set_name("x"));
         assert_eq!(graph.node_by_id(id).unwrap().name(), "");
         assert_eq!(
-            graph.output_node(GraphOutputNodeTypes::Color).unwrap().node_type(),
+            graph
+                .output_node(GraphOutputNodeTypes::Color)
+                .unwrap()
+                .node_type(),
             "ColorChannel"
         );
         assert_eq!(
@@ -1532,9 +1655,20 @@ mod tests {
         assert!(graph.output_node_by_ordinal(-1).is_none());
         // The cell graph also accepts 1 and 4.
         let cell = cell();
-        let lattice_shape = cell.output_node(GraphOutputNodeTypes::CellLatticeShape).unwrap().id();
-        let texture_shape = cell.output_node(GraphOutputNodeTypes::CellTextureShape).unwrap().id();
-        for (ordinal, want) in [(1, lattice_shape), (6, lattice_shape), (4, texture_shape), (7, texture_shape)] {
+        let lattice_shape = cell
+            .output_node(GraphOutputNodeTypes::CellLatticeShape)
+            .unwrap()
+            .id();
+        let texture_shape = cell
+            .output_node(GraphOutputNodeTypes::CellTextureShape)
+            .unwrap()
+            .id();
+        for (ordinal, want) in [
+            (1, lattice_shape),
+            (6, lattice_shape),
+            (4, texture_shape),
+            (7, texture_shape),
+        ] {
             assert_eq!(cell.output_node_by_ordinal(ordinal).unwrap().id(), want);
         }
         for ordinal in [0, 2, 3, 5, 8] {
@@ -1543,7 +1677,9 @@ mod tests {
         // A channel node added by hand has no name either; regular nodes start with their
         // declared property defaults.
         let ctx = EditContext::editable();
-        let chan = graph.add_node(Some("chan"), Some("VectorChannel"), &ctx).unwrap();
+        let chan = graph
+            .add_node(Some("chan"), Some("VectorChannel"), &ctx)
+            .unwrap();
         assert_eq!(chan.name(), "");
         let sphere = graph.add_node(Some("s"), Some("SphereSDF"), &ctx).unwrap();
         // The hidden `name` property is listed too, in byte order of the names.
@@ -1553,18 +1689,29 @@ mod tests {
             .collect();
         assert_eq!(names, ["center", "name", "radius"]);
         assert_eq!(sphere.name(), "s");
-        let op = graph.add_node(Some("op"), Some("BinaryOperatorScalar"), &ctx).unwrap();
+        let op = graph
+            .add_node(Some("op"), Some("BinaryOperatorScalar"), &ctx)
+            .unwrap();
         let names: Vec<&str> = (0..op.properties().count())
             .map(|i| op.properties().item(i).unwrap().name.as_str())
             .collect();
         assert_eq!(names, ["name", "op", "strengthA", "strengthB"]);
-        let noise = graph.add_node(Some("pn"), Some("PerlinNoise"), &ctx).unwrap();
+        let noise = graph
+            .add_node(Some("pn"), Some("PerlinNoise"), &ctx)
+            .unwrap();
         let names: Vec<&str> = (0..noise.properties().count())
             .map(|i| noise.properties().item(i).unwrap().name.as_str())
             .collect();
         assert_eq!(
             names,
-            ["AmplitudeScalar", "FractalDepth", "Persistence", "Seed", "Stride", "name"]
+            [
+                "AmplitudeScalar",
+                "FractalDepth",
+                "Persistence",
+                "Seed",
+                "Stride",
+                "name"
+            ]
         );
         assert_eq!(
             sphere.properties().item_by_name("radius").unwrap().value,
