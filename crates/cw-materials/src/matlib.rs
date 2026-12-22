@@ -267,9 +267,9 @@ pub fn empty_property_stream() -> [u8; 16] {
 /// Build the canonical §7.4 layout for a GUID directory and an
 /// `AssetTableOfContents` version. This is the member set of the empty favourites sample
 /// (13 members, all deflated, no directory entries — the folders exist only implicitly
-/// through the member names), with the design-package member under our own name: the four top-level XML members, the GUID
-/// directory with `core.xml` and `cnx.xml`, `Schemas/core.xml`, and the AssetData directory
-/// with its own `core.xml`, `cnx.xml`, the version member, the two (empty) property streams
+/// through the member names), with the design-package member under our own name: the four
+/// top-level XML members, the GUID directory with `core.xml` and `cnx.xml`,
+/// `Schemas/core.xml`, and the AssetData directory with its own `core.xml`, `cnx.xml`, the version member, the two (empty) property streams
 /// and the (empty) table of contents. The version member content matches the observed
 /// 104-byte form: `AssetTableOfContents` first, a comma after each of the first three lines,
 /// LF endings, trailing newline. The loaded libraries add `Schemas/*Schema.xml` members (and
