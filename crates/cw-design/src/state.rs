@@ -71,8 +71,8 @@ pub(crate) enum EntryData {
     Group {
         /// The group name.
         name: String,
-        /// The grouped entries as collected at creation (members leave when deleted or
-        /// moved out).
+        /// The grouped entries in timeline order: collected at creation, kept through
+        /// reorders, joined by an entry moved between two members, left when deleted.
         members: Vec<u64>,
         /// Whether the group is collapsed.
         collapsed: bool,
