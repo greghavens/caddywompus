@@ -256,8 +256,8 @@ impl Parser<'_> {
         } else {
             self.primary()?
         };
-        // Fusion's power level folds left (the fold's construction is recorded
-        // in the private registry), so `2^3^2` is `(2^3)^2`.
+        // Fusion's `^` is left-associative (recorded in the private registry), so `2^3^2`
+        // is `(2^3)^2`.
         while self.peek() == &Tok::Caret {
             self.bump();
             self.enter()?;
