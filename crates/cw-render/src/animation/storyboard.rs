@@ -261,9 +261,10 @@ impl Storyboard {
 
     /// The opacity a component is drawn with at time `t`, given its model opacity. While a
     /// visibility change with a duration runs (`start < t < end`, progress
-    /// `p = (t − start)/(end − start)`) the component fades: `opacity · p` when it is
-    /// becoming visible, `opacity · (1 − p)` when it is being hidden. Otherwise it is drawn
-    /// at its model opacity when visible and not at all (0) when hidden.
+    /// `q = (t − start)·opacity/(end − start)`, rounded to 32-bit) the component fades: it is
+    /// drawn at `q` when becoming visible and at `1 − q` when being hidden (so a hidden
+    /// component with a model opacity below 1 starts its fade above that opacity).
+    /// Otherwise it is drawn at its model opacity when visible and not at all (0) when hidden.
     #[must_use]
     pub fn display_opacity_at(
         &self,
@@ -278,12 +279,8 @@ impl Storyboard {
             && t < a.end
             && let ActionPayload::Visibility { visible } = a.payload
         {
-            let p = (t - a.start) / (a.end - a.start);
-            return if visible {
-                opacity * p
-            } else {
-                opacity * (1.0 - p)
-            };
+            let q = f64::from(((t - a.start) * opacity / (a.end - a.start)) as f32);
+            return if visible { q } else { 1.0 - q };
         }
         if self.visibility_at(view, path, t) {
             opacity
@@ -514,6 +511,28 @@ mod tests {
         sb.add_action(mv(3, &p, Vector3::X, 1.0, 2.0));
         let ids: Vec<u64> = sb.actions().iter().map(|a| a.id.0).collect();
         assert_eq!(ids, vec![3, 1, 2]);
+    }
+
+    #[test]
+    fn timed_visibility_fades_from_the_model_opacity() {
+        let (a, p) = assembly();
+        let mut sb = Storyboard::new("id".into(), "S".into());
+        let fade = |id, visible, s, e| Action {
+            id: ActionId(id),
+            actor: ActorKey::Component(p.clone()),
+            payload: ActionPayload::Visibility { visible },
+            start: s,
+            end: e,
+            instant: false,
+            enabled: true,
+        };
+        sb.add_action(fade(1, false, 0.0, 2.0));
+        assert_eq!(sb.display_opacity_at(&a, &p, 1.0, 0.5), 0.75);
+        assert_eq!(sb.display_opacity_at(&a, &p, 0.0, 0.5), 0.5);
+        assert_eq!(sb.display_opacity_at(&a, &p, 2.0, 0.5), 0.0);
+        sb.add_action(fade(2, true, 4.0, 6.0));
+        assert_eq!(sb.display_opacity_at(&a, &p, 5.0, 0.5), 0.25);
+        assert_eq!(sb.display_opacity_at(&a, &p, 6.0, 0.5), 0.5);
     }
 
     #[test]
