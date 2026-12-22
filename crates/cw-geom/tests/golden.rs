@@ -39,6 +39,11 @@ fn close3(a: Point3, b: Point3) {
 }
 
 #[track_caller]
+fn close2(a: Point2, b: Point2) {
+    assert!(a.distance_to(b) < 1e-12, "{a:?} != {b:?}");
+}
+
+#[track_caller]
 fn closev(a: Vector3, b: Vector3) {
     assert!((a - b).length() < 1e-12, "{a:?} != {b:?}");
 }
@@ -78,9 +83,10 @@ fn recorded_circle_radius_readback() {
     assert_eq!(c2.get_data(), (o2, 3.0));
     c3.set(o3, Vector3::Z, -3.0).unwrap();
     assert_eq!(c3.radius(), 3.0);
-    // The negative-radius circle is the circle of the absolute radius.
+    // The negative-radius circle is the circle of the absolute radius, with its parameter
+    // origin turned by half a turn.
     let c = Circle2D::create_by_center(o2, -1.0).unwrap();
-    assert!(c.point_at(0.0).unwrap().distance_to(p2(1.0, 0.0)) < 1e-15);
+    assert!(c.point_at(0.0).unwrap().distance_to(p2(-1.0, 0.0)) < 1e-15);
     // A zero-radius circle evaluates to its centre and has zero length.
     let z = Circle3D::create_by_center(p3(1.0, 2.0, 3.0), Vector3::Z, 0.0).unwrap();
     close3(z.point_at(1.0).unwrap(), p3(1.0, 2.0, 3.0));
@@ -108,6 +114,122 @@ fn recorded_collinear_three_point_circles_and_arcs() {
         close3(arc.center(), p3(0.5, 0.0, 0.0));
         assert_eq!(arc.radius(), 0.5);
     }
+}
+
+#[test]
+fn circle_radius_is_never_rejected() {
+    // Settled: no circle factory, `set` or radius setter rejects a radius. The absolute value
+    // is stored (NaN stays NaN, −∞ reads +∞). A negative radius turns the parameter origin by
+    // half a turn in the `Circle2D` factory, `set` and setter and in the `Circle3D` setter; the
+    // `Circle3D` factory and `set` keep it.
+    let o2 = Point2::ORIGIN;
+    let o3 = Point3::ORIGIN;
+    assert!(
+        Circle2D::create_by_center(o2, f64::NAN)
+            .unwrap()
+            .radius()
+            .is_nan()
+    );
+    assert_eq!(
+        Circle2D::create_by_center(o2, f64::NEG_INFINITY)
+            .unwrap()
+            .radius(),
+        f64::INFINITY
+    );
+    let c3 = Circle3D::create_by_center(o3, Vector3::Z, f64::NAN).unwrap();
+    assert!(c3.radius().is_nan());
+    let c3 = Circle3D::create_by_center(o3, Vector3::Z, f64::NEG_INFINITY).unwrap();
+    assert_eq!(c3.radius(), f64::INFINITY);
+    let mut c2 = Circle2D::create_by_center(o2, 1.0).unwrap();
+    c2.set_radius(f64::NAN).unwrap();
+    assert!(c2.radius().is_nan());
+    c2.set_radius(f64::INFINITY).unwrap();
+    assert_eq!(c2.radius(), f64::INFINITY);
+    // Parameter origin: the 2D setter flips it on every negative value.
+    let mut c2 = Circle2D::create_by_center(o2, 1.0).unwrap();
+    c2.set_radius(-2.0).unwrap();
+    close2(c2.point_at(0.0).unwrap(), p2(-2.0, 0.0));
+    c2.set_radius(-2.0).unwrap();
+    close2(c2.point_at(0.0).unwrap(), p2(2.0, 0.0));
+    c2.set(o2, -1.0).unwrap();
+    close2(c2.point_at(0.0).unwrap(), p2(-1.0, 0.0));
+    // The 3D factory and `set` keep the origin; the 3D setter flips it.
+    let mut c3 = Circle3D::create_by_center(o3, Vector3::Z, -1.0).unwrap();
+    let start = c3.point_at(0.0).unwrap();
+    c3.set(o3, Vector3::Z, -1.0).unwrap();
+    close3(c3.point_at(0.0).unwrap(), start);
+    c3.set_radius(-1.0).unwrap();
+    close3(c3.point_at(0.0).unwrap(), p3(-start.x, -start.y, -start.z));
+    c3.set_radius(f64::NAN).unwrap();
+    assert!(c3.radius().is_nan());
+}
+
+#[test]
+fn degenerate_three_point_rule() {
+    // Settled: only the first point is compared with the others. Distinct collinear points
+    // give radius 0.5 from the first point towards the third whatever the spacing; when one
+    // point coincides with the first, the other one ends the diameter; three coincident points
+    // give radius 0 at the first point.
+    let x2 = |x: f64| p2(x, 0.0);
+    for (xs, centre, radius) in [
+        ([0.0, 0.0, 3.0], 1.5, 1.5),
+        ([0.0, 1.0, 3.0], 0.5, 0.5),
+        ([0.0, -1.0, 2.0], 0.5, 0.5),
+        ([0.0, 2.0, 2.0], 0.5, 0.5),
+        ([0.0, 3.0, 0.0], 1.5, 1.5),
+        ([0.0, 0.0, 0.0], 0.0, 0.0),
+    ] {
+        let [a, b, c] = xs.map(x2);
+        let circle = Circle2D::create_by_three_points(a, b, c).unwrap();
+        close2(circle.center(), x2(centre));
+        assert_eq!(circle.radius(), radius, "{xs:?}");
+        let arc = Arc2D::create_by_three_points(a, b, c).unwrap();
+        close2(arc.center(), x2(centre));
+        assert_eq!(arc.radius(), radius, "{xs:?}");
+        let [a, b, c] = xs.map(|x| p3(x, 0.0, 0.0));
+        let circle = Circle3D::create_by_three_points(a, b, c).unwrap();
+        close3(circle.center(), p3(centre, 0.0, 0.0));
+        assert_eq!(circle.radius(), radius, "{xs:?}");
+        let arc = Arc3D::create_by_three_points(a, b, c).unwrap();
+        close3(arc.center(), p3(centre, 0.0, 0.0));
+        assert_eq!(arc.radius(), radius, "{xs:?}");
+    }
+    // Frames for planar input: reference along the diameter, normal −Z, angles 0 to π; the 2D
+    // arc is clockwise and ends at the first point.
+    let arc =
+        Arc3D::create_by_three_points(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0))
+            .unwrap();
+    assert_eq!(arc.reference_vector(), Vector3::X);
+    assert_eq!(arc.normal(), -Vector3::Z);
+    assert_eq!((arc.start_angle(), arc.end_angle()), (0.0, PI));
+    close3(arc.end_point(), p3(0.0, 0.0, 0.0));
+    let circle =
+        Circle3D::create_by_three_points(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(2.0, 0.0, 0.0))
+            .unwrap();
+    assert_eq!(circle.normal(), -Vector3::Z);
+    let arc = Arc2D::create_by_three_points(p2(0.0, 0.0), p2(1.0, 0.0), p2(2.0, 0.0)).unwrap();
+    assert!(arc.is_clockwise());
+    assert_eq!((arc.start_angle(), arc.end_angle()), (0.0, PI));
+    close2(arc.start_point(), p2(1.0, 0.0));
+    close2(arc.end_point(), p2(0.0, 0.0));
+    // Three coincident points: counter-clockwise 2D arc, 3D normal +Z and reference +X.
+    let arc = Arc2D::create_by_three_points(p2(1.0, 1.0), p2(1.0, 1.0), p2(1.0, 1.0)).unwrap();
+    assert!(!arc.is_clockwise());
+    let arc =
+        Arc3D::create_by_three_points(p3(1.0, 1.0, 1.0), p3(1.0, 1.0, 1.0), p3(1.0, 1.0, 1.0))
+            .unwrap();
+    assert_eq!(
+        (arc.normal(), arc.reference_vector()),
+        (Vector3::Z, Vector3::X)
+    );
+    // Collinear points off the XY plane: the normal is the unit (M·n)M − n with n the unit
+    // perpendicular of the diameter direction M.
+    let arc =
+        Arc3D::create_by_three_points(p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 1.0), p3(0.0, 0.0, 2.0))
+            .unwrap();
+    assert_eq!(arc.reference_vector(), Vector3::Z);
+    assert!(arc.normal().dot(Vector3::Z).abs() < 1e-15);
+    assert!((arc.normal().length() - 1.0).abs() < 1e-15);
 }
 
 // ----- factory messages and codes -----
@@ -144,8 +266,9 @@ fn curve_factory_messages() {
         Arc2D::create_by_center(p2(f64::NAN, 0.0), 1.0, 0.0, 1.0, false).unwrap_err(),
         bad("argument center is invalid")
     );
+    let nan2 = p2(f64::NAN, 0.0);
     assert_eq!(
-        Arc2D::create_by_three_points(o2, o2, o2).unwrap_err(),
+        Arc2D::create_by_three_points(nan2, o2, o2).unwrap_err(),
         bad(
             "arguments fit neither (startPoint, point, endPoint) nor (center, radius, startAngle, endAngle, isClockwise)"
         )
@@ -154,7 +277,7 @@ fn curve_factory_messages() {
         Arc3D::create_by_center(o3, Vector3::Z, v3(1.0, 0.0, 1.0), 1.0, 0.0, 1.0).unwrap_err(),
         bad("argument referenceVector is invalid")
     );
-    let three = Arc3D::create_by_three_points(o3, o3, o3).unwrap_err();
+    let three = Arc3D::create_by_three_points(p3(f64::NAN, 0.0, 0.0), o3, o3).unwrap_err();
     assert_eq!(
         three,
         bad(
@@ -169,8 +292,8 @@ fn curve_factory_messages() {
     assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
     a.set_axes(Vector3::X, Vector3::Y).unwrap();
     close3(a.start_point(), p3(0.0, 1.0, 0.0));
-    assert!(Circle3D::create_by_three_points(o3, o3, o3).is_err());
-    assert!(Circle2D::create_by_three_points(o2, o2, o2).is_err());
+    assert!(Circle3D::create_by_three_points(p3(f64::NAN, 0.0, 0.0), o3, o3).is_err());
+    assert!(Circle2D::create_by_three_points(nan2, o2, o2).is_err());
     for e in [three, bad("x")] {
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
     }
