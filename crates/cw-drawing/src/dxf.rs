@@ -104,16 +104,19 @@ pub fn nearest_line_weight(width_mm: f64) -> i32 {
 #[must_use]
 pub fn default_layer_style(name: &str) -> (&'static str, i32) {
     match name {
-        "Bend Center" => ("CENTER2", 25),
-        "Bend Extents" | "Visible" => ("Continuous", 50),
-        "Hidden" => ("HIDDEN2", 35),
-        "Hidden Narrow" => ("HIDDEN2", 25),
-        "Reference" | "Tweak Trail" => ("PHANTOM2", 25),
-        "Visible Narrow" => ("Continuous", 35),
+        "Visible" | "Bend Extents" => ("Continuous", 50),
         "Overlay" => ("ACAD_ISO04W100", 50),
-        "View Labels" | "Hatching" => ("Continuous", 25),
-        "Smart Centers" => ("CENTER2", -3),
-        "Crop Outlines" => ("ZIGZAG", -3),
+        "Hidden" | "Hidden Narrow" => ("HIDDEN2", 25),
+        "Smart Centers" | "Bend Center" => ("CENTER2", 25),
+        "Reference" | "Tweak Trail" => ("PHANTOM2", 25),
+        "Crop Outlines" => ("ZIGZAG", 25),
+        "Visible Narrow" | "Hatching" | "Breakout Section" | "Annotations" | "HoleIds"
+        | "View Labels" | "Notes" | "Leaders" | "Bend Notes" | "Hole Notes"
+        | "Detail Boundary" | "Section Lines" | "Break Lines" | "Custom Tables"
+        | "Hole Tables" | "Origin Marker" | "Revision Tables" | "Revision Markers"
+        | "Revision Clouds" | "BendIds" | "Parts Lists" | "Balloons" | "Bend Tables"
+        | "FD_Dimensions" | "Edge Extensions" | "Crop Window" | "Crop Preview"
+        | "Configuration Tables" | "GD&T Symbols" => ("Continuous", 25),
         // Exact spellings only: the templates' BORDER, TITLEBLOCK and Titleblock keep the
         // default weight.
         "Border" => ("Continuous", 25),
@@ -1036,6 +1039,11 @@ mod tests {
         assert!(text.contains("  2\nVisible\n 70\n0\n 62\n7\n420\n0\n  6\nHIDDEN2\n370\n35\n"));
         assert!(text.contains("  2\nHidden Narrow\n 70\n0\n 62\n7\n  6\nHIDDEN2\n370\n25\n"));
         assert_eq!(default_layer_style("Visible"), ("Continuous", 50));
+        assert_eq!(default_layer_style("Visible Narrow"), ("Continuous", 25));
+        assert_eq!(default_layer_style("Hidden"), ("HIDDEN2", 25));
+        assert_eq!(default_layer_style("Smart Centers"), ("CENTER2", 25));
+        assert_eq!(default_layer_style("Crop Outlines"), ("ZIGZAG", 25));
+        assert_eq!(default_layer_style("FD_Dimensions"), ("Continuous", 25));
         assert_eq!(default_layer_style("BORDER"), ("Continuous", -3));
         assert_eq!(default_layer_style("Border"), ("Continuous", 25));
     }
