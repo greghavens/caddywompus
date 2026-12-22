@@ -5512,7 +5512,7 @@ fn web_target_base_feature_member_gap() {
 
 /// CF-199: the §22.1 line-2130 zero-to-null rule — a missing value or
 /// |value| < 1e-8 reads null; a nonzero value reads back. Exactly 1e-8 is
-/// **not** zero (the `essentiallyZero` threshold). The code-2 wrapper path
+/// **not** zero (the essentially-zero threshold). The code-2 wrapper path
 /// is unreachable in the model.
 #[test]
 #[ignore = "needs differential confirmation"]
