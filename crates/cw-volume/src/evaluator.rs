@@ -595,8 +595,11 @@ fn str_prop<'a>(node: &'a GraphNode, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::properties::NodePropertyInstance;
+    use crate::properties::{BeamNetwork, ControlPointMap};
+    use crate::refstore::{BoundingBoxOut, CustomSDFCallbackEventHandler, ReferenceStore};
     use crate::timeline::EditContext;
     use crate::types::GraphTypes;
 
@@ -604,9 +607,12 @@ mod tests {
         Graph::new(GraphTypes::Primary)
     }
 
-    /// An editable context (the default model marker is editable).
     fn ctx() -> EditContext {
         EditContext::editable()
+    }
+
+    fn env() -> ReferenceEnv<'static> {
+        ReferenceEnv::empty()
     }
 
     /// Adds a node and returns its id.
@@ -614,48 +620,34 @@ mod tests {
         g.add_node(Some(name), Some(ty), &ctx()).unwrap().id()
     }
 
-    /// Sets a scalar property on a node.
-    fn set_scalar(g: &mut Graph, id: crate::graph::NodeId, name: &str, value: f64) {
+    /// Sets a property through the gated setter.
+    fn set(g: &mut Graph, id: crate::graph::NodeId, name: &str, value: NodePropertyValue) {
         g.node_by_id_mut(id)
             .unwrap()
             .properties_mut()
-            .push(NodePropertyInstance {
-                name: name.to_owned(),
-                description: String::new(),
-                value: NodePropertyValue::Scalar(value),
-            });
+            .set_value(name, value, &ctx())
+            .unwrap();
     }
 
-    /// Sets a string property on a node.
-    fn set_str(g: &mut Graph, id: crate::graph::NodeId, name: &str, value: &str) {
-        g.node_by_id_mut(id)
-            .unwrap()
-            .properties_mut()
-            .push(NodePropertyInstance {
-                name: name.to_owned(),
-                description: String::new(),
-                value: NodePropertyValue::Str(value.to_owned()),
-            });
-    }
-
-    /// The output pin handle of a node, captured by value.
     fn out(g: &Graph, id: crate::graph::NodeId) -> PinRef {
         g.node_by_id(id).unwrap().output_pins()[0].pin_ref(g.graph_type())
     }
 
-    /// The input pin handle of a node at an index, captured by value.
     fn inp(g: &Graph, id: crate::graph::NodeId, index: usize) -> PinRef {
         g.node_by_id(id).unwrap().input_pins()[index].pin_ref(g.graph_type())
+    }
+
+    fn eval_at(g: &Graph, pin: PinRef, p: Vector3D) -> Result<FieldValue, VolumeError> {
+        evaluate_pin(g, pin, p, &env())
     }
 
     #[test]
     fn unconnected_position_input_is_the_sample_position() {
         let mut g = graph();
         let sphere = add(&mut g, "s", "SphereSDF");
-        // Default sphere: radius 1 at the origin; inside is negative.
-        let v = evaluate_pin(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
+        let v = eval_at(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
         assert_eq!(v.as_scalar(), Some(1.0));
-        let v = evaluate_pin(&g, out(&g, sphere), Vector3D::new(0.5, 0.0, 0.0)).unwrap();
+        let v = eval_at(&g, out(&g, sphere), Vector3D::new(0.5, 0.0, 0.0)).unwrap();
         assert_eq!(v.as_scalar(), Some(-0.5));
     }
 
@@ -665,17 +657,16 @@ mod tests {
         let c = add(&mut g, "c", "ConstantVector");
         let sphere = add(&mut g, "s", "SphereSDF");
         g.connect(out(&g, c), inp(&g, sphere, 0), &ctx()).unwrap();
-        // The connected constant (0, 0, 0) wins over the sample position (2, 0, 0).
-        let v = evaluate_pin(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
+        let v = eval_at(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
         assert_eq!(v.as_scalar(), Some(-1.0));
     }
 
     #[test]
-    fn property_overrides_the_reference_default() {
+    fn property_overrides_the_default() {
         let mut g = graph();
         let sphere = add(&mut g, "s", "SphereSDF");
-        set_scalar(&mut g, sphere, "radius", 3.0);
-        let v = evaluate_pin(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
+        set(&mut g, sphere, "radius", NodePropertyValue::Scalar(3.0));
+        let v = eval_at(&g, out(&g, sphere), Vector3D::new(2.0, 0.0, 0.0)).unwrap();
         assert_eq!(v.as_scalar(), Some(-1.0));
     }
 
@@ -683,104 +674,127 @@ mod tests {
     fn unconnected_required_input_fails() {
         let mut g = graph();
         let smin = add(&mut g, "m", "SmoothMinimum");
-        let err = evaluate_pin(&g, out(&g, smin), Vector3D::ZERO).unwrap_err();
-        assert!(matches!(err, VolumeError::EvaluatorCannotBeBuilt));
-        assert_eq!(err.code(), crate::error::VolumeErrorCode::BadApiCallError);
+        let err = eval_at(&g, out(&g, smin), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::MissingRequiredInput);
+        // Multiply's scalar factor is required too.
+        let c = add(&mut g, "c", "ConstantVector");
+        let mul = add(&mut g, "mul", "MultiplyVector");
+        g.connect(out(&g, c), inp(&g, mul, 0), &ctx()).unwrap();
+        let err = eval_at(&g, out(&g, mul), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::MissingRequiredInput);
     }
 
     #[test]
-    fn unconnected_optional_input_is_the_zero_default() {
+    fn unconnected_optional_inputs_read_their_defaults() {
         let mut g = graph();
-        let mul = add(&mut g, "m", "MultiplyVector");
-        let v = evaluate_pin(&g, out(&g, mul), Vector3D::ZERO).unwrap();
+        let combine = add(&mut g, "v", "CombineScalarsToVector");
+        let v = eval_at(&g, out(&g, combine), Vector3D::ZERO).unwrap();
         assert_eq!(v.as_vector(), Some(Vector3D::ZERO));
+        // ShellSDF's factors read 1: sdf 0.2, offset 0.1, inner 0.05, outer 0.02 → 0.08.
+        let c = add(&mut g, "c", "ConstantScalar");
+        set(&mut g, c, "value", NodePropertyValue::Scalar(0.2));
+        let shell = add(&mut g, "s", "ShellSDF");
+        set(&mut g, shell, "offset", NodePropertyValue::Scalar(0.1));
+        set(&mut g, shell, "inner thickness", NodePropertyValue::Scalar(0.05));
+        set(&mut g, shell, "outer thickness", NodePropertyValue::Scalar(0.02));
+        g.connect(out(&g, c), inp(&g, shell, 0), &ctx()).unwrap();
+        let v = eval_at(&g, out(&g, shell), Vector3D::ZERO).unwrap();
+        assert!((v.as_scalar().unwrap() - 0.08).abs() < 1e-15);
     }
 
     #[test]
-    fn shell_sdf_unconnected_factors_count_as_one() {
+    fn function_nodes_need_a_compiling_formula() {
         let mut g = graph();
         let c = add(&mut g, "c", "ConstantScalar");
-        set_scalar(&mut g, c, "value", 0.0);
-        let shell = add(&mut g, "s", "ShellSDF");
-        set_scalar(&mut g, shell, "offset", 2.0);
-        set_scalar(&mut g, shell, "inner thickness", 1.0);
-        set_scalar(&mut g, shell, "outer thickness", 1.0);
-        g.connect(out(&g, c), inp(&g, shell, 0), &ctx()).unwrap();
-        // g = 0 + 2·1 = 2; value = max(2 − 1·1, −1·1 − 2) = max(1, −3) = 1. With a factor of
-        // 0 it would be max(−1, −1) = −1, so this pins the factor default at 1.
-        let v = evaluate_pin(&g, out(&g, shell), Vector3D::ZERO).unwrap();
+        set(&mut g, c, "value", NodePropertyValue::Scalar(5.0));
+        let f = add(&mut g, "f", "FunctionScalarToScalar");
+        g.connect(out(&g, c), inp(&g, f, 0), &ctx()).unwrap();
+        // The fresh formula is empty: not usable.
+        let err = eval_at(&g, out(&g, f), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
+        set(&mut g, f, "function", NodePropertyValue::Str("x * 2".to_owned()));
+        let v = eval_at(&g, out(&g, f), Vector3D::ZERO).unwrap();
+        assert_eq!(v.as_scalar(), Some(10.0));
+        let fv = add(&mut g, "fv", "FunctionVectorToVector");
+        for (name, f) in [("x", "y"), ("y", "z"), ("z", "x")] {
+            set(&mut g, fv, name, NodePropertyValue::Str(f.to_owned()));
+        }
+        let v = eval_at(&g, out(&g, fv), Vector3D::new(1.0, 2.0, 3.0)).unwrap();
+        assert_eq!(v.as_vector(), Some(Vector3D::new(2.0, 3.0, 1.0)));
+    }
+
+    #[test]
+    fn control_point_maps_need_two_points() {
+        let mut g = graph();
+        let c = add(&mut g, "c", "ConstantScalar");
+        set(&mut g, c, "value", NodePropertyValue::Scalar(0.5));
+        let m = add(&mut g, "m", "ControlPointMapScalarToScalar");
+        g.connect(out(&g, c), inp(&g, m, 0), &ctx()).unwrap();
+        let err = eval_at(&g, out(&g, m), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
+        let mut map = ControlPointMap::new();
+        map.add_point(0.0, 0.0, 0, &ctx()).unwrap();
+        map.add_point(1.0, 2.0, 0, &ctx()).unwrap();
+        set(&mut g, m, "control point map", NodePropertyValue::ScalarMap(map));
+        let v = eval_at(&g, out(&g, m), Vector3D::ZERO).unwrap();
         assert_eq!(v.as_scalar(), Some(1.0));
     }
 
     #[test]
-    fn missing_function_property_defaults_to_zero_formula() {
+    fn operator_nodes_read_op_and_strengths() {
         let mut g = graph();
-        let c = add(&mut g, "c", "ConstantScalar");
-        set_scalar(&mut g, c, "value", 5.0);
-        let f = add(&mut g, "f", "FunctionScalarToScalar");
-        g.connect(out(&g, c), inp(&g, f, 0), &ctx()).unwrap();
-        let v = evaluate_pin(&g, out(&g, f), Vector3D::ZERO).unwrap();
-        assert_eq!(v.as_scalar(), Some(0.0));
+        let a = add(&mut g, "a", "ConstantColor");
+        set(&mut g, a, "value", NodePropertyValue::Color(Color::new(2.0, 2.0, 2.0, 2.0)));
+        let b = add(&mut g, "b", "ConstantColor");
+        set(&mut g, b, "value", NodePropertyValue::Color(Color::new(3.0, 3.0, 3.0, 3.0)));
+        let op = add(&mut g, "op", "BinaryOperatorColor");
+        g.connect(out(&g, a), inp(&g, op, 0), &ctx()).unwrap();
+        g.connect(out(&g, b), inp(&g, op, 1), &ctx()).unwrap();
+        // Default: add with unit strengths.
+        let v = eval_at(&g, out(&g, op), Vector3D::ZERO).unwrap();
+        assert_eq!(v.as_color(), Some(Color::new(5.0, 5.0, 5.0, 5.0)));
+        set(&mut g, op, "op", NodePropertyValue::Str("subtract".to_owned()));
+        set(&mut g, op, "strengthA", NodePropertyValue::Scalar(0.5));
+        set(&mut g, op, "strengthB", NodePropertyValue::Scalar(2.0));
+        let v = eval_at(&g, out(&g, op), Vector3D::ZERO).unwrap();
+        assert_eq!(v.as_color(), Some(Color::new(-5.0, -5.0, -5.0, -5.0)));
     }
 
     #[test]
-    fn function_property_binds_its_variable() {
+    fn sine_wave_with_zero_wavelength_is_unusable() {
         let mut g = graph();
-        let c = add(&mut g, "c", "ConstantScalar");
-        set_scalar(&mut g, c, "value", 5.0);
-        let f = add(&mut g, "f", "FunctionScalarToScalar");
-        set_str(&mut g, f, "function", "x * 2");
-        g.connect(out(&g, c), inp(&g, f, 0), &ctx()).unwrap();
-        let v = evaluate_pin(&g, out(&g, f), Vector3D::ZERO).unwrap();
-        assert_eq!(v.as_scalar(), Some(10.0));
-    }
-
-    #[test]
-    fn control_point_map_nodes_see_an_empty_map() {
-        let mut g = graph();
-        let c = add(&mut g, "c", "ConstantScalar");
-        set_scalar(&mut g, c, "value", 0.5);
-        let m = add(&mut g, "m", "ControlPointMapScalarToScalar");
-        g.connect(out(&g, c), inp(&g, m, 0), &ctx()).unwrap();
-        let v = evaluate_pin(&g, out(&g, m), Vector3D::ZERO).unwrap();
-        assert_eq!(v.as_scalar(), Some(0.0));
-    }
-
-    #[test]
-    fn referenced_nodes_return_the_nan_stand_in() {
-        let mut g = graph();
-        let r = add(&mut g, "r", "ReferencedGeometrySDF");
-        let v = evaluate_pin(&g, out(&g, r), Vector3D::ZERO).unwrap();
-        assert!(v.as_scalar().unwrap().is_nan());
+        let w = add(&mut g, "w", "SineWaveVectorScalar");
+        let v = eval_at(&g, out(&g, w), Vector3D::new(0.3, 0.0, 0.0)).unwrap();
+        assert!((v.as_scalar().unwrap() - 0.9510565162951536).abs() < 1e-15);
+        set(&mut g, w, "wavelength", NodePropertyValue::Scalar(0.0));
+        let err = eval_at(&g, out(&g, w), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
     }
 
     #[test]
     fn texture_nodes_cannot_be_evaluated() {
         let mut g = graph();
         let t = add(&mut g, "t", "Texture2dScalar");
-        let err = evaluate_pin(&g, out(&g, t), Vector3D::ZERO).unwrap_err();
-        assert!(matches!(err, VolumeError::EvaluatorCannotBeBuilt));
+        let err = eval_at(&g, out(&g, t), Vector3D::ZERO).unwrap_err();
+        assert_eq!(err, VolumeError::EvaluatorCannotBeBuilt);
     }
 
     #[test]
     fn split_vector_outputs_select_by_index() {
         let mut g = graph();
         let c = add(&mut g, "c", "ConstantVector");
-        g.node_by_id_mut(c)
-            .unwrap()
-            .properties_mut()
-            .push(NodePropertyInstance {
-                name: "value".to_owned(),
-                description: String::new(),
-                value: NodePropertyValue::Vector(Vector3D::new(1.0, 2.0, 3.0)),
-            });
+        set(&mut g, c, "value", NodePropertyValue::Vector(Vector3D::new(1.0, 2.0, 3.0)));
         let s = add(&mut g, "s", "SplitVectorToScalars");
         g.connect(out(&g, c), inp(&g, s, 0), &ctx()).unwrap();
         for (index, expected) in [(0, 1.0), (1, 2.0), (2, 3.0)] {
             let pin = g.node_by_id(s).unwrap().output_pins()[index].pin_ref(g.graph_type());
-            let v = evaluate_pin(&g, pin, Vector3D::ZERO).unwrap();
-            assert_eq!(v.as_scalar(), Some(expected));
+            assert_eq!(eval_at(&g, pin, Vector3D::ZERO).unwrap().as_scalar(), Some(expected));
         }
+        // Unconnected, the position input splits the sample point.
+        let s2 = add(&mut g, "s2", "SplitVectorToScalars");
+        let pin = g.node_by_id(s2).unwrap().output_pins()[2].pin_ref(g.graph_type());
+        let v = eval_at(&g, pin, Vector3D::new(4.0, 5.0, 6.0)).unwrap();
+        assert_eq!(v.as_scalar(), Some(6.0));
     }
 
     #[test]
@@ -793,6 +807,117 @@ mod tests {
             is_input: false,
             index: 1,
         };
-        assert!(evaluate_pin(&g, pin, Vector3D::ZERO).is_err());
+        assert!(eval_at(&g, pin, Vector3D::ZERO).is_err());
+    }
+
+    /// `d = x + y + z`, counting calls.
+    struct SumHandler(std::sync::atomic::AtomicUsize);
+
+    impl CustomSDFCallbackEventHandler for SumHandler {
+        fn bounding_box(&self, _bbox_out: &mut BoundingBoxOut) -> bool {
+            false
+        }
+
+        fn signed_distance_at(&self, x: f64, y: f64, z: f64) -> f64 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            x + y + z
+        }
+    }
+
+    fn geometry_mut(g: &mut Graph, id: crate::graph::NodeId) -> &mut crate::properties::GeometryProperty {
+        match g
+            .node_by_id_mut(id)
+            .unwrap()
+            .properties_mut()
+            .value_mut("geometry")
+            .unwrap()
+        {
+            NodePropertyValue::Geometry(geo) => geo,
+            _ => unreachable!(),
+        }
+    }
+
+    fn tfm_mut<'a>(
+        g: &'a mut Graph,
+        id: crate::graph::NodeId,
+        name: &str,
+    ) -> &'a mut crate::properties::TransformReferenceProperty {
+        match g
+            .node_by_id_mut(id)
+            .unwrap()
+            .properties_mut()
+            .value_mut(name)
+            .unwrap()
+        {
+            NodePropertyValue::TransformRef(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn custom_sdf_reads_the_mapped_point_unclipped() {
+        let mut store = ReferenceStore::new();
+        let handler = Arc::new(SumHandler(std::sync::atomic::AtomicUsize::new(0)));
+        store.register_callback("cb", handler.clone()).unwrap();
+        let env = ReferenceEnv {
+            store: &store,
+            geometry: None,
+        };
+        let mut g = graph();
+        let r = add(&mut g, "r", "ReferencedGeometrySDF");
+        // Unset geometry is not usable.
+        let err = evaluate_pin(&g, out(&g, r), Vector3D::ZERO, &env).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
+        geometry_mut(&mut g, r)
+            .set_custom_sdf_callback_id(Some("cb"), &ctx())
+            .unwrap();
+        let at = |g: &Graph, p: Vector3D| {
+            evaluate_pin(g, out(g, r), p, &env).unwrap().as_scalar().unwrap()
+        };
+        assert_eq!(at(&g, Vector3D::new(1.0, 1.0, 1.0)), 3.0);
+        assert_eq!(at(&g, Vector3D::new(100.0, 0.0, 0.0)), 100.0);
+        // The source copy maps the point, the target copy maps it back.
+        tfm_mut(&mut g, r, "source tfm ref")
+            .set_value(
+                Some(("o1", Matrix4::from_translation(Vector3D::new(1.0, 0.0, 0.0)))),
+                &ctx(),
+            )
+            .unwrap();
+        assert_eq!(at(&g, Vector3D::ZERO), 1.0);
+        tfm_mut(&mut g, r, "target tfm ref")
+            .set_value(
+                Some(("o2", Matrix4::from_translation(Vector3D::new(0.0, 2.0, 0.0)))),
+                &ctx(),
+            )
+            .unwrap();
+        assert_eq!(at(&g, Vector3D::ZERO), -1.0);
+        set(&mut g, r, "distance type", NodePropertyValue::Int(1));
+        assert_eq!(at(&g, Vector3D::ZERO), 1.0);
+        set(&mut g, r, "distance type", NodePropertyValue::Int(2));
+        assert_eq!(at(&g, Vector3D::ZERO), 0.0);
+        // A thin band limit does not change a custom SDF.
+        set(&mut g, r, "thin band limit", NodePropertyValue::Scalar(0.5));
+        set(&mut g, r, "distance type", NodePropertyValue::Int(0));
+        assert_eq!(at(&g, Vector3D::ZERO), -1.0);
+        // An id with no entry is not usable.
+        geometry_mut(&mut g, r)
+            .set_custom_sdf_callback_id(Some("gone"), &ctx())
+            .unwrap();
+        let err = evaluate_pin(&g, out(&g, r), Vector3D::ZERO, &env).unwrap_err();
+        assert_eq!(err, VolumeError::BadProperty);
+    }
+
+    #[test]
+    fn beam_networks_evaluate_locally() {
+        let mut g = graph();
+        let r = add(&mut g, "r", "ReferencedGeometrySDF");
+        let net = BeamNetwork::new(
+            vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            vec![0, 1],
+            vec![0.5, 0.25],
+        );
+        geometry_mut(&mut g, r).set_beam_network(Some(&net), &ctx()).unwrap();
+        let v = eval_at(&g, out(&g, r), Vector3D::new(5.0, 3.0, 0.0)).unwrap();
+        assert!((v.as_scalar().unwrap() - 2.625).abs() < 1e-15);
     }
 }
