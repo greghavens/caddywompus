@@ -57,11 +57,20 @@ impl ComputeStatus {
 /// The health identifiers whose message key differs from the identifier, as
 /// `(identifier, key)`. Every other identifier is its own key.
 pub const MESSAGE_KEY_RENAMES: &[(&str, &str)] = &[
-    ("SILHOUETTE_SPLIT_SHEET_FAIL", "PartingSplittingSheetFailure"),
+    (
+        "SILHOUETTE_SPLIT_SHEET_FAIL",
+        "PartingSplittingSheetFailure",
+    ),
     ("SILHOUETTE_SPLIT_PARTING_LINE_FAIL", "PartingLineFailure"),
-    ("SILHOUETTE_SPLIT_NON_PLANAR_PARTING", "PartingLineNonPlanarParting"),
+    (
+        "SILHOUETTE_SPLIT_NON_PLANAR_PARTING",
+        "PartingLineNonPlanarParting",
+    ),
     ("SILHOUETTE_SPLIT_SPLIT_BODY_FAIL", "PartingSplitFailure"),
-    ("SILHOUETTE_SPLIT_SPLIT_FACES_FAIL", "PartingFaceSplitFailure"),
+    (
+        "SILHOUETTE_SPLIT_SPLIT_FACES_FAIL",
+        "PartingFaceSplitFailure",
+    ),
     ("XREF_DESIGN_MISSING", "XRefDesignMissing"),
     ("XREF_TARGETCOMPONENT_MISSING", "XRefTargetComponentMissing"),
     ("PROJECT_SOURCE_LOST", "ProjectSourceLost"),
@@ -117,9 +126,15 @@ pub const MESSAGE_KEY_RENAMES: &[(&str, &str)] = &[
         "DRAFT_ERR_GENERAL_SPLINE_UNSUPPORTED",
         "DraftNotSupportedOnGenericSplineFaces",
     ),
-    ("DRAFT_PARTING_LINE_NOT_INTERSECT", "DraftPartingLineNoIntersect"),
+    (
+        "DRAFT_PARTING_LINE_NOT_INTERSECT",
+        "DraftPartingLineNoIntersect",
+    ),
     ("REVOLVE_AXIS_IS_INVALID", "REVOLVE_INVALID_AXIS"),
-    ("FEATURE_ENTITY_TYPE_IS_INVALID", "FEATURE_ENTITY_TYPE_INVALID"),
+    (
+        "FEATURE_ENTITY_TYPE_IS_INVALID",
+        "FEATURE_ENTITY_TYPE_INVALID",
+    ),
     ("DERIVED_CONTEXT_NOT_FOUND", "DERIVED_REFERENCE_NOT_FOUND"),
     ("STOCK_MODEL_COMPUTE_FAILED", "StockModelBodyCompute"),
     ("STOCK_MODEL_DELETE_FEATURE", "StockModelDeleteFeature"),
@@ -249,7 +264,10 @@ mod tests {
 
     #[test]
     fn message_lookup_is_two_level() {
-        assert_eq!(message_key("GENERIC_MODELING_ERROR"), "GenericModelingError");
+        assert_eq!(
+            message_key("GENERIC_MODELING_ERROR"),
+            "GenericModelingError"
+        );
         assert_eq!(
             message_key("DERIVED_CONTEXT_NOT_FOUND"),
             message_key("DERIVED_REFERENCE_NOT_FOUND")

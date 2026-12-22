@@ -155,10 +155,7 @@ impl Snapshot {
                 name: design.entry_name(k).unwrap_or_default(),
                 suppressed: design.is_suppressed(k).unwrap_or(false),
                 rolled_back: design.is_rolled_back(k).unwrap_or(false),
-                health: design
-                    .health_state(k)
-                    .map(health_text)
-                    .unwrap_or_default(),
+                health: design.health_state(k).map(health_text).unwrap_or_default(),
             })
             .collect();
         let parameters = design
@@ -325,7 +322,8 @@ impl Document {
     /// build reproduces.
     pub fn open(path: &Path) -> DesignResult<Self> {
         api(|| {
-            let container = Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
+            let container =
+                Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
             let head = container
                 .head()
                 .cloned()
@@ -341,7 +339,8 @@ impl Document {
     /// As [`Document::open`]; code 3 for a version the file does not hold.
     pub fn open_version(path: &Path, ordinal: usize) -> DesignResult<Self> {
         api(|| {
-            let container = Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
+            let container =
+                Container::open(path).map_err(|e| c3d_error("cannot open the file", &e))?;
             let commit = container
                 .commit_at(ordinal)
                 .map_err(|e| c3d_error("no such version", &e))?;
@@ -355,7 +354,11 @@ impl Document {
                 .read_section(commit, id)
                 .map_err(|e| DesignError::internal(format!("cannot read {id}: {e}")))
         };
-        let mut design = decode(&read(META_SECTION)?, &read(JOURNAL_SECTION)?, &read(STATE_SECTION)?)?;
+        let mut design = decode(
+            &read(META_SECTION)?,
+            &read(JOURNAL_SECTION)?,
+            &read(STATE_SECTION)?,
+        )?;
         design.deliver(&[DesignEvent::DocumentOpened]);
         let saved = Some(design.history().to_vec());
         Ok(Self {
@@ -391,7 +394,9 @@ impl Document {
     pub fn save(&mut self, message: &str) -> DesignResult<usize> {
         api(|| {
             if self.container.is_none() {
-                return Err(DesignError::bad_call("the document has no file; use save as"));
+                return Err(DesignError::bad_call(
+                    "the document has no file; use save as",
+                ));
             }
             self.write(message)
         })
@@ -419,7 +424,8 @@ impl Document {
             .ok_or_else(|| DesignError::bad_call("the document has no file"))?;
         let fail = |e: cw_c3d::Error| c3d_error("cannot save", &e);
         c.set_section(META_SECTION, &payload.meta).map_err(fail)?;
-        c.set_section(JOURNAL_SECTION, &payload.journal).map_err(fail)?;
+        c.set_section(JOURNAL_SECTION, &payload.journal)
+            .map_err(fail)?;
         c.set_section(STATE_SECTION, &payload.state).map_err(fail)?;
         let commit = c.save(message).map_err(fail)?;
         let version = c.versions().map_or(commit.ordinal, |v| v.len());
@@ -573,11 +579,16 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
     let segment = F3dDesign::build(MetaHeader::design(EXPORT_BUILD_STAMP), types, &records, 2)
         .map_err(|e| DesignError::internal(format!("cannot build the design segment: {e}")))?;
     doc.set_design(ACTIVE_FOLDER, "Design1", segment);
-    doc.set_member(&format!("{ACTIVE_FOLDER}/{PAYLOAD_FOLDER}/{blob_name}"), json)
-        .map_err(|e| DesignError::internal(format!("cannot store the design payload: {e}")))?;
+    doc.set_member(
+        &format!("{ACTIVE_FOLDER}/{PAYLOAD_FOLDER}/{blob_name}"),
+        json,
+    )
+    .map_err(|e| DesignError::internal(format!("cannot store the design payload: {e}")))?;
     let issues = doc.check();
     if let Some(issue) = issues.first() {
-        return Err(DesignError::internal(format!("the archive is malformed: {issue}")));
+        return Err(DesignError::internal(format!(
+            "the archive is malformed: {issue}"
+        )));
     }
     doc.save(&SaveOptions::default())
         .map_err(|e| DesignError::internal(format!("cannot write the archive: {e}")))
@@ -614,7 +625,8 @@ pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
     let meta = serde_json::to_vec(&payload.meta).map_err(|e| json_error("design header", &e))?;
     let journal =
         serde_json::to_vec(&payload.journal).map_err(|e| json_error("design history", &e))?;
-    let state = serde_json::to_vec(&payload.state).map_err(|e| json_error("design snapshot", &e))?;
+    let state =
+        serde_json::to_vec(&payload.state).map_err(|e| json_error("design snapshot", &e))?;
     decode(&meta, &journal, &state)
 }
 

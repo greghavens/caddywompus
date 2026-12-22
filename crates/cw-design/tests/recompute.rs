@@ -10,8 +10,7 @@ use common::feature;
 use cw_design::health::ComputeStatus;
 use cw_design::recompute::{DEP_GEOMETRY, supported_dependencies};
 use cw_design::{
-    ComputeInput, ComputeOutput, DefaultComputer, Design, EntryKey, FeatureComputer,
-    HealthState,
+    ComputeInput, ComputeOutput, DefaultComputer, Design, EntryKey, FeatureComputer, HealthState,
 };
 use cw_features::FeatureClass;
 
@@ -32,7 +31,10 @@ fn an_edit_recomputes_only_what_depends_on_it() {
     let d1 = d.model_parameter_by_name(Some("d1")).unwrap().unwrap();
     d.set_parameter_expression(d1, "12").unwrap();
     let after = [count(&d, a), count(&d, b), count(&d, c), count(&d, e)];
-    assert_eq!(after, [before[0] + 1, before[1] + 1, before[2], before[3] + 1]);
+    assert_eq!(
+        after,
+        [before[0] + 1, before[1] + 1, before[2], before[3] + 1]
+    );
 }
 
 #[test]
@@ -54,7 +56,13 @@ fn dependency_bits_outside_the_propagation_mask_do_not_propagate() {
     d.set_parameter_expression(d1, "12").unwrap();
     assert_eq!(count(&d, c), nc + 1);
     // Zero bits and cycles are refused.
-    assert_eq!(d.add_dependency_with_bits(a, b, 0).unwrap_err().code().value(), 3);
+    assert_eq!(
+        d.add_dependency_with_bits(a, b, 0)
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     assert_eq!(d.add_dependency(c, a).unwrap_err().code().value(), 3);
     assert_eq!(d.add_dependency(a, a).unwrap_err().code().value(), 3);
 }
@@ -71,9 +79,11 @@ impl FeatureComputer for Recorder {
         self.order.borrow_mut().push(input.name.to_owned());
         let mut out = ComputeOutput::default();
         if self.fail.iter().any(|f| f == input.name) {
-            out.statuses.push(ComputeStatus::error("EXTRUDE_ZERO_DISTANCE_ERROR"));
+            out.statuses
+                .push(ComputeStatus::error("EXTRUDE_ZERO_DISTANCE_ERROR"));
         } else if input.name.starts_with("Fillet") {
-            out.statuses.push(ComputeStatus::warning("GenericModelingError"));
+            out.statuses
+                .push(ComputeStatus::warning("GenericModelingError"));
         }
         out
     }
@@ -103,11 +113,22 @@ fn compute_all_runs_in_dependency_order_with_hooks_and_reports_health() {
     assert!(d.compute_all().unwrap(), "completion, whatever the health");
     assert_eq!(
         *order.borrow(),
-        ["pre", "Extrude1", "post", "pre", "Fillet1", "post", "pre", "Extrude2", "post"]
+        [
+            "pre", "Extrude1", "post", "pre", "Fillet1", "post", "pre", "Extrude2", "post"
+        ]
     );
-    assert_eq!(d.health_state(a).unwrap(), HealthState::HealthyFeatureHealthState);
-    assert_eq!(d.health_state(f).unwrap(), HealthState::WarningFeatureHealthState);
-    assert_eq!(d.health_state(b).unwrap(), HealthState::ErrorFeatureHealthState);
+    assert_eq!(
+        d.health_state(a).unwrap(),
+        HealthState::HealthyFeatureHealthState
+    );
+    assert_eq!(
+        d.health_state(f).unwrap(),
+        HealthState::WarningFeatureHealthState
+    );
+    assert_eq!(
+        d.health_state(b).unwrap(),
+        HealthState::ErrorFeatureHealthState
+    );
     assert!(!d.error_or_warning_message(b).unwrap().is_empty());
     assert!(!d.error_or_warning_message(f).unwrap().is_empty());
     assert_eq!(d.error_or_warning_message(a).unwrap(), "");
@@ -116,7 +137,10 @@ fn compute_all_runs_in_dependency_order_with_hooks_and_reports_health() {
     order.borrow_mut().clear();
     d.compute_all().unwrap();
     assert!(!order.borrow().iter().any(|n| n == "Extrude2"));
-    assert_eq!(d.health_state(b).unwrap(), HealthState::RolledBackFeatureHealthState);
+    assert_eq!(
+        d.health_state(b).unwrap(),
+        HealthState::RolledBackFeatureHealthState
+    );
 }
 
 #[test]
@@ -185,7 +209,9 @@ fn suppression_skips_the_compute_and_unsuppression_recomputes() {
     assert_eq!(count(&d, a), n);
     d.set_entry_suppressed(a, false).unwrap();
     assert_eq!(count(&d, a), n + 1);
-    assert!(!d.has_bodies() || d.health_state(a).unwrap() == HealthState::HealthyFeatureHealthState);
+    assert!(
+        !d.has_bodies() || d.health_state(a).unwrap() == HealthState::HealthyFeatureHealthState
+    );
 }
 
 #[test]

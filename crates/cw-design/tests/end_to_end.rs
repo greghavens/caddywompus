@@ -7,9 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{close, feature, item_names, param, scratch_dir};
-use cw_design::{
-    Design, DesignEvent, Document, HealthState, Snapshot, ValueInput, last_error,
-};
+use cw_design::{Design, DesignEvent, Document, HealthState, Snapshot, ValueInput, last_error};
 use cw_features::FeatureClass;
 
 #[test]
@@ -22,18 +20,32 @@ fn build_edit_roll_save_reload_export_import() {
 
     // A user parameter drives a box and an extrude.
     let width = design
-        .add_user_parameter("width", &ValueInput::Expression("20".into()), "mm", "base width")
+        .add_user_parameter(
+            "width",
+            &ValueInput::Expression("20".into()),
+            "mm",
+            "base width",
+        )
         .expect("user parameter");
-    let boxed = feature(&mut design, FeatureClass::Box, &["width", "width / 2", "5 mm"]);
+    let boxed = feature(
+        &mut design,
+        FeatureClass::Box,
+        &["width", "width / 2", "5 mm"],
+    );
     let sketch = design.add_sketch(None).expect("sketch");
-    let dim = design.add_sketch_dimension(sketch, "width + 1 mm").expect("dimension");
+    let dim = design
+        .add_sketch_dimension(sketch, "width + 1 mm")
+        .expect("dimension");
     let extrude = feature(&mut design, FeatureClass::Extrude, &["d2 * 2", "0 deg"]);
     assert_eq!(item_names(&design), ["Box1", "Sketch1", "Extrude1"]);
     assert_eq!(design.marker_position().unwrap(), 3);
 
     // Everything computed once and is healthy; the box made a body.
     for k in [boxed, sketch, extrude] {
-        assert_eq!(design.health_state(k).unwrap(), HealthState::HealthyFeatureHealthState);
+        assert_eq!(
+            design.health_state(k).unwrap(),
+            HealthState::HealthyFeatureHealthState
+        );
     }
     assert!(design.has_bodies());
     let (values, computed) = design.computed_values(extrude).unwrap();
@@ -58,7 +70,10 @@ fn build_edit_roll_save_reload_export_import() {
     // The feature layer's registry follows in internal units.
     let fid = design.feature_id(boxed).unwrap();
     let pid = design.root_component().feature(fid).unwrap().parameters()[0];
-    assert_eq!(design.root_component().param(pid).unwrap().expression(), "3 cm");
+    assert_eq!(
+        design.root_component().param(pid).unwrap().expression(),
+        "3 cm"
+    );
 
     // Roll the marker back before the extrude, edit, and roll forward: the rolled-back
     // entry computes only when the marker passes it again.
@@ -69,12 +84,19 @@ fn build_edit_roll_save_reload_export_import() {
         HealthState::RolledBackFeatureHealthState
     );
     let extrude_count = design.computed_values(extrude).unwrap().1;
-    design.set_parameter_expression(width, "40").expect("edit while rolled back");
+    design
+        .set_parameter_expression(width, "40")
+        .expect("edit while rolled back");
     assert_eq!(design.computed_values(extrude).unwrap().1, extrude_count);
     design.move_to_end().expect("roll forward");
-    assert_eq!(design.computed_values(extrude).unwrap().1, extrude_count + 1);
+    assert_eq!(
+        design.computed_values(extrude).unwrap().1,
+        extrude_count + 1
+    );
     close(design.computed_values(extrude).unwrap().0[0].1, 8.0);
-    design.set_marker_position(2).expect("leave rolled back for the save");
+    design
+        .set_marker_position(2)
+        .expect("leave rolled back for the save");
 
     // Save, reload, compare.
     let path = dir.join("part.c3d");
@@ -112,7 +134,9 @@ fn build_edit_roll_save_reload_export_import() {
     let v2 = Document::open(&path).expect("latest");
     assert_eq!(Snapshot::of(v2.design()), second);
     close(
-        v2.design().parameter_value(param(v2.design(), "width")).unwrap(),
+        v2.design()
+            .parameter_value(param(v2.design(), "width"))
+            .unwrap(),
         5.0,
     );
 
@@ -128,9 +152,18 @@ fn build_edit_roll_save_reload_export_import() {
 
     // Event surface: the edits were observed in order.
     let seen = events.borrow();
-    assert!(matches!(seen.first(), Some(DesignEvent::ParameterAdded { .. })));
-    assert!(seen.iter().any(|e| matches!(e, DesignEvent::MarkerMoved { from: 3, to: 2 })));
-    assert!(seen.iter().any(|e| matches!(e, DesignEvent::DocumentSaved { version: 1 })));
+    assert!(matches!(
+        seen.first(),
+        Some(DesignEvent::ParameterAdded { .. })
+    ));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, DesignEvent::MarkerMoved { from: 3, to: 2 }))
+    );
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, DesignEvent::DocumentSaved { version: 1 }))
+    );
     let _ = last_error();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -155,7 +188,12 @@ fn undo_and_redo_walk_the_history_and_survive_a_reload() {
     // Handles stay valid across undo and redo: the entry keeps its index.
     assert_eq!(design.entry_name(a).unwrap(), "Extrude1");
     // Parameter names replay exactly: the hole's parameters are d3..d5 again.
-    assert!(design.model_parameter_by_name(Some("d5")).unwrap().is_some());
+    assert!(
+        design
+            .model_parameter_by_name(Some("d5"))
+            .unwrap()
+            .is_some()
+    );
 
     let path = dir.join("u.c3d");
     let mut doc = Document::new(design);

@@ -32,7 +32,10 @@ fn u_des_1_new_design_units_are_millimeter_gram() {
 #[ignore = "needs differential confirmation"]
 fn u_des_2_new_design_intent_is_hybrid() {
     assert_eq!(DEFAULT_NEW_DESIGN_INTENT, DesignIntent::Hybrid);
-    assert_eq!(Design::new_parametric().design_intent(), DesignIntent::Hybrid);
+    assert_eq!(
+        Design::new_parametric().design_intent(),
+        DesignIntent::Hybrid
+    );
 }
 
 #[test]
@@ -59,7 +62,10 @@ fn u_des_4_marker_moves_are_undo_steps() {
     let mut d = Design::new_parametric();
     feature(&mut d, FeatureClass::Extrude, &[]);
     d.set_marker_position(0).unwrap();
-    assert_eq!(d.undo_labels().last().map(String::as_str), Some("roll timeline"));
+    assert_eq!(
+        d.undo_labels().last().map(String::as_str),
+        Some("roll timeline")
+    );
     d.undo().unwrap();
     assert_eq!(d.marker_position().unwrap(), 1);
 }
@@ -205,7 +211,11 @@ fn u_des_13_body_creating_classes() {
     ] {
         assert_eq!(bodies(class), 1, "{class:?}");
     }
-    for class in [FeatureClass::Fillet, FeatureClass::Hole, FeatureClass::Chamfer] {
+    for class in [
+        FeatureClass::Fillet,
+        FeatureClass::Hole,
+        FeatureClass::Chamfer,
+    ] {
         assert_eq!(bodies(class), 0, "{class:?}");
     }
 }
@@ -233,7 +243,10 @@ fn u_des_15_sketch_dimensions_are_length_model_parameters() {
     let mut d = Design::new_parametric();
     let s = d.add_sketch(None).unwrap();
     let p = d.add_sketch_dimension(s, "4").unwrap();
-    assert_eq!(d.parameter_role(p).unwrap().as_deref(), Some("SketchDimension"));
+    assert_eq!(
+        d.parameter_role(p).unwrap().as_deref(),
+        Some("SketchDimension")
+    );
     assert_eq!(d.parameter_unit(p).unwrap(), "mm");
     assert_eq!(d.parameter_created_by(p).unwrap(), Some(s));
 }
@@ -253,7 +266,8 @@ fn u_des_16_new_components_are_numbered() {
 fn u_des_17_snapshots_are_numbered() {
     let mut d = Design::new_parametric();
     let o = d.add_occurrence(None, IDENTITY).unwrap();
-    d.set_occurrence_transform(o, translation(1.0, 0.0, 0.0)).unwrap();
+    d.set_occurrence_transform(o, translation(1.0, 0.0, 0.0))
+        .unwrap();
     let s = d.add_snapshot().unwrap();
     assert_eq!(d.entry_name(s).unwrap(), "Snapshot1");
 }
@@ -303,10 +317,15 @@ fn u_des_20_change_events_come_before_compute_events() {
         .iter()
         .position(|e| matches!(e, DesignEvent::ComputeStarted))
         .unwrap();
-    assert!(seen[..started]
-        .iter()
-        .all(|e| !matches!(e, DesignEvent::EntryComputed { .. })));
-    assert!(matches!(seen.last(), Some(DesignEvent::TransactionCommitted { .. })));
+    assert!(
+        seen[..started]
+            .iter()
+            .all(|e| !matches!(e, DesignEvent::EntryComputed { .. }))
+    );
+    assert!(matches!(
+        seen.last(),
+        Some(DesignEvent::TransactionCommitted { .. })
+    ));
 }
 
 #[derive(Debug, Default)]
@@ -339,7 +358,10 @@ fn u_rec_4_compute_minimum_does_not_roll_to_a_target() {
     let d1 = d.model_parameter_by_name(Some("d1")).unwrap().unwrap();
     d.set_parameter_expression(d1, "11").unwrap();
     assert_eq!(d.marker_position().unwrap(), 2);
-    assert_eq!(d.health_state(a).unwrap(), HealthState::HealthyFeatureHealthState);
+    assert_eq!(
+        d.health_state(a).unwrap(),
+        HealthState::HealthyFeatureHealthState
+    );
 }
 
 #[test]

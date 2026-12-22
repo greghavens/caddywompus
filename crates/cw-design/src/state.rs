@@ -195,7 +195,9 @@ pub(crate) struct State {
 fn intern(role: &str) -> &'static str {
     static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut pool = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pool = pool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = pool.get(role) {
         return existing;
     }
@@ -711,9 +713,7 @@ impl State {
                 });
             }
             Op::ModifyParameters(edits) => {
-                self.params
-                    .modify(edits)
-                    .map_err(|e| request_error(&e))?;
+                self.params.modify(edits).map_err(|e| request_error(&e))?;
                 for (index, _) in edits {
                     self.edited.insert(Node::Param(*index));
                     events.push(DesignEvent::ParameterChanged {
@@ -794,7 +794,10 @@ impl State {
         }
         loop {
             let pid = self.component.allocate_param("UserParameter", "0");
-            let number = self.component.param(pid).map_or(u64::MAX, |p| name_number(p.name()));
+            let number = self
+                .component
+                .param(pid)
+                .map_or(u64::MAX, |p| name_number(p.name()));
             self.component.remove_param(pid);
             if number >= self.param_counter {
                 // The probe itself consumed `number`; the design's counter follows it.
@@ -913,7 +916,16 @@ impl State {
             let unit = role_display_unit(role, &context);
             let index = self.alloc();
             self.params
-                .add_model(index, number, &name, expression, &unit, entry, role, Some(pid))
+                .add_model(
+                    index,
+                    number,
+                    &name,
+                    expression,
+                    &unit,
+                    entry,
+                    role,
+                    Some(pid),
+                )
                 .map_err(|e| request_error(&e))?;
             self.edited.insert(Node::Param(index));
             events.push(DesignEvent::ParameterAdded {
@@ -1068,9 +1080,12 @@ impl State {
             .clone();
         match entry.data {
             EntryData::Feature { fid, .. } => {
-                self.component
-                    .rename(fid, name)
-                    .map_err(|e| DesignError::new(crate::error::ErrorCode::from_value(e.code() as i32), e.message()))?;
+                self.component.rename(fid, name).map_err(|e| {
+                    DesignError::new(
+                        crate::error::ErrorCode::from_value(e.code() as i32),
+                        e.message(),
+                    )
+                })?;
             }
             EntryData::Occurrence { occurrence } => {
                 // The timeline name of an occurrence entry is the occurrence's name; the
@@ -1102,7 +1117,11 @@ impl State {
         Ok(())
     }
 
-    fn apply_add_group(&mut self, members: &[u64], events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+    fn apply_add_group(
+        &mut self,
+        members: &[u64],
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
         let first = members
             .iter()
             .filter_map(|m| self.pos(*m))
@@ -1240,7 +1259,8 @@ impl State {
             if let Some(e) = self.entry_mut(index) {
                 e.parent_group = None;
             }
-            if let Some(EntryData::Group { members, .. }) = self.entry_mut(group).map(|e| &mut e.data)
+            if let Some(EntryData::Group { members, .. }) =
+                self.entry_mut(group).map(|e| &mut e.data)
             {
                 members.retain(|m| *m != index);
             }
@@ -1359,15 +1379,12 @@ impl State {
             })
             .collect();
         for (slot, want) in desired.iter().enumerate() {
-            let current = desired
-                .iter()
-                .copied()
-                .find(|f| {
-                    self.component
-                        .feature(*f)
-                        .and_then(cw_features::Feature::timeline_object)
-                        == Some(slot)
-                });
+            let current = desired.iter().copied().find(|f| {
+                self.component
+                    .feature(*f)
+                    .and_then(cw_features::Feature::timeline_object)
+                    == Some(slot)
+            });
             if let Some(cur) = current
                 && cur != *want
             {
@@ -1535,7 +1552,10 @@ mod tests {
         let order: Vec<u64> = s.entries.iter().map(|e| e.index).collect();
         assert_eq!(order, vec![ids[0], ids[3], group, ids[1], ids[2]]);
         assert_eq!(s.marker, 5);
-        assert_eq!(s.component_slots(), vec![Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(
+            s.component_slots(),
+            vec![Some(0), Some(1), Some(2), Some(3)]
+        );
     }
 
     #[test]

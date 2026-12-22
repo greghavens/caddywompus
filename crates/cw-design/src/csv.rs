@@ -169,7 +169,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a stale parameter or a file that cannot be written.
-    pub fn export_user_parameters(&self, parameters: &[ParamKey], path: &Path) -> DesignResult<bool> {
+    pub fn export_user_parameters(
+        &self,
+        parameters: &[ParamKey],
+        path: &Path,
+    ) -> DesignResult<bool> {
         api(|| {
             let store = self.param_store();
             let mut out = String::new();
@@ -177,7 +181,9 @@ impl Design {
             out.push('\n');
             for key in parameters {
                 if key.design != self.state().uid {
-                    return Err(DesignError::bad_call("the parameter belongs to another design"));
+                    return Err(DesignError::bad_call(
+                        "the parameter belongs to another design",
+                    ));
                 }
                 let p = store
                     .param(key.index)
@@ -227,7 +233,9 @@ impl Design {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
             if !ext_ok {
-                return Err(DesignError::bad_call("the file must have the .csv extension"));
+                return Err(DesignError::bad_call(
+                    "the file must have the .csv extension",
+                ));
             }
             let bytes = std::fs::read(path)
                 .map_err(|e| DesignError::bad_call(format!("cannot open the file: {e}")))?;
@@ -242,7 +250,9 @@ impl Design {
                 ));
             }
             if table[0].len() < CSV_HEADER.len() {
-                return Err(DesignError::bad_call("the header row has fewer than six columns"));
+                return Err(DesignError::bad_call(
+                    "the header row has fewer than six columns",
+                ));
             }
             let mut rows = self.validate_rows(&table[1..]);
             self.fix_name_clashes(&mut rows);
@@ -285,8 +295,11 @@ impl Design {
                     } else {
                         match parse(&row.expression) {
                             Ok(ast) => {
-                                row.references =
-                                    ast.parameter_names().into_iter().map(str::to_owned).collect();
+                                row.references = ast
+                                    .parameter_names()
+                                    .into_iter()
+                                    .map(str::to_owned)
+                                    .collect();
                                 RowStatus::Imported
                             }
                             Err(_) => RowStatus::InvalidExpression,
@@ -468,7 +481,10 @@ impl Design {
                     failed.insert(k);
                     continue;
                 }
-                let edit = (index_of[&k], ParamEdit::Expression(rows[k].expression.clone()));
+                let edit = (
+                    index_of[&k],
+                    ParamEdit::Expression(rows[k].expression.clone()),
+                );
                 if probe.modify(std::slice::from_ref(&edit)).is_ok() {
                     ops.push(Op::ModifyParameters(vec![edit]));
                 } else {

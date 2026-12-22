@@ -32,9 +32,18 @@ fn intent_writes_and_rules() {
     d.set_design_intent(0).unwrap();
     assert_eq!(d.undo_labels().len(), n);
     // Modeling in assembly is only for assembly designs.
-    assert_eq!(d.is_modeling_in_assembly_enabled().unwrap_err().code().value(), 3);
     assert_eq!(
-        d.set_modeling_in_assembly_enabled(true).unwrap_err().code().value(),
+        d.is_modeling_in_assembly_enabled()
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
+    assert_eq!(
+        d.set_modeling_in_assembly_enabled(true)
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
 }
@@ -129,8 +138,10 @@ fn units_manager() {
     d.set_unit_system(UnitSystem::Custom.api_value()).unwrap();
     assert_eq!(d.undo_labels().len(), n + 2);
     // A display-unit change switches to Custom and keeps the other unit.
-    d.set_unit_system(UnitSystem::InchOunce.api_value()).unwrap();
-    d.set_distance_display_units(DistanceUnits::Millimeter as i32).unwrap();
+    d.set_unit_system(UnitSystem::InchOunce.api_value())
+        .unwrap();
+    d.set_distance_display_units(DistanceUnits::Millimeter as i32)
+        .unwrap();
     assert_eq!(d.unit_system(), UnitSystem::Custom);
     assert_eq!(d.distance_display_units(), DistanceUnits::Millimeter);
     assert_eq!(d.mass_display_units(), MassUnits::Ounce);
@@ -169,7 +180,10 @@ fn visibility_and_ground_plane() {
     assert_eq!(d.ground_plane_offset(), 3.0);
     assert!(!d.is_adaptive_ground_plane());
     assert_eq!(
-        d.set_ground_plane_offset(f64::INFINITY).unwrap_err().code().value(),
+        d.set_ground_plane_offset(f64::INFINITY)
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     // Display settings are not undo steps.
@@ -199,7 +213,8 @@ fn bulk_light_bulbs() {
     assert_eq!(d.undo_labels().len(), n + 1);
     assert!(!d.is_light_bulb_on(Entity::Occurrence(o)).unwrap());
     // Nothing to change: no step.
-    d.set_light_bulb_on(&[Entity::Occurrence(o)], false).unwrap();
+    d.set_light_bulb_on(&[Entity::Occurrence(o)], false)
+        .unwrap();
     assert_eq!(d.undo_labels().len(), n + 1);
 }
 
@@ -215,19 +230,34 @@ fn bulk_suppression() {
         .unwrap();
     for k in [b, c] {
         assert!(d.is_suppressed(k).unwrap());
-        assert_eq!(d.health_state(k).unwrap(), HealthState::SuppressedFeatureHealthState);
+        assert_eq!(
+            d.health_state(k).unwrap(),
+            HealthState::SuppressedFeatureHealthState
+        );
     }
     assert!(!d.is_suppressed(a).unwrap());
-    assert_eq!(d.health_state(g).unwrap(), HealthState::UnknownFeatureHealthState);
+    assert_eq!(
+        d.health_state(g).unwrap(),
+        HealthState::UnknownFeatureHealthState
+    );
     d.set_suppressed(&[Entity::Feature(b)], false).unwrap();
-    assert_eq!(d.health_state(b).unwrap(), HealthState::HealthyFeatureHealthState);
+    assert_eq!(
+        d.health_state(b).unwrap(),
+        HealthState::HealthyFeatureHealthState
+    );
     let p = d.all_parameters()[0];
     assert_eq!(
-        d.set_suppressed(&[Entity::Parameter(p)], true).unwrap_err().code().value(),
+        d.set_suppressed(&[Entity::Parameter(p)], true)
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     let mut direct = Design::new_direct();
-    assert_eq!(direct.set_suppressed(&[], true).unwrap_err().code().value(), 3);
+    assert_eq!(
+        direct.set_suppressed(&[], true).unwrap_err().code().value(),
+        3
+    );
 }
 
 #[test]
@@ -237,7 +267,10 @@ fn entity_tokens() {
     let token = d.entity_token(a).unwrap();
     assert_eq!(d.find_entity_by_token(Some(&token)).unwrap(), vec![a]);
     assert!(d.find_entity_by_token(Some("nothing")).unwrap().is_empty());
-    assert_eq!(d.find_entity_by_token(Some("")).unwrap_err().code().value(), 3);
+    assert_eq!(
+        d.find_entity_by_token(Some("")).unwrap_err().code().value(),
+        3
+    );
     assert_eq!(d.find_entity_by_token(None).unwrap_err().code().value(), 3);
 }
 
@@ -252,11 +285,16 @@ fn events_in_delivery_order() {
         let seen = log.borrow();
         assert!(matches!(seen[0], DesignEvent::EntryAdded { entry, .. } if entry == a));
         assert!(matches!(seen[1], DesignEvent::ParameterAdded { .. }));
-        assert!(matches!(seen[3], DesignEvent::MarkerMoved { from: 0, to: 1 }));
+        assert!(matches!(
+            seen[3],
+            DesignEvent::MarkerMoved { from: 0, to: 1 }
+        ));
         assert!(matches!(seen[4], DesignEvent::ComputeStarted));
         assert!(matches!(seen[5], DesignEvent::EntryComputed { entry, .. } if entry == a));
         assert!(matches!(seen[6], DesignEvent::ComputeFinished));
-        assert!(matches!(&seen[7], DesignEvent::TransactionCommitted { label } if label == "create Extrude"));
+        assert!(
+            matches!(&seen[7], DesignEvent::TransactionCommitted { label } if label == "create Extrude")
+        );
         assert_eq!(seen.len(), 8);
     }
     log.borrow_mut().clear();
@@ -279,7 +317,10 @@ fn a_failed_request_leaves_nothing_behind() {
     feature(&mut d, FeatureClass::Extrude, &["10"]);
     let n = d.history().len();
     assert_eq!(
-        d.add_feature(FeatureClass::Extrude, &["1 kg"]).unwrap_err().code().value(),
+        d.add_feature(FeatureClass::Extrude, &["1 kg"])
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     assert_eq!(d.history().len(), n);

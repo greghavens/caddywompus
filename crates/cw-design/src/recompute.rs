@@ -20,8 +20,8 @@
 //!    computed when the marker moves past them. Compute-all marks every node edited
 //!    first and reports completion regardless of the entries' health.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 
 use cw_features::{Component, FeatureId};
 
@@ -371,10 +371,7 @@ fn compute_edited(
             .iter()
             .filter_map(|i| state.entry(*i).map(|e| state.entry_name(e)))
             .collect();
-        DesignError::bad_call(format!(
-            "circular dependency between {}",
-            names.join(", ")
-        ))
+        DesignError::bad_call(format!("circular dependency between {}", names.join(", ")))
     })?;
     for index in order {
         if !state.edited.contains(&Node::Entry(index)) || state.is_rolled_back(index) {
@@ -405,7 +402,10 @@ fn compute_edited(
             feature,
         });
         computer.post_compute(key, &output);
-        let r = state.results.entry(index).or_insert_with(EntryResult::default);
+        let r = state
+            .results
+            .entry(index)
+            .or_insert_with(EntryResult::default);
         r.statuses = output.statuses;
         r.bodies = output.bodies;
         r.values = parameters;

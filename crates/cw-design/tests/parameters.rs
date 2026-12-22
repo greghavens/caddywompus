@@ -15,7 +15,9 @@ fn expr(s: &str) -> ValueInput {
 fn user_parameter_creation() {
     let mut d = Design::new_parametric();
     // A real value is in internal units of the unit's type.
-    let a = d.add_user_parameter("a", &ValueInput::Real(5.0), "in", "").unwrap();
+    let a = d
+        .add_user_parameter("a", &ValueInput::Real(5.0), "in", "")
+        .unwrap();
     // The value is stored as an expression in the unit with 7 decimals.
     assert!((d.parameter_value(a).unwrap() - 5.0).abs() < 1e-6);
     // A string's bare numbers are read in the given unit.
@@ -25,15 +27,22 @@ fn user_parameter_creation() {
     // Empty units: a unitless parameter from a real value. A string is standardized
     // with the default distance unit first (registered in UNCERTAIN.md), so a bare
     // number becomes a length and does not fit the unitless parameter.
-    let c = d.add_user_parameter("c", &ValueInput::Real(3.0), "", "").unwrap();
+    let c = d
+        .add_user_parameter("c", &ValueInput::Real(3.0), "", "")
+        .unwrap();
     assert_eq!(d.parameter_unit(c).unwrap(), "");
     close(d.parameter_value(c).unwrap(), 3.0);
     assert_eq!(
-        d.add_user_parameter("c2", &expr("3"), "", "").unwrap_err().code().value(),
+        d.add_user_parameter("c2", &expr("3"), "", "")
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     // Text.
-    let t = d.add_user_parameter("t", &expr("'hello'"), "Text", "").unwrap();
+    let t = d
+        .add_user_parameter("t", &expr("'hello'"), "Text", "")
+        .unwrap();
     assert_eq!(d.parameter_value_type(t).unwrap(), ParameterValueType::Text);
     assert_eq!(d.parameter_text_value(t).unwrap(), "hello");
     assert_eq!(d.parameter_value(t).unwrap_err().code().value(), 3);
@@ -49,7 +58,10 @@ fn user_parameter_creation() {
         ("z", expr("1 kg"), "mm"),
     ] {
         assert_eq!(
-            d.add_user_parameter(name, &v, unit, "").unwrap_err().code().value(),
+            d.add_user_parameter(name, &v, unit, "")
+                .unwrap_err()
+                .code()
+                .value(),
             3,
             "{name}"
         );
@@ -74,7 +86,10 @@ fn names_consume_the_counter() {
     let e = feature(&mut d, FeatureClass::Extrude, &[]);
     let p = d.entry_parameters(e);
     assert_eq!(d.parameter_name(p[0]).unwrap(), "d5");
-    assert_eq!(d.parameter_role(p[0]).unwrap().as_deref(), Some("AlongDistance"));
+    assert_eq!(
+        d.parameter_role(p[0]).unwrap().as_deref(),
+        Some("AlongDistance")
+    );
     assert_eq!(d.parameter_created_by(p[0]).unwrap(), Some(e));
     assert!(!d.is_user_parameter(p[0]).unwrap());
 }
@@ -84,11 +99,35 @@ fn setters_report_their_codes() {
     let mut d = Design::new_parametric();
     let a = d.add_user_parameter("a", &expr("1"), "mm", "").unwrap();
     let b = d.add_user_parameter("b", &expr("a * 2"), "mm", "").unwrap();
-    assert_eq!(d.set_parameter_expression(a, "b").unwrap_err().code().value(), 200);
+    assert_eq!(
+        d.set_parameter_expression(a, "b")
+            .unwrap_err()
+            .code()
+            .value(),
+        200
+    );
     assert_eq!(last_error().0, 200);
-    assert_eq!(d.set_parameter_expression(a, "a").unwrap_err().code().value(), 200);
-    assert_eq!(d.set_parameter_expression(a, "1 +").unwrap_err().code().value(), 6);
-    assert_eq!(d.set_parameter_value(a, f64::NAN).unwrap_err().code().value(), 3);
+    assert_eq!(
+        d.set_parameter_expression(a, "a")
+            .unwrap_err()
+            .code()
+            .value(),
+        200
+    );
+    assert_eq!(
+        d.set_parameter_expression(a, "1 +")
+            .unwrap_err()
+            .code()
+            .value(),
+        6
+    );
+    assert_eq!(
+        d.set_parameter_value(a, f64::NAN)
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     d.set_parameter_value(a, 0.5).unwrap();
     close(d.parameter_value(b).unwrap(), 1.0);
     // Rename follows into references.
@@ -116,7 +155,9 @@ fn deletion_rules() {
     assert_eq!(d.delete_parameter(m).unwrap_err().code().value(), 3);
     // A model parameter referenced elsewhere outlives its owner and becomes deletable once
     // unreferenced.
-    let user = d.add_user_parameter("u", &expr("d2 + 1 mm"), "mm", "").unwrap();
+    let user = d
+        .add_user_parameter("u", &expr("d2 + 1 mm"), "mm", "")
+        .unwrap();
     assert!(d.delete_object(e).unwrap());
     let orphan = param(&d, "d2");
     assert_eq!(d.parameter_created_by(orphan).unwrap(), None);
@@ -136,8 +177,17 @@ fn deletion_rules() {
 fn lookups_by_name() {
     let mut d = Design::new_parametric();
     d.add_user_parameter("a", &expr("1"), "mm", "").unwrap();
-    assert_eq!(d.user_parameter_by_name(None).unwrap_err().code().value(), 3);
-    assert_eq!(d.user_parameter_by_name(Some("")).unwrap_err().code().value(), 3);
+    assert_eq!(
+        d.user_parameter_by_name(None).unwrap_err().code().value(),
+        3
+    );
+    assert_eq!(
+        d.user_parameter_by_name(Some(""))
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     assert!(d.model_parameter_by_name(Some("a")).unwrap().is_none());
     assert!(d.user_parameter_by_name(Some("zz")).unwrap().is_none());
 }
@@ -150,15 +200,24 @@ fn modify_parameters_is_all_or_nothing() {
     let t = d.add_user_parameter("t", &expr("'x'"), "Text", "").unwrap();
     // Unequal lengths, null entries.
     assert_eq!(
-        d.modify_parameters(&[Some(a)], &[]).unwrap_err().code().value(),
+        d.modify_parameters(&[Some(a)], &[])
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     assert_eq!(
-        d.modify_parameters(&[None], &[Some(expr("1"))]).unwrap_err().code().value(),
+        d.modify_parameters(&[None], &[Some(expr("1"))])
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     assert_eq!(
-        d.modify_parameters(&[Some(a)], &[None]).unwrap_err().code().value(),
+        d.modify_parameters(&[Some(a)], &[None])
+            .unwrap_err()
+            .code()
+            .value(),
         3
     );
     let other = Design::new_parametric();
@@ -172,7 +231,11 @@ fn modify_parameters_is_all_or_nothing() {
     // A good batch: strings are expressions, reals are internal values.
     d.modify_parameters(
         &[Some(a), Some(b), Some(t)],
-        &[Some(expr("5")), Some(ValueInput::Real(1.0)), Some(expr("'y'"))],
+        &[
+            Some(expr("5")),
+            Some(ValueInput::Real(1.0)),
+            Some(expr("'y'")),
+        ],
     )
     .unwrap();
     close(d.parameter_value(a).unwrap(), 0.5);
@@ -205,7 +268,8 @@ fn unit_changes_keep_values() {
     let mut d = Design::new_parametric();
     let a = d.add_user_parameter("a", &expr("10"), "mm", "").unwrap();
     let e = feature(&mut d, FeatureClass::Extrude, &["a"]);
-    d.set_unit_system(cw_units::UnitSystem::InchOunce.api_value()).unwrap();
+    d.set_unit_system(cw_units::UnitSystem::InchOunce.api_value())
+        .unwrap();
     close(d.parameter_value(a).unwrap(), 1.0);
     // New model parameters are created in the design's length unit.
     let e2 = feature(&mut d, FeatureClass::Extrude, &["2"]);
@@ -219,12 +283,16 @@ fn unit_changes_keep_values() {
 fn csv_round_trip_and_import_rules() {
     let dir = scratch_dir("csv");
     let mut d = Design::new_parametric();
-    let a = d.add_user_parameter("a", &expr("10"), "mm", "plain").unwrap();
+    let a = d
+        .add_user_parameter("a", &expr("10"), "mm", "plain")
+        .unwrap();
     let b = d
         .add_user_parameter("b", &expr("a * 2"), "mm", "line one, \"two\"\nline three")
         .unwrap();
     d.set_parameter_favorite(b, true).unwrap();
-    let t = d.add_user_parameter("t", &expr("'hi'"), "Text", "").unwrap();
+    let t = d
+        .add_user_parameter("t", &expr("'hi'"), "Text", "")
+        .unwrap();
     let path = dir.join("p.csv");
     assert!(d.export_user_parameters(&[a, b, t], &path).unwrap());
     let text = std::fs::read_to_string(&path).unwrap();
@@ -312,17 +380,42 @@ fn csv_round_trip_and_import_rules() {
     // File-level failures.
     let txt = dir.join("p.txt");
     std::fs::copy(&path, &txt).unwrap();
-    assert_eq!(f.import_user_parameters(&txt).unwrap_err().code().value(), 3);
+    assert_eq!(
+        f.import_user_parameters(&txt).unwrap_err().code().value(),
+        3
+    );
     let one = dir.join("one.csv");
     std::fs::write(&one, "Name,Unit,Expression,Value,Comment,Favorite\n").unwrap();
-    assert_eq!(f.import_user_parameters(&one).unwrap_err().code().value(), 3);
+    assert_eq!(
+        f.import_user_parameters(&one).unwrap_err().code().value(),
+        3
+    );
     let narrow = dir.join("narrow.csv");
     std::fs::write(&narrow, "Name,Unit\nx,mm\n").unwrap();
-    assert_eq!(f.import_user_parameters(&narrow).unwrap_err().code().value(), 3);
+    assert_eq!(
+        f.import_user_parameters(&narrow)
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     let latin = dir.join("latin.csv");
-    std::fs::write(&latin, b"Name,Unit,Expression,Value,Comment,Favorite\n\xe9,mm,1,,,\n").unwrap();
-    assert_eq!(f.import_user_parameters(&latin).unwrap_err().code().value(), 3);
+    std::fs::write(
+        &latin,
+        b"Name,Unit,Expression,Value,Comment,Favorite\n\xe9,mm,1,,,\n",
+    )
+    .unwrap();
+    assert_eq!(
+        f.import_user_parameters(&latin).unwrap_err().code().value(),
+        3
+    );
     let missing = dir.join("missing.csv");
-    assert_eq!(f.import_user_parameters(&missing).unwrap_err().code().value(), 3);
+    assert_eq!(
+        f.import_user_parameters(&missing)
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

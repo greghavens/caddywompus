@@ -4,8 +4,8 @@
 mod common;
 
 use common::{feature, item_names};
-use cw_design::{Design, EntryKey, EntryKind, OccurrenceKey, last_error};
 use cw_design::types::{IDENTITY, translation};
+use cw_design::{Design, EntryKey, EntryKind, OccurrenceKey, last_error};
 use cw_features::FeatureClass;
 
 /// Four independent occurrences and a group over items 1 and 2 (the group fixture).
@@ -41,7 +41,10 @@ fn a_new_group_is_collapsed_and_is_one_item() {
     assert_eq!(d.timeline_groups_count().unwrap(), 1);
     assert_eq!(d.timeline_groups_by_name(Some("Group1")).unwrap(), vec![g]);
     assert!(d.timeline_groups_by_name(Some("")).unwrap().is_empty());
-    assert_eq!(d.timeline_groups_by_name(None).unwrap_err().code().value(), 3);
+    assert_eq!(
+        d.timeline_groups_by_name(None).unwrap_err().code().value(),
+        3
+    );
 }
 
 #[test]
@@ -88,7 +91,11 @@ fn marker_setter_checks() {
     assert_eq!(d.set_marker_position(4).unwrap_err().code().value(), 3);
     let undo = d.undo_labels().len();
     assert!(d.set_marker_position(3).unwrap());
-    assert_eq!(d.undo_labels().len(), undo, "the current position is a no-op");
+    assert_eq!(
+        d.undo_labels().len(),
+        undo,
+        "the current position is a no-op"
+    );
     assert!(d.move_to_previous_step().unwrap());
     assert_eq!(d.marker_position().unwrap(), 2);
     assert!(d.move_to_beginning().unwrap());
@@ -139,7 +146,11 @@ fn collapse_setter_and_group_deletion() {
     let (mut d, _, g) = four_with_group();
     let n = d.undo_labels().len();
     assert!(d.set_collapsed(g, true).unwrap());
-    assert_eq!(d.undo_labels().len(), n, "no transaction for the current state");
+    assert_eq!(
+        d.undo_labels().len(),
+        n,
+        "no transaction for the current state"
+    );
     d.set_collapsed(g, false).unwrap();
     assert_eq!(d.delete_group(g, false).unwrap_err().code().value(), 2);
     d.set_collapsed(g, true).unwrap();
@@ -202,7 +213,11 @@ fn reorder_respects_dependencies_and_keeps_the_marker_with_its_entry() {
     assert!(!d.is_rolled_back(a).unwrap());
     // The feature layer follows the order.
     let comp = d.root_component();
-    let slot = |k| comp.feature(d.feature_id(k).unwrap()).unwrap().timeline_object();
+    let slot = |k| {
+        comp.feature(d.feature_id(k).unwrap())
+            .unwrap()
+            .timeline_object()
+    };
     assert_eq!([slot(a), slot(b), slot(c)], [Some(0), Some(1), Some(2)]);
     // An expanded group's own object cannot be reordered.
     d.move_to_end().unwrap();
@@ -284,7 +299,11 @@ fn snapshots_capture_pending_moves() {
 fn edit_gate() {
     let mut d = Design::new_parametric();
     let a = feature(&mut d, FeatureClass::Extrude, &["10"]);
-    assert_eq!(d.edit_gate(a).unwrap_err().code().value(), 3, "live: roll back first");
+    assert_eq!(
+        d.edit_gate(a).unwrap_err().code().value(),
+        3,
+        "live: roll back first"
+    );
     d.roll_to(a, true).unwrap();
     assert!(d.edit_gate(a).is_ok());
     d.move_to_end().unwrap();

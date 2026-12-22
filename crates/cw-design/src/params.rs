@@ -119,7 +119,9 @@ impl ParamStore {
     pub fn owned_by(&self, entry: u64) -> Vec<u64> {
         self.records
             .iter()
-            .filter(|(_, r)| matches!(r.owner, ParamOwner::Model { entry: Some(e), .. } if e == entry))
+            .filter(
+                |(_, r)| matches!(r.owner, ParamOwner::Model { entry: Some(e), .. } if e == entry),
+            )
             .map(|(i, _)| *i)
             .collect()
     }
@@ -316,8 +318,13 @@ impl ParamStore {
             let Some(p) = self.table.get(old) else {
                 continue;
             };
-            let id =
-                table.add_with_kind(p.kind(), p.name(), p.expression(), p.unit_text(), p.comment())?;
+            let id = table.add_with_kind(
+                p.kind(),
+                p.name(),
+                p.expression(),
+                p.unit_text(),
+                p.comment(),
+            )?;
             table.set_favorite(id, p.is_favorite())?;
             table.set_configured(id, p.is_configured())?;
             new_ids.insert(old, id);
@@ -408,15 +415,23 @@ mod tests {
         assert_eq!(s.index_by_name("b"), Some(2));
         // A bare number of a later edit is read in the design's new default length unit,
         // not in the parameter's own millimetre unit (§6.1).
-        s.modify(&[(1, ParamEdit::Expression("10".into()))]).unwrap();
+        s.modify(&[(1, ParamEdit::Expression("10".into()))])
+            .unwrap();
         assert!((s.value(1).unwrap() - 25.4).abs() < 1e-12);
     }
 
     #[test]
     fn error_codes_follow_the_setter_and_request_paths() {
         let mut s = store();
-        s.add_user(1, 1, "a", &UserParamSource::Expression("1".into()), "mm", "")
-            .unwrap();
+        s.add_user(
+            1,
+            1,
+            "a",
+            &UserParamSource::Expression("1".into()),
+            "mm",
+            "",
+        )
+        .unwrap();
         let e = s
             .modify(&[(1, ParamEdit::Expression("a + 1".into()))])
             .unwrap_err();

@@ -311,17 +311,23 @@ impl Design {
 
     fn entry_index(&self, key: EntryKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
-            return Err(DesignError::bad_call("the object belongs to another design"));
+            return Err(DesignError::bad_call(
+                "the object belongs to another design",
+            ));
         }
         if self.state.entry(key.index).is_none() {
-            return Err(DesignError::bad_call("the timeline object no longer exists"));
+            return Err(DesignError::bad_call(
+                "the timeline object no longer exists",
+            ));
         }
         Ok(key.index)
     }
 
     fn param_index(&self, key: ParamKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
-            return Err(DesignError::bad_call("the parameter belongs to another design"));
+            return Err(DesignError::bad_call(
+                "the parameter belongs to another design",
+            ));
         }
         if self.state.params.record(key.index).is_none() {
             return Err(DesignError::bad_call("the parameter no longer exists"));
@@ -331,7 +337,9 @@ impl Design {
 
     fn occurrence_index(&self, key: OccurrenceKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
-            return Err(DesignError::bad_call("the occurrence belongs to another design"));
+            return Err(DesignError::bad_call(
+                "the occurrence belongs to another design",
+            ));
         }
         if !self.state.occurrences.contains_key(&key.index) {
             return Err(DesignError::bad_call("the occurrence no longer exists"));
@@ -538,7 +546,11 @@ impl Design {
     /// None in this model.
     pub fn set_visible(&mut self, flag: VisibilityFlag, on: bool) -> DesignResult<bool> {
         api(|| {
-            self.commit("object visibility", false, vec![Op::SetVisibility(flag, on)])?;
+            self.commit(
+                "object visibility",
+                false,
+                vec![Op::SetVisibility(flag, on)],
+            )?;
             Ok(true)
         })
     }
@@ -630,7 +642,9 @@ impl Design {
     ) -> DesignResult<Option<EntryKey>> {
         api(|| {
             if expressions.len() > roles.len() {
-                return Err(DesignError::bad_call("more expressions than parameter roles"));
+                return Err(DesignError::bad_call(
+                    "more expressions than parameter roles",
+                ));
             }
             let parametric = self.state.parametric();
             let before = self.state.next_index;
@@ -763,10 +777,18 @@ impl Design {
             if bits == 0 {
                 return Err(DesignError::bad_call("a dependency needs at least one bit"));
             }
-            if self.state.entry(s).is_some_and(crate::state::Entry::is_group)
-                || self.state.entry(c).is_some_and(crate::state::Entry::is_group)
+            if self
+                .state
+                .entry(s)
+                .is_some_and(crate::state::Entry::is_group)
+                || self
+                    .state
+                    .entry(c)
+                    .is_some_and(crate::state::Entry::is_group)
             {
-                return Err(DesignError::bad_call("a timeline group has no dependencies"));
+                return Err(DesignError::bad_call(
+                    "a timeline group has no dependencies",
+                ));
             }
             if would_cycle(&self.state, s, c) {
                 return Err(DesignError::bad_call("the dependency would form a cycle"));
@@ -1026,7 +1048,10 @@ impl Design {
     pub fn is_group(&self, key: EntryKey) -> DesignResult<bool> {
         api(|| {
             let i = self.entry_index(key)?;
-            Ok(self.state.entry(i).is_some_and(crate::state::Entry::is_group))
+            Ok(self
+                .state
+                .entry(i)
+                .is_some_and(crate::state::Entry::is_group))
         })
     }
 
@@ -1358,7 +1383,11 @@ impl Design {
                     .ok()
                     .and_then(|k| items.get(k).copied())
                     .ok_or_else(|| DesignError::internal("no timeline entry at the index"))?;
-                if self.state.entry(item).is_some_and(crate::state::Entry::is_group) {
+                if self
+                    .state
+                    .entry(item)
+                    .is_some_and(crate::state::Entry::is_group)
+                {
                     return Err(DesignError::internal(
                         "the timeline entry is not a design feature",
                     ));
@@ -1384,7 +1413,11 @@ impl Design {
 
     fn group_index(&self, key: EntryKey) -> DesignResult<u64> {
         let i = self.entry_index(key)?;
-        if !self.state.entry(i).is_some_and(crate::state::Entry::is_group) {
+        if !self
+            .state
+            .entry(i)
+            .is_some_and(crate::state::Entry::is_group)
+        {
             return Err(DesignError::bad_call("the object is not a timeline group"));
         }
         Ok(i)
@@ -1468,7 +1501,9 @@ impl Design {
             let g = self.group_index(key)?;
             let (members, collapsed) = self.group_data(g);
             if !collapsed {
-                return Err(DesignError::internal("only a collapsed group can be deleted"));
+                return Err(DesignError::internal(
+                    "only a collapsed group can be deleted",
+                ));
             }
             if contents {
                 let mut doomed: Vec<u64> = members
@@ -1501,7 +1536,9 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             if !self.state.has_pending() {
-                return Err(DesignError::bad_call("there are no position changes to capture"));
+                return Err(DesignError::bad_call(
+                    "there are no position changes to capture",
+                ));
             }
             let before = self.state.next_index;
             self.commit("snapshot", true, vec![Op::AddSnapshot])?;
@@ -1516,7 +1553,9 @@ impl Design {
     pub fn revert_pending_snapshot(&mut self) -> DesignResult<bool> {
         api(|| {
             if !self.has_pending_snapshot() {
-                return Err(DesignError::bad_call("there are no position changes to revert"));
+                return Err(DesignError::bad_call(
+                    "there are no position changes to revert",
+                ));
             }
             self.commit("revert positions", true, vec![Op::RevertPendingSnapshot])?;
             Ok(true)
@@ -1599,11 +1638,7 @@ impl Design {
             if !self.state.occurrence_live(i) {
                 return Err(DesignError::bad_call("the occurrence is rolled back"));
             }
-            self.commit(
-                "move",
-                true,
-                vec![Op::SetOccurrenceTransform(i, transform)],
-            )?;
+            self.commit("move", true, vec![Op::SetOccurrenceTransform(i, transform)])?;
             Ok(true)
         })
     }
@@ -1668,7 +1703,9 @@ impl Design {
     pub fn set_suppressed(&mut self, entities: &[Entity], suppressed: bool) -> DesignResult<bool> {
         api(|| {
             if !self.state.parametric() {
-                return Err(DesignError::bad_call("suppression needs a parametric design"));
+                return Err(DesignError::bad_call(
+                    "suppression needs a parametric design",
+                ));
             }
             let mut targets: Vec<u64> = Vec::new();
             for e in entities {
@@ -1691,7 +1728,10 @@ impl Design {
                     }
                 };
                 for t in entries {
-                    if self.state.entry(t).is_some_and(|e| e.suppressed != suppressed)
+                    if self
+                        .state
+                        .entry(t)
+                        .is_some_and(|e| e.suppressed != suppressed)
                         && !targets.contains(&t)
                     {
                         targets.push(t);
@@ -1770,7 +1810,12 @@ impl Design {
     pub fn user_parameters(&self) -> Vec<ParamKey> {
         self.params()
             .indices()
-            .filter(|i| matches!(self.params().record(*i).map(|r| &r.owner), Some(ParamOwner::User)))
+            .filter(|i| {
+                matches!(
+                    self.params().record(*i).map(|r| &r.owner),
+                    Some(ParamOwner::User)
+                )
+            })
             .map(|i| self.state.param_key(i))
             .collect()
     }
@@ -1807,7 +1852,10 @@ impl Design {
             .params()
             .index_by_name(name)
             .filter(|i| {
-                matches!(self.params().record(*i).map(|r| &r.owner), Some(ParamOwner::User)) == user
+                matches!(
+                    self.params().record(*i).map(|r| &r.owner),
+                    Some(ParamOwner::User)
+                ) == user
             })
             .map(|i| self.state.param_key(i)))
     }
@@ -1909,7 +1957,11 @@ impl Design {
     pub fn parameter_name(&self, key: ParamKey) -> DesignResult<String> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.params().param(i).map(|p| p.name().to_owned()).unwrap_or_default())
+            Ok(self
+                .params()
+                .param(i)
+                .map(|p| p.name().to_owned())
+                .unwrap_or_default())
         })
     }
 
@@ -1953,10 +2005,18 @@ impl Design {
     /// # Errors
     /// Code 200 for a cyclic reference, 6 for another expression failure, 3 for a stale
     /// parameter.
-    pub fn set_parameter_expression(&mut self, key: ParamKey, expression: &str) -> DesignResult<bool> {
+    pub fn set_parameter_expression(
+        &mut self,
+        key: ParamKey,
+        expression: &str,
+    ) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
-            self.edit_parameter(i, ParamEdit::Expression(expression.to_owned()), "edit parameter")
+            self.edit_parameter(
+                i,
+                ParamEdit::Expression(expression.to_owned()),
+                "edit parameter",
+            )
         })
     }
 
@@ -1994,7 +2054,11 @@ impl Design {
     pub fn parameter_text_value(&self, key: ParamKey) -> DesignResult<String> {
         api(|| {
             let i = self.param_index(key)?;
-            let id = self.params().record(i).map(|r| r.table_id).unwrap_or(u32::MAX);
+            let id = self
+                .params()
+                .record(i)
+                .map(|r| r.table_id)
+                .unwrap_or(u32::MAX);
             self.params()
                 .table()
                 .text_value(id)
@@ -2021,7 +2085,11 @@ impl Design {
     pub fn parameter_unit(&self, key: ParamKey) -> DesignResult<String> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.params().param(i).map(|p| p.unit_text().to_owned()).unwrap_or_default())
+            Ok(self
+                .params()
+                .param(i)
+                .map(|p| p.unit_text().to_owned())
+                .unwrap_or_default())
         })
     }
 
@@ -2047,7 +2115,11 @@ impl Design {
     pub fn parameter_comment(&self, key: ParamKey) -> DesignResult<String> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.params().param(i).map(|p| p.comment().to_owned()).unwrap_or_default())
+            Ok(self
+                .params()
+                .param(i)
+                .map(|p| p.comment().to_owned())
+                .unwrap_or_default())
         })
     }
 
@@ -2074,7 +2146,10 @@ impl Design {
     pub fn parameter_is_favorite(&self, key: ParamKey) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.params().param(i).is_some_and(cw_expr::Parameter::is_favorite))
+            Ok(self
+                .params()
+                .param(i)
+                .is_some_and(cw_expr::Parameter::is_favorite))
         })
     }
 
@@ -2101,7 +2176,10 @@ impl Design {
     pub fn parameter_is_configured(&self, key: ParamKey) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.params().param(i).is_some_and(cw_expr::Parameter::is_configured))
+            Ok(self
+                .params()
+                .param(i)
+                .is_some_and(cw_expr::Parameter::is_configured))
         })
     }
 
@@ -2127,7 +2205,10 @@ impl Design {
     pub fn parameter_created_by(&self, key: ParamKey) -> DesignResult<Option<EntryKey>> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(self.state.param_owner_entry(i).map(|e| self.state.entry_key(e)))
+            Ok(self
+                .state
+                .param_owner_entry(i)
+                .map(|e| self.state.entry_key(e)))
         })
     }
 
@@ -2138,7 +2219,10 @@ impl Design {
     pub fn is_user_parameter(&self, key: ParamKey) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
-            Ok(matches!(self.params().record(i).map(|r| &r.owner), Some(ParamOwner::User)))
+            Ok(matches!(
+                self.params().record(i).map(|r| &r.owner),
+                Some(ParamOwner::User)
+            ))
         })
     }
 
@@ -2204,7 +2288,10 @@ impl Design {
     pub fn delete_parameter(&mut self, key: ParamKey) -> DesignResult<bool> {
         api(|| {
             let i = self.param_index(key)?;
-            let user = matches!(self.params().record(i).map(|r| &r.owner), Some(ParamOwner::User));
+            let user = matches!(
+                self.params().record(i).map(|r| &r.owner),
+                Some(ParamOwner::User)
+            );
             if !self.param_deletable(i) {
                 if user {
                     return Ok(true);
