@@ -329,6 +329,15 @@ macro_rules! ruled_evaluator {
                 Some(TAU)
             }
 
+            /// See [`closed_by_ends`](crate::surface::closed_by_ends).
+            fn is_closed_in_u(&self) -> bool {
+                crate::surface::closed_by_ends(self, true)
+            }
+
+            fn is_closed_in_v(&self) -> bool {
+                crate::surface::closed_by_ends(self, false)
+            }
+
             #[inline]
             fn singularities_v(&self) -> Singularities {
                 self.core.singularities_v()
