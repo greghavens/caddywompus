@@ -57,8 +57,8 @@ pub use read::{Entry, EntryReader, ZipArchive};
 pub use seek::SeekArchive;
 pub use write::{
     Clock, FLAGS, MAX_ENTRIES, STORED_MAX_SIZE, WriterOptions, ZSTD_EXTENSIONS, ZipWriter,
-    archive_method_for_extension, method_for, method_for_size, set_zstd_for_design_files,
-    zstd_for_design_files,
+    archive_method_for_extension, archive_method_for_path, method_for, method_for_size,
+    path_extension, set_zstd_for_design_files, zstd_for_design_files,
 };
 pub use zstd::{
     ZSTD_LEVEL, ZSTD_WINDOW_LOG_MAX, ZstdDeflater, ZstdInflater, ZstdOptions, zstd_inflate_bound,
