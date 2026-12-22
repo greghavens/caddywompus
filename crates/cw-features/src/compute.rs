@@ -25,7 +25,7 @@ use cw_units::{UnitContext, UnitSystem};
 use crate::component::Component;
 use crate::error::FeatureError;
 use crate::extent::{ExtentDirection, ExtentKindData, ValueInput};
-use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileShape};
+use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileShape, ThinExtrudeWallLocation};
 
 /// The settled result of an extrude.
 #[derive(Clone, Debug)]
@@ -414,35 +414,108 @@ fn clip_half_plane(
     out
 }
 
-/// The U-EX5 thin-extrude thickness check at `add` time: `None` when the thickness
-/// settles, otherwise the health key the failure reports. Thicknesses zero and negative
-/// report `ASM_API_FAILED`; a thickness that leaves no inner offset (the offset lines
-/// cross over) reports `ASM_LOP_OFF_BAD_OFFSET` (U-EX5: 3 on a 4 × 4 square). The
-/// circular-profile mapping is inferred by analogy (capture item CF-21, `UNCERTAIN.md`).
+/// The inner and outer wall offsets of a thin wall of thickness `t` at `location`,
+/// measured along the profile region's outward normal: Side1 `(−t, 0)`, Center
+/// `(−t/2, +t/2)`, Side2 `(0, +t)`.
+pub(crate) fn thin_wall_offsets(location: ThinExtrudeWallLocation, t: f64) -> (f64, f64) {
+    match location {
+        ThinExtrudeWallLocation::Side1 => (-t, 0.0),
+        ThinExtrudeWallLocation::Center => (-t / 2.0, t / 2.0),
+        ThinExtrudeWallLocation::Side2 => (0.0, t),
+    }
+}
+
+/// The thin-extrude wall check at `add` time: `None` when the wall can be built,
+/// otherwise the kernel failure key.
+///
+/// - A wall whose inner offset is above −1e-6 and whose outer offset is below +1e-6
+///   (zero or negative thickness) is refused before any offset: `ASM_API_FAILED`.
+/// - The inward depth `d` (Side1 `t`, Center `t/2`, Side2 none) must leave room inside
+///   the profile: a circle whose inner radius `r − d` falls below 1e-6 loses its wall
+///   face and cannot be repaired (`ASM_REM_NO_SOLUTION`); a polygon with two parallel,
+///   opposite walls `w` apart is refused when `2d ≥ w − 1e-6`
+///   (`ASM_LOP_OFF_BAD_OFFSET`), and so is any polygon whose inward offset leaves no
+///   region.
 pub(crate) fn thin_thickness_health(
     profile: &ProfileGeometry,
+    location: ThinExtrudeWallLocation,
     thickness: f64,
 ) -> Option<&'static str> {
-    if !thickness.is_finite() || thickness <= 0.0 {
+    if !thickness.is_finite() {
         return Some("ASM_API_FAILED");
+    }
+    let (inner, outer) = thin_wall_offsets(location, thickness);
+    if inner > -1e-6 && outer < 1e-6 {
+        return Some("ASM_API_FAILED");
+    }
+    let depth = -inner;
+    if depth <= 0.0 {
+        return None;
     }
     match &profile.shape {
         ProfileShape::Circle { radius, .. } => {
-            if *radius - thickness <= 0.0 {
-                Some("ASM_LOP_OFF_BAD_OFFSET")
-            } else {
-                None
-            }
+            (*radius - depth < 1e-6).then_some("ASM_REM_NO_SOLUTION")
         }
         ProfileShape::Polygon { points, .. } => {
-            if inward_offset(points, profile.normal, thickness).is_none() {
-                Some("ASM_LOP_OFF_BAD_OFFSET")
-            } else {
-                None
-            }
+            let too_thick = opposite_wall_widths(points, profile.normal)
+                .into_iter()
+                .any(|w| 2.0 * depth >= w - 1e-6);
+            (too_thick || inward_offset(points, profile.normal, depth).is_none())
+                .then_some("ASM_LOP_OFF_BAD_OFFSET")
         }
         ProfileShape::Unresolved => None,
     }
+}
+
+/// The distances between every pair of parallel, opposite-facing edges of a closed
+/// polygon (the wall pairs an inward offset closes up first).
+fn opposite_wall_widths(points: &[Point3], normal: Vector3) -> Vec<f64> {
+    let n = normal.normalized();
+    let m = points.len();
+    let mut widths = Vec::new();
+    for i in 0..m {
+        let a = points[i];
+        let da = points[(i + 1) % m] - a;
+        if da.length() < 1e-12 {
+            continue;
+        }
+        let ua = da.normalized();
+        for j in (i + 1)..m {
+            let b = points[j];
+            let db = points[(j + 1) % m] - b;
+            if db.length() < 1e-12 {
+                continue;
+            }
+            let ub = db.normalized();
+            // Opposite-facing in a closed loop: the edge directions are antiparallel.
+            if ua.dot(ub) > -1.0 + 1e-9 {
+                continue;
+            }
+            let across = cross3(n, ua);
+            widths.push((b - a).dot(across).abs());
+        }
+    }
+    widths
+}
+
+/// The failure a modelling-kernel key reports: the key, a spaced hyphen, then our
+/// two-line explanation (the second line indented four spaces). Code 3.
+pub(crate) fn kernel_failure(key: &'static str) -> FeatureError {
+    let explanation = match key {
+        "ASM_API_FAILED" => {
+            "The modeling operation failed.\n    Adjust the values or the input geometry."
+        }
+        "ASM_LOP_OFF_BAD_OFFSET" => {
+            "The selected faces cannot be offset by this amount.\n    Adjust the thickness or the selection."
+        }
+        "ASM_REM_NO_SOLUTION" => {
+            "The body could not be closed again after faces were removed.\n    Adjust the values or the input geometry."
+        }
+        _ => {
+            "The modeling kernel reported a failure.\n    Adjust the values or the input geometry."
+        }
+    };
+    FeatureError::RequestFailedRuntime(format!("{key} -   {explanation}"))
 }
 
 /// Builds the settled prism of a polygonal profile: a body with one lump, one closed
