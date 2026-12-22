@@ -109,8 +109,8 @@ pub const PARAMETER_RANGE_RELATIVE_SLACK: f64 = 1e-10;
 
 /// Whether evaluating outside the parameter range fails (`true`) or extrapolates (`false`).
 ///
-/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (isOn checks
-/// in the evaluator bodies), never extrapolate. [`check_parameter`] and [`check_uv`] honour
+/// Confirmed against Fusion (UNCERTAIN.md item 18): out-of-range parameters throw (the on-curve
+/// checks in the evaluator bodies), never extrapolate. [`check_parameter`] and [`check_uv`] honour
 /// this.
 pub const OUT_OF_RANGE_FAILS: bool = true;
 

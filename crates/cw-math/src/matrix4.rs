@@ -262,8 +262,8 @@ impl Matrix4 {
     /// Composes in place: `self = matrix · self`, so the result applies `self` first and then
     /// `matrix`.
     ///
-    /// Confirmed against Fusion (UNCERTAIN.md item 5, assembly-verified): Xl::Matrix3D's
-    /// transformBy pre-multiplies, `self = matrix · self`. This method is the single place that
+    /// Confirmed against Fusion (UNCERTAIN.md item 5, assembly-verified): the reference matrix
+    /// transform pre-multiplies, `self = matrix · self`. This method is the single place that
     /// decides the order.
     #[inline]
     pub fn transform_by(&mut self, matrix: &Matrix4) {

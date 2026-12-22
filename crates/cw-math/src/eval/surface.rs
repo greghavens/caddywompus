@@ -60,8 +60,8 @@ pub struct Periodicity {
 }
 
 /// Length of Fusion's periodicity array for a non-periodic direction (`[0]` when 1,
-/// `[0, 0]` when 2). Confirmed-divergent (UNCERTAIN.md item 24): Fusion's getParamAnomaly
-/// always emits size-2 arrays and uses `[0, 0]` for non-periodic directions; cw-math keeps the
+/// `[0, 0]` when 2). Confirmed-divergent (UNCERTAIN.md item 24): Fusion's parameter-anomaly
+/// export always emits size-2 arrays and uses `[0, 0]` for non-periodic directions; cw-math keeps the
 /// length-1 convention. This constant is the single place that decides it.
 pub const NOT_PERIODIC_ARRAY_LEN: usize = 1;
 
@@ -121,7 +121,7 @@ impl From<Vec<f64>> for Singularities {
     }
 }
 
-/// Parameter-space anomalies of a surface, as Fusion's `getParamAnomaly` reports them.
+/// Parameter-space anomalies of a surface, as Fusion reports them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamAnomaly {
     /// Periodicity in U, if periodic.
@@ -373,7 +373,7 @@ pub trait SurfaceEvaluator {
         Singularities::NONE
     }
 
-    /// Fusion's `getParamAnomaly` data.
+    /// Fusion's parameter-anomaly data.
     fn param_anomaly(&self) -> ParamAnomaly {
         let (u, v) = (self.u_range(), self.v_range());
         ParamAnomaly {

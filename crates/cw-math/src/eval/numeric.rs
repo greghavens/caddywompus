@@ -130,7 +130,7 @@ pub fn integrate_speed<E: CurveEvaluator + ?Sized>(
 /// Adaptive Gauss–Legendre quadrature of `|C'|` to a relative accuracy of
 /// [`ARC_LENGTH_TOLERANCE`].
 ///
-/// Partially settled (UNCERTAIN.md item 20, pin stands): Fusion's 2D getParameterAtLength
+/// Partially settled (UNCERTAIN.md item 20, pin stands): Fusion's 2D parameter-at-length
 /// clamps at bounded ends without error, which implies a DIRECTIONAL (signed) length; the 3D
 /// path delegates to an unrecoverable virtual. cw-math keeps "never negative" as its contract;
 /// this function is the single place that decides it.

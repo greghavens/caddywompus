@@ -40,9 +40,9 @@ impl Tolerance {
 
     /// The global geometric tolerance used by every transient-geometry predicate.
     ///
-    /// Confirmed against the decompiled bodies (UNCERTAIN.md item 1): the AcGeTol ctor sets
-    /// equalPoint = 1e-10 / equalVector = 1e-12 and no kernel body mutates them at run time.
-    /// This constant is the single place to change if that ever diverges.
+    /// Confirmed against the decompiled bodies (UNCERTAIN.md item 1): the reference tolerance
+    /// ctor sets equalPoint = 1e-10 / equalVector = 1e-12 and no kernel body mutates them at run
+    /// time. This constant is the single place to change if that ever diverges.
     pub const GLOBAL: Tolerance = Tolerance {
         equal_point: Self::DEFAULT_EQUAL_POINT,
         equal_vector: Self::DEFAULT_EQUAL_VECTOR,
