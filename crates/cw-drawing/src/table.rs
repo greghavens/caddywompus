@@ -647,9 +647,7 @@ impl Drawing {
             None => self.default_table_anchor(sheet)?,
         };
         let has_bends = self
-            .reference
-            .as_ref()
-            .and_then(|r| r.model.flat_pattern())
+            .bend_source(view)
             .is_some_and(|f| !f.bends.is_empty());
         if !has_bends {
             check_status(EngineStatus::NoBendData, "bend table creation")?;
@@ -657,16 +655,23 @@ impl Drawing {
         self.push_table(sheet, TableKind::Bend { view }, anchor, input.direction)
     }
 
+    /// The flat pattern a bend table lists: that of its flat-pattern view (which may show a
+    /// sheet-metal component), otherwise the design's.
+    fn bend_source(&self, view: Option<ViewId>) -> Option<crate::model::ModelFlatPattern> {
+        match view.and_then(|v| self.view(v).ok()) {
+            Some(v) => self.view_flat_pattern(v),
+            None => self.reference.as_ref().and_then(|r| r.model.flat_pattern()),
+        }
+    }
+
     /// The bends listed by a bend table, read from the design now.
     pub fn bend_table_rows(&self, table: EntityId) -> DrawingResult<Vec<BendTableRow>> {
         let t = self.table(table)?;
-        if !matches!(t.kind, TableKind::Bend { .. }) {
+        let TableKind::Bend { view } = t.kind else {
             return Err(DrawingError::bad_call("the table is not a bend table"));
-        }
+        };
         let flat = self
-            .reference
-            .as_ref()
-            .and_then(|r| r.model.flat_pattern())
+            .bend_source(view)
             .ok_or_else(|| DrawingError::bad_call("the bend table rows could not be read"))?;
         Ok(flat
             .bends
