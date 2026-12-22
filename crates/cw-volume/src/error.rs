@@ -1,12 +1,14 @@
 //! Error type of the volumetric model.
 //!
 //! A failing API call returns its neutral value (null, `false`, empty array) and reports the
-//! code and message through `getLastError`. The volume area uses code **3** (`BadApiCallError`) for caller mistakes — null or out-of-range
-//! arguments, wrong state (edit preconditions), duplicate names, unknown node types — and code
-//! **2** (`InternalValidationError`) for internal post-condition failures (control-point
-//! validation, missing model, evaluator-creation failures), and code **1**
-//! (`UnexpectedError`) for failures outside those paths: an unresolved level-set channel, a
-//! sample-point allocation that cannot be made, a custom SDF handler that panics.
+//! code and message through `getLastError`. The volume area uses code **3** (`BadApiCallError`)
+//! for caller mistakes — null or out-of-range arguments, objects of another model, wrong state
+//! (edit preconditions, a rolled-back feature), duplicate names, unknown node types, channels
+//! that cannot be resolved — code **2** (`InternalValidationError`) for internal
+//! post-condition failures (control-point validation, a node that no longer exists in its
+//! graph), code **4** (`UnderlyingObjectDeletedError`) for calls on a model that no longer
+//! exists, and code **1** (`UnexpectedError`) for failures outside those paths: a sample-point
+//! allocation that cannot be made, a custom SDF handler that panics.
 //!
 //! The message texts are the crate's own descriptive messages; the codes are the API's.
 
@@ -24,6 +26,8 @@ pub enum VolumeErrorCode {
     InternalValidationError = 2,
     /// An argument was rejected or the object is in the wrong state.
     BadApiCallError = 3,
+    /// The object the call is made on no longer exists.
+    UnderlyingObjectDeletedError = 4,
 }
 
 /// Failure of a volumetric model, graph or sampler operation.
@@ -37,16 +41,31 @@ pub enum VolumeError {
     InvalidParameter(&'static str),
     /// A null entry inside a points array: code 3. The payload is the argument's API name.
     NullPointEntry(&'static str),
-    /// The graph edit preconditions failed: the model does not belong to a
-    /// `VolumetricCustomFeature`, or the timeline marker does not sit immediately after it.
-    /// Code 3.
+    /// The timeline marker does not sit immediately after the custom feature the object was
+    /// obtained through: code 3.
     EditPrecondition,
     /// A node with the same name already exists in the graph: code 3. The payload is the name.
     DuplicateNodeName(String),
     /// The node type is not a name in the node registry: code 3. The payload is the type.
     UnknownNodeType(String),
-    /// A node cannot be deleted because it is a built-in output node: `false` (no code).
-    OutputNodeNotDeletable,
+    /// The object is not associated with a `VolumetricCustomFeature`: code 3.
+    NoCustomFeature,
+    /// The feature is rolled back (the timeline marker sits before it): code 3.
+    FeatureRolledBack,
+    /// The boundary body already has a volumetric model: code 3.
+    BodyHasModel,
+    /// The design is a direct-modelling design: code 3.
+    DirectModellingDesign,
+    /// The boundary body belongs to another component than the feature: code 3.
+    BodyInOtherComponent,
+    /// The boundary body already has a custom feature: code 3.
+    CustomFeatureExists,
+    /// A control-point index is out of range: code 3.
+    ControlPointIndexOutOfRange,
+    /// The node no longer exists in its graph, or its model no longer exists: code 2.
+    StaleNode,
+    /// The model the call is made on no longer exists: code 4.
+    ObjectDeleted,
     /// Two pins of the same direction were passed to connect/disconnect: code 3.
     SamePinDirection,
     /// The two pins belong to different models or different graph types: code 3.
@@ -84,8 +103,6 @@ pub enum VolumeError {
     EvaluatorCannotBeBuilt,
     /// A pin type outside the supported set: code 3.
     UnsupportedPinType,
-    /// The sampler's model is missing: code 2.
-    NoModel,
     /// An internal failure (reference-store errors, evaluator creation in channel evaluation):
     /// code 2. The payload names the failing step.
     Internal(&'static str),
@@ -129,12 +146,19 @@ impl VolumeError {
             | Self::UnresolvableGeometryContext
             | Self::InvalidGeometryKind
             | Self::NoResolvableGeometry
-            | Self::InvalidBeamNetwork => VolumeErrorCode::BadApiCallError,
-            Self::OutputNodeNotDeletable => VolumeErrorCode::Ok,
+            | Self::InvalidBeamNetwork
+            | Self::NoCustomFeature
+            | Self::FeatureRolledBack
+            | Self::BodyHasModel
+            | Self::DirectModellingDesign
+            | Self::BodyInOtherComponent
+            | Self::CustomFeatureExists
+            | Self::ControlPointIndexOutOfRange => VolumeErrorCode::BadApiCallError,
             Self::DuplicateControlPointParameter
             | Self::InvalidInterpolator
-            | Self::NoModel
+            | Self::StaleNode
             | Self::Internal(_) => VolumeErrorCode::InternalValidationError,
+            Self::ObjectDeleted => VolumeErrorCode::UnderlyingObjectDeletedError,
             Self::Unexpected(_) => VolumeErrorCode::UnexpectedError,
         }
     }
@@ -146,13 +170,26 @@ impl VolumeError {
             Self::InvalidParameter(name) => format!("Invalid parameter {name}"),
             Self::NullPointEntry(name) => format!("Null point entry in {name}"),
             Self::EditPrecondition => {
-                "Graph edit requires a VolumetricCustomFeature with the timeline marker \
-                 immediately after it"
+                "Graph edit requires the timeline marker immediately after the custom feature"
                     .to_owned()
             }
             Self::DuplicateNodeName(name) => format!("A node named {name} already exists"),
             Self::UnknownNodeType(name) => format!("Unknown node type {name}"),
-            Self::OutputNodeNotDeletable => "Output nodes cannot be deleted".to_owned(),
+            Self::NoCustomFeature => {
+                "The object was not obtained through a VolumetricCustomFeature".to_owned()
+            }
+            Self::FeatureRolledBack => "The feature is rolled back".to_owned(),
+            Self::BodyHasModel => "The body already has a volumetric model".to_owned(),
+            Self::DirectModellingDesign => {
+                "Volumetric features need a parametric design".to_owned()
+            }
+            Self::BodyInOtherComponent => "The body belongs to another component".to_owned(),
+            Self::CustomFeatureExists => {
+                "The body already has a volumetric custom feature".to_owned()
+            }
+            Self::ControlPointIndexOutOfRange => "Control point index out of range".to_owned(),
+            Self::StaleNode => "The node no longer exists".to_owned(),
+            Self::ObjectDeleted => "The volumetric model no longer exists".to_owned(),
             Self::SamePinDirection => "One input pin and one output pin are required".to_owned(),
             Self::DifferentGraphs => {
                 "The pins belong to different models or graph types".to_owned()
@@ -173,7 +210,6 @@ impl VolumeError {
             Self::InvalidInterpolator => "Invalid control point interpolator".to_owned(),
             Self::EvaluatorCannotBeBuilt => "Could not build an evaluator for the node".to_owned(),
             Self::UnsupportedPinType => "Unsupported pin type".to_owned(),
-            Self::NoModel => "The sampler has no model".to_owned(),
             Self::Internal(step) => format!("internal post-condition failed: {step}"),
             Self::UnresolvableGeometryContext => {
                 "The geometry context cannot be resolved".to_owned()
@@ -219,5 +255,14 @@ mod tests {
         );
         assert_eq!(VolumeErrorCode::BadApiCallError as i32, 3);
         assert_eq!(VolumeErrorCode::InternalValidationError as i32, 2);
+        assert_eq!(VolumeErrorCode::UnderlyingObjectDeletedError as i32, 4);
+        assert_eq!(
+            VolumeError::ObjectDeleted.code(),
+            VolumeErrorCode::UnderlyingObjectDeletedError
+        );
+        assert_eq!(
+            VolumeError::StaleNode.code(),
+            VolumeErrorCode::InternalValidationError
+        );
     }
 }
