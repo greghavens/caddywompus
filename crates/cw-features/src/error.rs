@@ -252,6 +252,12 @@ pub enum FeatureError {
     /// failure (code 100) — Fusion refuses the test with a class-specific error instead of
     /// returning a result.
     ZeroLengthPerpendicular,
+    /// A class-specific error raised by a member outside the zero-length test: the settled
+    /// code-100 `ClassSpecificError` carry, e.g. the string `ValueInput` comparison in the
+    /// variable-radius sorted-insert helper (`Xl::ValueInput::realValue_raw` @ `0x1800_d1010`
+    /// raises code 100 and leaves the result at its initial `-1.0`, m-z §16.4). The payload
+    /// is the modelled diagnostic.
+    ClassSpecificError(&'static str),
     /// An expression failed to parse, type-check or evaluate: code 6 (`ExpressionError`).
     Expression(String),
     /// An internal sanity check failed. Code 2.
@@ -279,7 +285,9 @@ impl FeatureError {
             | Self::StaleExtent
             | Self::RequestFailed(_)
             | Self::RequestFailedRuntime(_) => FeatureErrorCode::BadApiCallError,
-            Self::ZeroLengthPerpendicular => FeatureErrorCode::ClassSpecificError,
+            Self::ZeroLengthPerpendicular | Self::ClassSpecificError(_) => {
+                FeatureErrorCode::ClassSpecificError
+            }
             Self::EmptySlot | Self::InternalValidation(_) | Self::FactoryNullArgument(_) => {
                 FeatureErrorCode::InternalValidationError
             }
@@ -312,6 +320,7 @@ impl FeatureError {
             Self::ZeroLengthPerpendicular => {
                 "zero-length vectors cannot be tested for perpendicularity".to_owned()
             }
+            Self::ClassSpecificError(text) => (*text).to_owned(),
             Self::Expression(cond) => format!("Expression error: {cond}"),
             Self::InternalValidation(cond) => format!("InternalValidationError : {cond}"),
             Self::FactoryNullArgument(name) => {
