@@ -939,7 +939,12 @@ impl Sketch {
         match Ellipse3D::create(centre, normal, major_dir_stored, major_radius, minor_radius) {
             Ok(ellipse) => {
                 let refs = vec![centre_id(self, center_point)];
-                let id = push(self, CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), refs);
+                let id = push(
+                    self,
+                    CurveKind::Ellipse,
+                    CurveGeometry::Ellipse(ellipse),
+                    refs,
+                );
                 Ok(id)
             }
             Err(_) => Err(SketchError::InvalidArgument("")),
