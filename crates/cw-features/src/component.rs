@@ -3818,6 +3818,13 @@ impl Component {
         self.document_units = UnitContext::for_system(system);
     }
 
+    /// The document units: a bare number in a length expression reads in the
+    /// document's default length unit.
+    #[must_use]
+    pub fn document_units(&self) -> &UnitContext {
+        &self.document_units
+    }
+
     /// Sets the display preferences parameter expressions are written with.
     pub fn set_display_settings(&mut self, settings: cw_units::DisplaySettings) {
         self.display_settings = settings;
