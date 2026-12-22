@@ -65,6 +65,14 @@ pub trait GeometrySeam: Send + Sync {
     /// The length of the edge in cm; `None` when the token is not an edge.
     fn edge_length(&self, token: &str) -> Option<f64>;
 
+    /// The curve type code of the edge's geometry; `None` when the token is not an
+    /// edge or the edge has no geometry.
+    fn edge_curve_type(&self, token: &str) -> Option<i32>;
+
+    /// The surface type code of the face's geometry; `None` when the token is not a
+    /// face or the face has no geometry.
+    fn face_surface_type(&self, token: &str) -> Option<i32>;
+
     /// The centroid in cm: the face's own centroid for a face, the centre of mass of
     /// the body's physical properties for a body. `None` when the token is neither a
     /// face nor a body.
@@ -76,7 +84,7 @@ pub trait GeometrySeam: Send + Sync {
     /// Every body of the model in the API's natural order (component order).
     fn list_bodies(&self) -> Vec<BodyMeasure>;
 
-    /// Every edge of the model in the API's natural order.
+    /// Every edge of the model: each body's edges, bodies in their natural order.
     fn list_edges(&self) -> Vec<EdgeMeasure>;
 
     /// The edges of the body in its natural order; empty when the token is not a body.
