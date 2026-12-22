@@ -828,6 +828,10 @@ impl Design {
             let name = file
                 .file_stem()
                 .map(|s| strip_version_suffix(&s.to_string_lossy()).to_owned());
+            // A reference to a configured design shows its active configuration.
+            let shown_row = (mode == InsertMode::Referenced)
+                .then(|| source.configuration_top_table().map(|_| source.configs().active.clone()))
+                .flatten();
             let as_bodies = mode == InsertMode::Referenced || !self.state.parametric();
             let mut tree = source
                 .state
@@ -841,17 +845,20 @@ impl Design {
                 },
                 InsertMode::Embedded => PasteMode::Embed,
             };
-            let occurrence = self.state.next_index + 1;
-            self.commit(
-                "insert",
-                true,
-                vec![Op::PasteTree {
-                    parent: p,
-                    transform,
-                    tree,
-                    mode,
-                }],
-            )
+            let component = self.state.next_index;
+            let occurrence = component + 1;
+            let mut ops = vec![Op::PasteTree {
+                parent: p,
+                transform,
+                tree,
+                mode,
+            }];
+            if let Some(row) = shown_row {
+                ops.push(Op::Config(crate::configurations::apply::ConfigOp::Reference(
+                    crate::configurations::insert::ReferenceOp::Row { component, row },
+                )));
+            }
+            self.commit("insert", true, ops)
             .map_err(|e| DesignError::bad_call(e.message()))?;
             Ok(self.native_key(occurrence))
         })
@@ -1476,7 +1483,7 @@ impl Design {
 }
 
 /// Opens a local design file: a `.f3d` archive or a native design file.
-fn open_design_file(path: &Path) -> DesignResult<Design> {
+pub(crate) fn open_design_file(path: &Path) -> DesignResult<Design> {
     let is_f3d = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
