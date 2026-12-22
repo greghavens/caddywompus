@@ -867,6 +867,24 @@ fn user_parameters(design: &Design, args: &Value) -> Value {
     json!({"success": true, "parameters": parameters})
 }
 
+/// The API object type name of a timeline entry, without its namespace: the feature
+/// class type for features, `Sketch` for sketches; `None` for groups and items without
+/// an entity.
+fn entry_type_name(design: &Design, key: cw_design::EntryKey) -> Option<String> {
+    match design.entry_kind(key)? {
+        EntryKind::Feature(class) => Some(
+            class
+                .class_type()
+                .rsplit("::")
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+        EntryKind::Sketch => Some("Sketch".to_owned()),
+        _ => None,
+    }
+}
+
 fn health_state_string(state: cw_features::FeatureHealthState) -> &'static str {
     use cw_features::FeatureHealthState as H;
     match state {
@@ -924,7 +942,26 @@ fn model_parameters(design: &Design, args: &Value) -> Value {
             "unit".to_owned(),
             json!(design.parameter_unit(key).unwrap_or_default()),
         );
-        // formattedValue: no formatting API (pin).
+        // formattedValue: the value formatted in its unit with the display
+        // preferences, only for a parameter with a unit.
+        let unit = design.parameter_unit(key).unwrap_or_default();
+        if !unit.is_empty()
+            && let Ok(number) = design.parameter_value(key)
+        {
+            let mut formatted = String::new();
+            if cw_units::display::format_value(
+                number,
+                &unit,
+                &cw_units::display::FormatOptions::default(),
+                &cw_units::display::DisplaySettings::default(),
+                &design.unit_context(),
+                &mut formatted,
+            )
+            .is_ok()
+            {
+                object.insert("formattedValue".to_owned(), json!(formatted));
+            }
+        }
         object.insert(
             "comment".to_owned(),
             json!(design.parameter_comment(key).unwrap_or_default()),
@@ -941,9 +978,21 @@ fn model_parameters(design: &Design, args: &Value) -> Value {
             "isDeletable".to_owned(),
             json!(design.parameter_is_deletable(key).unwrap_or(false)),
         );
-        // componentName: the design layer has no component API (pin).
-        // createdByType: no creator-type API (pin).
-        // entityToken: the design layer exposes tokens for features only (pin).
+        // componentName: every parameter of this design belongs to its root component.
+        object.insert(
+            "componentName".to_owned(),
+            json!(
+                design
+                    .component_name(design.root_component_key())
+                    .unwrap_or_default()
+            ),
+        );
+        // createdByType: the type name of the creating object, when there is one.
+        if let Some(creator) = design.parameter_created_by(key).ok().flatten()
+            && let Some(type_name) = entry_type_name(design, creator)
+        {
+            object.insert("createdByType".to_owned(), json!(type_name));
+        }
         let dependents: Vec<Value> = design
             .dependent_parameters(key)
             .unwrap_or_default()
@@ -1314,20 +1363,16 @@ fn timeline(design: &Design, args: &Value, tokens: &mut TokenCache) -> Value {
         if !message.is_empty() {
             object.insert("errorOrWarningMessage".to_owned(), json!(message));
         }
-        // parentGroupIndex: no group-membership API (pin).
-        if include_details {
-            // entityType: the object type name without its namespace; groups and
-            // items without an entity have none.
-            match design.entry_kind(key) {
-                Some(EntryKind::Feature(class)) => {
-                    let type_name = class.class_type().rsplit("::").next().unwrap_or_default();
-                    object.insert("entityType".to_owned(), json!(type_name));
-                }
-                Some(EntryKind::Sketch) => {
-                    object.insert("entityType".to_owned(), json!("Sketch"));
-                }
-                _ => {}
-            }
+        // parentGroupIndex: the timeline index of the group holding the item.
+        if let Some(group) = design.parent_group(key).ok().flatten()
+            && let Ok(group_index) = design.entry_item_index(group)
+        {
+            object.insert("parentGroupIndex".to_owned(), json!(group_index));
+        }
+        // entityType: the object type name without its namespace; groups and items
+        // without an entity have none.
+        if include_details && let Some(type_name) = entry_type_name(design, key) {
+            object.insert("entityType".to_owned(), json!(type_name));
         }
         items.push(Value::Object(object));
     }
