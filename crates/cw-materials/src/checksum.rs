@@ -8,14 +8,8 @@
 //! initialize, 12-byte word loop, per-accumulator tail switch, seven-step
 //! finalization cycle, report.
 //!
-//! The port keeps the reference's accumulator roles. The earlier transcription
-//! this module replaced held the same values in cyclically rotated roles (the
-//! reference's `(a, b, c)` ↔ the transcription's `(c, a, b)`), which made the
-//! variant look different: the reference's `rot(a, 19)` equals the
-//! transcription's right-by-13 rotation of the corresponding intermediate
-//! `a1` (identical 32-bit rotations), and the
-//! reference's `c += *pb` seed placement equals the transcription's
-//! `b = a + seed2`. The frozen vectors pin the port's behavior — an
+//! The port keeps lookup3's accumulator roles `(a, b, c)`. The frozen vectors pin
+//! the port's behavior — an
 //! independent evaluation of the public reference matched all 35 checksum
 //! assertions across the three tests (the 12-byte case exercises the full
 //! tail; the first block-loop iteration is exercised at 13 bytes).
