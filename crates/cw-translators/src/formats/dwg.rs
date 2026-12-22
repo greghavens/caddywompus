@@ -1440,14 +1440,13 @@ fn object(p: &Plan, type_code: u16, handle: u64, owner: u64, reactors: &[u64]) -
     s
 }
 
-/// A symbol table record: the common object data, the name and the xref fields. Since
-/// release 2007 the record carries no bit for flag 64 (readers take it as always set),
-/// only the xref index plus one and the xref-dependent bit.
+/// A symbol table record: the common object data, the name and the xref field. Since
+/// release 2007 the record carries neither the flag-64 bit (readers take it as always
+/// set) nor the xref-dependent bit, only the xref index plus one (0: not from an xref).
 fn record(p: &Plan, type_code: u16, handle: u64, owner: u64, name: &str) -> Streams {
     let mut s = object(p, type_code, handle, owner, &[]);
     s.tv(name);
     s.d.bs(0);
-    s.d.bit(false);
     s
 }
 
