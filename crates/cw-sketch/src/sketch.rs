@@ -1045,6 +1045,14 @@ impl Sketch {
             return Err(SketchError::MirrorInput("mirror_line_in_entities"));
         }
 
+        // Build every mirror before any mutation: a reflection the geometry kernel refuses
+        // (a conic whose rebuilt NURBS is invalid, a frame that overflows) fails the call
+        // with the sketch untouched.
+        let mut mirrors = Vec::with_capacity(sources.len());
+        for src in &sources {
+            mirrors.push(mirror_entity(src, axis_point, axis_dir)?);
+        }
+
         // --- All checks passed: mutate. ---
         let mut out = Vec::with_capacity(entities.len());
         let mut auxiliary = Vec::new();
@@ -1062,8 +1070,7 @@ impl Sketch {
         // points (§22.1: repeating a line returns two mirrored lines and just one pair of
         // endpoints).
         let mut aux_by_source: Vec<(EntityId, Vec<EntityId>)> = Vec::new();
-        for src in &sources {
-            let (mirror, aux_positions) = mirror_entity(src, axis_point, axis_dir);
+        for (src, (mirror, aux_positions)) in sources.iter().zip(mirrors) {
             // The mirrored curve references fresh mirrored points (§6.6 auxiliary points:
             // line endpoints, arc/circle centres); each position becomes a fresh SketchPoint.
             // The order of the auxiliary points among themselves is U-88; this crate groups
@@ -1850,7 +1857,7 @@ fn mirror_entity(
     e: &SketchEntity,
     axis_point: Point3,
     axis_dir: Vector3,
-) -> (SketchEntity, Vec<Point3>) {
+) -> Result<(SketchEntity, Vec<Point3>), SketchError> {
     // The mirror plane's normal: perpendicular to the axis within the sketch plane.
     let n = axis_dir.cross(Vector3::Z).normalized();
     let reflect = |p: Point3| -> Point3 {
@@ -1858,7 +1865,8 @@ fn mirror_entity(
         let d = v.dot(n);
         Point3::new(p.x - 2.0 * d * n.x, p.y - 2.0 * d * n.y, p.z)
     };
-    match e {
+    let degenerate = SketchError::MirrorInput("degenerate_mirror");
+    let mirrored = match e {
         SketchEntity::Point(p) => (
             SketchEntity::Point(SketchPoint {
                 id: 0,
@@ -1886,25 +1894,25 @@ fn mirror_entity(
                     // The reflected frame: transform_by preserves the reflected point set.
                     let m = reflection_matrix(axis_point, n);
                     let mut a2 = *a;
-                    let _ = a2.transform_by(&m);
+                    a2.transform_by(&m).map_err(|_| degenerate.clone())?;
                     (CurveGeometry::Arc(a2), vec![a2.center()])
                 }
                 CurveGeometry::Circle(cir) => {
                     let m = reflection_matrix(axis_point, n);
                     let mut cir2 = *cir;
-                    let _ = cir2.transform_by(&m);
+                    cir2.transform_by(&m).map_err(|_| degenerate.clone())?;
                     (CurveGeometry::Circle(cir2), vec![cir2.center()])
                 }
                 CurveGeometry::Ellipse(el) => {
                     let m = reflection_matrix(axis_point, n);
                     let mut el2 = *el;
-                    let _ = el2.transform_by(&m);
+                    el2.transform_by(&m).map_err(|_| degenerate.clone())?;
                     (CurveGeometry::Ellipse(el2), vec![el2.center()])
                 }
                 CurveGeometry::EllipticalArc(ea) => {
                     let m = reflection_matrix(axis_point, n);
                     let mut ea2 = *ea;
-                    let _ = ea2.transform_by(&m);
+                    ea2.transform_by(&m).map_err(|_| degenerate.clone())?;
                     (CurveGeometry::EllipticalArc(ea2), vec![ea2.center()])
                 }
                 CurveGeometry::Conic {
@@ -1919,7 +1927,8 @@ fn mirror_entity(
                         control_points.iter().map(|p| reflect(*p)).collect();
                     (
                         CurveGeometry::Conic {
-                            nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho),
+                            nurbs: conic_nurbs(reflected[0], reflected[1], reflected[2], *rho)
+                                .map_err(|_| degenerate.clone())?,
                             rho: *rho,
                             control_points: reflected.clone(),
                         },
@@ -1988,7 +1997,16 @@ fn mirror_entity(
             }),
             Vec::new(),
         ),
+    };
+    let finite = match &mirrored.0 {
+        SketchEntity::Point(p) => all_finite(p.point),
+        SketchEntity::Curve(c) => geometry_is_finite(&c.curve),
+        SketchEntity::Text(_) => true,
+    };
+    if !finite {
+        return Err(degenerate);
     }
+    Ok(mirrored)
 }
 
 /// The 4×4 reflection matrix through the plane with normal `n` containing `axis_point`.
