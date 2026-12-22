@@ -96,8 +96,10 @@ pub enum ConstructionOp {
     },
     /// Renames an entity.
     Rename(u64, String),
-    /// Switches an entity's light bulb.
-    SetLightBulb(u64, bool),
+    /// Switches the light bulb of an origin entity of a component.
+    SetOriginBulb(u64, OriginItem, bool),
+    /// Sets the display bounds of an origin plane of a component.
+    SetOriginBounds(u64, OriginItem, [f64; 4]),
     /// Switches an entity's viewport-size display.
     SetExtended(u64, bool),
     /// Sets a plane's display bounds.
@@ -118,31 +120,98 @@ pub enum ConstructionOp {
 pub(crate) struct ConstructionStore {
     /// The user construction entities by index.
     pub records: BTreeMap<u64, ConstructionRecord>,
-    /// The last number used in the default names, per kind (plane, axis, point).
-    pub counters: [u64; 3],
+    /// The last number used in the default names, per component and kind (plane, axis,
+    /// point, user coordinate system).
+    pub counters: BTreeMap<(u64, usize), u64>,
+    /// The light bulbs of origin entities that were switched, per component.
+    pub origin_bulbs: BTreeMap<(u64, OriginItem), bool>,
+    /// The display bounds of origin planes that were set, per component.
+    pub origin_bounds: BTreeMap<(u64, OriginItem), [f64; 4]>,
+    /// The extra model parameters of parametric entities (role and parameter index), in
+    /// creation order: the zero extra offset most planes take and the arc length of a
+    /// perpendicular plane.
+    pub extras: BTreeMap<u64, Vec<(&'static str, u64)>>,
 }
 
-/// The model parameter role of a value slot.
-pub(crate) const fn slot_role(unit: SlotUnit, position: usize) -> &'static str {
-    match (unit, position) {
-        (SlotUnit::Length, 0) => "Construction Distance",
-        (SlotUnit::Length, _) => "Construction Offset",
-        (SlotUnit::Angle, _) => "Construction Angle",
-        (SlotUnit::Unitless, _) => "Construction Proportion",
+/// The role of the offset of a plane from its reference.
+pub(crate) const ALONG_DISTANCE: &str = "AlongDistance";
+/// The role of the extra offset along a plane's normal (and of a to-object offset).
+pub(crate) const EXTRA_OFFSET: &str = "ExtraOffset";
+/// The role of an angle.
+pub(crate) const ROTATE_ANGLE: &str = "RotateAngle";
+/// The role of a distance along a path.
+pub(crate) const PATH_DISTANCE: &str = "PathDistance";
+/// The role of the distance of a perpendicular plane.
+pub(crate) const DISTANCE: &str = "Distance";
+/// The role of the arc length of a perpendicular plane on a curved face.
+pub(crate) const ARC_LENGTH: &str = "ArcLength";
+
+/// One model parameter a parametric definition creates: its role, unit kind and the value
+/// slot it carries (`None` for a parameter that starts at zero).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedParameter {
+    /// The role.
+    pub role: &'static str,
+    /// The unit kind.
+    pub unit: SlotUnit,
+    /// The value slot, in the order of [`Definition::values`].
+    pub slot: Option<usize>,
+}
+
+const fn planned(role: &'static str, unit: SlotUnit, slot: Option<usize>) -> PlannedParameter {
+    PlannedParameter { role, unit, slot }
+}
+
+/// The model parameters a parametric definition creates, in creation order.
+pub(crate) fn parameter_plan(def: &Definition) -> Vec<PlannedParameter> {
+    use SlotUnit::{Angle, Length};
+    let extra = planned(EXTRA_OFFSET, Length, None);
+    match def {
+        Definition::Plane(p) => match p {
+            PlaneDef::Offset { .. } => vec![planned(ALONG_DISTANCE, Length, Some(0)), extra],
+            PlaneDef::OffsetThroughPoint { .. } => vec![planned(ALONG_DISTANCE, Length, None), extra],
+            PlaneDef::AtAngle { .. } | PlaneDef::AtAngleOnCurvedFace { .. } | PlaneDef::Tangent { .. } => {
+                vec![planned(ROTATE_ANGLE, Angle, Some(0)), extra]
+            }
+            PlaneDef::Path {
+                to_object: Some(_), ..
+            } => vec![planned(EXTRA_OFFSET, Length, Some(1))],
+            PlaneDef::Path { distance_type, .. } => vec![
+                planned(PATH_DISTANCE, path_slot_unit(*distance_type), Some(0)),
+                extra,
+            ],
+            PlaneDef::Perpendicular { distance, .. } => vec![
+                planned(DISTANCE, Length, distance.as_ref().map(|_| 0)),
+                planned(ARC_LENGTH, Length, None),
+            ],
+            PlaneDef::ThreePoints { .. } | PlaneDef::TwoEdges { .. } | PlaneDef::TangentAtPoint { .. } => {
+                vec![extra]
+            }
+            PlaneDef::Midplane { .. } | PlaneDef::ByPlane(_) => Vec::new(),
+        },
+        Definition::Point(PointDef::Path { distance_type, .. }) => {
+            vec![planned(PATH_DISTANCE, path_slot_unit(*distance_type), Some(0))]
+        }
+        _ => Vec::new(),
     }
 }
 
-/// The internal unit of a construction role, when the role is one.
+/// The internal unit of a construction role the feature layer's table does not list as
+/// the unit it takes (an angle is kept in radians).
 pub(crate) fn role_internal_unit(role: &str) -> Option<&'static str> {
-    match role {
-        "Construction Distance" | "Construction Offset" => Some("cm"),
-        "Construction Angle" => Some("rad"),
-        "Construction Proportion" => Some(""),
-        _ => None,
+    (role == ROTATE_ANGLE).then_some("rad")
+}
+
+/// The unit kind of a path distance.
+const fn path_slot_unit(t: super::entity::PathDistanceType) -> SlotUnit {
+    match t {
+        super::entity::PathDistanceType::Proportional => SlotUnit::Unitless,
+        super::entity::PathDistanceType::Physical => SlotUnit::Length,
     }
 }
 
-const fn kind_slot(kind: ConstructionKind) -> usize {
+/// The counter slot of a kind.
+pub(crate) const fn kind_slot(kind: ConstructionKind) -> usize {
     match kind {
         ConstructionKind::Plane => 0,
         ConstructionKind::Axis => 1,
@@ -278,8 +347,16 @@ impl State {
                 self.record_mut(*index)?.name.clone_from(name);
                 Ok(())
             }
-            ConstructionOp::SetLightBulb(index, on) => {
-                self.record_mut(*index)?.light_bulb = *on;
+            ConstructionOp::SetOriginBulb(component, item, on) => {
+                self.construction.origin_bulbs.insert((*component, *item), *on);
+                events.push(DesignEvent::DisplayChanged);
+                Ok(())
+            }
+            ConstructionOp::SetOriginBounds(component, item, bounds) => {
+                if item.kind() != ConstructionKind::Plane {
+                    return Err(DesignError::internal("display bounds of an origin axis or point"));
+                }
+                self.construction.origin_bounds.insert((*component, *item), *bounds);
                 Ok(())
             }
             ConstructionOp::SetExtended(index, on) => {
@@ -356,11 +433,18 @@ impl State {
         }
     }
 
-    /// Takes the next default name of a kind.
-    pub(crate) fn next_construction_name(&mut self, kind: ConstructionKind) -> String {
-        let slot = kind_slot(kind);
-        self.construction.counters[slot] += 1;
-        default_name(kind, self.construction.counters[slot])
+    /// Takes the next number of a counter slot of a component: every component numbers
+    /// its planes, axes, points and user coordinate systems on its own.
+    pub(crate) fn next_construction_number(&mut self, component: u64, slot: usize) -> u64 {
+        let n = self.construction.counters.entry((component, slot)).or_insert(0);
+        *n += 1;
+        *n
+    }
+
+    /// Takes the next default name of a kind in a component.
+    pub(crate) fn next_construction_name(&mut self, component: u64, kind: ConstructionKind) -> String {
+        let n = self.next_construction_number(component, kind_slot(kind));
+        default_name(kind, n)
     }
 
     fn apply_add_construction(
@@ -378,7 +462,7 @@ impl State {
                 "an entity without history needs a fixed definition",
             ));
         }
-        let name = self.next_construction_name(kind);
+        let name = self.next_construction_name(add.component, kind);
         let index = if parametric {
             let index = self.insert_at_marker(EntryData::Construction { kind }, events)?;
             if let Some(e) = self.entry_mut(index) {
@@ -440,28 +524,91 @@ impl State {
         }
     }
 
-    /// Turns every expression or real value of a definition into a new model parameter
-    /// owned by `entry`.
+    /// Creates the model parameters a parametric definition takes, owned by `entry`, in
+    /// the order of its parameter plan: each value slot the plan names becomes a new
+    /// parameter with the slot's expression, and every other planned parameter starts at
+    /// zero and is kept with the entity's extra parameters.
     fn parametrize(
         &mut self,
         entry: u64,
         definition: &mut Definition,
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<()> {
-        let units: Vec<SlotUnit> = definition.values().iter().map(|(_, u)| *u).collect();
-        for (k, value) in definition.values_mut().into_iter().enumerate() {
-            let unit = units[k];
-            let role = slot_role(unit, k);
-            let expression = match value {
-                Value::Expression(e) => e.clone(),
-                Value::Real(v) => real_literal(*v, unit),
-                Value::Param(_) => continue,
-            };
-            let index = self.new_model_parameter(entry, role, &expression, unit, events)?;
-            *value = Value::Param(index);
-        }
+        let extras = self.bind_parameters(entry, definition, &BTreeMap::new(), events)?;
+        self.construction.extras.insert(entry, extras);
         self.write_through();
         Ok(())
+    }
+
+    /// Binds a definition's planned parameters: a role `existing` holds keeps its
+    /// parameter (a slot value becomes its new expression), any other role gets a new
+    /// parameter. Returns the extra parameters (roles without a value slot).
+    fn bind_parameters(
+        &mut self,
+        entry: u64,
+        definition: &mut Definition,
+        existing: &BTreeMap<&'static str, u64>,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<Vec<(&'static str, u64)>> {
+        let plan = parameter_plan(definition);
+        let mut slots = definition.values_mut();
+        let mut extras = Vec::new();
+        let mut edits = Vec::new();
+        for p in plan {
+            let expression = match p.slot.and_then(|k| slots.get(k)) {
+                Some(Value::Expression(e)) => Some(e.clone()),
+                Some(Value::Real(v)) => Some(real_literal(*v, p.unit)),
+                Some(Value::Param(_)) | None => None,
+            };
+            let index = if let Some(&old) = existing.get(p.role) {
+                if let Some(e) = expression {
+                    edits.push((old, crate::journal::ParamEdit::Expression(e)));
+                }
+                old
+            } else {
+                let e = expression.unwrap_or_else(|| real_literal(0.0, p.unit));
+                self.new_model_parameter(entry, p.role, &e, p.unit, events)?
+            };
+            match p.slot.and_then(|k| slots.get_mut(k)) {
+                Some(value) => **value = Value::Param(index),
+                None => extras.push((p.role, index)),
+            }
+        }
+        if !edits.is_empty() {
+            self.params.modify(&edits).map_err(|e| request_error(&e))?;
+            for (p, _) in &edits {
+                self.edited.insert(Node::Param(*p));
+            }
+        }
+        Ok(extras)
+    }
+
+    /// The model parameters of a parametric entity by role, with their unit kinds.
+    pub(crate) fn parameters_by_role(&self, index: u64) -> BTreeMap<&'static str, (u64, SlotUnit)> {
+        let mut out = BTreeMap::new();
+        if let Some(r) = self.construction.records.get(&index) {
+            let plan = parameter_plan(&r.definition);
+            let values = r.definition.values();
+            for p in &plan {
+                match p.slot.and_then(|k| values.get(k)) {
+                    Some((Value::Param(i), _)) => {
+                        out.insert(p.role, (*i, p.unit));
+                    }
+                    Some(_) => {}
+                    None => {
+                        if let Some((_, i)) = self
+                            .construction
+                            .extras
+                            .get(&index)
+                            .and_then(|x| x.iter().find(|(role, _)| *role == p.role))
+                        {
+                            out.insert(p.role, (*i, p.unit));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn new_model_parameter(
@@ -522,47 +669,21 @@ impl State {
         if old.kind() != definition.kind() {
             return Err(DesignError::internal("redefine to another kind"));
         }
-        let old_params: Vec<(u64, SlotUnit)> = old
-            .values()
-            .iter()
-            .filter_map(|(v, u)| match v {
-                Value::Param(p) => Some((*p, *u)),
-                _ => None,
-            })
-            .collect();
+        // A role the new definition plans in the same unit kind keeps its parameter and
+        // takes the new expression; any other role gets a new parameter.
+        let old_params = self.parameters_by_role(index);
         let mut new = definition.clone();
-        let units: Vec<SlotUnit> = new.values().iter().map(|(_, u)| *u).collect();
-        let mut reused = Vec::new();
-        let mut edits = Vec::new();
-        for (k, value) in new.values_mut().into_iter().enumerate() {
-            let unit = units[k];
-            let expression = match value {
-                Value::Expression(e) => e.clone(),
-                Value::Real(v) => real_literal(*v, unit),
-                Value::Param(_) => continue,
-            };
-            // A slot of the same unit kind keeps its parameter and takes the new
-            // expression; any other slot gets a new parameter.
-            if let Some((p, _)) = old_params
-                .iter()
-                .find(|(p, u)| *u == unit && !reused.contains(p))
-            {
-                reused.push(*p);
-                edits.push((*p, crate::journal::ParamEdit::Expression(expression)));
-                *value = Value::Param(*p);
-            } else {
-                let p = self.new_model_parameter(index, slot_role(unit, k), &expression, unit, events)?;
-                *value = Value::Param(p);
-            }
-        }
-        if !edits.is_empty() {
-            self.params.modify(&edits).map_err(|e| request_error(&e))?;
-            for (p, _) in &edits {
-                self.edited.insert(Node::Param(*p));
-            }
-        }
+        let new_plan = parameter_plan(&new);
+        let keep: BTreeMap<&'static str, u64> = old_params
+            .iter()
+            .filter(|(role, (_, unit))| new_plan.iter().any(|p| p.role == **role && p.unit == *unit))
+            .map(|(role, (p, _))| (*role, *p))
+            .collect();
+        let extras = self.bind_parameters(index, &mut new, &keep, events)?;
+        self.construction.extras.insert(index, extras);
+        let reused: Vec<u64> = keep.values().copied().collect();
         // Parameters the new definition no longer uses go, unless referenced.
-        for (p, _) in &old_params {
+        for (p, _) in old_params.values() {
             if !reused.contains(p) && self.params.is_unreferenced(*p) {
                 let registry = match self.params.record(*p).map(|r| &r.owner) {
                     Some(crate::params::ParamOwner::Model { registry, .. }) => *registry,
@@ -601,6 +722,7 @@ impl State {
         let Some(gone) = self.construction.records.remove(&index) else {
             return;
         };
+        self.construction.extras.remove(&index);
         let consumers: Vec<u64> = self
             .construction
             .records
@@ -1010,12 +1132,11 @@ pub(crate) fn real_literal(v: f64, unit: SlotUnit) -> String {
 
 /// The display unit a slot's parameter is created in.
 fn display_unit(state: &State, unit: SlotUnit) -> String {
-    let role = match unit {
-        SlotUnit::Length => "Construction Distance",
-        SlotUnit::Angle => "Construction Angle",
-        SlotUnit::Unitless => "Construction Proportion",
-    };
-    crate::state::role_display_unit(role, &state.units.context())
+    match unit {
+        SlotUnit::Length => crate::state::role_display_unit(ALONG_DISTANCE, &state.units.context()),
+        SlotUnit::Angle => crate::state::role_display_unit(ROTATE_ANGLE, &state.units.context()),
+        SlotUnit::Unitless => String::new(),
+    }
 }
 
 /// Evaluates an expression for a slot, in the design's display unit of its kind.
