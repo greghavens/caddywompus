@@ -216,9 +216,8 @@ pub(crate) fn parse_header_core(data: &[u8]) -> Result<Header> {
     })
 }
 
-/// Encode `header` into `out` (at least [`crate::HEADER_SIZE`] bytes); the reserved region is
-/// zeroed.
-pub fn encode_header(header: &Header, out: &mut [u8]) {
+/// Encode `header` into the header block `out`; the reserved region is zeroed.
+pub fn encode_header(header: &Header, out: &mut [u8; HEADER_SIZE]) {
     out[..MAGIC.len()].copy_from_slice(&MAGIC);
     let mut i = MAGIC.len();
     put_u32(&mut out[i..], header.format_version);
