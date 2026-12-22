@@ -57,6 +57,8 @@ impl OrientedBoundingBox3 {
     ///   refused).
     ///
     /// Zero sizes and `+∞` are accepted for all three sizes.
+    // The width and height tests are negated so that NaN is refused.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     pub fn new(
         center: Point3,
         length_direction: Vector3,
