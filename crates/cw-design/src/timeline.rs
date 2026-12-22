@@ -7,8 +7,9 @@
 //! item and hides its members; an expanded group's own node is not represented (index
 //! −1) and its members are shown one by one.
 //!
-//! The marker is kept as a flattened node position. `markerPosition` counts the
-//! represented items that lie wholly before it; setting a position rolls forward to just
+//! The marker is kept as a flattened node position. `markerPosition` counts the leading
+//! represented items that are not rolled back (a group is rolled back only when all its
+//! members are); setting a position rolls forward to just
 //! after the item at `value − 1` or backward to just before the item at `value`, so a
 //! collapsed group rolls as a unit and an expanded group's members can be separated.
 
@@ -72,15 +73,13 @@ impl State {
         Some((*span.first()?, *span.last()?))
     }
 
-    /// `Timeline.markerPosition`: the number of represented items wholly before the
-    /// marker.
+    /// `Timeline.markerPosition`: the number of leading represented items that are not
+    /// rolled back. A collapsed group counts as live while any member is live, so a group
+    /// collapsed with the marker between its members counts as live.
     pub fn marker_position(&self) -> usize {
         self.represented()
             .into_iter()
-            .take_while(|i| {
-                self.item_bounds(*i)
-                    .is_some_and(|(_, last)| last < self.marker)
-            })
+            .take_while(|i| !self.is_rolled_back(*i))
             .count()
     }
 
