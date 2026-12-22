@@ -1180,11 +1180,11 @@ fn fold_default_naming() {
     use cw_topology::FaceId;
 
     let mut features = FoldFeatures::new();
-    let mut input = features
+    let input = features
         .create_fold_feature_input(Some(FaceId::new(1)))
         .unwrap();
     input
-        .bend_lines_mut()
+        .bend_lines()
         .add(
             Some(FoldSketchLineId::new(7)),
             Some(ValueInput::Real(-std::f64::consts::FRAC_PI_2)),
@@ -1194,11 +1194,11 @@ fn fold_default_naming() {
         .unwrap();
     let first = features.add(input).unwrap();
     assert_eq!(first.name(), "Fold");
-    let mut input = features
+    let input = features
         .create_fold_feature_input(Some(FaceId::new(1)))
         .unwrap();
     input
-        .bend_lines_mut()
+        .bend_lines()
         .add(
             Some(FoldSketchLineId::new(7)),
             Some(ValueInput::Real(-std::f64::consts::FRAC_PI_2)),
@@ -1226,11 +1226,11 @@ fn fold_geometry_checks_unmodeled() {
 
     // Arbitrary ids pass everywhere (the geometric checks need real bodies).
     let mut features = FoldFeatures::new();
-    let mut input = features
+    let input = features
         .create_fold_feature_input(Some(FaceId::new(999)))
         .unwrap();
     input
-        .bend_lines_mut()
+        .bend_lines()
         .add(
             Some(FoldSketchLineId::new(4242)),
             Some(ValueInput::Real(-1.0)),
