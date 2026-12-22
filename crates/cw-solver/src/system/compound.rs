@@ -380,28 +380,27 @@ impl ConstraintSystem {
                     *v2 = dir_to_local(s2, ab);
                 }
             }
-            (
-                Shape::LineStick { value },
-                Constraint2D::PointLineDistance {
-                    line1,
-                    line1_body,
-                    line2,
-                    ..
-                },
-            ) => {
+            (Shape::LineStick { value }, Constraint2D::PointLineDistance { line1_body, .. }) => {
                 let Some(s) = self.helper_index(id, 0) else {
                     return;
                 };
                 let lb = *line1_body;
                 let stick = self.pose_of(s);
-                let ps_local = match prep.pieces.first() {
-                    Some((_, Constraint2D::CoincidentPoints { local2, .. })) => *local2,
-                    _ => return,
-                };
+                let (ps_local, q_local, d_local) =
+                    match (prep.pieces.first(), prep.pieces.get(1), prep.pieces.get(2)) {
+                        (
+                            Some((_, Constraint2D::CoincidentPoints { local2, .. })),
+                            Some((_, Constraint2D::Parallel { dir1, .. })),
+                            Some((_, Constraint2D::PointOnLine { point, .. })),
+                        ) => (*local2, *point, *dir1),
+                        _ => return,
+                    };
+                // Everything is measured against the stick's own line (its point and
+                // direction), so the stick keeps its gap of `value` to the stick point.
                 let ps = self.world_point(s, ps_local);
-                let o = self.world_point(lb, *line1);
-                let d = self.world_point(lb, *line2).minus(o);
-                let foot = o.plus(d.scale(ps.minus(o).dot(d) / d.dot(d)));
+                let q = self.world_point(s, q_local);
+                let d = self.state().ctx().pose(s).dir(d_local);
+                let foot = q.plus(d.scale(ps.minus(q).dot(d) / d.dot(d)));
                 let left = V2::new(-d.y, d.x).scale(1.0 / d.len());
                 let line_free = {
                     let b = &self.bodies[lb];
@@ -411,7 +410,7 @@ impl ConstraintSystem {
                     return;
                 };
                 if line_free {
-                    // The stick line moves: origin Ps + v·unit(F − Ps), the line direction.
+                    // The stick line moves: through Ps + v·unit(F − Ps), same direction.
                     let fp = foot.minus(ps);
                     let u = if fp.len() == 0.0 { left } else { fp.unit() };
                     let origin = ps.plus(u.scale(value));
@@ -419,9 +418,6 @@ impl ConstraintSystem {
                         prep.pieces.get_mut(2)
                     {
                         *point = to_local(stick, origin);
-                    }
-                    if let Some((_, Constraint2D::Parallel { dir1, .. })) = prep.pieces.get_mut(1) {
-                        *dir1 = dir_to_local(stick, d);
                     }
                 } else {
                     // The stick point moves: Ps = F + v·unit(Ps − F).
