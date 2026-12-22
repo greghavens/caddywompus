@@ -32,9 +32,16 @@ fn angle() -> impl Strategy<Value = f64> {
     -10.0..10.0f64
 }
 
+/// Boxes store their maximum as `min + (max − min)`, so two ways of building the same union
+/// share the minimum exactly and may differ in the maximum by a rounding step.
+fn same_box(a: &BoundingBox3, b: &BoundingBox3) -> bool {
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-12;
+    a.min == b.min && close(a.max.x, b.max.x) && close(a.max.y, b.max.y) && close(a.max.z, b.max.z)
+}
+
 fn rigid() -> impl Strategy<Value = Matrix4> {
     (angle(), unit3(), pt3(), vec3()).prop_map(|(a, axis, o, t)| {
-        let mut m = Matrix4::rotation(a, axis, o).unwrap();
+        let mut m = Matrix4::rotation(a, axis, o);
         m.transform_by(&Matrix4::from_translation(t));
         m
     })
@@ -84,7 +91,7 @@ proptest! {
 
     #[test]
     fn rigid_inverse_round_trips(m in rigid(), p in pt3()) {
-        let inv = m.inverse().unwrap();
+        let inv = m.inverse();
         let back = inv.transform_point(m.transform_point(p));
         prop_assert!(back.is_equal_to_by_tolerance(p, 1e-9));
         prop_assert!((m.determinant() - 1.0).abs() < 1e-12);
@@ -116,7 +123,7 @@ proptest! {
     #[test]
     fn rotate_to_2d_maps_direction(from in vec2(), to in vec2()) {
         prop_assume!(from.length() > 1e-3 && to.length() > 1e-3);
-        let r = Matrix3::rotate_to(from, to);
+        let r = Matrix3::rotate_to(from, to).unwrap();
         let mapped = r.transform_vector(from.normalized());
         prop_assert!((mapped - to.normalized()).length() < 1e-9);
     }
@@ -147,7 +154,9 @@ proptest! {
         let mut c = b;
         c.expand(q);
         prop_assert!(c.contains(q));
-        prop_assert!(c.intersects(&b) && b.intersects(&c));
+        // The grown box covers the original one; its rounded maximum can sit an ulp below the
+        // original maximum, which the 3D containment slack absorbs.
+        prop_assert!(c.contains(b.min) && c.contains(b.max));
         let single = BoundingBox3::new(q, q);
         prop_assert_eq!(b.intersects(&single), b.contains(q));
     }
@@ -172,7 +181,7 @@ proptest! {
     fn matrix3_inverse_round_trip(a in angle(), o in (coord(), coord()), t in vec2(), p in (coord(), coord())) {
         let m = Matrix3::rotation(a, Point2::new(o.0, o.1)) * Matrix3::from_translation(t);
         let p = Point2::new(p.0, p.1);
-        let back = m.inverse().unwrap().transform_point(m.transform_point(p));
+        let back = m.inverse().transform_point(m.transform_point(p));
         prop_assert!(back.is_equal_to_by_tolerance(p, 1e-9));
     }
 
@@ -195,7 +204,7 @@ proptest! {
     #[test]
     fn angle_to_recovers_rotation_angle(v in unit3(), theta in 0.0..PI, s in 0.01..100.0f64) {
         let axis = v.arbitrary_perpendicular().normalized();
-        let w = Matrix4::rotation(theta, axis, Point3::ORIGIN).unwrap().transform_vector(v) * s;
+        let w = Matrix4::rotation(theta, axis, Point3::ORIGIN).transform_vector(v) * s;
         let x = v.angle_to(w);
         // acos loses precision near 0 and π (about sqrt(eps)), so the bound widens there.
         prop_assert!((x - theta).abs() <= 1e-7, "{} vs {}", x, theta);
@@ -209,11 +218,12 @@ proptest! {
         ab.combine(&bb);
         let mut ba2 = bb;
         ba2.combine(&ba);
-        prop_assert_eq!(ab, ba2);
+        prop_assert!(same_box(&ab, &ba2), "{:?} vs {:?}", ab, ba2);
         let all: Vec<Point3> = a.iter().chain(&b).copied().collect();
-        prop_assert_eq!(ab, BoundingBox3::from_points(&all).unwrap());
+        let direct = BoundingBox3::from_points(&all).unwrap();
+        prop_assert!(same_box(&ab, &direct), "{:?} vs {:?}", ab, direct);
         let mut e = ba;
         e.combine(&BoundingBox3::EMPTY);
-        prop_assert_eq!(e, ba);
+        prop_assert!(same_box(&e, &ba), "{:?} vs {:?}", e, ba);
     }
 }
