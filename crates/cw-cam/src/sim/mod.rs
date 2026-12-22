@@ -4,6 +4,7 @@
 pub mod chain;
 pub mod euler;
 pub mod format;
+pub mod radius;
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
