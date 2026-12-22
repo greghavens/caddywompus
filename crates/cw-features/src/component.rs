@@ -175,6 +175,15 @@ pub struct Component {
     /// when it is deleted. A body handle resolves in this component only while it is
     /// registered here; the table lives and dies with the component.
     bodies: HashSet<BodyId>,
+    /// The geometry of registered bodies (M-Z §9: the sketch-driven computes
+    /// read it): a temporary B-Rep body per registered body handle. A body
+    /// registered without geometry keeps the handle-only model of the other
+    /// families.
+    body_geometries: HashMap<BodyId, cw_brep::BRepBody>,
+    /// The stored states of the sketch-driven families (M-Z §9.1-§9.5),
+    /// indexed by [`FeatureId`]; `None` for other features, deleted ones and
+    /// direct features (§6.3 state pattern).
+    sketch_driven_states: Vec<Option<crate::sketch_driven::SketchDrivenState>>,
     /// The mesh bodies of this component (raw handles, CF-165), with the same
     /// registration lifecycle as `bodies`.
     mesh_bodies: HashSet<u64>,
@@ -406,6 +415,8 @@ impl Component {
             id,
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             bodies: HashSet::new(),
+            body_geometries: HashMap::new(),
+            sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
             volumetric_models: HashSet::new(),
             features: Vec::new(),
@@ -2582,7 +2593,71 @@ impl Component {
     /// Unregisters `body` (the topology layer's body-deletion event): it no
     /// longer resolves here. Returns whether it was registered.
     pub fn unregister_body(&mut self, body: BodyId) -> bool {
+        self.body_geometries.remove(&body);
         self.bodies.remove(&body)
+    }
+
+    /// Registers `body` with its geometry (the topology layer's body-creation
+    /// event for a body whose shape is known): the handle resolves here and
+    /// the sketch-driven computes (M-Z §9) can read the shape.
+    pub fn register_body_geometry(&mut self, body: BodyId, geometry: cw_brep::BRepBody) {
+        self.bodies.insert(body);
+        self.body_geometries.insert(body, geometry);
+    }
+
+    /// The geometry of a registered body that resolves in the current
+    /// timeline state (§3.5): `None` for a body that does not resolve or was
+    /// registered without geometry.
+    #[must_use]
+    pub fn body_geometry(&self, body: BodyId) -> Option<&cw_brep::BRepBody> {
+        self.resolve_body(body)?;
+        self.body_geometries.get(&body)
+    }
+
+    /// The stored state of a live sketch-driven feature (M-Z §9), when it has
+    /// one. Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub(crate) fn sketch_driven_state(
+        &self,
+        id: FeatureId,
+    ) -> Option<&crate::sketch_driven::SketchDrivenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sketch_driven_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored state of a live sketch-driven feature.
+    /// Foreign handles resolve to nothing here (finding 2).
+    pub(crate) fn sketch_driven_state_mut(
+        &mut self,
+        id: FeatureId,
+    ) -> Option<&mut crate::sketch_driven::SketchDrivenState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.sketch_driven_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the state of a sketch-driven feature (the family `add` paths
+    /// allocate it). A foreign handle stores nothing here (finding 2).
+    pub(crate) fn set_sketch_driven_state(
+        &mut self,
+        id: FeatureId,
+        state: crate::sketch_driven::SketchDrivenState,
+    ) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.sketch_driven_states.len() <= idx {
+            self.sketch_driven_states.resize(idx + 1, None);
+        }
+        self.sketch_driven_states[idx] = Some(state);
     }
 
     /// Whether `body` is a registered body of this component.
@@ -3018,6 +3093,10 @@ impl Component {
         }
         // The untrim table loses the feature with it too (M-Z §17.3).
         if let Some(slot) = self.untrim_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The sketch-driven table loses the feature with it too (M-Z §9).
+        if let Some(slot) = self.sketch_driven_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         // The web table loses the feature with it too (M-Z §20).
