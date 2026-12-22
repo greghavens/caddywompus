@@ -10,7 +10,7 @@
 use super::definition::{AngleFrame, AxisDef, PlaneDef, PointDef};
 use super::entity::PathDistanceType;
 use super::geometry::{
-    self, AxisLine, CurveGeometry, PlaneFrame, RuleFailure, SurfaceGeometry, SurfaceKind, p3, pa,
+    self, AxisLine, CurveGeometry, PlaneFrame, RuleFailure, SurfaceGeometry, p3, pa,
     unit, v3, va,
 };
 use super::messages::{self as m, KeyedMessage};
@@ -122,14 +122,6 @@ impl Geo {
                 Some((q, if *reversed { va(-v3(n)) } else { n }))
             }
             Self::Plane(f) => Some((f.project(p), f.normal())),
-            _ => None,
-        }
-    }
-
-    /// The surface kind of a face input.
-    pub(crate) fn surface_kind(&self) -> Option<SurfaceKind> {
-        match self {
-            Self::Face { surface, .. } => Some(surface.kind()),
             _ => None,
         }
     }
