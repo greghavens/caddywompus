@@ -1013,7 +1013,8 @@ fn two_d_plane_sheets_results_and_statistics() {
     assert_eq!(f.result_envelopes().len(), 1);
     assert!(f.messages().iter().any(|m| m.key == keys::NO_ROOM));
     f.set_rolled_back(true);
-    assert_eq!(f.unused_components().unwrap().len(), 1);
+    // The component received placements for two of its copies, so it is not unused.
+    assert!(f.unused_components().unwrap().is_empty());
 
     let mut partial = rect_input(&mut host, &a, 3.0, 1.0);
     let h = partial.current_envelope().unwrap().handle();
