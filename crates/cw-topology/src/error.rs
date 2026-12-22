@@ -86,6 +86,14 @@ pub enum FaceLoopProblem {
     AllHoles,
     /// Two loops of the face share a vertex.
     SharedVertex,
+    /// A loop has no co-edges, or co-edges that do not resolve.
+    BrokenLoop,
+    /// Every loop of a planar face is unclassifiable: the face has no
+    /// outer boundary.
+    NoOuterBoundary,
+    /// Two edges each used twice in one loop join the same vertices: a
+    /// slit doubled on a face closed in neither direction.
+    SlitEdges,
     /// The co-edges ending at a vertex turn through sectors that overlap, or
     /// whose total exceeds a full turn: the boundary touches or crosses
     /// itself there.
@@ -96,6 +104,20 @@ pub enum FaceLoopProblem {
     /// A loop of one curve-less co-edge sits on the boundary of another
     /// loop.
     PointLoopOnLoop,
+}
+
+/// How a loop's co-edge chain breaks, walking forward from its first
+/// co-edge or back from where the forward walk ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChainBreak {
+    /// A co-edge has no next co-edge.
+    NextOpen,
+    /// A co-edge (not the first) is its own next co-edge.
+    NextInconsistent,
+    /// A co-edge has no previous co-edge.
+    PreviousOpen,
+    /// A co-edge is its own previous co-edge.
+    PreviousInconsistent,
 }
 
 impl FaceLoopProblem {
@@ -111,6 +133,9 @@ impl FaceLoopProblem {
             Self::TooManySeparationLoops => "more than two separating loops",
             Self::AllHoles => "every loop is a hole on an open surface",
             Self::SharedVertex => "two loops share a vertex",
+            Self::BrokenLoop => "a loop has no co-edges",
+            Self::NoOuterBoundary => "no loop bounds the planar face",
+            Self::SlitEdges => "two slit edges join the same vertices",
             Self::SectorOverlap => "the boundary overlaps itself at a vertex",
             Self::DoublesBack => "the boundary doubles back along an edge",
             Self::PointLoopOnLoop => "a point loop lies on another loop",
@@ -290,6 +315,20 @@ pub enum TopologyError {
         /// Raw index of the face.
         face: u32,
     },
+    /// A loop's co-edge chain is open or points back at itself. Crate-owned
+    /// slug `loop-chain-broken`.
+    LoopChainBroken {
+        /// Raw index of the loop.
+        index: u32,
+        /// How the chain breaks.
+        problem: ChainBreak,
+    },
+    /// A degenerate torus face with no outer loop holding an apex of the
+    /// torus strictly inside. Crate-owned slug `torus-apex-missing`.
+    TorusApexMissing {
+        /// Raw index of the face.
+        face: u32,
+    },
     /// A wire without co-edges. Crate-owned slug `wire-without-coedges`.
     WireWithoutCoedges {
         /// Raw index of the wire.
@@ -303,17 +342,12 @@ pub enum TopologyError {
         /// Raw index of the edge.
         index: u32,
     },
-    /// A loop lying on the wrong side of another loop of the same face: a
-    /// sample point of `inner` is outside the material bounded by `outer`.
-    /// Reported, alongside the face's [`TopologyError::FaceLoopError`], for
-    /// every loop that causes a hole-outside-outer or separating-loop
-    /// containment failure. The crate-owned slug is
-    /// `inner-loop-outside-outer`.
-    InnerLoopOutsideOuter {
-        /// Raw index of the misplaced loop.
-        inner: u32,
-        /// Raw index of the loop it lies outside of.
-        outer: u32,
+    /// Two loops of a face that passed the loop rules do not each lie on
+    /// the other's material side. Reported once per face. Crate-owned slug
+    /// `face-loop-orientation`.
+    FaceLoopOrientation {
+        /// Raw index of the face.
+        face: u32,
     },
     /// A loop of a planar face crosses or touches itself: two non-adjacent
     /// boundary segments intersect in the face plane (a bowtie, or a wire
@@ -386,7 +420,9 @@ impl TopologyError {
             Self::FaceLoopError { .. } => Some("face-loop-error"),
             Self::ConeApexMissing { .. } => Some("cone-apex-missing"),
             Self::WireWithoutCoedges { .. } => Some("wire-without-coedges"),
-            Self::InnerLoopOutsideOuter { .. } => Some("inner-loop-outside-outer"),
+            Self::TorusApexMissing { .. } => Some("torus-apex-missing"),
+            Self::LoopChainBroken { .. } => Some("loop-chain-broken"),
+            Self::FaceLoopOrientation { .. } => Some("face-loop-orientation"),
             Self::FaceWithoutLoops { .. } => Some("face-without-loops"),
             Self::LoopWithoutEdges { .. } => Some("loop-without-edges"),
             Self::UnsupportedEdgeCurve { .. } => Some("unsupported-edge-curve"),
@@ -437,7 +473,10 @@ impl fmt::Display for TopologyError {
                 write!(f, "loop {index} has no edges")
             }
             Self::VertexToleranceTooSmall { vertex } => {
-                write!(f, "vertex {vertex} lies off the ends of its edges or off its faces")
+                write!(
+                    f,
+                    "vertex {vertex} lies off the ends of its edges or off its faces"
+                )
             }
             Self::DuplicateVertices { first, second } => {
                 write!(f, "vertices {first} and {second} coincide")
@@ -483,14 +522,20 @@ impl fmt::Display for TopologyError {
                     "cone face {face} encloses its apex without an apex edge or vertex"
                 )
             }
+            Self::LoopChainBroken { index, problem } => {
+                write!(f, "loop {index}: co-edge chain broken ({problem:?})")
+            }
+            Self::TorusApexMissing { face } => {
+                write!(f, "degenerate torus face {face} encloses an apex")
+            }
             Self::WireWithoutCoedges { index } => {
                 write!(f, "wire {index} has no co-edges")
             }
             Self::UnsupportedEdgeCurve { index } => {
                 write!(f, "edge {index}: no edge can carry its curve")
             }
-            Self::InnerLoopOutsideOuter { inner, outer } => {
-                write!(f, "loop {inner} lies outside loop {outer}")
+            Self::FaceLoopOrientation { face } => {
+                write!(f, "face {face} has a loop on the wrong side of another")
             }
             Self::SelfIntersectingLoop { index } => {
                 write!(f, "loop {index} crosses or touches itself")
