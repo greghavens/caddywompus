@@ -303,7 +303,7 @@ pub enum ScanScope {
 pub fn scan_all(scope: ScanScope, context: ScanContext<'_>) -> ScanReport {
     let paths = context.paths;
     let mut report = ScanReport::default();
-    let mut scan = |root: &Path, location: LocationType, report: &mut ScanReport| {
+    let scan = |root: &Path, location: LocationType, report: &mut ScanReport| {
         if root.is_dir() {
             report.extend(scan_root(root, location, context));
         }
