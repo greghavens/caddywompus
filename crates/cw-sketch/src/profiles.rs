@@ -2503,8 +2503,12 @@ mod tests {
         push_circle(&mut s, Point3::ORIGIN, 1.0);
         let profiles = s.profiles();
         let profile = profiles.item(0).expect("disk");
-        let precise = profile.area_properties(CalculationAccuracy::High).perimeter();
-        let coarse = profile.area_properties(CalculationAccuracy::Low).perimeter();
+        let precise = profile
+            .area_properties(CalculationAccuracy::High)
+            .perimeter();
+        let coarse = profile
+            .area_properties(CalculationAccuracy::Low)
+            .perimeter();
         assert!((precise - TAU).abs() < 1e-12);
         assert!(coarse < precise);
         assert!(precise - coarse <= TAU * MERGE_TOL_CM / 3.0 * 1.01);
