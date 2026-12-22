@@ -5,30 +5,37 @@
 //! wires, junction dots, labels and the pin and port connections of that piece. A pin
 //! is connected to the net of the segment that lists it.
 //!
-//! `Nets.addByPath` validates the whole request, resolves the resulting name and class,
-//! and only then changes the schematic, so a refused call changes nothing. Name rules
-//! when a path unites nets (lowest to highest level): a generated `N$…` name, a name a
-//! user gave an existing net, a supply name, the name passed to the call, a bus member
-//! name. A generated name never conflicts. Two different non-generated names conflict:
-//! `FailOnConflict` refuses; `Merge` lets a given name win, otherwise the higher level
-//! wins and two names of the same level still refuse. A net carrying a bus member name
-//! never joins a differently named net. Names passed to the call may not start with
-//! `N$` (reserved for generated names); generated names take the lowest free number.
+//! `Nets.addByPath` checks its arguments first (sheet, name, class, point count,
+//! point range, repeated points), then works through the path vertex by vertex: the
+//! wire of each leg is created, the thing the leg's end lands on (one pin, one net
+//! wire or one port tip, in that preference) is taken in, and its name and class are
+//! folded into the name plan. Any failure undoes the whole call. Name levels, lowest
+//! first: nothing (a bare pin or a port), a generated `N$…` name, any other net name,
+//! a supply name, the name passed to the call, a bus member name. Bus member names
+//! never join a different name; a generated name never conflicts; other differing
+//! names conflict: `FailOnConflict` refuses, `Merge` lets the given name win or else
+//! the higher level, and refuses two names of the same level without a given name.
+//! Names passed to the call are stored upper case and may not start with `N$`;
+//! generated names take the lowest free number.
 //!
-//! A junction dot appears wherever three or more wire ends, pins or ports meet; a path
-//! point landing inside an existing wire splits it there. No-connect marks live on the
-//! hidden net `NOT-CONNECTED-PINS`, one segment per sheet.
+//! While the auto-junction preference is on, a junction dot appears where three or
+//! more wire ends, pins or ports of the routed net meet, and a dot at a path point left
+//! with two or fewer goes. A path point landing inside a wire of the routed net splits
+//! that wire there. No-connect marks live on the hidden net `NOT-CONNECTED-PINS`, one
+//! segment per sheet.
 
 use crate::bus::BusSpec;
 use crate::enums::{BendStyles, Fonts, NetMergePolicies, PinDirections, TextAlignments};
 use crate::error::EcadError;
 use crate::ids::{
-    BusDefinitionId, BusId, JunctionId, LabelId, ModuleId, NetId, PinId, PortInstanceId, SegmentId,
-    SheetId, UnconnectMarkId, WireId,
+    BusDefinitionId, BusId, InstanceId, JunctionId, LabelId, ModuleId, NetId, PinId,
+    PortInstanceId, SegmentId, SheetId, UnconnectMarkId, WireId,
 };
 use crate::names::pin_display_name;
 use crate::schematic::{Schematic, check_point, find, find_mut, keyed, no_object, pos_of};
-use crate::units::{EcadPoint2D, FORTY_MIL_U, INCH_01_U, SEVENTY_MIL_U, is_schematic_angle};
+use crate::units::{
+    EcadPoint2D, FORTY_MIL_U, INCH_01_U, SEVENTY_MIL_U, SIX_MIL_U, is_schematic_angle,
+};
 
 /// The name of the hidden net carrying the no-connect marks (§9.6).
 pub const NO_CONNECT_NET_NAME: &str = "NOT-CONNECTED-PINS";
