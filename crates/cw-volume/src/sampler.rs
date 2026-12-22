@@ -88,7 +88,7 @@ const POINT_BUDGET: u64 = 1 << 24;
 
 /// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
 /// overflowing quotient becomes an enormous count (the conversion recorded in the registry), which
-/// passes the `≥ 2` test and fails the allocation (the guard path recorded in the registry).
+/// satisfies the unsigned count test and fails the allocation (the guard path recorded in the registry).
 fn count_of(quotient: f64) -> u64 {
     if quotient.is_nan() {
         u64::MAX
@@ -193,7 +193,7 @@ impl<'a> VolumetricSampler<'a> {
     /// [nx, ny, nz], `sampleOrigin` = the box's minimum corner, `sampleAxes` = [X, Y, Z],
     /// `sampleSpacings` = the per-axis spacing `extent / (n − 1)`. A null box or
     /// `elementSize` ≤ 0 is an error (code 3; a NaN element size passes the `≤ 0` test and
-    /// then fails the allocation, code 2 — UNCERTAIN item 12). Per axis the count is
+    /// fails the allocation, code 2 — UNCERTAIN item 12). Per axis the count is
     /// `floor(extent / elementSize)`, truncated with no +1; if any axis gets fewer than 2
     /// points the call fails with code 3 and the sampler is **unchanged**, because all
     /// checks run before the old points are cleared. Points are
@@ -257,7 +257,7 @@ impl<'a> VolumetricSampler<'a> {
     /// in the secondary direction, the corner at the plane origin. Rank 2;
     /// `sampleDimensions` = [nPrimary, nSecondary]; `sampleOrigin` = the plane origin;
     /// `sampleAxes` = [primary, secondary] (unit directions); `sampleSpacings` =
-    /// [primary spacing, secondary spacing]. Checks in order, all code 3: null or invalid
+    /// [primary spacing, secondary spacing]. Rejection conditions, all code 3: null or invalid
     /// plane; null or invalid primary axis; any of the three sizes ≤ 0; primary axis **not
     /// perpendicular** to the plane normal (through the core `isPerpendicularTo` test with
     /// the global tolerance; a zero-length primary axis raises the core code 100 —
@@ -505,9 +505,9 @@ impl<'a> VolumetricSampler<'a> {
     /// otherwise `B = boundary_sdf`; with neither lattice nor texture, `B` itself
     /// (unreachable for the three model types). Graph-evaluation failure is code 3,
     /// evaluator-creation failure code 2. The original's `evaluateLevelSet_raw`
-    /// instead evaluates the volume's `field_ref_for_boundary` field per
-    /// point (the portable formula is built only by the export path
-    /// `make_portable_representation`); whether that field evaluates to the
+    /// instead evaluates the volume's boundary field per point (recorded in the
+    /// registry); the portable formula is built only by the export path (the
+    /// builder recorded in the registry); whether that field evaluates to the
     /// same values is kernel-level and untraced — UNCERTAIN item 7 (settled).
     pub fn evaluate_level_set(&self) -> Result<Vec<VolumetricSample>, VolumeError> {
         let lattice = matches!(
@@ -805,8 +805,8 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn uncertain_nan_element_size() {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
-        // (`NaN <= 0` is false); the resulting counts pass the unsigned `≥ 2` count test,
-        // and the fill ends in an escaping std::bad_alloc that
+        // (`NaN <= 0` is false); the resulting counts satisfy the unsigned count test;
+        // the fill ends in an escaping std::bad_alloc that
         // `setBoundingBoxSampling_raw` does not catch (the NaN count conversion, guard and
         // allocation path — the full trace recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
@@ -854,7 +854,7 @@ mod tests {
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
         let plane = SamplingPlane::new(Point3D::ORIGIN, Vector3D::Z);
-        // Null plane, then null axis, then the sizes — all code 3, checked in order.
+        // Null plane, then null axis, then the sizes — all code 3.
         assert_eq!(
             s.set_plane_sampling(1.0, None, Some(Vector3D::X), 4.0, 2.0)
                 .unwrap_err()
@@ -936,11 +936,11 @@ mod tests {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
-        // vtable slot recorded in the registry) has no try/catch. The host's
-        // guards pass a zero-length axis (recorded in the registry; the validity guard is
-        // the proxy-state check, not a magnitude check), and the
-        // normalised copy of the axis stays zero-length (recorded in the registry), so the
-        // test runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
+        // vtable slot recorded in the registry) has no try/catch. The host copies and
+        // normalises the axis (the copy + normalization path recorded in the registry),
+        // so a zero-length copy stays zero-length; the null/proxy-state guards pass a
+        // zero-length axis: the validity guard is the proxy-state check, not a magnitude
+        // check (recorded in the registry), so the test runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);
@@ -1097,10 +1097,10 @@ mod tests {
         // The original's `evaluateLevelSet_raw` does not inline the formula:
         // it evaluates the volume's boundary field per point (recorded in the
         // registry). The formula is built only by
-        // the export path `TexturedLatticeVolume::make_portable_representation`
-        // and its builder chain. The crate's hard-coded formula is a
+        // the export path and its builder chain (the builder and the emitted
+        // formula fragments recorded in the registry). The crate's hard-coded formula is a
         // reimplementation-level equivalence assumption; whether the boundary field
-        // (`avk::TexturedLatticeField`) evaluates to the same values
+        // evaluates to the same values
         // is kernel-level and untraced. See UNCERTAIN item 7.
         let mut model = VolFieldModel::new(VolFieldModelType::TexturedLattice);
         let b = add(&mut model, GraphTypes::Primary, "b", "ConstantScalar");
@@ -1285,7 +1285,8 @@ mod tests {
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion wires a geometry
     /// reference into that channel (recorded in the registry); the sampling evidence is item 7's evaluation — `evaluateLevelSet_raw`
-    /// evaluates `field_ref_for_boundary` per point, and that boundary field is built
+    /// evaluates the boundary field reference (recorded in the registry) per point, and
+    /// that boundary field is built
     /// from the volume's boundary_sdf descriptor (the evaluation and construction recorded
     /// in the registry; the export-path builder is export-only, recorded in the registry). Open: whether Fusion fills it from the boundary body's
     /// own SDF when the output node is unconnected. Compare against Fusion with a

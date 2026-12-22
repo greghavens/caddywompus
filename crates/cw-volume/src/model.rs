@@ -561,10 +561,10 @@ mod tests {
 
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
-    /// evaluation. `DcVolFieldCustomModel::compute` revalidates the
-    /// transform-ref list (the revalidation call chain recorded in the
+    /// evaluation. The recompute revalidates the
+    /// transform-ref list (the compute entry point and the revalidation call chain recorded in the
     /// registry): an empty path gives false, a dead path leaf resolves to a
-    /// nil UUID, and the recompute ends with a terminal notification (the
+    /// nil UUID, and a terminal notification ends the recompute (the
     /// terminal call recorded in the registry). Without a volumetric model: the no-model diagnostic, recorded in the
     /// registry. Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
@@ -597,8 +597,8 @@ mod tests {
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
     /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
-    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, and a wiring
-    /// helper wires that reference to the channel (the store-then-wire sequence recorded
+    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, which a wiring
+    /// helper wires to the channel (the store-then-wire sequence recorded
     /// in the registry); the body is also
     /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
     /// the wiring helper are model-update helpers whose exact trigger is untraced, and the

@@ -242,7 +242,7 @@ the volumetric feature map (section 12) where an item exists there.
     branch (source line recorded in the registry) is only reached for non-zero non-perpendicular
     axes. The crate's `ZeroLengthPerpendicularTest` (code 100) matches; the pin is un-ignored.
 12. **U-64b — NaN or overflowing `elementSize`.** A NaN `elementSize` is not refused by the
-    `≤ 0` check; the huge count passes the `≥ 2` test and the point allocation fails. The crate
+    `≤ 0` check; the huge count satisfies the unsigned count test and the point allocation fails. The crate
     saturates the quotient and fails the allocation with code 2; the observable original result is
     open. Isolated in `sampler::set_bounding_box_sampling`; test `uncertain_nan_element_size`.
     **Mechanism traced (2026-12-21, decompiled); the original's surfaced code stands open.**
