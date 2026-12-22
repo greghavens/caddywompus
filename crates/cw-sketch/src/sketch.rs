@@ -695,7 +695,7 @@ impl Sketch {
         let end_id = self.point_for(second_shared, second);
         let start_id = self.add_raw_point(reflected);
         // The constrained point: the caller's point for a handle midpoint, a fresh point at
-        // the midpoint's location otherwise (DT — UNCERTAIN register).
+        // the midpoint's location otherwise.
         let mid_id = match mid_point {
             Some(PointArg::Handle(h)) if h.sketch == self.id => h.id,
             _ => self.add_raw_point(mid),
@@ -2253,8 +2253,8 @@ pub(crate) fn transform_curve(
             fit_points,
         } => {
             // Transform the control and fit points; keep degree, knots and the stored
-            // weights unchanged (UNCERTAIN item 42 — Fusion's treatment of a rational
-            // spline's weights under a move is not recorded).
+            // weights unchanged (an affine map of a NURBS curve is exact with the same
+            // weights).
             let moved: Vec<Point3> = control_points
                 .iter()
                 .map(|p| m.transform_point(*p))
@@ -2434,7 +2434,7 @@ mod tests {
         // Endpoints (2·1 − 3, 3) = (−1, 3): the line is centred on the midpoint.
         assert!((line.start().x + 1.0).abs() < 1e-12);
         assert!((line.end().x - 3.0).abs() < 1e-12);
-        // A MidPoint constraint was created (U-39).
+        // A MidPoint constraint was created.
         assert!(matches!(
             s.constraints(),
             cs if cs.iter().any(|c| matches!(c, GeometricConstraint::MidPoint { .. }))
@@ -2827,7 +2827,7 @@ mod tests {
     fn arc_center_start_end_off_circle_projects_end() {
         let mut s = sketch();
         // endPoint (3,4) is not on the circle of radius 1 about the origin: the arc gets a
-        // new point on it (U-41 model: along the centre→end ray) and the input point is not
+        // new point on it (along the centre→end ray) and the input point is not
         // shared.
         let id = s
             .add_arc_by_center_start_end(
@@ -4813,8 +4813,8 @@ mod tests {
         .unwrap();
         let line = curve_line(&s, id);
         assert!((line.start().x - 10.0).abs() < 1e-12);
-        // The text placement composes: translation(10) · translation(1) = translation(11)
-        // (the composition order is UNCERTAIN item 40).
+        // The text placement composes with the transform in front: translation(10) ·
+        // translation(1) = translation(11).
         match s.entity_by_id(tid) {
             Some(SketchEntity::Text(t)) => {
                 let m = t.matrix.expect("legacy text placement");
