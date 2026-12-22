@@ -1,7 +1,7 @@
 //! Fusion tolerances and predicate rules (§2.1, §5.4 of the feature map).
 //!
 //! All lengths are centimetres; all angles are radians. The gTol tolerances are
-//! `AcGeTol` values; Fusion's API layer uses them for every point/vector
+//! Fusion's geometric tolerances; its API uses them for every point/vector
 //! equality and predicate test in the transient geometry layer.
 
 use cw_math::{MathError, Point3, Tolerance, Vector3};
