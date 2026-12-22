@@ -176,9 +176,8 @@ impl<'a> Tokenizer<'a> {
             StrForm::Medium => {
                 let at = self.pos;
                 let len = self.u16()?.cast_signed();
-                usize::try_from(len).map_err(|_| {
-                    SabError::new(ErrorKind::NegativeLength(i64::from(len)), at)
-                })?
+                usize::try_from(len)
+                    .map_err(|_| SabError::new(ErrorKind::NegativeLength(i64::from(len)), at))?
             }
             StrForm::Long => self.wide_len()?,
         };

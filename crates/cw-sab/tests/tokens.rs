@@ -30,6 +30,9 @@ fn decode_one(bytes: &[u8], format: Format) -> Token<'_> {
 fn every_token_encodes_as_specified_little_endian_4() {
     let f = Format::LE4;
     let cases: Vec<(Token<'_>, Vec<u8>)> = vec![
+        (Token::Byte(0x9c), vec![0x01, 0x9c]),
+        (Token::Char(b'q'), vec![0x02, b'q']),
+        (Token::Short(-2), vec![0x03, 0xfe, 0xff]),
         (Token::Int(-2), vec![0x04, 0xfe, 0xff, 0xff, 0xff]),
         (Token::Float(1.0), vec![0x05, 0, 0, 0x80, 0x3f]),
         (Token::Double(1.0), vec![0x06, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f]),
@@ -60,15 +63,31 @@ fn every_token_encodes_as_specified_little_endian_4() {
                 form: StrForm::Long,
                 bytes: b"ab",
             }),
-            vec![0x12, 2, 0, 0, 0, b'a', b'b'],
+            vec![0x09, 2, 0, 0, 0, b'a', b'b'],
+        ),
+        (
+            Token::Text(b"1 2"),
+            vec![0x12, 3, 0, 0, 0, b'1', b' ', b'2'],
         ),
         (Token::Enum(3), vec![0x15, 3, 0, 0, 0]),
+        (
+            Token::Int64(-2),
+            vec![0x17, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ),
     ];
     for (token, bytes) in &cases {
         assert_eq!(&encode(*token, f), bytes, "{token:?}");
         assert_eq!(token.encoded_len(4), bytes.len(), "{token:?}");
         assert!(decode_one(bytes, f).bit_eq(token), "{token:?}");
     }
+    let mut bytes = vec![tag::PARAM_POSITION];
+    for v in [1.0f64, 2.0] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let token = Token::ParamPosition([1.0, 2.0]);
+    assert_eq!(encode(token, f), bytes);
+    assert_eq!(token.encoded_len(4), bytes.len());
+    assert_eq!(decode_one(&bytes, f), token);
     for (token, t) in [
         (Token::Position([1.0, 2.0, 3.0]), tag::POSITION),
         (Token::Vector([1.0, 2.0, 3.0]), tag::VECTOR),
@@ -107,10 +126,43 @@ fn width_and_byte_order_apply_to_every_number() {
         form: StrForm::Long,
         bytes: b"x",
     });
-    assert_eq!(encode(long, BE8), [0x12, 0, 0, 0, 1, b'x']);
-    // 8-byte integers keep their full range.
-    let big = Token::Int(i64::MIN);
-    assert_eq!(decode_one(&encode(big, Format::LE8), Format::LE8), big);
+    // The stream-width string and text-block lengths follow the integer width.
+    assert_eq!(encode(long, BE8), [0x09, 0, 0, 0, 0, 0, 0, 0, 1, b'x']);
+    assert_eq!(encode(long, BE4), [0x09, 0, 0, 0, 1, b'x']);
+    assert_eq!(long.encoded_len(8), 10);
+    assert_eq!(
+        encode(Token::Text(b"x"), Format::LE8),
+        [0x12, 1, 0, 0, 0, 0, 0, 0, 0, b'x']
+    );
+    assert_eq!(Token::Text(b"x").encoded_len(8), 10);
+    assert_eq!(encode(Token::Short(1), BE4), [0x03, 0, 1]);
+    assert_eq!(encode(Token::Int64(1), BE4), [0x17, 0, 0, 0, 0, 0, 0, 0, 1]);
+    for f in FORMATS {
+        for token in [
+            long,
+            Token::Text(b"x"),
+            Token::Short(i16::MIN),
+            Token::Int64(i64::MIN),
+            Token::ParamPosition([-0.0, 1.5]),
+        ] {
+            assert!(decode_one(&encode(token, f), f).bit_eq(&token), "{token:?}");
+        }
+    }
+    // 8-byte streams carry signed 32-bit values only.
+    let edge = Token::Int(i64::from(i32::MIN));
+    assert_eq!(decode_one(&encode(edge, Format::LE8), Format::LE8), edge);
+    let wide = [0x04, 0, 0, 0, 0x80, 0, 0, 0, 0];
+    let e = Tokenizer::new(&wide, Format::LE8).next_token().unwrap_err();
+    assert_eq!(
+        (e.kind, e.offset),
+        (ErrorKind::IntegerOutOfRange(1 << 31), 1)
+    );
+    let mut t = Tokenizer::new(&wide, Format::LE8);
+    assert_eq!(
+        t.skip_token().unwrap_err().kind,
+        ErrorKind::IntegerOutOfRange(1 << 31)
+    );
+    assert_eq!(t.offset(), 0);
 }
 
 #[test]
@@ -280,11 +332,16 @@ fn tokenizer_errors_point_at_the_token() {
     assert_eq!(t.next(), None);
 
     for bad in [
-        &[0x04, 1, 2][..],
+        &[0x01][..],
+        &[0x03, 1],
+        &[0x04, 1, 2],
         &[0x06, 0, 0, 0],
         &[0x07, 3, b'a'],
         &[0x08, 1],
+        &[0x09, 5, 0, 0, 0, b'a'],
         &[0x12, 5, 0, 0, 0, b'a'],
+        &[0x16, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[0x17, 0, 0, 0],
         &[0x0d],
         &[0x13, 0, 0],
         &[0x15],
@@ -302,12 +359,26 @@ fn tokenizer_errors_point_at_the_token() {
         assert_eq!(t.offset(), 1, "position stays at the bad token");
         assert_eq!(t.skip_token().unwrap_err().kind, ErrorKind::UnexpectedEof);
     }
-    for t in [0x00, 0x01, 0x02, 0x03, 0x09, 0x16, 0xff] {
+    for t in [0x00, 0x18, 0x20, 0xff] {
         assert_eq!(
             Tokenizer::new(&[t], f).next_token().unwrap_err().kind,
             ErrorKind::UnknownTag(t)
         );
     }
+    // Lengths are signed: a negative 2-byte or stream-width length is an error.
+    for (bad, len) in [
+        (&[0x08, 0x00, 0x80][..], -32_768),
+        (&[0x09, 0xff, 0xff, 0xff, 0xff][..], -1),
+        (&[0x12, 0xfe, 0xff, 0xff, 0xff][..], -2),
+    ] {
+        let e = Tokenizer::new(bad, f).next_token().unwrap_err();
+        assert_eq!((e.kind, e.offset), (ErrorKind::NegativeLength(len), 1));
+    }
+    // A text block is not a string: its bytes are kept as a text block.
+    assert_eq!(
+        decode_one(b"\x12\x05\x00\x00\x00hello", f),
+        Token::Text(b"hello")
+    );
 }
 
 #[test]
@@ -315,6 +386,12 @@ fn skip_and_peek_agree_with_next() {
     let mut w = Writer::new(Format::LE8);
     let tokens = [
         Token::Int(5),
+        Token::Byte(7),
+        Token::Char(b'c'),
+        Token::Short(-3),
+        Token::Int64(-9),
+        Token::ParamPosition([1.0, 2.0]),
+        Token::Text(b"7 8"),
         Token::Str("abc".into()),
         Token::Position([0.0; 3]),
         Token::Ident(b"x"),
@@ -375,17 +452,48 @@ fn writer_errors_leave_the_buffer_unchanged() {
         ErrorKind::MissingTypeName
     );
     assert_eq!(w.len(), 6);
+    // The kernel reads only signed 32-bit integers, on 8-byte streams too.
     let mut w8 = Writer::new(Format::LE8);
-    w8.token(&Token::Int(1 << 40)).unwrap();
+    assert_eq!(
+        w8.token(&Token::Int(1 << 40)).unwrap_err().kind,
+        ErrorKind::IntegerOutOfRange(1 << 40)
+    );
+    assert!(w8.is_empty());
+    w8.token(&Token::Int64(1 << 40)).unwrap();
 }
 
 #[test]
 fn string_forms() {
     assert_eq!(StrForm::for_len(0), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(255), Some(StrForm::Short));
-    assert_eq!(StrForm::for_len(256), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(65_535), Some(StrForm::Medium));
-    assert_eq!(StrForm::for_len(65_536), Some(StrForm::Long));
+    assert_eq!(StrForm::for_len(254), Some(StrForm::Short));
+    assert_eq!(StrForm::for_len(255), Some(StrForm::Medium));
+    assert_eq!(StrForm::for_len(32_766), Some(StrForm::Medium));
+    assert_eq!(StrForm::for_len(32_767), Some(StrForm::Long));
+    assert_eq!(StrForm::for_len(i32::MAX as usize), Some(StrForm::Long));
+    assert_eq!(StrForm::for_len(i32::MAX as usize + 1), None);
+    assert_eq!(StrForm::Medium.max_len(), 32_767);
+    // A new string takes the kernel's form for its length.
+    let at = |n: usize| {
+        let bytes = vec![b'a'; n];
+        let mut out = encode(Token::Str(Str::new(&bytes)), Format::LE4);
+        out.truncate(5);
+        out
+    };
+    assert_eq!(at(254)[..2], [0x07, 0xfe]);
+    assert_eq!(at(255)[..3], [0x08, 0xff, 0x00]);
+    assert_eq!(at(32_766)[..3], [0x08, 0xfe, 0x7f]);
+    assert_eq!(at(32_767), [0x09, 0xff, 0x7f, 0, 0]);
+    let wide = vec![b'a'; 32_767];
+    let mut out = encode(Token::Str(Str::new(&wide)), Format::LE8);
+    out.truncate(9);
+    assert_eq!(out, [0x09, 0xff, 0x7f, 0, 0, 0, 0, 0, 0]);
+    let mut out = encode(Token::Str(Str::new(&[b'a'; 255])), BE4);
+    out.truncate(3);
+    assert_eq!(out, [0x08, 0x00, 0xff]);
+    // The largest 2-byte length reads back.
+    let mut max = vec![0x08, 0xff, 0x7f];
+    max.extend_from_slice(&[b'a'; 32_767]);
+    assert_eq!(decode_one(&max, Format::LE4).encoded_len(4), max.len());
     let s = Str::from("plain");
     assert_eq!(s.form, StrForm::Short);
     assert_eq!(s.as_str(), Some("plain"));
