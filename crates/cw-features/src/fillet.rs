@@ -16,8 +16,8 @@
 //! - [`FilletFeature`] / [`FilletFeatures`]: the typed handle and collection.
 //!
 //! The compute layer has no blend support yet (`cw-geom`/`cw-topology` model no
-//! fillet), so the compute seam registers the fillet/chamfer gap in `UNCERTAIN.md`;
-//! the stored state is the settled API observable.
+//! fillet or chamfer), so the compute seam registers the fillet/chamfer gap in
+//! `UNCERTAIN.md` (CF-47); the stored state is the settled API observable.
 
 use cw_expr::{NoVariables, evaluate_expression};
 use cw_topology::{EdgeId, FaceId};
