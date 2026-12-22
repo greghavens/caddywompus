@@ -21,6 +21,7 @@ use std::sync::Arc;
 use super::pc3::{PdfPreset, PlotterSettings};
 use super::ttf::TrueTypeFont;
 use crate::error::{FileErrorCode, Result, TranslatorError};
+pub use cw_drawing::pdf::StandardFont;
 
 /// Message id: the sheet range names a sheet the drawing does not have or cannot be read.
 pub const INVALID_SHEET_RANGE_MESSAGE: &str = "PDFExportInvalidSheetRange";
@@ -184,30 +185,48 @@ pub enum Shape {
     Text {
         /// The baseline start.
         origin: [f64; 2],
-        /// The text height (mm).
+        /// The cap height (mm).
         height: f64,
         /// Counter-clockwise rotation (radians).
         rotation: f64,
         /// The text.
         text: String,
-        /// The TrueType font, embedded; the standard sans-serif font when absent.
-        font: Option<Arc<TrueTypeFont>>,
+        /// The font.
+        font: TextFont,
     },
-    /// An RGB raster image placed with its lower-left corner at `origin`.
+    /// An RGB raster image mapped onto a parallelogram: its lower-left pixel corner at
+    /// `origin`, its bottom edge along `u` and its left edge along `v`.
     Image {
         /// The lower-left corner.
         origin: [f64; 2],
-        /// The placed width (mm).
-        width: f64,
-        /// The placed height (mm).
-        height: f64,
+        /// The image's x axis on the sheet (its full width, mm).
+        u: [f64; 2],
+        /// The image's y axis on the sheet (its full height, mm).
+        v: [f64; 2],
         /// Pixel columns.
         px_width: usize,
         /// Pixel rows.
         px_height: usize,
         /// Row-major RGB bytes, top row first.
         rgb: Vec<u8>,
+        /// Row-major opacity bytes (255 opaque), when the image has transparency.
+        alpha: Option<Vec<u8>>,
     },
+}
+
+/// The font of a text shape.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextFont {
+    /// One of the standard faces every PDF viewer has (not embedded).
+    Standard(StandardFont),
+    /// A TrueType font, embedded.
+    Embedded(Arc<TrueTypeFont>),
+}
+
+impl Default for TextFont {
+    fn default() -> Self {
+        Self::Standard(StandardFont::Helvetica)
+    }
 }
 
 /// A shape with its drawing attributes.
@@ -219,6 +238,9 @@ pub struct SheetItem {
     pub color: [u8; 3],
     /// The line weight (mm).
     pub line_weight: f64,
+    /// The dash pattern of a stroked shape (mm): positive values are dashes, negative
+    /// values gaps, zeros dots; empty for a continuous line.
+    pub dashes: Vec<f64>,
     /// The shape.
     pub shape: Shape,
 }
@@ -513,21 +535,33 @@ fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
-/// Font resources of one document: the standard font and the embedded TrueType fonts.
+/// Font resources of one document: the standard faces used and the embedded TrueType
+/// fonts.
 #[derive(Default)]
 struct Fonts {
-    standard: Option<usize>,
+    standard: Vec<(StandardFont, usize)>,
     embedded: Vec<(Arc<TrueTypeFont>, usize)>,
 }
 
 impl Fonts {
     /// The resource name and object of a text shape's font.
-    fn get(&mut self, doc: &mut Doc, font: Option<&Arc<TrueTypeFont>>) -> (String, usize) {
-        let Some(f) = font else {
-            let id = *self.standard.get_or_insert_with(|| {
-                doc.add("<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>")
-            });
-            return ("F0".into(), id);
+    fn get(&mut self, doc: &mut Doc, font: &TextFont) -> (String, usize) {
+        let f = match font {
+            TextFont::Standard(face) => {
+                let i = match self.standard.iter().position(|(g, _)| g == face) {
+                    Some(i) => i,
+                    None => {
+                        let id = doc.add(format!(
+                            "<</Type/Font/Subtype/Type1/BaseFont/{}/Encoding/WinAnsiEncoding>>",
+                            face.base_name()
+                        ));
+                        self.standard.push((*face, id));
+                        self.standard.len() - 1
+                    }
+                };
+                return (format!("S{i}"), self.standard[i].1);
+            }
+            TextFont::Embedded(f) => f,
         };
         if let Some(i) = self
             .embedded
@@ -647,22 +681,33 @@ fn arc_path(out: &mut String, pl: &Placement, c: [f64; 2], r: f64, a0: f64, a1: 
     }
 }
 
-/// Box-filters an image down by an integer factor.
-fn downsample(rgb: &[u8], w: usize, h: usize, f: usize) -> (Vec<u8>, usize, usize) {
+/// The dash operator of a pattern in sheet millimetres: dashes and gaps by length, dots
+/// as zero-length dashes (round caps draw them).
+fn dash_op(pl: &Placement, dashes: &[f64]) -> String {
+    let lengths: Vec<String> = dashes.iter().map(|d| num(pl.len(d.abs()))).collect();
+    if lengths.is_empty() || dashes.iter().all(|d| *d == 0.0) {
+        "[] 0 d".into()
+    } else {
+        format!("[{}] 0 d", lengths.join(" "))
+    }
+}
+
+/// Box-filters an image of `channels` bytes per pixel down by an integer factor.
+fn downsample(px: &[u8], w: usize, h: usize, channels: usize, f: usize) -> (Vec<u8>, usize, usize) {
     if f <= 1 {
-        return (rgb.to_vec(), w, h);
+        return (px[..w * h * channels].to_vec(), w, h);
     }
     let (nw, nh) = (w.div_ceil(f), h.div_ceil(f));
-    let mut out = Vec::with_capacity(nw * nh * 3);
+    let mut out = Vec::with_capacity(nw * nh * channels);
     for y in 0..nh {
         for x in 0..nw {
-            let mut sum = [0u32; 3];
+            let mut sum = vec![0u32; channels];
             let mut n = 0u32;
             for yy in y * f..((y + 1) * f).min(h) {
                 for xx in x * f..((x + 1) * f).min(w) {
-                    let i = (yy * w + xx) * 3;
+                    let i = (yy * w + xx) * channels;
                     for (c, s) in sum.iter_mut().enumerate() {
-                        *s += u32::from(rgb.get(i + c).copied().unwrap_or(0));
+                        *s += u32::from(px.get(i + c).copied().unwrap_or(0));
                     }
                     n += 1;
                 }
@@ -706,7 +751,8 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
     let mut page_ids = Vec::new();
     for (sheet, setup) in sheets {
         let pl = placement(sheet, setup);
-        let mut content = String::new();
+        // Round caps and joins: dots of a dash pattern show as round dots.
+        let mut content = String::from("1 J 1 j\n");
         let mut xobjects = String::new();
         let mut font_res = std::collections::BTreeMap::new();
         let mut props = String::new();
@@ -742,7 +788,12 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
                     if points.len() < 2 {
                         continue;
                     }
-                    let _ = writeln!(content, "{r} {g} {b} RG {} w", num(lw));
+                    let _ = writeln!(
+                        content,
+                        "{r} {g} {b} RG {} w {}",
+                        num(lw),
+                        dash_op(&pl, &item.dashes)
+                    );
                     for (i, q) in points.iter().enumerate() {
                         let q = pl.pt(*q);
                         let _ = writeln!(
@@ -765,7 +816,12 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
                     while e <= *start {
                         e += std::f64::consts::TAU;
                     }
-                    let _ = writeln!(content, "{r} {g} {b} RG {} w", num(lw));
+                    let _ = writeln!(
+                        content,
+                        "{r} {g} {b} RG {} w {}",
+                        num(lw),
+                        dash_op(&pl, &item.dashes)
+                    );
                     arc_path(&mut content, &pl, *center, *radius, *start, e, true);
                     content.push_str("S\n");
                 }
@@ -796,15 +852,15 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
                     if text.is_empty() {
                         continue;
                     }
-                    let (fname, fid) = fonts.get(&mut doc, font.as_ref());
+                    let (fname, fid) = fonts.get(&mut doc, font);
                     font_res.insert(fname.clone(), fid);
-                    // The text height is the cap height for an embedded font.
-                    let size = match font {
-                        Some(f) if f.cap_height > 0 => {
-                            pl.len(*height) * 1000.0 / f.scale_1000(f.cap_height)
-                        }
-                        _ => pl.len(*height) / 0.718,
+                    // The text height is the cap height.
+                    let cap_1000 = match font {
+                        TextFont::Embedded(f) if f.cap_height > 0 => f.scale_1000(f.cap_height),
+                        TextFont::Embedded(_) => 718.0,
+                        TextFont::Standard(face) => face.cap_height(),
                     };
+                    let size = pl.len(*height) * 1000.0 / cap_1000;
                     let o = pl.pt(*origin);
                     let (s, c) = rotation.sin_cos();
                     let mut bytes = String::new();
@@ -835,28 +891,45 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
                 }
                 Shape::Image {
                     origin,
-                    width,
-                    height,
+                    u,
+                    v,
                     px_width,
                     px_height,
                     rgb,
+                    alpha,
                 } => {
-                    if *px_width == 0 || *px_height == 0 || rgb.len() < px_width * px_height * 3 {
+                    let pixels = px_width * px_height;
+                    if pixels == 0
+                        || rgb.len() < pixels * 3
+                        || alpha.as_ref().is_some_and(|a| a.len() < pixels)
+                    {
                         continue;
                     }
-                    // Limit the effective resolution to the raster limit.
-                    let inches = pl.len(*width) / 72.0;
-                    let dpi = *px_width as f64 / inches.max(1e-9);
+                    // Limit the effective resolution to the raster limit, along the
+                    // image's more finely sampled axis.
+                    let (wu, wv) = (pl.len(u[0].hypot(u[1])), pl.len(v[0].hypot(v[1])));
+                    let dpi = (*px_width as f64 / (wu / 72.0).max(1e-9))
+                        .max(*px_height as f64 / (wv / 72.0).max(1e-9));
                     let limit = f64::from(p.raster_limit.max(1));
                     let f = if dpi > limit {
                         (dpi / limit).ceil() as usize
                     } else {
                         1
                     };
-                    let (data, w, h) = downsample(rgb, *px_width, *px_height, f);
+                    let (data, w, h) = downsample(rgb, *px_width, *px_height, 3, f);
+                    let mask = alpha.as_ref().map(|a| {
+                        let (m, _, _) = downsample(a, *px_width, *px_height, 1, f);
+                        doc.stream(
+                            &format!(
+                                "/Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceGray/BitsPerComponent 8"
+                            ),
+                            &m,
+                        )
+                    });
+                    let smask = mask.map(|m| format!("/SMask {m} 0 R")).unwrap_or_default();
                     let im = doc.stream(
                         &format!(
-                            "/Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceRGB/BitsPerComponent 8"
+                            "/Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceRGB/BitsPerComponent 8{smask}"
                         ),
                         &data,
                     );
@@ -864,9 +937,11 @@ pub fn write_pdf(sheets: &[(Sheet, PageSetup)], settings: &PdfSettings) -> Resul
                     let o = pl.pt(*origin);
                     let _ = writeln!(
                         content,
-                        "q {} 0 0 {} {} {} cm /Im{k} Do Q",
-                        num(pl.len(*width)),
-                        num(pl.len(*height)),
+                        "q {} {} {} {} {} {} cm /Im{k} Do Q",
+                        num(pl.len(u[0])),
+                        num(pl.len(u[1])),
+                        num(pl.len(v[0])),
+                        num(pl.len(v[1])),
                         coord(o[0]),
                         coord(o[1])
                     );
@@ -1042,6 +1117,7 @@ mod tests {
                     layer: Some(0),
                     color: [0, 0, 0],
                     line_weight: 0.35,
+                    dashes: Vec::new(),
                     shape: Shape::Polyline {
                         points: vec![[10.0, 10.0], [100.0, 10.0], [100.0, 50.0]],
                         closed: true,
@@ -1051,6 +1127,7 @@ mod tests {
                     layer: Some(1),
                     color: [255, 0, 0],
                     line_weight: 0.18,
+                    dashes: vec![6.35, -3.175, 0.0, -3.175],
                     shape: Shape::Arc {
                         center: [150.0, 100.0],
                         radius: 20.0,
@@ -1062,6 +1139,7 @@ mod tests {
                     layer: None,
                     color: [0, 0, 255],
                     line_weight: 0.0,
+                    dashes: Vec::new(),
                     shape: Shape::Fill {
                         rings: vec![vec![[200.0, 20.0], [240.0, 20.0], [220.0, 60.0]]],
                     },
@@ -1070,37 +1148,41 @@ mod tests {
                     layer: Some(0),
                     color: [0, 0, 0],
                     line_weight: 0.0,
+                    dashes: Vec::new(),
                     shape: Shape::Text {
                         origin: [20.0, 180.0],
                         height: 5.0,
                         rotation: 0.0,
                         text: format!("{name} (A)"),
-                        font: None,
+                        font: TextFont::default(),
                     },
                 },
                 SheetItem {
                     layer: Some(0),
                     color: [0, 0, 0],
                     line_weight: 0.0,
+                    dashes: Vec::new(),
                     shape: Shape::Text {
                         origin: [20.0, 160.0],
                         height: 5.0,
                         rotation: 0.3,
                         text: "AB".into(),
-                        font: Some(font),
+                        font: TextFont::Embedded(font),
                     },
                 },
                 SheetItem {
                     layer: None,
                     color: [0, 0, 0],
                     line_weight: 0.0,
+                    dashes: Vec::new(),
                     shape: Shape::Image {
                         origin: [200.0, 150.0],
-                        width: 25.4,
-                        height: 25.4,
+                        u: [25.4, 0.0],
+                        v: [0.0, 25.4],
                         px_width: 1000,
                         px_height: 2,
                         rgb: vec![128; 6000],
+                        alpha: Some(vec![255; 2000]),
                     },
                 },
             ],
@@ -1221,6 +1303,8 @@ mod tests {
         assert!(page1.contains("EMC"));
         // Line weights on page 1: 0.35 mm = 0.9921 pt.
         assert!(page1.contains("0 0 0 RG 0.9921 w"), "{page1}");
+        // Standard faces are referenced, not embedded.
+        assert!(page1.contains("/S0 "));
         // Full circle as four Bézier segments.
         assert_eq!(page1.matches(" c\n").count(), 4);
         assert!(page1.contains("f*"));
@@ -1230,8 +1314,22 @@ mod tests {
             .find(|c| c.contains("(Sheet2 \\(A\\)) Tj"))
             .unwrap();
         assert!(page2.contains("0 0 0 RG 0 w"));
-        // The 1000 px image over one inch is limited to 600 dpi: 2× reduction to 500 px.
-        assert!(text.contains("/Width 500/Height 1/"));
+        // The 1000 px image over one inch is limited to 600 dpi: 2× reduction to 500 px,
+        // with its opacity as a soft mask of the same size.
+        assert!(text.contains("/Width 500/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask"));
+        assert!(text.contains("/Width 500/Height 1/ColorSpace/DeviceGray"));
+        assert!(
+            page1.contains("q 72 0 0 72 566.925 425.19 cm /Im5 Do Q"),
+            "{page1}"
+        );
+        // Dash patterns: dashes and gaps by length, dots as zero-length dashes with round
+        // caps; continuous lines reset the pattern.
+        assert!(page1.starts_with("1 J 1 j\n"));
+        assert!(
+            page1.contains("1 0 0 RG 0.5102 w [18 9 0 9] 0 d"),
+            "{page1}"
+        );
+        assert!(page1.contains("0 0 0 RG 0.9921 w [] 0 d"));
     }
 
     #[test]

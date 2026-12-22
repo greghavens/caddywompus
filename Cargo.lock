@@ -2261,6 +2261,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "cw-brep",
+ "cw-drawing",
  "cw-geom",
  "cw-math",
  "cw-mesh",
