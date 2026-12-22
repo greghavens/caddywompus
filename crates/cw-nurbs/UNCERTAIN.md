@@ -345,8 +345,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     reached (where the curve stops moving, a whole range of parameters has that length).
     Running past an end of a non-periodic curve fails. Where: `curve_length.rs`
     (`parameter_at_arc_length`). Test: `strokes_and_inverse_length_rules`.
-    **Checked (2026-12-21):** see the note on item 20 — no confirming body in
-    the corpus; the rule stays local policy.
+    **Checked (2026-12-21):** see the note on item 20 — Fusion's rule is not
+    determined; the rule stays local policy.
 
 ## Decomposition
 
