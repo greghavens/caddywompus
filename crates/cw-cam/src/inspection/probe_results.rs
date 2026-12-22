@@ -805,3 +805,47 @@ mod tests {
         );
     }
 }
+
+/// Extracts one results set from the file at `path`. A file that cannot be read gives no
+/// lines (and so the no-data bit).
+pub fn extract_results_file(path: &std::path::Path, units_code: i32) -> Result<ResultsData, i32> {
+    ResultsUnits::from_code(units_code)?;
+    extract_results(&std::fs::read(path).unwrap_or_default(), units_code)
+}
+
+/// Extracts one results set per section of the file at `path`; an unreadable file gives no
+/// lines.
+pub fn extract_multiple_results_file(
+    path: &std::path::Path,
+    units_code: i32,
+) -> Result<MultipleResultsData, i32> {
+    ResultsUnits::from_code(units_code)?;
+    extract_multiple_results(&std::fs::read(path).unwrap_or_default(), units_code)
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use crate::inspection::results::STATUS_NO_DATA;
+
+    #[test]
+    fn missing_results_files_have_no_data() {
+        let missing = std::path::Path::new("/nonexistent/cw-cam-results.txt");
+        assert!(
+            extract_results_file(missing, 0)
+                .unwrap()
+                .status
+                .test(STATUS_NO_DATA)
+        );
+        assert!(
+            extract_multiple_results_file(missing, 1)
+                .unwrap()
+                .status
+                .test(STATUS_NO_DATA)
+        );
+        assert_eq!(
+            extract_results_file(missing, 5),
+            Err(crate::inspection::results::ERROR_BAD_UNITS)
+        );
+    }
+}

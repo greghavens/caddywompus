@@ -1353,3 +1353,43 @@ mod tests {
         assert!((a.sin + 1.0).abs() < 1e-15 && a.cos.abs() < 1e-15);
     }
 }
+
+/// Interface error raised when a file-reference path is not valid UTF-8 text.
+pub const ERROR_BAD_PATH: i32 = 1011;
+/// Interface error raised when the file-reference file cannot be read.
+pub const ERROR_UNREADABLE_FILE: i32 = 1012;
+
+/// Reads the file references of the file at `path` (UTF-8 bytes). The path must be UTF-8 and
+/// name a readable regular file.
+pub fn extract_file_references_from_file(path: &[u8]) -> Result<FileReferences, i32> {
+    let path = std::str::from_utf8(path).map_err(|_| ERROR_BAD_PATH)?;
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return Err(ERROR_UNREADABLE_FILE);
+    }
+    let bytes = std::fs::read(path).map_err(|_| ERROR_UNREADABLE_FILE)?;
+    Ok(extract_file_references(&bytes))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn reference_files_report_bad_paths_and_unreadable_files() {
+        assert_eq!(
+            extract_file_references_from_file(b"\xff"),
+            Err(ERROR_BAD_PATH)
+        );
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            extract_file_references_from_file(dir.to_str().unwrap().as_bytes()),
+            Err(ERROR_UNREADABLE_FILE)
+        );
+        let file = dir.join(format!("cw-cam-refs-{}.txt", std::process::id()));
+        std::fs::write(&file, "DOCUMENTID abc\n").unwrap();
+        let refs = extract_file_references_from_file(file.to_str().unwrap().as_bytes()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(refs.document_id, "abc");
+    }
+}
