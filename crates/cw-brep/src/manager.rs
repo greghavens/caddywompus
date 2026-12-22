@@ -26,7 +26,7 @@ use crate::kernel;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TemporaryBRepManager;
 
-/// The one manager object (§8): the decompiled client stub asks the class factory for
+/// The one manager object (§8): the reference client stub asks the class factory for
 /// the server object of this class type and narrows it, so every `get()` is the same
 /// object.
 static MANAGER: TemporaryBRepManager = TemporaryBRepManager;
@@ -217,7 +217,7 @@ impl TemporaryBRepManager {
     }
 
     /// `createBox(box)` (§8): the temporary solid box from the oriented box
-    /// (`ASMInterface::createBlock` then transform, done here in one construction).
+    /// (`createBlock` then transform, done here in one construction).
     /// The faces are added in the recorded order (+height, −height, −width, −length,
     /// +width, +length). With the other two dimensions 1, a zero length or width
     /// raises 3; zero height returns the collapsed zero-volume body (a planar sheet —
