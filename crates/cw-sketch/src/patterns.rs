@@ -134,14 +134,8 @@ pub struct RectangularPatternConstraintInput {
     parameters: ParameterTable,
 }
 
-/// The largest instance count one pattern axis accepts. The reference records no upper
-/// bound; the crate refuses larger counts (code 3) so a huge finite quantity cannot exhaust
-/// memory before any geometry is created.
-pub const MAX_PATTERN_AXIS_COUNT: usize = 10_000;
-
-/// The largest number of entities one pattern may create (instances × patterned entities).
-/// Same rationale as [`MAX_PATTERN_AXIS_COUNT`].
-pub const MAX_PATTERN_COPIES: usize = 100_000;
+/// The largest instance count one pattern axis holds: a quantity is a 32-bit whole number.
+pub const MAX_PATTERN_AXIS_COUNT: usize = i32::MAX as usize;
 
 /// The default instance count of an unset quantity.
 const DEFAULT_QUANTITY: usize = 3;
@@ -149,14 +143,18 @@ const DEFAULT_QUANTITY: usize = 3;
 /// A distance below this magnitude (cm) collapses its axis to one instance.
 const COLLAPSE_DISTANCE: f64 = 1e-6;
 
-/// The number of mask entries of a `q1 × q2` grid (`q1 × q2 − 1`), or `None` when the grid
-/// exceeds the crate's resource limits.
+/// The number of mask entries of a `q1 × q2` grid (`q1 × q2 − 1`), or `None` when that
+/// count overflows.
 fn mask_len(q1: usize, q2: usize) -> Option<usize> {
-    let cells = q1.checked_mul(q2)?;
-    if q1 > MAX_PATTERN_AXIS_COUNT || q2 > MAX_PATTERN_AXIS_COUNT || cells > MAX_PATTERN_COPIES {
-        return None;
-    }
-    cells.checked_sub(1)
+    q1.checked_mul(q2)?.checked_sub(1)
+}
+
+/// An all-false mask of `n` entries, or `None` when it cannot be stored.
+fn false_mask(n: usize) -> Option<Vec<bool>> {
+    let mut mask = Vec::new();
+    mask.try_reserve_exact(n).ok()?;
+    mask.resize(n, false);
+    Some(mask)
 }
 
 impl RectangularPatternConstraintInput {
@@ -271,8 +269,8 @@ impl RectangularPatternConstraintInput {
     }
 
     /// The instance count of a quantity value: evaluated as a unitless number and rounded
-    /// to the nearest integer, halves away from zero. Below one instance (or above
-    /// [`MAX_PATTERN_AXIS_COUNT`]) fails with code 3; an unevaluable expression fails with
+    /// to the nearest integer, halves away from zero. Below one instance (or beyond
+    /// [`MAX_PATTERN_AXIS_COUNT`], the 32-bit range a quantity is held in) fails with code 3; an unevaluable expression fails with
     /// [`SketchError::InvalidExpression`].
     fn count_of(&self, value: &ValueInput) -> Result<usize, SketchError> {
         let v = value.evaluate(&self.parameters, false)?;
@@ -394,7 +392,9 @@ impl RectangularPatternConstraintInput {
         if let Some(flags) = &self.suppressed {
             return flags.clone();
         }
-        mask_len(self.count_one(), self.count_two()).map_or_else(Vec::new, |n| vec![false; n])
+        mask_len(self.count_one(), self.count_two())
+            .and_then(false_mask)
+            .unwrap_or_default()
     }
 
     fn count_one(&self) -> usize {
@@ -527,7 +527,7 @@ impl RectangularPatternConstraint {
 }
 
 /// The instance count of an evaluated quantity: rounded to the nearest integer, halves
-/// away from zero; `None` below one instance, for a non-finite value or above
+/// away from zero; `None` below one instance, for a non-finite value or beyond
 /// [`MAX_PATTERN_AXIS_COUNT`]. The bound is checked on the float before the conversion.
 fn instance_count(v: f64) -> Option<usize> {
     let n = v.round();
@@ -787,14 +787,26 @@ impl Sketch {
         let distance_two = distance(input.distance_two.as_ref())?;
 
         // --- The input grid and its mask. ---
-        let input_cells = mask_len(quantity_one, quantity_two)
-            .ok_or(SketchError::InvalidGeometry("pattern_too_large"))?;
+        // There is no upper limit on the copies; a grid whose cells or copies cannot be
+        // stored fails as an internal failure before anything is created.
+        let out_of_memory = SketchError::InternalValidation("pattern_out_of_memory");
+        let input_cells = mask_len(quantity_one, quantity_two).ok_or(out_of_memory.clone())?;
+        let copies = input_cells
+            .checked_mul(sources.len())
+            .ok_or(out_of_memory.clone())?;
+        let mut room: Vec<(i64, i64)> = Vec::new();
+        room.try_reserve_exact(input_cells)
+            .map_err(|_| out_of_memory.clone())?;
+        drop(room);
+        self.entities
+            .try_reserve(copies)
+            .map_err(|_| out_of_memory.clone())?;
         let input_mask = match &input.suppressed {
             Some(flags) if flags.len() != input_cells => {
                 return Err(SketchError::PatternInput("suppression_length"));
             }
             Some(flags) => flags.clone(),
-            None => vec![false; input_cells],
+            None => false_mask(input_cells).ok_or(out_of_memory)?,
         };
 
         // --- A distance below 1e-6 collapses its axis to one instance; the mask keeps the
@@ -833,21 +845,20 @@ impl Sketch {
             input.symmetric_one,
             input.symmetric_two,
         );
+        let input_index: std::collections::HashMap<(i64, i64), usize> = input_grid
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (*c, i))
+            .collect();
         let mask: Vec<bool> = cells
             .iter()
             .map(|cell| {
-                input_grid
-                    .iter()
-                    .position(|c| c == cell)
-                    .and_then(|i| input_mask.get(i).copied())
+                input_index
+                    .get(cell)
+                    .and_then(|i| input_mask.get(*i).copied())
                     .unwrap_or(false)
             })
             .collect();
-        cells
-            .len()
-            .checked_mul(sources.len())
-            .filter(|n| *n <= MAX_PATTERN_COPIES)
-            .ok_or(SketchError::InvalidGeometry("pattern_too_large"))?;
 
         // --- Build every live instance before any mutation. ---
         let source_points: Vec<EntityId> = sources
@@ -1528,6 +1539,17 @@ mod tests {
     }
 
     #[test]
+    fn a_large_pattern_makes_every_copy() {
+        let mut s = sketch();
+        let (_, mut input) = grid_input(&mut s);
+        input.set_quantity_one(ValueInput::Real(10_000.0)).unwrap();
+        input.set_quantity_two(ValueInput::Real(1.0)).unwrap();
+        let before = s.curves().count();
+        s.add_rectangular_pattern(&input).expect("large pattern");
+        assert_eq!(s.curves().count(), before + 9_999);
+    }
+
+    #[test]
     fn huge_and_nonfinite_inputs_are_rejected_before_any_copy() {
         let mut s = sketch();
         let (_, mut input) = grid_input(&mut s);
@@ -1544,14 +1566,22 @@ mod tests {
         input
             .set_quantity_two(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64))
             .unwrap();
+        // No upper limit, but a grid that cannot be stored fails as an internal failure.
         let err = s
             .add_rectangular_pattern(&input)
-            .expect_err("grid too large");
-        assert!(matches!(
+            .expect_err("grid too large to store");
+        assert_eq!(
             err,
-            SketchError::InvalidGeometry("pattern_too_large")
-        ));
-        assert_untouched(&s, err);
+            SketchError::InternalValidation("pattern_out_of_memory")
+        );
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        assert_eq!(s.entity_count(), before);
+        assert!(s.pattern_constraints().is_empty());
+        assert!(
+            input
+                .set_quantity_one(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64 + 1.0))
+                .is_err()
+        );
         assert!(input.set_suppressed(vec![false]).is_err());
         input.set_quantity_one(ValueInput::Real(3.0)).unwrap();
         input.set_quantity_two(ValueInput::Real(2.0)).unwrap();
