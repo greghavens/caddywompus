@@ -52,6 +52,6 @@ pub use manager::{
 pub use ops::{SnapKind, SnapTarget};
 pub use symmetry::Symmetry;
 pub use tsm::{
-    CapType, TsmError, TsmSurface, VertexDirection, decode_cage, encode_cage, read_tsm,
-    read_tsm_file, read_tsm_stream, write_tsm,
+    CapType, TsmError, TsmErrorKind, TsmSurface, VertexDirection, decode_cage, encode_cage,
+    read_tsm, read_tsm_file, read_tsm_stream, write_tsm,
 };

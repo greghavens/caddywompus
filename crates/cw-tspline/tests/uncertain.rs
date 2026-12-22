@@ -17,7 +17,7 @@
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_tspline::error::GenericErrorCode;
-use cw_tspline::tsm::{OUTCOME_REFUSED, decode_cage, read_tsm, write_tsm};
+use cw_tspline::tsm::{TsmErrorKind, decode_cage, read_tsm, write_tsm};
 use cw_tspline::{
     BodiesOwner, BoxInput, Cage, CageVertexId, Design, EditFormInput, Entity, EntityTarget,
     FaceCorner, FormAddFaceInput, FormEdgeInsertionSide, FormFeatureHandle, FormInsertEdgeInput,
@@ -250,7 +250,7 @@ fn owner_gates_without_edit_state_checks() {
 }
 
 /// Item 7: the settled TSM items — the tag, forced G1 caps, byte-exact round
-/// trips, outcome 6 for a wrong tag — and an import that rebuilds the cage.
+/// trips, a bad-tag refusal for a wrong tag — and an import that rebuilds the cage.
 #[test]
 fn tsm_settled_items_and_nonempty_import() {
     let mut collection = collection();
@@ -262,8 +262,8 @@ fn tsm_settled_items_and_nonempty_import() {
     let surface = read_tsm(&description).expect("read");
     assert_eq!(write_tsm(&surface), description);
     assert_eq!(
-        read_tsm("not a tsm file at all").unwrap_err().outcome(),
-        OUTCOME_REFUSED
+        read_tsm("not a tsm file at all").unwrap_err().kind(),
+        TsmErrorKind::BadTag
     );
     let source = decode_cage(&surface).expect("decode");
     assert_eq!(source, *body.cage());

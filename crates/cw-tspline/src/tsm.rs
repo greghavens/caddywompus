@@ -3,8 +3,8 @@
 //! The format is the text of `getTSMDescription`, `saveAsTSMFile`,
 //! `addByTSMDescription` and `addByTSMFile`. Every real is written with **18
 //! significant digits**. A reader accepts only text whose first seven bytes are
-//! the version tag `#TS0200`; anything else fails to parse with kernel outcome
-//! 6, which `addByTSMDescription` reports as code 3.
+//! the version tag `#TS0200`; anything else is refused ([`TsmErrorKind::BadTag`]),
+//! which `addByTSMDescription` reports as code 3.
 //!
 //! Layout, in order: the seven-byte tag followed by two LFs; six header
 //! lines (`degree`, `cap-type`, `star-smoothness`, `units`, `end-conditions`,
@@ -53,18 +53,8 @@ use cw_math::Point3;
 use crate::cage::{Cage, RawEdge, RawFace, RawGrip, RawVertex};
 
 /// The seven-byte version tag (§5.4). The reader reads exactly these seven
-/// bytes and refuses anything else with kernel outcome 6.
+/// bytes and refuses anything else ([`TsmErrorKind::BadTag`]).
 pub const TSM_TAG: [u8; 7] = *b"#TS0200";
-
-/// Kernel outcome: a value below its minimum (§5.3 outcome table).
-pub const OUTCOME_BELOW_MINIMUM: i32 = 22;
-/// Kernel outcome: a value above its maximum (§5.3 outcome table).
-pub const OUTCOME_ABOVE_MAXIMUM: i32 = 21;
-/// Kernel outcome: an input the shape cannot have, including a refused TSM
-/// version tag (§5.4).
-pub const OUTCOME_REFUSED: i32 = 6;
-/// Kernel outcome: accepted (§5.3 outcome table).
-pub const OUTCOME_ACCEPTED: i32 = 1;
 
 /// The largest TSM text the readers accept, in bytes. The block container of
 /// §5.4 refuses a declared size above this value, and the readers apply the
@@ -78,27 +68,40 @@ pub const MAX_PP_LIST: usize = 1 << 16;
 /// The longest raw line an unidentified block may carry, in bytes.
 pub const MAX_RAW_LINE: usize = 1 << 16;
 
-/// A TSM read or write failure: a kernel outcome code and a message.
+/// What went wrong in a TSM read or write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TsmErrorKind {
+    /// The file or stream could not be opened, read or written.
+    Io,
+    /// The text does not start with the version tag [`TSM_TAG`].
+    BadTag,
+    /// The text is larger than [`MAX_TSM_BYTES`].
+    TooLarge,
+    /// The text has the tag but its records do not follow the format, or
+    /// they do not describe a cage.
+    Malformed,
+}
+
+/// A TSM read or write failure: what went wrong and a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TsmError {
-    outcome: i32,
+    kind: TsmErrorKind,
     message: String,
 }
 
 impl TsmError {
-    /// A failure with the given kernel outcome.
-    pub fn new(outcome: i32, message: impl Into<String>) -> Self {
+    /// A failure of the given kind.
+    pub fn new(kind: TsmErrorKind, message: impl Into<String>) -> Self {
         Self {
-            outcome,
+            kind,
             message: message.into(),
         }
     }
 
-    /// The kernel outcome code (§5.3 table: 1 accepted, 22 below minimum,
-    /// 21 above maximum, 6 refused).
+    /// What went wrong.
     #[must_use]
-    pub fn outcome(&self) -> i32 {
-        self.outcome
+    pub fn kind(&self) -> TsmErrorKind {
+        self.kind
     }
 
     /// The message.
@@ -110,7 +113,7 @@ impl TsmError {
 
 impl fmt::Display for TsmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (outcome {})", self.message, self.outcome)
+        f.write_str(&self.message)
     }
 }
 
@@ -118,7 +121,7 @@ impl std::error::Error for TsmError {}
 
 impl From<&str> for TsmError {
     fn from(message: &str) -> Self {
-        Self::new(OUTCOME_REFUSED, message)
+        Self::new(TsmErrorKind::Malformed, message)
     }
 }
 
@@ -531,7 +534,11 @@ pub fn star_knot_rule_text(value: i32) -> String {
 }
 
 fn bad(what: &str) -> TsmError {
-    TsmError::new(OUTCOME_REFUSED, what.to_string())
+    TsmError::new(TsmErrorKind::Malformed, what.to_string())
+}
+
+fn io_failure(what: &str) -> TsmError {
+    TsmError::new(TsmErrorKind::Io, what.to_string())
 }
 
 /// Reads a TSM file (§5.1 `addByTSMFile`). The seven-byte tag is read and
@@ -541,7 +548,7 @@ fn bad(what: &str) -> TsmError {
 /// accumulated further. The text then goes through [`read_tsm`].
 pub fn read_tsm_file(path: &str) -> Result<TsmSurface, TsmError> {
     let file = std::fs::File::open(path)
-        .map_err(|err| bad(&format!("the TSM file cannot be opened: {err}")))?;
+        .map_err(|err| io_failure(&format!("the TSM file cannot be opened: {err}")))?;
     read_tsm_stream(file)
 }
 
@@ -555,25 +562,31 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(bad(&format!("the TSM stream cannot be read: {err}"))),
+            Err(err) => return Err(io_failure(&format!("the TSM stream cannot be read: {err}"))),
         }
     }
     if filled < tag.len() || tag != TSM_TAG {
-        return Err(bad("unrecognised TSM version tag"));
+        return Err(TsmError::new(
+            TsmErrorKind::BadTag,
+            "unrecognised TSM version tag",
+        ));
     }
     let mut bytes = tag.to_vec();
     stream
         .read_to_end(&mut bytes)
-        .map_err(|err| bad(&format!("the TSM stream cannot be read: {err}")))?;
+        .map_err(|err| io_failure(&format!("the TSM stream cannot be read: {err}")))?;
     if bytes.len() > MAX_TSM_BYTES {
-        return Err(bad("the TSM text is larger than the reader accepts"));
+        return Err(TsmError::new(
+            TsmErrorKind::TooLarge,
+            "the TSM text is larger than the reader accepts",
+        ));
     }
     let text = String::from_utf8(bytes).map_err(|_| bad("the TSM text is not ASCII"))?;
     read_tsm(&text)
 }
 
 /// Parses a TSM text (§5.4). The tag must be `#TS0200` or the parse fails
-/// with kernel outcome 6 (which `addByTSMDescription` reports as code 3).
+/// with [`TsmErrorKind::BadTag`] (which `addByTSMDescription` reports as code 3).
 /// Beyond the tag the reader accepts exactly the layout [`write_tsm`]
 /// produces — the documented header order, the fixed record order and the
 /// five trailing lines — and keeps the raw lines of the two unidentified
@@ -587,10 +600,16 @@ pub fn read_tsm_stream(stream: impl Read) -> Result<TsmSurface, TsmError> {
 pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
     let bytes = text.as_bytes();
     if bytes.len() < TSM_TAG.len() || bytes[..TSM_TAG.len()] != TSM_TAG {
-        return Err(bad("unrecognised TSM version tag"));
+        return Err(TsmError::new(
+            TsmErrorKind::BadTag,
+            "unrecognised TSM version tag",
+        ));
     }
     if bytes.len() > MAX_TSM_BYTES {
-        return Err(bad("the TSM text is larger than the reader accepts"));
+        return Err(TsmError::new(
+            TsmErrorKind::TooLarge,
+            "the TSM text is larger than the reader accepts",
+        ));
     }
 
     // The writer emits two LFs after the tag and one after every line;
@@ -969,7 +988,7 @@ fn flag(value: i32, what: &str) -> Result<bool, TsmError> {
 /// [`encode_cage`]). Every cross reference is checked — record numbers in
 /// range and live, face loops closed and consistent with their edges, every
 /// link and grip used exactly once, at most two faces per edge, finite
-/// positions — and any failure is a parse error (kernel outcome 6). A surface
+/// positions — and any failure is a parse error ([`TsmErrorKind::Malformed`]). A surface
 /// whose tables are all empty gives an empty cage.
 pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
     let (nf, ne, nv, nl, ng) = (
@@ -1390,10 +1409,10 @@ mod tests {
     #[test]
     fn reader_refuses_anything_but_the_tag() {
         // §5.4: the reader reads exactly seven bytes and refuses anything
-        // else with outcome 6.
+        // else as a bad tag.
         for text in ["", "#TS020", "#TS0300\n", "XML-ish\n", "#ts0200\n"] {
             let err = read_tsm(text).expect_err("refused");
-            assert_eq!(err.outcome(), OUTCOME_REFUSED);
+            assert_eq!(err.kind(), TsmErrorKind::BadTag);
         }
         // A bare tag passes the byte check but has no records.
         assert!(read_tsm("#TS0200").is_err());
@@ -1405,12 +1424,12 @@ mod tests {
         // seven tag bytes are read.
         let endless = std::io::repeat(b'x');
         let err = read_tsm_stream(endless).expect_err("wrong tag");
-        assert_eq!(err.outcome(), OUTCOME_REFUSED);
+        assert_eq!(err.kind(), TsmErrorKind::BadTag);
         // An endless stream with the right tag stops at the byte bound
         // instead of accumulating forever.
         let endless = std::io::Cursor::new(TSM_TAG.to_vec()).chain(std::io::repeat(b'\n'));
         let err = read_tsm_stream(endless).expect_err("too long");
-        assert!(err.message().contains("larger"));
+        assert_eq!(err.kind(), TsmErrorKind::TooLarge);
         // A valid stream parses.
         let text = write_tsm(&TsmSurface::new());
         assert_eq!(
