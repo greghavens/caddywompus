@@ -142,7 +142,7 @@ impl Seg {
         }
     }
     /// The unit tangent at fraction `s`.
-    fn tangent(&self, s: f64) -> P2 {
+    pub(crate) fn tangent(&self, s: f64) -> P2 {
         match *self {
             Self::Line { a, b } => b.sub(a).unit(),
             Self::Arc { start, sweep, .. } => {
@@ -165,7 +165,7 @@ impl Seg {
             }
         }
     }
-    fn length(&self) -> f64 {
+    pub(crate) fn length(&self) -> f64 {
         match *self {
             Self::Line { a, b } => b.sub(a).len(),
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
@@ -930,6 +930,16 @@ impl SheetBody {
             .unwrap_or_default()
     }
 
+    /// The outward normal of the flat face an outline edge lies on: the side of the sheet
+    /// the edge's face looks toward.
+    pub(crate) fn edge_face_normal(&self, edge: EdgeRef) -> Option<[f64; 3]> {
+        let info = self.edge_info(edge)?;
+        let flat = info.flat?;
+        let sign = if flat.w > 0.0 { 1.0 } else { -1.0 };
+        let z = self.piece_frame(flat.piece).z;
+        Some([z[0] * sign, z[1] * sign, z[2] * sign])
+    }
+
     /// The position of `vertex`.
     #[must_use]
     pub fn vertex_point(&self, vertex: VertexRef) -> Option<Point3> {
@@ -1039,6 +1049,20 @@ impl SheetBody {
                         };
                         fi.compose(&z.crossing(self.thickness))
                     }
+                    // j starts where zone i ends.
+                    Link::NextZone => {
+                        let Piece::Zone(z) = &self.pieces[i] else {
+                            unreachable!()
+                        };
+                        fi.compose(&z.crossing(self.thickness))
+                    }
+                    // i starts where zone j ends.
+                    Link::PrevZone => {
+                        let Piece::Zone(z) = &self.pieces[j] else {
+                            unreachable!()
+                        };
+                        fi.compose(&z.crossing(self.thickness).inverse())
+                    }
                     Link::Flat => fi,
                 };
                 frames[j] = Some(fj);
@@ -1099,6 +1123,10 @@ enum Link {
     ZoneEnd,
     FromZoneStart,
     FromZoneEnd,
+    /// `j` is a zone starting where zone `i` ends.
+    NextZone,
+    /// `i` is a zone starting where zone `j` ends.
+    PrevZone,
     Flat,
 }
 
@@ -1117,6 +1145,8 @@ fn piece_adjacency(pieces: &[Piece]) -> Vec<Vec<(usize, Link)>> {
                 Link::ZoneEnd => Link::FromZoneEnd,
                 Link::FromZoneStart => Link::ZoneStart,
                 Link::FromZoneEnd => Link::ZoneEnd,
+                Link::NextZone => Link::PrevZone,
+                Link::PrevZone => Link::NextZone,
                 Link::Flat => Link::Flat,
             };
             adj[i].push((j, link));
@@ -1160,9 +1190,17 @@ fn touching(pieces: &[Piece], i: usize, j: usize) -> Option<Link> {
             shares.then_some(Link::Flat)
         }
         (Piece::Zone(a), Piece::Zone(b)) => {
-            // Zones meet zones only when their bend lines continue each other (a flat
-            // seam along the bend), which keeps them in one frame.
+            // One part of a bend continues another: `b` starts where `a` ends, or the
+            // other way round.
             let (ca, cb) = (a.corners(), b.corners());
+            if collinear_overlap(ca[3], ca[2], cb[0], cb[1]) > EPS * 10.0 {
+                return Some(Link::NextZone);
+            }
+            if collinear_overlap(cb[3], cb[2], ca[0], ca[1]) > EPS * 10.0 {
+                return Some(Link::PrevZone);
+            }
+            // Otherwise zones meet only when their bend lines continue each other (a flat
+            // seam along the bend), which keeps them in one frame.
             let side = |c: [P2; 4]| [(c[1], c[2]), (c[3], c[0])];
             let shares = side(ca).iter().any(|&(p, q)| {
                 side(cb)
@@ -1285,8 +1323,15 @@ fn point_key(q: [f64; 3]) -> (i64, i64, i64) {
 /// The surface one side of a piece lies on.
 #[derive(Clone, Debug)]
 enum SideSurface {
-    Plane { normal: [f64; 3], offset: f64 },
-    Cylinder,
+    Plane {
+        normal: [f64; 3],
+        offset: f64,
+    },
+    Cylinder {
+        origin: [f64; 3],
+        axis: [f64; 3],
+        radius: f64,
+    },
 }
 
 struct Generator<'a> {
@@ -1526,7 +1571,14 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
     // The surface of each side of each piece.
     let side_surface = |piece: usize, w: f64| -> SideSurface {
         match &body.pieces[piece] {
-            Piece::Zone(z) if z.is_bent() => SideSurface::Cylinder,
+            Piece::Zone(z) if z.is_bent() => {
+                let f = frames[piece];
+                SideSurface::Cylinder {
+                    origin: f.apply([z.start.x, z.start.y, z.axis_w(t)]),
+                    axis: f.apply_vector([z.along.x, z.along.y, 0.0]),
+                    radius: z.rho(w, t),
+                }
+            }
             _ => {
                 let f = frames[piece];
                 let n = f.apply_vector([0.0, 0.0, if w > 0.0 { 1.0 } else { -1.0 }]);
@@ -1550,6 +1602,24 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
                     offset: o2,
                 },
             ) => dot3(*n1, *n2) > 1.0 - 1e-10 && (o1 - o2).abs() < 1e-7,
+            (
+                SideSurface::Cylinder {
+                    origin: o1,
+                    axis: a1,
+                    radius: r1,
+                },
+                SideSurface::Cylinder {
+                    origin: o2,
+                    axis: a2,
+                    radius: r2,
+                },
+            ) => {
+                let rel = sub3(*o2, *o1);
+                let off = cross3(rel, *a1);
+                dot3(*a1, *a2).abs() > 1.0 - 1e-10
+                    && dot3(off, off).sqrt() < 1e-7
+                    && (r1 - r2).abs() < 1e-9
+            }
             _ => false,
         }
     };
