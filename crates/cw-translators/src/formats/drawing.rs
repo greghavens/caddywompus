@@ -193,7 +193,9 @@ fn items_of(p: &Primitive, layer: usize, out: &mut Vec<SheetItem>) {
                 });
             }
         }
-        Primitive::Image { data, origin, u, v } => {
+        Primitive::Image {
+            data, origin, u, v, ..
+        } => {
             let Ok(r) = raster::decode(data) else {
                 return;
             };
@@ -362,12 +364,14 @@ mod tests {
                             origin: Point2::new(5.0, 6.0),
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
+                            name: "logo.png".to_string(),
                         },
                         Primitive::Image {
                             data: std::sync::Arc::new(b"not an image".to_vec()),
                             origin: Point2::new(5.0, 6.0),
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
+                            name: "broken.png".to_string(),
                         },
                     ],
                 },
