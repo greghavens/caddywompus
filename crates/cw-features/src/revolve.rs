@@ -55,8 +55,7 @@ use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{
-    ExtentDefinition, ExtentEntity, ExtentKindData, GeometryIdentity, PlaneId, ValueInput,
-    Vector3D,
+    ExtentDefinition, ExtentEntity, ExtentKindData, GeometryIdentity, PlaneId, ValueInput, Vector3D,
 };
 use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
 use crate::feature::{Feature, FeatureClass, FeatureId};
@@ -771,8 +770,14 @@ pub struct RevolveComputed {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ResolvedExtent {
     Unset,
-    Angle { symmetric: bool, angle: f64 },
-    TwoSidesAngle { one: f64, two: f64 },
+    Angle {
+        symmetric: bool,
+        angle: f64,
+    },
+    TwoSidesAngle {
+        one: f64,
+        two: f64,
+    },
     OneSideTo {
         entity: RevolveToEntity,
         hint: Option<Vector3>,
@@ -898,9 +903,8 @@ fn stop_angle(
     sign: f64,
 ) -> Result<f64, FeatureError> {
     let unusable = FeatureError::InvalidArgument("toEntity");
-    let not_settled = FeatureError::RequestFailed(
-        "a revolve stop on this entity is not settled at this layer",
-    );
+    let not_settled =
+        FeatureError::RequestFailed("a revolve stop on this entity is not settled at this layer");
     let point_stop = |p: Point3| {
         let w = radial(axis, p);
         if w.length() <= POINT_TOL {
@@ -909,9 +913,11 @@ fn stop_angle(
         Ok(turn_angle(axis, u, w, sign))
     };
     let plane_stop = |origin: Point3, normal: Vector3| {
-        let m = normal.try_normalized().ok_or(FeatureError::InvalidArgument("toEntity"))?;
-        let contains = m.dot(axis.direction).abs() <= 1e-9
-            && (axis.origin - origin).dot(m).abs() <= POINT_TOL;
+        let m = normal
+            .try_normalized()
+            .ok_or(FeatureError::InvalidArgument("toEntity"))?;
+        let contains =
+            m.dot(axis.direction).abs() <= 1e-9 && (axis.origin - origin).dot(m).abs() <= POINT_TOL;
         if !contains {
             return Err(FeatureError::RequestFailed(
                 "a revolve stop on a plane that does not contain the axis is not settled",
@@ -965,7 +971,9 @@ fn resolve_regions(
         }
         regions.push(region);
     }
-    let first = regions.first().ok_or(FeatureError::InvalidArgument("profile"))?;
+    let first = regions
+        .first()
+        .ok_or(FeatureError::InvalidArgument("profile"))?;
     for r in &regions[1..] {
         let coplanar = r.normal.cross(first.normal).length() <= 1e-9
             && (r.origin - first.origin).dot(first.normal).abs() <= POINT_TOL;
@@ -1035,9 +1043,7 @@ fn compute_from(
         return Err(FeatureError::RequestFailed("the revolve angle is zero"));
     }
     if !total.is_finite() || total < 0.0 {
-        return Err(FeatureError::RequestFailed(
-            "the revolve sides overlap",
-        ));
+        return Err(FeatureError::RequestFailed("the revolve sides overlap"));
     }
     let full_turn = total >= TAU - 1e-12;
     let sweep = total.min(TAU);
@@ -1055,7 +1061,11 @@ fn compute_from(
                 .count();
         }
     }
-    let caps = if full_turn || !solid { 0 } else { regions.len() };
+    let caps = if full_turn || !solid {
+        0
+    } else {
+        regions.len()
+    };
     Ok(RevolveComputed {
         sweep,
         full_turn,
@@ -1177,7 +1187,8 @@ pub fn create_revolve_input(
 const fn surface_allows(operation: FeatureOperations) -> bool {
     matches!(
         operation,
-        FeatureOperations::NewBodyFeatureOperation | FeatureOperations::NewComponentFeatureOperation
+        FeatureOperations::NewBodyFeatureOperation
+            | FeatureOperations::NewComponentFeatureOperation
     )
 }
 
@@ -1213,7 +1224,10 @@ fn store_extent(
         RevolveExtentInput::TwoSidesAngle { one, two } => {
             let one = comp.allocate_param("rAlongAngle", &value_text(one));
             let two = comp.allocate_param("rAgainstAngle", &value_text(two));
-            (RevolveExtentState::TwoSidesAngle { one, two }, vec![one, two])
+            (
+                RevolveExtentState::TwoSidesAngle { one, two },
+                vec![one, two],
+            )
         }
         RevolveExtentInput::OneSideTo { entity, hint } => (
             RevolveExtentState::OneSideTo {
@@ -1290,7 +1304,9 @@ fn create_revolve(
     let profile = input
         .profile
         .clone()
-        .ok_or(FeatureError::InternalValidation("the revolve profile is unset"))?;
+        .ok_or(FeatureError::InternalValidation(
+            "the revolve profile is unset",
+        ))?;
     if !input.is_solid && !surface_allows(input.operation) {
         return Err(FeatureError::InvalidArgument("operation"));
     }
@@ -1394,7 +1410,8 @@ impl<'a> RevolveFeature<'a> {
     /// `participantBodies`.
     #[must_use]
     pub fn participant_bodies(&self) -> &'a [BodyId] {
-        self.state().map_or(&[], |s| s.participant_bodies.as_slice())
+        self.state()
+            .map_or(&[], |s| s.participant_bodies.as_slice())
     }
 
     /// The angle parameters in allocation order (`rAlongAngle`, then
@@ -1615,7 +1632,11 @@ impl<'a> RevolveFeature<'a> {
         angle: Option<ValueInput>,
     ) -> Result<bool, FeatureError> {
         let angle = angle.ok_or(FeatureError::NullArgument("angle"))?;
-        Self::replace_extent(comp, feature, &RevolveExtentInput::Angle { symmetric, angle })
+        Self::replace_extent(
+            comp,
+            feature,
+            &RevolveExtentInput::Angle { symmetric, angle },
+        )
     }
 
     /// `setTwoSideAngleExtent(angleOne, angleTwo)` (gated).
@@ -1630,7 +1651,11 @@ impl<'a> RevolveFeature<'a> {
     ) -> Result<bool, FeatureError> {
         let one = one.ok_or(FeatureError::NullArgument("angleOne"))?;
         let two = two.ok_or(FeatureError::NullArgument("angleTwo"))?;
-        Self::replace_extent(comp, feature, &RevolveExtentInput::TwoSidesAngle { one, two })
+        Self::replace_extent(
+            comp,
+            feature,
+            &RevolveExtentInput::TwoSidesAngle { one, two },
+        )
     }
 
     /// `setOneSideToExtent(toEntity, directionHint)` (gated).
@@ -1645,7 +1670,11 @@ impl<'a> RevolveFeature<'a> {
         hint: Option<Vector3>,
     ) -> Result<bool, FeatureError> {
         let entity = entity.ok_or(FeatureError::NullArgument("toEntity"))?;
-        Self::replace_extent(comp, feature, &RevolveExtentInput::OneSideTo { entity, hint })
+        Self::replace_extent(
+            comp,
+            feature,
+            &RevolveExtentInput::OneSideTo { entity, hint },
+        )
     }
 
     /// `setTwoSidesToExtent(toEntityOne, toEntityTwo)` (gated; the feature
@@ -1774,7 +1803,11 @@ mod tests {
             FeatureErrorCode::BadApiCallError
         );
         assert_eq!(RevolveFeatures::new(&comp).count(), 0);
-        assert_eq!(comp.params().len(), 0, "the failed request leaves no parameter");
+        assert_eq!(
+            comp.params().len(),
+            0,
+            "the failed request leaves no parameter"
+        );
     }
 
     #[test]
@@ -1852,7 +1885,9 @@ mod tests {
     fn symmetry_creates_two_equal_angle_parameters() {
         let mut comp = Component::new();
         let mut input = disk_input(&mut comp);
-        input.set_angle_extent(true, Some(ValueInput::Real(0.5))).unwrap();
+        input
+            .set_angle_extent(true, Some(ValueInput::Real(0.5)))
+            .unwrap();
         let id = add_revolve(&mut comp, &input).unwrap();
         let params = RevolveFeature::new(&comp, id).angle_parameters();
         assert_eq!(params.len(), 2);
@@ -1938,8 +1973,7 @@ mod tests {
                 closed: true,
             },
         }));
-        let mut input =
-            RevolveFeatures::create_input(Some(vec![rect]), Some(y_axis()), 3).unwrap();
+        let mut input = RevolveFeatures::create_input(Some(vec![rect]), Some(y_axis()), 3).unwrap();
         input.set_angle_extent(false, Some(deg(360.0))).unwrap();
         let computed = revolve_volume(&mut comp, &input);
         assert!((computed.volume.unwrap() - 2.0 * PI).abs() < 1e-9);
@@ -1985,8 +2019,7 @@ mod tests {
                 closed: false,
             },
         }));
-        let mut input =
-            RevolveFeatures::create_input(Some(vec![open]), Some(y_axis()), 3).unwrap();
+        let mut input = RevolveFeatures::create_input(Some(vec![open]), Some(y_axis()), 3).unwrap();
         input.set_angle_extent(false, Some(deg(90.0))).unwrap();
         assert!(matches!(
             add_revolve(&mut comp, &input),
@@ -2144,13 +2177,20 @@ mod tests {
         // The one-sided d1 was freed; the names stay burned.
         assert_eq!(params[0].name(), "d2");
         assert!(matches!(
-            RevolveFeature::new(&comp, id).extent_definition().unwrap().kind(),
+            RevolveFeature::new(&comp, id)
+                .extent_definition()
+                .unwrap()
+                .kind(),
             ExtentKindData::TwoSidesAngle { .. }
         ));
         RevolveFeature::set_is_project_axis(&mut comp, id, true).unwrap();
         assert_eq!(RevolveFeature::new(&comp, id).is_project_axis(), Some(true));
         RevolveFeature::set_participant_bodies(&mut comp, id, None).unwrap();
-        assert!(RevolveFeature::new(&comp, id).participant_bodies().is_empty());
+        assert!(
+            RevolveFeature::new(&comp, id)
+                .participant_bodies()
+                .is_empty()
+        );
     }
 
     #[test]
