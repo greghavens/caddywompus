@@ -823,16 +823,16 @@ fn curve_x_candidate(c: &CurveGeometry) -> Option<[f64; 3]> {
 
 /// The resolved inputs of a frame computation, in component space.
 struct Local<'a> {
-    design: &'a Design,
+    state: &'a crate::state::State,
 }
 
 impl Local<'_> {
     fn construction_point(&self, r: &RefSpec) -> Option<[f64; 3]> {
-        self.design.state().resolve_ref(&native(r), None)?.point()
+        self.state.resolve_ref(&native(r), None)?.point()
     }
 
     fn plane_of(&self, r: &RefSpec) -> Option<PlaneFrame> {
-        self.design.state().resolve_ref(&native(r), None)?.plane()
+        self.state.resolve_ref(&native(r), None)?.plane()
     }
 
     /// The frame of an entity (the `entityOne` of a geometry) with an optional second
@@ -1095,8 +1095,7 @@ impl Design {
     /// The frame of a stored geometry in the space of the component that owns its
     /// entities. `None` when the entities cannot be read.
     pub(crate) fn spec_local_frame(&self, s: &GeometrySpec) -> Option<Frame> {
-        let f = Local { design: self }.frame(s)?;
-        f.is_finite().then_some(f)
+        self.state().spec_local_frame(s)
     }
 
     /// The placement of a stored geometry's occurrence path in the root context
@@ -1133,4 +1132,13 @@ impl Design {
 #[must_use]
 pub fn frame_delta(from: &Frame, to: &Frame) -> Option<Transform> {
     Some(matrix::multiply(&to.to_transform(), &matrix::inverse(&from.to_transform())?))
+}
+
+impl crate::state::State {
+    /// The frame of a stored geometry in the space of the component that owns its
+    /// entities. `None` when the entities cannot be read.
+    pub(crate) fn spec_local_frame(&self, s: &GeometrySpec) -> Option<Frame> {
+        let f = Local { state: self }.frame(s)?;
+        f.is_finite().then_some(f)
+    }
 }
