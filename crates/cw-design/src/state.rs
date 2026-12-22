@@ -282,6 +282,8 @@ pub(crate) struct State {
     pub owner_override: Option<u64>,
     /// The isolated occurrence path (relative to the root).
     pub isolated: Option<Vec<u64>>,
+    /// The paths the isolation switched off.
+    pub isolation_hidden: Vec<Vec<u64>>,
     /// Position overrides of occurrence paths, held by the root component.
     pub path_overrides: BTreeMap<Vec<u64>, Transform>,
     /// Position overrides of occurrence paths moved since the last snapshot (parametric
@@ -451,6 +453,7 @@ impl State {
             active: Vec::new(),
             owner_override: None,
             isolated: None,
+            isolation_hidden: Vec::new(),
             path_overrides: BTreeMap::new(),
             pending_paths: BTreeMap::new(),
             root_name: UNSAVED_ROOT_NAME.to_owned(),
@@ -612,7 +615,9 @@ impl State {
     /// and the component that holds it exists.
     pub fn occurrence_live(&self, occurrence: u64) -> bool {
         self.occurrences.get(&occurrence).is_some_and(|o| {
-            o.entry.is_none_or(|e| !self.is_rolled_back(e))
+            o.entry.is_none_or(|e| {
+                !self.is_rolled_back(e) && self.entry(e).is_none_or(|x| !x.suppressed)
+            })
                 && o.moved_by.is_none_or(|e| self.is_rolled_back(e))
                 && (o.parent == ROOT || self.component_live(o.parent))
         })

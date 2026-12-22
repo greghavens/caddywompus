@@ -383,18 +383,6 @@ impl State {
         grounded
     }
 
-    /// Whether every component along a path exists unsuppressed: no occurrence on it
-    /// was created by a suppressed entry.
-    pub fn path_unsuppressed(&self, path: &[u64]) -> bool {
-        path.iter().all(|i| {
-            self.occurrences
-                .get(i)
-                .and_then(|o| o.entry)
-                .and_then(|e| self.entry(e))
-                .is_none_or(|e| !e.suppressed)
-        })
-    }
-
     /// Whether `inner` is `outer` or is placed, at any depth, inside `outer`.
     pub fn contains(&self, outer: u64, inner: u64) -> bool {
         if outer == inner {
@@ -405,31 +393,81 @@ impl State {
             .any(|o| self.contains(self.occurrences[&o].component, inner))
     }
 
-    /// The effective light bulb of a path prefix: one set through a proxy, else the
-    /// occurrence's own.
-    pub fn path_bulb(&self, prefix: &[u64]) -> bool {
-        self.path_bulbs.get(prefix).copied().unwrap_or_else(|| {
-            prefix
-                .last()
-                .and_then(|o| self.occurrences.get(o))
-                .is_some_and(|o| o.light_bulb)
+    /// The light bulb of the last occurrence of a path: the bulb records are searched
+    /// from the outermost context inward (the longest suffix of the path first), the
+    /// first record held for a suffix of the path wins, and without one the native
+    /// occurrence's own bulb applies.
+    pub fn path_bulb(&self, path: &[u64]) -> bool {
+        for start in 0..path.len().saturating_sub(1) {
+            if let Some(on) = self.path_bulbs.get(&path[start..]) {
+                return *on;
+            }
+        }
+        path.last()
+            .and_then(|o| self.occurrences.get(o))
+            .is_some_and(|o| o.light_bulb)
+    }
+
+    /// Sets the light bulb of a path: a native occurrence's own bulb, or the record of a
+    /// longer path.
+    pub fn set_path_bulb(&mut self, path: &[u64], on: bool) {
+        if path.len() == 1 {
+            if let Some(o) = self.occurrences.get_mut(&path[0]) {
+                o.light_bulb = on;
+            }
+        } else {
+            self.path_bulbs.insert(path.to_vec(), on);
+        }
+    }
+
+    /// Whether a path is visible: every light bulb along it is on.
+    pub fn path_visible(&self, path: &[u64]) -> bool {
+        (1..=path.len()).all(|k| self.path_bulb(&path[..k]))
+    }
+
+    /// The first occurrence path from the root, depth first, that places a component
+    /// (empty for the root component itself).
+    pub fn first_path_to(&self, component: u64) -> Option<Vec<u64>> {
+        if component == ROOT {
+            return Some(Vec::new());
+        }
+        self.all_paths(ROOT).into_iter().find(|p| {
+            p.last()
+                .is_some_and(|o| self.occurrences[o].component == component)
         })
     }
 
-    /// Whether a path is visible: every light bulb along it is on, and an isolation, when
-    /// there is one, includes it (the isolated path, what lies on the way to it and what
-    /// lies inside it).
-    pub fn path_visible(&self, path: &[u64]) -> bool {
-        if !self.path_unsuppressed(path) || !(1..=path.len()).all(|k| self.path_bulb(&path[..k]))
-        {
-            return false;
-        }
-        match &self.isolated {
-            Some(iso) if self.path_context(path) == Some(ROOT) => {
-                iso.starts_with(path) || path.starts_with(iso)
+    /// Isolates a path, or clears the isolation. Isolating first clears any earlier
+    /// isolation, then switches off the bulb of every other occurrence seen from the
+    /// root that is not on the way to the path or inside it (each one recorded), and
+    /// switches on the bulbs on the way to it. Clearing switches back on the recorded
+    /// occurrences that still exist and are still off.
+    pub fn isolate(&mut self, path: Option<&[u64]>) {
+        if self.isolated.take().is_some() {
+            for p in std::mem::take(&mut self.isolation_hidden) {
+                if self.path_context(&p) == Some(ROOT) && !self.path_bulb(&p) {
+                    self.set_path_bulb(&p, true);
+                }
             }
-            _ => true,
         }
+        let Some(path) = path else {
+            return;
+        };
+        for k in 1..=path.len() {
+            if !self.path_bulb(&path[..k]) {
+                self.set_path_bulb(&path[..k], true);
+            }
+        }
+        for p in self.all_paths(ROOT) {
+            if path.starts_with(&p) || p.starts_with(path) {
+                continue;
+            }
+            if self.path_bulb(&p) {
+                self.set_path_bulb(&p, false);
+                self.isolation_hidden.push(p);
+            }
+        }
+        self.isolated = Some(path.to_vec());
     }
 
     /// The display name of a component (the root's is decided by the design).
@@ -601,9 +639,6 @@ impl State {
         self.path_overrides.retain(|p, _| !contains(p));
         self.path_bulbs.retain(|p, _| !contains(p));
         self.unselectable.retain(|p| !contains(p));
-        if self.isolated.as_ref().is_some_and(contains) {
-            self.isolated = None;
-        }
         if contains(&self.active) {
             self.active.clear();
         }
@@ -1046,13 +1081,7 @@ impl State {
                 if self.path_context(path).is_none() {
                     return Err(DesignError::internal("light bulb of an invalid path"));
                 }
-                if path.len() == 1 {
-                    if let Some(o) = self.occurrences.get_mut(&path[0]) {
-                        o.light_bulb = *on;
-                    }
-                } else {
-                    self.path_bulbs.insert(path.clone(), *on);
-                }
+                self.set_path_bulb(path, *on);
                 events.push(DesignEvent::DisplayChanged);
             }
             Op::SetGrounded(o, on) => {
@@ -1093,7 +1122,7 @@ impl State {
                 events.push(DesignEvent::AssemblyStateChanged);
             }
             Op::SetIsolated(path) => {
-                self.isolated.clone_from(path);
+                self.isolate(path.as_deref());
                 events.push(DesignEvent::AssemblyStateChanged);
                 events.push(DesignEvent::DisplayChanged);
             }

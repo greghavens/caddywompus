@@ -460,6 +460,72 @@ impl Design {
         })
     }
 
+    /// `BRepBody.isVisible`: the body's own bulb, the bulb of every body group that
+    /// encloses it, its component's bodies folder bulb, and every occurrence bulb on the
+    /// first path from the root (depth first) to its component.
+    ///
+    /// # Errors
+    /// Code 3 for a body of another design or one that no longer exists; code 2 when
+    /// no occurrence places the body's component.
+    pub fn body_is_visible(&self, body: BodyKey) -> DesignResult<bool> {
+        api(|| {
+            let record = self
+                .state
+                .bodies()
+                .into_iter()
+                .find(|b| {
+                    body.design == self.state.uid
+                        && b.source == body.source
+                        && b.ordinal == body.ordinal
+                })
+                .ok_or_else(|| DesignError::bad_call("the body no longer exists"))?;
+            let path = self
+                .state
+                .first_path_to(record.component)
+                .ok_or_else(|| DesignError::internal("no occurrence places the component"))?;
+            Ok(self.state.path_visible(&path)
+                && self
+                    .state
+                    .body_shown(record.source, record.ordinal, record.component))
+        })
+    }
+
+    /// `Sketch.isVisible`: the sketch's own bulb, the bulb of every sketch group that
+    /// encloses it, its component's sketches folder bulb, and every occurrence bulb on
+    /// the first path from the root to its component. The design's sketch display
+    /// filter plays no part.
+    ///
+    /// # Errors
+    /// Code 3 for an entry that is not a sketch; code 2 when no occurrence places the
+    /// sketch's component.
+    pub fn sketch_is_visible(&self, sketch: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(sketch)?;
+            let entry = self
+                .state
+                .entry(i)
+                .ok_or_else(|| DesignError::bad_call("the sketch no longer exists"))?;
+            let crate::state::EntryData::Sketch { light_bulb, .. } = entry.data else {
+                return Err(DesignError::bad_call("the entity is not a sketch"));
+            };
+            let component = entry.component;
+            let path = self
+                .state
+                .first_path_to(component)
+                .ok_or_else(|| DesignError::internal("no occurrence places the component"))?;
+            Ok(light_bulb
+                && self.state.path_visible(&path)
+                && self
+                    .state
+                    .enclosing_groups_on(crate::journal::GroupMember::Sketch(i))
+                && self
+                    .state
+                    .components
+                    .get(&component)
+                    .is_some_and(|c| c.folder_bulb(ComponentFolder::Sketches)))
+        })
+    }
+
     // =================================================================== creation
 
     fn creation_checks(&self, transform: &Transform) -> DesignResult<()> {
@@ -1092,9 +1158,8 @@ impl Design {
         })
     }
 
-    /// `Occurrence.isVisible`: no occurrence on the path comes from a suppressed entry,
-    /// every light bulb along the path is on, and an isolation, when there is one,
-    /// includes the path.
+    /// `Occurrence.isVisible`: every light bulb along the path is on (an isolation acts
+    /// through the bulbs it switches off).
     ///
     /// # Errors
     /// Code 2 for an invalid path; otherwise as [`Design::path_indices`].
