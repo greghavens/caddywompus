@@ -583,18 +583,18 @@ what to compare against Fusion.
     is an engine-side reading: minimum entity id among a profile's outer-loop curves as the
     primary key, profile area as the tie-break, discovery order otherwise (a stable sort over
     `then_with` + `partial_cmp`, f64 not being `Ord`). Fusion's exact tie-break behaviour is
-    unrecoverable. Pinned by `enumeration_order_unconfirmed` (ignored, `profiles.rs`).
+    unknown. Pinned by `enumeration_order_unconfirmed` (ignored, `profiles.rs`).
 
 68. **The loop's starting curve and the inner-first order (U-72).** The crate emits each
     profile's loops inner-first (hole before outer, per the §22.4 fixture), and within a loop
     the orbit-traversal order starting at the first seed dart of the orbit walk. The §22.1
     fixture's rectangle orbit starts at EA; the engine starts at AB. Which curve a loop starts
-    on, and whether Fusion fixes any other starting convention, is unrecoverable. Pinned by
+    on, and whether Fusion fixes any other starting convention, is unknown. Pinned by
     `orbit_starting_curve_unconfirmed` (ignored, `profiles.rs`).
 
 69. **The merge tolerance.** Vertex merging uses `MERGE_TOL_CM = 1e-4` cm (the spec's
     absolute merge tolerance); its exact application inside the profile engine — whether
-    Fusion merges points, curves, or spans, and at what scale — is unrecoverable. Pinned by
+    Fusion merges points, curves, or spans, and at what scale — is unknown. Pinned by
     `merge_tolerance_unconfirmed` (ignored, `profiles.rs`).
 
 70. **Absence register: FittedSpline has no profile form.** §14's CurveGeometry→Curve3D
@@ -607,7 +607,7 @@ what to compare against Fusion.
 71. **Reference-curve participation.** The boundary set takes every non-construction
     `SketchCurve`; the spec letter says reference curves participate (the centerline
     fixture confirms centerlines participate via `is_centerline ≠ construction`), but
-    Fusion's treatment of `is_reference` curves in profile computation is unrecoverable.
+    Fusion's treatment of `is_reference` curves in profile computation is unknown.
     The crate lets them participate. Pinned by
     `reference_curve_participation_unconfirmed` (ignored, `profiles.rs`).
 
@@ -615,7 +615,7 @@ what to compare against Fusion.
     solvers for the line/line, line/conic and conic/conic families (the Bézout pencil with
     degeneracy factorisation); the NURBS family has no analytic solver, so spline
     intersections are not computed (registered absence, item 39 precedent). Fusion's exact
-    intersection behaviour for splines is unrecoverable. Pinned by
+    intersection behaviour for splines is unknown. Pinned by
     `analytic_intersection_limitation_unconfirmed` (ignored, `profiles.rs`).
 
 73. **Non-planar components are skipped.** §14 computes profiles per connected component;
@@ -625,7 +625,7 @@ what to compare against Fusion.
 74. **The calculation-accuracy tier is inert.** `AreaProperties`/profile area computation
     takes a `CalculationAccuracy` tier (Low default, Medium, High, VeryHigh) but computes
     analytically at every tier — the engine is exact everywhere, so the tier changes nothing.
-    Fusion's tier-dependent behaviour (if any) is unrecoverable. Pinned by
+    Fusion's tier-dependent behaviour (if any) is unknown. Pinned by
     `accuracy_tier_inert_unconfirmed` (ignored, `profiles.rs`).
 
 75. **The engine-side constants.** The face-acceptance area threshold (`1e-14` doubled
@@ -633,7 +633,7 @@ what to compare against Fusion.
     band the winding sampling cuts into concave edges, plus `REP_OFFSET = 1e-8` cm), the
     Simpson panel count (1024 even panels for Nurbs Green's integrals; 15 odd intervals per
     edge for winding sampling) and the merge tolerance are engine-side choices; Fusion's
-    equivalents are unrecoverable. Pinned by `engine_side_constants_unconfirmed`
+    equivalents are unknown. Pinned by `engine_side_constants_unconfirmed`
     (ignored, `profiles.rs`).
 
 76. **The ellipse perimeter is an approximation.** Circle perimeters are exact
