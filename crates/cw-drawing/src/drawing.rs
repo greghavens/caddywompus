@@ -280,6 +280,8 @@ pub struct Drawing {
     pub(crate) stored_model: Option<(String, Option<String>, u64)>,
     /// Sketch symbol definitions.
     pub(crate) sketch_symbols: Vec<crate::sketch::SketchSymbol>,
+    /// Counter behind default sketch names; it only grows, so numbers are never reused.
+    pub(crate) sketch_counter: u64,
 }
 
 impl Drawing {
@@ -319,6 +321,7 @@ impl Drawing {
             next_id: 1,
             stored_model: None,
             sketch_symbols: Vec::new(),
+            sketch_counter: 0,
         };
         let (paper, zones, size, orientation) = match custom_mm {
             Some((w, h, zh, zv)) if size == SheetSizes::Custom => (
