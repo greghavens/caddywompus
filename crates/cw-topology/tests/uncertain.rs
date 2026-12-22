@@ -313,7 +313,7 @@ fn face_sense_and_trim_are_not_stored() {
 /// validity check fails closed; compare with Fusion's wire topology before
 /// adding a wire owner (UNCERTAIN.md item 7).
 #[test]
-#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11) — kernel WIRE owner; pin stands"]
+#[ignore = "UNCERTAIN: wire bodies cannot own edges (finding 12, spec 6.8/6.11) — kernel wire-owner chain; pin stands"]
 fn wire_edges_have_no_owner() {
     let topo = Topology::from_parts(TopologyParts {
         vertices: vec![
