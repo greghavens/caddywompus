@@ -1252,7 +1252,7 @@ impl<'a> Writer<'a> {
         let xref = self.out.len();
         let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);
         for o in &self.offsets {
-            let _ = write!(tail, "{o:010} 00000 n \n");
+            let _ = writeln!(tail, "{o:010} 00000 n ");
         }
         let _ = write!(
             tail,
