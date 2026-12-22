@@ -1,0 +1,7 @@
+//! `cw-app`: the caddywompus application.
+//!
+//! The crate holds the application layer above the product crates: the application object
+//! model (documents, local open and save, recent files, preferences, events), the command
+//! system (definitions, controls, toolbars, workspaces, shortcuts, marking menus), the
+//! browser and timeline views of a design, the viewport and selection model, and the Linux
+//! desktop shell that renders all of it.

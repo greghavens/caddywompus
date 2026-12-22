@@ -1,0 +1,11 @@
+[package]
+name = "cw-app"
+description = "The caddywompus application: application object model, documents and local files, commands, workspaces and toolbars, browser, timeline, viewport and selection, preferences, and the Linux desktop shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
