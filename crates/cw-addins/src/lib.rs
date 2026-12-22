@@ -12,6 +12,7 @@ pub mod globals;
 pub mod api;
 pub mod binding;
 pub mod context;
+pub mod dialog;
 pub mod discovery;
 pub mod enums;
 pub mod error;
