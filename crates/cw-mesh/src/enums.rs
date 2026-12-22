@@ -312,7 +312,7 @@ pub enum MeshSeparateTypes {
 }
 
 /// `TessellateRefinementTypes` (§3.2). Setter range: 4 values (0..=3). The input
-/// default is Medium (§8.1 item 9; constructor settled [N]).
+/// default is Medium (§8.1 item 9; constructor settled).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum TessellateRefinementTypes {
