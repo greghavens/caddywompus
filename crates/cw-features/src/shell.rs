@@ -1073,7 +1073,7 @@ fn surfaces_point(surfaces: &[&Surface], seed: Point3) -> Option<Point3> {
             return Some(x);
         }
         let d = solve3(jtj, jtr)?;
-        x = x - Vector3::new(d[0], d[1], d[2]);
+        x -= Vector3::new(d[0], d[1], d[2]);
     }
     surfaces
         .iter()
