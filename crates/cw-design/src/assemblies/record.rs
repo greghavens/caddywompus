@@ -624,7 +624,13 @@ impl State {
                     scalar_starts.push((v, false));
                     scalar_starts.len() - 1
                 };
-                constraint_rels.extend(self.constraint_relations(index, &owners, &mut slot, &mut scalar, statuses));
+                constraint_rels.extend(self.constraint_relations(
+                    index,
+                    &owners,
+                    &mut slot,
+                    &mut scalar,
+                    statuses,
+                ));
             } else if let Some(l) = self.assemblies.links.get(&index) {
                 let (_, k1) = l.motion_one.slot();
                 let (_, k2) = l.motion_two.slot();
@@ -680,7 +686,9 @@ impl State {
         for rel in constraint_rels {
             system.add(Relation {
                 rows: rel.rows(),
-                residual: Box::new(move |placements, values, out| rel.residual(placements, values, out)),
+                residual: Box::new(move |placements, values, out| {
+                    rel.residual(placements, values, out)
+                }),
             });
         }
         for (j1, k1, j2, k2, ratio, reversed, offset) in links {
