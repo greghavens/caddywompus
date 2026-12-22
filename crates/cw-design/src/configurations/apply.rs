@@ -117,6 +117,8 @@ pub enum ConfigOp {
         /// Fresh row ids.
         ids: Vec<String>,
     },
+    /// A joint snap operation.
+    Snap(super::snaps::SnapOp),
     /// Deletes a custom theme table, deleting its columns or moving them back.
     DeleteTheme {
         /// The table.
@@ -492,6 +494,7 @@ impl State {
                     .make_theme(id, &name, &positions, &mut ids.iter().cloned())
                     .map_err(|_| DesignError::internal("the theme table could not be made"))?;
             }
+            ConfigOp::Snap(s) => self.apply_snap(s)?,
             ConfigOp::RenameTheme(id, name) => {
                 let t = self.config_table_index(id)?;
                 self.configs.tables[t].name.clone_from(name);
