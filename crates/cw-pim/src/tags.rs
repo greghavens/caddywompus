@@ -8,6 +8,8 @@
 //!
 //! All lengths are in centimetres, the body files' model unit.
 
+use std::rc::Rc;
+
 use cw_math::Point3;
 
 /// Type name of the feature-face tag definition.
@@ -190,8 +192,11 @@ pub enum TagError {
     IntOutOfRange,
     /// A value in a text block could not be read.
     BadText,
-    /// A subtype was not closed before the record ended.
-    UnclosedSubtype,
+    /// A subtype reference names no restored subtype: negative, past the end of the
+    /// stream's subtype table, or a slot whose subtype is still being read.
+    BadSubtypeRef(i32),
+    /// A subtype that must close here (a null subtype or a reference) has no end byte.
+    MissingSubtypeEnd,
     /// A feature-face tag names a payload type this reader does not know. The original
     /// crashes on such a record; it is rejected here.
     UnknownPayload(Vec<u8>),
@@ -231,8 +236,14 @@ pub enum TagItem {
     /// An identifier or sub-identifier token, with its tag byte (written back through the
     /// identifier writer, which splits it at every `-`).
     Token(u8, Vec<u8>),
-    /// A nested subtype and its items.
-    Subtype(Vec<TagItem>),
+    /// A subtype object. A reference read from the stream points at the same object as
+    /// the subtype it refers to.
+    Subtype(Rc<Subtype>),
+    /// A null subtype (its name starts with `null`). Written back as start, `null`, end.
+    NullSubtype,
+    /// A subtype end that closed the list it was read in. Saves skip it: the subtype writer
+    /// writes its own end.
+    SubtypeEnd,
     /// A literal text block (a stray subtype end is kept as the text `}`).
     Text(Vec<u8>),
     /// A position.
@@ -247,11 +258,25 @@ pub enum TagItem {
     Int64(i64),
 }
 
-/// A writer for the binary item encoding.
+/// A subtype whose name has no reader here: its name and the items read for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subtype {
+    /// The subtype name (an identifier, sub-identifier parts joined by `-`).
+    pub name: Vec<u8>,
+    /// Its items, read by the same list routine as a record's items.
+    pub items: Vec<TagItem>,
+}
+
+/// The longest subtype identifier a reader accepts.
+pub const MAX_SUBTYPE_ID_BYTES: usize = 256;
+
+/// A writer for the binary item encoding. One writer is one save: the subtypes it has
+/// written are numbered in write order, and writing one again writes a reference.
 #[derive(Clone, Debug)]
 pub struct TagWriter {
     buf: Vec<u8>,
     format: StreamFormat,
+    subtypes: Vec<Rc<Subtype>>,
 }
 
 impl Default for TagWriter {
@@ -271,6 +296,7 @@ impl TagWriter {
         Self {
             buf: Vec::new(),
             format,
+            subtypes: Vec::new(),
         }
     }
 
@@ -391,13 +417,29 @@ impl TagWriter {
             TagItem::Token(tag, s) => {
                 self.write_identifier(s, if *tag == TAG_ID { 1 } else { 2 })?
             }
-            TagItem::Subtype(items) => {
+            TagItem::Subtype(subtype) => {
                 self.buf.push(TAG_SUBTYPE_START);
-                for i in items {
-                    self.write_item(i)?;
+                match self.subtypes.iter().position(|s| Rc::ptr_eq(s, subtype)) {
+                    Some(index) => {
+                        self.write_identifier(b"ref", 1)?;
+                        self.write_int(index as i32);
+                    }
+                    None => {
+                        self.subtypes.push(Rc::clone(subtype));
+                        self.write_identifier(&subtype.name, 1)?;
+                        for i in &subtype.items {
+                            self.write_item(i)?;
+                        }
+                    }
                 }
                 self.buf.push(TAG_SUBTYPE_END);
             }
+            TagItem::NullSubtype => {
+                self.buf.push(TAG_SUBTYPE_START);
+                self.write_identifier(b"null", 1)?;
+                self.buf.push(TAG_SUBTYPE_END);
+            }
+            TagItem::SubtypeEnd => {}
             TagItem::Text(t) => {
                 let t = until_zero(t);
                 self.buf.push(TAG_TEXT);
@@ -606,12 +648,16 @@ fn scan_hex(s: &[u8]) -> Option<(f64, usize)> {
 /// A reader for the binary item encoding. Typed reads also accept values from a literal
 /// text block (tag 0x12) that precedes them: blank blocks are skipped, and a non-blank
 /// block feeds the following typed reads until it is used up.
+///
+/// One reader is one restore: it keeps the table of subtypes restored so far, which
+/// references (`ref` subtypes) index.
 #[derive(Clone, Debug)]
 pub struct TagReader<'a> {
     buf: &'a [u8],
     pos: usize,
     format: StreamFormat,
     text: Option<TextBlock>,
+    subtypes: Vec<Option<Rc<Subtype>>>,
 }
 
 impl<'a> TagReader<'a> {
@@ -627,6 +673,7 @@ impl<'a> TagReader<'a> {
             pos: 0,
             format,
             text: None,
+            subtypes: Vec::new(),
         }
     }
 
@@ -836,9 +883,70 @@ impl<'a> TagReader<'a> {
         })
     }
 
-    /// Reads one item of the generic reader. `None` when the byte ends the item list: the
-    /// end-of-record byte or any byte the reader does not know (0 or above 0x17), which is
-    /// consumed all the same.
+    /// Reads an identifier: sub-identifier parts joined by `-`, ending with an identifier.
+    /// Longer than [`MAX_SUBTYPE_ID_BYTES`] fails.
+    fn read_id(&mut self) -> Result<Vec<u8>, TagError> {
+        let mut id = Vec::new();
+        loop {
+            let tag = self.tag()?;
+            if tag != TAG_ID && tag != TAG_SUB_ID {
+                return Err(TagError::UnexpectedTag {
+                    expected: TAG_ID,
+                    got: tag,
+                });
+            }
+            let len = usize::from(self.take(1)?[0]);
+            id.extend_from_slice(until_zero(self.take(len)?));
+            if id.len() > MAX_SUBTYPE_ID_BYTES {
+                return Err(TagError::TokenTooLong);
+            }
+            if tag == TAG_ID {
+                return Ok(id);
+            }
+            id.push(b'-');
+        }
+    }
+
+    fn subtype_end(&mut self) -> Result<(), TagError> {
+        match self.tag()? {
+            TAG_SUBTYPE_END => Ok(()),
+            _ => Err(TagError::MissingSubtypeEnd),
+        }
+    }
+
+    /// Reads the subtype after a start byte: a `null` name closes at once and yields no
+    /// object; `ref` reads an index into this restore's subtype table and closes; any other
+    /// name reserves the next table slot, then reads its items with the list routine (which
+    /// reads no separate end).
+    fn dispatch_subtype(&mut self) -> Result<TagItem, TagError> {
+        let name = self.read_id()?;
+        if name.starts_with(b"null") {
+            self.subtype_end()?;
+            return Ok(TagItem::NullSubtype);
+        }
+        if name == b"ref" {
+            let index = self.read_int()?;
+            self.subtype_end()?;
+            let found = usize::try_from(index)
+                .ok()
+                .and_then(|i| self.subtypes.get(i))
+                .and_then(Option::clone);
+            return found
+                .map(TagItem::Subtype)
+                .ok_or(TagError::BadSubtypeRef(index));
+        }
+        let slot = self.subtypes.len();
+        self.subtypes.push(None);
+        let items = self.read_list()?;
+        let subtype = Rc::new(Subtype { name, items });
+        self.subtypes[slot] = Some(Rc::clone(&subtype));
+        Ok(TagItem::Subtype(subtype))
+    }
+
+    /// Reads one item. `None` when the byte ends the item list: the end-of-record byte or
+    /// any byte the reader does not know (0 or above 0x17), which is consumed all the same.
+    /// A subtype end is returned as [`TagItem::SubtypeEnd`]; the list routine decides what
+    /// it means.
     fn generic_item(&mut self) -> Result<Option<TagItem>, TagError> {
         let tag = self.tag()?;
         Ok(Some(match tag {
@@ -856,24 +964,8 @@ impl<'a> TagReader<'a> {
                 let len = usize::from(self.take(1)?[0]);
                 TagItem::Token(tag, until_zero(self.take(len)?).to_vec())
             }
-            TAG_SUBTYPE_START => {
-                let mut items = Vec::new();
-                loop {
-                    match self.peek_tag() {
-                        Some(TAG_SUBTYPE_END) => {
-                            self.pos += 1;
-                            break;
-                        }
-                        None => return Err(TagError::UnclosedSubtype),
-                        Some(_) => match self.generic_item()? {
-                            Some(i) => items.push(i),
-                            None => return Err(TagError::UnclosedSubtype),
-                        },
-                    }
-                }
-                TagItem::Subtype(items)
-            }
-            TAG_SUBTYPE_END => TagItem::Text(b"}".to_vec()),
+            TAG_SUBTYPE_START => self.dispatch_subtype()?,
+            TAG_SUBTYPE_END => TagItem::SubtypeEnd,
             TAG_TEXT => TagItem::Text(until_zero(&self.text_block()?).to_vec()),
             TAG_POSITION => TagItem::Position(self.triple()?),
             TAG_VECTOR => TagItem::Vector(self.triple()?),
@@ -889,20 +981,39 @@ impl<'a> TagReader<'a> {
         self.generic_item()
     }
 
-    /// Reads every item up to the byte that ends the list (the end-of-record byte or an
-    /// unknown byte) and consumes that byte.
-    pub fn read_items_to_end(&mut self) -> Result<Vec<TagItem>, TagError> {
-        self.text = None;
+    /// The list routine: reads items until the byte that ends the list (the end-of-record
+    /// byte or an unknown byte, consumed). It counts the subtype starts and ends it meets:
+    /// an end that does not outnumber the starts is kept as [`TagItem::SubtypeEnd`] and
+    /// stops the list; any other end becomes the text `}` and reading goes on.
+    fn read_list(&mut self) -> Result<Vec<TagItem>, TagError> {
         let mut items = Vec::new();
+        let (mut starts, mut ends) = (0usize, 0usize);
         loop {
             if self.peek_tag().is_none() {
                 return Err(TagError::MissingEnd);
             }
-            match self.read_item()? {
-                Some(item) => items.push(item),
+            if self.peek_tag() == Some(TAG_SUBTYPE_START) {
+                starts += 1;
+            }
+            match self.generic_item()? {
                 None => return Ok(items),
+                Some(TagItem::SubtypeEnd) => {
+                    ends += 1;
+                    if ends <= starts {
+                        items.push(TagItem::SubtypeEnd);
+                        return Ok(items);
+                    }
+                    items.push(TagItem::Text(b"}".to_vec()));
+                }
+                Some(item) => items.push(item),
             }
         }
+    }
+
+    /// Reads a record's remaining items with the list routine.
+    pub fn read_items_to_end(&mut self) -> Result<Vec<TagItem>, TagError> {
+        self.text = None;
+        self.read_list()
     }
 }
 
@@ -1922,6 +2033,15 @@ impl CustomAttribute {
     /// The association tag cannot be written (a body save leaves it out).
     pub fn write(&self, writer: &mut TagWriter) -> Result<(), TagError> {
         let mut body = TagWriter::with_format(writer.format);
+        body.subtypes = std::mem::take(&mut writer.subtypes);
+        let result = self.write_body(&mut body);
+        writer.subtypes = std::mem::take(&mut body.subtypes);
+        result?;
+        writer.buf.extend_from_slice(body.as_slice());
+        Ok(())
+    }
+
+    fn write_body(&self, body: &mut TagWriter) -> Result<(), TagError> {
         match self {
             Self::Association(_) => return Err(TagError::NotSavable),
             Self::Unregistered { name, items } => {
@@ -1934,18 +2054,17 @@ impl CustomAttribute {
                 body.write_str(registered.type_name())?;
                 body.write_int(registered.outer_version().unwrap_or_default());
                 match registered {
-                    Self::Feature(d) => d.save(&mut body)?,
-                    Self::Pattern(d) => d.save(&mut body),
-                    Self::Material(d) => d.save(&mut body)?,
-                    Self::GenericTag(d) => d.save(&mut body)?,
-                    Self::Timestamp(d) => d.save(&mut body),
-                    Self::Tracked(d) => d.save(&mut body),
+                    Self::Feature(d) => d.save(body)?,
+                    Self::Pattern(d) => d.save(body),
+                    Self::Material(d) => d.save(body)?,
+                    Self::GenericTag(d) => d.save(body)?,
+                    Self::Timestamp(d) => d.save(body),
+                    Self::Tracked(d) => d.save(body),
                     Self::Association(_) | Self::Unregistered { .. } => {}
                 }
             }
         }
         body.end();
-        writer.buf.extend_from_slice(body.as_slice());
         Ok(())
     }
 
@@ -2257,7 +2376,6 @@ mod tests {
         input.extend_from_slice(&[TAG_ENTITY_PTR, 5, 0, 0, 0]);
         input.extend_from_slice(&[TAG_ID, 3, b'a', b'-', b'b']);
         input.extend_from_slice(&[TAG_SUB_ID, 1, b'c']);
-        input.extend_from_slice(&[TAG_SUBTYPE_START, TAG_INT, 4, 0, 0, 0, TAG_SUBTYPE_END]);
         input.extend_from_slice(&[TAG_TEXT, 2, 0, 0, 0, b'h', b'i']);
         input.push(TAG_VECTOR);
         for d in [1.0f64, 2.0, 3.0] {
@@ -2278,7 +2396,7 @@ mod tests {
             panic!("not kept")
         };
         assert_eq!(name, b"x");
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 14);
 
         let mut expected = vec![TAG_SHORT_STR, 1, b'x'];
         expected.extend_from_slice(&[TAG_BYTE, 0x80]);
@@ -2289,7 +2407,6 @@ mod tests {
         expected.extend_from_slice(&[TAG_ENTITY_PTR, 5, 0, 0, 0]);
         expected.extend_from_slice(&[TAG_SUB_ID, 1, b'a', TAG_ID, 1, b'b']);
         expected.extend_from_slice(&[TAG_SUB_ID, 1, b'c']);
-        expected.extend_from_slice(&[TAG_SUBTYPE_START, TAG_INT, 4, 0, 0, 0, TAG_SUBTYPE_END]);
         expected.extend_from_slice(&[TAG_TEXT, 2, 0, 0, 0, b'h', b'i']);
         expected.push(TAG_VECTOR);
         for d in [1.0f64, 2.0, 3.0] {
@@ -2305,6 +2422,126 @@ mod tests {
         expected.extend_from_slice(&[TAG_SHORT_STR, 3, b'a', b'b', b'c']);
         expected.push(TAG_END);
         assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    fn id(name: &[u8]) -> Vec<u8> {
+        let mut w = TagWriter::new();
+        w.write_identifier(name, 1).unwrap();
+        w.into_bytes()
+    }
+
+    #[test]
+    fn a_named_subtype_reads_its_items_with_the_list_routine() {
+        // Its own end outnumbers the starts in its list, so it becomes the text `}` and
+        // the subtype's list runs on to the record end, which it consumes.
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        bytes.extend(id(b"cone-surface"));
+        bytes.extend(ints(&[4]));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.extend(ints(&[5]));
+        bytes.push(TAG_END);
+        bytes.push(TAG_END);
+        let back = CustomAttribute::from_bytes(&bytes).unwrap();
+        let CustomAttribute::Unregistered { items, .. } = &back else {
+            panic!("not kept")
+        };
+        let [TagItem::Subtype(sub)] = items.as_slice() else {
+            panic!("{items:?}")
+        };
+        assert_eq!(sub.name, b"cone-surface");
+        assert_eq!(
+            sub.items,
+            vec![
+                TagItem::Int(4),
+                TagItem::Text(b"}".to_vec()),
+                TagItem::Int(5)
+            ]
+        );
+        // Written back: start, name, items (the `}` as a text item), end.
+        let mut expected = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        expected.extend(id(b"cone-surface"));
+        expected.extend(ints(&[4]));
+        expected.extend_from_slice(&[TAG_TEXT, 1, 0, 0, 0, b'}']);
+        expected.extend(ints(&[5]));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    #[test]
+    fn an_end_matching_a_start_closes_the_list_and_is_skipped_on_save() {
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        bytes.extend(id(b"null"));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.extend(ints(&[9]));
+        let mut r = TagReader::new(&bytes);
+        let back = CustomAttribute::read(&mut r).unwrap();
+        let CustomAttribute::Unregistered { items, .. } = &back else {
+            panic!()
+        };
+        assert_eq!(items, &vec![TagItem::NullSubtype, TagItem::SubtypeEnd]);
+        assert_eq!(r.read_int().unwrap(), 9);
+        let mut expected = vec![TAG_SHORT_STR, 1, b'x', TAG_SUBTYPE_START];
+        expected.extend(id(b"null"));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(back.to_bytes().unwrap(), expected);
+    }
+
+    #[test]
+    fn references_index_the_restore_and_renumber_on_save() {
+        let mut bytes = vec![TAG_SHORT_STR, 1, b'a', TAG_SUBTYPE_START];
+        bytes.extend(id(b"s1"));
+        bytes.extend(ints(&[7]));
+        bytes.push(TAG_END);
+        bytes.push(TAG_END);
+        bytes.extend_from_slice(&[TAG_SHORT_STR, 1, b'b', TAG_SUBTYPE_START]);
+        bytes.extend(id(b"ref"));
+        bytes.extend(ints(&[0]));
+        bytes.push(TAG_SUBTYPE_END);
+        bytes.push(TAG_END);
+        let mut r = TagReader::new(&bytes);
+        let first = CustomAttribute::read(&mut r).unwrap();
+        let second = CustomAttribute::read(&mut r).unwrap();
+        let (
+            CustomAttribute::Unregistered { items: a, .. },
+            CustomAttribute::Unregistered { items: b, .. },
+        ) = (&first, &second)
+        else {
+            panic!()
+        };
+        let (TagItem::Subtype(x), TagItem::Subtype(y)) = (&a[0], &b[0]) else {
+            panic!()
+        };
+        assert!(Rc::ptr_eq(x, y));
+
+        // One save: the second occurrence is written as a reference to save index 0.
+        let mut w = TagWriter::new();
+        first.write(&mut w).unwrap();
+        let split = w.as_slice().len();
+        second.write(&mut w).unwrap();
+        let mut expected = vec![TAG_SHORT_STR, 1, b'b', TAG_SUBTYPE_START];
+        expected.extend(id(b"ref"));
+        expected.extend(ints(&[0]));
+        expected.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(&w.as_slice()[split..], &expected[..]);
+
+        // A reference past the table fails the load.
+        let mut bad = vec![TAG_SHORT_STR, 1, b'c', TAG_SUBTYPE_START];
+        bad.extend(id(b"ref"));
+        bad.extend(ints(&[3]));
+        bad.extend_from_slice(&[TAG_SUBTYPE_END, TAG_END]);
+        assert_eq!(
+            CustomAttribute::from_bytes(&bad),
+            Err(TagError::BadSubtypeRef(3))
+        );
+        // A null subtype without its end byte fails too.
+        let mut open = vec![TAG_SHORT_STR, 1, b'c', TAG_SUBTYPE_START];
+        open.extend(id(b"null"));
+        open.extend(ints(&[1]));
+        assert_eq!(
+            CustomAttribute::from_bytes(&open),
+            Err(TagError::MissingSubtypeEnd)
+        );
     }
 
     #[test]
