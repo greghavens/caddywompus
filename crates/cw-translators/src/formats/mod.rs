@@ -16,6 +16,7 @@ pub mod sat;
 pub mod step;
 pub mod stl;
 pub mod system_fonts;
+pub mod thumbnail;
 pub mod tmf;
 pub mod ttf;
 pub mod usd;
