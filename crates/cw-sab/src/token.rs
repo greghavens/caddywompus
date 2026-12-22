@@ -60,7 +60,7 @@ pub const MAX_WIDE_LEN: usize = 1_000_000_000;
 /// The three encodings of a string token, which differ only in the size of the length prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrForm {
-    /// Tag 0x07, unsigned 1-byte length (the only form seen in the recovered corpus).
+    /// Tag 0x07, unsigned 1-byte length (the only form seen in the sample corpus).
     Short,
     /// Tag 0x08, signed 2-byte length in the stream's byte order (0 to 32,767).
     Medium,
