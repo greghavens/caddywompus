@@ -94,12 +94,12 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
     (s, h)
 }
 
-/// U-SOL-1 (resolved): a failed single-constraint solve aborts the transaction and
-/// clears the sketch graph with the phase re-set (1,0,0) (abort-site actions,
-/// count and placement: registry §11); the final observable phase is CLEAN. Pose
-/// rollback placement: registry §11; the model keeps the bodies
-/// at the VCS layer (no pose rollback) and resets the derived constraint
-/// statuses.
+/// U-SOL-1 (resolved): a failed single-constraint solve records the phase
+/// re-set (1,0,0) and resets the derived constraint statuses, with the bodies
+/// kept in place (the native transaction abort and sketch-graph clear:
+/// abort-site actions, count and placement: registry §11); the final observable
+/// phase is CLEAN. Pose rollback placement: registry §11; the model keeps the bodies
+/// at the VCS layer (no pose rollback).
 #[test]
 fn pin_abort_resets_phase_and_keeps_system() {
     let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
@@ -111,15 +111,17 @@ fn pin_abort_resets_phase_and_keeps_system() {
     assert!(s.system().body(0).is_some());
     assert!(s.system().body(1).is_some());
     assert_eq!(s.system().failed_constraints().len(), 1);
-    // The aborted solve leaves the constraint unsatisfied and its handle
-    // status reflects the failure (the abort boundary resets statuses).
+    // The failed solve leaves the constraint unsatisfied and its handle
+    // status reflects the failure (the crate's recorded failure path resets
+    // the derived statuses).
     assert!(!s.system().is_constraint_met());
     assert_eq!(s.system().handle(h.id).unwrap().status, ConStatus::Unsolved);
 }
 
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
-/// constraint pointers plus a status object in the reference). Recorded
-/// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
+/// constraint pointers plus a status object in the reference). The crate's
+/// `solve_transitions` records the ordered trace
+/// `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
 /// this entry: registry §11 —
 /// failure is reported via the status object with the
 /// VCS solving-failed error code (native symbols and source lines: registry
@@ -364,8 +366,8 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// produced by BOTH entries — `solveWithMultiCons` and `solveWithOffsets`
-/// (the write routing: write-site count, source lines, predicates and
+/// produced by BOTH native entries (the entry assignments and write routing:
+/// write-site count, source lines, predicates and
 /// placement details: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
