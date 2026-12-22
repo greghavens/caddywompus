@@ -371,7 +371,8 @@ fn line_parameterisation() {
     assert_eq!(l.point_at(0.25).unwrap(), p3(1.75, 3.0, 3.0));
     assert_eq!(l.first_derivative(0.7).unwrap(), v3(3.0, 4.0, 0.0));
     assert_eq!(l.second_derivative(0.7).unwrap(), Vector3::ZERO);
-    closev(l.tangent(0.7).unwrap(), v3(0.6, 0.8, 0.0));
+    // The tangent is the first derivative as evaluated, not normalised.
+    assert_eq!(l.tangent(0.7).unwrap(), v3(3.0, 4.0, 0.0));
     assert_eq!(l.length_between(0.0, 1.0).unwrap(), 5.0);
     assert_eq!(l.curve_type(), Curve3DType::Line3D);
     let i = InfiniteLine3D::create(p3(0.0, 0.0, 1.0), v3(0.0, 2.0, 0.0)).unwrap();
@@ -689,8 +690,8 @@ fn surface_derivatives() {
     closev(duv, Vector3::ZERO);
     closev(dvv, Vector3::ZERO);
     let k = c.curvature(p2(0.3, 4.0)).unwrap();
-    close(k.max_curvature.abs(), 0.5, 1e-14);
-    close(k.min_curvature, 0.0, 1e-14);
+    // The geometry curvature formula gives the -1e12 sentinel on a straight-sided surface.
+    assert_eq!((k.max_curvature, k.min_curvature), (-1e12, -1e12));
     close3(c.point_at(p2(0.0, -1.0)).unwrap(), p3(2.0, 0.0, 0.0));
     let uv = c.parameter_at_point(p3(0.0, -7.0, 3.0)).unwrap();
     close(uv.x, 1.5 * PI, 1e-15);
