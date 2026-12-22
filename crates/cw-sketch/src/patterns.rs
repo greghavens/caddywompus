@@ -30,9 +30,7 @@
 
 use cw_math::{Matrix4, Vector3};
 
-use crate::entity::{
-    EntityId, SketchCurve, SketchEntity, SketchLine, SketchPoint, SketchText,
-};
+use crate::entity::{EntityId, SketchCurve, SketchEntity, SketchLine, SketchPoint, SketchText};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, geometry_is_finite, transform_curve};
 
@@ -618,9 +616,7 @@ impl Sketch {
         let mut sources: Vec<SketchEntity> = Vec::with_capacity(input.entities.len());
         for entry in &input.entities {
             match self.entity_by_id(entry.id()) {
-                Some(live)
-                    if same_kind(live, entry) =>
-                {
+                Some(live) if same_kind(live, entry) => {
                     sources.push(live.clone());
                 }
                 _ => return Err(SketchError::InvalidArgument("entities")),
@@ -809,9 +805,9 @@ mod tests {
     use super::*;
     use crate::entity::{CurveGeometry, CurveKind, SketchCurve};
     use crate::error::SketchErrorCode;
-    use cw_math::Point3;
     use crate::sketch::Sketch;
     use cw_math::Matrix4;
+    use cw_math::Point3;
 
     fn sketch() -> Sketch {
         Sketch::new("Patterns", Matrix4::IDENTITY)
@@ -1121,7 +1117,9 @@ mod tests {
         input
             .set_suppressed(vec![false, false, true, false, false])
             .expect("5 entries");
-        let constraint = s.add_rectangular_pattern(&input).expect("collapsed pattern");
+        let constraint = s
+            .add_rectangular_pattern(&input)
+            .expect("collapsed pattern");
         assert_eq!(constraint.quantity_one(), 1);
         assert_eq!(constraint.suppressed(), vec![true]);
         assert!(constraint.created_entities().is_empty());
@@ -1141,7 +1139,9 @@ mod tests {
         input
             .set_suppressed(vec![true, false, false, false, false])
             .expect("5 entries");
-        let constraint = s.add_rectangular_pattern(&input).expect("collapsed pattern");
+        let constraint = s
+            .add_rectangular_pattern(&input)
+            .expect("collapsed pattern");
         assert_eq!(constraint.suppressed(), vec![false]);
         assert_eq!(constraint.created_entities().len(), 1);
         assert_near(
@@ -1182,7 +1182,9 @@ mod tests {
         // Each axis within its bound, the grid beyond the copy limit.
         input.set_quantity_one(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64));
         input.set_quantity_two(ValueInput::Real(MAX_PATTERN_AXIS_COUNT as f64));
-        let err = s.add_rectangular_pattern(&input).expect_err("grid too large");
+        let err = s
+            .add_rectangular_pattern(&input)
+            .expect_err("grid too large");
         assert!(matches!(
             err,
             SketchError::InvalidGeometry("pattern_too_large")
@@ -1197,12 +1199,16 @@ mod tests {
         assert_untouched(&s, err);
         input.set_distance_one(ValueInput::Real(0.7));
         input.set_distance_two(ValueInput::Real(f64::INFINITY));
-        let err = s.add_rectangular_pattern(&input).expect_err("infinite distance");
+        let err = s
+            .add_rectangular_pattern(&input)
+            .expect_err("infinite distance");
         assert_untouched(&s, err);
         // A finite step whose copies leave the finite range.
         input.set_distance_two(ValueInput::Real(f64::MAX));
         input.set_quantity_two(ValueInput::Real(3.0));
-        let err = s.add_rectangular_pattern(&input).expect_err("overflowing copies");
+        let err = s
+            .add_rectangular_pattern(&input)
+            .expect_err("overflowing copies");
         assert!(matches!(
             err,
             SketchError::InvalidGeometry("pattern_out_of_range")
@@ -1219,7 +1225,7 @@ mod tests {
             &[crate::sketch::SketchEntityArg::Entity(ab)],
             &Matrix4::from_translation(Vector3::new(0.0, 3.0, 0.0)),
         )
-            .expect("move AB");
+        .expect("move AB");
         let constraint = s.add_rectangular_pattern(&input).expect("pattern");
         assert_near(
             line_start(&s, constraint.created_entities()[0]),
@@ -1240,7 +1246,9 @@ mod tests {
         assert!(s.pattern_constraints().is_empty());
         // Applying the input again: its source no longer exists → code 3, untouched.
         let before = s.entity_count();
-        let err = s.add_rectangular_pattern(&input).expect_err("deleted source");
+        let err = s
+            .add_rectangular_pattern(&input)
+            .expect_err("deleted source");
         assert!(matches!(err, SketchError::InvalidArgument("entities")));
         assert_eq!(s.entity_count(), before);
     }
@@ -1481,7 +1489,9 @@ mod tests {
             PatternDistanceType::Spacing,
         );
         no_distance.set_quantity_one(ValueInput::Real(2.0));
-        let err = s.add_rectangular_pattern(&no_distance).expect_err("no distance");
+        let err = s
+            .add_rectangular_pattern(&no_distance)
+            .expect_err("no distance");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         // An unevaluable quantity.
         input.set_quantity_one(ValueInput::Expression("q + 1".into()));
@@ -1490,7 +1500,9 @@ mod tests {
         // A zero-length direction line.
         input.set_quantity_one(ValueInput::Real(2.0));
         input.set_direction_one(Some(SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)));
-        let err = s.add_rectangular_pattern(&input).expect_err("zero-length direction");
+        let err = s
+            .add_rectangular_pattern(&input)
+            .expect_err("zero-length direction");
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         // A mask of the wrong length on the input setter keeps the old mask.
         input.set_direction_one(Some(direction_x()));
