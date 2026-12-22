@@ -2548,6 +2548,27 @@ impl Component {
         Ok(())
     }
 
+    /// §3.5: the occurrence-input check every occurrence-taking feature runs
+    /// before it creates or edits a feature (pattern and mirror entities, the
+    /// creation occurrence): an occurrence an active Remove has removed is
+    /// absent in the current timeline state and cannot be consumed (code 3).
+    ///
+    /// # Errors
+    /// Code 3 when any of `occurrences` is removed in the current timeline
+    /// state.
+    pub(crate) fn check_occurrence_inputs<'o>(
+        &self,
+        occurrences: impl IntoIterator<Item = &'o OccurrenceId>,
+    ) -> Result<(), FeatureError> {
+        if occurrences
+            .into_iter()
+            .any(|occurrence| self.is_occurrence_removed(*occurrence))
+        {
+            return Err(FeatureError::InvalidArgument("removed occurrence"));
+        }
+        Ok(())
+    }
+
     // ---------------------------------------------------------------------
     // The component's asset tables (§3.5 resolution scope, §19)
     // ---------------------------------------------------------------------
