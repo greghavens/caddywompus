@@ -240,7 +240,7 @@ fn pop_heap_hole_by_index<T: Clone>(
         v[first + hole] = v[first + idx].clone();
         hole = idx;
     }
-    if idx == max_non_leaf && bottom % 2 == 0 {
+    if idx == max_non_leaf && bottom.is_multiple_of(2) {
         v[first + hole] = v[first + bottom - 1].clone();
         hole = bottom - 1;
     }
