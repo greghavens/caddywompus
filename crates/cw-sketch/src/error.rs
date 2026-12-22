@@ -225,7 +225,7 @@ impl SketchError {
                 // UNCERTAIN items 77-78).
                 "entities" => "entities has an unacceptable value",
                 "axis" => "axis has an unacceptable value",
-                "tolerance" => "tolerance has an unacceptable value",
+                "tolerance" => "tolerance must be at least 1e-6 cm",
                 // The §9.2 text input's height rejection (createInput/createInput2:
                 // height ≤ 0 fails code 3 — UNCERTAIN item 51).
                 "height" => "height has an unacceptable value",
