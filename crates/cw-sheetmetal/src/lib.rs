@@ -7,7 +7,7 @@
 //! - [`enums`]: the §3 enum reference (API numeric values) and the internal (NaFusion10)
 //!   numbering where the two differ;
 //! - [`rules`]: [`rules::SheetMetalRule`], the value objects ([`rules::SheetMetalRuleValue`]),
-//!   the rule collections, the built-in library (ADSKRule1–6 with their fixed GUIDs), the
+//!   the rule collections, the built-in library (BuiltInRule1–6 with their fixed GUIDs), the
 //!   fail-safe rule, the unfold-method record that stores the K factor, and the set-time
 //!   value checks of §4.3;
 //! - [`overrides`]: the §5 rule-override objects (bend radius, bend relief, two-bend and
