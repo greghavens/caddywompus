@@ -25,7 +25,101 @@
 use std::sync::Arc;
 
 use crate::error::VolumeError;
+use crate::properties::StoredPath;
 use crate::types::Point3D;
+
+/// What a referenced-geometry node needs its stored paths to resolve to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeometryNeed {
+    /// Geometry with a signed distance field (`ReferencedGeometrySDF`).
+    DistanceField,
+    /// A curve (`ReferencedCurveLength`, `ReferencedCurveUVW`).
+    Curve,
+    /// A surface (`ReferencedSurfaceUVW`).
+    Surface,
+    /// A bounded surface (`ReferencedBoundedSurfaceUVW`).
+    BoundedSurface,
+    /// Geometry with an axis (`ReferencedAxialDistance`).
+    Axis,
+}
+
+/// The host's geometry queries behind the referenced-geometry and texture nodes. The
+/// volumetric model stores geometry as object paths; the host resolves them against the
+/// document and answers the distance and parameter queries in model space (cm). Points are
+/// already mapped by the node's transform references.
+pub trait GeometryResolver: Send + Sync {
+    /// Whether the stored paths resolve to geometry of the needed kind.
+    fn resolves(&self, paths: &[StoredPath], need: GeometryNeed) -> bool;
+
+    /// The signed distance (negative inside) of the referenced geometry at `q`. `band` is the
+    /// half-width `|thin band limit|` of the band the distance is built for, `None` when the
+    /// limit is 0.
+    fn signed_distance(&self, paths: &[StoredPath], q: Point3D, band: Option<f64>) -> f64;
+
+    /// The length along the referenced curve to the point closest to `q` (normalised to the
+    /// curve length, or the curve parameter, when asked).
+    fn curve_length(&self, paths: &[StoredPath], q: Point3D, normalize: bool, use_param: bool)
+    -> f64;
+
+    /// The curve coordinates of `q` about the referenced curve.
+    fn curve_uvw(&self, paths: &[StoredPath], q: Point3D, normalize_length: bool) -> Point3D;
+
+    /// The surface coordinates of `q` about the referenced surface and, for a bounded surface,
+    /// the in-bounds distance.
+    fn surface_uvw(
+        &self,
+        paths: &[StoredPath],
+        q: Point3D,
+        normalize_uv: bool,
+        thin_band: f64,
+    ) -> (Point3D, f64);
+
+    /// The closest point on the referenced axis and the signed distance from it.
+    fn axial_distance(
+        &self,
+        paths: &[StoredPath],
+        q: Point3D,
+        axis: i64,
+        perpendicular: bool,
+        thin_band: f64,
+    ) -> (Point3D, f64);
+
+    /// Whether a texture reference id resolves to an image.
+    fn texture_resolves(&self, id: &str) -> bool;
+}
+
+/// The references an evaluation resolves against: the model's reference store and the
+/// host's geometry resolver, if one is installed (without one, no geometry path resolves).
+#[derive(Clone, Copy)]
+pub struct ReferenceEnv<'a> {
+    /// The custom SDF callback store.
+    pub store: &'a ReferenceStore,
+    /// The host's geometry resolver.
+    pub geometry: Option<&'a dyn GeometryResolver>,
+}
+
+/// The store of an environment with no references.
+static EMPTY_STORE: ReferenceStore = ReferenceStore::new();
+
+impl ReferenceEnv<'static> {
+    /// An environment with no custom SDFs and no geometry resolver.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            store: &EMPTY_STORE,
+            geometry: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for ReferenceEnv<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReferenceEnv")
+            .field("store", self.store)
+            .field("geometry", &self.geometry.is_some())
+            .finish()
+    }
+}
 
 /// The client-implemented handler (`CustomSDFCallbackEventHandler`): two
 /// virtuals the client subclasses.
@@ -103,8 +197,10 @@ pub struct ReferenceStore {
 impl ReferenceStore {
     /// An empty store.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     /// Registers `handler` under `id`. An id that is already registered gets the new
