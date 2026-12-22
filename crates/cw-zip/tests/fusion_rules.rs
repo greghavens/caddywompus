@@ -848,3 +848,157 @@ fn zstd_window_limit() {
     );
     assert_rejected(&member(&with_window(&big_frame, log28, Some(70_000)), &big));
 }
+
+/// Seconds since the Unix epoch of a UTC calendar time, for the timestamp tests.
+fn unix(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+    // Days from 1970-01-01, proleptic Gregorian (the same algorithm in the other direction
+    // would test nothing: count days by walking the years instead).
+    let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let mut days = 0;
+    let (from, to, sign) = if year >= 1970 {
+        (1970, year, 1)
+    } else {
+        (year, 1970, -1)
+    };
+    for y in from..to {
+        days += sign * if leap(y) { 366 } else { 365 };
+    }
+    let lengths = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    days += lengths[..(month - 1) as usize].iter().sum::<i64>() + day - 1;
+    days * 86_400 + hour * 3600 + minute * 60 + second
+}
+
+#[test]
+fn timestamps_encode_utc_with_truncated_seconds_and_wrapping_years() {
+    let t = DosDateTime::from_unix_seconds(unix(2026, 12, 22, 13, 45, 59));
+    assert_eq!(
+        (
+            t.year(),
+            t.month(),
+            t.day(),
+            t.hour(),
+            t.minute(),
+            t.second()
+        ),
+        (2026, 12, 22, 13, 45, 58)
+    );
+    assert_eq!(t.time & 0x1f, 29);
+    // Up to and including 1980 the year field is 0; month, day and time are kept.
+    let t = DosDateTime::from_unix_seconds(unix(1979, 6, 15, 8, 9, 10));
+    assert_eq!((t.date >> 9, t.month(), t.day()), (0, 6, 15));
+    assert_eq!((t.hour(), t.minute(), t.second()), (8, 9, 10));
+    let t = DosDateTime::from_unix_seconds(unix(1969, 12, 31, 23, 59, 59));
+    assert_eq!(
+        (t.date >> 9, t.month(), t.day(), t.time & 0x1f),
+        (0, 12, 31, 29)
+    );
+    let t = DosDateTime::from_unix_seconds(unix(1980, 3, 4, 0, 0, 0));
+    assert_eq!((t.date >> 9, t.month(), t.day()), (0, 3, 4));
+    // After 2107 the year wraps modulo 128, with no error.
+    let t = DosDateTime::from_unix_seconds(unix(2107, 12, 31, 23, 59, 59));
+    assert_eq!(t, DosDateTime::new(2107, 12, 31, 23, 59, 58).unwrap());
+    let t = DosDateTime::from_unix_seconds(unix(2108, 1, 1, 0, 0, 0));
+    assert_eq!((t.date >> 9, t.month(), t.day()), (0, 1, 1));
+    let t = DosDateTime::from_unix_seconds(unix(2240, 2, 29, 1, 2, 3));
+    assert_eq!((t.date >> 9, t.month(), t.day()), (4, 2, 29));
+    // Fractions of a second are dropped.
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1999);
+    assert_eq!(DosDateTime::from_system_time(at).time & 0x1f, 0);
+    let before = std::time::UNIX_EPOCH - std::time::Duration::from_millis(500);
+    let t = DosDateTime::from_system_time(before);
+    assert_eq!((t.month(), t.day(), t.time & 0x1f), (12, 31, 29));
+}
+
+fn save_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH
+        + std::time::Duration::from_secs(u64::try_from(unix(2026, 12, 22, 13, 45, 59)).unwrap())
+}
+
+#[test]
+fn every_entry_gets_the_clock_time_and_no_time_extra_field() {
+    let options = WriterOptions {
+        clock: Clock::Custom(save_time),
+        ..WriterOptions::default()
+    };
+    let mut builder = ArchiveBuilder::new();
+    builder.add_folder("Empty/").unwrap();
+    builder.add_file("F/a.dat", &[b'a'; 64]).unwrap();
+    builder.add_file("b", b"b").unwrap();
+    let bytes = builder.to_vec(options).unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let expected = DosDateTime::from_system_time(save_time());
+    assert_eq!(archive.len(), 4);
+    for e in archive.entries() {
+        assert_eq!(e.modified(), expected, "{}", e.name().unwrap());
+        assert!(e.extra().is_empty());
+        let local = e.local_header_offset() as usize;
+        assert_eq!(
+            u16::from_le_bytes([bytes[local + 10], bytes[local + 11]]),
+            expected.time
+        );
+        assert_eq!(
+            u16::from_le_bytes([bytes[local + 12], bytes[local + 13]]),
+            expected.date
+        );
+        assert_eq!(
+            u16::from_le_bytes([bytes[local + 28], bytes[local + 29]]),
+            0
+        );
+    }
+}
+
+static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A clock that moves two seconds on every reading.
+fn ticking() -> std::time::SystemTime {
+    let tick = TICKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    save_time() + std::time::Duration::from_secs(2 * tick)
+}
+
+#[test]
+fn the_clock_is_read_for_every_entry() {
+    let options = WriterOptions {
+        clock: Clock::Custom(ticking),
+        ..WriterOptions::default()
+    };
+    let mut w = ZipWriter::new(Vec::new(), options);
+    w.add_directory("D/").unwrap();
+    w.add_file("D/a", b"aaaaaaaa").unwrap();
+    w.add_file("D/b", b"b").unwrap();
+    let bytes = w.finish().unwrap();
+    let archive = ZipArchive::new(&bytes).unwrap();
+    let times: Vec<(u8, u8)> = archive
+        .entries()
+        .iter()
+        .map(|e| (e.modified().minute(), e.modified().second()))
+        .collect();
+    // 13:45:59 stores 58; each later entry reads a clock two seconds on: 13:46:01, 13:46:03.
+    assert_eq!(times, [(45, 58), (46, 0), (46, 2)]);
+}
+
+#[test]
+fn the_default_clock_is_the_system_clock_in_utc() {
+    let before = DosDateTime::from_system_time(std::time::SystemTime::now());
+    let mut w = ZipWriter::new(Vec::new(), WriterOptions::default());
+    w.add_file("f", b"data data").unwrap();
+    let bytes = w.finish().unwrap();
+    let after = DosDateTime::from_system_time(std::time::SystemTime::now());
+    let written = ZipArchive::new(&bytes).unwrap().entries()[0].modified();
+    assert!(
+        before <= written && written <= after,
+        "{before:?} {written:?} {after:?}"
+    );
+}
