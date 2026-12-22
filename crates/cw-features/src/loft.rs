@@ -1887,6 +1887,7 @@ impl<'a> LoftFeature<'a> {
         bodies: Vec<BodyId>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&bodies)?;
         if let Some(state) = comp.loft_state_mut(feature) {
             state.set_participant_bodies(bodies);
         }
@@ -2090,6 +2091,9 @@ fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Feature
             "a loft needs at least two sections",
         ));
     }
+    // §3.5: a participant body an active Remove has removed is absent
+    // (code 3).
+    comp.check_body_inputs(&input.participant_bodies)?;
     // The request executes: the §24.6 role parameters are allocated with the
     // "0" placeholders; the loft settles no initial expressions for them at
     // this layer (the map settles the roles, not the values).
@@ -2738,5 +2742,31 @@ mod tests {
         assert_eq!(features.item(0).unwrap().id(), second);
         assert!(features.item(0).unwrap().state().is_some());
         assert!(comp.loft_state(first).is_none());
+    }
+
+    /// §3.5: a participant body an active Remove has removed is absent from
+    /// the end of the Remove onward: add and the gated setter refuse it
+    /// (code 3); rolled back before the Remove it participates again.
+    #[test]
+    fn a_participant_body_a_remove_has_removed_is_refused() {
+        let mut comp = Component::new();
+        let gone = BodyId::new(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        let mut input = two_profile_input();
+        input.set_participant_bodies(vec![gone]).unwrap();
+        let err = LoftFeatures::add(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let id = LoftFeatures::add(&mut comp, &two_profile_input()).unwrap();
+        comp.roll_to(id).unwrap();
+        let err = LoftFeature::set_participant_bodies(&mut comp, id, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(LoftFeatures::add(&mut comp, &input).is_ok());
     }
 }
