@@ -293,7 +293,11 @@ fn feature_edit(
 
 // =================================================================== visibility (§5.7)
 
-fn visibility(design: &mut Design, modifications: Option<&Value>, tokens: &mut TokenCache) -> Value {
+fn visibility(
+    design: &mut Design,
+    modifications: Option<&Value>,
+    tokens: &mut TokenCache,
+) -> Value {
     let Some(modifications) = modifications.and_then(Value::as_object) else {
         return failure_object("'modifications' must be an object");
     };
@@ -594,7 +598,9 @@ fn resolve_item(
         let Some(api_token) = tokens.decode(handle) else {
             return Err(format!("Entity not found for token {handle}"));
         };
-        let found = design.find_entity_by_token(Some(&api_token)).unwrap_or_default();
+        let found = design
+            .find_entity_by_token(Some(&api_token))
+            .unwrap_or_default();
         if found.is_empty() {
             return Err(format!("Entity not found for token {handle}"));
         }
@@ -1283,7 +1289,12 @@ mod tests {
             &buffers,
         );
         assert_eq!(value["success"], false);
-        assert!(value["error"].as_str().unwrap().starts_with("Processed 1 tokens: 0 succeeded, 1 failed\n"));
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Processed 1 tokens: 0 succeeded, 1 failed\n")
+        );
         // isVisible is required and must be a boolean; ids must be valid.
         for modifications in [
             json!({"entityTokens": [1]}),
@@ -1403,7 +1414,10 @@ mod tests {
             &buffers,
         );
         assert_eq!(value["success"], true);
-        assert_eq!(value["message"], "Processed 3 parameter(s): 1 succeeded, 1 failed");
+        assert_eq!(
+            value["message"],
+            "Processed 3 parameter(s): 1 succeeded, 1 failed"
+        );
         assert_eq!(value["successCount"], 1);
         assert_eq!(value["errorCount"], 1);
         assert_eq!(value["updatedParameters"], json!(["d1"]));
@@ -1442,7 +1456,10 @@ mod tests {
             &mut tokens,
             &buffers,
         );
-        assert_eq!(value["message"], "Updated 0 model parameter(s) (2 error(s))");
+        assert_eq!(
+            value["message"],
+            "Updated 0 model parameter(s) (2 error(s))"
+        );
         assert_eq!(value["errorCount"], 2);
         assert!(value.get("warnings").is_none());
     }
