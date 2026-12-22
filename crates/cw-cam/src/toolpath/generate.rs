@@ -377,44 +377,87 @@ fn centroid(p: &[[f64; 2]]) -> [f64; 2] {
     ]
 }
 
+/// Drilling: one canned cycle per contour centre (deep drilling when a peck is set, else plain
+/// drilling), written as a cycle record and expanded into moves the way the NC library expands
+/// it. The expansion runs in millimetres, the record unit.
 fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
+    use super::cycle::{self, CycleOutput};
     if i.contours.is_empty() {
         return Err(GenerationError::NoGeometry);
     }
-    let mut b = Builder::new([0.0, 0.0, i.clearance_height], i.tool_axis, i.spindle_speed);
+    let mut tp = Toolpath {
+        start: [0.0, 0.0, i.clearance_height],
+        spindle_speed: i.spindle_speed,
+        ..Toolpath::default()
+    };
     let depth = i.top_height - i.bottom_height;
+    let mut points = Vec::new();
     for c in &i.contours {
         let pts = contour_xy(c);
         if pts.is_empty() {
             continue;
         }
         let at = centroid(&pts);
-        b.reposition(at, i.clearance_height, i.retract_height);
-        b.tp.cycles.push(Cycle {
+        tp.cycles.push(Cycle {
             position: [at[0], at[1], i.top_height],
             depth,
             peck: i.peck,
             retract: i.retract_height - i.top_height,
         });
-        let pecks = if i.peck > 0.0 {
-            levels(i.top_height, i.bottom_height, i.peck)
-        } else {
-            vec![i.bottom_height]
-        };
-        for z in pecks {
-            b.feed(
-                [at[0], at[1], z],
-                i.plunge_feed.max(i.cutting_feed),
-                movement::CUTTING,
-            );
-            b.rapid([at[0], at[1], i.retract_height]);
-        }
+        points.push(cycle::CyclePoint {
+            position: [at[0] * 10.0, at[1] * 10.0, i.top_height * 10.0],
+            axis: None,
+            flags: 0,
+        });
     }
-    b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
-    if b.tp.cycles.is_empty() {
+    if points.is_empty() {
         return Err(GenerationError::NoGeometry);
     }
-    Ok(b.tp)
+    let kind = if i.peck > 0.0 {
+        cycle::kind::DEEP_DRILLING
+    } else {
+        cycle::kind::DRILLING
+    };
+    let record = cycle::Cycle::new(
+        cycle::CycleParameters {
+            kind,
+            clearance: Some(i.clearance_height * 10.0),
+            retract: Some(i.retract_height * 10.0),
+            stock: Some(i.top_height * 10.0),
+            depth: depth * 10.0,
+            feed: i.plunge_feed.max(i.cutting_feed),
+            first_peck: i.peck * 10.0,
+            right_hand: true,
+            back_off: -1.0,
+            ..cycle::CycleParameters::default()
+        },
+        points,
+    );
+    let mut e = cycle::Expander::new();
+    e.current = Some(tp.start.map(|v| v * 10.0));
+    e.expand(&record)
+        .map_err(|_| GenerationError::InvalidParameter("peck"))?;
+    let cm = |p: [f64; 3]| p.map(|v| v / 10.0);
+    for o in e.output {
+        let (kind, target, feed, flags) = match o {
+            CycleOutput::Rapid { target, flags } => (MoveKind::Rapid, target, 0.0, flags),
+            CycleOutput::RapidWithAxis { target, .. } => (MoveKind::Rapid, target, 0.0, 0),
+            CycleOutput::Linear {
+                target,
+                feed,
+                flags,
+            } => (MoveKind::Linear, target, feed, flags),
+            _ => continue,
+        };
+        tp.moves.push(Move {
+            kind,
+            target: cm(target),
+            tool_axis: i.tool_axis,
+            feed,
+            movement: crate::sim::MotionSettings::movement_of(flags),
+        });
+    }
+    Ok(tp)
 }
 
 fn rect(bx: &BoundingBox3) -> Vec<[f64; 2]> {
@@ -667,12 +710,30 @@ mod tests {
         assert_eq!(tp.cycles.len(), 2);
         assert_eq!(tp.cycles[0].position, [1.5, 1.5, 0.0]);
         assert_eq!(tp.cycles[0].depth, 1.0);
+        // Deep drilling to 1 cm in 0.4 cm pecks: three cutting feeds per hole, each followed by
+        // a rapid retract, with a re-approach 0.125 mm above the previous depth.
+        let cutting: Vec<f64> = tp
+            .moves
+            .iter()
+            .filter(|m| m.movement == movement::CUTTING)
+            .map(|m| m.target[2])
+            .collect();
+        assert_eq!(cutting.len(), 6);
+        assert!((cutting[0] + 0.4).abs() < 1e-12 && (cutting[2] + 1.0).abs() < 1e-12);
+        assert!(
+            tp.moves
+                .iter()
+                .any(|m| m.kind == MoveKind::Rapid && (m.target[2] + 0.4 - 0.0125).abs() < 1e-12)
+        );
+        // Without a peck it is a single plunge per hole.
+        i.peck = 0.0;
+        let tp = generate(&i).unwrap();
         assert_eq!(
             tp.moves
                 .iter()
                 .filter(|m| m.movement == movement::CUTTING)
                 .count(),
-            6
+            2
         );
     }
 
