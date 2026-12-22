@@ -584,6 +584,39 @@ impl Drawing {
         Ok(out)
     }
 
+    /// The two projected views of an assembly's orthogonal sheet, each two view sizes from
+    /// the base view's centre, with no repeat detection: the view above when `kept` has
+    /// [`KEEP_TOP`], else the view below; the view to the left when `kept` has
+    /// [`KEEP_LEFT`], else the view to the right. Returns (vertical, horizontal).
+    pub fn add_assembly_projections(
+        &mut self,
+        sheet: SheetId,
+        base: ViewId,
+        kept: u8,
+    ) -> DrawingResult<Option<(ViewId, ViewId)>> {
+        let b = self.view(base)?;
+        let Some((lo, hi)) = b.extent_mm() else {
+            return Ok(None);
+        };
+        let c = b.center_mm();
+        let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+        let sy = if kept & KEEP_TOP != 0 { 1 } else { -1 };
+        let sx = if kept & KEEP_LEFT != 0 { -1 } else { 1 };
+        let vertical = self.add_projected_view_toward(
+            sheet,
+            base,
+            (0, sy),
+            Point2::new(c.x, c.y + f64::from(sy) * 2.0 * h),
+        )?;
+        let horizontal = self.add_projected_view_toward(
+            sheet,
+            base,
+            (sx, 0),
+            Point2::new(c.x + f64::from(sx) * 2.0 * w, c.y),
+        )?;
+        Ok(Some((vertical, horizontal)))
+    }
+
     /// Adds the isometric view of a component sheet: a projection of the base view toward a
     /// diagonal zone. For the top-right corner its centre goes to `(x + 2w, y + 2h)` (the base
     /// view's centre and on-sheet size), the other corners mirror the signs; it is then moved
