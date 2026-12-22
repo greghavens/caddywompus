@@ -739,3 +739,31 @@ fn flags_the_writer_cannot_honour_are_not_carried_over() {
             .all(|e| e.flags() == 0)
     );
 }
+
+/// Previews are opaque bytes: any content, PNG or not, loads, is returned unchanged and is
+/// saved unchanged; only the layout check reports a preview that is not the stored layout.
+#[test]
+fn previews_are_never_decoded_or_rejected() {
+    let name = format!("{FOLDER}/Previews/small.png");
+    for content in [
+        b"not an image at all".to_vec(),
+        // A truncated PNG: the signature and part of a header.
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0".to_vec(),
+    ] {
+        let mut doc = document(&[BODY]);
+        doc.set_member(&name, content.clone()).unwrap();
+        let bytes = doc.save(&SaveOptions::default()).unwrap();
+        let opened = F3dDocument::open(&bytes).unwrap();
+        opened.parse_all().unwrap();
+        assert_eq!(opened.preview().unwrap(), Some(&content[..]));
+        assert!(
+            opened
+                .check()
+                .iter()
+                .any(|i| i.rule == DocumentRule::PreviewLayout)
+        );
+        let resaved = opened.save(&SaveOptions::default()).unwrap();
+        let again = F3dDocument::open(&resaved).unwrap();
+        assert_eq!(again.preview().unwrap(), Some(&content[..]));
+    }
+}
