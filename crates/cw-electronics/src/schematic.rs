@@ -33,12 +33,6 @@ pub const XREF_LABEL_DEFAULT: &str = "%F%N/%S.%C%R";
 /// The default `xrefPart` format (§8.1; the part cross-reference format setting).
 pub const XREF_PART_DEFAULT: &str = "/%S.%C%R";
 
-/// The sheet limit of a schematic plus its modules (§8.2). The limit depends on the
-/// licence tier; caddywompus runs without cloud licensing and grants the highest tier,
-/// 999 sheets. Adding a sheet is allowed while the schematic sheets plus every module
-/// sheet plus the new one stay within the limit.
-pub const DEFAULT_SHEET_LIMIT: usize = 999;
-
 // ------------------------------------------------------------- id lookup --
 
 /// An object with an id (lookups by id over the schematic's tables).
@@ -500,7 +494,6 @@ pub struct Schematic {
     pub(crate) xref_part: String,
     pub(crate) always_vector_font: i32,
     pub(crate) vertical_text: VerticalTextModes,
-    pub(crate) sheet_limit: usize,
     pub(crate) linked: bool,
     pub(crate) sheets: Vec<Sheet>,
     pub(crate) parts: Vec<Part>,
@@ -540,7 +533,6 @@ impl Schematic {
             xref_part: XREF_PART_DEFAULT.to_owned(),
             always_vector_font: 0,
             vertical_text: VerticalTextModes::UpVerticalTextMode,
-            sheet_limit: DEFAULT_SHEET_LIMIT,
             linked: false,
             sheets: Vec::new(),
             parts: Vec::new(),
@@ -658,12 +650,6 @@ impl Schematic {
     /// Sets the vertical text reading direction.
     pub fn set_vertical_text(&mut self, mode: VerticalTextModes) {
         self.vertical_text = mode;
-    }
-
-    /// The sheet limit (schematic plus module sheets).
-    #[must_use]
-    pub fn sheet_limit(&self) -> usize {
-        self.sheet_limit
     }
 
     /// Whether a board is linked (set by [`EcadDesign`](crate::document::EcadDesign)).
@@ -785,22 +771,6 @@ impl Schematic {
         self.sheets_of(None).into_iter().find(|s| s.name == name)
     }
 
-    /// Every sheet of the design (schematic and module sheets).
-    pub(crate) fn total_sheet_count(&self) -> usize {
-        self.sheets.len()
-    }
-
-    /// Refuses when one more sheet would exceed the sheet limit.
-    pub(crate) fn check_sheet_room(&self) -> Result<(), EcadError> {
-        if self.total_sheet_count() + 1 > self.sheet_limit {
-            return Err(EcadError::caller(format!(
-                "the schematic and its modules already hold the maximum of {} sheets",
-                self.sheet_limit
-            )));
-        }
-        Ok(())
-    }
-
     /// `Sheets.add(name, description)` (§8.2): appends an empty sheet after the last
     /// one; its number is the new count. Any name is accepted.
     pub fn add_sheet(
@@ -808,7 +778,6 @@ impl Schematic {
         name: impl Into<String>,
         description: impl Into<String>,
     ) -> Result<SheetId, EcadError> {
-        self.check_sheet_room()?;
         let sheet = Sheet::new(None, name.into(), description.into());
         let id = sheet.id;
         self.sheets.push(sheet);
@@ -1770,7 +1739,6 @@ mod tests {
         assert_eq!(sch.sheets().len(), 1);
         assert_eq!(sch.xref_label(), "%F%N/%S.%C%R");
         assert_eq!(sch.xref_part(), "/%S.%C%R");
-        assert_eq!(sch.sheet_limit(), 999);
         assert_eq!(sch.vertical_text(), VerticalTextModes::UpVerticalTextMode);
     }
 
@@ -1788,15 +1756,6 @@ mod tests {
         assert_eq!(sch.sheet_number(s1), Some(1));
         sch.delete_sheet(s3).unwrap();
         assert!(sch.delete_sheet(s1).is_err(), "the only sheet stays");
-    }
-
-    #[test]
-    fn sheet_limit_counts_every_sheet() {
-        let mut sch = Schematic::new("a.sch");
-        sch.sheet_limit = 2;
-        sch.add_sheet("", "").unwrap();
-        assert!(sch.add_sheet("", "").is_err());
-        assert_eq!(sch.sheets().len(), 2);
     }
 
     #[test]
