@@ -7,11 +7,11 @@ DEBUG = True
 
 # The add-in's folder name; prefixes every id so that two add-ins never collide.
 ADDIN_NAME = os.path.basename(os.path.dirname(__file__))
-COMPANY_NAME = 'MyCompany'
+COMPANY_NAME = 'ACME'
 
 # Where the commands' buttons go.
 WORKSPACE_ID = 'FusionSolidEnvironment'
 PANEL_ID = 'SolidScriptsAddinsPanel'
 
 # The palette the palette commands share.
-PALETTE_ID = f'{COMPANY_NAME}_{ADDIN_NAME}_palette'
+PALETTE_ID = f'{COMPANY_NAME}_{ADDIN_NAME}_palette_id'
