@@ -8,6 +8,7 @@ use crate::browser::{self, Node, NodeKind};
 use crate::camera::Camera;
 use crate::shell::Shell;
 use crate::viewport::{self, Shape};
+use cw_math::Point3;
 
 /// The design types in the Change Design Type list.
 pub const DESIGN_TYPES: [&str; 3] = ["Part Design", "Assembly Design", "Hybrid Design"];
@@ -218,7 +219,7 @@ impl Shell {
             }
             match p.shape {
                 Shape::Polygon(pts) => points.extend(pts),
-                Shape::Segment(a, b) => points.extend([a, b]),
+                Shape::Line(a, b) => points.extend([a, b]),
                 Shape::Point(a) => points.push(a),
             }
         }
@@ -228,27 +229,32 @@ impl Shell {
         };
         let (mut min, mut max) = (first, first);
         for q in &points {
-            min = min.min(*q);
-            max = max.max(*q);
+            min = Point3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
+            max = Point3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
         }
         let mut to = doc.camera;
         to.fit_box(min, max, aspect);
         self.transition_to(to);
     }
 
-    /// Selects the timeline items of the selected sketches and features.
+    /// Shows the timeline items of the selected sketches and features: the timeline
+    /// highlights the selection, so this only reports when nothing selected is in it.
     fn find_in_timeline(&mut self) {
-        self.chrome.timeline_highlight = self
-            .app
-            .documents
-            .active()
-            .map(|d| {
-                d.selection
-                    .iter()
-                    .map(|s| s.entity.id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let items: Vec<String> = crate::timeline::bar(doc.design())
+            .items
+            .iter()
+            .map(|i| crate::shell::timeline_entity_id(i.key))
+            .collect();
+        let found = doc
+            .selection
+            .iter()
+            .any(|s| items.iter().any(|i| i == s.entity.id()));
+        if !found {
+            self.status = "Find in Timeline: the selection has no timeline item".to_owned();
+        }
     }
 
     fn rename_selected(&mut self) {
@@ -339,8 +345,10 @@ impl Shell {
                 cancel = true;
             }
             if ok {
-                if let Some(d) = self.app.documents.active_mut() {
-                    d.design_mut().rename_component(component, &name);
+                if let Some(d) = self.app.documents.active_mut()
+                    && let Err(e) = d.design_mut().set_component_name(component, &name)
+                {
+                    self.status = format!("Rename: {}", e.message());
                 }
             } else if !cancel {
                 self.component_rename = Some((component, name));

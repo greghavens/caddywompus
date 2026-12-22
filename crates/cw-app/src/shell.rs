@@ -277,6 +277,12 @@ pub struct Shell {
     pub(crate) marking_over_geometry: bool,
     /// The four split viewports, when Multiple Views is on.
     pub(crate) split_views: Option<crate::canvas::SplitViews>,
+    /// The named views saved per document.
+    pub(crate) saved_views: std::collections::HashMap<DocId, Vec<crate::menu_commands::SavedView>>,
+    /// Change Design Type while open: the chosen type's index.
+    pub(crate) design_type_dialog: Option<usize>,
+    /// The component being renamed and the name typed so far.
+    pub(crate) component_rename: Option<(cw_design::ComponentKey, String)>,
     /// The Preferences dialog while open.
     pub(crate) prefs: Option<crate::prefs_dialog::PrefsDialog>,
     /// The window context while a frame is drawn.
@@ -360,6 +366,9 @@ impl Shell {
             marking_sketch: false,
             marking_over_geometry: false,
             split_views: None,
+            saved_views: std::collections::HashMap::new(),
+            design_type_dialog: None,
+            component_rename: None,
             ctx: None,
             prefs: None,
             recovery: None,
@@ -514,6 +523,7 @@ impl Shell {
                 );
             }
             other if self.run_canvas_command(other, argument) => {}
+            other if self.run_menu_command(other) => {}
             other => {
                 if self.app.definitions.contains(other) {
                     if let Some(doc) = self.app.documents.active_mut() {

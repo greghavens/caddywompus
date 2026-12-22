@@ -21,6 +21,7 @@ pub mod icons;
 pub mod ids;
 pub mod inputs;
 pub mod labels;
+pub mod menu_commands;
 pub mod preferences;
 pub mod prefs_dialog;
 pub mod recent;
