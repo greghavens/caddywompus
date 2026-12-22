@@ -42,8 +42,8 @@ fn check_external_attributes(
     }
 }
 use cw_zip::{
-    ArchiveBuilder, Deflater, Inflater, MemberClass, Method, SeekArchive, WriterOptions,
-    ZipArchive, ZipWriter, ZstdDeflater, classify, member_order, method_for_size,
+    ArchiveBuilder, Deflater, Inflater, Method, SeekArchive, WriterOptions, ZipArchive, ZipWriter,
+    ZstdDeflater, member_order, method_for,
 };
 
 /// The options shared by every entry of `archive`, or a description of the first entry that
@@ -80,13 +80,25 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
     Ok(options)
 }
 
-/// Rewrite `archive` entry by entry. Zstd members go back through
-/// [`ZipWriter::add_file_with_method`] with `Method::Zstd`, so the public writer path is part
-/// of the byte-for-byte check (its default zstd options are the parameter set the samples'
-/// frames are byte-identical to); every other member goes through `add_file`, which picks
-/// Stored or Deflated by size.
+/// The archive's method: zstd when any member is zstd-compressed, Deflate otherwise.
+fn archive_method(archive: &ZipArchive<'_>) -> Method {
+    if archive
+        .entries()
+        .iter()
+        .any(|e| e.method() == Some(Method::Zstd))
+    {
+        Method::Zstd
+    } else {
+        Method::Deflated
+    }
+}
+
+/// Rewrite `archive` entry by entry through [`ZipWriter::add_file`] at the archive's method,
+/// so the size rule (Stored under 5 bytes, the archive's method above) and the default zstd
+/// and deflate parameters are all part of the byte-for-byte check.
 fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
     let mut writer = ZipWriter::new(Vec::with_capacity(archive.data().len()), options);
+    writer.set_method(archive_method(archive));
     let mut inflater = Inflater::new();
     let mut data = Vec::new();
     for e in archive.entries() {
@@ -96,19 +108,11 @@ fn rewrite(archive: &ZipArchive<'_>, options: WriterOptions) -> Vec<u8> {
         } else {
             data.clear();
             archive.read_into(e, &mut inflater, &mut data).unwrap();
-            match e.method() {
-                Some(Method::Zstd) => {
-                    writer
-                        .add_file_with_method(name, &data, Method::Zstd)
-                        .unwrap();
-                }
-                _ => writer.add_file(name, &data).unwrap(),
-            }
+            writer.add_file(name, &data).unwrap();
         }
     }
     writer.finish().unwrap()
 }
-
 /// Where `ours` first differs from `theirs`, located by entry.
 fn first_difference(theirs: &ZipArchive<'_>, ours: &[u8]) -> Option<String> {
     let original = theirs.data();
@@ -170,7 +174,7 @@ fn builder_restores_fusion_member_order() {
     let Some((root, paths)) = samples() else {
         return;
     };
-    let (mut identical, mut skipped) = (0, 0);
+    let mut identical = 0;
     for path in &paths {
         let bytes = fs::read(path).unwrap();
         let archive = ZipArchive::new(&bytes).unwrap();
@@ -179,6 +183,7 @@ fn builder_restores_fusion_member_order() {
             .iter()
             .map(|e| e.name().unwrap())
             .collect();
+        // Every archive is already in breadth-first creation order.
         assert_eq!(
             member_order(&names),
             (0..names.len()).collect::<Vec<_>>(),
@@ -186,51 +191,28 @@ fn builder_restores_fusion_member_order() {
             short(&root, path)
         );
 
-        // ArchiveBuilder picks Stored or Deflated by size and cannot emit zstd members, so
-        // its byte comparison only applies to samples without them; the order assertions above
-        // still run for every sample.
-        if archive
-            .entries()
-            .iter()
-            .any(|e| e.method() == Some(Method::Zstd))
-        {
-            eprintln!(
-                "{}: skipped for the builder comparison (ArchiveBuilder cannot emit zstd)",
-                short(&root, path)
-            );
-            skipped += 1;
-            continue;
-        }
-
-        // Feed the folders (in their order, which is not rule-based inside a sub-asset), then
-        // the files with the groups reversed: classes last-to-first, sub-assets
-        // last-to-first, top-level files reversed, keeping the order inside each sub-asset.
-        // The builder must restore the original layout.
+        // Create the folders in archive order, then the files folder by folder with the
+        // folders taken last to first (the archive's order inside each folder): the builder
+        // must write the original layout back.
         let contents: Vec<Vec<u8>> = archive
             .entries()
             .iter()
             .map(|e| archive.read(e).unwrap().into_owned())
             .collect();
         let mut builder = ArchiveBuilder::new();
+        builder.set_method(archive_method(&archive));
         for e in archive.entries().iter().filter(|e| e.is_dir()) {
             builder.add_folder(e.name().unwrap()).unwrap();
         }
-        let sub_asset_rank = |name: &str| {
-            let top = &name[..=name.find('/').unwrap_or(name.len() - 1)];
-            names.iter().position(|n| *n == top)
+        let folder_of = |name: &str| name.rfind('/').map_or("", |i| &name[..=i]);
+        let folder_rank = |name: &str| {
+            let folder = folder_of(name);
+            names.iter().position(|n| *n == folder)
         };
         let mut files: Vec<usize> = (0..names.len())
             .filter(|&i| !archive.entries()[i].is_dir())
             .collect();
-        files.sort_by_key(|&i| {
-            let class = classify(names[i]);
-            let group = match class {
-                MemberClass::TopLevelFile => usize::MAX - i,
-                _ => usize::MAX - sub_asset_rank(names[i]).unwrap(),
-            };
-            (std::cmp::Reverse(class), group, i)
-        });
-        assert_ne!(files, (files[0]..names.len()).collect::<Vec<_>>());
+        files.sort_by_key(|&i| (std::cmp::Reverse(folder_rank(names[i])), i));
         for i in files {
             builder.add_file(names[i], &contents[i]).unwrap();
         }
@@ -245,7 +227,7 @@ fn builder_restores_fusion_member_order() {
         identical += 1;
     }
     eprintln!(
-        "byte-identical through the builder: {identical} / {} samples ({skipped} skipped: they hold zstd members)",
+        "byte-identical through the builder: {identical} / {} samples",
         paths.len()
     );
 }
@@ -338,6 +320,7 @@ fn every_sample_has_fusion_header_fields() {
     for path in &paths {
         let bytes = fs::read(path).unwrap();
         let archive = ZipArchive::new(&bytes).unwrap();
+        let method = archive_method(&archive);
         let at = short(&root, path);
         assert!(archive.comment().is_empty(), "{at}");
         let mut seen_file = false;
@@ -370,12 +353,12 @@ fn every_sample_has_fusion_header_fields() {
             } else {
                 seen_file = true;
                 assert_eq!(e.version_needed(), VERSION_NEEDED_FILE, "{at} {name}");
-                match e.method() {
-                    // Zstd members are covered by their own recompression test; here only the
-                    // automatic Stored/Deflated choice is checked.
-                    Some(Method::Zstd) => {}
-                    _ => assert_eq!(e.method(), Some(method_for_size(e.size())), "{at} {name}"),
-                }
+                // Stored under 5 bytes, the archive's method above, whatever the member.
+                assert_eq!(
+                    e.method(),
+                    Some(method_for(e.size(), method)),
+                    "{at} {name}"
+                );
                 check_external_attributes(
                     e.external_attributes(),
                     DEFAULT_FILE_MODE,
