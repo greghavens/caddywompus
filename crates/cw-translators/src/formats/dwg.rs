@@ -3832,7 +3832,9 @@ mod r2007 {
         block.extend_from_slice(&seq_crc.to_le_bytes());
         block.extend_from_slice(&seq1.to_le_bytes());
         block.extend_from_slice(&data_crc.to_le_bytes());
-        block.extend_from_slice(&(-(h.len() as i64)).to_le_bytes());
+        // The stored length (negative: not compressed) and a second length of 0.
+        block.extend_from_slice(&(-(h.len() as i32)).to_le_bytes());
+        block.extend_from_slice(&0i32.to_le_bytes());
         block.extend_from_slice(&h);
         while block.len() % 8 != 0 {
             block.push(rnd.pad_byte());
