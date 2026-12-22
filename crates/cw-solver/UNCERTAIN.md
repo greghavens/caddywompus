@@ -15,26 +15,34 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 
 ## U-SOL-1 — Solve order, local aborts, rollback
 
-**Unknown:** the exact solve order across constraint sets, which failures reach
-each local abort site, whether an aborted solve path rolls back the moved poses
-(the transaction rollback is internal to the solver library), and the VCS-level
-effect of a non-empty constraint set on the solved subset (the reference's
-iteration of the set is offset discovery, which the crate does not model).
+**Resolved (2026-12-21) — abort boundary:** both failure branches of the
+one-constraint `solve` overload (180025cf0) pass the same abort sequence:
+status re-set `(1,0,0)` (`updateSolveStatus(true,false,false)`), transaction
+aborted with false (`TransactionMgr::abort`, 34854/34885), sketch graph
+cleared (`clearSketchGraph`, 34860/34890), and the epilogue ends `(0,0,0)`.
+Pose rollback lives at the sketch-document layer (`TransactionMgr::abort`);
+the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
+statuses reset" is the VCS-level observable the model records.
+**Unresolved — multi-cons set effect:** `solveWithMultiCons` (1800278c0) is
+verified to enter `(1,0,0)` → `(1,1,0)` with NO abort site — a failure
+reaches the epilogue unchanged and is reported via `Status::addError` with
+`VCSErrorCodes::vcsSolvingFailed()` (35789–35792). What a non-empty
+constraint set does to the solved subset at the VCS level is still
+unverified: the reference's iteration of the set is offset discovery, which
+the crate does not model.
 **Modelled (verified transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
 transaction aborted with false, sketch graph cleared (modelled as: all derived
 constraint statuses reset to `Unsolved`) — and the epilogue always ends
-`(0,0,0)`. Both abort sites (phase re-set, abort with false, graph clear) are
-verified inside the one-constraint overload body. The multi-constraint path
-enters `(1,0,0)` → `(1,1,0)` — the entered transition is set inside that entry's
-body (attribution verified) — and has no abort site: a failure reaches the
-epilogue unchanged. The entry takes a constraint set (verified signature:
-constraint pointers plus a status object); the crate models it as handles and
-fails closed on an unknown id (its handle-validation convention) before the
-solve; the modelled solve covers the whole system. Both entry points clear
-and record their transition sequence (`solve_transitions`). Bodies and
-constraints stay in place (no pose rollback).
-**Pins:** `pin_abort_resets_phase_and_keeps_system`,
+`(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)` — the
+entered transition is set inside that entry's body (attribution verified) —
+and has no abort site: a failure reaches the epilogue unchanged. The entry
+takes a constraint set (verified signature: constraint pointers plus a status
+object); the crate models it as handles and fails closed on an unknown id (its
+handle-validation convention) before the solve; the modelled solve covers the
+whole system. Both entry points clear and record their transition sequence
+(`solve_transitions`). Bodies and constraints stay in place (no pose rollback).
+**Pins:** `pin_abort_resets_phase_and_keeps_system` (active),
 `pin_multi_cons_set_effect_unverified`
 
 ## U-SOL-2 — Convergence internals and status analysis

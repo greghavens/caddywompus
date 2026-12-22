@@ -93,12 +93,14 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
     (s, h)
 }
 
-/// U-SOL-1: a failed single-constraint solve passes the verified abort boundary
-/// (phase re-set (1,0,0), transaction aborted, sketch graph cleared) and then the
-/// epilogue; the final observable phase is CLEAN. The model keeps the system
-/// intact (no pose rollback) and resets the derived constraint statuses.
+/// U-SOL-1 (resolved): a failed single-constraint solve passes the verified
+/// abort boundary — phase re-set (1,0,0), transaction aborted with false,
+/// sketch graph cleared (180025cf0, both failure branches) — and then the
+/// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
+/// sketch-document layer (TransactionMgr::abort); the model keeps the bodies
+/// at the VCS layer (no pose rollback) and resets the derived constraint
+/// statuses.
 #[test]
-#[ignore = "U-SOL-1: abort rollback semantics unverified"]
 fn pin_abort_resets_phase_and_keeps_system() {
     let (mut s, h) = two_body_solver_with_handle(-5.0); // cannot be met
     assert!(!s.solve());
@@ -116,7 +118,10 @@ fn pin_abort_resets_phase_and_keeps_system() {
 }
 
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
-/// constraint pointers plus a status object in the reference). Modelled: a valid
+/// constraint pointers plus a status object in the reference). Verified
+/// transitions (1800278c0): `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
+/// failure is reported via `Status::addError` + `vcsSolvingFailed`
+/// (35789–35792). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
 /// is unverified, the reference's iteration of the set is offset discovery, which
 /// the crate does not model — and an unknown handle fails the entry closed before
