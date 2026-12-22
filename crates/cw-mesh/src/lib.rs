@@ -1,8 +1,8 @@
 //! `cw-mesh`: mesh bodies, mesh timeline features and tessellation data of the
 //! caddywompus Fusion reimplementation.
 //!
-//! The crate models the settled parts of the Fusion mesh API (the A-L map §§2-3,
-//! 7-9 and the M-Z map §12 register references):
+//! The crate models the settled parts of the Fusion mesh API (spec §§2-3 and
+//! 7-9):
 //!
 //! - [`error`]: the error model (codes 2/3) of the mesh layer;
 //! - [`enums`]: the §3.2 enumerations with their exact API-boundary ordinals;
@@ -19,7 +19,7 @@
 //! - [`readers`]: the STL (§7.1 step 7), OBJ (§7.1 step 6) and 3MF (§7.1 step 8)
 //!   readers and the §7.1 `add` orchestration.
 //!
-//! Open questions are registered in `UNCERTAIN.md` with ignored pins
+//! Open questions are listed in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
 //!
 //! Units: the mesh layer works in millimetres internally (the import request's unit
