@@ -123,8 +123,8 @@ pub fn zoom_at(camera: &mut Camera, rect: ViewRect, factor: f64, cursor: [f64; 2
     let s = scale(camera, rect);
     let (cx, cy) = ((cursor[0] - rect.width / 2.0) * s, (rect.height / 2.0 - cursor[1]) * s);
     let shift = right * (cx * (1.0 - factor)) + up * (cy * (1.0 - factor));
-    camera.target = camera.target + shift;
-    camera.eye = camera.eye + shift;
+    camera.target += shift;
+    camera.eye += shift;
     match camera.get_extents() {
         Ok((w, h)) => {
             let _ = camera.set_extents(w * factor, h * factor);
@@ -141,8 +141,8 @@ pub fn pan(camera: &mut Camera, rect: ViewRect, dx: f64, dy: f64) {
     let (right, up, _) = camera.basis();
     let s = scale(camera, rect);
     let shift = right * (-dx * s) + up * (dy * s);
-    camera.target = camera.target + shift;
-    camera.eye = camera.eye + shift;
+    camera.target += shift;
+    camera.eye += shift;
 }
 
 fn rotate(v: Vector3, axis: Vector3, angle: f64) -> Vector3 {
