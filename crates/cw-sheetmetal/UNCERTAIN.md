@@ -278,6 +278,11 @@ Undefined (0) fail with code 3 before retrieving any override; the exact literal
 captured.
 **Modeled:** `"corner relief override is not available when the corner closure type is
 undefined"` (code 3).
+**Checked (2026-12-21, decompiled):** the modeled literal is absent from every string table;
+the dumped corner-closure region carries the gate literals `"Not a two-bend corner closure"`
+(180af1cf0) and `"Not a three-bend corner closure"` (180af1d50), but no dumped body maps which
+accessor throws which, and the Undefined-type case is not answered by any dumped body. The pin
+stands on the modeled literal.
 **Needs:** oracle capture of the Undefined-type getter failure.
 **Pin:** `corner_undefined_message`.
 
@@ -287,6 +292,13 @@ Whether setting `bendRadiusValue` / `widthValue` / `depthValue` / `remnantValue`
 unsettled.
 **Modeled:** the setter only stores; activation still requires `setOverride` (the getter
 reads null until then).
+**Checked (2026-12-21, decompiled):** the TypeScript bridge delegates unconditionally — the
+setter (1808ae5b0) calls the C++ object's vtable slot 0x1c8 and the getter (1808ae300) calls
+slot 0x1d0, with no `isOverridden` gating at the bridge; the gating C++ bodies are not dumped.
+The XLayer string table carries `"bendRadiusValue can only be set on temporary (input)
+overrides"` (180aed498) and `"Invalid bendRadiusValue argument"` (180aed4d8), confirming the
+input-only settability the model assumes; the reads-null-while-inactive behaviour is not
+answered by any dumped body.
 **Needs:** oracle: set an `*Value` on an inactive input override, read `isOverridden` and the
 value accessor.
 **Pin:** `value_setter_does_not_activate`.
@@ -298,6 +310,12 @@ is off or the shape is not Round/Square is unsettled.
 **Modeled:** the first enum value of each kind (BendReliefShapes Straight, TwoBendReliefShapes
 Round, TwoBendCornerOverridePlacements Tangent, ThreeBendReliefShapes NoReplacement);
 `setPlacement` returns true and changes nothing in the ineffective states.
+**Checked (2026-12-21, decompiled):** the Python API docstrings confirm the no-effect reading:
+the two-bend placement setter "has no effect unless isOverridden is true and the current shape
+is Round or Square" (181a612f0), and both corner shape setters have "no effect" when no
+override is active (181a4c470, 181a61000). The placeholder values a never-activated override
+reads before its first `setOverride`, and the `setPlacement` return value, are not answered by
+any dumped body.
 **Needs:** oracle: read the accessors before the first `setOverride`; call `setPlacement` in
 both ineffective states.
 **Pin:** `override_placeholders_and_placement_return`.
@@ -310,6 +328,13 @@ and −1 at set time, so the single-edge rejection is at add or nowhere.
 **Modeled:** the kind gate at set time uses the verified literal (planarity/parallelism not
 checkable without geometry; a ConstructionPoint has no `ExtentEntity` variant); the negative
 offset is stored as given; the single-edge check runs at `add` with the verified literal.
+**Checked (2026-12-21, decompiled):** the add-time single-edge check sits in the dumped
+EdgeFlangeInput validation cluster (throw site 180704527, code 3, source line 0x395 of the
+XLayerEdgeFlangeInput source file), alongside `"at least one edge must be defined"` (180af8400),
+`" call setToObjectExtent() before add()"` (180af8440), `" call setDistanceExtent() before
+add()"` (180af84c0) and `"setToObjectExtent: toEntity is not reachable from the component
+context"` (180af8500); the set-time kind-gate literal (180af7a90) is confirmed. The
+negative-offset semantics are not answered by any dumped body.
 **Needs:** oracle sweep of offsets (negative/zero/positive) × entity kinds × edge counts,
 comparing set-time and add-time failures.
 **Pin:** `flange_to_object_extent_questions`.
@@ -325,6 +350,10 @@ type change) is also unsettled, as is "the next success reuses the failed featur
 (measured after the π-angle add failure).
 **Modeled:** the feature keeps its id; the name comes from a per-kind counter (first plain,
 then `BaseFlange2`, …); the parameter fate is not modeled (no ModelParameters here).
+**Checked (2026-12-21, decompiled):** the three base-name literals `"BaseFlange"` (1821b3aa0),
+`"ContourFlange"` (1821b3ac8) and `"EdgeFlange"` (1821b3af0) exist in the Na-layer string
+table, but no dumped body maps the per-kind naming counter or the parameter fate across a type
+change; the measured `BaseFlange2` suffix stays unresolved.
 **Needs:** all six Base ↔ Contour ↔ Edge directions with parameter names, body tokens and
 downstream health compared before/after.
 **Pin:** `change_flange_type_renames`.
@@ -336,6 +365,12 @@ input-side message; the modeled text is the verified definition-side literal
 `"distanceTwo must not be null"`.
 **Modeled:** the fragment verbatim for the wrong-mode error; the definition-side literal for
 the null rejection.
+**Checked (2026-12-21, decompiled):** all three literals are confirmed in the dumped string
+table — the wrong-mode fragment `" call setTwoSidesDirection() first"` (180af01d5), the
+definition-side `"distanceOne must not be null"` (180aef4a8) and `"distanceTwo must not be
+null"` (180aef4c8) — plus the internal-validation pair `"InternalValidationError :
+distanceTwoValue"` (180aef680) and its call-site literal (180aef6b0). No dumped body maps the
+input-side throw site, so the message prefix stays unsettled.
 **Needs:** oracle capture of both messages from `ContourFlangeInput::distanceTwo_raw`.
 **Pin:** `contour_distance_two_messages`.
 
@@ -349,6 +384,13 @@ modeled after the verified §1.6 override shape. The `deleteMe` restriction ("th
 definition may be removed from an input") is modeled permissively.
 **Modeled:** the set/positive width literals at add; the geometry-dependent literals are
 not checked; the feature-context setter literals follow the override message shape.
+**Checked (2026-12-21, decompiled):** every geometry-dependent literal is confirmed in the
+dumped string table — `"component has no sheet metal rule"` (180af7b30), `"all flange edges
+must be from the same body"` (180af7c08), `"edge is not suitable for a sheet metal flange"`
+(180af7c38), the width-vs-edge-length pair `"symmetric flange width exceeds edge length"`
+(180af7cc0) / `"two-sided flange width exceeds edge length"` (180af7d48) and `"failed to
+resolve the end vertices of a two-offsets edge"` (180af7e30). Their throw sites need real
+geometry, so the checks stay unmodeled.
 **Needs:** oracle capture of each literal's throw site and the feature-context texts.
 **Pin:** `edge_definition_geometry_checks_unmodeled`.
 
@@ -363,6 +405,12 @@ factory always sets a distance), and the §6.8 definition-side toEntity setter g
 definitions are not modeled as separate feature-context objects yet).
 **Modeled:** the reachable paths with their verified literals; the unreachable ones are
 documented at their members.
+**Checked (2026-12-21, decompiled):** the unrepresentable-path literals are all confirmed in
+the dumped string table — `"profile must not be null"` (180a2e0f8), `"Unsupported flange
+type"` (180a2d858), the factory-gate literal `"input must be created by calling
+flangeFeatures.createBaseFlangeInput(), createContourFlangeInput(), or
+createEdgeFlangeInput()"` (180a2d8d0) and `"invalid flange orientation"` (180aeca78). Whether
+each path fires only for the unrepresentable inputs is not answerable from the dumped bodies.
 **Needs:** oracle confirmation that each path exists only for the unrepresentable inputs.
 **Pin:** `unrepresentable_factory_literals`.
 
@@ -373,6 +421,11 @@ resolve from an opaque `ProfileId` (no component reference). **Modeled:** the se
 the null-array/count/null-entry checks with their verified literals; the pair check is the
 pure helper `lofted_pair_check(start_closed, end_closed)` the caller runs with resolved
 closedness, and `add` never inspects geometry (a mixed pair passes both).
+**Checked (2026-12-21, decompiled):** the pair-check literal `"All profiles must be of the
+same type: either both open or both closed"` is confirmed in the dumped string table
+(180b09450) and in the Python lofted-input docstring (181c0ca90); no dumped body maps its
+throw site, so whether the setter rejects a mixed pair at set time and `add` re-runs the check
+stays unsettled.
 **Needs:** oracle confirmation that the setter rejects a mixed pair at set time (the
 literal's throw site suggests yes) and that `add` re-runs the check.
 **Pin:** `lofted_pair_check_deferred_to_geometry`.
@@ -384,6 +437,11 @@ is false either way; only the logged string differs); a facet-number `Expression
 stored untruncated — the kernel truncates reals before the request (`LoftedFlangeRequest::setFacetNumber`),
 but whether it truncates after evaluating a string is unverified ("test a fractional
 string separately").
+**Checked (2026-12-21, decompiled):** the four input-side facet-setter member names are dumped
+(180b09550, 180b095a0, 180b095f0, 180b09640) with no throw literal between them — consistent
+with the modeled null-only path — and the add-path literal `"Facet control must be set before
+executing"` (180b096c0) is confirmed (already modeled and unit-tested). The string-evaluation
+truncation question is not answered by any dumped body.
 **Needs:** oracle capture of the input-side null log text and a fractional-string facet
 number.
 **Pin:** `lofted_input_facet_null_and_expression`.
