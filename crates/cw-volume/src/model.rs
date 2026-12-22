@@ -3,7 +3,7 @@
 //! The model belongs to one component and holds a **primary graph** and a **cell graph**;
 //! both always exist. It carries the model type (`getModelType`), the feature owner and
 //! timeline-marker position the edit preconditions read, the light bulb and the effective
-//! visibility, the boundary body handle, the [`AvkRefStore`] reference store behind
+//! visibility, the boundary body handle, the [`ReferenceStore`] reference store behind
 //! `registerCustomSDFCallback`/`unregisterCustomSDFCallback`, and the occurrence-transform
 //! registry the transform-reference property reads at evaluation time (`UNCERTAIN.md` item 9).
 //!
@@ -27,7 +27,7 @@ use cw_math::Matrix4;
 
 use crate::error::VolumeError;
 use crate::graph::{Graph, NodeId};
-use crate::refstore::{AvkRefStore, CustomSDFCallbackEventHandler};
+use crate::refstore::{ReferenceStore, CustomSDFCallbackEventHandler};
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 
@@ -50,7 +50,7 @@ pub struct VolFieldModel {
     light_bulb_on: bool,
     boundary_body: Option<String>,
     parent_component: Option<String>,
-    ref_store: AvkRefStore,
+    ref_store: ReferenceStore,
     occurrences: Vec<OccurrenceEntry>,
 }
 
@@ -71,7 +71,7 @@ impl VolFieldModel {
             light_bulb_on: true,
             boundary_body: None,
             parent_component: None,
-            ref_store: AvkRefStore::new(),
+            ref_store: ReferenceStore::new(),
             occurrences: Vec::new(),
         }
     }
@@ -183,12 +183,12 @@ impl VolFieldModel {
 
     /// The model's reference store.
     #[must_use]
-    pub fn ref_store(&self) -> &AvkRefStore {
+    pub fn ref_store(&self) -> &ReferenceStore {
         &self.ref_store
     }
 
     /// Mutable access to the reference store.
-    pub fn ref_store_mut(&mut self) -> &mut AvkRefStore {
+    pub fn ref_store_mut(&mut self) -> &mut ReferenceStore {
         &mut self.ref_store
     }
 
@@ -204,13 +204,13 @@ impl VolFieldModel {
         id: &str,
         handler: Arc<dyn CustomSDFCallbackEventHandler>,
     ) -> Result<bool, VolumeError> {
-        self.ref_store.ensure_ref_from_custom_callback(id, handler)
+        self.ref_store.register_callback(id, handler)
     }
 
     /// `unregisterCustomSDFCallback(id)`: true when an entry with that id existed and was
     /// removed, **false for an unknown id** (not an error).
     pub fn unregister_custom_sdf_callback(&mut self, id: &str) -> bool {
-        self.ref_store.remove_ref_from_custom_callback(id)
+        self.ref_store.unregister_callback(id)
     }
 
     /// `canEvaluateGraph`: runs the recursive input check over both graphs
