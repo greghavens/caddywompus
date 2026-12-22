@@ -468,14 +468,14 @@ impl Document {
 fn random_guid() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 16];
-    for (k, half) in bytes.chunks_exact_mut(8).enumerate() {
+    for (k, half) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut h = RandomState::new().build_hasher();
         h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         h.write_usize(k);
         if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             h.write_u128(t.as_nanos());
         }
-        half.copy_from_slice(&h.finish().to_le_bytes());
+        *half = h.finish().to_le_bytes();
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;

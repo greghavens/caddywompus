@@ -29,7 +29,7 @@ use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
 use crate::health::{ComputeStatus, derive_health};
 use crate::params::ParamOwner;
-use crate::state::{BODY_CLASSES, EntryData, EntryResult, Node, State};
+use crate::state::{BODY_CLASSES, EntryData, Node, State};
 use crate::types::{EntryKey, EntryKind, HealthState};
 
 /// The dependency bit of parameter edges (reference and ownership).
@@ -402,10 +402,7 @@ fn compute_edited(
             feature,
         });
         computer.post_compute(key, &output);
-        let r = state
-            .results
-            .entry(index)
-            .or_insert_with(EntryResult::default);
+        let r = state.results.entry(index).or_default();
         r.statuses = output.statuses;
         r.bodies = output.bodies;
         r.values = parameters;

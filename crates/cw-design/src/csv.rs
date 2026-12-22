@@ -328,16 +328,16 @@ impl Design {
             .filter(|(_, r)| !r.name.is_empty())
             .map(|(k, r)| (r.name.clone(), k))
             .collect();
-        for k in 0..rows.len() {
-            if rows[k].status != RowStatus::Imported {
+        for row in rows.iter_mut() {
+            if row.status != RowStatus::Imported {
                 continue;
             }
-            let unknown = rows[k]
+            let unknown = row
                 .references
                 .iter()
                 .any(|n| store.index_by_name(n).is_none() && !file_rows.contains_key(n));
             if unknown {
-                rows[k].status = RowStatus::UnknownReference;
+                row.status = RowStatus::UnknownReference;
             }
         }
         // Cycles among file rows (references resolve to file rows by name first).
