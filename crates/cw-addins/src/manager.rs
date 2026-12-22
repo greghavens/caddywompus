@@ -1313,8 +1313,7 @@ pub(crate) mod tests {
         }
     }
 
-    const STARTUP_ADDIN: &str =
-        r#"{"product": "Fusion", "type": "addin", "runOnStartup": true}"#;
+    const STARTUP_ADDIN: &str = r#"{"product": "Fusion", "type": "addin", "runOnStartup": true}"#;
 
     #[test]
     fn scripts_run_and_end_addins_stay_running() {
