@@ -1,12 +1,16 @@
-//! Active numerical regressions for the NURBS intersection paths (Sol re-review findings 1, 3
-//! and 6): the confirmed misses must stay found.
+//! Numerical regressions and rules of the NURBS intersection paths.
 
-use cw_geom::{Curve3D, Line3D, Plane, Surface};
-use cw_math::{Point3, Vector3};
+use cw_geom::{Curve3D, InfiniteLine3D, Line3D, Plane, PointHits, Surface};
+use cw_math::eval::SurfaceEvaluator;
+use cw_math::{Point2, Point3, Vector3};
 use cw_nurbs::{NurbsCurve3, NurbsSurface, NurbsSurfaceProperties};
 
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
+}
+
+fn p2(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
 }
 
 /// Bernstein coefficients of `q(t) = t² + b·t + c` on `[0, 1]`: `(c, c + b/2, c + b + 1)`.
@@ -198,7 +202,7 @@ fn distant_origin_line_hit() {
     );
 }
 
-/// Fix-cycle round 2, P3: a distant OBLIQUE origin. The axis-aligned fixture above only
+/// A distant OBLIQUE origin. The axis-aligned fixture above only
 /// survives because its projection lands on representable values; an oblique unit direction
 /// makes the projected vector irrational, so the subtraction that forms the perpendicular
 /// residual leaves ~2 ulps of the 1e6-scale vector (~2e-10) of rounding noise, above the
@@ -221,7 +225,7 @@ fn oblique_distant_origin_hit_is_found() {
     }
 }
 
-/// Fix-cycle round 2, N2: an anisotropic knot scale — the u span compressed to `[0, 1e-8]`
+/// An anisotropic knot scale — the u span compressed to `[0, 1e-8]`
 /// while v keeps `[0, 1]` — makes one Jacobian column a derivative of `1e8` against an entry
 /// of `1`. The raw determinant then sits far below the squared-entry scale of the well-scaled
 /// column and the singularity guard rejected every seed of a transversal crossing. The
@@ -260,13 +264,13 @@ fn anisotropic_knot_scales_keep_transversal_hit() {
     );
 }
 
-/// Fix-cycle round 2, N1: a knot span one ulp wide at `2^33` (width `2^-19`, far above the
+/// A knot span one ulp wide at `2^33` (width `2^-19`, far above the
 /// `1e-12`-relative split floor) has a midpoint that rounds onto an endpoint, so the naive
 /// `0.5 * (u0 + u1)` split reproduced the parent cell and the stack grew until memory
 /// exhaustion. The strictly-interior midpoint split turns the cell into a leaf instead. The
 /// crossing of the image square exists geometrically, but its parameter preimage is the
-/// unrepresentable midpoint of `[a, a']`, so no hit is reportable (UNCERTAIN item 43); the
-/// regression signal is termination — a regressed split hangs this test instead.
+/// unrepresentable midpoint of `[a, a']`, so no hit is reported (a hit needs the line and
+/// surface points to agree within 1e-10); a regressed split hangs this test instead.
 #[test]
 fn ulp_width_knot_span_terminates() {
     let a = 2.0f64.powi(33);
@@ -296,9 +300,9 @@ fn ulp_width_knot_span_terminates() {
     assert_eq!(hits.len(), 0, "{hits:?}");
 }
 
-/// Fix-cycle round 2, N1 control: the same `2^33` knot magnitude with a representable span
+/// The same `2^33` knot magnitude with a representable span
 /// start (`[0, 0, a, a']`) keeps folding the unit square over two spans and reports its
-/// interior hit through the leaf cap; the midpoint fix must not change that.
+/// interior hit; the strictly-interior midpoint split must not change that.
 #[test]
 fn folded_unit_square_over_ulp_span_reports_hit() {
     let a = 2.0f64.powi(33);
@@ -332,16 +336,14 @@ fn folded_unit_square_over_ulp_span_reports_hit() {
     );
 }
 
-/// Fix-cycle round 2, N3: two transverse interior hits below an unseeded quadrant are
+/// Two transverse interior hits below an unseeded quadrant are
 /// reported. The patch `S(u, v) = (v, fY, fZ)` with `fY = (u−0.26)² + (v−0.25)² − 0.0004`
 /// and `fZ = (u−0.25)² + (v−0.25)² − 0.0004` carries the circle residuals of two
 /// radius-0.02 circles centred at (0.26, 0.25) and (0.25, 0.25) in UV; they cross
 /// transversely at `(0.255, 0.25 ± √0.000375)`, so the X-directed line meets the patch at
 /// `x = v = 0.25 ∓ √0.000375`. Both residuals stay positive on the domain boundary, so the
 /// boundary sweep seeds nothing, and the hits sit below a quadrant the split tree must
-/// localise on its own. Before the extraction-based cell bounds the upper-right subtree
-/// consumed the leaf cap and the untouched siblings were contoured at their original size,
-/// skipping both hits; the bounds must now tighten with the cell.
+/// localise on its own, with cell bounds that tighten as the cells shrink.
 #[test]
 fn unseeded_transverse_hits_are_reported() {
     let fy_u = bern2(-0.52, 0.0676);
@@ -381,4 +383,204 @@ fn unseeded_transverse_hits_are_reported() {
         hits.as_slice()[1].distance_to(p3(hi, 0.0, 0.0)) < 1e-9,
         "{hits:?}"
     );
+}
+
+/// A line lying in a NURBS surface over a run reports one point at the low end of the run,
+/// in line order.
+#[test]
+fn nurbs_overlap_reports_run_start() {
+    // Planar patch [0,1]².
+    let flat = Surface::Nurbs(
+        NurbsSurface::create(
+            1,
+            1,
+            2,
+            2,
+            &[
+                p3(0.0, 0.0, 0.0),
+                p3(1.0, 0.0, 0.0),
+                p3(0.0, 1.0, 0.0),
+                p3(1.0, 1.0, 0.0),
+            ],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap(),
+    );
+    let one = |h: PointHits, want: Point3| {
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert!(h[0].distance_to(want) < 1e-9, "{h:?}");
+    };
+    // Half in, half out.
+    let half = Line3D::create(p3(0.5, 0.5, 0.0), p3(1.5, 0.5, 0.0)).unwrap();
+    one(half.intersect_with_surface(&flat), p3(0.5, 0.5, 0.0));
+    let back = Line3D::create(p3(1.5, 0.5, 0.0), p3(0.5, 0.5, 0.0)).unwrap();
+    one(back.intersect_with_surface(&flat), p3(1.0, 0.5, 0.0));
+    // Fully inside.
+    let full = Line3D::create(p3(0.2, 0.5, 0.0), p3(0.8, 0.5, 0.0)).unwrap();
+    one(full.intersect_with_surface(&flat), p3(0.2, 0.5, 0.0));
+    // An infinite line in the patch's plane.
+    let inf = InfiniteLine3D::create(p3(0.0, 0.5, 0.0), Vector3::X).unwrap();
+    one(inf.intersect_with_surface(&flat), p3(0.0, 0.5, 0.0));
+}
+
+/// A line tangent to a NURBS surface reports its contact once.
+#[test]
+fn nurbs_tangency_is_reported_once() {
+    // Patch S(u,v) = (u, v, u²) on [0,2]×[0,1]: z = u² has Bernstein coefficients
+    // [0, 0, 4] on u ∈ [0,2]; y = v is the identity; z is independent of v.
+    let zu = [0.0_f64, 0.0, 4.0];
+    let mut cps = Vec::new();
+    for (i, &z) in zu.iter().enumerate() {
+        for j in 0..2 {
+            cps.push(p3(i as f64, j as f64, z));
+        }
+    }
+    let par = Surface::Nurbs(
+        NurbsSurface::create(
+            2,
+            1,
+            3,
+            2,
+            &cps,
+            &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &[],
+            NurbsSurfaceProperties::OPEN,
+            NurbsSurfaceProperties::OPEN,
+        )
+        .unwrap(),
+    );
+    // The tangent line at (1, 0.5, 1): direction S_u = (1, 0, 2u) at u = 1 is (1, 0, 2).
+    let line = Line3D::create(p3(-1.0, 0.5, -3.0), p3(3.0, 0.5, 5.0)).unwrap();
+    let h = line.intersect_with_surface(&par);
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert!(h[0].distance_to(p3(1.0, 0.5, 1.0)) < 1e-9, "{h:?}");
+}
+
+/// A crossing whose parameters cannot be represented is not reported: with knots one ulp
+/// apart only the corner parameters exist, and no corner lies on the line.
+#[test]
+fn ulp_span_crossing_reports_nothing() {
+    let a = 2.0f64.powi(33);
+    let ap = a.next_up();
+    let knots = [a, a, ap, ap];
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+        p3(1.0, 1.0, 0.0),
+    ];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    let line = Line3D::create(p3(0.5, 0.5, -1.0), p3(0.5, 0.5, 1.0)).unwrap();
+    assert!(
+        line.intersect_with_surface(&Surface::Nurbs(surf))
+            .is_empty()
+    );
+}
+
+/// Every transverse crossing is reported, however many there are.
+#[test]
+fn dense_crossings_are_all_reported() {
+    // A degree-2 surface with dense uniform knots and alternating control values: y depends
+    // on u only, x and z on v only, so the X axis meets it at one point per root of z(v).
+    let mut knots = vec![0.0, 0.0, 0.0];
+    for i in 1..40 {
+        knots.push(i as f64 / 40.0);
+    }
+    knots.push(1.0);
+    knots.push(1.0);
+    knots.push(1.0);
+    let ncp = knots.len() - 3;
+    let mut cps = Vec::new();
+    for i in 0..ncp {
+        for j in 0..ncp {
+            let y = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let z = if j % 2 == 0 { 1.0 } else { -1.0 };
+            cps.push(p3(j as f64 / (ncp as f64 - 1.0), y, z));
+        }
+    }
+    let surf = NurbsSurface::create(
+        2,
+        2,
+        ncp,
+        ncp,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    // The roots of z(v), counted on a fine grid.
+    let samples = 20_000;
+    let z = |v: f64| surf.point_at(p2(0.5, v)).unwrap().z;
+    let mut roots = 0;
+    for k in 0..samples {
+        let (a, b) = (k as f64 / samples as f64, (k + 1) as f64 / samples as f64);
+        if (z(a) < 0.0) != (z(b) < 0.0) {
+            roots += 1;
+        }
+    }
+    let surf = Surface::Nurbs(surf);
+    let line = InfiniteLine3D::create(p3(0.0, 0.0, 0.0), Vector3::X).unwrap();
+    let hits = line.intersect_with_surface(&surf);
+    assert_eq!(hits.len(), roots, "{hits:?}");
+    for h in hits.iter() {
+        assert!(
+            surf.distance_to(*h) <= 1e-10 && h.y == 0.0 && h.z == 0.0,
+            "{h:?}"
+        );
+    }
+}
+
+/// A crossing at a corner of the parameter domain is reported from either line direction.
+#[test]
+fn corner_contact_hit_in_both_directions() {
+    // Patch S(u, v) = (u, v, -u - v) on [0, 1]^2: the X axis meets it transversely at its
+    // corner (0, 0, 0).
+    let cps = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 1.0, -1.0),
+        p3(1.0, 0.0, -1.0),
+        p3(1.0, 1.0, -2.0),
+    ];
+    let knots = [0.0, 0.0, 1.0, 1.0];
+    let surf = NurbsSurface::create(
+        1,
+        1,
+        2,
+        2,
+        &cps,
+        &knots,
+        &knots,
+        &[],
+        NurbsSurfaceProperties::OPEN,
+        NurbsSurfaceProperties::OPEN,
+    )
+    .unwrap();
+    for line in [
+        InfiniteLine3D::create(p3(-1.0, 0.0, 0.0), Vector3::X).unwrap(),
+        InfiniteLine3D::create(p3(1.0, 0.0, 0.0), Vector3::new(-1.0, 0.0, 0.0)).unwrap(),
+    ] {
+        let hits = line.intersect_with_surface(&Surface::Nurbs(surf.clone()));
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].distance_to(p3(0.0, 0.0, 0.0)) < 1e-12, "{hits:?}");
+    }
 }
