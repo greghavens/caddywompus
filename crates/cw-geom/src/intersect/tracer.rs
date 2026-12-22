@@ -5,10 +5,10 @@
 //! along a curve that the analytic geometry cannot represent in closed form, so the section is
 //! traced: the plane-distance function `F(u, v) = n·(S(u, v) − o)` is sampled on a coarse grid
 //! over the parameter range, its zero crossings are found by edge bisection, chained into
-//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint is
-//! further than the refinement target — a quarter of [`TRACER_FIT_TOLERANCE`] — from the true
-//! section under the fallback-aware deviation measure (the projection distance onto the
-//! section where that converges, the larger of the plane and surface distances otherwise) are
+//! ordered loops, and fitted with a C1 cubic Hermite NURBS. Spans whose sampled midpoint
+//! measures further than the refinement target — a quarter of [`TRACER_FIT_TOLERANCE`] —
+//! under the fallback-aware deviation measure (the distance to the returned projection
+//! iterate where that converges, the larger of the plane and surface distances otherwise) are
 //! refined by projecting their midpoint onto the section (Newton on the plane constraint and
 //! the closest-point condition) and re-fitting; the loop also stops early on
 //! stagnating insertions or on the round cap. A separate sampled acceptance check re-measures
@@ -41,9 +41,10 @@ const MAX_LOOP_POINTS: usize = 8192;
 /// Refinement target: the loop compares each span's sampled midpoint error directly against
 /// this distance — one quarter of [`TRACER_FIT_TOLERANCE`] — and refines every span that
 /// exceeds it; it can also stop on stagnating insertions or on the round cap. The Hermite
-/// fit's largest deviation from the true section can sit between two seed midpoints, so the
-/// midpoint sample underestimates the true error; the margin buffers the underestimation
-/// rather than bounding the true error. Current choice: a factor of four.
+/// fit's largest measured deviation — under the fallback-aware measure of [`trace_section`] —
+/// can sit between two seed midpoints, so the midpoint sample underestimates the worst
+/// measured deviation; the margin buffers the underestimation rather than bounding it.
+/// Current choice: a factor of four.
 const REFINE_TARGET: f64 = TRACER_FIT_TOLERANCE / 4.0;
 
 /// Enclosed-component search: a section component can lie entirely inside one grid cell
@@ -256,17 +257,18 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 
 /// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
 /// NURBS curve per component, in the order their first crossing is found by the
-/// marching-squares scan. The fit error is the distance from a fitted point to the true
-/// section (its projection onto the section); when the projection cannot converge it falls
-/// back to the larger of the point's distance to the plane and its distance to the surface
-/// (`distance`), which can understate the distance to their intersection.
+/// marching-squares scan. The fit error is the distance from a fitted point to the returned
+/// projection iterate where the projection converges; when the projection cannot converge it
+/// falls back to the larger of the point's distance to the plane and its distance to the
+/// surface (`distance`), which can understate the distance to their intersection.
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
 /// needs a finite box), a surface evaluation fails, an open chain ends away from the
-/// patch boundary (an incomplete trace), or the maximum sampled deviation of the final fit
-/// from the true section — falling back to the larger of the plane and surface distances
-/// where the projection cannot converge — exceeds [`TRACER_FIT_TOLERANCE`] (samples: span
+/// patch boundary (an incomplete trace), or the maximum sampled deviation of the final fit —
+/// measured as the distance to the returned projection iterate where the projection
+/// converges, falling back to the larger of the plane and surface distances otherwise —
+/// exceeds [`TRACER_FIT_TOLERANCE`] (samples: span
 /// midpoints plus the conditional quarter-point re-checks); [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
 pub(crate) fn trace_section<E: SurfaceEvaluator>(
@@ -688,13 +690,14 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 .ok_or(GeomError::InternalValidation("tracer: curve fit failed"))?,
         );
     }
-    // The fit error is the distance from a fitted point to the true section: the point is
-    // projected onto the section (the plane constraint plus the closest-point condition,
-    // seeded at the closest surface parameter) and the distance to the image is measured.
-    // Proximity to the plane and to the surface separately can greatly understate the
-    // distance to their intersection when the two meet at a shallow angle; a projection
-    // that cannot converge falls back to the larger of those two weaker bounds rather than
-    // certify nothing.
+    // The measured deviation of a fitted point: the point is projected onto the section (the
+    // plane constraint plus the closest-point condition, seeded at the closest surface
+    // parameter) and the distance to the returned iterate is measured. Newton updates can
+    // leave the span and the final return checks only the plane residual, so the iterate is
+    // not certified to be the section's closest point; proximity to the plane and to the
+    // surface separately can greatly understate the distance to their intersection when the
+    // two meet at a shallow angle; a projection that cannot converge falls back to the larger
+    // of those two weaker bounds rather than certify nothing.
     let measure = |p: Point3| -> f64 {
         let fallback = normal.dot(p - origin).abs().max(distance(p));
         let projected = surface
@@ -707,16 +710,15 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
         }
     };
     // Refine: for every span whose fitted midpoint measures further than the refinement
-    // target from the section under `measure` (the projection distance onto the section
-    // where it converges, the larger of the plane and surface distances otherwise), insert
-    // the section point the projection of the span's fitted midpoint — the evaluated point
-    // the error was measured at — reaches, and re-fit; when that projection fails, the
-    // surface point at the seed `S(mid)` projected from the same seed is the fallback (the
-    // call site below spells both paths out). The projection is seeded at the span's
-    // parameter midpoint (unwrapped across periodic seams), the iteration's initial point
-    // inside the span's parameter region: seeding there targets this span rather than
-    // another part of the loop the way projecting the spatial curve midpoint can from a
-    // seed outside it.
+    // target under `measure` (the distance to the returned projection iterate where it
+    // converges, the larger of the plane and surface distances otherwise), insert the point
+    // the projection of the span's fitted midpoint — the evaluated point the error was
+    // measured at — reaches, and re-fit; when that projection fails, the surface point at the
+    // seed `S(mid)` projected from the same seed is the fallback (the call site below spells
+    // both paths out). The projection is seeded at the span's parameter midpoint (unwrapped
+    // across periodic seams), the iteration's initial point inside the span's parameter
+    // region — the seed's span locality is the reason for the choice: projecting the spatial
+    // curve midpoint from a seed outside the span can converge to another part of the loop.
     let period_u = surface.period_u();
     let period_v = surface.period_v();
     for _round in 0..MAX_REFINE_ROUNDS {
@@ -763,7 +765,7 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
                 }
                 let mid = Point2::new(uvs[si].x + 0.5 * du, uvs[si].y + 0.5 * dv);
                 // Project the fitted curve's midpoint `p` — the point where the error was just
-                // measured — onto the true section, seeded at the parameter midpoint `mid`. When
+                // measured — onto the section, seeded at the parameter midpoint `mid`. When
                 // that projection fails, fall back to the surface point at the seed, `S(mid)`,
                 // projected from the same seed: `p` is the target that carries the measured
                 // error, while on curved spans `S(mid)` deviates from the fitted curve and its
@@ -806,8 +808,8 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
 }
 
 /// Re-measures every span of every fitted curve — the caller's `measure` gives a point's
-/// deviation from the section, which for the tracer's own measure is the projection distance
-/// onto the section where that converges and the larger of the plane and surface distances
+/// deviation, which for the tracer's own measure is the distance to the returned projection
+/// iterate where that converges and the larger of the plane and surface distances
 /// otherwise — and requires the worst deviation to sit within [`TRACER_FIT_TOLERANCE`]. A span
 /// whose midpoint already sits in
 /// the upper half of the tolerance is re-checked at its quarter points. The check is a

@@ -24,7 +24,8 @@ needed and remove the `#[ignore]`.
    clockwise 2D arcs. Where: the `Arc2D`/`Arc3D`/elliptical-arc constructors. Test:
    `arc_angles_round_trip`.
 6. **Cone half-angles are accepted without validation and stored normalised** (cw-geom accepts
-   any value, including `0`, angles beyond `π/2` and NaN). Recorded readbacks: factory `0 → 0`,
+   any value, including `0`, angles beyond `π/2` and NaN — the universal acceptance rule is
+   cw-geom's choice). The recorded readbacks name their specific inputs: factory `0 → 0`,
    `−1 → −1`, `2 → π−2`, `±π/2 → ±π/2`; setter `−1 → +1`, `0 → 0`, `2 → π−2`. Current choice:
    every angle reflects onto `[−π/2, π/2]` by the triangle wave of period `2π` (beyond the
    recorded values this rule is derived, not confirmed; the elliptical cone follows the same
@@ -32,8 +33,8 @@ needed and remove the `#[ignore]`.
    first, and the slope derives from the normalised angle. A NaN angle is accepted as an
    argument but makes the cone unevaluable: evaluation fails with `NonFinite` and intersections
    report no hits (current choice). Where: `cone_half_angle_is_valid`, `cone_half_angle_reflect`,
-   `RuledCore::evaluate`, `plane_cone`. Tests: `cone_half_angle_range` (recorded values),
-   `cone_half_angle_reflection_beyond_records` and
+   `RuledCore::evaluate`, `plane_cone`. Tests: `cone_half_angle_range` (local acceptance check
+   plus the recorded readbacks named above), `cone_half_angle_reflection_beyond_records` and
    `cone_nan_half_angle_is_accepted_but_unevaluable` (ignored pins).
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
@@ -242,9 +243,11 @@ ignored pending differential confirmation of that path.
     `src/intersect/tracer.rs`, `TRACER_LOOP_ORDER_IS_DISCOVERY_ORDER`,
     `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
 
-39. **Tracer fit tolerance**: a point's deviation from the true section is the projection
-    distance onto the section where that converges and the larger of its plane and surface
-    distances otherwise — a deviation that can understate the distance to their intersection. A
+39. **Tracer fit tolerance**: a point's deviation is the distance to the returned projection
+    iterate where the projection converges — the Newton updates can leave the span and the
+    final return checks only the plane residual, so the iterate is not certified to be the
+    section's closest point — and the larger of its plane and surface distances otherwise,
+    a deviation that can understate the distance to their intersection. A
     traced section is accepted when the largest such sampled deviation is at most
     `TRACER_FIT_TOLERANCE` (1e-6 cm), measured at the midpoints of the fitted-curve spans and —
     for a span whose midpoint already sits in the upper half of the tolerance — at that span's

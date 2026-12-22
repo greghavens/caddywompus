@@ -203,9 +203,11 @@ pub const SPHERE_LATITUDE_RANGE: (f64, f64) = (-FRAC_PI_2, FRAC_PI_2);
 /// Reference direction (parameter `u = 0`, the seam) of a surface of revolution with the
 /// given unit axis: the arbitrary perpendicular of the axis, normalised — the same rule as
 /// the circle parameter origin (item 13, still pending differential confirmation), with one
-/// qualification: the surface constructors pass a unit axis, while the circle construction
-/// applies the rule to the raw normal, so the same input direction can select a different
-/// rule branch before normalisation. Note this is *not* the least-parallel-axis rule the
+/// qualification: the surface constructors pass a unit axis, while the centre-and-normal
+/// circle constructor applies the rule to the raw components as given — the three-point
+/// circle constructor computes the unit normal first, so its raw cross product never
+/// reaches the rule (item 13) — so the same input direction can select a different rule
+/// branch before normalisation. Note this is *not* the least-parallel-axis rule the
 /// plane's U direction uses: cw-geom computes the two rules separately. The returned
 /// reference directions agree on every axis normal but can differ for oblique axes
 /// (confirmed by the harness).
@@ -232,9 +234,11 @@ pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
 /// True when `half_angle` is a valid cone half-angle. cw-geom performs no half-angle
-/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN. The
-/// concrete acceptance is the factory readback: `Cone::create` returns `Ok` for each such
-/// value (recorded factory readbacks: registry; UNCERTAIN item 6).
+/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN — the
+/// universal acceptance rule attributed to cw-geom. The recorded factory readbacks
+/// (registry; UNCERTAIN item 6) name their inputs: a factory call with `2` returns a cone
+/// whose half-angle reads back `π−2`; `0`, `−1` and `±π/2` round-trip (item 6 enumerates
+/// them).
 /// A zero half-angle is the cylinder of the same radii (a cylinder is a zero-half-angle cone),
 /// so `0` must be accepted.
 /// Current choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
@@ -327,8 +331,9 @@ pub const VILLARCEAU_CENTRE_TOLERANCE: f64 = Tolerance::DEFAULT_EQUAL_POINT;
 /// plane normal perpendicular to the torus axis. Current choice: 1e-12.
 pub const VILLARCEAU_ANGLE_TOLERANCE: f64 = 1e-12;
 
-/// A point's deviation from the true section is the projection distance onto the section
-/// where that converges and the larger of its plane and surface distances otherwise — a
+/// A point's deviation is the distance to the returned projection iterate where the
+/// projection converges — the Newton updates can leave the span and the final return checks
+/// only the plane residual — and the larger of its plane and surface distances otherwise, a
 /// deviation that can understate the distance to their intersection. A traced section curve is
 /// accepted when the largest such deviation, over samples of the fitted curve — every span
 /// midpoint, plus the conditional quarter-point re-checks — is at or below this tolerance.
@@ -418,8 +423,10 @@ mod tests {
         assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
-        // cw-geom performs no half-angle validation: the predicate accepts every value; the
-        // concrete acceptance is the recorded factory readback (registry; UNCERTAIN item 6).
+        // cw-geom performs no half-angle validation: the predicate accepts every value. The
+        // recorded factory readbacks (registry; UNCERTAIN item 6) name their inputs: a
+        // factory call with `2` returns a cone whose half-angle reads back `π−2`; `0` and
+        // `±π/2` round-trip.
         assert!(cone_half_angle_is_valid(0.0));
         assert!(cone_half_angle_is_valid(FRAC_PI_2));
         assert!(cone_half_angle_is_valid(f64::NAN));

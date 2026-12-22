@@ -387,6 +387,12 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
     let f = t.frame();
     let (big, r) = (t.major_radius(), t.minor_radius());
     let o = plane.origin();
+    // Plane perpendicular to the axis, tolerance-classified: the parallelism test is angular
+    // only. The circles are centred at the plane origin's projection onto the axis and lie in
+    // the plane through that point carrying the cut's normal; a cut tilted within the angular
+    // tolerance puts that plane at a distance from the cut of the tilt times the plane origin's
+    // distance to the axis, so the angular test alone gives no point-tolerance bound on the
+    // offset — qualified separately from the axis-containing and Villarceau cases below.
     if n.is_parallel_to_with(f.z, Tolerance::GLOBAL) {
         let hz = f.z.dot(o - f.origin);
         let center = f.origin + f.z * hz;
@@ -483,10 +489,15 @@ impl Plane {
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
     /// The closed-form circles and ellipses lie in this plane and use its normal, except the
-    /// tolerance-classified torus circles (the axis-containing and Villarceau branches): their
-    /// classification holds only within tolerance, and the circles then lie in the plane
-    /// through the torus centre parallel to this plane, the offset within the classification
-    /// tolerance; the tolerance-classified lines (the cylinder's axis-parallel branch and the
+    /// tolerance-classified torus circles. The axis-containing and Villarceau branches
+    /// classify within tolerance, and their circles then lie in the plane through the torus
+    /// centre parallel to this plane, the offset within the classification tolerance; the
+    /// perpendicular-to-axis branch classifies by angle alone: its circles are centred at the
+    /// plane origin's projection onto the axis, in the plane through that point with this
+    /// plane's normal, and a cut tilted within the angular tolerance leaves that plane a
+    /// distance from this one of the tilt times the plane origin's distance to the axis — the
+    /// angular test alone gives no point-tolerance bound on the offset; the
+    /// tolerance-classified lines (the cylinder's axis-parallel branch and the
     /// cone's through-apex branch) can leave the plane — the parallelism or through-apex
     /// condition holds only within the tolerance — their distance from the plane growing along
     /// the line unless the line runs exactly parallel to the cut, a constant offset instead;
