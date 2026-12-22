@@ -211,12 +211,12 @@ mod tests {
 
     #[test]
     fn codes_match_the_spec_branches() {
-        // Section 10: edit preconditions fail with code 3.
+        // Edit preconditions fail with code 3.
         assert_eq!(
             VolumeError::EditPrecondition.code(),
             VolumeErrorCode::BadApiCallError
         );
-        // Section 10.9: equal control-point parameter is refused with code 2.
+        // An equal control-point parameter is refused with code 2.
         assert_eq!(
             VolumeError::DuplicateControlPointParameter.code(),
             VolumeErrorCode::InternalValidationError
