@@ -26,7 +26,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use crate::deflate::{Inflater, WINDOW_BITS};
 use crate::error::{Result, ZipError};
 use crate::format::Method;
-use crate::zstd::{FrameDecoder, INPUT_CHUNK, OUTPUT_CHUNK};
+use crate::zstd::{FrameDecoder, INITIAL_RESERVE, INPUT_CHUNK, OUTPUT_CHUNK};
 
 /// Size of the pieces Stored data is copied in.
 const STORED_CHUNK: usize = 64 * 1024;
@@ -214,8 +214,13 @@ pub(crate) fn decode_member(
         inflater.lend(d);
         d.reset(false);
     }
-    // The recorded size is untrusted: reserve at most a modest amount and let the output grow.
-    out.reserve(usize::try_from(size).unwrap_or(usize::MAX).min(1 << 20));
+    // The recorded size is untrusted: reserve no more than the stored data (or a small
+    // minimum) and let the output grow from there.
+    out.reserve(
+        usize::try_from(size)
+            .unwrap_or(usize::MAX)
+            .min(raw.len().max(INITIAL_RESERVE)),
+    );
     let result = source.read_to_end(out);
     if let (Codec::Deflate(d), Some(inflater)) = (&mut source.codec, inflater) {
         inflater.lend(d);
