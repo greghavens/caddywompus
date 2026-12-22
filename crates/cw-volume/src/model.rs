@@ -18,21 +18,22 @@
 //! the local model does not produce. `unregisterCustomSDFCallback` returns false for an
 //! unknown id — not an error.
 //!
-//! The boundary body and the parent component are Fusion geometry objects outside this
-//! crate's dependency set (cw-math only); they are modelled as opaque handles. The
-//! boundary body's axis-aligned bounding box limits rendering, but the sampler takes an
-//! explicit bounding box for sampling, so the model never needs to compute it.
+//! The boundary body and the parent component are geometry objects outside this crate's
+//! dependency set; the body is described by its object path, kind, box and occurrence
+//! ([`BoundaryBody`]) and the component is an opaque handle. Setting the boundary body sets
+//! the volume bounds; it never creates or connects a node (see
+//! [`VolFieldModel::set_boundary_body`]).
 //!
 //! `createSampler` returns a fresh sampler with no points (rank 0) over this model — see
 //! [`sampler`](crate::sampler) for the point set and the evaluation methods.
 
 use std::sync::Arc;
 
-use cw_math::Matrix4;
+use cw_math::{BoundingBox3, Matrix4};
 
 use crate::error::VolumeError;
 use crate::graph::{Graph, NodeId};
-use crate::properties::NodePropertyValue;
+use crate::properties::{GeometryKind, GeometrySlot, NodePropertyValue};
 use crate::refstore::{CustomSDFCallbackEventHandler, GeometryResolver, ReferenceEnv, ReferenceStore};
 use crate::timeline::{EditContext, FeatureOwner, TimelineMarkerState};
 use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
@@ -43,6 +44,20 @@ use crate::types::{GraphOutputNodeTypes, GraphTypes, VolFieldModelType};
 struct OccurrenceEntry {
     id: String,
     transform: Matrix4,
+}
+
+/// The boundary body handed to [`VolFieldModel::set_boundary_body`]: a B-Rep or mesh body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundaryBody {
+    /// The body's object path (what a geometry property stores for it).
+    pub object_path: String,
+    /// The body's kind; only [`GeometryKind::BRepBody`] and [`GeometryKind::MeshBody`] are
+    /// boundary bodies.
+    pub kind: GeometryKind,
+    /// The body's bounding box in its own space (cm).
+    pub bounds: BoundingBox3,
+    /// The occurrence the body sits in, if any; its transform places the body.
+    pub occurrence: Option<String>,
 }
 
 /// Each entry rounded to six significant digits: the precision at which a recompute
@@ -70,6 +85,7 @@ pub struct VolFieldModel {
     marker: TimelineMarkerState,
     light_bulb_on: bool,
     boundary_body: Option<String>,
+    bounds: Option<BoundingBox3>,
     parent_component: Option<String>,
     ref_store: ReferenceStore,
     geometry: Option<Arc<dyn GeometryResolver>>,
@@ -105,6 +121,7 @@ impl VolFieldModel {
             marker: TimelineMarkerState::ImmediatelyAfterCustomFeature,
             light_bulb_on: true,
             boundary_body: None,
+            bounds: None,
             parent_component: None,
             ref_store: ReferenceStore::new(),
             geometry: None,
@@ -209,17 +226,111 @@ impl VolFieldModel {
         self.light_bulb_on && bodies_folder_bulb && component_bulb
     }
 
-    /// The opaque handle of the main boundary body (B-Rep or mesh), if any. Rendering is
-    /// limited to the axis-aligned bounding box of this body; the crate stores the handle
-    /// without resolving it.
+    /// The object path of the boundary body, if one is set.
     #[must_use]
     pub fn boundary_body(&self) -> Option<&str> {
         self.boundary_body.as_deref()
     }
 
-    /// Sets the boundary-body handle (null clears it).
-    pub fn set_boundary_body(&mut self, handle: Option<&str>) {
-        self.boundary_body = handle.map(str::to_owned);
+    /// The volume bounds: the boundary body's box placed by its occurrence transform. Rendering
+    /// is limited to it.
+    #[must_use]
+    pub fn bounds(&self) -> Option<&BoundingBox3> {
+        self.bounds.as_ref()
+    }
+
+    /// Sets the boundary body. No body (null) is refused with code 2 and a body that is not a
+    /// B-Rep or mesh body with code 3, changing nothing. Otherwise the volume bounds become the
+    /// body's box placed by its occurrence transform (the axis-aligned box of the eight placed
+    /// corners), and then, depending on the `boundary_sdf` channel:
+    ///
+    /// - unconnected: nothing else changes — nothing fills the channel from the body;
+    /// - connected, with primary-graph nodes whose `geometry` property references exactly
+    ///   this body: each such node, in node order, has its `source tfm ref` set to the body's
+    ///   occurrence (an identity placement, or no occurrence, leaves the reference empty);
+    /// - connected, with no such node: every node directly feeding the channel is deleted with
+    ///   all its connectors (nodes further upstream stay), which leaves the channel
+    ///   unconnected.
+    pub fn set_boundary_body(&mut self, body: Option<&BoundaryBody>) -> Result<(), VolumeError> {
+        let Some(body) = body else {
+            return Err(VolumeError::Internal("no boundary body"));
+        };
+        if !matches!(body.kind, GeometryKind::BRepBody | GeometryKind::MeshBody) {
+            return Err(VolumeError::InvalidGeometryKind);
+        }
+        let placement = body
+            .occurrence
+            .as_deref()
+            .and_then(|o| self.occurrence_transform(o))
+            .copied()
+            .unwrap_or(Matrix4::IDENTITY);
+        let (lo, hi) = (body.bounds.min, body.bounds.max);
+        let corners: Vec<_> = (0..8)
+            .map(|i| {
+                placement.transform_point(cw_math::Point3::new(
+                    if i & 4 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 1 == 0 { lo.z } else { hi.z },
+                ))
+            })
+            .collect();
+        self.bounds = BoundingBox3::from_points(&corners);
+        self.boundary_body = Some(body.object_path.clone());
+        let Ok(_) = self.boundary_sdf_source() else {
+            return Ok(());
+        };
+        let references_body = |slot: &GeometrySlot| {
+            matches!(slot, GeometrySlot::GeometryGroup { paths }
+                if paths.len() == 1 && paths[0].object_path == body.object_path)
+        };
+        let matching: Vec<NodeId> = self
+            .primary
+            .nodes()
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.properties().item_by_name("geometry").map(|p| &p.value),
+                    Some(NodePropertyValue::Geometry(g)) if references_body(g.slot())
+                )
+            })
+            .map(|n| n.id())
+            .collect();
+        if matching.is_empty() {
+            let boundary = self
+                .primary
+                .output_node(GraphOutputNodeTypes::BoundarySdf)
+                .and_then(|n| n.input_pins().first())
+                .map(|p| p.pin_ref(GraphTypes::Primary));
+            let feeding: Vec<NodeId> = boundary
+                .map(|pin| {
+                    self.primary
+                        .pin_connectors(pin)
+                        .iter()
+                        .map(|c| c.source.node)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in feeding {
+                self.primary.remove_node_internal(id);
+            }
+            return Ok(());
+        }
+        let reference = body
+            .occurrence
+            .as_deref()
+            .filter(|_| placement != Matrix4::IDENTITY)
+            .map(|o| (o, placement));
+        let ctx = crate::timeline::EditContext::editable();
+        for id in matching {
+            if let Some(NodePropertyValue::TransformRef(t)) = self
+                .primary
+                .node_by_id_mut(id)
+                .and_then(|n| n.properties_mut().value_mut("source tfm ref"))
+            {
+                t.set_value(reference, &ctx)?;
+            }
+        }
+        Ok(())
     }
 
     /// The opaque handle of the parent component, if any.
