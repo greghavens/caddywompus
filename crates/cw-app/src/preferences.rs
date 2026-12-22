@@ -154,7 +154,7 @@ pub struct GeneralPreferences {
     /// The stored option behind `isCreateNewShortcutsWhenUpdatingFusionEnabled` and its
     /// inverse `isSkipCreationWhenLiveUpdate`.
     create_new_shortcuts_when_updating: bool,
-    /// `areAutodesk360NotificationsShown`.
+    /// `areHubNotificationsShown`.
     pub are_notifications_shown: bool,
     /// `isWindowsTouchpadUsedForGestures`: touchpad scrolling navigates.
     pub is_touchpad_used_for_gestures: bool,
@@ -1169,7 +1169,7 @@ impl Preferences {
                 "automaticRecoveryBackupInterval": g.recovery_interval,
                 "offlineCachePeriod": g.offline_cache_period,
                 "isCreateNewShortcutsWhenUpdatingFusionEnabled": g.create_new_shortcuts_when_updating,
-                "areAutodesk360NotificationsShown": g.are_notifications_shown,
+                "areHubNotificationsShown": g.are_notifications_shown,
                 "isWindowsTouchpadUsedForGestures": g.is_touchpad_used_for_gestures,
                 "isAutomaticSaveOnCloseEnabled": g.is_automatic_save_on_close_enabled,
                 "isAutomaticVersioningEnabled": g.is_automatic_versioning_enabled,
@@ -1301,7 +1301,7 @@ impl Preferences {
         );
         set_b!(
             g,
-            "areAutodesk360NotificationsShown",
+            "areHubNotificationsShown",
             gp.are_notifications_shown
         );
         set_b!(
