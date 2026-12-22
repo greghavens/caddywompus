@@ -235,6 +235,7 @@ fn settled_span(
             ExtentKindData::Distance {
                 symmetric: false,
                 distance,
+                ..
             } => {
                 let d = eval_value_input(distance, context)?;
                 // The sign of the distance is retained (U-EX2); the direction flips it.

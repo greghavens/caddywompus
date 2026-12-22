@@ -247,6 +247,10 @@ pub enum ExtentKindData {
     Distance {
         symmetric: bool,
         distance: Option<ValueInput>,
+        /// Whether the definition stands for side two of its owner: binding it to the
+        /// side-two role sets it. Attached to an extrude, false reads `AlongDistance` and
+        /// true `AgainstDistance`.
+        side_two: bool,
     },
     /// `FromEntityStartDefinition` (§4.5): a start plane from a construction plane or face
     /// plus an offset.
@@ -278,9 +282,11 @@ pub enum ExtentKindData {
         identity: Option<GeometryIdentity>,
         offset: Option<ValueInput>,
         is_chained: bool,
-        /// The side flag: false picks the side-one offset parameter, true the side-two.
+        /// Whether the definition stands for side two of its owner: false picks the
+        /// side-one offset parameter, true the side-two one. Binding it to the side-two role
+        /// sets it.
         /// A fresh object starts false (m-z §15).
-        side_one: bool,
+        side_two: bool,
         direction_hint: Option<Vector3D>,
         is_minimum_solution: bool,
     },
@@ -481,6 +487,7 @@ impl ExtentDefinition {
             kind: ExtentKindData::Distance {
                 symmetric: false,
                 distance: Some(distance),
+                side_two: false,
             },
         })
     }
@@ -537,27 +544,32 @@ impl ExtentDefinition {
         }
     }
 
-    /// `DistanceExtentDefinition.distance` (§4.4): the distance parameter. If the
+    /// `DistanceExtentDefinition.distance` (§4.4): the distance `ModelParameter`. If the
     /// definition is not symmetric, the sign chooses the direction.
     ///
-    /// The table says `ModelParameter`; the §1.7 `Base` pattern says a standalone
-    /// definition returns a `ValueInput` and only an attached one a `ModelParameter`. The
-    /// two disagree — registered in `UNCERTAIN.md`. The model follows §1.7, with the one
-    /// confirmed exception: on a standalone definition created with distance −2 the
-    /// parameter getter returned null (fixture G, U-GEN4).
+    /// A standalone definition has no parameter: the getter reads null with no error,
+    /// whatever value it was created with. Attached to an extrude it reads the side-one
+    /// distance (`AlongDistance`) or, for the side-two definition, `AgainstDistance`;
+    /// attached to a hole it reads `HoleDepth`. A missing parameter, or any other owner,
+    /// is code 2.
     pub fn distance(&self, owner: Option<&dyn ExtentOwner>) -> Result<BaseMember, FeatureError> {
         let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
-            ExtentKindData::Distance { distance, .. } => match (&self.parent, distance) {
-                // The attached distance roles (§24.6): the owning feature's parameter is
-                // looked up by the roles it can carry, not a generic "Distance".
-                (Some(_), _) => self.owner_base_member_roles(
-                    owner,
-                    &["AlongDistance", "AgainstDistance", "HoleDepth"],
-                ),
-                (None, Some(v)) if v.as_real() == Some(-2.0) => Ok(BaseMember::Null), // fixture G
-                (None, Some(v)) => Ok(BaseMember::Standalone(v.clone())),
-                (None, None) => Ok(BaseMember::Null),
+            ExtentKindData::Distance { side_two, .. } => match owner {
+                None => Ok(BaseMember::Null),
+                Some(o) => {
+                    let role = match o.feature_class() {
+                        FeatureClass::Extrude if *side_two => "AgainstDistance",
+                        FeatureClass::Extrude => "AlongDistance",
+                        FeatureClass::Hole => "HoleDepth",
+                        _ => {
+                            return Err(FeatureError::InternalValidation(
+                                "distance extent attached to an owner without a distance",
+                            ));
+                        }
+                    };
+                    self.owner_base_member_roles(Some(o), &[role])
+                }
             },
             _ => Err(FeatureError::InternalValidation(
                 "Distance member on a non-Distance extent",
@@ -980,7 +992,7 @@ impl ExtentDefinition {
                 // Stored as given: null stays null, no zero ValueInput substitution.
                 offset,
                 is_chained,
-                side_one: false,
+                side_two: false,
                 direction_hint: None,
                 is_minimum_solution: true,
             },
@@ -1082,17 +1094,17 @@ impl ExtentDefinition {
         let owner = self.resolve_live_owner(owner)?;
         match &self.kind {
             ExtentKindData::ToEntity {
-                offset, side_one, ..
+                offset, side_two, ..
             } => match owner {
                 None => match offset {
                     Some(v) => Ok(BaseMember::Standalone(v.clone())),
                     None => Ok(BaseMember::Null),
                 },
                 Some(o) if o.feature_class() == FeatureClass::Extrude => {
-                    let role = if *side_one {
-                        "Side1Offset"
-                    } else {
+                    let role = if *side_two {
                         "Side2Offset"
+                    } else {
+                        "Side1Offset"
                     };
                     match o.param_by_role(role) {
                         Some(id) => Ok(BaseMember::Attached(id)),
@@ -1148,29 +1160,25 @@ impl ExtentDefinition {
         }
     }
 
-    /// The side flag (m-z §15): false picks the extrude's side-one offset parameter, true
-    /// the side-two. A fresh object starts false. The oracle picks the side through the
-    /// feature-level `setOneSideExtent`/`setTwoSidesExtent` calls; the foundation models
-    /// the flag as plain stored state (see `set_to_entity_side_one`).
+    /// The side flag of a distance or to-entity definition: true when it stands for side
+    /// two of its owner. A fresh definition starts false; the extrude's side-two extent
+    /// carries true (binding to the side-two role sets it). Other kinds read false.
     #[must_use]
-    pub const fn to_entity_side_one(&self) -> bool {
+    pub const fn is_side_two(&self) -> bool {
         match &self.kind {
-            ExtentKindData::ToEntity { side_one, .. } => *side_one,
+            ExtentKindData::ToEntity { side_two, .. }
+            | ExtentKindData::Distance { side_two, .. } => *side_two,
             _ => false,
         }
     }
 
-    /// The side flag setter. The foundation models the flag as plain stored state, so
-    /// both flag values are reachable through actual attachment (UNCERTAIN.md CF-14).
-    pub fn set_to_entity_side_one(&mut self, side_one: bool) -> Result<(), FeatureError> {
+    /// Sets the side flag of a distance or to-entity definition (the binding of an extent
+    /// to a feature side does this); other kinds ignore it.
+    pub(crate) fn set_side_two(&mut self, side_two: bool) {
         match &mut self.kind {
-            ExtentKindData::ToEntity { side_one: s, .. } => {
-                *s = side_one;
-                Ok(())
-            }
-            _ => Err(FeatureError::InternalValidation(
-                "ToEntity member on a non-ToEntity extent",
-            )),
+            ExtentKindData::ToEntity { side_two: s, .. }
+            | ExtentKindData::Distance { side_two: s, .. } => *s = side_two,
+            _ => {}
         }
     }
 
@@ -1546,7 +1554,7 @@ mod tests {
         // isMinimumSolution true.
         let def =
             ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
-        assert!(!def.to_entity_side_one());
+        assert!(!def.is_side_two());
         assert!(def.to_entity_is_chained().unwrap());
         assert!(def.to_entity_is_minimum_solution().unwrap());
     }
@@ -1610,18 +1618,21 @@ mod tests {
         let mut def =
             ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
         def.parent = Some(FeatureId(ComponentId::NULL, 0));
-        // The attached getter reads one of the extrude's side offset parameters, chosen by
-        // the definition's side flag. Which flag value picks which side is the provisional
-        // CF-14 choice, kept in the ignored pin `to_entity_side_flag_mapping` (finding 17);
-        // only the attachment mechanism is settled here.
+        // The attached getter reads the extrude's side offset parameter chosen by the side
+        // flag: a fresh (side-one) definition reads Side1Offset, a side-two one Side2Offset.
         let owner = MockOwner::new(FeatureClass::Extrude)
             .with_param("Side1Offset", ParamId(ComponentId::NULL, 3))
             .with_param("Side2Offset", ParamId(ComponentId::NULL, 4));
-        assert!(matches!(
+        assert_eq!(
             def.to_entity_offset(Some(&owner)).unwrap(),
             BaseMember::Attached(ParamId(ComponentId::NULL, 3))
-                | BaseMember::Attached(ParamId(ComponentId::NULL, 4))
-        ));
+        );
+        let mut two = def.clone();
+        two.set_side_two(true);
+        assert_eq!(
+            two.to_entity_offset(Some(&owner)).unwrap(),
+            BaseMember::Attached(ParamId(ComponentId::NULL, 4))
+        );
         // Missing side parameter: code 2.
         let empty = MockOwner::new(FeatureClass::Extrude);
         let err = def.to_entity_offset(Some(&empty)).unwrap_err();
@@ -1666,13 +1677,12 @@ mod tests {
     }
 
     #[test]
-    fn distance_minus_two_standalone_reads_null() {
-        // Fixture G (U-GEN4) — the only confirmed standalone distance datum (finding 17):
-        // a standalone definition created with distance −2 reads null. The rest of the
-        // standalone getter's shape is the provisional CF-5 choice, kept in the ignored
-        // pin `distance_extent_standalone_getter`.
-        let def = ExtentDefinition::create_distance(Some(ValueInput::Real(-2.0))).unwrap();
-        assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
+    fn distance_standalone_reads_null() {
+        // A standalone definition has no parameter: the getter reads null for any value.
+        for value in [-2.0, 0.0, 5.0] {
+            let def = ExtentDefinition::create_distance(Some(ValueInput::Real(value))).unwrap();
+            assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
+        }
     }
 
     #[test]
@@ -1866,11 +1876,25 @@ mod tests {
             def.distance(Some(&along)).unwrap(),
             BaseMember::Attached(ParamId(ComponentId::NULL, 1))
         );
+        // The side-one definition does not read the side-two distance.
         let against = MockOwner::new(FeatureClass::Extrude)
             .with_param("AgainstDistance", ParamId(ComponentId::NULL, 2));
         assert_eq!(
-            def.distance(Some(&against)).unwrap(),
+            def.distance(Some(&against)).unwrap_err().code(),
+            crate::error::FeatureErrorCode::InternalValidationError
+        );
+        let mut two = def.clone();
+        two.set_side_two(true);
+        assert_eq!(
+            two.distance(Some(&against)).unwrap(),
             BaseMember::Attached(ParamId(ComponentId::NULL, 2))
+        );
+        // Any owner other than an extrude or a hole: code 2.
+        let draft = MockOwner::new(FeatureClass::Draft)
+            .with_param("AlongDistance", ParamId(ComponentId::NULL, 5));
+        assert_eq!(
+            def.distance(Some(&draft)).unwrap_err().code(),
+            crate::error::FeatureErrorCode::InternalValidationError
         );
         let hole = MockOwner::new(FeatureClass::Hole)
             .with_param("HoleDepth", ParamId(ComponentId::NULL, 3));
@@ -2015,6 +2039,7 @@ mod tests {
             kind: ExtentKindData::Distance {
                 symmetric: false,
                 distance: Some(ValueInput::Real(2.0)),
+                side_two: false,
             },
         };
         let mut draft = MockOwner::new(FeatureClass::Draft);

@@ -1918,7 +1918,7 @@ impl<'a> RevolveFeature<'a> {
                 identity: entity.identity(),
                 offset: None,
                 is_chained: true,
-                side_one: false,
+                side_two: false,
                 direction_hint: hint.map(|h| Vector3D {
                     x: h.x,
                     y: h.y,
