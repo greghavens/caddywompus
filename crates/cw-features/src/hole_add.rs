@@ -3,13 +3,13 @@
 //! [`HoleState`](crate::hole::HoleState).
 //!
 //! The checks run in the settled order and the first failing check wins. A fresh
-//! input requires a position (§6.1: "Adding a fresh simple input with no
-//! positioning call failed with code 2 in D"), and a multi-point hole driven by a
-//! negative all-extent fails with code 2 (U-HO2 C).
+//! input requires a position (§6.1: code 2 without one). A through-all hole searches
+//! from all its origins along its resolved direction; when no body lies along it the
+//! creation fails with code 2 before the request executes.
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
-use crate::extent::{ExtentDirection, ExtentKindData, ValueInput};
+use crate::extent::{ExtentKindData, ValueInput};
 use crate::feature::{ExtentRole, FeatureClass, FeatureId};
 use crate::hole::{HoleFeatureInput, HoleState};
 use crate::parameter::ParamId;
@@ -36,32 +36,53 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
         ));
     };
 
-    // U-HO2 C: a multi-point hole (several sketch points) driven by a negative
-    // all-extent fails with code 2 on creation — the through-all search cannot
-    // terminate for that combination. The single-point positive case is the
-    // healthy AllExtentDefinition (U-HO2 D); the other combinations are not
-    // fixture-covered (UNCERTAIN.md, CF-26).
-    let multi_point = position.as_sketch_points().is_some_and(|pts| pts.len() > 1);
-    let negative_all = input.extent().is_some_and(|def| {
-        matches!(
-            def.kind(),
-            ExtentKindData::All {
-                direction: ExtentDirection::Negative
-            }
-        )
-    });
-    if multi_point && negative_all {
-        return Err(FeatureError::InternalValidation(
-            "multi-point hole with a negative all-extent",
-        ));
+    // The through-all search: from every origin along the resolved direction; no
+    // body along it is code 2, whatever the number of points (U-HO2).
+    let through = input
+        .extent()
+        .is_some_and(|def| matches!(def.kind(), ExtentKindData::All { .. }));
+    let face_target = input
+        .extent()
+        .is_some_and(|def| matches!(def.kind(), ExtentKindData::OneSideTo { .. }));
+    if through {
+        let dir =
+            crate::hole_geometry::hole_direction(comp, position, input.is_default_direction())?;
+        let origins = crate::hole_geometry::hole_origins(comp, position)?;
+        if crate::hole_geometry::through_reach(comp, &origins, dir).is_none() {
+            return Err(FeatureError::InternalValidation(
+                "no body lies along the through-all hole",
+            ));
+        }
     }
-
-    // The request executes: the hole's parameter roles follow the settled shape
-    // (§24.6, U-GEN4): HoleDepth, HoleDiameter, TipAngle.
-    let id = comp.add_feature_with_roles(
-        FeatureClass::Hole,
-        FeatureClass::Hole.initial_parameter_roles(),
-    );
+    // The request executes. The parameters, in creation order (§24.6): HoleDepth
+    // (only for a hole that is neither through-all nor face-targeted),
+    // HoleDiameter, TipAngle, then the head (CBDepth, CBDiameter or CSDiameter,
+    // CSAngle) and RefDim1/RefDim2 for a plane-and-offsets position.
+    let mut roles: Vec<&'static str> = Vec::new();
+    if !through && !face_target {
+        roles.push("HoleDepth");
+    }
+    roles.extend(["HoleDiameter", "TipAngle"]);
+    let head = match (input.counterbore(), input.countersink()) {
+        (Some((diameter, depth)), _) => Some((["CBDepth", "CBDiameter"], [depth, diameter])),
+        (None, Some((diameter, angle))) => Some((["CSDiameter", "CSAngle"], [diameter, angle])),
+        _ => None,
+    };
+    if let Some((head_roles, _)) = &head {
+        roles.extend(head_roles.iter().copied());
+    }
+    let ref_dims: Vec<&ValueInput> = match position {
+        crate::hole::HolePositionDefinition::PlaneAndOffsets {
+            offset_one,
+            offset_two,
+            ..
+        } => std::iter::once(offset_one)
+            .chain(offset_two.iter())
+            .collect(),
+        _ => Vec::new(),
+    };
+    roles.extend(["RefDim1", "RefDim2"].into_iter().take(ref_dims.len()));
+    let id = comp.add_feature_with_roles(FeatureClass::Hole, &roles);
     let param_ids: Vec<ParamId> = match comp.feature(id) {
         Some(f) => f.parameters().to_vec(),
         None => {
@@ -70,7 +91,6 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
             ));
         }
     };
-
     // The extent moves into the component's extent arena (cloned: the input stays
     // usable for a re-add) and attaches to the feature (§4.1). A hole carries a
     // single extent (the depth / through / face target), bound as the start
@@ -79,29 +99,28 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
     if let Some(eid) = extent {
         comp.bind_extent(eid, id, ExtentRole::Start)?;
     }
-
-    // The settled expressions overwrite the "0" placeholders (§24.6):
-    // - HoleDepth: the distance extent's distance, or the 1.0 cm placeholder for
-    //   a through (all) extent (§6.2). A face-target extent carries no settled
-    //   depth here (the compute seam; UNCERTAIN.md, CF-25).
-    // - HoleDiameter: the input's diameter (U-HO4: the fastener key does not
-    //   resize the hole on the API path).
-    // - TipAngle: the input's tip angle (default 118°, §6.2).
-    let depth = match input.extent().map(|def| def.kind()) {
-        Some(ExtentKindData::Distance {
-            distance: Some(d), ..
-        }) => Some(d.clone()),
-        Some(ExtentKindData::All { .. }) => Some(ValueInput::Real(1.0)),
-        _ => None,
-    };
-    if let Some(depth) = depth {
-        comp.write_value(param_ids[0], &depth);
+    // The values: the depth, the diameter (U-HO4: the fastener key does not resize
+    // the hole on the API path), the tip angle (default 118°, §6.2), the head values
+    // the factory stored and the offsets.
+    let mut values: Vec<Option<ValueInput>> = Vec::new();
+    if !through && !face_target {
+        values.push(input.depth().cloned());
     }
-    if let Some(diameter) = input.diameter() {
-        comp.write_value(param_ids[1], diameter);
+    values.push(input.diameter().cloned());
+    values.push(Some(input.tip_angle().clone()));
+    if let Some((_, head_values)) = &head {
+        values.extend(head_values.iter().map(|v| Some((*v).clone())));
     }
-    comp.write_value(param_ids[2], input.tip_angle());
-
+    values.extend(ref_dims.iter().map(|v| Some((*v).clone())));
+    for (pid, value) in param_ids.iter().zip(&values) {
+        if let Some(value) = value {
+            comp.write_value(*pid, value);
+        }
+    }
+    let head_ids = head.as_ref().map(|_| {
+        let base = param_ids.len() - ref_dims.len() - 2;
+        (param_ids[base], param_ids[base + 1])
+    });
     // The hole state is stored on parametric designs only: a direct feature has no
     // timeline object, so its setters return false without raising an error (§5.4
     // check 4 pattern). U-HO4: the clearance path records the fastener key and
@@ -114,13 +133,19 @@ fn create_hole(comp: &mut Component, input: &HoleFeatureInput) -> Result<Feature
             clearance: input.clearance().cloned(),
             tapped: input.tapped().cloned(),
             hole_type: input.hole_type(),
-            // The head parameters are on-demand roles the conversion path
-            // lands (§6.3, U-GEN4/B); the factories carry only the diameter
-            // (CF-27), so a fresh hole has none (CF-39).
-            cb_depth: None,
-            cb_diameter: None,
-            cs_diameter: None,
-            cs_angle: None,
+            // The head parameters the factory values created.
+            cb_depth: head_ids
+                .filter(|_| input.counterbore().is_some())
+                .map(|h| h.0),
+            cb_diameter: head_ids
+                .filter(|_| input.counterbore().is_some())
+                .map(|h| h.1),
+            cs_diameter: head_ids
+                .filter(|_| input.counterbore().is_none())
+                .map(|h| h.0),
+            cs_angle: head_ids
+                .filter(|_| input.counterbore().is_none())
+                .map(|h| h.1),
             position: input.position().cloned(),
             extent,
             is_default_direction: input.is_default_direction(),
