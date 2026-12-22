@@ -1862,3 +1862,374 @@ fn uniform_clamped_knots(n: usize, p: usize) -> Vec<f64> {
     knots.extend(std::iter::repeat_n(1.0, p + 1));
     knots
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::SketchEntity;
+    use crate::error::SketchErrorCode;
+    use cw_math::Matrix4;
+
+    fn sketch() -> Sketch {
+        Sketch::new("Creators", Matrix4::IDENTITY)
+    }
+
+    fn raw(x: f64, y: f64) -> PointArg {
+        PointArg::Raw(Point3::new(x, y, 0.0))
+    }
+
+    fn near(a: Point3, b: Point3) -> bool {
+        a.distance_to(b) < 1e-9
+    }
+
+    fn line_of(s: &Sketch, id: EntityId) -> SketchLine {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Line(l) => *l,
+                _ => panic!("not a line"),
+            },
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn refs_of(s: &Sketch, id: EntityId) -> Vec<EntityId> {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.point_refs.clone(),
+            _ => panic!("not a curve"),
+        }
+    }
+
+    fn point_of(s: &Sketch, id: EntityId) -> Point3 {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p.point,
+            _ => panic!("not a point"),
+        }
+    }
+
+    /// The two lines of the corner fixture: (1,1)→(5,1) and (5,1)→(5,4).
+    fn corner(s: &mut Sketch) -> (EntityId, EntityId) {
+        let ab = s
+            .add_line_by_two_points(Some(raw(1.0, 1.0)), Some(raw(5.0, 1.0)))
+            .unwrap();
+        let bd = s
+            .add_line_by_two_points(Some(raw(5.0, 1.0)), Some(raw(5.0, 4.0)))
+            .unwrap();
+        (ab, bd)
+    }
+
+    /// The chamfer ends are measured from the corner along each line towards its hint, and
+    /// both inputs are trimmed to them; the chamfer shares the trimmed end points.
+    fn assert_corner_chamfer(s: &Sketch, ab: EntityId, bd: EntityId, chamfer: EntityId) {
+        let c = line_of(s, chamfer);
+        assert!(near(c.start(), Point3::new(4.8, 1.0, 0.0)), "{c:?}");
+        assert!(near(c.end(), Point3::new(5.0, 1.2, 0.0)), "{c:?}");
+        let ab_line = line_of(s, ab);
+        assert!(near(ab_line.start(), Point3::new(1.0, 1.0, 0.0)));
+        assert!(near(ab_line.end(), Point3::new(4.8, 1.0, 0.0)));
+        let bd_line = line_of(s, bd);
+        assert!(near(bd_line.start(), Point3::new(5.0, 1.2, 0.0)));
+        assert!(near(bd_line.end(), Point3::new(5.0, 4.0, 0.0)));
+        let chamfer_refs = refs_of(s, chamfer);
+        assert_eq!(chamfer_refs.len(), 2);
+        assert!(refs_of(s, ab).contains(&chamfer_refs[0]));
+        assert!(refs_of(s, bd).contains(&chamfer_refs[1]));
+        assert!(near(point_of(s, chamfer_refs[0]), c.start()));
+        assert!(near(point_of(s, chamfer_refs[1]), c.end()));
+    }
+
+    #[test]
+    fn distance_chamfer_measures_from_the_corner_and_trims() {
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let chamfer = s
+            .add_distance_chamfer(Some(ab), raw(1.0, 1.0), Some(bd), raw(5.0, 4.0), 0.2, 0.2)
+            .expect("chamfer");
+        assert_corner_chamfer(&s, ab, bd, chamfer);
+    }
+
+    #[test]
+    fn angle_chamfer_measures_from_the_corner_and_trims() {
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let chamfer = s
+            .add_angle_chamfer(
+                Some(ab),
+                raw(1.0, 1.0),
+                Some(bd),
+                raw(5.0, 4.0),
+                0.2,
+                std::f64::consts::FRAC_PI_4,
+            )
+            .expect("chamfer");
+        assert_corner_chamfer(&s, ab, bd, chamfer);
+    }
+
+    #[test]
+    fn a_chamfer_longer_than_its_line_changes_nothing() {
+        let mut s = sketch();
+        let (ab, bd) = corner(&mut s);
+        let before = s.entity_count();
+        let err = s
+            .add_distance_chamfer(Some(ab), raw(1.0, 1.0), Some(bd), raw(5.0, 4.0), 5.0, 0.2)
+            .expect_err("too long");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before);
+        assert!(near(line_of(&s, ab).end(), Point3::new(5.0, 1.0, 0.0)));
+    }
+
+    /// Lookups go by entity id, not by position: after an earlier entity is deleted the
+    /// creators still find the right lines.
+    #[test]
+    fn creators_resolve_curves_by_id_after_a_deletion() {
+        let mut s = sketch();
+        let spare = s.add_raw_point(Point3::new(9.0, 9.0, 0.0));
+        let (ab, bd) = corner(&mut s);
+        assert!(s.delete_entity(spare));
+        let arc = s
+            .add_fillet(Some(ab), raw(1.0, 1.0), Some(bd), raw(5.0, 4.0), 0.2)
+            .expect("fillet by id");
+        assert!(near(line_of(&s, ab).end(), Point3::new(4.8, 1.0, 0.0)));
+        // The fillet arc shares the trimmed ends and has its own centre point.
+        let arc_refs = refs_of(&s, arc);
+        assert_eq!(arc_refs.len(), 3);
+        assert!(near(point_of(&s, arc_refs[0]), Point3::new(4.8, 1.2, 0.0)));
+        assert!(refs_of(&s, ab).contains(&arc_refs[1]));
+        assert!(refs_of(&s, bd).contains(&arc_refs[2]));
+        let mut s = sketch();
+        let spare = s.add_raw_point(Point3::new(9.0, 9.0, 0.0));
+        let (ab, bd) = corner(&mut s);
+        assert!(s.delete_entity(spare));
+        s.add_distance_chamfer(Some(ab), raw(1.0, 1.0), Some(bd), raw(5.0, 4.0), 0.2, 0.2)
+            .expect("chamfer by id");
+        let mut s = sketch();
+        let spare = s.add_raw_point(Point3::new(9.0, 9.0, 0.0));
+        let p = s.add_raw_point(Point3::new(1.0, 1.0, 0.0));
+        assert!(s.delete_entity(spare));
+        let handle = SketchPointHandle::new(s.id(), p, Point3::new(1.0, 1.0, 0.0));
+        let spline = s
+            .add_control_point_spline(
+                &[SplinePointArg::Handle(&handle), SplinePointArg::Raw(Point3::new(3.0, 0.0, 0.0))],
+                3,
+            )
+            .expect("spline by id");
+        assert_eq!(refs_of(&s, spline)[0], p);
+    }
+
+    #[test]
+    fn inscribed_polygon_walks_counter_clockwise_from_the_angle() {
+        let mut s = sketch();
+        let lines = s
+            .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, true))
+            .expect("polygon");
+        let starts: Vec<Point3> = lines.iter().map(|l| line_of(&s, *l).start()).collect();
+        assert!(near(starts[0], Point3::new(1.0, 0.0, 0.0)));
+        assert!(near(starts[1], Point3::new(0.0, 1.0, 0.0)));
+        assert!(near(starts[2], Point3::new(-1.0, 0.0, 0.0)));
+        assert!(near(starts[3], Point3::new(0.0, -1.0, 0.0)));
+    }
+
+    #[test]
+    fn circumscribed_polygon_touches_the_circle_at_the_angle() {
+        let mut s = sketch();
+        let lines = s
+            .add_polygon(PolygonInput::scribed(raw(0.0, 0.0), 4, 0.0, 1.0, false))
+            .expect("polygon");
+        // The first edge's midpoint sits at the angle on the circle; the vertices sit at
+        // r / cos(π/4) from the centre.
+        let first = line_of(&s, lines[0]);
+        let mid = Point3::new(
+            (first.start().x + first.end().x) / 2.0,
+            (first.start().y + first.end().y) / 2.0,
+            0.0,
+        );
+        assert!(near(mid, Point3::new(1.0, 0.0, 0.0)), "{mid:?}");
+        assert!(near(first.start(), Point3::new(1.0, -1.0, 0.0)));
+        assert!(near(first.end(), Point3::new(1.0, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn polygon_keeps_a_sketch_point_centre() {
+        let mut s = sketch();
+        let c = s.add_raw_point(Point3::new(2.0, 2.0, 0.0));
+        let handle = SketchPointHandle::new(s.id(), c, Point3::new(2.0, 2.0, 0.0));
+        let lines = s
+            .add_polygon(PolygonInput::scribed(PointArg::Handle(handle), 6, 0.0, 1.0, true))
+            .expect("polygon");
+        let polygon = s.constraints().iter().find_map(|k| match k {
+            crate::constraints::GeometricConstraint::Polygon { vertices, center } => {
+                Some((vertices.clone(), *center))
+            }
+            _ => None,
+        });
+        assert_eq!(polygon, Some((lines, c)));
+    }
+
+    #[test]
+    fn huge_polygon_edge_counts_are_refused_before_allocating() {
+        let mut s = sketch();
+        let before = s.entity_count();
+        for input in [
+            PolygonInput::scribed(raw(0.0, 0.0), u32::MAX, 0.0, 1.0, true),
+            PolygonInput::edge(raw(0.0, 0.0), raw(1.0, 0.0), false, u32::MAX),
+            PolygonInput::scribed(raw(0.0, 0.0), MAX_POLYGON_EDGES + 1, 0.0, 1.0, false),
+        ] {
+            let err = s.add_polygon(input).expect_err("too many edges");
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        assert_eq!(s.entity_count(), before);
+        assert!(s.constraints().is_empty());
+    }
+
+    fn ellipse_report(s: &Sketch, id: EntityId) -> (Vector3, f64, f64) {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => {
+                let (a, b) = c.ellipse_radii().expect("ellipse");
+                (c.ellipse_major_axis().expect("ellipse"), a, b)
+            }
+            _ => panic!("not a curve"),
+        }
+    }
+
+    #[test]
+    fn ellipse_minor_radius_comes_from_the_point() {
+        let mut s = sketch();
+        let e = s
+            .add_ellipse(raw(0.0, 0.0), Point3::new(3.0, 0.0, 0.0), Point3::new(0.0, 2.0, 0.0))
+            .expect("ellipse 3,2");
+        let (axis, a, b) = ellipse_report(&s, e);
+        assert!((axis - Vector3::X).length() < 1e-12);
+        assert!((a - 3.0).abs() < 1e-12);
+        assert!((b - 2.0).abs() < 1e-12);
+        // A point off the minor axis: x = 1.5, y = √3 gives b = √3 / √(1 − 0.25) = 2.
+        let e = s
+            .add_ellipse(
+                raw(0.0, 0.0),
+                Point3::new(3.0, 0.0, 0.0),
+                Point3::new(1.5, 3f64.sqrt(), 0.0),
+            )
+            .expect("ellipse through an off-axis point");
+        let (_, _, b) = ellipse_report(&s, e);
+        assert!((b - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ellipse_with_the_larger_minor_radius_keeps_its_labels() {
+        // §22.4: a major vector (1,0) keeps that axis and radius for minor radii 1.1, 2.1
+        // and 3.1.
+        let mut s = sketch();
+        for minor in [1.1, 2.1, 3.1] {
+            let e = s
+                .add_ellipse(
+                    raw(0.0, 0.0),
+                    Point3::new(1.0, 0.0, 0.0),
+                    Point3::new(0.0, minor, 0.0),
+                )
+                .expect("minor > major");
+            let (axis, a, b) = ellipse_report(&s, e);
+            assert!((axis - Vector3::X).length() < 1e-12, "{axis:?}");
+            assert!((a - 1.0).abs() < 1e-12);
+            assert!((b - minor).abs() < 1e-12);
+            let d = s
+                .add_ellipse_major_radius_dimension(e, Point3::ORIGIN, false)
+                .expect("major radius dimension");
+            assert!((d.value() - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ellipse_point_on_the_axis_or_past_its_end_is_refused() {
+        let mut s = sketch();
+        let before = s.entity_count();
+        for point in [
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(4.0, 1.0, 0.0),
+        ] {
+            let err = s
+                .add_ellipse(raw(0.0, 0.0), Point3::new(3.0, 0.0, 0.0), point)
+                .expect_err("refused");
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        }
+        assert_eq!(s.entity_count(), before);
+    }
+
+    #[test]
+    fn control_point_spline_checks_and_knots() {
+        let mut s = sketch();
+        let before = s.entity_count();
+        // Empty: code 3 before the degree is looked at.
+        let err = s.add_control_point_spline(&[], 4).expect_err("empty");
+        assert!(matches!(err, SketchError::InvalidParameter("controlPoints")));
+        // One point: nothing can be computed, the internal code 2.
+        let err = s
+            .add_control_point_spline(&[SplinePointArg::Raw(Point3::ORIGIN)], 3)
+            .expect_err("one point");
+        assert_eq!(err.code(), SketchErrorCode::InternalValidationError);
+        assert_eq!(s.entity_count(), before);
+        // Four points at degree 3: a single Bézier span, 4 + 3 + 1 = 8 knots.
+        let pts: Vec<SplinePointArg<'_>> = (0..4)
+            .map(|i| SplinePointArg::Raw(Point3::new(f64::from(i), (f64::from(i)).sin(), 0.0)))
+            .collect();
+        let id = s.add_control_point_spline(&pts, 3).expect("cubic");
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::ControlPointSpline { degree, knots, .. } => {
+                    assert_eq!(*degree, 3);
+                    assert_eq!(knots, &vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+                }
+                _ => panic!("not a control-point spline"),
+            },
+            _ => panic!("not a curve"),
+        }
+        // Six points at degree 3: n + p + 1 = 10 knots with interior knots 1/3, 2/3.
+        let pts: Vec<SplinePointArg<'_>> = (0..6)
+            .map(|i| SplinePointArg::Raw(Point3::new(f64::from(i), 0.0, 0.0)))
+            .collect();
+        let id = s.add_control_point_spline(&pts, 3).expect("cubic");
+        if let Some(SketchEntity::Curve(c)) = s.entity_by_id(id)
+            && let CurveGeometry::ControlPointSpline { knots, .. } = &c.curve
+        {
+            assert_eq!(knots.len(), 10);
+            assert!((knots[4] - 1.0 / 3.0).abs() < 1e-15);
+            assert!((knots[5] - 2.0 / 3.0).abs() < 1e-15);
+        } else {
+            panic!("spline");
+        }
+        // Two points at degree 5: both degrees work from two points (§22.1).
+        let id = s
+            .add_control_point_spline(
+                &[
+                    SplinePointArg::Raw(Point3::ORIGIN),
+                    SplinePointArg::Raw(Point3::new(1.0, 0.0, 0.0)),
+                ],
+                5,
+            )
+            .expect("two points");
+        if let Some(SketchEntity::Curve(c)) = s.entity_by_id(id)
+            && let CurveGeometry::ControlPointSpline { knots, control_points, degree } = &c.curve
+        {
+            assert_eq!(knots.len(), control_points.len() + *degree as usize + 1);
+        } else {
+            panic!("spline");
+        }
+    }
+
+    #[test]
+    fn spline_sketch_point_inputs_are_shared_not_copied() {
+        let mut s = sketch();
+        let p = s.add_raw_point(Point3::new(1.0, 1.0, 0.0));
+        let handle = SketchPointHandle::new(s.id(), p, Point3::new(1.0, 1.0, 0.0));
+        let points_before = s.points().count();
+        let fitted = s
+            .add_fitted_spline(&[
+                SplinePointArg::Handle(&handle),
+                SplinePointArg::Raw(Point3::new(2.0, 0.0, 0.0)),
+                SplinePointArg::Raw(Point3::new(3.0, 1.0, 0.0)),
+            ])
+            .expect("fitted");
+        assert_eq!(refs_of(&s, fitted)[0], p);
+        // Only the two raw inputs got fresh points.
+        assert_eq!(s.points().count(), points_before + 2);
+    }
+}
