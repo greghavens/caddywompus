@@ -1212,7 +1212,10 @@ mod tests {
         );
         // The clean-profile default is BuiltInRule1 (§4.4, U-19).
         assert_eq!(library.active_rule_name().as_deref(), Some("BuiltInRule1"));
-        assert_eq!(library.default_rule().expect("default").name(), "BuiltInRule1");
+        assert_eq!(
+            library.default_rule().expect("default").name(),
+            "BuiltInRule1"
+        );
     }
 
     #[test]
