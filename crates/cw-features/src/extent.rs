@@ -891,7 +891,7 @@ impl ExtentDefinition {
     /// `ThroughAllExtentDefinition.isPositiveDirection` getter (m-z §15): true means along
     /// the profile sketch plane's +Z. On a standalone definition it returns the stored
     /// flag; once attached to an extrude it returns **the inverse** of the extrude's stored
-    /// flip flag.
+    /// flip flag; attached to any other owner it reads false with no error.
     pub fn through_all_is_positive(
         &self,
         owner: Option<&dyn ExtentOwner>,
@@ -904,9 +904,8 @@ impl ExtentDefinition {
             {
                 Ok(!o.extrude_flip())
             }
-            // The attached non-extrude case is not settled by the spec; the stored flag is
-            // the model's fallback (the definition carries no other state).
-            (ExtentKindData::ThroughAll { positive_direction }, Some(_)) => Ok(*positive_direction),
+            // Attached to any other owner: false with no error; the stored flag is not read.
+            (ExtentKindData::ThroughAll { .. }, Some(_)) => Ok(false),
             _ => Err(FeatureError::InternalValidation(
                 "ThroughAll member on a non-ThroughAll extent",
             )),
