@@ -214,7 +214,7 @@ impl<'d> ArchiveBuilder<'d> {
     }
 
     /// Set the archive's method ([`archive_method_for_extension`](crate::archive_method_for_extension)
-    /// gives Fusion's choice for a file name).
+    /// gives the method for a file extension).
     pub fn set_method(&mut self, method: Method) {
         self.method = method;
     }
