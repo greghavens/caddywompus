@@ -12,6 +12,15 @@ pub enum ErrorKind {
     UnexpectedEof,
     /// A byte that is not a known token tag was found where a token should start.
     UnknownTag(u8),
+    /// The four header integers fail the kernel's checks (for every integer format the magic
+    /// allows); the reason says which check.
+    BadHeader(&'static str),
+    /// The save version is outside the range the kernel reads or writes: the full version for
+    /// a header that was read, the header version for one being built.
+    UnsupportedVersion(i64),
+    /// A kernel version string that does not name a major and minor version
+    /// (`ASM <major>.<minor>…`).
+    BadKernelVersion,
     /// A header field was found with a token of the wrong type.
     BadHeaderToken {
         /// Which header field.
@@ -68,6 +77,9 @@ impl fmt::Display for SabError {
             ErrorKind::BadMagic => f.write_str("not a binary body stream: unknown magic")?,
             ErrorKind::UnexpectedEof => f.write_str("unexpected end of data")?,
             ErrorKind::UnknownTag(tag) => write!(f, "unknown token tag 0x{tag:02x}")?,
+            ErrorKind::BadHeader(why) => write!(f, "invalid header: {why}")?,
+            ErrorKind::UnsupportedVersion(v) => write!(f, "unsupported save version {v}")?,
+            ErrorKind::BadKernelVersion => f.write_str("kernel version string has no version")?,
             ErrorKind::BadHeaderToken { field, tag } => {
                 write!(f, "header field {field} has token tag 0x{tag:02x}")?;
             }
