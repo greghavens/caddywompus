@@ -7,7 +7,7 @@
 //! and a matching pair (two open or both closed). The U-35 executor gate makes `add`
 //! fail unless one of the four `setFacetControlBy*` setters was called: a new input has
 //! type ChordTolerance and **no** value, and the executor throws
-//! "Facet control must be set before executing" (code 3) while that holds.
+//! `FACET_GATE_MSG` (code 3) while that holds.
 //!
 //! The facet setters take a nullable `ValueInput`. On the input they check only for null
 //! and store type and value, ignoring the forming type (U-35, §7.2); on the feature they
@@ -36,21 +36,20 @@ use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// §7.2: the null-array literal of the profiles setter.
-const PROFILES_NULL_MSG: &str = "Invalid profiles argument";
+const PROFILES_NULL_MSG: &str = "a lofted flange needs its profiles";
 /// §7.2: the wrong-count literal of the profiles setter.
-const PROFILES_COUNT_MSG: &str = "Lofted flange requires exactly two profiles";
+const PROFILES_COUNT_MSG: &str = "a lofted flange takes exactly two profiles";
 /// §7.2: the null-element literal of the profiles setter.
-const PROFILES_NULL_ENTRY_MSG: &str = "Profiles array contains null entries";
+const PROFILES_NULL_ENTRY_MSG: &str = "a lofted flange profile is missing";
 /// §7.2: the mixed-pair literal of the pair check.
-const PROFILES_MIXED_MSG: &str =
-    "All profiles must be of the same type: either both open or both closed";
+const PROFILES_MIXED_MSG: &str = "the two profiles must both be open or both be closed";
 /// §7.2 (U-35): the executor gate literal of `add`.
-const FACET_GATE_MSG: &str = "Facet control must be set before executing";
+const FACET_GATE_MSG: &str = "choose how the lofted flange is faceted before adding it";
 /// §7.3: the null-check literals of the feature facet setters.
-const CHORD_TOLERANCE_MSG: &str = "Invalid chordTolerance argument";
-const FACET_ANGLE_MSG: &str = "Invalid facetAngle argument";
-const FACET_DISTANCE_MSG: &str = "Invalid facetDistance argument";
-const FACET_NUMBER_MSG: &str = "Invalid facetNumber argument";
+const CHORD_TOLERANCE_MSG: &str = "the chord tolerance needs a value";
+const FACET_ANGLE_MSG: &str = "the facet angle needs a value";
+const FACET_DISTANCE_MSG: &str = "the facet distance needs a value";
+const FACET_NUMBER_MSG: &str = "the facet number needs a whole-number value";
 /// A profile that does not resolve to geometry in the given component (a foreign or
 /// unresolved profile): code 3.
 const PROFILE_UNRESOLVED_MSG: &str = "profile does not resolve to geometry in this component";
@@ -752,7 +751,7 @@ impl LoftedFlangeFeatures {
     }
 
     /// `add(input)` (§7.1): the U-35 facet gate is the only known add-time check —
-    /// `BadApiCallError` "Facet control must be set before executing" (code 3) while
+    /// `BadApiCallError` `FACET_GATE_MSG` (code 3) while
     /// the facet control is still the default ChordTolerance with no value. Join/Cut/
     /// Intersect operations succeed (§22.1, unlike base/contour). The geometry failures
     /// (`LOFTED_FLANGE_UNABLE_BUILD_WIRE_BODY`, `LoftedFlangeInvalidSelection`,
@@ -887,7 +886,7 @@ mod tests {
         let input = features.create_input(&component, start, end).unwrap();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Facet control must be set before executing");
+        assert_eq!(err.message(), FACET_GATE_MSG);
 
         // Any one of the four setters satisfies the gate.
         let mut input = features.create_input(&component, start, end).unwrap();
@@ -944,26 +943,26 @@ mod tests {
 
         let err = input.set_profiles(&component, None).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "Invalid profiles argument");
+        assert_eq!(err.message(), PROFILES_NULL_MSG);
         assert_eq!(input.profiles(), &[a, b][..]);
 
         let err = input
             .set_profiles(&component, Some(vec![Some(a)]))
             .unwrap_err();
-        assert_eq!(err.message(), "Lofted flange requires exactly two profiles");
+        assert_eq!(err.message(), PROFILES_COUNT_MSG);
         assert_eq!(input.profiles(), &[a, b][..]);
 
         let err = input
             .set_profiles(&component, Some(vec![None, None]))
             .unwrap_err();
-        assert_eq!(err.message(), "Profiles array contains null entries");
+        assert_eq!(err.message(), PROFILES_NULL_ENTRY_MSG);
         assert!(input.profiles().is_empty());
 
         // A null second entry leaves only the first profile stored (§1.10).
         let err = input
             .set_profiles(&component, Some(vec![Some(a), None]))
             .unwrap_err();
-        assert_eq!(err.message(), "Profiles array contains null entries");
+        assert_eq!(err.message(), PROFILES_NULL_ENTRY_MSG);
         assert_eq!(input.profiles(), &[a][..]);
 
         // A successful set replaces the list.
@@ -978,10 +977,7 @@ mod tests {
     #[test]
     fn pair_and_min_profiles_checks() {
         // §7.2 pair check: a mixed pair is rejected, a matching pair accepted.
-        assert_eq!(
-            lofted_pair_check(true, false),
-            Some("All profiles must be of the same type: either both open or both closed")
-        );
+        assert_eq!(lofted_pair_check(true, false), Some(PROFILES_MIXED_MSG));
         assert_eq!(lofted_pair_check(true, true), None);
         assert_eq!(lofted_pair_check(false, false), None);
 
@@ -1008,19 +1004,19 @@ mod tests {
         assert!(feature.timeline_object().roll_to(true));
         let cases: &[(&str, FacetSetter)] = &[
             (
-                "Invalid chordTolerance argument",
+                CHORD_TOLERANCE_MSG,
                 LoftedFlangeFeature::set_facet_control_by_chord_tolerance,
             ),
             (
-                "Invalid facetAngle argument",
+                FACET_ANGLE_MSG,
                 LoftedFlangeFeature::set_facet_control_by_facet_angle,
             ),
             (
-                "Invalid facetDistance argument",
+                FACET_DISTANCE_MSG,
                 LoftedFlangeFeature::set_facet_control_by_facet_distance,
             ),
             (
-                "Invalid facetNumber argument",
+                FACET_NUMBER_MSG,
                 LoftedFlangeFeature::set_facet_control_by_facet_number,
             ),
         ];
