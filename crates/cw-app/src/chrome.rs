@@ -116,12 +116,16 @@ pub struct Chrome {
     pub free_orbit: bool,
     /// Zoom Window was the last fit command used on the navigation bar.
     pub zoom_window: bool,
-    /// The view cube size setting (0 Automatic, 1 Tiny, 2 Small, 3 Normal, 4 Large).
-    pub view_cube_size: i32,
     /// The view cube's current opacity.
     pub view_cube_opacity: f32,
     /// The last command run from a toolbar, menu or the marking menu (for Repeat).
     pub last_command: Option<String>,
+    /// Components can be dragged in the canvas.
+    pub component_drag: bool,
+    /// The timeline shows.
+    pub timeline_window: bool,
+    /// Zoom Window View (General preferences).
+    pub zoom_window_view: bool,
     /// The timeline hides inactive features.
     pub hide_inactive_features: bool,
     /// The timeline shows component colour swatches.
@@ -150,9 +154,11 @@ impl Default for Chrome {
             nav_mode: None,
             free_orbit: false,
             zoom_window: false,
-            view_cube_size: 0,
             view_cube_opacity: theme::view_cube::IDLE_OPACITY,
             last_command: None,
+            component_drag: true,
+            timeline_window: true,
+            zoom_window_view: true,
             hide_inactive_features: true,
             component_color_swatch: false,
             styled: None,
