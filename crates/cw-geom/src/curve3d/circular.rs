@@ -18,7 +18,7 @@ use crate::util::{
 
 /// The message `Arc3D`'s factories report when the arguments match neither overload or
 /// describe no arc.
-pub const ARC3D_OVERLOAD_MESSAGE: &str = "invalid argument for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)";
+pub const ARC3D_OVERLOAD_MESSAGE: &str = "arguments fit neither (pointOne, pointTwo, pointThree) nor (center, normal, referenceVector, radius, startAngle, endAngle)";
 
 /// Centre and unit normal (the direction of `(p2 − p1) × (p3 − p1)`) of the circle through three
 /// points, or `None` when two points coincide or the three are collinear (under the global
@@ -76,8 +76,8 @@ impl Circle3D {
     /// Creates the circle with the given centre, normal and radius.
     ///
     /// # Errors
-    /// `invalid argument for center` (non-finite), `invalid argument for normal` (zero-length under
-    /// the global tolerance or non-finite), `invalid argument for radius` (see
+    /// `argument center is invalid` (non-finite), `argument normal is invalid` (zero-length under
+    /// the global tolerance or non-finite), `argument radius is invalid` (see
     /// [`curve_radius_is_valid`](crate::conventions::curve_radius_is_valid)).
     pub fn create_by_center(
         center: Point3,
@@ -85,11 +85,11 @@ impl Circle3D {
         radius: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(center) {
-            return invalid("invalid argument for center");
+            return invalid("argument center is invalid");
         }
-        let n = unit3(normal, "invalid argument for normal")?;
+        let n = unit3(normal, "argument normal is invalid")?;
         if !curve_radius_is_valid(radius) {
-            return invalid("invalid argument for radius");
+            return invalid("argument radius is invalid");
         }
         Ok(Self {
             center,
@@ -136,10 +136,10 @@ impl Circle3D {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument for value` for a non-finite point.
+    /// `argument value is invalid` for a non-finite point.
     pub fn set_center(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.center = value;
         Ok(())
@@ -155,9 +155,9 @@ impl Circle3D {
     /// Replaces the normal; the reference direction (parameter 0) is recomputed from it.
     ///
     /// # Errors
-    /// `invalid argument for value` for a zero-length or non-finite vector.
+    /// `argument value is invalid` for a zero-length or non-finite vector.
     pub fn set_normal(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let n = unit3(value, "invalid argument for value")?;
+        let n = unit3(value, "argument value is invalid")?;
         self.normal = n;
         self.reference = circle_reference_direction(value);
         Ok(())
@@ -180,10 +180,10 @@ impl Circle3D {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid radius.
+    /// `argument value is invalid` for an invalid radius.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !curve_radius_is_valid(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.radius = value;
         Ok(())
@@ -209,7 +209,7 @@ impl Circle3D {
     /// parameter `t` maps to the new point at `t`).
     ///
     /// # Errors
-    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
@@ -279,9 +279,9 @@ fn check_axes(
     normal_message: &'static str,
 ) -> Result<(Vector3, Vector3), GeomError> {
     let n = unit3(normal, normal_message)?;
-    let r = unit3(reference, "invalid argument for referenceVector")?;
+    let r = unit3(reference, "argument referenceVector is invalid")?;
     if !n.is_perpendicular_to_with(r, Tolerance::GLOBAL) {
-        return invalid("invalid argument for referenceVector");
+        return invalid("argument referenceVector is invalid");
     }
     Ok((n, r))
 }
@@ -290,9 +290,9 @@ impl Arc3D {
     /// Creates the arc.
     ///
     /// # Errors
-    /// `invalid argument for center` (non-finite), `Invalid argument for normal` (zero-length or
-    /// non-finite), `invalid argument for referenceVector` (zero-length, non-finite
-    /// or not perpendicular to the normal under the global tolerance), `invalid argument for radius`,
+    /// `argument center is invalid` (non-finite), `argument normal is invalid for the arc axes` (zero-length or
+    /// non-finite), `argument referenceVector is invalid` (zero-length, non-finite
+    /// or not perpendicular to the normal under the global tolerance), `argument radius is invalid`,
     /// and
     /// [`ARC3D_OVERLOAD_MESSAGE`] when the angles give no sweep.
     pub fn create_by_center(
@@ -304,11 +304,11 @@ impl Arc3D {
         end_angle: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(center) {
-            return invalid("invalid argument for center");
+            return invalid("argument center is invalid");
         }
-        let (n, r) = check_axes(normal, reference_vector, "Invalid argument for normal")?;
+        let (n, r) = check_axes(normal, reference_vector, "argument normal is invalid for the arc axes")?;
         if !curve_radius_is_valid(radius) {
-            return invalid("invalid argument for radius");
+            return invalid("argument radius is invalid");
         }
         if !arc_angles_are_valid(start_angle, end_angle) {
             return invalid(ARC3D_OVERLOAD_MESSAGE);
@@ -360,10 +360,10 @@ impl Arc3D {
     /// Replaces the centre.
     ///
     /// # Errors
-    /// `invalid argument for value` for a non-finite point.
+    /// `argument value is invalid` for a non-finite point.
     pub fn set_center(&mut self, value: Point3) -> Result<(), GeomError> {
         if !finite_p3(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.center = value;
         Ok(())
@@ -386,15 +386,15 @@ impl Arc3D {
     /// Replaces both axes; they must be perpendicular.
     ///
     /// # Errors
-    /// `Invalid argument for normal` for a zero-length or non-finite normal,
-    /// `invalid argument for referenceVector` for a bad or non-perpendicular reference vector;
+    /// `argument normal is invalid for the arc axes` for a zero-length or non-finite normal,
+    /// `argument referenceVector is invalid` for a bad or non-perpendicular reference vector;
     /// unchanged on error.
     pub fn set_axes(
         &mut self,
         normal: Vector3,
         reference_vector: Vector3,
     ) -> Result<(), GeomError> {
-        let (n, r) = check_axes(normal, reference_vector, "Invalid argument for normal")?;
+        let (n, r) = check_axes(normal, reference_vector, "argument normal is invalid for the arc axes")?;
         self.normal = n;
         self.reference = r;
         Ok(())
@@ -410,10 +410,10 @@ impl Arc3D {
     /// Replaces the radius.
     ///
     /// # Errors
-    /// `invalid argument for value` for an invalid radius.
+    /// `argument value is invalid` for an invalid radius.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if !curve_radius_is_valid(value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.radius = value;
         Ok(())
@@ -429,10 +429,10 @@ impl Arc3D {
     /// Replaces the start angle.
     ///
     /// # Errors
-    /// `invalid argument for value` when the arc would have no sweep.
+    /// `argument value is invalid` when the arc would have no sweep.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(value, self.end_angle) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.start_angle = value;
         Ok(())
@@ -448,10 +448,10 @@ impl Arc3D {
     /// Replaces the end angle.
     ///
     /// # Errors
-    /// `invalid argument for value` when the arc would have no sweep.
+    /// `argument value is invalid` when the arc would have no sweep.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
         if !arc_angles_are_valid(self.start_angle, value) {
-            return invalid("invalid argument for value");
+            return invalid("argument value is invalid");
         }
         self.end_angle = value;
         Ok(())
@@ -520,7 +520,7 @@ impl Arc3D {
     /// mirror flips the normal).
     ///
     /// # Errors
-    /// `invalid argument for matrix` for a non-affine matrix, a non-uniform scale or a shear, or
+    /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a shear, or
     /// one whose result is not finite; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         let s = similarity4(matrix)?;
@@ -593,11 +593,11 @@ mod tests {
         ));
         assert_eq!(
             Circle3D::create_by_center(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for normal")
+            GeomError::InvalidArgument("argument normal is invalid")
         );
         assert_eq!(
             Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, -1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for radius")
+            GeomError::InvalidArgument("argument radius is invalid")
         );
     }
 
@@ -642,7 +642,7 @@ mod tests {
                 1.0
             )
             .unwrap_err(),
-            GeomError::InvalidArgument("invalid argument for referenceVector")
+            GeomError::InvalidArgument("argument referenceVector is invalid")
         );
         assert_eq!(
             Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 2.0, 2.0)
@@ -652,7 +652,7 @@ mod tests {
         let mut b = a;
         assert_eq!(
             b.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-            GeomError::InvalidArgument("Invalid argument for normal")
+            GeomError::InvalidArgument("argument normal is invalid for the arc axes")
         );
         assert_eq!(b, a);
         let t = Arc3D::create_by_three_points(
