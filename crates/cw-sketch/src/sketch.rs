@@ -1176,12 +1176,8 @@ impl Sketch {
             let plan = mirror_point_plan(c);
             let mut created = Vec::with_capacity(plan.points.len());
             for (source, position, centre) in plan.points {
-                let cached = source.and_then(|s| {
-                    point_cache
-                        .iter()
-                        .find(|(k, _)| *k == s)
-                        .map(|(_, v)| *v)
-                });
+                let cached =
+                    source.and_then(|s| point_cache.iter().find(|(k, _)| *k == s).map(|(_, v)| *v));
                 let id = match cached {
                     Some(id) => id,
                     None => {
@@ -1558,12 +1554,10 @@ fn mirror_entity(
                     control_points: control_points.iter().map(|p| reflect(*p)).collect(),
                     knots: knots.clone(),
                 },
-                CurveGeometry::FittedSpline { degree, fit_points } => {
-                    CurveGeometry::FittedSpline {
-                        degree: *degree,
-                        fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
-                    }
-                }
+                CurveGeometry::FittedSpline { degree, fit_points } => CurveGeometry::FittedSpline {
+                    degree: *degree,
+                    fit_points: fit_points.iter().map(|p| reflect(*p)).collect(),
+                },
                 CurveGeometry::FixedSpline {
                     degree,
                     control_points,
@@ -1618,7 +1612,11 @@ fn mirror_point_plan(c: &SketchCurve) -> MirrorPointPlan {
     let (points, refs) = match &c.curve {
         CurveGeometry::Line(_) => (vec![(r(0), at(0), false), (r(1), at(1), false)], vec![0, 1]),
         CurveGeometry::Arc(_) => (
-            vec![(r(0), at(0), true), (r(1), at(1), false), (r(2), at(2), false)],
+            vec![
+                (r(0), at(0), true),
+                (r(1), at(1), false),
+                (r(2), at(2), false),
+            ],
             vec![0, 2, 1],
         ),
         CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_) => {
@@ -1627,18 +1625,29 @@ fn mirror_point_plan(c: &SketchCurve) -> MirrorPointPlan {
         // The crate's elliptical arcs reference only their centre: their end points have no
         // source point and are created fresh, end first.
         CurveGeometry::EllipticalArc(_) => (
-            vec![(r(0), at(0), true), (r(2), at(2), false), (r(1), at(1), false)],
+            vec![
+                (r(0), at(0), true),
+                (r(2), at(2), false),
+                (r(1), at(1), false),
+            ],
             vec![0, 1, 2],
         ),
         CurveGeometry::Conic { .. } => (
-            vec![(r(0), at(0), false), (r(2), at(2), false), (r(1), at(1), false)],
+            vec![
+                (r(0), at(0), false),
+                (r(2), at(2), false),
+                (r(1), at(1), false),
+            ],
             vec![0, 2, 1],
         ),
         CurveGeometry::ControlPointSpline { .. }
         | CurveGeometry::FittedSpline { .. }
         | CurveGeometry::FixedSpline { .. } => {
             let n = c.point_refs.len().min(feats.len());
-            ((0..n).map(|i| (r(i), at(i), false)).collect(), (0..n).collect())
+            (
+                (0..n).map(|i| (r(i), at(i), false)).collect(),
+                (0..n).collect(),
+            )
         }
     };
     MirrorPointPlan { points, refs }
@@ -3444,7 +3453,9 @@ mod tests {
         // The kept arc still uses the circle's centre point, plus its two end points.
         let refs = point_refs_of(&s, out[0]);
         assert_eq!(refs.len(), 3);
-        assert!(matches!(s.entity_by_id(refs[0]), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN));
+        assert!(
+            matches!(s.entity_by_id(refs[0]), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN)
+        );
     }
 
     #[test]
@@ -3943,7 +3954,9 @@ mod tests {
         let centre = point_refs_of(&s, out[0])[0];
         let second_centre = point_refs_of(&s, out[1])[0];
         assert_ne!(centre, second_centre);
-        assert!(matches!(s.entity_by_id(second_centre), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN));
+        assert!(
+            matches!(s.entity_by_id(second_centre), Some(SketchEntity::Point(p)) if p.point == Point3::ORIGIN)
+        );
         assert_eq!(
             s.constraints()
                 .iter()
@@ -4638,8 +4651,10 @@ mod tests {
         let mut s = sketch();
         let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
         // The centerline state keeps the construction flag unchanged.
-        s.set_construction_state(&[id], SketchCurveConstructionState::Construction).unwrap();
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline).unwrap();
+        s.set_construction_state(&[id], SketchCurveConstructionState::Construction)
+            .unwrap();
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => {
                 assert!(c.is_centerline);
@@ -4647,12 +4662,14 @@ mod tests {
             }
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle).unwrap();
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),
         }
-        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal).unwrap();
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal)
+            .unwrap();
         match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
             _ => panic!("curve"),

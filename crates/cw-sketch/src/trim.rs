@@ -740,7 +740,10 @@ impl Sketch {
         let mut ends: Vec<(Point3, EntityId)> = Vec::new();
         for piece in &pieces {
             for b in &piece.cut_ends {
-                if ends.iter().any(|(q, _)| q.distance_to(b.position) <= CUT_TOL) {
+                if ends
+                    .iter()
+                    .any(|(q, _)| q.distance_to(b.position) <= CUT_TOL)
+                {
                     continue;
                 }
                 let (id, created) = self.boundary_point(b.position);
@@ -795,7 +798,11 @@ impl Sketch {
             if !c.entities().contains(&original) {
                 continue;
             }
-            let others: Vec<EntityId> = c.entities().into_iter().filter(|e| *e != original).collect();
+            let others: Vec<EntityId> = c
+                .entities()
+                .into_iter()
+                .filter(|e| *e != original)
+                .collect();
             let point = others.iter().find_map(|e| match self.entity_by_id(*e) {
                 Some(SketchEntity::Point(p)) => Some(p.point),
                 _ => None,
@@ -979,7 +986,11 @@ impl Sketch {
             return Ok(self.commit_pieces(&original, kind, pieces, false, create_constraints));
         }
         // A middle cut: the pieces below and above the removed stretch replace the curve.
-        let below = *bounds.iter().rev().find(|(t, _)| *t < pick).unwrap_or(&first);
+        let below = *bounds
+            .iter()
+            .rev()
+            .find(|(t, _)| *t < pick)
+            .unwrap_or(&first);
         let above = *bounds.iter().find(|(t, _)| *t > pick).unwrap_or(&last);
         let pieces = vec![
             Piece {

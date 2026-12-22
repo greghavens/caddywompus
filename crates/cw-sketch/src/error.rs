@@ -441,7 +441,9 @@ impl SketchError {
                 "suppression_length" => {
                     "the value must have one entry less than quantity one times quantity two"
                 }
-                "cannot_deduce_axes" => "the pattern axes cannot be found from the direction entities",
+                "cannot_deduce_axes" => {
+                    "the pattern axes cannot be found from the direction entities"
+                }
                 _ => "the pattern input is not usable",
             },
             Self::OffsetInput(cond) => match *cond {

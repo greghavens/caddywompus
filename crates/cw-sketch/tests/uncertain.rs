@@ -73,8 +73,16 @@ fn is2d_epsilon() {
         s.add_line_by_two_points(Some(PointArg::Raw(a)), Some(PointArg::Raw(b)))
             .unwrap()
     };
-    let low = line(&mut s, Point3::new(0.0, 0.0, 0.9e-6), Point3::new(3.0, 3.0, 0.9e-6));
-    let high = line(&mut s, Point3::new(0.0, 0.0, 1.5e-6), Point3::new(3.0, 3.0, 1.5e-6));
+    let low = line(
+        &mut s,
+        Point3::new(0.0, 0.0, 0.9e-6),
+        Point3::new(3.0, 3.0, 0.9e-6),
+    );
+    let high = line(
+        &mut s,
+        Point3::new(0.0, 0.0, 1.5e-6),
+        Point3::new(3.0, 3.0, 1.5e-6),
+    );
     let short = line(&mut s, Point3::ORIGIN, Point3::new(0.001, 0.0, 1e-8));
     assert!(curve_of(&s, low).is2d());
     assert!(!curve_of(&s, high).is2d());
@@ -694,8 +702,11 @@ fn mirror_copies_get_fresh_flags() {
         cw_sketch::sketch::SketchCurveConstructionState::Construction,
     )
     .unwrap();
-    s.set_centerline_state(&[centerline], cw_sketch::sketch::SketchLineCenterlineState::Centerline)
-        .unwrap();
+    s.set_centerline_state(
+        &[centerline],
+        cw_sketch::sketch::SketchLineCenterlineState::Centerline,
+    )
+    .unwrap();
     let out = s
         .mirror(
             &[
@@ -1253,4 +1264,3 @@ fn blend_accepts_an_elliptical_arc_and_rejects_coincident_ends() {
     assert_eq!(s.iter().count(), before);
     assert_eq!(s.constraints().len(), constraints);
 }
-

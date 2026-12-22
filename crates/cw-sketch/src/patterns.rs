@@ -863,7 +863,9 @@ impl Sketch {
                         if let Some(i) = instance.points.iter().position(|(s, _)| s == r) {
                             refs.push(i);
                         } else if let Some(SketchEntity::Point(p)) = self.entity_by_id(*r) {
-                            instance.points.push((*r, translated_point(p.point, delta)?));
+                            instance
+                                .points
+                                .push((*r, translated_point(p.point, delta)?));
                             refs.push(instance.points.len() - 1);
                         }
                     }
@@ -886,7 +888,10 @@ impl Sketch {
                     let mut ids = Vec::with_capacity(refs.len());
                     for i in refs {
                         let source_point = instance.points[i].0;
-                        let id = match (point_ids[i], direct_points.iter().find(|(s, _)| *s == source_point)) {
+                        let id = match (
+                            point_ids[i],
+                            direct_points.iter().find(|(s, _)| *s == source_point),
+                        ) {
                             (Some(id), _) => id,
                             (None, Some((_, id))) => *id,
                             (None, None) => {
@@ -974,7 +979,11 @@ mod tests {
         SketchLine::new(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
     }
 
-    fn input_of(s: &Sketch, ids: &[EntityId], kind: PatternDistanceType) -> RectangularPatternConstraintInput {
+    fn input_of(
+        s: &Sketch,
+        ids: &[EntityId],
+        kind: PatternDistanceType,
+    ) -> RectangularPatternConstraintInput {
         let entities = ids
             .iter()
             .map(|id| s.entity_by_id(*id).expect("seed").clone())
@@ -1122,7 +1131,10 @@ mod tests {
         // A length expression in the default distance unit (cm here).
         input.set_distance_one(ValueInput::Expression("7 mm".into()));
         let c = s.add_rectangular_pattern(&input).unwrap();
-        assert_near(line_start(&s, c.created_entities()[0]), Point3::new(1.7, 1.0, 0.0));
+        assert_near(
+            line_start(&s, c.created_entities()[0]),
+            Point3::new(1.7, 1.0, 0.0),
+        );
         // Parameters of the sketch's table take part.
         let mut table = cw_expr::ParameterTable::new(cw_units::UnitContext::default());
         table.add("d1", "2", "", "").expect("parameter");
@@ -1362,8 +1374,7 @@ mod tests {
         assert!((d2 - Vector3::Y).length() < 1e-12);
         // A zero-length direction line cannot give an axis.
         assert_eq!(
-            pattern_axes(Some(&SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)), None)
-                .unwrap_err(),
+            pattern_axes(Some(&SketchLine::new(Point3::ORIGIN, Point3::ORIGIN)), None).unwrap_err(),
             SketchError::PatternInput("cannot_deduce_axes")
         );
     }
@@ -1660,7 +1671,10 @@ mod tests {
             Some(SketchEntity::Curve(c)) => c.clone(),
             _ => panic!("curve"),
         };
-        let (c1, c2) = (curve(c.created_entities()[0]), curve(c.created_entities()[1]));
+        let (c1, c2) = (
+            curve(c.created_entities()[0]),
+            curve(c.created_entities()[1]),
+        );
         assert!(c1.is_construction());
         assert!(!c2.is_construction());
         assert!(!c2.is_fixed());
