@@ -1,8 +1,11 @@
-// A new TypeScript add-in: its top-level code runs when it starts, `stop` when it stops.
+// A new TypeScript add-in: `run` is called when it starts and `stop` when it stops.
 
-const app = cw.core.Application.get();
-app.log("The add-in started.");
+import { cw } from "@cw/fusion";
 
-export function stop(): void {
-  app.log("The add-in stopped.");
+export function run(_context: string): void {
+  cw.core.Application.get().userInterface.messageBox("The add-in started.");
+}
+
+export function stop(_context: string): void {
+  cw.core.Application.get().userInterface.messageBox("The add-in stopped.");
 }
