@@ -482,157 +482,163 @@ impl Spline {
         }
     }
 
-    /// Index of the knot value within [`KNOT_TOLERANCE`] of `u` (the first such knot), if any.
-    fn knot_near(&self, u: f64) -> Option<usize> {
-        self.knots.iter().position(|&k| (k - u).abs() < KNOT_TOLERANCE)
-    }
-
-    /// Brings the multiplicity of the knot `u` to `degree + 1` (a knot within
-    /// [`KNOT_TOLERANCE`] of `u` counts as `u` and keeps its own value). Returns the index of
-    /// the first knot of the full-multiplicity group, or `None` when no copy had to be
-    /// inserted. `u` must lie inside the knot range of a clamped spline.
-    pub fn insert_to_full_multiplicity(&mut self, u: f64) -> Option<usize> {
-        let p = self.degree;
-        let u = self.knot_near(u).map_or(u, |i| self.knots[i]);
-        let have = knot_multiplicity(&self.knots, u);
-        if have >= p + 1 {
-            return None;
+    /// The knot span used by insertion and trimming: a bisection over knot indices
+    /// `[lo, hi]` that stops at `knots[mid] <= t < knots[mid + 1]`, moving `lo` to `mid + 1`
+    /// while `knots[mid] <= t` and `hi` to `mid − 1` otherwise, then clamped to
+    /// `[0, K − 2]`.
+    pub fn search_span(&self, t: f64, lo: usize, hi: usize) -> usize {
+        let k = &self.knots;
+        let kc = k.len() as isize;
+        let (mut lo, mut hi) = (lo as isize, hi as isize);
+        let mut mid = (lo + hi) / 2;
+        while lo < hi {
+            let m = mid.clamp(0, kc - 1) as usize;
+            let here = k[m] <= t;
+            if here && k.get(m + 1).is_some_and(|&next| t < next) {
+                break;
+            }
+            if here {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+            mid = (lo + hi) / 2;
         }
-        if have < p {
-            self.insert_knot(u, p - have);
+        mid.clamp(0, (kc - 2).max(0)) as usize
+    }
+
+    /// The span-search bounds: `[degree, K − degree − 1]` for a non-periodic spline, the
+    /// whole knot vector `[0, K − 1]` for a periodic one in its compact layout.
+    pub fn search_bounds(&self, periodic: bool) -> (usize, usize) {
+        let kc = self.knots.len();
+        if periodic {
+            (0, kc.saturating_sub(1))
+        } else {
+            (self.degree, kc.saturating_sub(self.degree + 1))
         }
-        // The last copy: the curve passes through the control point at the knot, which is
-        // repeated.
-        let first = self.knots.partition_point(|&k| k < u);
-        let point = first - 1;
-        let h = self.cps[point];
-        self.cps.insert(point + 1, h);
-        self.knots.insert(first, u);
-        Some(first)
     }
 
-
-    /// Removes the last copy of the knot `u` (which must be present) and control point
-    /// `point`. No other control point changes.
-    pub fn remove_copy_and_point(&mut self, u: f64, point: usize) {
-        let last = self.knots.partition_point(|&k| k <= u) - 1;
-        self.knots.remove(last);
-        self.cps.remove(point);
+    /// Number of neighbouring knots around index `idx` within [`KNOT_TOLERANCE`] of each
+    /// other, `idx` included.
+    pub fn multiplicity_at(&self, idx: usize) -> usize {
+        let k = &self.knots;
+        let v = k[idx];
+        let mut c = 1;
+        let mut j = idx;
+        while j > 0 && (k[j - 1] - v).abs() < KNOT_TOLERANCE {
+            c += 1;
+            j -= 1;
+        }
+        let mut j = idx;
+        while j + 1 < k.len() && (k[j + 1] - v).abs() < KNOT_TOLERANCE {
+            c += 1;
+            j += 1;
+        }
+        c
     }
 
-    /// Inserts `t` into a periodic spline in its compact layout (`N` knots `t₀ … t_L` and `N`
-    /// control points, the last one a copy of the first) up to `requested` times, keeping it
-    /// periodic and in that layout. Returns the number of copies inserted.
+    /// Inserts the knot value `t` up to `requested` times, raising its multiplicity to at
+    /// most `degree + 1`. `periodic` selects the compact periodic layout (`N` knots `t₀ … t_L`
+    /// and `N` control points, the last one a copy of the first), which stays periodic and in
+    /// that layout. Returns the number of knot copies inserted.
     ///
-    /// A parameter at or after the last knot is moved to the first knot. The multiplicity is
-    /// raised to at most `degree + 1`; a request that would insert `degree + 1` copies inserts
-    /// `degree` and then repeats the control point at the knot together with one more knot
-    /// copy. The new control points come from the de Boor triangle over the `degree + 1`
-    /// control points around the knot span, read cyclically after `r` new entries (filled
-    /// with the value −133 until they are computed) have been put into the array after the
-    /// span, and written back cyclically in the same way. With at least `degree + 2` control
-    /// points this is exact knot insertion; with fewer the cyclic read reaches the new
-    /// entries, whose fill value then enters the result. Finally the first control point is
-    /// copied over the last one.
-    pub fn periodic_insert(&mut self, t: f64, requested: usize, rational: bool) -> usize {
+    /// The span is found by [`search_span`](Self::search_span). A knot within
+    /// [`KNOT_TOLERANCE`] (inclusive) of `t` at either end of the span counts as an existing
+    /// copy; `t` itself is used as given, never snapped to it. On a periodic spline a
+    /// parameter after the last knot, or within the knot tolerance of it, is moved to the
+    /// first knot. A request that would insert `degree + 1` copies inserts `degree` and then
+    /// repeats the control point at the span together with one more knot copy.
+    ///
+    /// The new control points come from the de Boor triangle over the `degree + 1` control
+    /// points of the span. They are read and written back after `r` new entries, filled
+    /// with the value −133 until computed, have been put into the array after the span; on a
+    /// periodic spline the reads and writes before index 0 wrap to the end of the array. With
+    /// at least `degree + 2` periodic control points this is exact knot insertion; with fewer
+    /// the wrapped read reaches the new entries, whose fill value then enters the result.
+    /// Divisions by a zero knot width follow IEEE arithmetic. Finally a periodic spline's
+    /// first control point is copied over the last one.
+    pub fn insert(&mut self, t: f64, requested: usize, periodic: bool, rational: bool) -> usize {
         let p = self.degree;
         let n = p + 1;
         let kc = self.knots.len();
-        if kc < 2 || self.cps.len() != kc {
+        if kc < 2 || requested == 0 {
             return 0;
         }
         let l = kc - 1;
-        let last = self.knots[l];
         let mut t = t;
-        if t >= last || (t - last).abs() < KNOT_TOLERANCE {
-            t = self.knots[0];
+        if periodic {
+            let last = self.knots[l];
+            if t > last || (t - last).abs() < KNOT_TOLERANCE {
+                t = self.knots[0];
+            }
         }
-        // Span: knots[i] <= t < knots[i + 1], bisection over [0, K - 1].
-        let i = {
-            let (mut lo, mut hi) = (0usize, kc - 1);
-            if t < self.knots[lo] {
-                0
-            } else if !(t < self.knots[hi]) {
-                hi - 1
-            } else {
-                while hi - lo > 1 {
-                    let mid = (lo + hi) / 2;
-                    if self.knots[mid] <= t {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                lo
-            }
-            .min(kc - 2)
-        };
-        let multiplicity_at = |idx: usize| -> usize {
-            let k = &self.knots;
-            let v = k[idx];
-            let mut c = 1;
-            let mut j = idx;
-            while j > 0 && (k[j - 1] - v).abs() < KNOT_TOLERANCE {
-                c += 1;
-                j -= 1;
-            }
-            let mut j = idx;
-            while j + 1 < k.len() && (k[j + 1] - v).abs() < KNOT_TOLERANCE {
-                c += 1;
-                j += 1;
-            }
-            c
-        };
-        let g = if (t - self.knots[i]).abs() < KNOT_TOLERANCE {
-            t = self.knots[i];
-            multiplicity_at(i)
-        } else if (t - self.knots[i + 1]).abs() < KNOT_TOLERANCE {
-            t = self.knots[i + 1];
-            multiplicity_at(i + 1)
+        let (lo, hi) = self.search_bounds(periodic);
+        let i = self.search_span(t, lo, hi);
+        let g = if (t - self.knots[i]).abs() <= KNOT_TOLERANCE {
+            self.multiplicity_at(i)
+        } else if (t - self.knots[i + 1]).abs() <= KNOT_TOLERANCE {
+            self.multiplicity_at(i + 1)
         } else {
             0
         };
-        if g >= p + 1 || requested == 0 {
+        if g >= n {
             return 0;
         }
-        let total = requested.min(p + 1 - g);
+        let total = requested.min(n - g);
         let r = total.min(p);
+        let s = i as isize - p as isize;
+        if !periodic && (s < 0 || i + p >= kc || i >= self.cps.len()) {
+            return 0;
+        }
         let fill: Homogeneous = [-133.0, -133.0, -133.0, if rational { -133.0 } else { 1.0 }];
         let old = self.knots.clone();
+        let at = (i + 1).min(self.cps.len());
         for _ in 0..r {
-            self.cps.insert(i + 1, fill);
+            self.cps.insert(at, fill);
         }
         let w = (l + r) as isize;
-        let s = i as isize - p as isize;
-        let position = |k: usize| -> usize {
-            if s >= 0 {
-                (s as usize) + k
+        let len = self.cps.len();
+        let position = |k: usize| -> Option<usize> {
+            let pos = if s >= 0 {
+                s as usize + k
             } else {
                 let first = (s + w) as usize;
-                let tail = (w - (s + w)) as usize;
+                let tail = (-s) as usize;
                 if k < tail { first + k } else { k - tail }
-            }
+            };
+            (pos < len).then_some(pos)
         };
         // Local knots around the span.
         let mut lk: Vec<f64> = Vec::with_capacity(2 * p + 1);
-        let (k0, kl) = (old[0], old[l]);
-        if s < 0 {
-            for idx in (l as isize + s)..(l as isize) {
-                lk.push(old[idx as usize] + k0 - kl);
+        if periodic {
+            let (k0, kl) = (old[0], old[l]);
+            if s < 0 {
+                for idx in (l as isize + s)..(l as isize) {
+                    lk.push(old[idx.max(0) as usize] + k0 - kl);
+                }
             }
+            let from = s.max(0) as usize;
+            let to = ((s + 2 * p as isize).min(l as isize)).max(0) as usize;
+            if from <= to {
+                lk.extend_from_slice(&old[from..=to]);
+            }
+            if s + 2 * p as isize > l as isize {
+                for j in 1..=((s + 2 * p as isize - l as isize) as usize) {
+                    lk.push(old[j.min(l)] - k0 + kl);
+                }
+            }
+        } else {
+            let from = s as usize;
+            lk.extend_from_slice(&old[from..=(from + 2 * p).min(l)]);
         }
-        let from = s.max(0) as usize;
-        let to = ((s + 2 * p as isize).min(l as isize)) as usize;
-        lk.extend_from_slice(&old[from..=to]);
-        if s + 2 * p as isize > l as isize {
-            for j in 1..=((s + 2 * p as isize - l as isize) as usize) {
-                lk.push(old[j] - k0 + kl);
-            }
+        let last_lk = *lk.last().unwrap_or(&t);
+        while lk.len() < 2 * p + 1 {
+            lk.push(last_lk);
         }
         // De Boor triangle.
         let mut tri = vec![vec![[0.0f64; 4]; n]; r + 1];
         for (c, cell) in tri[0].iter_mut().enumerate() {
-            *cell = self.cps[position(c)];
+            *cell = position(c).map_or(fill, |q| self.cps[q]);
         }
         for j in 1..=r {
             for c in j..n {
@@ -656,8 +662,7 @@ impl Spline {
             seq.push(tri[j][n - 1]);
         }
         for (k, h) in seq.iter().enumerate() {
-            let pos = position(k);
-            if pos < self.cps.len() {
+            if let Some(pos) = position(k) {
                 self.cps[pos] = *h;
             }
         }
@@ -665,32 +670,51 @@ impl Spline {
             self.knots.insert(i + 1, t);
         }
         let mut inserted = r;
-        if total > r {
-            // The last copy: repeat the control point at the knot.
-            let at = position(r);
-            if at < self.cps.len() {
-                let h = self.cps[at];
-                self.cps.insert(at + 1, h);
-                self.knots.insert(i + 1, t);
-                inserted += 1;
-            }
+        if total > r && i < self.cps.len() {
+            // The last copy: repeat the control point at the span.
+            let h = self.cps[i];
+            self.cps.insert(i + 1, h);
+            self.knots.insert(i + 1, t);
+            inserted += 1;
         }
-        let first = self.cps[0];
-        if let Some(lst) = self.cps.last_mut() {
-            *lst = first;
+        if periodic {
+            let first = self.cps[0];
+            if let Some(lst) = self.cps.last_mut() {
+                *lst = first;
+            }
         }
         inserted
     }
 
+    /// Cuts the spline at a parameter where [`insert`](Self::insert) just inserted knots:
+    /// with `j` the span of `t + KNOT_TOLERANCE`, keeping the part after it drops knots and
+    /// control points `0 ..= j − degree − 1`; keeping the part before it keeps knots
+    /// `0 ..= j` and control points `0 ..= j − degree − 1`.
+    pub fn cut(&mut self, t: f64, keep_after: bool, periodic: bool) {
+        let p = self.degree as isize;
+        let (lo, hi) = self.search_bounds(periodic);
+        let j = self.search_span(t + KNOT_TOLERANCE, lo, hi) as isize;
+        let c = j - (p + 1);
+        if keep_after {
+            if c >= 0 {
+                let c = c as usize;
+                self.knots.drain(..=c.min(self.knots.len() - 1));
+                self.cps.drain(..=c.min(self.cps.len().saturating_sub(1)).min(self.cps.len()));
+            }
+        } else {
+            self.knots.truncate((j + 1).max(0) as usize);
+            self.cps.truncate((j - p).max(0) as usize);
+        }
+    }
+
     /// The clamped non-periodic form of a periodic spline in its compact layout: the first
-    /// knot is inserted up to multiplicity `degree + 1` (see
-    /// [`periodic_insert`](Self::periodic_insert)), `degree` copies of the last knot are
+    /// knot is inserted up to multiplicity `degree + 1` (see [`insert`](Self::insert)), `degree` copies of the last knot are
     /// appended and the last control point is dropped.
     pub fn opened_periodic(&self, rational: bool) -> Spline {
         let mut s = self.clone();
         let p = s.degree;
         let t0 = s.knots[0];
-        s.periodic_insert(t0, p + 1, rational);
+        s.insert(t0, p + 1, true, rational);
         let last = *s.knots.last().expect("knots");
         s.knots.extend(std::iter::repeat_n(last, p));
         s.cps.pop();
