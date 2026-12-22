@@ -10,8 +10,8 @@ use crate::vector::Vector3;
 ///
 /// Produced by [`SurfaceEvaluator::evaluate`] for a requested `order` (0 to 3). Fields above
 /// the requested order are not meaningful (implementations should leave them zero). All four
-/// third partials are carried (Fusion exposes only `uuu` and `vvv`, but composing a curve on
-/// the surface needs the mixed ones too).
+/// third partials are carried (the evaluator interface reports only `uuu` and `vvv`, but
+/// composing a curve on the surface needs the mixed ones too).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SurfaceDerivatives {
     /// Position `S(u, v)`.
@@ -67,7 +67,7 @@ impl Periodicity {
     /// is always 2.
     #[inline]
     #[must_use]
-    pub fn to_fusion_array(p: Option<Periodicity>) -> ([f64; 2], usize) {
+    pub fn to_array(p: Option<Periodicity>) -> ([f64; 2], usize) {
         match p {
             Some(p) => ([p.period, p.start], 2),
             None => ([0.0, 0.0], NOT_PERIODIC_ARRAY_LEN),
@@ -117,7 +117,7 @@ impl From<Vec<f64>> for Singularities {
     }
 }
 
-/// Parameter-space anomalies of a surface, as Fusion reports them.
+/// Parameter-space anomalies of a surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamAnomaly {
     /// Periodicity in U, if periodic.
@@ -296,12 +296,12 @@ pub fn surface_normal(d: &SurfaceDerivatives, u_past_mid: bool, v_past_mid: bool
     unit_or_zero(m)
 }
 
-/// Fusion's parametric-range box from the U and V ranges: X holds U, Y holds V. Per
+/// The parametric-range box from the U and V ranges: X holds U, Y holds V. Per
 /// direction: both ends finite are reported as is; only an upper end gives
 /// `[−f64::MAX, upper]`; only a lower end gives `[lower, f64::MAX]`; no finite end gives
 /// `[0, 0]`.
 #[must_use]
-pub fn fusion_parametric_range(u: Interval, v: Interval) -> BoundingBox2 {
+pub fn parametric_range_box(u: Interval, v: Interval) -> BoundingBox2 {
     fn map(i: Interval) -> (f64, f64) {
         match (i.start.is_finite(), i.end.is_finite()) {
             (true, true) => (i.start, i.end),
@@ -327,8 +327,7 @@ fn range_mid(r: Interval) -> f64 {
 
 /// Evaluates a parametric surface `S(u, v)`.
 ///
-/// Mirrors Fusion's surface evaluator. Parameters are passed as [`Point2`] with `x = u` and
-/// `y = v`, as in Fusion.
+/// Parameters are passed as [`Point2`] with `x = u` and `y = v`.
 ///
 /// # Implementing
 ///
@@ -352,9 +351,8 @@ fn range_mid(r: Interval) -> f64 {
 /// - Curvature follows [`principal_curvatures`].
 /// - A geometry evaluator reports no iso curve ([`iso_curve_spans`](Self::iso_curve_spans)
 ///   gives no pieces); face evaluators override it.
-/// - [`area`](Self::area) fails with [`EvalError::NotSupported`]: Fusion provides area only
-///   for face (topology) evaluators; in this trait, face evaluators override the provided
-///   version.
+/// - [`area`](Self::area) fails with [`EvalError::NotSupported`]: area exists only for face
+///   (topology) evaluators, which override the provided version.
 /// - Batch methods follow [`run_batch`]: an empty input fails, output slices must match the
 ///   input's length, and every element is validated before anything is written.
 pub trait SurfaceEvaluator {
@@ -376,7 +374,7 @@ pub trait SurfaceEvaluator {
 
     /// Parameters of `point`. For a point on the surface (within model tolerance) this is its
     /// parameter pair; for a point off the surface, generally the parameters of the closest
-    /// surface point (not guaranteed far from the surface, as in Fusion).
+    /// surface point (not guaranteed far from the surface).
     ///
     /// # Errors
     /// Implementation-specific failures.
@@ -420,7 +418,7 @@ pub trait SurfaceEvaluator {
         Singularities::NONE
     }
 
-    /// Fusion's parameter-anomaly data. A periodic direction reports its period and the lower
+    /// The parameter-anomaly data. A periodic direction reports its period and the lower
     /// end of its range (0 when that end is unbounded).
     fn param_anomaly(&self) -> ParamAnomaly {
         let (u, v) = (self.u_range(), self.v_range());
@@ -441,16 +439,15 @@ pub trait SurfaceEvaluator {
         }
     }
 
-    /// Fusion's parametric-range box (see [`fusion_parametric_range`]).
+    /// The parametric-range box (see [`parametric_range_box`]).
     #[inline]
     fn parametric_range(&self) -> BoundingBox2 {
-        fusion_parametric_range(self.u_range(), self.v_range())
+        parametric_range_box(self.u_range(), self.v_range())
     }
 
     /// cw-math's default face-membership rule for a geometry evaluator: `uv` lies inside the U
     /// and V ranges (inclusive). In this trait, face evaluators override the provided version
-    /// with a trimmed-face test; Fusion's face evaluators report trimmed-face membership
-    /// results.
+    /// with a trimmed-face test.
     #[inline]
     fn is_parameter_on_face(&self, uv: Point2) -> bool {
         self.u_range().contains(uv.x) && self.v_range().contains(uv.y)
@@ -498,7 +495,7 @@ pub trait SurfaceEvaluator {
         Ok(())
     }
 
-    /// Surface area. Geometry evaluators do not support it (as in Fusion); face evaluators
+    /// Surface area. Geometry evaluators do not support it; face evaluators
     /// override it.
     ///
     /// # Errors
@@ -560,8 +557,8 @@ pub trait SurfaceEvaluator {
         Ok((d.duu, d.duv, d.dvv))
     }
 
-    /// Pure third partials `(duuu, dvvv)` at `uv` (the mixed ones are not part of Fusion's
-    /// interface; use [`evaluate`](Self::evaluate) for them).
+    /// Pure third partials `(duuu, dvvv)` at `uv` (the mixed ones are not part of the
+    /// evaluator interface; use [`evaluate`](Self::evaluate) for them).
     ///
     /// # Errors
     /// As [`point_at`](Self::point_at).
