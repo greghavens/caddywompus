@@ -585,7 +585,7 @@ fn plane_at(origin: Point3, normal: Vector3) -> Result<Plane, FeatureError> {
 /// path has landed the head dimensions — the head frustum (`buildToolBody`
 /// unions them; CF-39).
 ///
-/// The settled shape (U-HO9, RE-VERIFIED):
+/// The settled shape (U-HO9, re-verified):
 ///
 /// - the **cylinder** has radius `r` and the `HoleDepth` parameter's value as its
 ///   height. For a tapped hole (`HoleTapType::Tapped` / `TaperTapped`) the radius is
