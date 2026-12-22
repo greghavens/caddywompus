@@ -29,6 +29,10 @@
 //!   variable radius): the three fillet kinds, the edge-set inputs and feature-side
 //!   sets (§24.6 parameter order, the settled add-time checks), the full-round and
 //!   rule fillet states and the [`fillet::FilletFeatures`] collection;
+//! - [`loft`]: the loft family model (A-L §14): the settled enums, the section/rail
+//!   entities and paths, the end conditions (§14.4, U-LO1/U-LO4), the input and
+//!   feature-side views (§14.3/§14.5/§14.6, U-LO6 reorder safety) and the
+//!   [`loft::LoftFeatures`] collection (§14.1, §24.6 role parameters);
 //! - [`hole_tables`]: the shipped thread tables (§14.4): the 24 families, their sizes,
 //!   designations and entries, in the reader's map order.
 //!
@@ -50,6 +54,7 @@ pub mod fillet;
 pub mod hole;
 pub mod hole_add;
 pub mod hole_tables;
+pub mod loft;
 pub mod parameter;
 pub mod primitives;
 pub mod rollback;
@@ -92,6 +97,13 @@ pub use hole::{
 pub use hole_tables::{
     THREAD_DESIGNS, THREAD_ENTRIES, THREAD_FAMILIES, THREAD_FAMILY_SIZES, THREAD_SIZES,
     ThreadDesignationData, ThreadEntryData, ThreadFamilyData, family_index_by_name,
+};
+pub use loft::{
+    ConstructionPointId, LoftCenterLineOrRail, LoftCenterLineOrRailInput, LoftCenterLineOrRails,
+    LoftCenterLineOrRailsInput, LoftEdgeAlignments, LoftEndCondition, LoftFeature,
+    LoftFeatureInput, LoftFeatures, LoftRailEdgeConditions, LoftRailEntity, LoftRailState,
+    LoftSection, LoftSectionEntity, LoftSectionInput, LoftSectionState, LoftSections,
+    LoftSectionsInput, LoftState, Path, PathEntity, SketchCurveId, SketchPointId, add_loft,
 };
 pub use parameter::{ModelParameter, ParamId, ParameterRegistry, role_units};
 pub use primitives::{

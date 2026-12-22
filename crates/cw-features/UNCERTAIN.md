@@ -572,3 +572,34 @@ model stores the input flag).
 **Needs:** differential confirmation of the single-set retired reads, of the
 gated-getter behaviour, and of the legacy chain-flag readback after `add`.
 **Pin:** `retired_single_set_reads`.
+
+### CF-56 — loft profile-collection contiguity
+§14.3 accepts an `ObjectCollection` whose Profiles touch each other (a
+**contiguous** profile collection) as a loft section. Contiguity is a
+geometric property the map does not settle a check for at this layer, so
+`LoftSectionEntity::ProfileCollection` is accepted unconditionally: the model
+stores the collection and runs no geometric adjacency test. A non-contiguous
+collection failing code 3 (or being truncated) at add is unsettled.
+**Needs:** differential confirmation of `LoftSectionsInput.add` with a
+non-touching Profile collection.
+**Pin:** `loft_profile_collection_contiguity`.
+
+### CF-57 — loft role parameter expressions at add
+§24.6 settles the loft's four role parameters (`Start Weight`, `Start
+TakeOff Angle`, `End Weight`, `End TakeOff Angle`, `DcLoftFeature::make`) but
+the map settles no initial expressions for them: `add_feature_with_roles`
+allocates the `"0"` placeholders and the loft creation path leaves them
+untouched (the end conditions, not the roles, carry the settled values). The
+placeholder values at add are unsettled.
+**Needs:** differential confirmation of the four loft parameters' expressions
+right after `add`.
+**Pin:** `loft_role_parameter_expressions`.
+
+### CF-58 — loft end-condition getter gating
+§14.3 marks the `endCondition` getter **[RB]**, but the crate models gates on
+setters only (CF-55): the getter reads the stored state ungated, applying only
+the settled first/last-of-open-loft null rule. Whether the getter itself runs
+the roll-back gate is unsettled.
+**Needs:** differential confirmation of `LoftSection.endCondition` on a rolled-back
+loft feature.
+**Pin:** `loft_end_condition_getter_gating`.

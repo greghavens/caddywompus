@@ -37,6 +37,7 @@ use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
 use crate::fillet::FilletState;
 use crate::hole::HoleState;
+use crate::loft::LoftState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
 use crate::thread::ThreadState;
@@ -158,6 +159,9 @@ pub struct Component {
     /// thread (no timeline node) and standalone thread features. `None` for features that
     /// are not threads or that have been deleted.
     thread_states: Vec<Option<ThreadState>>,
+    /// The stored loft state (A-L §14.6), indexed by [`FeatureId`]; `None` for features
+    /// that are not lofts or that have been deleted.
+    loft_states: Vec<Option<LoftState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -190,6 +194,7 @@ impl Component {
             hole_states: Vec::new(),
             fillet_states: Vec::new(),
             chamfer_states: Vec::new(),
+            loft_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -642,6 +647,43 @@ impl Component {
         self.chamfer_states[idx] = Some(state);
     }
 
+    /// The stored loft state of a live loft feature (A-L §14.6), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn loft_state(&self, id: FeatureId) -> Option<&LoftState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.loft_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored loft state of a live loft feature. Foreign handles
+    /// resolve to nothing here (finding 2).
+    pub fn loft_state_mut(&mut self, id: FeatureId) -> Option<&mut LoftState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.loft_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the loft state of a loft feature (the loft `add` path allocates the
+    /// state; the table is parallel to the feature arena, `None` for non-lofts).
+    /// A foreign handle stores nothing here (finding 2).
+    pub fn set_loft_state(&mut self, id: FeatureId, state: LoftState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.loft_states.len() <= idx {
+            self.loft_states.resize(idx + 1, None);
+        }
+        self.loft_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -896,6 +938,10 @@ impl Component {
             *slot = None;
         }
         if let Some(slot) = self.thread_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The loft table loses the feature with it too (A-L §14.6).
+        if let Some(slot) = self.loft_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

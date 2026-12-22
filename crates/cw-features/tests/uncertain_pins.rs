@@ -1550,3 +1550,118 @@ fn retired_single_set_reads() {
         .unwrap()
     );
 }
+
+/// CF-56: a Profile collection is accepted unconditionally — the model stores
+/// the collection and runs no geometric adjacency test at add.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn loft_profile_collection_contiguity() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+
+    let mut comp = Component::new();
+    // Two profiles that the oracle would know do NOT touch: the model still
+    // accepts the collection (no geometric check at this layer).
+    let first = comp.add_profile(circle_geometry());
+    let second = comp.add_profile(circle_geometry());
+    let third = comp.add_profile(circle_geometry());
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::ProfileCollection(vec![first, second]))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(third))
+        .unwrap();
+    let _id = LoftFeatures::add(&mut comp, &input).unwrap();
+    let feature = LoftFeatures::new(&comp).item(0).unwrap();
+    assert!(feature.state().is_some());
+    assert_eq!(feature.loft_sections().unwrap().count(), 2);
+    assert_eq!(
+        feature
+            .loft_sections()
+            .unwrap()
+            .item(0)
+            .unwrap()
+            .entity()
+            .map(|e| e.kind()),
+        Some("ProfileCollection")
+    );
+}
+
+/// CF-57: the four §24.6 loft role parameters keep the "0" placeholder
+/// expressions after `add` (the map settles the roles, not the values).
+#[test]
+#[ignore = "needs differential confirmation"]
+fn loft_role_parameter_expressions() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+
+    let mut comp = Component::new();
+    let first = comp.add_profile(circle_geometry());
+    let second = comp.add_profile(circle_geometry());
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(first))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(second))
+        .unwrap();
+    let _id = LoftFeatures::add(&mut comp, &input).unwrap();
+    let state = LoftFeatures::new(&comp).item(0).unwrap().state().unwrap();
+    let roles: Vec<String> = state
+        .param_ids()
+        .iter()
+        .map(|pid| comp.param(*pid).unwrap().role().to_owned())
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            "Start Weight",
+            "Start TakeOff Angle",
+            "End Weight",
+            "End TakeOff Angle"
+        ]
+    );
+    for pid in state.param_ids() {
+        assert_eq!(comp.param(*pid).unwrap().expression(), "0");
+    }
+}
+
+/// CF-58: the `endCondition` getter is ungated (the crate models gates on
+/// setters only) — it reads the stored state, applying only the settled
+/// first/last-of-open-loft null rule.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn loft_end_condition_getter_gating() {
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity, LoftSections};
+
+    let mut comp = Component::new();
+    let first = comp.add_profile(circle_geometry());
+    let second = comp.add_profile(circle_geometry());
+    let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(first))
+        .unwrap();
+    input
+        .loft_sections_mut()
+        .add(LoftSectionEntity::Profile(second))
+        .unwrap();
+    let id = LoftFeatures::add(&mut comp, &input).unwrap();
+    // The design is NOT rolled back to the loft: the setter gate fails code 3,
+    // but the read path still returns the stored state (ungated).
+    assert!(LoftSections::set_free_end_condition(&mut comp, id, 0).is_err());
+    let feature = LoftFeatures::new(&comp).item(0).unwrap();
+    assert!(feature.loft_sections().is_some());
+    assert!(
+        feature
+            .loft_sections()
+            .unwrap()
+            .item(0)
+            .unwrap()
+            .end_condition()
+            .is_some()
+    );
+}
