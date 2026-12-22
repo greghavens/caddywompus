@@ -10,7 +10,6 @@ use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2,
 };
 
-use crate::app::NATIVE_WORKSPACES;
 use crate::documents::DocId;
 use crate::icons::{self, Icon};
 use crate::labels::{label, menu_label};
@@ -20,6 +19,26 @@ use crate::theme::{self, Palette, Theme, font, size};
 use crate::timeline::{self, Action};
 use crate::toolbars::{ToolbarControl, ToolbarControls};
 use crate::viewport::{self, Modifiers};
+
+/// The workspace switcher's entries for a design, in the reference order.
+pub const SWITCHER_ORDER: [&str; 7] = [
+    "FusionSolidEnvironment",
+    "GenerativeEnvironment",
+    "FusionRenderEnvironment",
+    "Publisher3DEnvironment",
+    "SimulationEnvironment",
+    "CAMEnvironment",
+    DRAWING_WORKSPACE,
+];
+
+/// The Drawing workspace: in the switcher it opens a sub-menu of drawing sources.
+pub const DRAWING_WORKSPACE: &str = "FusionDocumentationEnvironment";
+
+/// The Drawing entry's sub-menu commands.
+pub const DRAWING_FROM: &[&str] = &[
+    "NewFusionDrawingDocumentCommand",
+    "PublisherNewDrawingDocumentCommand",
+];
 
 /// The bold font family.
 pub const BOLD: &str = "bold";
@@ -487,6 +506,14 @@ impl Shell {
                     self.run_command(&id, &arg, &mut DesktopPrompter);
                 }
                 Act::Workspace(ws) => {
+                    if ws == "GenerativeEnvironment" {
+                        self.status = format!("{} needs the vendor's cloud service", label(&ws));
+                        continue;
+                    }
+                    if self.app.layout.workspace(&ws).is_none() {
+                        self.status = format!("The {} workspace is not available yet", label(&ws));
+                        continue;
+                    }
                     let r = self.app.activate_workspace(&ws);
                     self.report_result("Workspace", r);
                 }
@@ -919,7 +946,7 @@ impl Shell {
     /// the list).
     #[must_use]
     pub fn workspace_entries() -> Vec<&'static str> {
-        NATIVE_WORKSPACES.iter().map(|w| w.0).collect()
+        SWITCHER_ORDER.to_vec()
     }
 
     /// The command toolbar: workspace switcher, toolbar tabs and the selected tab's panels.
@@ -976,12 +1003,17 @@ impl Shell {
         );
         egui::Popup::menu(&resp).show(|ui| {
             for ws in Self::workspace_entries() {
-                let name = self
-                    .app
-                    .layout
-                    .workspace(ws)
-                    .map_or_else(|| label(ws), |w| label_or(&w.id, &w.name));
-                if ui.selectable_label(ws == active_ws, name).clicked() {
+                if ws == DRAWING_WORKSPACE {
+                    ui.menu_button(label(ws), |ui| {
+                        for cmd in DRAWING_FROM {
+                            if ui.button(menu_label(cmd)).clicked() {
+                                acts.push(Act::Run((*cmd).to_owned(), String::new()));
+                            }
+                        }
+                    });
+                    continue;
+                }
+                if ui.selectable_label(ws == active_ws, label(ws)).clicked() {
                     acts.push(Act::Workspace(ws.to_owned()));
                 }
             }
@@ -1498,6 +1530,22 @@ mod tests {
             assert!(!c.is_item_shown(id), "{id}");
         }
         assert!(c.is_item_shown("PreferencesCommand"));
+    }
+
+    #[test]
+    fn switcher_lists_workspaces_in_reference_order() {
+        let e = Shell::workspace_entries();
+        assert_eq!(e.first(), Some(&"FusionSolidEnvironment"));
+        assert_eq!(e.last(), Some(&DRAWING_WORKSPACE));
+        assert_eq!(label("Publisher3DEnvironment"), "Animation");
+        assert_eq!(label(DRAWING_FROM[1]), "From Animation");
+        let mut s = Shell::new(crate::app::Application::start(None));
+        s.apply(vec![Act::Workspace("SimulationEnvironment".to_owned())]);
+        assert!(s.status.contains("Simulation"));
+        assert_eq!(
+            s.app.layout.active_workspace(),
+            Some("FusionSolidEnvironment")
+        );
     }
 
     #[test]
