@@ -1145,7 +1145,7 @@ impl ExactSizeIterator for ElementAnglesIter<'_> {
     }
 }
 
-/// `essentiallyZero` (§9.2): magnitude strictly below 1e-8 (exactly 1e-8 is not
+/// Essentially zero (§9.2): magnitude strictly below 1e-8 (exactly 1e-8 is not
 /// zero).
 #[must_use]
 pub const fn essentially_zero(value: f64) -> bool {
