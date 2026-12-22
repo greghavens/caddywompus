@@ -577,16 +577,10 @@ impl UvLoop {
             if fixed < lo || fixed > hi || a_fixed == b_fixed {
                 continue;
             }
+            // A crossing at a segment end lies at that end, once for each
+            // segment meeting there: two segments crossing the line in
+            // opposite directions there touch it.
             let t = (fixed - a_fixed) / (b_fixed - a_fixed);
-            // A crossing at a segment end is nudged by 1% of the segment:
-            // back along it at its end, forward at its start.
-            let t = if t <= 0.0 {
-                0.01
-            } else if t >= 1.0 {
-                0.99
-            } else {
-                t
-            };
             let at = a_free + t * (b_free - a_free);
             let d = (at - q_free).abs();
             let across = (b_fixed - a_fixed).signum();
