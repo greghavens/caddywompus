@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert_eq!(
             err.message(),
-            "Text box corner or diagonal point is invalid"
+            "the text box corner or diagonal point is not usable"
         );
     }
 
