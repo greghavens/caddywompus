@@ -1045,6 +1045,9 @@ mod tests {
     use super::*;
     use crate::enums::ViewTypes;
     use crate::model::{ModelBend, ModelBody, ModelFlatPattern, StaticModel};
+    use crate::preferences::IsometricCornerTypes;
+    use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
     use std::sync::Arc;
 
     fn store(model: StaticModel) -> impl Fn(&DataFile) -> Option<ModelRef> {
@@ -1062,6 +1065,146 @@ mod tests {
             "Plate",
             crate::test_support::block(6.0, 4.0, 1.0),
         ))
+    }
+
+    /// An axis box `l` x `w` x `h` (cm) from the corner `(x, y, z)`.
+    fn bx(x: f64, y: f64, z: f64, l: f64, w: f64, h: f64) -> BRepBody {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(x + l / 2.0, y + w / 2.0, z + h / 2.0),
+            Vector3::X,
+            Vector3::Y,
+            l,
+            w,
+            h,
+        )
+        .unwrap();
+        TemporaryBRepManager::get().create_box(&obb).unwrap()
+    }
+
+    fn model_of(name: &str, bodies: Vec<BRepBody>) -> StaticModel {
+        bodies
+            .into_iter()
+            .enumerate()
+            .fold(StaticModel::new(name), |m, (i, b)| {
+                m.with_body(ModelBody::new(format!("b{i}"), name, b))
+            })
+    }
+
+    fn comp(name: &str, occurrence: &str, level: u32) -> ModelComponent {
+        ModelComponent {
+            name: name.into(),
+            occurrence: occurrence.into(),
+            quantity: 1,
+            level,
+            visible: true,
+            ..ModelComponent::default()
+        }
+    }
+
+    fn create(model: StaticModel, set: impl FnOnce(&mut CreateDrawingInput)) -> Drawing {
+        let m = DrawingManager::get();
+        let mut input = m.create_drawing_input(Some(&design()), 0).unwrap();
+        set(&mut input);
+        m.create_drawing(Some(&input), &store(model))
+            .unwrap()
+            .drawing
+    }
+
+    fn names(d: &Drawing) -> Vec<String> {
+        d.sheets.iter().map(|s| s.name.clone()).collect()
+    }
+
+    fn sheet_named(d: &Drawing, name: &str) -> SheetId {
+        d.sheets.iter().find(|s| s.name == name).unwrap().id
+    }
+
+    fn root(d: &Drawing, s: SheetId) -> &crate::view::View {
+        d.sheet(s)
+            .unwrap()
+            .content
+            .views
+            .iter()
+            .find(|v| v.parent().is_none())
+            .unwrap()
+    }
+
+    /// The other views' offsets from the base view in base-view widths and heights.
+    fn zones(d: &Drawing, s: SheetId) -> Vec<(i64, i64)> {
+        let base = root(d, s);
+        let (lo, hi) = base.extent_mm().unwrap();
+        let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+        let c = base.center_mm();
+        let mut z: Vec<(i64, i64)> = d
+            .sheet(s)
+            .unwrap()
+            .content
+            .views
+            .iter()
+            .filter(|v| v.id() != base.id())
+            .map(|v| {
+                let p = v.center_mm();
+                let (zx, zy) = ((p.x - c.x) / w, (p.y - c.y) / h);
+                assert!((zx - zx.round()).abs() < 1e-6 && (zy - zy.round()).abs() < 1e-6);
+                (zx.round() as i64, zy.round() as i64)
+            })
+            .collect();
+        z.sort_unstable();
+        z
+    }
+
+    /// Every view of every sheet lies in the sheet's free area, clear of the title block and
+    /// the tables.
+    fn assert_views_clear(d: &Drawing) {
+        for s in d.sheet_ids() {
+            let (area, occupied) = d.sheet_free_space(s).unwrap();
+            for v in &d.sheet(s).unwrap().content.views {
+                let (lo, hi) = v.extent_mm().unwrap();
+                assert!(
+                    lo.x >= area.0.x && lo.y >= area.0.y && hi.x <= area.1.x && hi.y <= area.1.y,
+                    "{} {lo:?} {hi:?}",
+                    d.sheet(s).unwrap().name
+                );
+                for (olo, ohi) in &occupied {
+                    let apart = hi.x <= olo.x || ohi.x <= lo.x || hi.y <= olo.y || ohi.y <= lo.y;
+                    assert!(apart, "{} {lo:?} {hi:?}", d.sheet(s).unwrap().name);
+                }
+            }
+        }
+    }
+
+    /// A plate with six thin ribs on its front face and seven on its back face, at places
+    /// no mirror image of the other face's ribs takes.
+    fn two_faced() -> Vec<BRepBody> {
+        let mut v = vec![bx(0.0, 0.0, 0.0, 8.0, 16.0, 1.0)];
+        for k in 0..6 {
+            v.push(bx(0.3 + 0.4 * f64::from(k), 0.3, 1.0, 0.15, 15.4, 0.5));
+        }
+        for k in 6..13 {
+            v.push(bx(0.3 + 0.4 * f64::from(k), 0.3, -0.5, 0.15, 15.4, 0.5));
+        }
+        v
+    }
+
+    /// An L-bracket of two boxes: a 6 x 1 cm foot and a 1 x 4 cm upright, 4 cm deep.
+    fn l_bracket() -> Vec<BRepBody> {
+        vec![
+            bx(0.0, 0.0, 0.0, 6.0, 1.0, 4.0),
+            bx(0.0, 1.0, 0.0, 1.0, 4.0, 4.0),
+        ]
+    }
+
+    fn flat(length: f64, bends: usize) -> ModelFlatPattern {
+        ModelFlatPattern {
+            body: ModelBody::new("f", "c", crate::test_support::block(length, 4.0, 0.1)),
+            bends: (0..bends)
+                .map(|i| ModelBend {
+                    id: format!("B{}", i + 1),
+                    up: true,
+                    angle: 1.0,
+                    radius: 0.1,
+                })
+                .collect(),
+        }
     }
 
     #[test]
@@ -1106,11 +1249,13 @@ mod tests {
         let out = m.create_drawing(Some(&input), &store(part())).unwrap();
         assert!(out.returns_file);
         let d = out.drawing;
-        assert_eq!(d.sheet_count(), 1);
+        // One sheet, named after the design, with the front view and the right and top
+        // views two view sizes away (the other projections repeat these), dimensioned.
+        assert_eq!(names(&d), ["Plate"]);
         let s = d.sheet_ids()[0];
-        // Front, top and right views, dimensioned.
-        assert_eq!(d.view_count(s).unwrap(), 3);
+        assert_eq!(zones(&d, s), [(0, 2), (2, 0)]);
         assert!(d.dimension_count(s).unwrap() >= 2);
+        assert_views_clear(&d);
         // Manual creation without a template is refused.
         let manual = m.create_drawing_input(Some(&design()), 1).unwrap();
         assert!(m.create_drawing(Some(&manual), &store(part())).is_err());
@@ -1141,14 +1286,284 @@ mod tests {
     }
 
     #[test]
-    fn automatic_assembly_and_sheet_metal_drawings() {
-        let comp = |name: &str, level: u32| ModelComponent {
-            name: name.into(),
-            quantity: 1,
-            level,
-            visible: true,
-            ..ModelComponent::default()
+    fn the_measurement_system_picks_the_kept_projections() {
+        // A block repeats itself on every pair: metric drawings keep the right and top views,
+        // imperial drawings the left and bottom views.
+        let d = create(part(), |_| {});
+        assert_eq!(zones(&d, d.sheet_ids()[0]), [(0, 2), (2, 0)]);
+        let d = create(part(), |i| i.set_units(0).unwrap());
+        assert_eq!(zones(&d, d.sheet_ids()[0]), [(-2, 0), (0, -2)]);
+    }
+
+    #[test]
+    fn the_projection_that_adds_the_least_goes() {
+        // An L-bracket: its foot hides the upright's base line from below, so the view above
+        // the front view (the bottom of the part, first angle) adds nothing to the view below
+        // it and goes, although the metric preference names the upper view. Left and right,
+        // front and back repeat each other as for a block.
+        let d = create(model_of("Bracket", l_bracket()), |_| {});
+        assert_eq!(names(&d), ["Bracket"]);
+        assert_eq!(zones(&d, d.sheet_ids()[0]), [(0, -2), (2, 0)]);
+        let block = create(model_of("Block", vec![bx(0.0, 0.0, 0.0, 6.0, 5.0, 4.0)]), |_| {});
+        assert_eq!(zones(&block, block.sheet_ids()[0]), [(0, 2), (2, 0)]);
+    }
+
+    #[test]
+    fn a_back_that_differs_from_the_front_stays() {
+        // Metric: the back view stays, four widths right, projected from the right view.
+        let d = create(model_of("Ribs", two_faced()), |_| {});
+        let s = d.sheet_ids()[0];
+        assert_eq!(zones(&d, s), [(0, 2), (2, 0), (4, 0)]);
+        let views = &d.sheet(s).unwrap().content.views;
+        let at = |zx: f64| {
+            let base = root(&d, s);
+            let (lo, hi) = base.extent_mm().unwrap();
+            let x = base.center_mm().x + zx * (hi.x - lo.x);
+            views
+                .iter()
+                .find(|v| (v.center_mm().x - x).abs() < 1e-6 && v.id() != base.id())
+                .unwrap()
         };
+        assert_eq!(at(4.0).parent(), Some(at(2.0).id()));
+        // Imperial: the right view goes, so the back view is projected from the left view,
+        // four widths left.
+        let d = create(model_of("Ribs", two_faced()), |i| i.set_units(0).unwrap());
+        let s = d.sheet_ids()[0];
+        assert_eq!(zones(&d, s), [(-4, 0), (-2, 0), (0, -2)]);
+        let views = &d.sheet(s).unwrap().content.views;
+        let base = root(&d, s);
+        let (lo, hi) = base.extent_mm().unwrap();
+        let w = hi.x - lo.x;
+        let find = |k: f64| {
+            views
+                .iter()
+                .find(|v| (v.center_mm().x - (base.center_mm().x + k * w)).abs() < 1e-6)
+                .unwrap()
+        };
+        assert_eq!(find(-4.0).parent(), Some(find(-2.0).id()));
+    }
+
+    fn browser_model() -> StaticModel {
+        // Root: SubA (with P1), SubB (with P1 again), then P2.
+        StaticModel::new("Root")
+            .with_body(ModelBody::new("p1", "P1", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_body(ModelBody::new("p2", "P2", bx(8.0, 0.0, 0.0, 3.0, 3.0, 3.0)))
+            .with_component(comp("SubA", "SubA:1", 1))
+            .with_component(comp("P1", "P1:1", 2))
+            .with_component(comp("SubB", "SubB:1", 1))
+            .with_component(comp("P1", "P1:2", 2))
+            .with_component(comp("P2", "P2:1", 1))
+    }
+
+    #[test]
+    fn sheets_follow_the_browser_order() {
+        let d = create(browser_model(), |i| i.set_sheet_creation_type(1).unwrap());
+        assert_eq!(
+            names(&d),
+            ["Root", "Root_2", "SubA", "SubA_2", "P1", "SubB", "SubB_2", "P2"]
+        );
+        // Assembly sheets: isometric (no dimensions, parts list on the main assembly), then
+        // orthogonal (dimensioned).
+        let iso = sheet_named(&d, "Root");
+        assert_eq!(
+            root(&d, iso).orientation,
+            ViewOrientationTypes::IsoTopRight
+        );
+        assert_eq!(d.view_count(iso).unwrap(), 1);
+        assert_eq!(d.dimension_count(iso).unwrap(), 0);
+        assert_eq!(
+            d.table_count(iso, crate::table::TableType::PartsList)
+                .unwrap(),
+            1
+        );
+        let ortho = sheet_named(&d, "Root_2");
+        assert_eq!(root(&d, ortho).orientation, ViewOrientationTypes::Front);
+        assert!(d.dimension_count(ortho).unwrap() > 0);
+        assert_eq!(d.dimension_count(sheet_named(&d, "SubA")).unwrap(), 0);
+        // A sub-assembly's views show it and its children; a part's sheet shows the part.
+        assert_eq!(
+            root(&d, sheet_named(&d, "SubA_2")).components.as_deref(),
+            Some(&["SubA".to_string(), "P1".to_string()][..])
+        );
+        assert_eq!(
+            root(&d, sheet_named(&d, "P2")).components.as_deref(),
+            Some(&["P2".to_string()][..])
+        );
+        assert_eq!(
+            d.view_model_type(root(&d, sheet_named(&d, "SubB")).id())
+                .unwrap(),
+            AutoDimensionModelType::SubAssembly
+        );
+        // Nesting kept every view clear of the title block and the parts list.
+        assert_views_clear(&d);
+        // First level only: P1 (second level) gets no sheet.
+        let d = create(browser_model(), |_| {});
+        assert_eq!(
+            names(&d),
+            ["Root", "Root_2", "SubA", "SubA_2", "SubB", "SubB_2", "P2"]
+        );
+    }
+
+    #[test]
+    fn omitted_components_still_have_their_children_drawn() {
+        let model = StaticModel::new("Root")
+            .with_body(ModelBody::new("p", "Pin", bx(0.0, 0.0, 0.0, 1.0, 1.0, 4.0)))
+            .with_body(ModelBody::new("q", "Plate", bx(3.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_component(comp("Kit A", "Kit A:1", 1))
+            .with_component(comp("Pin", "Pin:1", 2))
+            .with_component(comp("Plate", "Plate:1", 1));
+        let d = create(model, |i| {
+            i.set_sheet_creation_type(1).unwrap();
+            let g = &mut i.automation_preferences().global_preferences;
+            g.set_omit_components_with_keywords("kit").unwrap();
+            // Detecting fasteners by geometry finds nothing locally.
+            g.is_detect_and_omit_fasteners = true;
+        });
+        assert_eq!(names(&d), ["Root", "Root_2", "Pin", "Plate"]);
+    }
+
+    #[test]
+    fn sheet_names_are_cleaned_and_numbered() {
+        let model = StaticModel::new("Root")
+            .with_body(ModelBody::new("a", "A/B", bx(0.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
+            .with_body(ModelBody::new("r", "Root", bx(4.0, 0.0, 0.0, 2.0, 2.0, 2.0)))
+            .with_component(comp("A/B", "A/B:1", 1))
+            .with_component(comp("Root", "Root:1", 1));
+        let d = create(model, |_| {});
+        assert_eq!(names(&d), ["Root", "Root_2", "A_B", "Root_3"]);
+    }
+
+    #[test]
+    fn sheet_metal_parts_get_folded_then_flat_sheets() {
+        // A sheet-metal design: folded sheet then flat-pattern sheet, both named after it.
+        let d = create(part().with_flat_pattern(flat(8.0, 1)), |_| {});
+        assert_eq!(names(&d), ["Plate", "Plate_2"]);
+        let fp = sheet_named(&d, "Plate_2");
+        assert_eq!(root(&d, fp).view_type(), ViewTypes::FlatPattern);
+        // A sheet-metal component in an assembly.
+        let model = StaticModel::new("Root")
+            .with_body(ModelBody::new("b", "Bracket", bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2)))
+            .with_body(ModelBody::new("c", "Cover", bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0)))
+            .with_component(comp("Bracket", "Bracket:1", 1))
+            .with_component(comp("Cover", "Cover:1", 1))
+            .with_component_flat_pattern("Bracket", flat(9.0, 2));
+        let d = create(model, |_| {});
+        assert_eq!(
+            names(&d),
+            ["Root", "Root_2", "Bracket", "Bracket_2", "Cover"]
+        );
+        let folded = root(&d, sheet_named(&d, "Bracket"));
+        assert_eq!(
+            d.view_model_type(folded.id()).unwrap(),
+            AutoDimensionModelType::FoldedModel
+        );
+        let s = sheet_named(&d, "Bracket_2");
+        let fv = root(&d, s);
+        assert_eq!(fv.view_type(), ViewTypes::FlatPattern);
+        assert_eq!(fv.components.as_deref(), Some(&["Bracket".to_string()][..]));
+        // The flat pattern (9 x 4 cm) is drawn, with its orthogonal projections.
+        let (lo, hi) = fv.extent_mm().unwrap();
+        let k = 10.0 * fv.effective_scale();
+        assert!(((hi.x - lo.x) - 9.0 * k).abs() < 1e-6);
+        assert!(d.view_count(s).unwrap() > 1);
+        assert!(
+            d.sheet(s)
+                .unwrap()
+                .content
+                .views
+                .iter()
+                .filter(|v| v.parent().is_some())
+                .all(|v| v.parent() == Some(fv.id()))
+        );
+        // The bend table lists the component's bends, top-right on the sheet.
+        let t = d
+            .sheet(s)
+            .unwrap()
+            .content
+            .tables
+            .iter()
+            .find(|t| t.table_type() == crate::table::TableType::Bend)
+            .unwrap()
+            .id();
+        assert_eq!(d.bend_table_rows(t).unwrap().len(), 2);
+        let (_, thi) = d.table_box_mm(t).unwrap().unwrap();
+        assert!((thi.x - 410.0).abs() < 1e-9 && (thi.y - 287.0).abs() < 1e-9);
+        assert_views_clear(&d);
+        // The folded model's isometric view on the flat-pattern sheet when asked.
+        let d = create(part().with_flat_pattern(flat(8.0, 1)), |i| {
+            i.automation_preferences()
+                .flat_pattern_preferences
+                .orthogonal_view_sheet_preferences
+                .is_folded_model_isometric_view_added = true;
+        });
+        let fp = sheet_named(&d, "Plate_2");
+        let roots: Vec<&crate::view::View> = d
+            .sheet(fp)
+            .unwrap()
+            .content
+            .views
+            .iter()
+            .filter(|v| v.parent().is_none())
+            .collect();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[1].orientation, ViewOrientationTypes::IsoTopRight);
+        assert!((roots[1].effective_scale() - roots[0].effective_scale()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_isometric_view_takes_its_corner_when_asked() {
+        let iso_on = |i: &mut CreateDrawingInput| {
+            i.automation_preferences()
+                .component_preferences
+                .sheet_view_preferences
+                .is_isometric_view_added = true;
+        };
+        let d = create(part(), iso_on);
+        let s = d.sheet_ids()[0];
+        assert_eq!(zones(&d, s), [(0, 2), (2, 0), (2, 2)]);
+        let d = create(part(), |i| {
+            iso_on(i);
+            i.automation_preferences()
+                .view_layout_preferences
+                .metric_isometric_corner = IsometricCornerTypes::TopLeft;
+        });
+        assert_eq!(zones(&d, d.sheet_ids()[0]), [(-2, 2), (0, 2), (2, 0)]);
+    }
+
+    #[test]
+    fn a_small_part_is_drawn_at_the_largest_scale_that_fits() {
+        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 0.5, 0.4, 0.2)]), |_| {});
+        let s = d.sheet_ids()[0];
+        let v = root(&d, s);
+        // The automatic scale of the part, then stepped up along the list.
+        let (size, orientation, paper) = {
+            let sh = d.sheet(s).unwrap();
+            (sh.size, sh.orientation, sh.paper_mm)
+        };
+        let diag = Point3::ORIGIN.distance_to(Point3::new(0.5, 0.4, 0.2));
+        let first = crate::view::auto_scale(
+            diag,
+            crate::view::auto_scale_reach(size, orientation, paper),
+            false,
+        );
+        assert!(v.effective_scale() > first);
+        assert!(crate::view::ISO_SCALES.contains(&v.effective_scale()));
+        assert!(d
+            .sheet_views_fit(s, crate::preferences::NestTargetTypes::MiddleCenter)
+            .unwrap());
+        // With automatic scaling off the views keep the automatic scale.
+        let d = create(model_of("Pin", vec![bx(0.0, 0.0, 0.0, 0.5, 0.4, 0.2)]), |i| {
+            i.automation_preferences()
+                .component_preferences
+                .auto_dimension_preferences
+                .is_auto_scale_views_enabled = false;
+        });
+        let s = d.sheet_ids()[0];
+        assert!((root(&d, s).effective_scale() - first).abs() < 1e-12);
+    }
+
+    #[test]
+    fn automatic_assembly_and_sheet_metal_drawings() {
         let asm = StaticModel::new("Asm")
             .with_body(ModelBody::new(
                 "a",
@@ -1160,13 +1575,11 @@ mod tests {
                 "Hex Bolt",
                 crate::test_support::block(1.0, 1.0, 3.0),
             ))
-            .with_component(comp("Base", 1))
-            .with_component(comp("Hex Bolt", 1));
-        let m = DrawingManager::get();
-        let input = m.create_drawing_input(Some(&design()), 0).unwrap();
-        let d = m.create_drawing(Some(&input), &store(asm)).unwrap().drawing;
+            .with_component(comp("Base", "", 1))
+            .with_component(comp("Hex Bolt", "", 1));
+        let d = create(asm, |_| {});
         // Iso sheet, orthogonal sheet, and one part sheet (the bolt is omitted).
-        assert_eq!(d.sheet_count(), 3);
+        assert_eq!(names(&d), ["Asm", "Asm_2", "Base"]);
         let first = d.sheet_ids()[0];
         assert_eq!(
             d.table_count(first, crate::table::TableType::PartsList)
@@ -1179,54 +1592,132 @@ mod tests {
             d.view(v).unwrap().components.as_deref(),
             Some(&["Base".to_string()][..])
         );
-        // Sheet metal: folded part sheet and flat pattern sheet with a bend table.
-        let flat = ModelFlatPattern {
-            body: ModelBody::new("f", "c", crate::test_support::block(8.0, 4.0, 0.1)),
-            bends: vec![ModelBend {
-                id: "B1".into(),
-                up: true,
-                angle: 1.0,
-                radius: 0.1,
-            }],
-        };
-        let sm = part().with_flat_pattern(flat);
-        let d = m.create_drawing(Some(&input), &store(sm)).unwrap().drawing;
-        assert_eq!(d.sheet_count(), 2);
-        let s = d.sheet_ids()[1];
-        assert_eq!(
-            d.view_type(d.sheet(s).unwrap().content.views()[0].id())
-                .unwrap(),
-            ViewTypes::FlatPattern
-        );
-        assert_eq!(d.table_count(s, crate::table::TableType::Bend).unwrap(), 1);
+    }
+
+    fn template_from(d: &mut Drawing, tag: &str) -> (std::path::PathBuf, DataFile) {
+        let dir = std::env::temp_dir().join(format!(
+            "cw-drawing-create-{}-{tag}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("layout.f2t");
+        d.save(&path).unwrap();
+        (dir, DataFile::new(&path))
+    }
+
+    fn manual(template: &DataFile, model: StaticModel) -> DrawingCreation {
+        let m = DrawingManager::get();
+        let mut input = m.create_drawing_input(Some(&design()), 1).unwrap();
+        input.set_base_document_type(1).unwrap();
+        input.set_template_file(Some(template)).unwrap();
+        m.create_drawing(Some(&input), &store(model)).unwrap()
     }
 
     #[test]
     fn manual_drawings_reuse_template_views() {
-        let dir = std::env::temp_dir().join(format!("cw-drawing-create-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let m = DrawingManager::get();
-        let input = m.create_drawing_input(Some(&design()), 0).unwrap();
-        let mut t = m
-            .create_drawing(Some(&input), &store(part()))
-            .unwrap()
-            .drawing;
-        let path = dir.join("layout.f2t");
-        t.save(&path).unwrap();
-        let mut manual = m.create_drawing_input(Some(&design()), 1).unwrap();
-        manual.set_base_document_type(1).unwrap();
-        manual
-            .set_template_file(Some(&DataFile::new(&path)))
-            .unwrap();
+        let mut t = create(part(), |_| {});
+        let (dir, file) = template_from(&mut t, "reuse");
         let bigger = StaticModel::new("Plate").with_body(ModelBody::new(
             "b",
             "Plate",
             crate::test_support::block(9.0, 4.0, 1.0),
         ));
-        let out = m.create_drawing(Some(&manual), &store(bigger)).unwrap();
+        let out = manual(&file, bigger);
         assert!(!out.returns_file);
         let s = out.drawing.sheet_ids()[0];
+        assert_eq!(names(&out.drawing), ["Plate"]);
         assert_eq!(out.drawing.view_count(s).unwrap(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn component_detail_template_sheets_repeat_per_part() {
+        // The template: one component-detail sheet and one sheet without views.
+        let mut t = create(part(), |_| {});
+        let detail = t.sheet_ids()[0];
+        assert_eq!(
+            t.template_sheet_type(detail).unwrap(),
+            TemplateSheetType::ComponentDetail
+        );
+        let front_at = root(&t, detail).center_mm();
+        let scale = root(&t, detail).effective_scale();
+        let notes = t
+            .add_sheet(&SheetInput {
+                name: "Notes".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            t.template_sheet_type(notes).unwrap(),
+            TemplateSheetType::Untyped
+        );
+        let (dir, file) = template_from(&mut t, "detail");
+        let model = StaticModel::new("Asm")
+            .with_body(ModelBody::new("p1", "P1", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_body(ModelBody::new("p2", "P2", bx(8.0, 0.0, 0.0, 3.0, 2.0, 1.0)))
+            .with_component(comp("P1", "P1:1", 1))
+            .with_component(comp("P2", "P2:1", 1));
+        let d = manual(&file, model).drawing;
+        assert_eq!(names(&d), ["P1", "P2", "Notes"]);
+        for (name, width) in [("P1", 6.0), ("P2", 3.0)] {
+            let s = sheet_named(&d, name);
+            let v = root(&d, s);
+            // The template's front view, in its place, recomputed for the part.
+            assert!((v.center_mm() - front_at).length() < 1e-9);
+            assert_eq!(v.components.as_deref(), Some(&[name.to_string()][..]));
+            let (lo, hi) = v.extent_mm().unwrap();
+            assert!(((hi.x - lo.x) - width * 10.0 * scale).abs() < 1e-6);
+            assert_eq!(d.view_count(s).unwrap(), 3);
+        }
+        assert_eq!(d.view_count(sheet_named(&d, "Notes")).unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn assembly_and_sheet_metal_template_sheets() {
+        let target = || {
+            StaticModel::new("Machine")
+                .with_body(ModelBody::new("b", "Bracket", bx(0.0, 0.0, 0.0, 6.0, 4.0, 0.2)))
+                .with_body(ModelBody::new("c", "Cover", bx(8.0, 0.0, 0.0, 3.0, 3.0, 1.0)))
+                .with_component(comp("Bracket", "Bracket:1", 1))
+                .with_component(comp("Cover", "Cover:1", 1))
+                .with_component_flat_pattern("Bracket", flat(9.0, 2))
+        };
+        // Assembly sheets show the main assembly; the component sheet repeats for both
+        // parts, the sheet-metal one included.
+        let asm = StaticModel::new("Asm")
+            .with_body(ModelBody::new("a", "Base", bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0)))
+            .with_component(comp("Base", "Base:1", 1));
+        let mut t = create(asm, |_| {});
+        assert_eq!(names(&t), ["Asm", "Asm_2", "Base"]);
+        assert_eq!(
+            t.template_sheet_type(t.sheet_ids()[1]).unwrap(),
+            TemplateSheetType::Assembly
+        );
+        let (dir, file) = template_from(&mut t, "assembly");
+        let d = manual(&file, target()).drawing;
+        assert_eq!(names(&d), ["Asm", "Asm_2", "Bracket", "Cover"]);
+        assert_eq!(root(&d, sheet_named(&d, "Asm_2")).components, None);
+        assert_eq!(
+            d.view_model_type(root(&d, sheet_named(&d, "Asm_2")).id())
+                .unwrap(),
+            AutoDimensionModelType::MainAssembly
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        // Folded and flat-pattern sheets repeat once per sheet-metal part.
+        let mut t = create(part().with_flat_pattern(flat(8.0, 1)), |_| {});
+        for s in t.sheet_ids() {
+            assert_eq!(
+                t.template_sheet_type(s).unwrap(),
+                TemplateSheetType::SheetMetalDetail
+            );
+        }
+        let (dir, file) = template_from(&mut t, "sheet-metal");
+        let d = manual(&file, target()).drawing;
+        assert_eq!(names(&d), ["Bracket", "Bracket_2"]);
+        let fv = root(&d, sheet_named(&d, "Bracket_2"));
+        assert_eq!(fv.view_type(), ViewTypes::FlatPattern);
+        let (lo, hi) = fv.extent_mm().unwrap();
+        assert!(((hi.x - lo.x) - 9.0 * 10.0 * fv.effective_scale()).abs() < 1e-6);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
