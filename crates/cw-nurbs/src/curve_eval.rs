@@ -40,7 +40,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Fusion's parameter check for evaluation (see
+    /// The parameter check for evaluation (see
     /// [`accepts_parameter`](NurbsCurve::accepts_parameter)).
     #[inline]
     fn check(&self, t: f64) -> Result<(), EvalError> {
@@ -68,7 +68,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Ok(())
     }
 
-    /// Fusion's curvature at `t`: for `d1 = C′`, `d2 = C″`, the vector
+    /// The curvature at `t`: for `d1 = C′`, `d2 = C″`, the vector
     /// `((d1 × d2) × d1) / (|d1|²)²` (in 2D `(−y′·c, x′·c) / (|d1|²)²` with
     /// `c = x′y″ − y′x″`) and its length. The direction is the vector normalised when it is
     /// longer than `1e-12` and left as it is otherwise; a zero first derivative gives NaN.
@@ -198,7 +198,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Fusion's `getParameterAtPoint`: the parameter of the curve point closest to `q`
+    /// API `getParameterAtPoint`: the parameter of the curve point closest to `q`
     /// (Cartesian, `z = 0` in 2D). There is no distance limit.
     ///
     /// The best so far starts at the range start. Each knot span (spans narrower than a
