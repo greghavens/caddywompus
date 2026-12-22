@@ -81,33 +81,66 @@ struct StructuredLayout {
     origin: Point3D,
 }
 
-/// The point-count budget: a product beyond this fails the allocation with code 2 instead of
-/// exhausting memory (`UNCERTAIN.md` item 12; the code Fusion reports is open).
-const POINT_BUDGET: u64 = 1 << 24;
+/// The largest point count whose storage size (24 bytes a point) fits in 64 bits; a larger
+/// request fails the allocation (code 1).
+const MAX_POINTS: u64 = 768_614_336_404_564_650;
 
-/// The grid count from an `extent / elementSize` quotient: truncated toward zero; a NaN or
-/// overflowing quotient becomes an enormous count, which fails the allocation.
+/// The grid count from an `extent / elementSize` quotient, converted to an unsigned 64-bit
+/// integer the way the x64 conversion does: NaN, infinities and quotients outside
+/// `(−2⁶³, 2⁶⁴)` give 2⁶³; quotients from 2⁶³ up are truncated; anything else is truncated as
+/// a signed integer and reinterpreted, so −1 becomes 2⁶⁴ − 1 and −0.4 becomes 0.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn count_of(quotient: f64) -> u64 {
-    if quotient.is_nan() {
-        u64::MAX
-    } else {
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    const TWO_64: f64 = 18_446_744_073_709_551_616.0;
+    if !quotient.is_finite() || quotient >= TWO_64 || quotient <= -TWO_63 {
+        1 << 63
+    } else if quotient >= TWO_63 {
         quotient as u64
+    } else {
+        (quotient as i64) as u64
     }
 }
 
-/// The product of the per-axis counts: an overflow or a count beyond the budget fails with
-/// the code-2 allocation failure.
-fn checked_point_count(counts: &[u64]) -> Result<u64, VolumeError> {
-    let mut total = 1u64;
-    for &n in counts {
-        total = total
-            .checked_mul(n)
-            .ok_or(VolumeError::Internal("sample point allocation failed"))?;
+/// Builds the grid points: the storage for the product of the counts (wrapping at 2⁶⁴) is
+/// reserved, then the points are generated one at a time. A product beyond
+/// [`MAX_POINTS`], a reservation that cannot be made, or a grid larger than any memory (the
+/// true product overflows 64 bits) fails with code 1.
+fn grid_points(
+    counts: &[u64],
+    point_at: impl Fn(&[u64]) -> Point3D,
+) -> Result<Vec<Point3D>, VolumeError> {
+    let wrapped = counts.iter().fold(1u64, |a, &n| a.wrapping_mul(n));
+    if wrapped > MAX_POINTS {
+        return Err(VolumeError::Unexpected("sample point allocation failed"));
     }
-    if total > POINT_BUDGET {
-        return Err(VolumeError::Internal("sample point allocation failed"));
+    let mut points = Vec::new();
+    points
+        .try_reserve_exact(usize::try_from(wrapped).unwrap_or(usize::MAX))
+        .map_err(|_| VolumeError::Unexpected("sample point allocation failed"))?;
+    let total = counts.iter().try_fold(1u64, |a, &n| a.checked_mul(n));
+    let Some(total) = total else {
+        return Err(VolumeError::Unexpected("sample point allocation failed"));
+    };
+    if total > MAX_POINTS {
+        return Err(VolumeError::Unexpected("sample point allocation failed"));
     }
-    Ok(total)
+    let mut index = vec![0u64; counts.len()];
+    for _ in 0..total {
+        points
+            .try_reserve(1)
+            .map_err(|_| VolumeError::Unexpected("sample point allocation failed"))?;
+        points.push(point_at(&index));
+        // The last axis varies fastest.
+        for axis in (0..counts.len()).rev() {
+            index[axis] += 1;
+            if index[axis] < counts[axis] {
+                break;
+            }
+            index[axis] = 0;
+        }
+    }
+    Ok(points)
 }
 
 /// `VolumetricSampler`: the sampler of a [`VolFieldModel`] — its points, its (un)structured
@@ -189,13 +222,14 @@ impl<'a> VolumetricSampler<'a> {
     /// `setBoundingBoxSampling`: replaces the points with a regular 3-D grid that fills
     /// `bbox` at the requested `element_size` spacing (cm). Rank 3; `sampleDimensions` =
     /// [nx, ny, nz], `sampleOrigin` = the box's minimum corner, `sampleAxes` = [X, Y, Z],
-    /// `sampleSpacings` = the per-axis spacing `extent / (n − 1)`. A null box or
-    /// `elementSize` ≤ 0 is an error (code 3; a NaN element size passes the `≤ 0` test and
-    /// fails the allocation, code 2 — `UNCERTAIN.md` item 12). Per axis the count is
-    /// `floor(extent / elementSize)`, truncated with no +1; if any axis gets fewer than 2
-    /// points the call fails with code 3 and the sampler is **unchanged**, because all
-    /// checks run before the old points are cleared. Points are
+    /// `sampleSpacings` = the per-axis spacing `extent / (n − 1)`; points are
     /// `min + (i·sx, j·sy, k·sz)`.
+    ///
+    /// A null box or `elementSize ≤ 0` is code 3 (a NaN element size passes that test). Per
+    /// axis the count is `extent / elementSize` converted as [`count_of`] describes (no +1);
+    /// any count below 2 is code 3 with the sampler unchanged. The points are then cleared
+    /// and the grid built; a grid that cannot be allocated is code 1, leaving no points and
+    /// the previous layout. Only a built grid writes the new layout.
     pub fn set_bounding_box_sampling(
         &mut self,
         element_size: f64,
@@ -204,41 +238,27 @@ impl<'a> VolumetricSampler<'a> {
         let Some(bbox) = bbox else {
             return Err(VolumeError::InvalidParameter("boundingBox"));
         };
-        // The explicit check is written "elementSize ≤ 0", so a NaN element size is not
-        // refused here (it saturates the quotient and fails the allocation instead).
         if element_size <= 0.0 {
             return Err(VolumeError::InvalidParameter("elementSize"));
         }
         let min = bbox.min;
         let max = bbox.max;
-        let extent = Vector3D::new(max.x - min.x, max.y - min.y, max.z - min.z);
-        let counts = [
-            count_of(extent.x / element_size),
-            count_of(extent.y / element_size),
-            count_of(extent.z / element_size),
-        ];
+        let extent = [max.x - min.x, max.y - min.y, max.z - min.z];
+        let counts = extent.map(|e| count_of(e / element_size));
         if counts.iter().any(|&n| n < 2) {
             return Err(VolumeError::InvalidParameter("boundingBox"));
         }
-        let total = checked_point_count(&counts)?;
-        let spacing = [
-            extent.x / (counts[0] as f64 - 1.0),
-            extent.y / (counts[1] as f64 - 1.0),
-            extent.z / (counts[2] as f64 - 1.0),
-        ];
-        let mut points = Vec::with_capacity(total as usize);
-        for i in 0..counts[0] {
-            for j in 0..counts[1] {
-                for k in 0..counts[2] {
-                    // The last axis (z) varies fastest: (i·ny + j)·nz + k.
-                    points.push(Point3D::new(
-                        min.x + i as f64 * spacing[0],
-                        min.y + j as f64 * spacing[1],
-                        min.z + k as f64 * spacing[2],
-                    ));
-                }
-            }
-        }
+        #[allow(clippy::cast_precision_loss)]
+        let spacing: [f64; 3] = std::array::from_fn(|a| extent[a] / (counts[a] as f64 - 1.0));
+        self.points.clear();
+        #[allow(clippy::cast_precision_loss)]
+        let points = grid_points(&counts, |ix| {
+            Point3D::new(
+                min.x + ix[0] as f64 * spacing[0],
+                min.y + ix[1] as f64 * spacing[1],
+                min.z + ix[2] as f64 * spacing[2],
+            )
+        })?;
         self.points = points;
         self.layout = Some(StructuredLayout {
             rank: 3,
@@ -255,14 +275,17 @@ impl<'a> VolumetricSampler<'a> {
     /// in the secondary direction, the corner at the plane origin. Rank 2;
     /// `sampleDimensions` = [nPrimary, nSecondary]; `sampleOrigin` = the plane origin;
     /// `sampleAxes` = [primary, secondary] (unit directions); `sampleSpacings` =
-    /// [primary spacing, secondary spacing]. Rejection conditions, all code 3: null or invalid
-    /// plane; null or invalid primary axis; any of the three sizes ≤ 0; primary axis **not
-    /// perpendicular** to the plane normal (within the global tolerance; a zero-length
-    /// primary axis fails with code 100 — `UNCERTAIN.md` item 11). The axis is **rejected, not projected**. A missing plane origin
-    /// or normal, or a failed secondary-axis construction, is code 2. The secondary
-    /// direction is the plane normal crossed with the normalised primary axis, normalised.
-    /// Counts are `floor(size / elementSize)` per direction and both must be ≥ 2 (otherwise
-    /// code 3, sampler unchanged); all checks run before the old points are cleared.
+    /// [primary spacing, secondary spacing].
+    ///
+    /// The checks, in order: a null plane or axis is code 3; the axis is normalised (an
+    /// axis no longer than the global tolerance stays as it is); any of the three sizes
+    /// `≤ 0` is code 3 (NaN passes); a missing plane normal is code 2; an axis or normal of
+    /// zero length within the global tolerance, or an axis not perpendicular to the normal,
+    /// is code 3 (the axis is rejected, not projected); a missing plane origin is code 2; the
+    /// secondary direction is the plane normal crossed with the unit primary axis,
+    /// normalised, and a failed construction is code 2. The counts and the grid then follow
+    /// [`Self::set_bounding_box_sampling`]'s rules. The sampler is unchanged by every failure
+    /// but the code-1 allocation failure.
     pub fn set_plane_sampling(
         &mut self,
         element_size: f64,
@@ -277,61 +300,47 @@ impl<'a> VolumetricSampler<'a> {
         let Some(primary_axis) = primary_axis else {
             return Err(VolumeError::InvalidParameter("primaryAxis"));
         };
-        if element_size <= 0.0 {
-            return Err(VolumeError::InvalidParameter("elementSize"));
-        }
+        let primary = primary_axis.normalized();
         if primary_axis_size <= 0.0 {
             return Err(VolumeError::InvalidParameter("primaryAxisSize"));
         }
         if secondary_axis_size <= 0.0 {
             return Err(VolumeError::InvalidParameter("secondaryAxisSize"));
         }
-        // A missing plane normal or origin is code 2.
-        let (Some(origin), Some(normal)) = (plane.origin, plane.normal) else {
-            return Err(VolumeError::Internal("plane origin or normal missing"));
+        if element_size <= 0.0 {
+            return Err(VolumeError::InvalidParameter("elementSize"));
+        }
+        let Some(normal) = plane.normal else {
+            return Err(VolumeError::Internal("plane normal missing"));
         };
-        // Perpendicularity within the global tolerance; a zero-length primary axis (or
-        // normal) fails with code 100.
-        match primary_axis.is_perpendicular_to(normal) {
-            Ok(true) => {}
-            Ok(false) => return Err(VolumeError::InvalidParameter("primaryAxis")),
-            Err(_) => return Err(VolumeError::ZeroLengthPerpendicularTest),
+        if !matches!(normal.is_perpendicular_to(primary), Ok(true)) {
+            return Err(VolumeError::InvalidParameter("primaryAxis"));
         }
-        // The grid uses the normalised primary axis; the secondary direction is the plane normal crossed with that unit primary, normalised.
-        let primary = primary_axis.normalized();
-        let secondary = normal.cross(primary);
-        if secondary.length() == 0.0 {
-            return Err(VolumeError::Internal("secondary axis construction failed"));
+        let Some(origin) = plane.origin else {
+            return Err(VolumeError::Internal("plane origin missing"));
+        };
+        let secondary = normal
+            .cross(primary)
+            .try_normalized()
+            .ok_or(VolumeError::Internal("secondary axis construction failed"))?;
+        let sizes = [primary_axis_size, secondary_axis_size];
+        let counts = sizes.map(|e| count_of(e / element_size));
+        if counts.iter().any(|&n| n < 2) {
+            return Err(VolumeError::InvalidParameter("elementSize"));
         }
-        let secondary = secondary.normalized();
-        let counts = [
-            count_of(primary_axis_size / element_size),
-            count_of(secondary_axis_size / element_size),
-        ];
-        if counts[0] < 2 {
-            return Err(VolumeError::InvalidParameter("primaryAxisSize"));
-        }
-        if counts[1] < 2 {
-            return Err(VolumeError::InvalidParameter("secondaryAxisSize"));
-        }
-        let total = checked_point_count(&counts)?;
-        let spacing = [
-            primary_axis_size / (counts[0] as f64 - 1.0),
-            secondary_axis_size / (counts[1] as f64 - 1.0),
-        ];
-        let mut points = Vec::with_capacity(total as usize);
-        for i in 0..counts[0] {
-            for j in 0..counts[1] {
-                // The last axis (secondary) varies fastest: i·nSecondary + j.
-                let u = i as f64 * spacing[0];
-                let v = j as f64 * spacing[1];
-                points.push(Point3D::new(
-                    origin.x + u * primary.x + v * secondary.x,
-                    origin.y + u * primary.y + v * secondary.y,
-                    origin.z + u * primary.z + v * secondary.z,
-                ));
-            }
-        }
+        #[allow(clippy::cast_precision_loss)]
+        let spacing: [f64; 2] = std::array::from_fn(|a| sizes[a] / (counts[a] as f64 - 1.0));
+        self.points.clear();
+        #[allow(clippy::cast_precision_loss)]
+        let points = grid_points(&counts, |ix| {
+            let u = ix[0] as f64 * spacing[0];
+            let v = ix[1] as f64 * spacing[1];
+            Point3D::new(
+                origin.x + u * primary.x + v * secondary.x,
+                origin.y + u * primary.y + v * secondary.y,
+                origin.z + u * primary.z + v * secondary.z,
+            )
+        })?;
         self.points = points;
         self.layout = Some(StructuredLayout {
             rank: 2,
