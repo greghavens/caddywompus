@@ -1171,11 +1171,7 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p, Primitive::Text { text, .. } if text == "NOTE"))
         );
-        let sketch = &pic
-            .layers
-            .iter()
-            .find(|l| l.name == "Sketch1")
-            .unwrap();
+        let sketch = &pic.layers.iter().find(|l| l.name == "Sketch1").unwrap();
         assert!(matches!(
             sketch.primitives[0],
             Primitive::Shape {
