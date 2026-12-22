@@ -66,7 +66,7 @@ pub use properties::{
     GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
     StoredPath, TransformReferenceProperty,
 };
-pub use refstore::{ReferenceStore, BoundingBoxOut, CustomSDFCallbackEventHandler};
+pub use refstore::{BoundingBoxOut, CustomSDFCallbackEventHandler, ReferenceStore};
 pub use registry::{NodeDescription, NodeRegistry, PinDecl, PropertyDecl, PropertyKind};
 pub use requests::{GraphRequest, RequestLog};
 pub use sampler::{SampleValue, SamplingPlane, VolumetricSample, VolumetricSampler};
