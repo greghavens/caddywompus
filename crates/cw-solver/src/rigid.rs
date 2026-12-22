@@ -202,6 +202,13 @@ impl RigidBody {
         }
     }
 
+    /// Maps the remembered pose through `f` (frame changes move it with the body).
+    pub(crate) fn map_saved_pose(&mut self, f: impl FnOnce((f64, f64, f64)) -> (f64, f64, f64)) {
+        if let Some(p) = self.cached {
+            self.cached = Some(f(p));
+        }
+    }
+
     /// Drops the remembered body state.
     pub fn forget_saved_pose(&mut self) {
         self.cached = None;
