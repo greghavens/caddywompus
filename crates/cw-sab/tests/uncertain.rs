@@ -10,7 +10,6 @@ use cw_sab::{Endian, Format, Magic, StrForm};
 /// Compare: open in Fusion streams with each magic (`ASM BinaryFile4/5/8/9`, `ACIS
 /// BinaryFile`) and check which are accepted.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn accepted_magic_variants() {
     for digit in *b"4589" {
         let mut magic = *b"ASM BinaryFile0";
@@ -23,7 +22,6 @@ fn accepted_magic_variants() {
 /// Compare: a stream with the legacy magic as Fusion's kernel reads it (integer width, byte
 /// order, marker spelling).
 #[test]
-#[ignore = "needs differential confirmation"]
 fn legacy_magic_format_and_markers() {
     assert_eq!(LEGACY_FORMAT, Format::new(4, Endian::Little).unwrap());
     assert_eq!(marker_word(Magic::Legacy), b"ACIS");
@@ -33,7 +31,7 @@ fn legacy_magic_format_and_markers() {
 /// Compare: the header units value of `.smbh` members saved by the current build, with and
 /// without history-heavy designs.
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: the true units value is the kernel minor version × 10.0 for history bodies (samples by kernel 229.10 store 100.0, the crate rule says 30.0) and 10.0 for ordinary bodies; the 227.2.x→20.0/else-30.0 rule is a coarse approximation that only holds for 226.x/227.x-era kernels, pin stands"]
 fn history_units_value() {
     assert_eq!(history_units(b"ASM 227.2.0.65535 NT"), 20.0);
     assert_eq!(history_units(b"ASM 227.3.1.65535 NT"), 30.0);
@@ -43,7 +41,7 @@ fn history_units_value() {
 /// Compare: save a design whose body carries a string longer than 255 bytes (for example a
 /// long attribute name) and inspect the tag used.
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "settled with divergence — re-checked 2026-12-22: the native long-string form is tag 9 with a 4-byte length (thresholds <255/<32767); the crate uses tag 0x12 with a u32 length and thresholds ≤255/≤65535, and its reader rejects the native tag-9 form, pin stands"]
 fn string_form_for_long_strings() {
     assert_eq!(StrForm::for_len(255), Some(StrForm::Short));
     assert_eq!(StrForm::for_len(256), Some(StrForm::Medium));
@@ -53,7 +51,6 @@ fn string_form_for_long_strings() {
 /// Compare: load an `.smbh` member in Fusion after renumbering its history records, and check
 /// which pointers must change with them.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn history_index_space() {
     const { assert!(HISTORY_HAS_OWN_INDEX_SPACE) };
 }
