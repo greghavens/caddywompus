@@ -650,12 +650,14 @@ what to compare against Fusion.
     all null (null entries drop silently), a null axis, and a BRepEdge axis whose geometry is
     not linear — but not which argument each names; the crate reports
     `InvalidArgument("entities")`, `InvalidParameter("axis")` and `InvalidArgument("axis")`.
-    Pinned by `constructor_gate_messages_unconfirmed` (ignored, `spun_profile.rs`).
+    The code-3 failures and the unchanged input after a rejection are active regressions
+    (`gates_report_code_3_and_keep_the_stored_values`); the named argument is pinned by
+    `constructor_gate_arguments_unconfirmed` (ignored, `spun_profile.rs`).
 
-78. **The tolerance setter's message.** §16.2 records that a tolerance below 1e-6 cm fails
-    code 3 with a message that includes the limit; the crate's own message
-    (`InvalidArgument("tolerance")`) does not include it. Pinned by
-    `tolerance_message_unconfirmed` (ignored, `spun_profile.rs`).
+78. **The tolerance setter's message. RESOLVED.** §16.2 records that a tolerance below
+    1e-6 cm fails code 3 with a message that names the limit; the crate's own message for
+    `InvalidArgument("tolerance")` names the 1e-6 cm limit too. Active regression
+    `gates_report_code_3_and_keep_the_stored_values` (`spun_profile.rs`).
 
 79. **Absence register: §16.3's spun-profile compute arm.** `createSpunProfile` computes the
     silhouette (transient curves mapped back to their source entities) and inserts it the way
