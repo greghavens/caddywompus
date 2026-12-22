@@ -58,6 +58,103 @@ fn full_cylinder_side_is_two_outer_rim_loops() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+/// The two-loop cylinder side with a third loop: a patch between angles 1
+/// and 2 and heights 0.25 and 0.75, bounded by two lines along the cylinder
+/// and two arcs about its axis. `clockwise` winds it clockwise in the
+/// face's (angle, height) parameters, as a hole; otherwise it runs
+/// anticlockwise, like an outer loop. Returns the topology and the patch.
+fn cylinder_side_with_patch(clockwise: bool) -> (Topology, cw_topology::LoopId) {
+    let (mut topo, [bottom, _]) = cylinder_side(true, false);
+    let face = topo.loop_(bottom).unwrap().face;
+    let at = |angle: f64, z: f64| p3(angle.cos(), angle.sin(), z);
+    let corners = [at(1.0, 0.25), at(1.0, 0.75), at(2.0, 0.75), at(2.0, 0.25)];
+    let v: Vec<VertexId> = corners.iter().map(|&p| topo.add_vertex(p)).collect();
+    let arc = |z: f64| {
+        Curve3D::Arc(
+            cw_geom::Arc3D::create_by_center(
+                p3(0.0, 0.0, z),
+                v3(0.0, 0.0, 1.0),
+                v3(1.0, 0.0, 0.0),
+                1.0,
+                1.0,
+                2.0,
+            )
+            .unwrap(),
+        )
+    };
+    // up at angle 1, along the top arc, down at angle 2, back along the
+    // bottom arc: clockwise in (angle, height)
+    let edges = [
+        (
+            topo.add_edge(line(corners[0], corners[1]), v[0], v[1])
+                .unwrap(),
+            true,
+        ),
+        (topo.add_edge(arc(0.75), v[1], v[2]).unwrap(), true),
+        (
+            topo.add_edge(line(corners[2], corners[3]), v[2], v[3])
+                .unwrap(),
+            true,
+        ),
+        (topo.add_edge(arc(0.25), v[0], v[3]).unwrap(), false),
+    ];
+    let patch = topo.add_loop(face).unwrap();
+    if clockwise {
+        for (edge, forward) in edges {
+            topo.add_coedge(edge, patch, forward).unwrap();
+        }
+    } else {
+        for (edge, forward) in edges.into_iter().rev() {
+            topo.add_coedge(edge, patch, !forward).unwrap();
+        }
+    }
+    (topo, patch)
+}
+
+#[test]
+fn clockwise_hole_in_a_cylinder_side_is_valid() {
+    let (topo, patch) = cylinder_side_with_patch(true);
+    assert_eq!(loops::loop_type(&topo, patch), LoopType::Hole);
+    let problems = validity::check(&topo);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn anticlockwise_patch_beside_the_rims_is_rejected() {
+    // an outer loop cannot sit beside loops that separate the face: the
+    // face fails with that reason alone, and no loop is named
+    let (topo, patch) = cylinder_side_with_patch(false);
+    assert_eq!(loops::loop_type(&topo, patch), LoopType::Outer);
+    let problems = validity::check(&topo);
+    assert_eq!(
+        problems,
+        vec![TopologyError::FaceLoopError {
+            face: 0,
+            problem: cw_topology::FaceLoopProblem::OuterWithSeparation,
+        }]
+    );
+}
+
+#[test]
+fn anticlockwise_patch_beside_one_rim_is_rejected_the_same_way() {
+    let (mut topo, patch) = cylinder_side_with_patch(false);
+    let face = topo.loop_(patch).unwrap().face;
+    let parts = topo.parts_mut();
+    let top = parts.faces[face.index() as usize].loops.remove(1);
+    parts.loops[top.index() as usize].coedges.clear();
+    parts.loops[top.index() as usize].face = cw_topology::FaceId::new(9);
+    topo.rebuild_index();
+    assert_eq!(topo.face_loops(face).len(), 2);
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::FaceLoopError {
+            face: 0,
+            problem: cw_topology::FaceLoopProblem::OuterWithSeparation,
+        }),
+        "{problems:?}"
+    );
+}
+
 #[test]
 fn rims_must_each_contain_the_other() {
     // both rims anticlockwise: the top rim's material lies above it, away
