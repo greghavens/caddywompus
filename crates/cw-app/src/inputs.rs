@@ -106,7 +106,9 @@ pub struct ListItems {
 }
 
 impl ListItems {
-    const fn new(kind: ListKind) -> Self {
+    /// An empty list of this kind.
+    #[must_use]
+    pub const fn of_kind(kind: ListKind) -> Self {
         Self {
             kind,
             items: Vec::new(),
@@ -842,7 +844,7 @@ impl CommandInputs {
                 id,
                 name,
                 InputKind::List {
-                    items: ListItems::new(kind),
+                    items: ListItems::of_kind(kind),
                     max_visible_items: 20,
                 },
             ))
