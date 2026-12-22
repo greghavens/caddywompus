@@ -549,6 +549,9 @@ fn create_thicken(
     comp: &mut Component,
     input: &ThickenFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a creation occurrence an active Remove has removed is absent
+    // (code 3).
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
     // The request executes: the provisional role parameter is allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
@@ -1124,5 +1127,31 @@ mod tests {
             .to_owned();
         assert!(ThickenFeatures::new(&comp).item_by_name(&name).is_some());
         assert!(ThickenFeatures::new(&comp).item_by_name("nope").is_none());
+    }
+
+    #[test]
+    fn a_creation_occurrence_a_remove_has_removed_is_refused() {
+        // §3.5: a creation occurrence an active Remove has removed is absent
+        // from the end of the Remove onward, so add refuses it (code 3);
+        // rolled back before the Remove it is a context again.
+        let mut comp = Component::new();
+        let occurrence = comp.allocate_occurrence();
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let mut input = ThickenFeatures::create_input(
+            faces(),
+            thickness(),
+            true,
+            FeatureOperations::NewBodyFeatureOperation,
+            true,
+        );
+        input.set_creation_occurrence(Some(occurrence));
+        let err = add_thicken(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(remove).unwrap();
+        assert!(add_thicken(&mut comp, &input).is_ok());
     }
 }
