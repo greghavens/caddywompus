@@ -921,7 +921,7 @@ mod tests {
         record_path_entity_geometry(
             entity,
             PathEntityGeometry::new(
-                Line3D::create(a, b)
+                Line3D::create_proper(a, b)
                     .map(Curve3D::Line)
                     .expect("a test segment with distinct points"),
                 false,
@@ -937,7 +937,7 @@ mod tests {
         record_path_entity_geometry(
             entity,
             PathEntityGeometry::new(
-                Line3D::create(a, b)
+                Line3D::create_proper(a, b)
                     .map(Curve3D::Line)
                     .expect("a test segment with distinct points"),
                 true,
@@ -952,7 +952,7 @@ mod tests {
         record_path_entity_geometry(
             entity,
             PathEntityGeometry::new(
-                Circle3D::create_by_center(
+                Circle3D::create_proper(
                     Point3::new(0.0, 0.0, 0.0),
                     Vector3::new(0.0, 0.0, 1.0),
                     1.0,
