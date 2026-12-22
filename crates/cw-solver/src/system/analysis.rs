@@ -13,7 +13,9 @@
 //! - a point on a line (or a point-line distance of 0) lets the body slide along the line
 //!   (translation 2 → 1), then fixes the translation (1 → 0), then the rotation;
 //! - a point-point distance, a tangency and a point-line distance remove one freedom
-//!   (translation first); a point-point distance of 0 acts as a coincidence;
+//!   (translation first); a point-point distance of 0 acts as a coincidence, and a
+//!   distance from the point a body is pinned at removes nothing;
+//! - a constraint repeating one already applied to the body removes nothing;
 //! - mirrored points fix the translation of a point body once the other point and the
 //!   line are known;
 //! - equal radii remove nothing.
@@ -232,7 +234,15 @@ impl ConstraintSystem {
                     if !ready {
                         continue;
                     }
+                    // A constraint that repeats one already applied to this body (same
+                    // kind, same bodies, same points and target) is redundant.
+                    let repeat = applied
+                        .iter()
+                        .any(|&(cj, v)| v == u && self.constraints[cj].1 == *c);
                     applied.push((ci, u));
+                    if repeat {
+                        continue;
+                    }
                     let (r0, t0) = (rot[u], trans[u]);
                     remove_freedoms(c, u, lin, &mut rot[u], &mut trans[u], &mut pins[u]);
                     changed |= (r0, t0) != (rot[u], trans[u]);
@@ -396,6 +406,7 @@ fn remove_freedoms(
     trans: &mut usize,
     pinned_at: &mut Option<(f64, f64)>,
 ) {
+    let pinned_before = *pinned_at;
     // The point of body `u` a coincidence holds: a second coincidence at another point
     // of the body fixes its rotation, one at the same point is redundant.
     let mut pin = |rot: &mut usize, trans: &mut usize, at: (f64, f64)| {
@@ -441,10 +452,13 @@ fn remove_freedoms(
             signed,
             ..
         } => {
+            let at = if geom.body_a == Some(u) { local1 } else { local2 };
+            let at_pin = *trans == 0
+                && pinned_before.is_some_and(|(px, py)| (px - at.x).hypot(py - at.y) < lin);
             if !*signed && value.abs() < lin {
-                let at = if geom.body_a == Some(u) { local1 } else { local2 };
                 pin(rot, trans, (at.x, at.y));
-            } else {
+            } else if !at_pin {
+                // A distance measured from the pinned point cannot turn the body.
                 slide(rot, trans);
             }
         }
