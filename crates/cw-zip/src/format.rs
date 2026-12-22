@@ -151,7 +151,11 @@ impl DosDateTime {
         let days = seconds.div_euclid(86_400);
         let second_of_day = seconds.rem_euclid(86_400);
         let (year, month, day) = civil_from_days(days);
-        let year_field = if year <= 1980 { 0 } else { (year - 1980) as u16 };
+        let year_field = if year <= 1980 {
+            0
+        } else {
+            (year - 1980) as u16
+        };
         let date = (year_field << 9)
             .wrapping_add((month as u16) << 5)
             .wrapping_add(day as u16);
