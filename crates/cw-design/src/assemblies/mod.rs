@@ -3,6 +3,7 @@
 //! relationships, contact sets and assembly constraints.
 
 pub mod align;
+pub mod constraint;
 pub mod api;
 pub mod contact;
 pub mod frame;
