@@ -1558,6 +1558,9 @@ pub(crate) mod tests {
         // root's recording mode. U-ANI-8: deleting the active storyboard activates its
         // successor, else the new last. U-ANI-10: the playhead is not clamped.
         // U-RND-ANI-END: an empty storyboard ends at 0.
+        // Open: the spec names none of these outcomes for a fresh design, a deleted active
+        // storyboard or an out-of-range playhead; a run against the reference application
+        // decides each one (`UNCERTAIN.md`, Animation).
         let mut m = AnimationManager::new();
         assert_eq!(m.count(), 1);
         assert_eq!(m.item(0).unwrap().name(), "Storyboard1");
@@ -1582,6 +1585,8 @@ pub(crate) mod tests {
         // U-ANI-13: actors in the order of their first action. U-ANI-14: the animation
         // transform applies after the design transform. U-ANI-16: overlapping moves
         // accumulate. U-ANI-20: a visibility change with a duration takes effect at its end.
+        // Open: the spec leaves the actor order, the composition order, how overlapping
+        // moves combine and when (or whether gradually) a timed visibility change shows.
         let (mut s, [a, b, ..]) = three_levels();
         s.get_mut(&a).unwrap().transform = Matrix4::from_translation(Vector3::new(5.0, 0.0, 0.0));
         let mut m = AnimationManager::new();
@@ -1638,6 +1643,8 @@ pub(crate) mod tests {
     fn pin_continuing_storyboard_and_reverse_payloads() {
         // U-RND-ANI-INIT: a non-clean storyboard starts where the last one ends, as a
         // scratch-zone action. U-ANI-9: reversing negates a move.
+        // Open: the spec does not say what a non-clean storyboard is seeded with, nor how
+        // each action class inverts its payload when reversed.
         let (s, [a, ..]) = three_levels();
         let mut m = AnimationManager::new();
         let id = m.active_storyboard().id().to_owned();
@@ -1677,6 +1684,8 @@ pub(crate) mod tests {
     fn pin_publish_video_needs_no_animation_workspace() {
         // U-ANI-3: with a user interface, publishing does not require the Animation
         // workspace to be active.
+        // Open: the spec gives the headless failure but not whether an interactive session
+        // must be in the Animation workspace to publish.
         let log = Rc::new(RefCell::new(UiLog::default()));
         let mut m = AnimationManager::new();
         m.set_playback_host(Some(Box::new(TestUi(log.clone()))));
