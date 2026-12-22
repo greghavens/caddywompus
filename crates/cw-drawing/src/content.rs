@@ -1,0 +1,51 @@
+//! What a sheet holds: views and annotations, each in creation order.
+
+use crate::center_mark::CenterMark;
+use crate::view::View;
+
+/// The content of one sheet.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SheetContent {
+    /// Drawing views.
+    pub(crate) views: Vec<View>,
+    /// Center marks.
+    pub(crate) center_marks: Vec<CenterMark>,
+}
+
+impl SheetContent {
+    /// The views.
+    #[must_use]
+    pub fn views(&self) -> &[View] {
+        &self.views
+    }
+
+    /// The center marks.
+    #[must_use]
+    pub fn center_marks(&self) -> &[CenterMark] {
+        &self.center_marks
+    }
+}
+
+impl crate::drawing::Drawing {
+    /// Gives a copied sheet's views and entities fresh ids, keeping references between them.
+    pub(crate) fn renumber_content(&mut self, sheet: &mut crate::drawing::Sheet) {
+        use crate::drawing::{EntityId, ViewId};
+        use std::collections::HashMap;
+        let mut views: HashMap<ViewId, ViewId> = HashMap::new();
+        for v in &mut sheet.content.views {
+            let new = ViewId(self.next());
+            views.insert(v.id, new);
+            v.id = new;
+        }
+        for v in &mut sheet.content.views {
+            if let Some(p) = v.parent {
+                v.parent = views.get(&p).copied().or(Some(p));
+            }
+        }
+        let map_view = |id: ViewId| views.get(&id).copied().unwrap_or(id);
+        for m in &mut sheet.content.center_marks {
+            m.id = EntityId(self.next());
+            m.curve.view = map_view(m.curve.view);
+        }
+    }
+}
