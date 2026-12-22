@@ -406,7 +406,7 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     for fid in body.faces() {
         if let Some(f) = topo.face(fid) {
             let mut s = f.surface.clone();
-            if identity || s.transform_by(m).is_ok() {
+            if identity || s.transform_proper(m).is_ok() {
                 faces.push((fid, s));
             }
         }
@@ -415,7 +415,7 @@ fn transform_body_geometry(body: &BRepBody, m: &Matrix4) -> PlacedGeometry {
     for eid in body.edges() {
         if let Some(e) = topo.edge(eid) {
             let mut c = e.curve.clone();
-            if identity || c.transform_by(m).is_ok() {
+            if identity || c.transform_proper(m).is_ok() {
                 edges.push((eid, c));
             }
         }
@@ -839,7 +839,7 @@ impl Scene {
                 }
                 continue;
             }
-            let Ok(line) = Line3D::create(p, p + dir * far) else {
+            let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
             for h in line.intersect_with_surface(&f.surface).as_slice() {
@@ -880,7 +880,7 @@ impl Scene {
                 }
                 continue;
             }
-            let Ok(line) = Line3D::create(p, p + dir * far) else {
+            let Ok(line) = Line3D::create_proper(p, p + dir * far) else {
                 continue;
             };
             for h in line.intersect_with_surface(&f.surface).as_slice() {
@@ -1250,7 +1250,7 @@ fn classify_edge(body: &BRepBody, m: &Matrix4, edge: EdgeId, curve: &Curve3D) ->
     let normal = |fid: FaceId| -> Option<Vector3> {
         let mut s = topo.face(fid)?.surface.clone();
         if *m != Matrix4::IDENTITY {
-            s.transform_by(m).ok()?;
+            s.transform_proper(m).ok()?;
         }
         s.normal_at_point(p).ok()?.try_normalized()
     };
