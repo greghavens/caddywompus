@@ -48,13 +48,13 @@
 //! keeps its signature across runs.
 
 use crate::board::Board;
+use crate::drcpoly::{RULE_TYPES, centre, circle, round_half_away, rule, signature};
 use crate::enums::{
     BendStyles, ErrorStates, ErrorTypes, PolyPourConnectionStyles, PolyPourFillStyles,
     RouteConnect, ViaShapes, ViaSolderMasks,
 };
 use crate::error::EcadError;
 use crate::ids::{ElementId, PolyPourId, SignalId, ViaId, WireId};
-use crate::drcpoly::{RULE_TYPES, centre, circle, round_half_away, rule, signature};
 use crate::layers::Error;
 use crate::library::Package;
 use crate::stackup::{DIMENSION_LAYER, parse_length_mm};
@@ -2186,8 +2186,12 @@ impl Board {
                 {
                     continue;
                 }
-                let shared: Vec<usize> =
-                    a.layers.iter().copied().filter(|l| b.layers.contains(l)).collect();
+                let shared: Vec<usize> = a
+                    .layers
+                    .iter()
+                    .copied()
+                    .filter(|l| b.layers.contains(l))
+                    .collect();
                 if shared.is_empty() {
                     continue;
                 }
@@ -2331,7 +2335,13 @@ impl Finding {
         } else {
             format!("{name}: {detail}")
         };
-        Self { type_number, layer, polygons, description, airwire: false }
+        Self {
+            type_number,
+            layer,
+            polygons,
+            description,
+            airwire: false,
+        }
     }
 
     fn into_error(self, id: usize) -> Error {
@@ -2361,9 +2371,14 @@ impl Finding {
 fn shape_polygon(shape: &Shape) -> Vec<(i32, i32)> {
     let r = |p: P| (round_half_away(p.0), round_half_away(p.1));
     match shape {
-        Shape::Capsule { a, b, r: rad } if a == b => {
-            circle(round_half_away(a.0), round_half_away(a.1), round_half_away(rad * 2.0), -1, 0.0, 0)
-        }
+        Shape::Capsule { a, b, r: rad } if a == b => circle(
+            round_half_away(a.0),
+            round_half_away(a.1),
+            round_half_away(rad * 2.0),
+            -1,
+            0.0,
+            0,
+        ),
         Shape::Capsule { a, b, r: rad } => {
             let len = dist(*a, *b);
             let (nx, ny) = (-(b.1 - a.1) / len * rad, (b.0 - a.0) / len * rad);
