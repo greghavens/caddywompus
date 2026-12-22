@@ -27,7 +27,7 @@ pub struct BodyPair {
 }
 
 /// A local offset in a body frame, or a direction (offset ignored for derivatives).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Local {
     pub x: f64,
     pub y: f64,
@@ -48,7 +48,7 @@ impl Local {
 }
 
 /// The 2D constraint kinds, one per creator family modelled here.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Constraint2D {
     /// Point-point distance over `(body1, local1, body2, local2, value)`. The unsigned form
     /// compares by absolute value: its residual is `|measured − |value||`, so a negative
