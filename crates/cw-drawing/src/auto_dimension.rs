@@ -2960,8 +2960,11 @@ mod tests {
                 arc(200.0, 2.0, std::f64::consts::FRAC_PI_2),
             ],
         );
-        run(&mut d, s, v, DimensionStrategyTypes::Ordinate);
+        // The shapes are not symmetric, so the symmetric strategy leaves only the round
+        // dimensions.
+        run(&mut d, s, v, DimensionStrategyTypes::Symmetric);
         let dims = d.sheet(s).unwrap().content.dimensions();
+        assert_eq!(dims.len(), 3);
         let dia: Vec<f64> = dims
             .iter()
             .filter(|x| x.dimension_type() == DrawingDimensionTypes::Diameter)
