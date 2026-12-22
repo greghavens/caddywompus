@@ -6,8 +6,9 @@
 //! reflects both layers, with the same precedence rule: a stored code-3 error is not
 //! overwritten by a later error of another code inside the same outermost call.
 //!
-//! Codes used here: 2 (internal validation), 3 (bad API call), 4 (the object was deleted),
-//! 6 (expression error) and 200 (a cyclic parameter reference).
+//! Codes used here: 2 (internal validation), 3 (bad API call), 4 (the object was deleted)
+//! and 6 (an expression error passed through from the feature layer). Parameter failures,
+//! a cyclic reference included, are code 3.
 
 use std::fmt;
 
@@ -27,8 +28,6 @@ pub enum ErrorCode {
     ObjectDeleted = 4,
     /// An expression could not be parsed, type-checked or evaluated.
     Expression = 6,
-    /// A parameter expression references itself, directly or through others.
-    CyclicParameterReference = 200,
 }
 
 impl ErrorCode {
@@ -46,7 +45,6 @@ impl ErrorCode {
             3 => Self::BadApiCall,
             4 => Self::ObjectDeleted,
             6 => Self::Expression,
-            200 => Self::CyclicParameterReference,
             _ => Self::Unexpected,
         }
     }
@@ -59,7 +57,6 @@ impl ErrorCode {
             Self::BadApiCall => FeatureErrorCode::BadApiCallError,
             Self::ObjectDeleted => FeatureErrorCode::UnderlyingObjectDeletedError,
             Self::Expression => FeatureErrorCode::ExpressionError,
-            Self::CyclicParameterReference => FeatureErrorCode::FunctionSpecificError,
         }
     }
 }
