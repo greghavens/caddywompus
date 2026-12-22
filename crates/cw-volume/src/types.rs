@@ -111,8 +111,8 @@ pub enum GraphTypes {
 /// The type of a volumetric model (`VolFieldModel::getModelType`).
 ///
 /// The lattice (type 1), textured (type 2) and textured lattice (type 3) models;
-/// [`VolFieldModelType::from_u8`] refuses any other value. The lattice model is the crate's
-/// Rust-level default; Fusion's default is not confirmed.
+/// [`VolFieldModelType::from_u8`] refuses any other value. The lattice model is the
+/// `Default`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum VolFieldModelType {

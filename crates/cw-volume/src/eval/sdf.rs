@@ -37,8 +37,8 @@ impl SphereSdf {
 /// grows the box. Defaults: `radius` 0, `center` (0.5, 0.5, 0.5), `dimensions` (1, 1, 1),
 /// `wireframe` false, `edge thickness` 0.1.
 ///
-/// The settled formula uses neither `wireframe` nor `edge thickness`; the crate stores them
-/// and leaves their effect (rendering-side, presumably) open.
+/// The distance uses neither `wireframe` nor `edge thickness`; they are stored as
+/// properties only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxSdf {
     /// The box radius (default 0): rounds and grows the box.
@@ -47,9 +47,9 @@ pub struct BoxSdf {
     pub center: Point3D,
     /// The box dimensions (default (1, 1, 1)); `h` is half of it [I].
     pub dimensions: crate::types::Vector3D,
-    /// The wireframe flag (default false); no effect on the settled formula.
+    /// The wireframe flag (default false); no effect on the distance.
     pub wireframe: bool,
-    /// The edge thickness (default 0.1); no effect on the settled formula.
+    /// The edge thickness (default 0.1); no effect on the distance.
     pub edge_thickness: f64,
 }
 
@@ -66,7 +66,7 @@ impl Default for BoxSdf {
 }
 
 impl BoxSdf {
-    /// Evaluates the settled box formula.
+    /// Evaluates the box distance.
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let h = self.dimensions * 0.5;
@@ -105,7 +105,7 @@ impl Default for TorusSdf {
 }
 
 impl TorusSdf {
-    /// Evaluates the settled torus formula (axis local Z).
+    /// Evaluates the torus distance (axis local Z).
     #[must_use]
     pub fn evaluate(&self, p: Point3D) -> f64 {
         let d = p - self.center;
@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn box_defaults_and_settled_formula() {
+    fn box_defaults_and_formula() {
         let b = BoxSdf::default();
         assert_eq!(b.radius, 0.0);
         assert_eq!(b.center, Point3D::new(0.5, 0.5, 0.5));

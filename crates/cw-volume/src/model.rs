@@ -110,7 +110,7 @@ impl VolFieldModel {
     /// nodes. The crate's defaults: the light bulb is on, no boundary body, no parent
     /// component, no registered occurrences, and the model belongs to a
     /// `VolumetricCustomFeature` with the timeline marker immediately after it (the
-    /// editable state; Fusion's defaults are not confirmed).
+    /// editable state).
     #[must_use]
     pub fn new(model_type: VolFieldModelType) -> Self {
         Self {

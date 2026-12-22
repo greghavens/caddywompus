@@ -50,7 +50,7 @@
 
 use crate::types::Color;
 
-/// A parsed formula: a small expression tree over the settled operator table.
+/// A parsed formula: a small expression tree over the operator table.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Formula {
     /// A numeric literal.

@@ -1,5 +1,5 @@
 //! The node-property model: the property container, the control-point
-//! maps (scalar and colour) with their settled evaluation, the `BeamNetwork` value object,
+//! maps (scalar and colour) with their evaluation, the `BeamNetwork` value object,
 //! the shared-slot geometry property and the transform-reference property.
 //!
 //! Every mutating operation here obeys the edit preconditions through an
