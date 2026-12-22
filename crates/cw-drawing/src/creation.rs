@@ -31,7 +31,7 @@ use crate::datafile::DataFile;
 use crate::drawing::{CustomSheetSize, Drawing, SheetId, SheetInput, ViewId};
 use crate::enums::{
     BaseDocumentTypes, DrawingContentTypes, DrawingCreationModes, DrawingStandardTypes,
-    DrawingUnitTypes, ProjectionAngleTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes,
+    DrawingUnitTypes, SheetCreationTypes, SheetOrientationTypes, SheetSizes,
     TableLocationTypes, ViewOrientationTypes,
 };
 use crate::error::{DrawingError, DrawingResult};
