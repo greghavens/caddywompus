@@ -1484,6 +1484,7 @@ dependencies = [
  "fancy-regex",
  "icu_collator",
  "icu_locale_core",
+ "libloading 0.9.1",
  "serde",
  "serde_json",
  "tempfile",
