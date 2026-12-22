@@ -49,8 +49,13 @@ stating what to compare against Fusion.
    with the unit — scaling the composed coordinates, as the crate does, is
    equivalent. A reference to a missing object (build item or component)
    fails the whole import: the crate now fails with code 2
-   instead of skipping the reference. The crate's depth guard against a cyclic
-   component reference is a deliberate robustness divergence. Compare: the returned bodies and order on a
+   instead of skipping the reference. A resource's kind comes from its content
+   (`<mesh>` or `<components>`), not from the `type` attribute. Current
+   choices for malformed component graphs (Fusion's handling is unrecorded):
+   a cycle on the active expansion path, nesting deeper than 256 levels, or an
+   expansion past 2^20 mesh instances or 2^28 vertices plus triangles fails
+   the whole import with code 2 before any body is built — never a partial
+   result. Compare: the returned bodies and order on a
    fixture corpus under Wine (optional runtime differential). Isolated in
    `readers::tmf`; test `tmf_build_items_and_components_pinned`
    (active regression).
