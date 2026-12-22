@@ -199,7 +199,17 @@ impl Design {
     }
 
     fn commit_config(&mut self, label: &str, undoable: bool, op: ConfigOp) -> DesignResult<()> {
-        self.commit(label, undoable, vec![Op::Config(op)])
+        let mut ops = self.prepare_references()?;
+        ops.push(Op::Config(op));
+        self.commit(label, undoable, ops)
+    }
+
+    /// Commits configuration steps (undoable), after recording the referenced designs
+    /// the insert columns name.
+    pub(crate) fn commit_config_ops(&mut self, label: &str, ops: Vec<Op>) -> DesignResult<()> {
+        let mut all = self.prepare_references()?;
+        all.extend(ops);
+        self.commit(label, true, all)
     }
 
     // ------------------------------------------------------------------ the design
@@ -758,6 +768,17 @@ impl Design {
         k: &ConfigTableKey,
         target: Target,
     ) -> DesignResult<ConfigColumnKey> {
+        self.add_config_column_with(k, target, None)
+    }
+
+    /// As [`Design::add_config_column`], recording the original design file of an
+    /// insert-standard-design column.
+    pub(crate) fn add_config_column_with(
+        &mut self,
+        k: &ConfigTableKey,
+        target: Target,
+        original: Option<String>,
+    ) -> DesignResult<ConfigColumnKey> {
         let t = self.config_table(k)?;
         if !matches!(t.kind, TableKind::Top | TableKind::CustomTheme) {
             return Err(invalid("the column does not belong in this table"));
@@ -779,6 +800,7 @@ impl Design {
                 id: id.clone(),
                 target,
                 snaps,
+                original,
             },
         )?;
         Ok(self.column_key(&k.id, &id))
