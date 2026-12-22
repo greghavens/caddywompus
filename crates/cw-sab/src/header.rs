@@ -21,8 +21,8 @@ pub const FUSION_PRODUCT_ID: &str = "Autodesk Neutron";
 pub const FUSION_VERSION: i64 = 22700;
 
 /// The file-format revision this crate's writer stores in flags bits 1-7 of new headers — the
-/// crate's current writer default, not a confirmed universal value (the native kernel writes
-/// its own save-file-format version there instead; UNCERTAIN item 6).
+/// crate's current writer default, not a confirmed universal value (the kernel writes its own
+/// save-file-format version there instead; UNCERTAIN item 6).
 pub const FUSION_FORMAT_REVISION: i64 = 2;
 
 /// Millimetres per model unit this crate's writer stores in the header of a body without
@@ -39,9 +39,9 @@ pub const FUSION_RESNOR: f64 = 1e-10;
 
 /// The units value this crate's writer stores in the header of a body with modelling history.
 ///
-/// It is not the model unit. A registry-backed relationship says history bodies store the
-/// kernel's minor version × 10.0 (UNCERTAIN item 3); that relationship is registry evidence,
-/// not a cross-kernel observation. The corpus is separate evidence: the recovered 229.10
+/// It is not the model unit. A checked relationship says history bodies store the kernel's
+/// minor version × 10.0 (UNCERTAIN item 3); that relationship has not been observed across
+/// kernels. The corpus is separate evidence: the recovered 229.10
 /// members store 100.0, while the rule used here (`227.2.x`→20.0, else→30.0) gives 30.0 for
 /// that kernel.
 pub fn history_units(kernel_version: &[u8]) -> f64 {
@@ -93,7 +93,7 @@ pub struct Header<'a> {
     /// Millimetres per model unit: the observed kernel is 229.10, and its recovered members
     /// store 10.0 for bodies without history (Fusion's model unit is the centimetre) and
     /// 100.0 for the recovered history bodies; the kernel's minor-version × 10.0 rule behind
-    /// the history value is registry-backed evidence, not a cross-kernel observation
+    /// the history value is a checked relationship, not a cross-kernel observation
     /// (UNCERTAIN item 3).
     pub units: f64,
     /// Absolute (distance) resolution at save time.
