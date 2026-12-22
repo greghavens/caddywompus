@@ -6,13 +6,18 @@
 //! * a wide string ([`WideString`]): `u32` count of UTF-16 code units, then the units in
 //!   little-endian order.
 //!
-//! Neither form has a terminator, and both keep their content exactly as stored: identifiers
+//! Neither form has a terminator, neither may be longer than [`MAX_STRING_LEN`], and both keep
+//! their content exactly as stored: identifiers
 //! such as type ids are compared byte for byte and written back unchanged, case included.
 
 use std::fmt;
 use std::mem::size_of;
 
 use crate::error::{F3dError, Result};
+
+/// The longest string Fusion reads: a narrow string of more bytes, or a wide string of more
+/// UTF-16 units, makes the stream unreadable (Fusion reports the file as corrupt).
+pub const MAX_STRING_LEN: u32 = 2_097_152;
 
 /// A narrow string: bytes with a `u32` length prefix. The content is kept verbatim; it is ASCII
 /// in every document seen so far, but no encoding is enforced.
@@ -253,9 +258,23 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
 
+    /// A string length prefix, refused above [`MAX_STRING_LEN`] as Fusion refuses it.
+    fn string_len(&mut self) -> Result<usize> {
+        let at = self.pos;
+        let n = self.u32()?;
+        if n > MAX_STRING_LEN {
+            return Err(F3dError::invalid(
+                self.what,
+                Some(at),
+                format!("string length {n} is above the limit of {MAX_STRING_LEN}"),
+            ));
+        }
+        Ok(n as usize)
+    }
+
     /// The bytes of a narrow string, borrowed.
     pub(crate) fn narrow_bytes(&mut self) -> Result<&'a [u8]> {
-        let n = self.u32()? as usize;
+        let n = self.string_len()?;
         self.bytes(n)
     }
 
@@ -266,7 +285,7 @@ impl<'a> Reader<'a> {
 
     /// A wide string.
     pub(crate) fn wide(&mut self) -> Result<WideString> {
-        let n = self.u32()? as usize;
+        let n = self.string_len()?;
         let bytes = self.bytes(n.checked_mul(2).ok_or(F3dError::Truncated {
             what: self.what,
             offset: self.pos,
@@ -326,8 +345,21 @@ pub(crate) fn put_count(out: &mut Vec<u8>, n: usize, what: &'static str) -> Resu
 
 /// Append a narrow string given as bytes.
 pub(crate) fn put_narrow_bytes(out: &mut Vec<u8>, bytes: &[u8], what: &'static str) -> Result<()> {
+    check_string_len(bytes.len(), what)?;
     put_count(out, bytes.len(), what)?;
     out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Refuse to write a string Fusion could not read back ([`MAX_STRING_LEN`]).
+fn check_string_len(len: usize, what: &'static str) -> Result<()> {
+    if len > MAX_STRING_LEN as usize {
+        return Err(F3dError::invalid(
+            what,
+            None,
+            format!("string length {len} is above the limit of {MAX_STRING_LEN}"),
+        ));
+    }
     Ok(())
 }
 
@@ -338,6 +370,7 @@ pub(crate) fn put_narrow(out: &mut Vec<u8>, s: &NarrowString, what: &'static str
 
 /// Append a wide string.
 pub(crate) fn put_wide(out: &mut Vec<u8>, s: &WideString, what: &'static str) -> Result<()> {
+    check_string_len(s.0.len(), what)?;
     put_count(out, s.0.len(), what)?;
     out.reserve(2 * s.0.len());
     for unit in &s.0 {
@@ -417,6 +450,31 @@ impl ModuleVersions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Strings longer than the limit are refused on read (before their bytes are looked at)
+    /// and on write; the limit itself is accepted.
+    #[test]
+    fn string_length_limit() {
+        let limit = MAX_STRING_LEN as usize;
+        let at_limit = vec![b'a'; limit];
+        let mut out = Vec::new();
+        put_narrow_bytes(&mut out, &at_limit, "t").unwrap();
+        assert_eq!(Reader::new(&out, "t").narrow().unwrap().0.len(), limit);
+        assert!(put_narrow_bytes(&mut Vec::new(), &vec![b'a'; limit + 1], "t").is_err());
+        let wide = WideString(vec![u16::from(b'a'); limit + 1]);
+        assert!(put_wide(&mut Vec::new(), &wide, "t").is_err());
+        // A length prefix one above the limit fails even when the bytes are all there.
+        let mut over = (MAX_STRING_LEN + 1).to_le_bytes().to_vec();
+        over.resize(over.len() + 2 * (limit + 1), b'a');
+        assert!(matches!(
+            Reader::new(&over, "t").narrow(),
+            Err(F3dError::Invalid { .. })
+        ));
+        assert!(matches!(
+            Reader::new(&over, "t").wide(),
+            Err(F3dError::Invalid { .. })
+        ));
+    }
 
     #[test]
     fn strings_round_trip() {
