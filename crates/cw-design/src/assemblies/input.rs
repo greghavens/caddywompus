@@ -29,6 +29,7 @@ impl JointOriginKey {
 }
 
 /// One side of a joint: a geometry or a joint origin.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum JointSide {
     /// A joint geometry.
@@ -43,6 +44,7 @@ pub enum JointSide {
 }
 
 /// A direction of a motion setter: `JointDirections` with its custom entity.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputDirection {
     /// X of the aligned frame.
