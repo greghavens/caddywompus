@@ -416,6 +416,51 @@ impl Design {
         })
     }
 
+    /// `Feature.bodies`: the bodies a timeline entry produced that exist at the marker,
+    /// in order.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle.
+    pub fn feature_bodies(&self, feature: EntryKey) -> DesignResult<Vec<BodyKey>> {
+        api(|| {
+            let index = self.entry_index(feature)?;
+            Ok(self
+                .state
+                .bodies()
+                .into_iter()
+                .filter(|b| b.source == index)
+                .map(|b| self.body_key(b.source, b.ordinal))
+                .collect())
+        })
+    }
+
+    /// `BRepBody.name`: `Body` and the body's position among its component's bodies,
+    /// counting from 1.
+    ///
+    /// # Errors
+    /// Code 3 for a body of another design or one that no longer exists.
+    pub fn body_name(&self, body: BodyKey) -> DesignResult<String> {
+        api(|| {
+            if body.design != self.state.uid {
+                return Err(DesignError::bad_call(
+                    "the object belongs to another design",
+                ));
+            }
+            let bodies = self.state.bodies();
+            let component = bodies
+                .iter()
+                .find(|b| b.source == body.source && b.ordinal == body.ordinal)
+                .map(|b| b.component)
+                .ok_or_else(|| DesignError::bad_call("the body no longer exists"))?;
+            let n = bodies
+                .iter()
+                .filter(|b| b.component == component)
+                .position(|b| b.source == body.source && b.ordinal == body.ordinal)
+                .map_or(0, |p| p + 1);
+            Ok(format!("Body{n}"))
+        })
+    }
+
     /// `Component.occurrences`: the native occurrences the component holds, in creation
     /// order.
     ///
