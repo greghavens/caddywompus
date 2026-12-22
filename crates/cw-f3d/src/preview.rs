@@ -50,9 +50,10 @@ pub enum PreviewSize {
     Big,
 }
 
-/// The two pattern sets Fusion uses to find a document's thumbnail. Each set holds two patterns
+/// The two pattern sets cw-f3d uses to find a document's thumbnail. Each set holds two patterns
 /// (exact strings in [`preview_patterns`]): one naming the `Fusion` sub-asset folder, one naming
-/// the `Active` one, in that order.
+/// the `Active` one, in cw-f3d's selection precedence (the native lookup sequence is in the
+/// registry, H1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewPatterns {
     /// The desktop shell's thumbnail provider: a `*`-wildcard pattern around each folder word
@@ -63,7 +64,7 @@ pub enum PreviewPatterns {
     InApp,
 }
 
-/// The two patterns tried, in order, for `set` and `size`.
+/// The two patterns, in cw-f3d's selection precedence, for `set` and `size`.
 #[must_use]
 pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'static str; 2] {
     match (set, size) {
