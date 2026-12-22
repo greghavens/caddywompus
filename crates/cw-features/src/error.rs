@@ -9,7 +9,7 @@
 //! an outermost call clears it before the member runs, nested calls do not, and reading it
 //! does not clear it.
 //!
-//! `logError` replaces the record with the new code and text, except that when the current
+//! Logging an error replaces the record with the new code and text, except that when the current
 //! record has code 3 and the new code is not 3, the code-3 record is kept — so an inner
 //! setter's code-3 failure survives an outer member's own internal code-2 error.
 //!
@@ -117,13 +117,13 @@ pub fn get_last_error() -> LastErrorRecord {
     LAST_ERROR.with(|record| record.borrow().clone())
 }
 
-/// `logError`: replaces the record with the new code and text, except that when the current
+/// Logs an error: replaces the record with the new code and text, except that when the current
 /// record has code 3 and the new code is not 3, the code-3 record is kept.
 pub fn log_error(message: impl Into<String>, code: FeatureErrorCode) {
     log_error_at(message, code, None, None);
 }
 
-/// `logError` with the failure site's source location. The stored description stays the
+/// [`log_error`] with the failure site's source location. The stored description stays the
 /// message alone — the source file and line are not stored in it.
 pub fn log_error_at(
     message: impl Into<String>,
