@@ -51,7 +51,8 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             (Some(u), v) => Val::Num(v.num() * u.conversion_factor() + u.offset()),
             (None, v) => v,
         };
-        // As in the bytecode machine, a non-finite intermediate fails the evaluation.
+        // As in the bytecode machine, a successful result that is not finite is the
+        // non-finite compute error, at every node, not a successful value.
         if let Val::Num(x) = v
             && !x.is_finite()
         {
