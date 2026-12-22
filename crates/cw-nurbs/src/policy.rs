@@ -220,8 +220,8 @@ pub const RATIONAL_MEANS_HAS_WEIGHTS: bool = true;
 /// Whether conic conversions ([`crate::convert`]) produce knots over `[0, 1]` (`true`) or over
 /// the arc's angular range `[start_angle, end_angle]` (`false`).
 ///
-/// Fusion's `asNurbsCurve` was decompiled and confirmed (2026-12-21): degree 2, one segment per
-/// started quarter turn, interior knots of multiplicity 2, middle weights `cos(Δθ / 2)` — but
+/// Fusion's `asNurbsCurve` was confirmed (2026-12-21): degree 2, one segment per started
+/// quarter turn, interior knots of multiplicity 2, middle weights `cos(Δθ / 2)` — but
 /// Fusion's knots lie over the arc's raw angular range `[start_angle, end_angle]`, not `[0, 1]`.
 /// This crate normalises to `[0, 1]` as a documented representation choice (the only divergence
 /// from Fusion's output); degree, segment count, multiplicity, weights and point counts match.
