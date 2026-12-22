@@ -2427,6 +2427,9 @@ struct Section {
     /// The maximum page size of release 2007 files.
     max_size_21: usize,
     compressed: bool,
+    /// The encryption value of the section map (2 marks the file dependency list; its
+    /// meaning is not documented).
+    encrypted: u32,
     /// The release 2007 hash code.
     hash: u32,
     /// The release 2007 encoding: 1 plain, 4 interleaved Reed–Solomon.
@@ -2440,107 +2443,94 @@ struct Sections {
     stream: Vec<&'static str>,
 }
 
+/// A section's place in the containers: page sizes (2004 style, 2007), compression,
+/// encryption value, 2007 hash code and 2007 encoding.
+struct Layout(usize, usize, bool, u32, u32, u32);
+
 fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
     let (objects_data, map) = objects_section(objects);
-    let s = |name, data, page_size, max_size_21, compressed, hash, encoding| Section {
+    let s = |name, data, l: Layout| Section {
         name,
         data,
-        page_size,
-        max_size_21,
-        compressed,
-        hash,
-        encoding,
+        page_size: l.0,
+        max_size_21: l.1,
+        compressed: l.2,
+        encrypted: l.3,
+        hash: l.4,
+        encoding: l.5,
     };
     Sections {
         map: vec![
-            s("", Vec::new(), 0x7400, 0x7400, true, 0, 4),
+            s("", Vec::new(), Layout(0x7400, 0x7400, true, 0, 0, 4)),
             s(
                 "AcDb:FileDepList",
                 vec![0; 8],
-                0x80,
-                0x100,
-                false,
-                0x6c42_05ca,
-                1,
+                Layout(0x80, 0x100, false, 2, 0x6c42_05ca, 1),
+            ),
+            s(
+                "AcDb:AppInfo",
+                app_info_section(),
+                Layout(0x80, 0x300, false, 0, 0x3fa0_043e, 1),
             ),
             s(
                 "AcDb:Preview",
                 preview_section(),
-                0x400,
-                0x400,
-                false,
-                0x40aa_0473,
-                1,
+                Layout(0x400, 0x400, false, 0, 0x40aa_0473, 1),
             ),
             s(
                 "AcDb:SummaryInfo",
                 summary_section(p),
-                0x100,
-                0x80,
-                false,
-                0x717a_060f,
-                1,
+                Layout(0x100, 0x80, false, 0, 0x717a_060f, 1),
+            ),
+            s(
+                "AcDb:RevHistory",
+                rev_history_section(),
+                Layout(0x7400, 0x1000, true, 0, 0x60a2_05b3, 4),
             ),
             s(
                 "AcDb:AcDbObjects",
                 objects_data,
-                0x7400,
-                0xf800,
-                true,
-                0x674c_05a9,
-                4,
+                Layout(0x7400, 0xf800, true, 0, 0x674c_05a9, 4),
+            ),
+            s(
+                "AcDb:ObjFreeSpace",
+                free_space_section(p, objects.len()),
+                Layout(0x7400, 0xf800, true, 0, 0x77e2_061f, 4),
             ),
             s(
                 "AcDb:Template",
                 template_section(p),
-                0x7400,
-                0x400,
-                true,
-                0x4a14_04ce,
-                4,
+                Layout(0x7400, 0x400, true, 0, 0x4a14_04ce, 4),
             ),
             s(
                 "AcDb:Handles",
                 object_map_section(&map),
-                0x7400,
-                0xf800,
-                true,
-                0x3f6e_0450,
-                4,
+                Layout(0x7400, 0xf800, true, 0, 0x3f6e_0450, 4),
             ),
             s(
                 "AcDb:Classes",
                 classes_section(p, objects),
-                0x7400,
-                0xf800,
-                true,
-                0x3f54_045f,
-                4,
+                Layout(0x7400, 0xf800, true, 0, 0x3f54_045f, 4),
             ),
             s(
                 "AcDb:AuxHeader",
                 aux_header_section(p),
-                0x7400,
-                0x800,
-                true,
-                0x54f0_050a,
-                4,
+                Layout(0x7400, 0x800, true, 0, 0x54f0_050a, 4),
             ),
             s(
                 "AcDb:Header",
                 header_section(p),
-                0x7400,
-                0x800,
-                true,
-                0x32b8_03d9,
-                4,
+                Layout(0x7400, 0x800, true, 0, 0x32b8_03d9, 4),
             ),
         ],
         stream: vec![
             "AcDb:SummaryInfo",
             "AcDb:Preview",
+            "AcDb:AppInfo",
             "AcDb:FileDepList",
+            "AcDb:RevHistory",
             "AcDb:AcDbObjects",
+            "AcDb:ObjFreeSpace",
             "AcDb:Template",
             "AcDb:Handles",
             "AcDb:Classes",
@@ -2548,6 +2538,64 @@ fn build_sections(p: &Plan, objects: &[Rec]) -> Sections {
             "AcDb:Header",
         ],
     }
+}
+
+/// A text of the application information: its length in UTF-16 units counting the
+/// terminator, the units and the terminator.
+fn wide_text(out: &mut Vec<u8>, text: &str) {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    out.extend_from_slice(&(units.len() as u16 + 1).to_le_bytes());
+    for u in units {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out.extend_from_slice(&[0, 0]);
+}
+
+/// The application information of release 2007 and later: the writer's name and version,
+/// with zero checksums and no comment. It is kept within one Reed–Solomon block of 251
+/// bytes, where a page without interleaving reads the same as an interleaved one.
+fn app_info_section() -> Vec<u8> {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut out = 2u32.to_le_bytes().to_vec();
+    wide_text(&mut out, "AppInfoDataList");
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&[0; 16]);
+    wide_text(&mut out, version);
+    out.extend_from_slice(&[0; 16]);
+    wide_text(&mut out, "");
+    out.extend_from_slice(&[0; 16]);
+    wide_text(
+        &mut out,
+        &format!("<ProductInformation name =\"caddywompus\" build_version=\"{version}\"/>"),
+    );
+    // The version once more as 8-bit text with its terminator.
+    out.extend_from_slice(&(version.len() as u16 + 1).to_le_bytes());
+    out.extend_from_slice(version.as_bytes());
+    out.push(0);
+    out
+}
+
+/// The revision history of release 2007 and later: no revisions recorded.
+fn rev_history_section() -> Vec<u8> {
+    [0u32, 0, 1, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect()
+}
+
+/// The free-space record: the object count, the update time, the objects' offset in their
+/// section, and four pairs of 32-bit limits.
+fn free_space_section(p: &Plan, objects: usize) -> Vec<u8> {
+    let mut out = 0u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&(objects as u32).to_le_bytes());
+    out.extend_from_slice(&p.stamp.day.to_le_bytes());
+    out.extend_from_slice(&p.stamp.ms.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.push(4);
+    for v in [0x32u32, 0, 0x64, 0, 0x200, 0, 0xffff_ffff, 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 /// The objects section (a leading 0x0dca, then the objects) and each object's handle and
@@ -3289,7 +3337,7 @@ mod r2004 {
             put(&mut sm, 1);
             put(&mut sm, if sec.compressed { 2 } else { 1 });
             put(&mut sm, id_of(i));
-            put(&mut sm, 0);
+            put(&mut sm, sec.encrypted);
             let mut name = [0u8; 64];
             name[..sec.name.len()].copy_from_slice(sec.name.as_bytes());
             sm.extend_from_slice(&name);
@@ -3724,7 +3772,7 @@ mod r2007 {
             let name: Vec<u16> = sec.name.encode_utf16().collect();
             put(&mut sm, sec.data.len() as u64);
             put(&mut sm, sec.max_size_21 as u64);
-            put(&mut sm, 0);
+            put(&mut sm, u64::from(sec.encrypted));
             put(&mut sm, u64::from(sec.hash));
             put(&mut sm, (name.len() as u64 + 1) * 2);
             put(&mut sm, 0);
