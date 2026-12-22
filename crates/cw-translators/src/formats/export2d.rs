@@ -1694,7 +1694,7 @@ fn curve_kind(
                 knots: nc.knots().to_vec(),
                 control_points: cps,
                 weights: if nc.is_rational() {
-                    nc.weights().map(<[f64]>::to_vec).unwrap_or_default()
+                    nc.weights().unwrap_or_default()
                 } else {
                     Vec::new()
                 },
