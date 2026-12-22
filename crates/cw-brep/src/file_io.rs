@@ -49,7 +49,7 @@ use cw_geom::{
     Plane, Polyline3D, Sphere, Surface, Torus,
 };
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_sab::{Header, Magic, SabFile, Str, Token, Writer};
+use cw_sab::{Header, Magic, Restore, SabFile, Str, Token, Writer};
 use cw_topology::{EdgeId, FaceId, LoopId, LumpId, ShellId, Topology, VertexId};
 
 use crate::body::BRepBody;
@@ -862,7 +862,8 @@ fn parse_text(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
 }
 
 fn parse_binary(bytes: &[u8]) -> Result<(ReadHeader, Vec<Record>), BRepError> {
-    let file = SabFile::parse(bytes).map_err(|_| unreadable())?;
+    // A standalone binary file: read without history, stopping on problems.
+    let file = SabFile::parse(bytes, Restore::FUSION_FILE).map_err(|_| unreadable())?;
     let h = file.header();
     let header = ReadHeader {
         top_level: h.entity_count,
