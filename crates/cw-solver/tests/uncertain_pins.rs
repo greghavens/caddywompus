@@ -95,7 +95,7 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 
 /// U-SOL-1 (resolved): a failed single-constraint solve passes the verified
 /// abort boundary — phase re-set (1,0,0), transaction aborted with false,
-/// sketch graph cleared (180025cf0, both failure branches) — and then the
+/// sketch graph cleared (both failure branches) — and then the
 /// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
 /// sketch-document layer (TransactionMgr::abort); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
@@ -119,7 +119,7 @@ fn pin_abort_resets_phase_and_keeps_system() {
 
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
 /// constraint pointers plus a status object in the reference). Verified
-/// transitions (1800278c0): `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
+/// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
 /// failure is reported via `Status::addError` + `vcsSolvingFailed`
 /// (35789–35792). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
@@ -150,8 +150,8 @@ fn pin_multi_cons_set_effect_unverified() {
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
 /// residual within the linear tolerance); a system that cannot converge reports
 /// the iteration cap. Checked 2026-12-21: the cap of 100 is not attributable to
-/// the constraint Newton loop — the `< 100` loops found (18011f6d0, 1801200f0,
-/// 1802206f0) are specialized solvers or a math helper — so it stays a crate
+/// the constraint Newton loop — the `< 100` loops found are specialized solvers
+/// or a math helper — so it stays a crate
 /// convention.
 #[test]
 #[ignore = "U-SOL-2: convergence internals unverified"]
@@ -209,7 +209,7 @@ fn pin_light_status_analysis_is_count_proxy() {
 /// U-SOL-3: the constraint status enum carries the four observable states; a
 /// fresh constraint is Unsolved, and a successful solve marks every satisfied
 /// constraint Met. Checked 2026-12-21: a twelve-value status string set exists
-/// in the library (1803b2fa8–1803b3120, typed `enum VCSStatus`, used by
+/// in the library (typed `enum VCSStatus`, used by
 /// `logPrePositioingSolveStatus`), but it is not established whether it is the
 /// per-constraint enum or a system-level solve-status enum — the complete
 /// per-constraint enum stays unverified.
@@ -266,8 +266,8 @@ fn pin_status_enum_observable_states() {
 
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
 /// fixes the body completely. Checked 2026-12-21: the four DOF entry points
-/// are verified as separate replay calls (18031f3e0/18031f450/18031f660/
-/// 18031f910), consistent with separate per-DOF-kind operations; the exact
+/// are verified as separate replay calls, consistent with separate per-DOF-kind
+/// operations; the exact
 /// DOF-mode encoding behind `setDOFMode` is not captured.
 #[test]
 #[ignore = "U-SOL-3: DOF-mode encoding unverified"]
@@ -286,8 +286,8 @@ fn pin_dof_mode_removals_accumulate() {
 /// U-SOL-3 (resolved): the transcript journals structured calls — the verified
 /// call name plus the arguments/mutations the replay reads (handles, counts).
 /// The record shape is confirmed by the VCS replay bodies, which read the
-/// transcript's named arguments (DOF replays 18031f3e0/18031f450/18031f660/
-/// 18031f910; min-movement replays 180339c70/180339dc0). The wire format of
+/// transcript's named arguments (DOF replays; min-movement replays). The wire
+/// format of
 /// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
 fn pin_transcript_records_structured_calls() {
@@ -325,8 +325,8 @@ fn pin_error_code_mapping() {
 /// U-SOL-4: the min-movement slot returns true without checking solve status,
 /// restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21: the replay shapes are
-/// verified (180339c70 reads the six inputs and calls the +0x890 slot with a
-/// reserved zero; 180339dc0 calls +0x8b8 with restore on); the internal
+/// verified (reads the six inputs and calls the +0x890 slot with a
+/// reserved zero; calls +0x8b8 with restore on); the internal
 /// semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
@@ -341,7 +341,7 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved): the offset triple (1,0,1) is confirmed behind the
-/// legacy-offset gate in `solveWithOffsets` (1800292e0: `hasLegacyOffsets`
+/// legacy-offset gate in `solveWithOffsets` (`hasLegacyOffsets`
 /// check 36227/36422, offset status set 36717, offset binding 36769), which
 /// this crate does not model; every modelled solve path ends at CLEAN, success
 /// or failure, and records its local transition sequence separately.

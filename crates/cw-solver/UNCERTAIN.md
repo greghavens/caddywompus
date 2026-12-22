@@ -16,14 +16,14 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 ## U-SOL-1 — Solve order, local aborts, rollback
 
 **Resolved (2026-12-21) — abort boundary:** both failure branches of the
-one-constraint `solve` overload (180025cf0) pass the same abort sequence:
+one-constraint `solve` overload pass the same abort sequence:
 status re-set `(1,0,0)` (`updateSolveStatus(true,false,false)`), transaction
 aborted with false (`TransactionMgr::abort`, 34854/34885), sketch graph
 cleared (`clearSketchGraph`, 34860/34890), and the epilogue ends `(0,0,0)`.
 Pose rollback lives at the sketch-document layer (`TransactionMgr::abort`);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
-**Unresolved — multi-cons set effect:** `solveWithMultiCons` (1800278c0) is
+**Unresolved — multi-cons set effect:** `solveWithMultiCons` is
 verified to enter `(1,0,0)` → `(1,1,0)` with NO abort site — a failure
 reaches the epilogue unchanged and is reported via `Status::addError` with
 `VCSErrorCodes::vcsSolvingFailed()` (35789–35792). What a non-empty
@@ -49,8 +49,8 @@ whole system. Both entry points clear and record their transition sequence
 
 **Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not
 attributable to the constraint Newton loop. The `< 100` iteration loops found
-in the solver library (18011f6d0, 1801200f0) look like specialized solvers; a
-third candidate loop (1802206f0) is a double-argument math helper, not
+in the solver library look like specialized solvers; a
+third candidate loop is a double-argument math helper, not
 confirmed as the main constraint Newton loop. The cap stays a crate convention.
 **Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
 new evidence this wave for the full `bodyConstrainedStatusAnalysis` variant or
@@ -76,17 +76,15 @@ handles drop out of the count.
 
 **Resolved (2026-12-21) — transcript record shape:** the VCS replay bodies read
 the transcript's structured records — call name plus the complete argument list.
-Confirmed on the DOF replays (`replay_VCSRigidBody_removeRotationFreedom`
-18031f3e0, `removeTranslationFreedom` 18031f450, `restoreDOF` 18031f660,
-`setDOFMode` 18031f910; the records read named arguments — body handle,
-grounded body, constraint handles via +0x5c8) and on the min-movement replays
-(180339c70/180339dc0). The record shape (name + arguments) is the crate's
+Confirmed on the DOF replays (`replay_VCSRigidBody_removeRotationFreedom`, `removeTranslationFreedom`, `restoreDOF`,
+`setDOFMode`; the records read named arguments — body handle,
+grounded body, constraint handles via +0x5c8) and on the min-movement replays. The record shape (name + arguments) is the crate's
 journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (stands):** a twelve-value status string set
 was found in the library's strings (`kExternallySolved` …
-`kSolvedButTranslationRedundant`, 1803b2fa8–1803b3120, plus `"UnKnown VCS
-Status"` 1803b3140), typed `enum VCSStatus` (the header typedef carries no
+`kSolvedButTranslationRedundant`, plus `"UnKnown VCS
+Status"`), typed `enum VCSStatus` (the header typedef carries no
 values) and used by `logPrePositioingSolveStatus` (transcript-manager virtual
 function #18). It is not established whether this is the per-constraint
 solve-status enum the crate models (four states) or a system-level solve-status
@@ -119,11 +117,11 @@ classes.
 ## U-SOL-4 — Assembly-side min-movement rule
 
 **Checked 2026-12-21 — replay shape (stands):** both replays are verified —
-`replay_VCSSystem_minMovementSolve` (180339c70) reads the constraint handles,
+`replay_VCSSystem_minMovementSolve` reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (default on), and calls the virtual
 slot at +0x890 with a reserved zero between the redundancy and tolerance
-arguments; `replay_VCSSystem_minMovementSolveForEqualCons` (180339dc0) reads
+arguments; `replay_VCSSystem_minMovementSolveForEqualCons` reads
 two constraint-handle groups and calls the slot at +0x8b8 with restore on. The
 read order matches the record shape the crate journals. What the slot calls do
 internally — which constraint set the redundancy check covers, what the option
@@ -161,7 +159,7 @@ internally is unverified.
 ## U-SOL-5 — Offset phase
 
 **Resolved (2026-12-21):** the `(1,0,1)` triple is produced only behind the
-legacy-offset gate: `solveWithOffsets` (1800292e0) checks `hasLegacyOffsets`
+legacy-offset gate: `solveWithOffsets` checks `hasLegacyOffsets`
 (36227/36422) before binding the offset solver
 (`OffsetAssociation::offsetConstraint`, 36769), and the offset triple is set
 via `updateSolveStatus(true,false,true)` (36717). The crate has no legacy
@@ -173,9 +171,9 @@ success or failure, and records its local transition sequence separately.
 
 ## U-SOL-8 — Version string
 
-**Resolved (2026-12-21):** `VCSSystem::versionNumber` (1802ecc10) is a static getter
+**Resolved (2026-12-21):** `VCSSystem::versionNumber` is a static getter
 returning the literal `187.0.0.65535` — the crate's default is that string. The second
-version-like string `6.1.4.0` (1803ceff8) sits inside the SDK telemetry string cluster
+version-like string `6.1.4.0` sits inside the SDK telemetry string cluster
 (`_sdk_api_version` / `TrackAPI_AdpSDKCore` neighbours) and is referenced by no solver
 body: it is the SDK API version, not a solver-version role. The export table carries no
 version setter, so the host-settable round trip stays a crate convention.
@@ -184,12 +182,12 @@ version setter, so the host-settable round trip stays a crate convention.
 ## U-TOL-1 — Tolerance defaults
 
 **Resolved (2026-12-21):** the literal initials of the thread-local tolerances are read
-off the library's TLS template block (1803e2cf0, the TLS directory's
+off the library's TLS template block (the TLS directory's
 `StartAddressOfRawData`): the linear slot (+0x08) starts at `1e-5`, the angular slot
-(+0x10) at `1e-4`. The `linTol` (1802e3e30) / `angTol` (180269cc0) getters read those
-two slots; `setTol` (1802eb030) writes angle first, linear second — confirmed by the
-`replay_VCSSystem_setTol` transcript field order (18033a480, reads `angTol` then
-`linTol`). The `VCSMathTol` constructor (180356c10) reads the two getters at
+(+0x10) at `1e-4`. The `linTol` / `angTol` getters read those
+two slots; `setTol` writes angle first, linear second — confirmed by the
+`replay_VCSSystem_setTol` transcript field order (reads `angTol` then
+`linTol`). The `VCSMathTol` constructor reads the two getters at
 construction time, angle first, linear second. The template's only internal writer
 path is that transcript replay — no load-time code overwrites the template.
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
