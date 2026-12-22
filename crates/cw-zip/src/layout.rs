@@ -16,9 +16,7 @@
 //! geometry cache, four levels down — come after every shallower file of every sub-asset.
 //!
 //! A package opened from an existing archive and saved again rebuilds its tree from the
-//! archive instead ([`reopened_member_order`]): files keep the archive's order inside their
-//! folder, while sibling folders end up in descending order of their full paths compared
-//! without regard to case.
+//! archive instead ([`crate::package`]).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -124,44 +122,6 @@ impl<'n> Tree<'n> {
 #[must_use]
 pub fn member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
     let mut tree = Tree::new();
-    for (i, name) in names.iter().enumerate() {
-        tree.add(i, name.as_ref());
-    }
-    tree.order(names.len())
-}
-
-/// The order in which Fusion writes a package it opened from an archive holding `names` (in
-/// archive order) and saved again: a permutation of `0..names.len()`.
-///
-/// Files keep their archive order inside their folder. Folders, the ones implied by names
-/// included, are sorted by full path compared as lower case, then attached to their parents
-/// from the last to the first, so sibling folders come out in descending order.
-#[must_use]
-pub fn reopened_member_order<S: AsRef<str>>(names: &[S]) -> Vec<usize> {
-    let mut folders: Vec<&str> = Vec::new();
-    let mut seen: HashMap<&str, ()> = HashMap::new();
-    for name in names {
-        let name = name.as_ref();
-        let mut folder = if name.ends_with('/') {
-            Some(name)
-        } else {
-            parent_folder(name)
-        };
-        while let Some(path) = folder {
-            if seen.insert(path, ()).is_some() {
-                break;
-            }
-            folders.push(path);
-            folder = parent_folder(path);
-        }
-    }
-    folders.sort_by_cached_key(|path| path.to_lowercase());
-    let mut tree = Tree::new();
-    let ids: Vec<usize> = folders.iter().map(|path| tree.attach(path)).collect();
-    for (&path, &id) in folders.iter().zip(&ids).rev() {
-        let parent = tree.ids[parent_folder(path).unwrap_or("")];
-        tree.children[parent].push(id);
-    }
     for (i, name) in names.iter().enumerate() {
         tree.add(i, name.as_ref());
     }
@@ -388,46 +348,5 @@ mod tests {
         // "A/q/" is implied by the first file before "A/p/" is added.
         let names = ["A/", "A/q/f", "A/p/", "A/p/g"];
         assert_eq!(member_order(&names), [0, 2, 1, 3]);
-    }
-
-    #[test]
-    fn reopened_packages_list_sibling_folders_in_descending_order() {
-        let names = [
-            "S/", "S/B/", "S/d/", "S/A/", "S/B/1", "S/d/2", "S/A/3", "S/A/0",
-        ];
-        let order: Vec<&str> = reopened_member_order(&names)
-            .into_iter()
-            .map(|i| names[i])
-            .collect();
-        assert_eq!(
-            order,
-            [
-                "S/", "S/d/", "S/B/", "S/A/", "S/d/2", "S/B/1", "S/A/3", "S/A/0"
-            ]
-        );
-    }
-
-    #[test]
-    fn reopened_packages_sort_implied_folders_too() {
-        // "T/" and "T/Previews/" exist only through the file names.
-        let names = [
-            "T/Previews/p.png",
-            "T/Breps/b.smb",
-            "T/Manifest.dat",
-            "Manifest.dat",
-        ];
-        let order: Vec<&str> = reopened_member_order(&names)
-            .into_iter()
-            .map(|i| names[i])
-            .collect();
-        assert_eq!(
-            order,
-            [
-                "Manifest.dat",
-                "T/Manifest.dat",
-                "T/Previews/p.png",
-                "T/Breps/b.smb"
-            ]
-        );
     }
 }
