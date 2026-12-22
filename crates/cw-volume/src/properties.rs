@@ -1073,22 +1073,21 @@ mod tests {
 
     /// UNCERTAIN-62 (item 4): the segment evaluator is settled; the per-type maths stands.
     /// Settled (2026-12-21, decompiled): the AVKCoreGraph control-point-map segment
-    /// evaluator — the caller at dump line 75689 names
-    /// the struct `ControlPointMapEval<double>`; also called from dump lines 12480, 143211
-    /// and 70891/70892/71013/71014 (two-map
-    /// component evals). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); entries are 0x58-byte (11-double) records; the
-    /// per-entry interpolation callable sits at entry double offset 7 (byte 0x38) and is
+    /// evaluator — a caller names
+    /// the struct `ControlPointMapEval<double>`; also called from two-map
+    /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
+    /// value; x ≥ last key → last value); entries are fixed-size (11-double) records; the
+    /// per-entry interpolation callable sits at the recorded entry offset and is
     /// called as (x, map_ptr); the scan picks the first entry with key ≥ x. The
-    /// interpolation-type strings exist ("CtrlPtMap" 1805f5ec8, "Unsupported interpolation
-    /// type" 1805f5ed8, "cubic" 1805f5f74, "smooth" 1805f5f7c, "linear" 1805f5f84,
-    /// "nearest" 1805f5f90), and a callable region is referenced as stored function
-    /// pointers (a reference at dump lines 13870/13895; dump line 145627 builds a
+    /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
+    /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is referenced as stored function
+    /// pointers (locators recorded in the registry; one site builds a
     /// "linear" record)
     /// — but the bodies are not emitted in the dump. Open: which of Cubic and Smooth uses
     /// the Hermite form, each one's tangent rule, and Nearest's tie at the midpoint.
     /// Caution: the pointer-reference bodies may be VolCircle-related (RTTI
-    /// `VolCircleEvalImpl` 18074cb18) — verify linkage before citing them. The crate uses the
+    /// `VolCircleEvalImpl`) — verify linkage before citing them (addresses recorded in the
+    /// registry). The crate uses the
     /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
     /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
     /// nearest-ties-to-left. Compare these values against Fusion:
@@ -1121,9 +1120,9 @@ mod tests {
     }
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
-    /// segments as a flat `vector<int>` (`segments()`, object offset 0x18)
-    /// and the radii as a `vector<double>` (`radii()`, offset 0x30);
-    /// `operator_bool` is only a null check. No explicit odd-length
+    /// segments as a flat `vector<int>` (`segments()`, object offset recorded in the
+    /// registry) and the radii as a `vector<double>` (`radii()`, offset recorded in the
+    /// registry); `operator_bool` is only a null check. No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and a flat index
     /// vector is consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration lives in the SDF consumer, outside the

@@ -935,8 +935,8 @@ mod tests {
     fn uncertain_plane_sampling_zero_axis() {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
-        // `setPlaneSampling_raw` unwrapped — the call site (vtable slot
-        // 0x108 = `isPerpendicularTo_raw`) has no try/catch. The host's
+        // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
+        // vtable slot recorded in the registry) has no try/catch. The host's
         // null/`isValid` guards pass a zero-length axis (`isValid` is the proxy-state
         // check, not a magnitude check), and the normalised copy of the axis stays
         // zero-length (`normalize_raw` ignores the kernel's failure), so the test runs on
@@ -1283,13 +1283,16 @@ mod tests {
     /// Item 16 (evaluation half): what `evaluateLevelSet` does when nothing is connected to
     /// the BoundarySDF output node. Settled in the crate: the evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
-    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): the level-set builder
-    /// reads the `boundary_sdf` channel, and Fusion wires a geometry
+    /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion wires a geometry
     /// reference into that channel (`setBoundaryBodyDesc` → wiring helper → channel
-    /// connect). Open: whether Fusion fills it from the boundary body's own SDF when the
-    /// output node is unconnected. Compare against Fusion with a boundary body and an
-    /// unconnected BoundarySDF output node: evaluate the level set and check whether the
-    /// body's SDF fills the channel.
+    /// connect); the sampling evidence is item 7's chain — `evaluateLevelSet_raw`
+    /// evaluates `field_ref_for_boundary` per point, and that boundary field is built
+    /// from the volume's boundary_sdf descriptor (the export-path builder is export-only,
+    /// recorded in the registry). Open: whether Fusion fills it from the boundary body's
+    /// own SDF when the output node is unconnected. Compare against Fusion with a
+    /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
+    /// and check whether the body's SDF fills the channel. Both pins stand; the
+    /// automatic-fill trigger stays OPEN.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_boundary_sdf_source_evaluation() {

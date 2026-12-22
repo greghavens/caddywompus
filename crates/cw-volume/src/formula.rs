@@ -911,16 +911,17 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVKCoreGraph
-    /// decompile. Operator table (180375890): `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
+    /// decompile. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
     /// binary minus sits at `+` precedence, left-associative (matches). The grouping pass
-    /// (180377f70) scans each precedence bucket absorbing items left-to-right, so every
+    /// scans each precedence bucket absorbing items left-to-right, so every
     /// operator including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
     /// from the crate's right-associative parse (512), which the assertion pins. The tokenizer
-    /// (1803776f0) skips whitespace silently (matches). A trailing operator is never absorbed,
+    /// skips whitespace silently (matches). A trailing operator is never absorbed,
     /// compiles to NULL and is dropped without error on the original — divergence from the
     /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
     /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
-    /// ("f(xyz, t)" 1805ee450; the node's evaluator binds x/y/z/t).
+    /// (signature string "f(xyz, t)" — the crate registers the same literal; the node's
+    /// evaluator binds x/y/z/t; function addresses recorded in the registry).
     #[test]
     fn uncertain_formula_gaps() {
         let mut e = env();

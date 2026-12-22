@@ -562,19 +562,19 @@ mod tests {
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
     /// evaluation. `DcVolFieldCustomModel::compute` revalidates the
-    /// transform-ref list (field 0x2b0) via `updateTransformRef` — an
-    /// FNV-1a map lookup of the stored old UUID (offsets 0xc8/0xd0), empty path → false —
+    /// transform-ref list (field offset recorded in the registry) via `updateTransformRef` — an
+    /// FNV-1a map lookup of the stored old UUID (offsets recorded in the registry), empty path → false —
     /// then `AvkRefStore::ensureRefFromObjectPath`, which requires the path
-    /// leaf to be a live `Ns::Entity` (vtable +0x10 and `PassiveRefBase::isNull`, else a
-    /// nil UUID), revalidated via `AvkRefWrapper::isAvkRefUpToDate`; geometry refs (field
-    /// 0x270) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,
-    /// false)`. Without a volumetric model: "No volumetric model found. A
-    /// VolumetricModelFeature must precede this feature." Moves are therefore picked up at
+    /// leaf to be a live `Ns::Entity` (liveness virtual and `PassiveRefBase::isNull`, else a
+    /// nil UUID), revalidated via `AvkRefWrapper::isAvkRefUpToDate`; geometry refs (recorded
+    /// field offset) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,
+    /// false)`. Without a volumetric model: the no-model diagnostic, recorded in the
+    /// registry. Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
     /// check (`getTransformRefForAvkUuid` yields an empty ObjectPath). The
     /// transaction path (`setTransformReference`, `onExecute`)
-    /// fails a null model ref with "Custom model is not available for transform reference
-    /// update." and throws code 3 on a request error. Open: what evaluation does with a
+    /// fails a null model ref with the transform-ref diagnostic recorded in the
+    /// registry and throws code 3 on a request error. Open: what evaluation does with a
     /// nil/stale ref, and the exact timing of a move pickup relative to a given evaluation.
     /// The crate reads the occurrence's current transform at evaluation time and a removed
     /// occurrence is unknown. Compare against Fusion: move an occurrence between two
