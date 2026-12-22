@@ -350,7 +350,6 @@ impl SketchError {
                 "entity_one_unsupported" => "entityOne is of an unsupported kind",
                 "entity_two_circle" => "entityTwo must be a circle or an arc",
                 // The §12 pattern resource and range limits.
-                "pattern_too_large" => "the pattern would create too many entities",
                 "pattern_out_of_range" => "a pattern copy would leave the finite coordinate range",
                 // Solving a new constraint or a driven dimension value.
                 "constraint_conflict" => {
@@ -522,6 +521,9 @@ impl SketchError {
                 }
                 // The retired Sketch.offset's empty-chain check.
                 "empty_curve_chain" => "internal check failed: the ordered curve chain is empty",
+                "pattern_out_of_memory" => {
+                    "internal check failed: there is not enough memory for a pattern this large"
+                }
                 "polygon_out_of_memory" => {
                     "internal check failed: there is not enough memory for a polygon with this many edges"
                 }
