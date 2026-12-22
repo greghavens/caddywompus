@@ -1,0 +1,274 @@
+//! In-canvas rendering (`RenderManager.inCanvasRendering`) and its completion event.
+//!
+//! The resolution limit and the quality of the in-canvas ray tracer are process-wide
+//! settings shared by every open document, so they live in [`RapidRenderSettings`], one
+//! instance per process. The render itself runs in the application's graphics layer,
+//! which reports elapsed time, iterations and completion back through this model.
+
+use std::sync::Mutex;
+
+use crate::error::{ApiError, ApiResult};
+
+/// The process-wide in-canvas renderer settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RapidRenderSettings {
+    /// Resolution limit as a fraction of the full resolution (0.2..1).
+    pub resolution_fraction: f64,
+    /// Requested quality (0..1).
+    pub quality: f64,
+}
+
+static SETTINGS: Mutex<RapidRenderSettings> = Mutex::new(RapidRenderSettings {
+    resolution_fraction: 1.0,
+    quality: 0.75,
+});
+
+/// The current process-wide settings.
+#[must_use]
+pub fn rapid_render_settings() -> RapidRenderSettings {
+    *SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn update_settings(f: impl FnOnce(&mut RapidRenderSettings)) {
+    let mut s = SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&mut s);
+}
+
+/// Id of a registered render event handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HandlerId(u64);
+
+/// Arguments of the render-complete event: the viewport that rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderEventArgs {
+    /// The viewport id (owned by the graphics layer).
+    pub viewport: u64,
+}
+
+type Handler = Box<dyn FnMut(&RenderEventArgs)>;
+
+/// `RenderEvent`: handlers are notified in registration order (`UNCERTAIN.md` U-GEN-4).
+#[derive(Default)]
+pub struct RenderEvent {
+    handlers: Vec<(HandlerId, Handler)>,
+    next: u64,
+}
+
+impl std::fmt::Debug for RenderEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderEvent")
+            .field("handlers", &self.handlers.len())
+            .finish()
+    }
+}
+
+impl RenderEvent {
+    /// `add(handler)`.
+    pub fn add(&mut self, handler: impl FnMut(&RenderEventArgs) + 'static) -> HandlerId {
+        self.next += 1;
+        let id = HandlerId(self.next);
+        self.handlers.push((id, Box::new(handler)));
+        id
+    }
+
+    /// `remove(handler)`: false when it was not registered.
+    pub fn remove(&mut self, id: HandlerId) -> bool {
+        let before = self.handlers.len();
+        self.handlers.retain(|(h, _)| *h != id);
+        before != self.handlers.len()
+    }
+
+    /// Notifies every handler.
+    pub fn fire(&mut self, args: &RenderEventArgs) {
+        for (_, h) in &mut self.handlers {
+            h(args);
+        }
+    }
+}
+
+/// The in-canvas render session of a design's active viewport.
+#[derive(Debug, Default)]
+pub struct InCanvasRendering {
+    lock_view: bool,
+    advanced: bool,
+    running: bool,
+    elapsed: i32,
+    iterations: i32,
+    viewport: u64,
+    image_size: (i32, i32),
+    /// `renderComplete`.
+    pub render_complete: RenderEvent,
+}
+
+impl InCanvasRendering {
+    /// A stopped session.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `lockView`.
+    #[must_use]
+    pub const fn lock_view(&self) -> bool {
+        self.lock_view
+    }
+
+    /// `lockView` (set).
+    pub fn set_lock_view(&mut self, v: bool) -> bool {
+        self.lock_view = v;
+        true
+    }
+
+    /// `limitResolution` (percent), from the process-wide setting.
+    #[must_use]
+    pub fn limit_resolution(&self) -> f64 {
+        rapid_render_settings().resolution_fraction * 100.0
+    }
+
+    /// `limitResolution` (set): 20..=100 percent, stored as a fraction process-wide.
+    ///
+    /// # Errors
+    /// Code 3 outside the range.
+    pub fn set_limit_resolution(&mut self, percent: f64) -> ApiResult<bool> {
+        if !(20.0..=100.0).contains(&percent) {
+            return Err(ApiError::bad_call(
+                "the resolution limit must be between 20 and 100 percent",
+            ));
+        }
+        update_settings(|s| s.resolution_fraction = percent / 100.0);
+        Ok(true)
+    }
+
+    /// `isAdvanced`: false = fast (never completes), true = advanced (completes at the
+    /// requested quality and fires `renderComplete`).
+    #[must_use]
+    pub const fn is_advanced(&self) -> bool {
+        self.advanced
+    }
+
+    /// `isAdvanced` (set).
+    pub fn set_advanced(&mut self, v: bool) -> bool {
+        self.advanced = v;
+        true
+    }
+
+    /// `start(renderQuality)`: 0..=1; the quality is written process-wide and only matters
+    /// in advanced mode. Resets the elapsed time and iteration count.
+    ///
+    /// # Errors
+    /// Code 3 outside the range.
+    pub fn start(
+        &mut self,
+        quality: f64,
+        viewport: u64,
+        image_size: (i32, i32),
+    ) -> ApiResult<bool> {
+        if !(0.0..=1.0).contains(&quality) {
+            return Err(ApiError::bad_call(
+                "the render quality must be between 0 and 1",
+            ));
+        }
+        update_settings(|s| s.quality = quality);
+        self.running = true;
+        self.elapsed = 0;
+        self.iterations = 0;
+        self.viewport = viewport;
+        self.image_size = image_size;
+        Ok(true)
+    }
+
+    /// `stop()`.
+    pub fn stop(&mut self) -> bool {
+        self.running = false;
+        true
+    }
+
+    /// Whether a render is running.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// `elapsedTime` (s).
+    #[must_use]
+    pub const fn elapsed_time(&self) -> i32 {
+        self.elapsed
+    }
+
+    /// `iterations`.
+    #[must_use]
+    pub const fn iterations(&self) -> i32 {
+        self.iterations
+    }
+
+    /// The image size `saveImage` writes (the session's current image size).
+    #[must_use]
+    pub const fn image_size(&self) -> (i32, i32) {
+        self.image_size
+    }
+
+    /// Progress report from the graphics layer. In advanced mode, reaching the requested
+    /// quality (`converged`) stops the session and fires `renderComplete` once.
+    pub fn report_progress(&mut self, elapsed: i32, iterations: i32, converged: bool) {
+        if !self.running {
+            return;
+        }
+        self.elapsed = elapsed;
+        self.iterations = iterations;
+        if converged && self.advanced {
+            self.running = false;
+            let args = RenderEventArgs {
+                viewport: self.viewport,
+            };
+            self.render_complete.fire(&args);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[test]
+    fn ranges_and_process_wide_settings() {
+        let mut a = InCanvasRendering::new();
+        let b = InCanvasRendering::new();
+        assert!(a.set_limit_resolution(19.99).is_err());
+        assert!(a.set_limit_resolution(100.01).is_err());
+        assert!(a.set_limit_resolution(f64::NAN).is_err());
+        a.set_limit_resolution(40.0).unwrap();
+        // Shared by every session.
+        assert!((b.limit_resolution() - 40.0).abs() < 1e-12);
+        assert!(a.start(1.5, 1, (100, 100)).is_err());
+        a.start(1.0, 1, (100, 100)).unwrap();
+        assert_eq!(rapid_render_settings().quality, 1.0);
+        a.set_limit_resolution(100.0).unwrap();
+    }
+
+    #[test]
+    fn completion_fires_once_in_advanced_mode() {
+        let mut r = InCanvasRendering::new();
+        let count = Rc::new(Cell::new(0));
+        let c = count.clone();
+        let h = r.render_complete.add(move |args| {
+            assert_eq!(args.viewport, 9);
+            c.set(c.get() + 1);
+        });
+        r.start(0.5, 9, (640, 480)).unwrap();
+        r.report_progress(3, 10, true);
+        assert_eq!(count.get(), 0, "fast mode never completes");
+        r.set_advanced(true);
+        r.report_progress(5, 20, true);
+        r.report_progress(6, 21, true);
+        assert_eq!(count.get(), 1);
+        assert_eq!((r.elapsed_time(), r.iterations()), (5, 20));
+        assert!(r.render_complete.remove(h));
+        assert!(!r.render_complete.remove(h));
+    }
+}

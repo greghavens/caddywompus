@@ -27,5 +27,6 @@ pub mod animation;
 pub mod enums;
 pub mod error;
 pub mod host;
+pub mod render;
 
 pub use error::{ApiError, ApiResult, ErrorCode, call};
