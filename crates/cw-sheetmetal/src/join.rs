@@ -2,7 +2,7 @@
 //!
 //! The join takes two straight sheet-metal edges, one from each of two bodies, and
 //! joins the bodies into one with a new bend between the chosen edges. The API
-//! surface (§11 table): [`JoinBendFeatures`] (the collection: `item`, `count`,
+//! surface (§11 table): [`JoinByBendFeatures`] (the collection: `item`, `count`,
 //! `itemByName`, `createInput`, `add`), [`JoinBendFeatureInput`] (the only members
 //! are the two overrides — the edges cannot be read or changed on the input) and
 //! [`JoinBendFeature`] (`edgeOne`/`edgeTwo` get/set with the roll-back, the
@@ -12,7 +12,7 @@
 //!
 //! - `createInput` null edges: the edge-one message first, then the edge-two
 //!   message;
-//! - [`JoinBendFeatures::add`], in order: an edge that does not resolve to a body
+//! - [`JoinByBendFeatures::add`], in order: an edge that does not resolve to a body
 //!   of the design, both edges on the same body, then the compute's value passes
 //!   (radius, then relief);
 //! - the feature edge setters: the timeline must be rolled to immediately before
@@ -181,7 +181,7 @@ pub const fn join_relief_check(
 
 /// §11: the join input — the only members are the two overrides; the edges
 /// cannot be read or changed on the input (the input is created by
-/// [`JoinBendFeatures::create_join_by_bend_feature_input`] with both edges
+/// [`JoinByBendFeatures::create_join_by_bend_feature_input`] with both edges
 /// required, so the request's unset-edge checks are unreachable through the
 /// modeled API — the typed factory requires them).
 #[derive(Clone, Debug)]
