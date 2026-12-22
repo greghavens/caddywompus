@@ -318,7 +318,7 @@ fn only_two_verbatim_log_lines_are_known() {
     // search walks the compiled-in ids, so the source lives under the first of them. The
     // template is verbatim; the port renders the native paths it actually probed.
     let mut env = ProbeEnv::new();
-    let source = under("/base", "15050701", "Favorites.adsklib");
+    let source = under("/base", "15050701", "Favorites.matlib");
     env.existing.push(source.clone());
     assert_eq!(
         migrator::resolve_favourites(
@@ -330,7 +330,7 @@ fn only_two_verbatim_log_lines_are_known() {
         ),
         migrator::FavouritesResult::Copied(source.clone())
     );
-    let dest = under("/base", "5.0.0", "Favorites.adsklib");
+    let dest = under("/base", "5.0.0", "Favorites.matlib");
     assert_eq!(
         env.logs,
         vec![format!(
@@ -352,7 +352,7 @@ fn worker_exit_code_never_changes_migrator_exit() {
     env.existing
         .push(under("/base", "16021701", "adexmtsv.cfg"));
     env.existing
-        .push(under("/base", "16021701", "Favorites.adsklib"));
+        .push(under("/base", "16021701", "Favorites.matlib"));
     env.worker_code = Some(7); // a divergent child result must not leak
     let argv: Vec<String> = vec![
         "MaterialLibraryMigrator".into(),
@@ -458,7 +458,7 @@ fn export_gate_reads_filter_and_requires_both_mats() {
 /// binary table is an index: the `off`/`csize` fields are offsets into the separately
 /// installed content package — the entry sizes sum to far more than both shipped containers
 /// — and the golden runtime prefix's material library root
-/// (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`) holds the `.adsklib` packages and
+/// (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`) holds the `.matlib` packages and
 /// `ReducedLibraryContent.xml` but no `assetlibrary_base.fbm` and no image files. A
 /// differential run that finds the content relative to the container, or at a fixed
 /// install location, refutes this pin.
