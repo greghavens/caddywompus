@@ -31,6 +31,9 @@ use crate::toolpath::time::{MachiningTime, MachiningTimeOptions, TimedOperation,
 /// Document-unique, stable object id (`operationId`).
 pub type ObjectId = i32;
 
+/// Index of a machine in the document's machine store.
+pub type MachineId = usize;
+
 /// Kind of a tree object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -139,8 +142,8 @@ pub struct CamObject {
     pub stock_solids: Vec<EntityRef>,
     /// Stock mode.
     pub stock_mode: SetupStockModes,
-    /// Assigned machine.
-    pub machine: Option<MachineDefinition>,
+    /// Assigned machine (an entry of the document's machine store).
+    pub machine: Option<MachineId>,
     /// Pattern instances (patterns only).
     pub pattern_instances: u32,
     /// Operations of an NC program (operations or containers).
@@ -385,6 +388,8 @@ pub struct CamDocument {
     active_setup: Option<ObjectId>,
     /// Setup events in order.
     pub events: Vec<SetupEvent>,
+    machines: Vec<MachineDefinition>,
+    name_counters: BTreeMap<String, u32>,
 }
 
 impl Default for CamDocument {
@@ -413,6 +418,8 @@ impl CamDocument {
             auto_generate: false,
             active_setup: None,
             events: Vec::new(),
+            machines: Vec::new(),
+            name_counters: BTreeMap::new(),
         }
     }
 
@@ -498,12 +505,18 @@ impl CamDocument {
         Ok(self.object(id)?.parent)
     }
 
-    /// The owning setup (`None` for setups themselves' parents, setup groups and NC
-    /// programs; a setup is its own setup).
+    /// The owning setup (`parentSetup`): a setup is its own setup, an NC program has none.
     ///
     /// # Errors
-    /// Code 3 for an unknown id.
+    /// Code 3 for an unknown id; code 2 for a setup group, which has no setup above it.
     pub fn parent_setup(&self, id: ObjectId) -> CamResult<Option<ObjectId>> {
+        match self.object(id)?.kind {
+            ObjectKind::NcProgram => return Ok(None),
+            ObjectKind::SetupGroup(_) => {
+                return Err(CamError::internal("a setup group is not inside a setup"));
+            }
+            _ => {}
+        }
         let mut cur = Some(id);
         while let Some(c) = cur {
             let o = self.object(c)?;
@@ -513,6 +526,26 @@ impl CamDocument {
             cur = o.parent;
         }
         Ok(None)
+    }
+
+    /// The machine of an object (setups, setup groups, NC programs).
+    #[must_use]
+    pub fn machine(&self, id: ObjectId) -> Option<&MachineDefinition> {
+        self.objects.get(&id)?.machine.map(|m| &self.machines[m])
+    }
+
+    fn store_machine(&mut self, m: Option<MachineDefinition>) -> Option<MachineId> {
+        let m = m?;
+        self.machines.push(m);
+        Some(self.machines.len() - 1)
+    }
+
+    fn additive_ready(&self, id: ObjectId) -> bool {
+        self.parent_setup(id)
+            .ok()
+            .flatten()
+            .and_then(|s| self.machine(s))
+            .is_some_and(MachineDefinition::is_additive_capable)
     }
 
     fn setup_type_of(&self, id: ObjectId) -> Option<OperationTypes> {
@@ -577,26 +610,11 @@ impl CamDocument {
         }
     }
 
-    /// Every machine assigned in the document (setups, setup groups, NC programs), in tree
-    /// order.
+    /// Every machine of the document's machine store, in store order (`CAM.allMachines`):
+    /// setups sharing a stored machine give one entry.
     #[must_use]
-    pub fn all_machines(&self) -> Vec<&MachineDefinition> {
-        let mut out = Vec::new();
-        for &r in &self.roots {
-            let o = &self.objects[&r];
-            out.extend(o.machine.as_ref());
-            for c in &o.children {
-                if let Some(m) = self.objects.get(c).and_then(|x| x.machine.as_ref()) {
-                    if matches!(self.objects[c].kind, ObjectKind::Setup(_)) {
-                        out.push(m);
-                    }
-                }
-            }
-        }
-        for n in &self.nc_programs {
-            out.extend(self.objects[n].machine.as_ref());
-        }
-        out
+    pub fn all_machines(&self) -> &[MachineDefinition] {
+        &self.machines
     }
 
     fn ancestors(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -647,7 +665,6 @@ impl CamDocument {
     fn all_names(&self) -> impl Iterator<Item = &str> {
         self.objects
             .values()
-            .filter(|o| o.kind != ObjectKind::NcProgram)
             .map(|o| o.name.as_str())
     }
 
@@ -655,25 +672,58 @@ impl CamDocument {
         self.all_names().any(|n| n == name)
     }
 
-    /// The first `base` + number (from 1) that no object uses.
-    fn next_default_name(&self, base: &str) -> String {
-        (1..)
-            .map(|i| format!("{base}{i}"))
-            .find(|n| !self.is_name_used(n))
-            .unwrap_or_default()
+    /// The next default name for a kind: its title and a per-kind counter that starts at 1
+    /// and only goes up (it lives with the open document, not in the file). Names already
+    /// taken are skipped, each using up a number, for at most 25 tries.
+    fn next_default_name(&mut self, key: &str, title: &str) -> String {
+        let mut name = String::new();
+        for _ in 0..25 {
+            let c = self.name_counters.entry(key.to_string()).or_insert(0);
+            *c += 1;
+            name = format!("{title}{c}");
+            if !self.is_name_used(&name) {
+                break;
+            }
+        }
+        name
     }
 
-    /// A name unique among the document's objects: `name` itself when free, otherwise
-    /// `name (2)`, `name (3)`, ...
+    /// The name a rename stores (`name` setter): `name` when no other object uses it,
+    /// otherwise the first free of `name1` to `name25`, otherwise `name` itself.
     #[must_use]
-    pub fn make_unique_display_name(&self, name: &str) -> String {
-        if !self.is_name_used(name) {
+    pub fn unique_rename(&self, id: ObjectId, name: &str) -> String {
+        let used = |n: &str| self.objects.values().any(|o| o.id != id && o.name == n);
+        if !used(name) {
             return name.to_string();
         }
-        (2..)
-            .map(|i| format!("{name} ({i})"))
-            .find(|n| !self.is_name_used(n))
-            .unwrap_or_default()
+        (1..=25)
+            .map(|i| format!("{name}{i}"))
+            .find(|n| !used(n))
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// The name of a copy: a free or empty name is kept; a name ending in `(N)` counts up
+    /// from `N + 1`; any other name gets ` (2)`, ` (3)`, ...
+    #[must_use]
+    pub fn copy_name(&self, name: &str) -> String {
+        if name.is_empty() || !self.is_name_used(name) {
+            return name.to_string();
+        }
+        let numbered = name.strip_suffix(')').and_then(|head| {
+            let open = head.rfind('(')?;
+            let n: u64 = head[open + 1..].parse().ok()?;
+            Some((&name[..open], n))
+        });
+        match numbered {
+            Some((prefix, n)) => (n + 1..)
+                .map(|i| format!("{prefix}({i})"))
+                .find(|c| !self.is_name_used(c))
+                .unwrap_or_default(),
+            None => (2..)
+                .map(|i| format!("{name} ({i})"))
+                .find(|c| !self.is_name_used(c))
+                .unwrap_or_default(),
+        }
     }
 
     // ---------------------------------------------------------------- setups
@@ -697,7 +747,7 @@ impl CamDocument {
 
     fn make_setup(&mut self, input: SetupInput) -> ObjectId {
         let name = if input.name.is_empty() {
-            self.next_default_name("Setup")
+            self.next_default_name("setup", "Setup")
         } else {
             input.name.clone()
         };
@@ -705,17 +755,21 @@ impl CamDocument {
         let id = self.blank(ObjectKind::Setup(input.operation_type), name, "setup", input.parameters);
         let (prev_machine, prev_mode) = match previous.and_then(|p| self.objects.get(&p)) {
             Some(p) if input.is_using_previous_setup_data => {
-                (p.machine.clone(), Some(SetupStockModes::PreviousSetupStock))
+                (p.machine, Some(SetupStockModes::PreviousSetupStock))
             }
             _ => (None, None),
         };
+        let machine = match input.machine {
+            Some(m) => self.store_machine(Some(m)),
+            None => prev_machine,
+        };
         let o = self.objects.get_mut(&id).expect("just inserted");
+        o.machine = machine;
         o.models = input.models;
         o.stock_mode = prev_mode.unwrap_or(input.stock_mode);
         o.stock_solids = input.stock_solids;
         o.fixture_enabled = input.fixture_enabled;
         o.fixtures = input.fixtures;
-        o.machine = input.machine.or(prev_machine);
         if input.operation_type == OperationTypes::AdditiveOperation {
             for t in [
                 CAMAdditiveContainerTypes::BodyPresetCAMAdditiveContainerType,
@@ -768,7 +822,8 @@ impl CamDocument {
                 _ => return Err(bad(format!("object {s} is not an ungrouped setup"))),
             }
         }
-        let name = if name.is_empty() { self.next_default_name("Setup Group") } else { name.to_string() };
+        let name = if name.is_empty() { self.next_default_name("setupgroup", "Setup Group") } else { name.to_string() };
+        let machine = self.store_machine(machine);
         let params = CamParameters::new("setup", setup_parameter_defs(), Some(&self.user_defaults));
         let g = self.blank(ObjectKind::SetupGroup(operation_type), name, "setupgroup", params);
         let pos = setups
@@ -787,25 +842,16 @@ impl CamDocument {
         Ok(g)
     }
 
-    /// Creates a setup inside a group (`SetupGroup.add`).
-    ///
-    /// # Errors
-    /// Code 3 when `group` is not a setup group or the input is additive.
-    pub fn add_setup_to_group(&mut self, group: ObjectId, input: SetupInput) -> CamResult<ObjectId> {
-        if !matches!(self.object(group)?.kind, ObjectKind::SetupGroup(_)) {
-            return Err(bad("the target is not a setup group"));
-        }
-        if input.operation_type == OperationTypes::AdditiveOperation {
-            return Err(bad("additive setups cannot be grouped"));
-        }
-        let id = self.make_setup(input);
-        self.objects.get_mut(&id).expect("new").parent = Some(group);
-        self.object_mut(group)?.children.push(id);
-        self.events.push(SetupEvent {
-            kind: SetupEventKind::Created,
-            setup: id,
-        });
-        Ok(id)
+    /// `SetupGroup.addSetup`: does nothing and returns false.
+    #[must_use]
+    pub fn setup_group_add_setup(&mut self, _group: ObjectId, _setup: ObjectId) -> bool {
+        false
+    }
+
+    /// `SetupGroup.removeSetup`: does nothing and returns false.
+    #[must_use]
+    pub fn setup_group_remove_setup(&mut self, _group: ObjectId, _setup: ObjectId) -> bool {
+        false
     }
 
     /// Makes a setup (or folder, or group) the active container, with the deactivation and
@@ -874,7 +920,7 @@ impl CamDocument {
         {
             return Err(bad(format!("a folder named '{name}' already exists")));
         }
-        let name = if name.is_empty() { self.next_default_name("Folder") } else { name.to_string() };
+        let name = if name.is_empty() { self.next_default_name("folder", "Folder") } else { name.to_string() };
         let params = CamParameters::new("folder", Vec::new(), None);
         let id = self.blank(ObjectKind::Folder, name, "folder", params);
         self.attach_child(container, id, None);
@@ -887,7 +933,7 @@ impl CamDocument {
     /// Code 3 when the target is not a container.
     pub fn add_pattern(&mut self, container: ObjectId, name: &str, instances: u32) -> CamResult<ObjectId> {
         self.check_container(container)?;
-        let name = if name.is_empty() { self.next_default_name("Pattern") } else { name.to_string() };
+        let name = if name.is_empty() { self.next_default_name("pattern", "Pattern") } else { name.to_string() };
         let params = CamParameters::new("pattern", Vec::new(), None);
         let id = self.blank(ObjectKind::Pattern, name, "pattern", params);
         self.objects.get_mut(&id).expect("new").pattern_instances = instances.max(1);
@@ -984,7 +1030,7 @@ impl CamDocument {
         let setup_type = self
             .setup_type_of(container)
             .ok_or_else(|| bad("the container is not inside a setup"))?;
-        if !input.strategy.is_allowed_in(setup_type) {
+        if !input.strategy.is_allowed_in(setup_type, self.additive_ready(container)) {
             return Err(bad(format!(
                 "strategy '{}' is not allowed in this kind of setup",
                 input.strategy.name
@@ -996,7 +1042,11 @@ impl CamDocument {
             }
         }
         let name = if input.display_name.is_empty() {
-            self.next_default_name(&default_operation_base(input.strategy.name))
+            if input.strategy.is_named_without_number() {
+                input.strategy.title.to_string()
+            } else {
+                self.next_default_name(input.strategy.name, input.strategy.title)
+            }
         } else {
             input.display_name.clone()
         };
@@ -1030,7 +1080,7 @@ impl CamDocument {
         let t = self
             .setup_type_of(container)
             .ok_or_else(|| bad("the container is not inside a setup"))?;
-        Ok(crate::strategy::compatible_strategies(t))
+        Ok(crate::strategy::compatible_strategies(t, self.additive_ready(container)))
     }
 
     fn remember_tool(&mut self, t: &Tool) {
@@ -1218,12 +1268,15 @@ impl CamDocument {
         Ok(())
     }
 
-    /// Renames an object (the name is stored as given).
+    /// Renames an object; a name another object uses is made unique as
+    /// [`CamDocument::unique_rename`] describes.
     ///
     /// # Errors
     /// Code 3 for an unknown id.
     pub fn set_name(&mut self, id: ObjectId, name: &str) -> CamResult<()> {
-        self.object_mut(id)?.name = name.to_string();
+        self.object(id)?;
+        let unique = self.unique_rename(id, name);
+        self.object_mut(id)?.name = unique;
         Ok(())
     }
 
@@ -1326,11 +1379,12 @@ impl CamDocument {
                     return Err(bad("an object cannot be placed inside itself"));
                 }
                 let target_type = self.setup_type_of(p);
+                let ready = self.additive_ready(p);
                 let mut ops = Vec::new();
                 self.collect_ops(id, &mut ops);
                 for op in ops {
                     let s = Strategy::from_name(&self.objects[&op].strategy)?;
-                    if target_type.is_some_and(|t| !s.is_allowed_in(t)) {
+                    if target_type.is_some_and(|t| !s.is_allowed_in(t, ready)) {
                         return Err(bad("the target setup does not allow this strategy"));
                     }
                 }
@@ -1410,7 +1464,7 @@ impl CamDocument {
         map.insert(id, new_id);
         let mut copy = src.clone();
         copy.id = new_id;
-        copy.name = self.make_unique_display_name(&src.name);
+        copy.name = self.copy_name(&src.name);
         copy.children = Vec::new();
         self.objects.insert(new_id, copy);
         for c in src.children {
@@ -1521,8 +1575,7 @@ impl CamDocument {
             }
         }
         let name = if input.display_name.is_empty() {
-            let n = self.nc_programs.len() + 1;
-            format!("NCProgram{n}")
+            self.next_default_name("ncprogram", "NCProgram")
         } else {
             input.display_name.clone()
         };
@@ -1842,8 +1895,12 @@ impl CamDocument {
     }
 
     /// `CAM.getMachiningTime`. The feed scale, rapid feed and tool change time arguments do
-    /// not take effect: the options come from the setup's machine (its machining block over
-    /// the user's preferences) or, without a machine, from the user's preferences.
+    /// not take effect: the options are the user's preferences, overridden by the positive
+    /// values of the first operation's setup machine.
+    ///
+    /// Pattern instances count for patterns inside a selected object; a pattern above a
+    /// selected object counts once, and an NC program in the selection turns instance
+    /// counting off.
     ///
     /// # Errors
     /// Code 3 when the objects resolve to no operation.
@@ -1854,32 +1911,67 @@ impl CamDocument {
         _rapid_feed: f64,
         _tool_change_time: f64,
     ) -> CamResult<MachiningTime> {
-        let ops = self.expand(ids);
+        let mut ops: Vec<(ObjectId, u32)> = Vec::new();
+        let nc_selected = ids
+            .iter()
+            .any(|i| self.objects.get(i).is_some_and(|o| o.kind == ObjectKind::NcProgram));
+        for &sel in ids {
+            let o = self.object(sel)?;
+            let roots: Vec<ObjectId> = if o.kind == ObjectKind::NcProgram {
+                o.nc_operations.clone()
+            } else {
+                vec![sel]
+            };
+            for r in roots {
+                let mut found = Vec::new();
+                self.collect_ops(r, &mut found);
+                for op in found {
+                    if ops.iter().any(|(x, _)| *x == op) {
+                        continue;
+                    }
+                    let instances = if nc_selected { 1 } else { self.instances_below(op, r) };
+                    ops.push((op, instances));
+                }
+            }
+        }
         if ops.is_empty() {
             return Err(bad("the objects contain no CAM operations"));
         }
         let mut opts = self.machining_time_preferences;
-        if let Some(m) = self
-            .parent_setup(ops[0])?
-            .and_then(|s| self.objects[&s].machine.as_ref())
-        {
-            opts.feed_ratio = m.machining.feedrate_ratio;
-            opts.tool_change_time = m.machining.tool_change_time;
+        if let Some(m) = self.parent_setup(ops[0].0)?.and_then(|s| self.machine(s)) {
+            opts = m.machining_time_options(opts);
         }
         let empty = Toolpath::default();
         let timed: Vec<TimedOperation<'_>> = ops
             .iter()
-            .filter(|op| !self.is_effectively_suppressed(**op))
-            .map(|op| {
+            .filter(|(op, _)| !self.is_effectively_suppressed(*op))
+            .map(|(op, instances)| {
                 let o = &self.objects[op];
                 TimedOperation {
-                    tool: o.tool.as_ref().map(|t| t.guid.as_str()),
+                    tool: o.tool.as_ref().map(|t| t.number),
                     toolpath: o.toolpath.as_ref().unwrap_or(&empty),
-                    instances: self.instances_of(*op),
+                    instances: *instances,
                 }
             })
             .collect();
         Ok(calculate(&timed, &opts))
+    }
+
+    /// Instances of `op` from the patterns between it and `root` (`root` included).
+    fn instances_below(&self, op: ObjectId, root: ObjectId) -> u32 {
+        let mut n = 1u32;
+        let mut cur = Some(op);
+        while let Some(c) = cur {
+            let o = &self.objects[&c];
+            if o.kind == ObjectKind::Pattern {
+                n = n.saturating_mul(o.pattern_instances.max(1));
+            }
+            if c == root {
+                break;
+            }
+            cur = o.parent;
+        }
+        n
     }
 }
 
@@ -1888,10 +1980,4 @@ enum Place {
     Before,
     After,
     Into,
-}
-
-/// Base of an operation's default name (the strategy name; numbers are appended).
-#[must_use]
-pub fn default_operation_base(strategy: &str) -> String {
-    strategy.to_string()
 }

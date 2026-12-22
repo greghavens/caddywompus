@@ -555,8 +555,8 @@ impl CamParameters {
 
     /// Sets the expression of `name` with the setter's checks in order: owner protected,
     /// deprecated, API read-only, enumeration value. Detached parameters (inputs) are stored
-    /// without evaluation; attached ones are evaluated and a failed evaluation is code 3 (the
-    /// expression stays stored; UNCERTAIN.md item 7).
+    /// without evaluation; attached ones are evaluated and a failed evaluation is code 3 with the
+    /// new expression left stored (nothing restores the previous one).
     ///
     /// # Errors
     /// Code 3 for each failed check.

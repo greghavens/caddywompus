@@ -52,21 +52,22 @@ pub struct MachiningTime {
 /// One operation's contribution: its tool, its toolpath and how many pattern instances it has.
 #[derive(Clone, Copy, Debug)]
 pub struct TimedOperation<'a> {
-    /// Tool identity (`None` when no tool).
-    pub tool: Option<&'a str>,
+    /// Tool number (`None` when no tool).
+    pub tool: Option<i32>,
     /// Toolpath.
     pub toolpath: &'a Toolpath,
     /// Pattern instances (1 when not patterned).
     pub instances: u32,
 }
 
-/// Sums distances and times over operations in order. Patterns count once per instance; a
-/// tool change is counted whenever an operation's tool differs from the previous operation's
-/// tool.
+/// Sums distances and times over operations in order, each counted `instances` times. A tool
+/// change is counted when an operation's tool number differs from the previous one's; the
+/// first tool load is not a change, and two tools sharing a number are no change. Each time
+/// term is 0 when its divisor (feed ratio, rapid feed) is not positive.
 #[must_use]
 pub fn calculate(ops: &[TimedOperation<'_>], opts: &MachiningTimeOptions) -> MachiningTime {
     let mut r = MachiningTime::default();
-    let mut previous: Option<&str> = None;
+    let mut previous: Option<i32> = None;
     for op in ops {
         let n = f64::from(op.instances.max(1));
         let (f, rd) = op.toolpath.distances();
@@ -121,9 +122,9 @@ mod tests {
         let a = path(10.0, 50.0);
         let b = path(5.0, 0.0);
         let ops = [
-            TimedOperation { tool: Some("t1"), toolpath: &a, instances: 1 },
-            TimedOperation { tool: Some("t1"), toolpath: &b, instances: 2 },
-            TimedOperation { tool: Some("t2"), toolpath: &b, instances: 1 },
+            TimedOperation { tool: Some(1), toolpath: &a, instances: 1 },
+            TimedOperation { tool: Some(1), toolpath: &b, instances: 2 },
+            TimedOperation { tool: Some(2), toolpath: &b, instances: 1 },
         ];
         let t = calculate(&ops, &MachiningTimeOptions::default());
         assert_eq!(t.feed_distance, 25.0);
@@ -135,5 +136,24 @@ mod tests {
         assert_eq!(t.tool_change_count, 1);
         assert_eq!(t.total_tool_change_time, 15.0);
         assert!((t.machining_time - 41.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn same_number_is_no_change_and_non_positive_divisors_give_zero() {
+        let a = path(10.0, 50.0);
+        let ops = [
+            TimedOperation { tool: Some(3), toolpath: &a, instances: 1 },
+            TimedOperation { tool: Some(3), toolpath: &a, instances: 1 },
+        ];
+        let opts = MachiningTimeOptions {
+            feed_ratio: 0.0,
+            rapid_feed: -1.0,
+            tool_change_time: 15.0,
+        };
+        let t = calculate(&ops, &opts);
+        assert_eq!(t.tool_change_count, 0);
+        assert_eq!(t.total_feed_time, 0.0);
+        assert_eq!(t.total_rapid_time, 0.0);
+        assert_eq!(t.machining_time, 0.0);
     }
 }

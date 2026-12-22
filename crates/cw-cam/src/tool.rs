@@ -3,8 +3,8 @@
 //! A [`Tool`] holds its type, geometry (cm and degrees as noted per field), post-processing
 //! numbers and presets (feeds and speeds). Tool libraries are JSON documents; a round trip
 //! through [`Tool::to_json`] and [`Tool::from_json`] is lossless, keys this crate does not model
-//! are carried along untouched. The key names follow the Fusion tool library format
-//! (UNCERTAIN.md item 9 asks for confirmation against a library exported by the original).
+//! are carried along untouched. Libraries are written as version 36; a tool's unit must be
+//! exactly `millimeters` or `inches`.
 
 use serde_json::{Map, Value as Json, json};
 

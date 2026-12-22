@@ -206,7 +206,7 @@ cam_enum! {
         TurningChamfer = 24,
         /// `turning_face`.
         TurningFace = 25,
-        /// `turning_single_groove` (mapping UNCERTAIN).
+        /// `turning_single_groove`.
         TurningGroove = 26,
         /// `turning_part`.
         TurningPart = 27,

@@ -262,6 +262,8 @@ pub struct ControllerConfig {
     /// TCP rapid interpolation mode (`Unsynchronized` 0, `Synchronized` 1, `ToolTip` 2); a
     /// missing value reads as 1.
     pub tcp_rapid_interpolation_mode: Option<i32>,
+    /// Controller-level maximum feed (mm/min); machining time uses it as the rapid feed.
+    pub max_normal_speed: Option<f64>,
     /// Per-part settings.
     pub parts: BTreeMap<String, ControllerPart>,
 }
@@ -586,6 +588,7 @@ fn parse_controller(name: &str, v: &Json) -> R<ControllerConfig> {
     let mut out = ControllerConfig {
         head_info_part_id: get_str(m, "head_info_part_id", &path)?,
         table_part_id: get_str(m, "table_part_id", &path)?,
+        max_normal_speed: get_num(m, "max_normal_speed", &path)?,
         tcp_rapid_interpolation_mode: match get_str(m, "tcp_rapid_interpolation_mode", &path)?
             .as_deref()
         {
@@ -679,6 +682,35 @@ fn parse_interactions(root: &Json) -> R<Vec<InteractPair>> {
 }
 
 impl MachineDefinition {
+    /// Machining-time options from this machine over `user`: the `default` controller's
+    /// maximum feed as rapid feed, and the `machining` block's feed ratio and tool change
+    /// time, each only when greater than 0.
+    #[must_use]
+    pub fn machining_time_options(
+        &self,
+        user: crate::toolpath::time::MachiningTimeOptions,
+    ) -> crate::toolpath::time::MachiningTimeOptions {
+        let mut o = user;
+        if let Some(r) = self.controllers.get("default").and_then(|c| c.max_normal_speed) {
+            if r > 0.0 {
+                o.rapid_feed = r;
+            }
+        }
+        if self.machining.feedrate_ratio > 0.0 {
+            o.feed_ratio = self.machining.feedrate_ratio;
+        }
+        if self.machining.tool_change_time > 0.0 {
+            o.tool_change_time = self.machining.tool_change_time;
+        }
+        o
+    }
+
+    /// True when the machine lists the `additive` capability.
+    #[must_use]
+    pub fn is_additive_capable(&self) -> bool {
+        self.capabilities.iter().any(|c| c == "additive")
+    }
+
     /// Reads and validates a `.mch` document.
     ///
     /// # Errors

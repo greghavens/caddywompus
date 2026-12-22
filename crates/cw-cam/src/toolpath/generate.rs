@@ -476,7 +476,7 @@ pub fn generate(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         Family::Finishing3D | Family::MultiAxis => z_level(i, false),
         Family::Turning => turning(i),
         Family::Probing => probe(i),
-        Family::Additive | Family::Container => Ok(Toolpath::default()),
+        Family::Additive | Family::Manual | Family::Container => Ok(Toolpath::default()),
     }
 }
 
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn three_d_turning_and_probing() {
         let rough = generate(&input("adaptive")).unwrap();
-        let finish = generate(&input("parallel_new")).unwrap();
+        let finish = generate(&input("parallel")).unwrap();
         assert!(rough.feed_distance() > finish.feed_distance());
         // Roughing never goes below the model bottom or into the model box.
         for p in feed_points(&rough) {
@@ -604,7 +604,7 @@ mod tests {
         assert!(turn.feed_distance() > 0.0);
         let probe = generate(&input("probe")).unwrap();
         assert_eq!(probe.moves.iter().filter(|m| m.movement == movement::CUTTING).count(), 4);
-        assert!(generate(&input("additive_arrange_strategy")).unwrap().is_empty());
+        assert!(generate(&input("additive_arrange")).unwrap().is_empty());
     }
 
     #[test]
