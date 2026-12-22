@@ -4,5 +4,6 @@
 
 pub mod frame;
 pub mod geometry;
+pub mod input;
 pub mod motion;
 pub mod solve;
