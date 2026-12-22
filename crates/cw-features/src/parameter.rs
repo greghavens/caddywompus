@@ -73,6 +73,9 @@ pub struct ModelParameter {
     /// the expression shows it at the display precision, the value keeps every digit.
     /// Any expression edit drops it.
     exact: Option<f64>,
+    /// The unit this parameter is created with when it differs from its role's (a
+    /// sweep's path fractions share the extrude distance roles but carry no unit).
+    units: Option<&'static str>,
 }
 
 impl ModelParameter {
@@ -83,7 +86,13 @@ impl ModelParameter {
             expression,
             comment: None,
             exact: None,
+            units: None,
         }
+    }
+
+    /// Gives the parameter its own unit (`cm`, `rad` or empty), in place of its role's.
+    pub(crate) const fn set_units(&mut self, units: &'static str) {
+        self.units = Some(units);
     }
 
     /// The auto-generated name (`d1`, `d2`, ...).
@@ -148,7 +157,10 @@ impl ModelParameter {
     /// angles, empty for unitless counts and weights.
     #[must_use]
     pub fn units(&self) -> &'static str {
-        role_units(self.role)
+        match self.units {
+            Some(units) => units,
+            None => role_units(self.role),
+        }
     }
 
     /// Evaluates a **standalone** expression (no parameter references) to a value in
@@ -248,7 +260,18 @@ pub fn format_role_value(
     context: &UnitContext,
     settings: &cw_units::DisplaySettings,
 ) -> String {
-    match role_units(role) {
+    format_units_value(value, role_units(role), context, settings)
+}
+
+/// [`format_role_value`] for a parameter of the given unit (`cm`, `rad` or empty).
+#[must_use]
+pub fn format_units_value(
+    value: f64,
+    units: &str,
+    context: &UnitContext,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    match units {
         "cm" => format_value_with_unit(value, &context.length, settings),
         "rad" => format_value_with_unit(value, &context.angle, settings),
         _ => format_bare_value(value),
