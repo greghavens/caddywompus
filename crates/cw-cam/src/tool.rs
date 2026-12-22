@@ -196,11 +196,12 @@ pub struct ToolGeometry {
     pub cutter_diameter: f64,
     /// Corner radius.
     pub corner_radius: f64,
-    /// Taper or tip angle (degrees).
+    /// Taper angle (degrees): the side taper, chamfer or dovetail angle (`TA`), or the
+    /// point angle of point tools (`SIG`).
     pub taper_angle: f64,
     /// Second length (center drill tip length; radius mill straight side).
     pub second_length: f64,
-    /// Second taper angle (degrees).
+    /// Second taper angle (degrees): the body taper of a center drill (`TA`).
     pub second_taper_angle: f64,
     /// Flute length.
     pub flute_length: f64,
@@ -214,7 +215,7 @@ pub struct ToolGeometry {
     pub body_length: f64,
     /// Overall length.
     pub overall_length: f64,
-    /// Number of teeth (default 1).
+    /// Number of flutes.
     pub number_of_flutes: u32,
     /// Tip diameter.
     pub tip_diameter: f64,
@@ -224,12 +225,41 @@ pub struct ToolGeometry {
     pub thread_pitch: f64,
     /// Upper radius (face mill and circle-segment tools).
     pub upper_radius: f64,
-    /// Maximum cutter diameter (face mill).
+    /// Maximum cutter diameter (`DCX`, face mills only).
     pub maximum_diameter: f64,
-    /// Shaft sections (diameter, length) from the shoulder up.
-    pub shaft_sections: Vec<(f64, f64)>,
-    /// Holder sections (diameter, length) from the body length up.
-    pub holder_sections: Vec<(f64, f64)>,
+    /// Shaft segments, from the cutting end up.
+    pub shaft_sections: Vec<Segment>,
+    /// Holder segments, from the tool end up.
+    pub holder_sections: Vec<Segment>,
+}
+
+/// One shaft or holder segment: its own height and its lower and upper diameters (cm).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Segment {
+    /// Height of this segment.
+    pub height: f64,
+    /// Diameter at the lower end.
+    pub lower_diameter: f64,
+    /// Diameter at the upper end.
+    pub upper_diameter: f64,
+}
+
+impl ToolType {
+    /// Point tools whose tip angle is stored as `SIG` (drills, spot and center drills,
+    /// counter sinks, taps, and thread mills, which carry neither key).
+    #[must_use]
+    pub fn angle_is_point_angle(self) -> bool {
+        matches!(
+            self,
+            ToolType::Drill
+                | ToolType::SpotDrill
+                | ToolType::CenterDrill
+                | ToolType::CounterSink
+                | ToolType::TapRightHand
+                | ToolType::TapLeftHand
+                | ToolType::ThreadMill
+        )
+    }
 }
 
 impl Default for ToolGeometry {
@@ -331,6 +361,8 @@ pub struct Tool {
     extra: Map<String, Json>,
     extra_geometry: Map<String, Json>,
     extra_post: Map<String, Json>,
+    extra_shaft: Map<String, Json>,
+    extra_holder: Map<String, Json>,
     extra_start_values: Map<String, Json>,
     next_preset: u32,
 }
@@ -355,6 +387,8 @@ impl Tool {
             extra: Map::new(),
             extra_geometry: Map::new(),
             extra_post: Map::new(),
+            extra_shaft: Map::new(),
+            extra_holder: Map::new(),
             extra_start_values: Map::new(),
             next_preset: 0,
         };
@@ -458,9 +492,16 @@ impl Tool {
         };
         put(&mut geometry, "DC", json!(u.from_cm(g.cutter_diameter)));
         put(&mut geometry, "RE", json!(u.from_cm(g.corner_radius)));
-        put(&mut geometry, "SIG", json!(g.taper_angle));
+        if self.tool_type == ToolType::CenterDrill {
+            put(&mut geometry, "SIG", json!(g.taper_angle));
+            put(&mut geometry, "TA", json!(g.second_taper_angle));
+        } else if self.tool_type == ToolType::ThreadMill {
+        } else if self.tool_type.angle_is_point_angle() {
+            put(&mut geometry, "SIG", json!(g.taper_angle));
+        } else {
+            put(&mut geometry, "TA", json!(g.taper_angle));
+        }
         put(&mut geometry, "tip-length", json!(u.from_cm(g.second_length)));
-        put(&mut geometry, "TA2", json!(g.second_taper_angle));
         put(&mut geometry, "LCF", json!(u.from_cm(g.flute_length)));
         put(&mut geometry, "shoulder-length", json!(u.from_cm(g.shoulder_length)));
         put(&mut geometry, "shoulder-diameter", json!(u.from_cm(g.shoulder_diameter)));
@@ -472,19 +513,32 @@ impl Tool {
         put(&mut geometry, "thread-profile-angle", json!(g.thread_profile_angle));
         put(&mut geometry, "TP", json!(u.from_cm(g.thread_pitch)));
         put(&mut geometry, "upper-radius", json!(u.from_cm(g.upper_radius)));
-        put(&mut geometry, "maximum-diameter", json!(u.from_cm(g.maximum_diameter)));
-        let sections = |s: &[(f64, f64)]| -> Json {
+        if self.tool_type == ToolType::FaceMill {
+            put(&mut geometry, "DCX", json!(u.from_cm(g.maximum_diameter)));
+        }
+        let segments = |s: &[Segment]| -> Json {
             Json::Array(
                 s.iter()
-                    .map(|(d, l)| json!({"diameter": u.from_cm(*d), "length": u.from_cm(*l)}))
+                    .map(|x| {
+                        json!({
+                            "height": u.from_cm(x.height),
+                            "lower-diameter": u.from_cm(x.lower_diameter),
+                            "upper-diameter": u.from_cm(x.upper_diameter),
+                        })
+                    })
                     .collect(),
             )
         };
-        if !g.shaft_sections.is_empty() {
-            put(&mut geometry, "shaft-sections", sections(&g.shaft_sections));
+        let mut shaft = self.extra_shaft.clone();
+        if !g.shaft_sections.is_empty() || !shaft.is_empty() {
+            put(&mut shaft, "type", json!("shaft"));
+            put(&mut shaft, "segments", segments(&g.shaft_sections));
         }
-        if !g.holder_sections.is_empty() {
-            put(&mut geometry, "holder-sections", sections(&g.holder_sections));
+        let mut holder = self.extra_holder.clone();
+        if !g.holder_sections.is_empty() || !holder.is_empty() {
+            let gauge: f64 = g.holder_sections.iter().map(|x| x.height).sum();
+            put(&mut holder, "segments", segments(&g.holder_sections));
+            put(&mut holder, "gaugeLength", json!(u.from_cm(gauge)));
         }
         let mut post = self.extra_post.clone();
         put(&mut post, "number", json!(self.number));
@@ -519,6 +573,12 @@ impl Tool {
         put(&mut root, "vendor", json!(self.vendor));
         put(&mut root, "product-id", json!(self.product_id));
         put(&mut root, "geometry", Json::Object(geometry));
+        if !shaft.is_empty() {
+            put(&mut root, "shaft", Json::Object(shaft));
+        }
+        if !holder.is_empty() {
+            put(&mut root, "holder", Json::Object(holder));
+        }
         put(&mut root, "post-process", Json::Object(post));
         let mut start_values = self.extra_start_values.clone();
         put(&mut start_values, "presets", Json::Array(presets));
@@ -563,7 +623,8 @@ impl Tool {
             .ok_or_else(|| CamError::bad_call(format!("unknown tool type '{ty_name}'")))?;
         let unit = match obj.get("unit").and_then(Json::as_str) {
             Some("inches") => ToolUnit::Inches,
-            _ => ToolUnit::Millimeters,
+            Some("millimeters") => ToolUnit::Millimeters,
+            _ => return Err(CamError::bad_call("the tool unit must be millimeters or inches")),
         };
         let mut extra = obj.clone();
         let take_str = |m: &mut Map<String, Json>, key: &str| -> String {
@@ -581,45 +642,69 @@ impl Tool {
             Some(Json::Object(m)) => m,
             _ => Map::new(),
         };
-        let d = ToolGeometry::default();
         let num = |m: &mut Map<String, Json>, key: &str, default: f64, length: bool| -> f64 {
             m.remove(key)
                 .and_then(|v| v.as_f64())
                 .map_or(default, |v| if length { unit.to_cm(v) } else { v })
         };
-        let sections = |m: &mut Map<String, Json>, key: &str| -> Vec<(f64, f64)> {
-            m.remove(key)
+        let segments = |m: &mut Map<String, Json>| -> Vec<Segment> {
+            let len = |s: &Json, k: &str| unit.to_cm(s.get(k).and_then(Json::as_f64).unwrap_or(0.0));
+            m.remove("segments")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|s| {
-                    Some((
-                        unit.to_cm(s.get("diameter")?.as_f64()?),
-                        unit.to_cm(s.get("length")?.as_f64()?),
-                    ))
+                .map(|s| Segment {
+                    height: len(s, "height"),
+                    lower_diameter: len(s, "lower-diameter"),
+                    upper_diameter: len(s, "upper-diameter"),
                 })
                 .collect()
         };
+        let mut extra_shaft = match extra.remove("shaft") {
+            Some(Json::Object(m)) => m,
+            _ => Map::new(),
+        };
+        let shaft_sections = segments(&mut extra_shaft);
+        extra_shaft.remove("type");
+        let mut extra_holder = match extra.remove("holder") {
+            Some(Json::Object(m)) => m,
+            _ => Map::new(),
+        };
+        let holder_sections = segments(&mut extra_holder);
+        extra_holder.remove("gaugeLength");
+        let sig = num(&mut geometry_map, "SIG", 0.0, false);
+        let ta = num(&mut geometry_map, "TA", 0.0, false);
+        let (taper_angle, second_taper_angle) = if tool_type == ToolType::CenterDrill {
+            (sig, ta)
+        } else if tool_type.angle_is_point_angle() {
+            (sig, 0.0)
+        } else {
+            (ta, 0.0)
+        };
         let geometry = ToolGeometry {
-            cutter_diameter: num(&mut geometry_map, "DC", d.cutter_diameter, true),
-            corner_radius: num(&mut geometry_map, "RE", d.corner_radius, true),
-            taper_angle: num(&mut geometry_map, "SIG", d.taper_angle, false),
-            second_length: num(&mut geometry_map, "tip-length", d.second_length, true),
-            second_taper_angle: num(&mut geometry_map, "TA2", d.second_taper_angle, false),
-            flute_length: num(&mut geometry_map, "LCF", d.flute_length, true),
-            shoulder_length: num(&mut geometry_map, "shoulder-length", d.shoulder_length, true),
-            shoulder_diameter: num(&mut geometry_map, "shoulder-diameter", d.shoulder_diameter, true),
-            shaft_diameter: num(&mut geometry_map, "SFDM", d.shaft_diameter, true),
-            body_length: num(&mut geometry_map, "LB", d.body_length, true),
-            overall_length: num(&mut geometry_map, "OAL", d.overall_length, true),
-            number_of_flutes: num(&mut geometry_map, "NOF", 1.0, false) as u32,
-            tip_diameter: num(&mut geometry_map, "tip-diameter", d.tip_diameter, true),
-            thread_profile_angle: num(&mut geometry_map, "thread-profile-angle", 60.0, false),
-            thread_pitch: num(&mut geometry_map, "TP", d.thread_pitch, true),
-            upper_radius: num(&mut geometry_map, "upper-radius", d.upper_radius, true),
-            maximum_diameter: num(&mut geometry_map, "maximum-diameter", d.maximum_diameter, true),
-            shaft_sections: sections(&mut geometry_map, "shaft-sections"),
-            holder_sections: sections(&mut geometry_map, "holder-sections"),
+            cutter_diameter: num(&mut geometry_map, "DC", 0.0, true),
+            corner_radius: num(&mut geometry_map, "RE", 0.0, true),
+            taper_angle,
+            second_length: num(&mut geometry_map, "tip-length", 0.0, true),
+            second_taper_angle,
+            flute_length: num(&mut geometry_map, "LCF", 0.0, true),
+            shoulder_length: num(&mut geometry_map, "shoulder-length", 0.0, true),
+            shoulder_diameter: num(&mut geometry_map, "shoulder-diameter", 0.0, true),
+            shaft_diameter: num(&mut geometry_map, "SFDM", 0.0, true),
+            body_length: num(&mut geometry_map, "LB", 0.0, true),
+            overall_length: num(&mut geometry_map, "OAL", 0.0, true),
+            number_of_flutes: num(&mut geometry_map, "NOF", 0.0, false) as u32,
+            tip_diameter: num(&mut geometry_map, "tip-diameter", 0.0, true),
+            thread_profile_angle: num(&mut geometry_map, "thread-profile-angle", 0.0, false),
+            thread_pitch: num(&mut geometry_map, "TP", 0.0, true),
+            upper_radius: num(&mut geometry_map, "upper-radius", 0.0, true),
+            maximum_diameter: if tool_type == ToolType::FaceMill {
+                num(&mut geometry_map, "DCX", 0.0, true)
+            } else {
+                0.0
+            },
+            shaft_sections,
+            holder_sections,
         };
         let mut post = match extra.remove("post-process") {
             Some(Json::Object(m)) => m,
@@ -630,9 +715,9 @@ impl Tool {
                 .and_then(|v| v.as_i64())
                 .map_or(default, |v| v as i32)
         };
-        let number = int(&mut post, "number", 1);
-        let length_offset = int(&mut post, "length-offset", number);
-        let diameter_offset = int(&mut post, "diameter-offset", number);
+        let number = int(&mut post, "number", 0);
+        let length_offset = int(&mut post, "length-offset", 0);
+        let diameter_offset = int(&mut post, "diameter-offset", 0);
         let comment = take_str(&mut post, "comment");
         let mut presets = Vec::new();
         let mut extra_start_values = Map::new();
@@ -693,6 +778,8 @@ impl Tool {
             extra,
             extra_geometry: geometry_map,
             extra_post: post,
+            extra_shaft,
+            extra_holder,
             extra_start_values,
         })
     }
@@ -739,6 +826,9 @@ pub struct ToolLibrary {
     pub url: Option<String>,
 }
 
+/// Library format version written.
+pub const LIBRARY_VERSION: u32 = 36;
+
 impl ToolLibrary {
     /// An empty library.
     #[must_use]
@@ -765,7 +855,7 @@ impl ToolLibrary {
     #[must_use]
     pub fn to_json_text(&self) -> String {
         let data: Vec<Json> = self.tools.iter().map(Tool::to_json).collect();
-        serde_json::to_string_pretty(&json!({ "data": data, "version": 2 }))
+        serde_json::to_string_pretty(&json!({ "data": data, "version": LIBRARY_VERSION }))
             .unwrap_or_default()
     }
 
@@ -893,7 +983,15 @@ mod tests {
         let mut t = Tool::new("t1", ToolType::BullNoseEndMill);
         t.geometry.cutter_diameter = 1.0;
         t.geometry.corner_radius = 0.1;
-        t.geometry.shaft_sections = vec![(1.2, 2.0)];
+        t.geometry.shaft_sections = vec![Segment {
+            height: 2.0,
+            lower_diameter: 1.2,
+            upper_diameter: 1.2,
+        }];
+        t.geometry.holder_sections = vec![
+            Segment { height: 1.0, lower_diameter: 2.0, upper_diameter: 3.0 },
+            Segment { height: 4.0, lower_diameter: 3.0, upper_diameter: 3.0 },
+        ];
         t.number = 7;
         t.description = "bull".into();
         t.add_preset().name = "Aluminium".into();
@@ -901,6 +999,9 @@ mod tests {
         assert_eq!(back.to_json(), t.to_json());
         assert_eq!(back.geometry, t.geometry);
         assert_eq!(t.to_json()["geometry"]["SFDM"], 6.0);
+        assert_eq!(t.to_json()["holder"]["gaugeLength"], 50.0);
+        assert_eq!(t.to_json()["shaft"]["type"], "shaft");
+        assert_eq!(t.to_json()["shaft"]["segments"][0]["height"], 20.0);
         assert_eq!(back.number, 7);
         assert_eq!(back.presets().len(), 2);
         assert!((back.geometry.cutter_diameter - 1.0).abs() < 1e-12);
@@ -909,7 +1010,7 @@ mod tests {
     #[test]
     fn unknown_keys_survive() {
         let text = r#"{"type":"flat end mill","unit":"inches","guid":"g","geometry":{"DC":0.25,"custom":5},
-            "holder":{"x":1},"post-process":{"number":3,"live":true},
+            "holder":{"x":1,"gaugeLength":0},"post-process":{"number":3,"live":true},
             "start-values":{"presets":[{"guid":"p","name":"n","n":1000,"v_f":50,"x":1}]}}"#;
         let t = Tool::from_json_text(text).unwrap();
         assert!((t.geometry.cutter_diameter - 0.635).abs() < 1e-12);
@@ -922,12 +1023,38 @@ mod tests {
     }
 
     #[test]
+    fn angles_defaults_and_units() {
+        let drill = Tool::from_json_text(r#"{"type":"drill","unit":"millimeters","geometry":{"SIG":118,"TA":5}}"#).unwrap();
+        assert_eq!(drill.geometry.taper_angle, 118.0);
+        let center = Tool::from_json_text(r#"{"type":"center drill","unit":"millimeters","geometry":{"SIG":118,"TA":60}}"#).unwrap();
+        assert_eq!((center.geometry.taper_angle, center.geometry.second_taper_angle), (118.0, 60.0));
+        let chamfer = Tool::from_json_text(r#"{"type":"chamfer mill","unit":"millimeters","geometry":{"SIG":118,"TA":45}}"#).unwrap();
+        assert_eq!(chamfer.geometry.taper_angle, 45.0);
+        assert_eq!(chamfer.to_json()["geometry"]["TA"], 45.0);
+        assert!(chamfer.to_json()["geometry"].get("SIG").is_none());
+        let face = Tool::from_json_text(r#"{"type":"face mill","unit":"millimeters","geometry":{"DC":50,"DCX":63}}"#).unwrap();
+        assert!((face.geometry.maximum_diameter - 6.3).abs() < 1e-12);
+        let flat = Tool::from_json_text(r#"{"type":"flat end mill","unit":"millimeters","geometry":{"DCX":63}}"#).unwrap();
+        assert_eq!(flat.geometry.maximum_diameter, 0.0);
+        // Missing values read as 0, offsets do not fall back to the number.
+        let bare = Tool::from_json_text(r#"{"type":"flat end mill","unit":"inches","post-process":{"number":5}}"#).unwrap();
+        assert_eq!(bare.geometry.number_of_flutes, 0);
+        assert_eq!(bare.geometry.thread_profile_angle, 0.0);
+        assert_eq!((bare.number, bare.length_offset, bare.diameter_offset), (5, 0, 0));
+        assert!(Tool::from_json_text(r#"{"type":"drill","unit":"Millimeters"}"#).is_err());
+        assert!(Tool::from_json_text(r#"{"type":"drill"}"#).is_err());
+        let lib = ToolLibrary::from_json_text(&format!("{{\"data\":[{}]}}", drill.to_json())).unwrap();
+        let v: Json = serde_json::from_str(&lib.to_json_text()).unwrap();
+        assert_eq!(v["version"], 36);
+    }
+
+    #[test]
     fn json_errors() {
         assert_eq!(Tool::from_json_text("").unwrap_err().code, ErrorCode::BadApiCall);
         assert!(Tool::from_json_text("{").is_err());
         assert!(Tool::from_json_text("{}").is_err());
         assert!(Tool::from_json_text(r#"{"type":"spork"}"#).is_err());
-        let two = r#"{"data":[{"type":"drill","guid":"a"},{"type":"reamer","guid":"b"}]}"#;
+        let two = r#"{"data":[{"type":"drill","guid":"a","unit":"millimeters"},{"type":"reamer","guid":"b","unit":"millimeters"}]}"#;
         assert_eq!(Tool::from_json_text(two).unwrap().guid, "a");
     }
 
