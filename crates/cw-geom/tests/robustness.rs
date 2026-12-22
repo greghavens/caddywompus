@@ -178,7 +178,7 @@ fn tiny_plane_directions_still_make_a_plane() {
     let p = Plane::create_using_directions(p3(0.0, 0.0, 1.0), Vector3::X * 1e-8, Vector3::Y * 1e-8)
         .unwrap();
     // cw-geom's getter scales only above the equal-vector tolerance. The directions are
-    // 1e-8-scale, so the normal reads back as the raw cross product, unchanged (registry) ...
+    // 1e-8-scale, so the normal reads back as the raw cross product, unchanged ...
     assert_eq!(p.normal(), Vector3::new(0.0, 0.0, 1e-8 * 1e-8));
     // ... while the geometry uses a unit normal.
     assert_eq!(p.unit_normal(), Vector3::Z);
