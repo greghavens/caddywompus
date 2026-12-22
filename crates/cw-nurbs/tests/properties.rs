@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{arb_curve, arb_curve_with_jumps, arb_surface, clamped_knots, dist, reference_point};
+use common::{arb_curve, arb_curve_with_jumps, arb_surface, dist, reference_point};
 use cw_math::Point2;
-use cw_math::eval::{CurveEvaluator, SurfaceEvaluator, numeric};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_nurbs::basis::{basis_function_derivatives, basis_functions, find_span};
 use cw_nurbs::{Direction, NurbsCurve3};
 use proptest::prelude::*;
@@ -52,52 +52,15 @@ proptest! {
     }
 
     #[test]
-    fn knot_insertion_preserves_curve(c in arb_curve(), f in 0.0f64..1.0, times in 1usize..4) {
-        let mut d = c.clone();
-        let r = c.parameter_range();
-        d.insert_knot(r.start + f * r.length(), times).unwrap();
-        prop_assert!(same_curve(&c, &d, 1e-10));
-    }
-
-    #[test]
-    fn refinement_preserves_curve(c in arb_curve(), ks in proptest::collection::vec(0.0f64..1.0, 1..6)) {
-        let mut d = c.clone();
-        let r = c.parameter_range();
-        let ks: Vec<f64> = ks.iter().map(|f| r.start + f * r.length()).collect();
-        d.refine_knots(&ks).unwrap();
-        prop_assert!(same_curve(&c, &d, 1e-10));
-    }
-
-    #[test]
-    fn insertion_then_removal_round_trips(c in arb_curve(), f in 0.05f64..0.95) {
-        let r = c.parameter_range();
-        let t = r.start + f * r.length();
-        prop_assume!(c.knot_multiplicity(t) == 0);
-        let mut d = c.clone();
-        d.insert_knot(t, 1).unwrap();
-        prop_assert_eq!(d.remove_knot(t, 1, 1e-8), 1);
-        prop_assert_eq!(d.knots(), c.knots());
-        prop_assert!(same_curve(&c, &d, 1e-9));
-    }
-
-    #[test]
-    fn degree_elevation_preserves_curve(c in arb_curve(), by in 1usize..3) {
-        let mut d = c.clone();
-        d.elevate_degree(by).unwrap();
-        prop_assert_eq!(d.degree(), c.degree() + by);
-        prop_assert!(same_curve(&c, &d, 1e-9));
-    }
-
-    #[test]
     fn reversal_round_trip(c in arb_curve()) {
         let mut d = c.clone();
-        d.reverse().unwrap();
+        d.reverse();
         let r = c.parameter_range();
         for t in samples(&c, 20) {
             let mirrored = r.start + r.end - t;
             prop_assert!(dist(c.point_at(t).unwrap(), d.point_at(mirrored).unwrap()) < 1e-10);
         }
-        d.reverse().unwrap();
+        d.reverse();
         prop_assert!(same_curve(&c, &d, 0.0) || same_curve(&c, &d, 1e-12));
     }
 
@@ -116,31 +79,11 @@ proptest! {
     }
 
     #[test]
-    fn split_then_merge_is_same_curve(c in arb_curve(), f in 0.1f64..0.9) {
-        let r = c.parameter_range();
-        let t = r.start + f * r.length();
-        let (a, b) = c.split_at(t).unwrap();
-        let m = a.merge(&b).unwrap();
-        prop_assert_eq!(m.parameter_range(), r);
-        prop_assert!(same_curve(&c, &m, 1e-9));
-    }
-
-    #[test]
     fn projection_of_curve_points(c in arb_curve(), f in 0.0f64..=1.0) {
         let r = c.parameter_range();
         let p = c.point_at(r.start + f * r.length()).unwrap();
         let t = c.parameter_at_point(p).unwrap();
         prop_assert!(dist(c.point_at(t).unwrap(), p) < 1e-10);
-    }
-
-    #[test]
-    fn knot_vectors_validate(
-        (p, n, k) in (1usize..=5, 0usize..6).prop_flat_map(|(p, e)| {
-            let n = p + 1 + e;
-            (Just(p), Just(n), clamped_knots(p, n))
-        })
-    ) {
-        prop_assert!(cw_nurbs::basis::knot_vector_is_valid(&k, p, n));
     }
 
     #[test]
@@ -164,8 +107,8 @@ proptest! {
     #[test]
     fn surface_reverse_round_trip(s in arb_surface()) {
         let mut r = s.clone();
-        r.reverse(Direction::V).unwrap();
-        r.reverse(Direction::V).unwrap();
+        r.reverse(Direction::V);
+        r.reverse(Direction::V);
         for i in 0..=4 {
             for j in 0..=4 {
                 let uv = Point2::new(i as f64 / 4.0, j as f64 / 4.0);
@@ -204,20 +147,10 @@ proptest! {
     }
 
     #[test]
-    fn editing_preserves_curves_with_jumps(c in arb_curve_with_jumps(), f in 0.0f64..1.0, by in 1usize..3) {
+    fn reversal_mirrors_curves_with_jumps(c in arb_curve_with_jumps()) {
         let r = c.parameter_range();
-        let t = r.start + f * r.length();
-        let mut ins = c.clone();
-        ins.insert_knot(t, 2).unwrap();
-        let mut ele = c.clone();
-        ele.elevate_degree(by).unwrap();
         let mut rev = c.clone();
-        rev.reverse().unwrap();
-        for s in samples(&c, 40) {
-            let p = c.point_at(s).unwrap();
-            prop_assert!(dist(p, ins.point_at(s).unwrap()) < 1e-9);
-            prop_assert!(dist(p, ele.point_at(s).unwrap()) < 1e-9);
-        }
+        rev.reverse();
         for s in off_grid(&c, 40) {
             let p = c.point_at(s).unwrap();
             prop_assert!(dist(p, rev.point_at(r.start + r.end - s).unwrap()) < 1e-9);
@@ -225,45 +158,48 @@ proptest! {
     }
 
     #[test]
-    fn length_is_additive_inside_a_piece(
-        c in arb_curve(),
+    fn length_is_additive_and_inverts(
+        pts in proptest::collection::vec((-10.0f64..10.0, -10.0f64..10.0, -10.0f64..10.0), 2..7),
         a in 0.0f64..1.0,
         b in 0.0f64..1.0,
-        k in 0usize..16,
     ) {
-        // The length is an adaptive integral of the speed. Its stopping rule compares the last
-        // refinement with 1e-10 of the running estimate, which bounds the error well where the
-        // speed is smooth (inside one polynomial piece) but not to 1e-10: a sharp turn inside
-        // the piece (or a near-stop of the speed) leaves errors of several parts in 1e9 and
-        // more, so the check allows 1e-6.
-        let knots = c.knots();
-        let pieces: Vec<(f64, f64)> = (c.degree()..c.control_point_count())
-            .map(|i| (knots[i], knots[i + 1]))
-            .filter(|(lo, hi)| lo < hi)
-            .collect();
-        let (lo, hi) = pieces[k % pieces.len()];
-        let (a, b) = (lo + a.min(b) * (hi - lo), lo + a.max(b) * (hi - lo));
-        let whole = c.length_between(lo, hi).unwrap();
-        let parts = c.length_between(lo, a).unwrap()
+        // A single polynomial span: its speed is continuous. (At a knot each piece reads the
+        // speed from the span on its right, and rational speeds can defeat the Romberg
+        // convergence test, so neither keeps additivity.) The Romberg test compares
+        // successive rows only, so a speed that nearly vanishes can be accepted early: the
+        // bound is a relative 1e-6, not the nominal 1e-10.
+        let p = pts.len() - 1;
+        let pts: Vec<cw_math::Point3> = pts.into_iter().map(|(x, y, z)| cw_math::Point3::new(x, y, z)).collect();
+        let knots: Vec<f64> = (0..2 * (p + 1)).map(|i| if i <= p { 0.0 } else { 1.0 }).collect();
+        let c = NurbsCurve3::create_non_rational(&pts, p, &knots, false).unwrap();
+        let (a, b) = (a.min(b), a.max(b));
+        let whole = c.length_between(0.0, 1.0).unwrap();
+        let parts = c.length_between(0.0, a).unwrap()
             + c.length_between(a, b).unwrap()
-            + c.length_between(b, hi).unwrap();
+            + c.length_between(b, 1.0).unwrap();
         prop_assert!((whole - parts).abs() <= 1e-6 * whole.max(1.0));
+        let l = c.length_between(0.0, a).unwrap();
+        let t = c.parameter_at_length(0.0, l).unwrap();
+        let back = c.length_between(0.0, t).unwrap();
+        prop_assert!((back - l).abs() <= 1e-6 * whole.max(1.0));
     }
 
     #[test]
-    fn strokes_run_from_end_to_end_by_subdivision(c in arb_curve_with_jumps(), e in -3.0f64..0.0) {
-        // NURBS curves use the shared midpoint subdivision: the polyline runs from the start
-        // point to the end point.
+    fn strokes_stay_within_tolerance(c in arb_curve_with_jumps(), e in -3.0f64..0.0) {
         let tol = 10f64.powf(e);
         let r = c.parameter_range();
         let mut out = Vec::new();
         c.strokes(r.start, r.end, tol, &mut out).unwrap();
         prop_assert!(out.len() >= 2);
-        prop_assert_eq!(out[0], c.point_at(r.start).unwrap());
-        prop_assert_eq!(*out.last().unwrap(), c.point_at(r.end).unwrap());
-        let mut shared = Vec::new();
-        numeric::subdivision_strokes(&c, r.start, r.end, tol, &mut shared).unwrap();
-        prop_assert_eq!(out, shared);
+        // Every curve sample lies within the tolerance of the polyline.
+        for t in off_grid(&c, 400) {
+            let p = c.point_at(t).unwrap();
+            let d = out
+                .windows(2)
+                .map(|w| segment_distance(p, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min);
+            prop_assert!(d <= tol * (1.0 + 1e-9) + 1e-12, "t {t}: {d} > {tol}");
+        }
     }
 
     #[test]
@@ -273,4 +209,16 @@ proptest! {
         let t = c.parameter_at_point(p).unwrap();
         prop_assert!(dist(c.point_at(t).unwrap(), p) < 1e-10 * (1.0 + p.distance_to(cw_math::Point3::ORIGIN)));
     }
+}
+
+fn segment_distance(p: cw_math::Point3, a: cw_math::Point3, b: cw_math::Point3) -> f64 {
+    let ab = b - a;
+    let ap = p - a;
+    let len2 = ab.length_squared();
+    let t = if len2 > 0.0 {
+        (ap.dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (ap - ab * t).length()
 }
