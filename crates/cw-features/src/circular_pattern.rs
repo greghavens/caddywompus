@@ -977,7 +977,7 @@ fn create_circular_pattern(
     let quantity = match &input.quantity {
         Some(ValueInput::Real(v)) => {
             // The conversion check (finding 5): the settled integer conversion —
-            // an out-of-range real saturates (the modelled reading of the native
+            // an out-of-range real saturates (the modelled reading of the reference's
             // integer cast; the exact rounding is the CF-82 open item). The
             // saturated extremes stay safe: the compute count check rejects the
             // negative form, and the element reads are lazy (`pattern_elements`)
@@ -1207,7 +1207,7 @@ pub fn compute_circular_pattern(
 
     // The shared pattern compute: the angle formula (§9.2) — element i rotates
     // by i × A/N for exactly +2π or −2π, otherwise i × A/(N−1), for N ≥ 2.
-    // The angles are evaluated lazily (finding 5): the native collection reads
+    // The angles are evaluated lazily (finding 5): the reference collection reads
     // are lazy, so the settled parameters are stored and each angle computed
     // on demand — a saturated huge count never materializes a vector, and a
     // large reservation can never commit memory and kill the process.
