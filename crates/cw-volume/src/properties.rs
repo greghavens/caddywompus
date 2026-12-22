@@ -612,7 +612,7 @@ impl TransformReferenceProperty {
 /// description, and the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodePropertyInstance {
-    /// The internal property name.
+    /// The non-localised property name.
     pub name: String,
     /// The localised description (changes with the UI language).
     pub description: String,
