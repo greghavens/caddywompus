@@ -42,7 +42,8 @@ rm -rf "$source" "$prefix"
 tar -xJf "$tarball" -C "$work"
 
 cppflags=""
-ldflags="-Wl,-rpath,\$\$ORIGIN/../lib"
+# make turns $$ into $; the quotes keep the recipe shell from expanding $ORIGIN.
+ldflags="-Wl,-rpath,'\$\$ORIGIN/../lib'"
 pkgconfig="${PKG_CONFIG_PATH:-}"
 openssl=()
 IFS=: read -r -a dep_prefixes <<< "${CPYTHON_DEP_PREFIXES:-}"
