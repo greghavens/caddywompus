@@ -733,26 +733,45 @@ fn coil_class_has_no_initial_parameter_roles() {
     );
 }
 
-/// CF-20: the edit state is not modeled; a live base-feature target is accepted and any
-/// other target fails with code 3.
+/// The target base feature must be a live base feature in edit mode.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn target_base_feature_edit_state_unmodelled() {
+    use cw_features::base_feature::{BaseFeature, BaseFeatureFeatures};
     let mut comp = Component::new();
-    let base = comp.add_feature(FeatureClass::BaseFeature);
+    let base = BaseFeatureFeatures::add(&mut comp).unwrap();
     let profile = comp.add_profile(circle_geometry());
-
-    let mut input = distance_input(&comp, profile);
-    input.target_base_feature = Some(base);
-    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
-
-    // A non-base target (a box feature) fails with code 3.
-    let box_feature = comp.add_feature(FeatureClass::Box);
-    let mut input2 = distance_input(&comp, profile);
-    input2.target_base_feature = Some(box_feature);
+    let with_target = |comp: &Component, target: FeatureId| {
+        let mut input = distance_input(comp, profile);
+        input.target_base_feature = Some(target);
+        input
+    };
+    let input = with_target(&comp, base);
     assert_eq!(
-        ExtrudeFeatures::add(&mut comp, &input2).unwrap_err().code(),
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err().code(),
         FeatureErrorCode::BadApiCallError
+    );
+    BaseFeature::start_edit(&mut comp, base);
+    let input = with_target(&comp, base);
+    assert!(ExtrudeFeatures::add(&mut comp, &input).is_ok());
+    BaseFeature::finish_edit(&mut comp, base);
+    let input = with_target(&comp, base);
+    assert_eq!(
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    let box_feature = comp.add_feature(FeatureClass::Box);
+    let input = with_target(&comp, box_feature);
+    assert_eq!(
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    let gone = BaseFeatureFeatures::add(&mut comp).unwrap();
+    BaseFeature::start_edit(&mut comp, gone);
+    let input = with_target(&comp, gone);
+    comp.delete_me(gone).unwrap();
+    assert_eq!(
+        ExtrudeFeatures::add(&mut comp, &input).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
     );
 }
 
