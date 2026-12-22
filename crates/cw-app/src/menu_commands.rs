@@ -67,7 +67,7 @@ impl Shell {
     }
 
     /// The browser nodes of the selected entities, with their tree keys.
-    fn selected_nodes(&self) -> Vec<Node> {
+    pub(crate) fn selected_nodes(&self) -> Vec<Node> {
         let Some(tree) = self.browser_tree() else {
             return Vec::new();
         };

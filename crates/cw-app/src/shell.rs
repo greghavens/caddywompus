@@ -299,6 +299,8 @@ pub struct Shell {
     pub(crate) ground_plane: crate::ground_dialog::GroundPlane,
     /// The Ground Plane Offset dialog while open.
     pub(crate) ground_dialog: Option<crate::ground_dialog::GroundPlane>,
+    /// The open Offset Plane or Midplane dialog.
+    pub(crate) design_dialog: Option<crate::design_cmds::DesignDialog>,
     /// The Change Active Units dialog while open.
     pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
@@ -383,6 +385,7 @@ impl Shell {
             units_dialog: None,
             ground_plane: crate::ground_dialog::GroundPlane::default(),
             ground_dialog: None,
+            design_dialog: None,
             picking_orbit_center: false,
         }
     }
@@ -525,6 +528,7 @@ impl Shell {
                     crate::labels::label(other)
                 );
             }
+            other if self.run_design_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
             other if self.run_menu_command(other) => {}
             other => {
@@ -777,6 +781,7 @@ impl Shell {
         self.grid_dialog_window(&ctx, canvas);
         self.units_dialog_window(&ctx, canvas);
         self.ground_dialog_window(&ctx, canvas);
+        self.design_dialog_window(&ctx, canvas);
         self.menu_dialogs(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);

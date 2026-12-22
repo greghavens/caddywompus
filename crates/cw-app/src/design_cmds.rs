@@ -4,7 +4,9 @@
 //! design.
 
 use cw_design::construction::ConstructionEntity;
-use cw_design::{ConstructionKey, Transform, ValueInput};
+use cw_design::construction::ConstructionKey;
+use cw_design::types::IDENTITY;
+use cw_design::{DesignError, ErrorCode, ValueInput};
 use eframe::egui;
 
 use crate::shell::Shell;
@@ -55,11 +57,14 @@ impl Shell {
                 self.design_dialog = Some(DesignDialog::Midplane);
                 Ok(())
             }
-            "FusionComputeAllCommand" => design.compute_all().map(|_| ()).map_err(|e| e.message().to_owned()),
+            "FusionComputeAllCommand" => design
+                .compute_all()
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned()),
             "FusionCreateNewComponentCommand" => {
                 let parent = design.active_component();
                 design
-                    .add_new_component(parent, Transform::identity())
+                    .add_new_component(parent, IDENTITY)
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned())
             }
@@ -74,7 +79,10 @@ impl Shell {
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned())
             }
-            "SnapshotCmd" => design.add_snapshot().map(|_| ()).map_err(|e| e.message().to_owned()),
+            "SnapshotCmd" => design
+                .add_snapshot()
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned()),
             "AsBuiltPositionsCmd" => design
                 .revert_pending_snapshot()
                 .map(|_| ())
@@ -202,8 +210,8 @@ impl Shell {
     }
 }
 
-fn missing_plane() -> cw_design::DesignError {
-    cw_design::DesignError::invalid_argument("Select a plane")
+fn missing_plane() -> DesignError {
+    DesignError::new(ErrorCode::BadApiCall, "Select a plane")
 }
 
 fn selection_text(n: usize) -> String {
@@ -237,11 +245,12 @@ fn selected_constructions(shell: &Shell) -> Vec<ConstructionKey> {
 
 /// The selected occurrences of the active design.
 fn selected_occurrences(shell: &Shell) -> Vec<cw_design::OccurrencePath> {
-    let Some(doc) = shell.app.documents.active() else {
-        return Vec::new();
-    };
-    doc.selection
-        .iter()
-        .filter_map(|s| crate::browser::occurrence_path_of(doc.design(), s.entity.id()))
+    shell
+        .selected_nodes()
+        .into_iter()
+        .filter_map(|n| match n.kind {
+            crate::browser::NodeKind::Occurrence(p) => Some(p),
+            _ => None,
+        })
         .collect()
 }
