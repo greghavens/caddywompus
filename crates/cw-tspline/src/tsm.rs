@@ -663,9 +663,10 @@ pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
                 }
                 surface.geom_tol = parse_real(Some(&header(&mut lines, "geom-tol")?), "geom-tol")?;
                 surface.ver = header(&mut lines, "ver")?;
-                surface.behavior_version = header(&mut lines, "behavior-version")?
-                    .parse::<i32>()
-                    .map_err(|_| bad("behavior-version is not a 32-bit integer"))?;
+                surface.behavior_version =
+                    header(&mut lines, "behavior-version")?
+                        .parse::<i32>()
+                        .map_err(|_| bad("behavior-version is not a 32-bit integer"))?;
                 surface.compat_version = header(&mut lines, "compat-version")?
                     .parse::<i32>()
                     .map_err(|_| bad("compat-version is not a 32-bit integer"))?;
@@ -677,7 +678,9 @@ pub fn read_tsm(text: &str) -> Result<TsmSurface, TsmError> {
             // not yet identified; keep the raw lines.
             _ => {
                 if line.len() > MAX_RAW_LINE {
-                    return Err(bad("an unidentified record is longer than the reader accepts"));
+                    return Err(bad(
+                        "an unidentified record is longer than the reader accepts",
+                    ));
                 }
                 let block = if in_g {
                     &mut surface.extra_records
@@ -948,7 +951,9 @@ fn slot_of(number: i32, len: usize, what: &str) -> Result<u32, TsmError> {
     if number >= 1 && (number as usize) <= len {
         Ok(number as u32 - 1)
     } else {
-        Err(bad(&format!("{what} refers to a record that does not exist")))
+        Err(bad(&format!(
+            "{what} refers to a record that does not exist"
+        )))
     }
 }
 
@@ -1141,7 +1146,8 @@ pub fn decode_cage(surface: &TsmSurface) -> Result<Cage, TsmError> {
                         .ok_or(bad("a face link refers to a free edge"))?;
                     let origin = live_vertex(l[2], "a face link")?;
                     let dest = live_vertex(l[3], "a face link")?;
-                    if !((e.start == origin && e.end == dest) || (e.start == dest && e.end == origin))
+                    if !((e.start == origin && e.end == dest)
+                        || (e.start == dest && e.end == origin))
                     {
                         return Err(bad("a face link does not follow its edge"));
                     }
@@ -1535,9 +1541,6 @@ mod tests {
         broken.links.push(Some([NONE, 1, 1, 2, NONE, NONE, 0]));
         assert!(decode_cage(&broken).is_err());
         // Empty tables decode to an empty cage.
-        assert_eq!(
-            decode_cage(&TsmSurface::new()).unwrap().vertex_count(),
-            0
-        );
+        assert_eq!(decode_cage(&TsmSurface::new()).unwrap().vertex_count(), 0);
     }
 }
