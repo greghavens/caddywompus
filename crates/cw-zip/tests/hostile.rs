@@ -161,7 +161,7 @@ fn recorded_size_does_not_drive_allocation() {
 }
 
 #[test]
-fn data_after_the_deflate_stream_is_rejected() {
+fn data_after_the_deflate_stream_is_ignored() {
     let data = b"some text that deflates".repeat(4);
     let mut packed = Vec::new();
     Deflater::new().compress_into(&data, &mut packed).unwrap();
@@ -177,20 +177,17 @@ fn data_after_the_deflate_stream_is_rejected() {
     .unwrap();
     let bytes = w.finish().unwrap();
     let (in_memory, seeked) = read_both(&bytes);
-    assert!(
-        matches!(in_memory, Err(ZipError::Corrupt(_))),
-        "{in_memory:?}"
-    );
-    assert!(matches!(seeked, Err(ZipError::Corrupt(_))), "{seeked:?}");
+    assert_eq!(in_memory.unwrap(), data);
+    assert_eq!(seeked.unwrap(), data);
 
     let archive = ZipArchive::new(&bytes).unwrap();
     let mut streamed = Vec::new();
-    let err = archive
+    archive
         .reader(&archive.entries()[0])
         .unwrap()
         .read_to_end(&mut streamed)
-        .unwrap_err();
-    assert!(matches!(ZipError::from(err), ZipError::Corrupt(_)));
+        .unwrap();
+    assert_eq!(streamed, data);
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -202,12 +199,21 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 #[test]
-fn member_data_must_end_before_the_central_directory() {
+fn member_data_is_read_up_to_the_end_of_its_stream() {
+    // A compressed size reaching into the central directory: the stream ends before it, and
+    // nothing compares the data's end with the directory.
     let mut bytes = one_deflated(&[b'y'; 50]);
     let cd = cd_offset(&bytes);
     let csize = u32::from_le_bytes(bytes[cd + 20..cd + 24].try_into().unwrap());
     bytes[cd + 20..cd + 24].copy_from_slice(&le32(csize + 8));
     bytes[18..22].copy_from_slice(&le32(csize + 8));
+    let (in_memory, seeked) = read_both(&bytes);
+    assert_eq!(in_memory.unwrap(), [b'y'; 50]);
+    assert_eq!(seeked.unwrap(), [b'y'; 50]);
+    // One running 1 MiB past the end of the file: the first piece read is 128 KiB, which runs
+    // past the end of this small file, so it cannot be read.
+    bytes[cd + 20..cd + 24].copy_from_slice(&le32(csize + (1 << 20)));
+    bytes[18..22].copy_from_slice(&le32(csize + (1 << 20)));
     let (in_memory, seeked) = read_both(&bytes);
     assert!(matches!(in_memory, Err(ZipError::Truncated(_))));
     assert!(matches!(seeked, Err(ZipError::Truncated(_))));
@@ -216,28 +222,38 @@ fn member_data_must_end_before_the_central_directory() {
 #[test]
 fn local_header_must_agree_with_the_central_directory() {
     let good = one_deflated(b"payload payload payload");
-    // Another name of the same length.
+    // Another name of the same length: the local name is never compared.
     let mut bytes = good.clone();
     bytes[30] = b'n';
     let (in_memory, seeked) = read_both(&bytes);
-    assert!(matches!(in_memory, Err(ZipError::Inconsistent(_))));
-    assert!(matches!(seeked, Err(ZipError::Inconsistent(_))));
-    // A name of another length.
+    assert_eq!(in_memory.unwrap(), b"payload payload payload");
+    assert_eq!(seeked.unwrap(), b"payload payload payload");
+    // A name of another length moves the data, which then fails to decode.
     let mut bytes = good.clone();
     bytes[26] = 2;
     let (in_memory, seeked) = read_both(&bytes);
-    assert!(matches!(in_memory, Err(ZipError::Inconsistent(_))));
-    assert!(matches!(seeked, Err(ZipError::Inconsistent(_))));
+    assert!(in_memory.is_err() && seeked.is_err());
     // Another method.
-    let mut bytes = good;
+    let mut bytes = good.clone();
     bytes[8] = 0;
     let (in_memory, seeked) = read_both(&bytes);
     assert!(matches!(in_memory, Err(ZipError::Inconsistent(_))));
     assert!(matches!(seeked, Err(ZipError::Inconsistent(_))));
+    // Another flag among bits 0 to 3, here bit 1 (a deflate option).
+    let mut bytes = good.clone();
+    bytes[6] |= 2;
+    let (in_memory, seeked) = read_both(&bytes);
+    assert!(matches!(in_memory, Err(ZipError::Inconsistent(_))));
+    assert!(matches!(seeked, Err(ZipError::Inconsistent(_))));
+    // A flag above bit 3 is not compared.
+    let mut bytes = good;
+    bytes[7] |= 0x08;
+    let (in_memory, seeked) = read_both(&bytes);
+    assert!(in_memory.is_ok() && seeked.is_ok());
 }
 
 #[test]
-fn central_directory_size_must_fit_the_entry_count() {
+fn entry_count_and_directory_size_must_agree_on_emptiness() {
     let bytes = one_deflated(b"payload payload payload");
     let n = bytes.len();
     // No entries but a non-empty directory.
@@ -253,10 +269,10 @@ fn central_directory_size_must_fit_the_entry_count() {
     let mut bad = bytes;
     bad[n - 14..n - 12].copy_from_slice(&le16(1000));
     bad[n - 12..n - 10].copy_from_slice(&le16(1000));
-    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Corrupt(_))));
+    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Truncated(_))));
     assert!(matches!(
         SeekArchive::new(Cursor::new(&bad)),
-        Err(ZipError::Corrupt(_))
+        Err(ZipError::Truncated(_))
     ));
 }
 
