@@ -10,46 +10,45 @@
 //!   cells — it **opens a trim-feature transaction** and computes the cells
 //!   eagerly (unlike the boundary-fill input, whose generation is lazy).
 //!   A successful `add` commits. With no cell selected, the creation helper
-//!   `180582010` raises code 3 before the final execution step and the input
+//!   raises code 3 before the final execution step and the input
 //!   remains usable (the transaction stays open; select and retry on the same
 //!   input — §22.1 item 55). An explicit `cancel()` discards the preview; two
 //!   successive cancels return true (§22.1 item 28).
-//! - The input `trimTool` setter (`180587620`): a null or unusable value
+//! - The input `trimTool` setter: a null or unusable value
 //!   fails with code 3; otherwise the tool is replaced and the cell
-//!   computation routine (`180581f10`) runs again, so `bRepCells` read
+//!   computation routine runs again, so `bRepCells` read
 //!   afterwards reflects the new tool. Changing the tool resets the cell
 //!   selections (§22.1: two cells start unselected; select the first, change
 //!   the tool, both new cells are unselected).
 //! - Trim reuses the boundary-fill [`BRepCell`] class (A-L §15.3, §17.1) but
 //!   the selection semantics invert: a **selected** cell is **removed** by
 //!   trim (boundary fill retains selected cells).
-//! - Feature-side gates (§21.1d): `applyCellChanges` `18057f970` and the
-//!   `trimTool` setter `180580b60`. `bRepCells` is **not** listed — per the
+//! - Feature-side gates (§21.1d): `applyCellChanges` and the
+//!   `trimTool` setter. `bRepCells` is **not** listed — per the
 //!   §21.1d preamble a member of the area that is not listed runs no roll-back
 //!   check at the API layer, whatever its header says (the §17.1 "only valid
 //!   with the timeline rolled to just before the feature" note is a data
 //!   validity note, not an API check). `set_cell_selected` is likewise not
 //!   gated.
-//! - `applyCellChanges` with nothing pending is **not** a throw site for trim
+//! - `applyCellChanges` with nothing pending is **not** a failure site for trim
 //!   (§24.7 is silent; the boundary-fill analog is a settled throw — A-L
 //!   CF-61). The model commits and returns true (UNCERTAIN CF-186).
 //! - The family allocates **no** role parameters (§21.2: the persisted
-//!   `DcSurfaceTrimFeature` carries `faceTrackers`/`toolBodyDR` data fields,
+//!   trim feature carries `faceTrackers`/`toolBodyDR` data fields,
 //!   no role fields; §24.6 is silent — UNCERTAIN register item for the §17
 //!   families), so there are no ModelParameters and no initial roles.
-//! - Line-138 `checkTargetBaseFeature` (§1.4): Trim is **not** in the family
+//! - Line-138 target-base-feature check (§1.4): Trim is **not** in the family
 //!   list, so `add` runs no such step; the input's `targetBaseFeature` is
 //!   store-only.
-//! - The cell geometry is the compute layer's `SMI_TRIM_SHEET` request
-//!   (§21.2: blank/tool bodies, cell groups, `set_all_groups_to_remove`); at
+//! - The cell geometry is the compute layer's sheet-trim request
+//!   (§21.2: blank/tool bodies, cell groups, all groups marked for removal); at
 //!   this layer the cells are a placeholder — the tool yields one cell
 //!   bounded by that tool (UNCERTAIN CF-185, the CF-59 boundary-fill shape).
 //! - The default-name key is provisional (`FeatureTrim` / display name
 //!   "Trim", Revolve precedent — UNCERTAIN CF-184); the instantiated timeline
 //!   names carry the per-class running number ("Trim1", ...).
-//! - The creation helpers are `180582010` and `180584170`
-//!   (`XLayerTrimFeatureInput.cpp`, §21.2a); the request classes are
-//!   `ParametricSurfaceTrimRequest` / `SurfaceTrimRequest` (§21.2).
+//! - The creation path (§21.2a) builds a parametric request in a parametric
+//!   design and a direct one otherwise (§21.2).
 
 use cw_topology::{BodyId, FaceId};
 
@@ -206,7 +205,7 @@ impl<'a> TrimBRepCells<'a> {
 /// `TrimFeatureInput` (§17.1): the transaction opens at `createInput` and the
 /// cells are computed eagerly there (the §17.1 transaction rules); the
 /// `trimTool` setter replaces the tool and re-runs the cell computation
-/// (`180587620`, recompute `180581f10`), resetting the selections.
+/// (the recompute), resetting the selections.
 #[derive(Clone, Debug)]
 pub struct TrimFeatureInput {
     /// `trimTool` (§17.1): the tool the candidate cells are computed from.
@@ -217,7 +216,7 @@ pub struct TrimFeatureInput {
     /// The trim transaction (§17.1).
     request: TrimRequest,
     /// `targetBaseFeature` (§17.1): null by default; store-only — Trim is not
-    /// in the line-138 `checkTargetBaseFeature` family list (§1.4).
+    /// in the line-138 target-base-feature check list (§1.4).
     target_base_feature: Option<FeatureId>,
 }
 
@@ -229,8 +228,8 @@ impl TrimFeatureInput {
     }
 
     /// `trimTool(value)` (§17.1): a null value fails with code 3; otherwise the
-    /// tool is replaced and the cell computation routine runs again
-    /// (`180587620`, recompute `180581f10`), so `bRepCells` read afterwards
+    /// tool is replaced and the cell computation routine runs again,
+    /// so `bRepCells` read afterwards
     /// reflects the new tool. The recompute produces fresh unselected cells —
     /// the selection reset §22.1 measured for a tool change.
     pub fn set_trim_tool(&mut self, tool: Option<TrimTool>) -> Result<(), FeatureError> {
@@ -261,7 +260,7 @@ impl TrimFeatureInput {
     }
 
     /// `targetBaseFeature()` (§17.1): null by default; store-only (§1.4: Trim
-    /// runs no `checkTargetBaseFeature` step at `add`).
+    /// runs no target-base-feature check at `add`).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
@@ -287,8 +286,8 @@ impl TrimFeatureInput {
         self.cells.as_deref()
     }
 
-    /// The cell computation routine `180581f10` (§17.1): the placeholder of
-    /// the compute layer's `SMI_TRIM_SHEET` request (§21.2) — the tool yields
+    /// The cell computation routine (§17.1): the placeholder of
+    /// the compute layer's sheet-trim request (§21.2) — the tool yields
     /// one cell bounded by that tool, unselected (UNCERTAIN CF-185, the CF-59
     /// boundary-fill shape).
     fn recompute_cells(&mut self) {
@@ -316,7 +315,7 @@ impl Drop for TrimFeatureInput {
 
 /// The stored state of a parametric trim feature (M-Z §17.1). Direct features
 /// carry no state (§6.3): their state readbacks return null. The family
-/// allocates no role parameters (§21.2: the persisted `DcSurfaceTrimFeature`
+/// allocates no role parameters (§21.2: the persisted trim feature
 /// carries data fields, no role fields), so the state carries no parameter ids
 /// (the boundary-fill state shape).
 #[derive(Clone, Debug)]
@@ -388,7 +387,7 @@ impl TrimState {
 // ---------------------------------------------------------------------------
 
 /// `TrimFeature` (§17.1): the feature-side handle. The gated setters
-/// (§21.1d: `trimTool` `180580b60`, `applyCellChanges` `18057f970`) run the
+/// (§21.1d: `trimTool`, `applyCellChanges`) run the
 /// shared roll-back gate (§1.6) first; the read paths and
 /// [`TrimFeature::set_cell_selected`] run no gate (§21.1d lists none).
 #[derive(Clone, Copy, Debug)]
@@ -415,7 +414,7 @@ impl<'a> TrimFeature<'a> {
     }
 
     /// `trimTool()` (§17.1): the stored tool. The read path is ungated —
-    /// §21.1d lists the `trimTool` setter (`180580b60`) only.
+    /// §21.1d lists the `trimTool` setter only.
     #[must_use]
     pub fn trim_tool(&self) -> Option<TrimTool> {
         self.state().ok().map(TrimState::trim_tool)
@@ -449,7 +448,7 @@ impl<'a> TrimFeature<'a> {
         state.mark_selection(index, selected)
     }
 
-    /// `trimTool(value)` (§17.1) [RB — gate `180580b60`]: replaces the stored
+    /// `trimTool(value)` (§17.1) [RB]: replaces the stored
     /// tool and marks the feature for recompute; the committed cells and
     /// selections stay until the recompute runs (the recompute is the compute
     /// layer's — UNCERTAIN register item for the setter's aftermath).
@@ -467,7 +466,7 @@ impl<'a> TrimFeature<'a> {
     }
 
     /// `applyCellChanges()` (§17.1): commits cell-selection edits to the
-    /// feature. Gated (`18057f970`). **Nothing pending is not a throw site for
+    /// feature. Gated. **Nothing pending is not a failure site for
     /// trim** — §24.7 is silent and the boundary-fill analog (a settled throw,
     /// A-L CF-61) has no trim counterpart; the model commits and returns true
     /// (UNCERTAIN CF-186).
@@ -597,10 +596,10 @@ pub fn add_trim(
 }
 
 /// The creation checks and the feature creation (§17.1): the input must hold
-/// a selected cell — with no cell selected the creation helper `180582010`
+/// a selected cell — with no cell selected the creation helper
 /// raises code 3 **before the final execution step** and the input remains
 /// usable (the transaction stays open; select and retry on the same input,
-/// §22.1 item 55). Trim is not in the line-138 `checkTargetBaseFeature` family
+/// §22.1 item 55). Trim is not in the line-138 target-base-feature check
 /// list (§1.4), so `add` runs no such step.
 fn create_trim(comp: &mut Component, input: &TrimFeatureInput) -> Result<FeatureId, FeatureError> {
     let has_selection = input
@@ -612,7 +611,7 @@ fn create_trim(comp: &mut Component, input: &TrimFeatureInput) -> Result<Feature
             "trim add without a selected cell",
         ));
     }
-    // The modeling class `Na::DesignCapture::DcSurfaceTrimFeature` (§21.2)
+    // The persisted trim feature (§21.2)
     // carries no §24.6 role parameters.
     let id = comp.add_feature(FeatureClass::Trim);
     // The state is stored on parametric designs only (the §6.3 state pattern).
@@ -800,7 +799,7 @@ mod tests {
 
     /// §17.1/§21.1d: `applyCellChanges` is gated — without the roll-back it
     /// fails code 3; rolled back it commits and returns true. With nothing
-    /// pending it is **not** a throw site for trim: it commits and returns
+    /// pending it is **not** a failure site for trim: it commits and returns
     /// true (CF-186, unlike the boundary-fill CF-61 throw).
     #[test]
     fn apply_cell_changes_gate_and_nothing_pending() {
