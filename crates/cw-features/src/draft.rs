@@ -13,9 +13,9 @@
 //!   fixed-plane angle mode Relative, moving-parting-line direction Both angles,
 //!   no angle set; the internal draft kind 1 (fixed plane), internal angle mode 1
 //!   (Relative) and internal moving direction 3 (Both angles) report the enums
-//!   above (constructor @ `1803d1b50`).
-//! - Angle storage (§11.2, setters + `FUN_1803_d26a0` @ `1803d2a43`–
-//!   `1803d2f69`): `setSingleAngle` stores the angle as angle one and the
+//!   above (the input constructor).
+//! - Angle storage (§11.2, the angle setters):
+//!   `setSingleAngle` stores the angle as angle one and the
 //!   flag; with `isSymmetric` it also stores the same angle as angle two and
 //!   clears the two-angles flag; without it a previously stored angle two is
 //!   **not** cleared. `setTwoAngles` stores both and sets the two-angles flag;
@@ -40,10 +40,9 @@
 //!   `inputFaces`, `partingLineCurves` and `movingPartingLineFixedEdges`
 //!   getters are gated (§1.6): code 3 when the marker is not immediately
 //!   before the feature. Every feature setter and type switch fails in a
-//!   **direct** design; the settled order (§24.7 DraftFeature row, read in
-//!   `XLayerDraftFeature.cpp`) is a null argument first, then the direct-design
-//!   rejection, then the roll-back gate (§1.6).
-//! - §24.6 roles: `Angle1`, `Angle2` (`DcDraftFeature::make`), in that order.
+//!   **direct** design; the settled order (§24.7 DraftFeature row) is a null argument
+//!   first, then the direct-design rejection, then the roll-back gate (§1.6).
+//! - §24.6 roles: `Angle1`, `Angle2`, in that order.
 //!   Whether the two parameters exist for every draft (including one created
 //!   without any angle) is not settled — the model allocates both (capture
 //!   item, `UNCERTAIN.md`).
@@ -191,7 +190,7 @@ pub enum DraftPartingCurve {
 /// The `DraftFeatureInput` (§11.2): the factory is
 /// [`DraftFeatures::create_input`]; [`add_draft`] commits it.
 ///
-/// Defaults (§11.2, constructor @ `1803d1b50`): tangent chain on, flip off,
+/// Defaults (§11.2, the input constructor): tangent chain on, flip off,
 /// draft type Fixed plane, fixed-plane angle mode Relative, moving-parting-line
 /// direction Both angles, parting-line type Fixed, no angle set, `isSymmetric`
 /// false (U-DR1), the internal two-angles flag false.
@@ -731,7 +730,7 @@ pub fn add_draft(
     }
 }
 
-/// The §24.6 role order of `DcDraftFeature::make`: `Angle1`, `Angle2`. Whether
+/// The §24.6 role order of the draft creation: `Angle1`, `Angle2`. Whether
 /// the two exist for every draft is not settled — the model allocates both
 /// (capture item, `UNCERTAIN.md`).
 const DRAFT_ROLES: &[&str] = &["Angle1", "Angle2"];
@@ -1119,8 +1118,8 @@ impl<'a> DraftFeature<'a> {
 
     /// `setMovingPartingLineDraftFeatureType(partingLineCurves, isChained,
     /// direction, fixedEdges)` [RB] (§11.3): **no angle argument** — the angle
-    /// is preserved through the reconfiguration (§11.3, `1803d0a10` configures
-    /// the rebuilt input via `1803d2250`, updating kind, curves, fixed edges,
+    /// is preserved through the reconfiguration (§11.3: the type switch configures
+    /// the rebuilt input by updating kind, curves, fixed edges,
     /// chaining and direction without writing the angle). Then the
     /// direct-design rejection, then the gate.
     pub fn set_moving_parting_line_draft_feature_type(
