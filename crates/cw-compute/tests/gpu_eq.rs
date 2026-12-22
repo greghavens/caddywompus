@@ -679,3 +679,39 @@ fn gpu_non_finite_determinants_are_singular_like_cpu() {
         assert!(cells_same(&got, &inv4), "{backend:?} inverse4 cells");
     });
 }
+
+/// Non-finite input takes the same branches on the GPU as on the CPU: a vector with a NaN
+/// component passes `normalize` through unchanged, and a point whose homogeneous `w` is NaN or
+/// infinite is divided by it.
+#[test]
+fn gpu_non_finite_inputs_take_cpu_branches() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let v = vec![1.0, nan, 2.0, inf, 0.0, 0.0, 3.0, 4.0, 0.0];
+    let mut want_n = vec![0.0f64; v.len()];
+    cpu::normalize(&v, &mut want_n);
+    assert_eq!(want_n[0], 1.0, "CPU reference passes a NaN vector through");
+    let mut m = [0.0f64; 16];
+    m[0] = 1.0;
+    m[5] = 1.0;
+    m[10] = 1.0;
+    m[12] = 1.0; // w = x
+    let p = vec![nan, 1.0, 1.0, inf, 1.0, 1.0, 2.0, 1.0, 1.0];
+    let mut want_p = vec![0.0f64; p.len()];
+    cpu::transform_points(&m, &p, &mut want_p);
+    each_gpu(|selected, client| {
+        let backend = selected.backend;
+        let mut got = vec![0.0f64; v.len()];
+        gpu::normalize(client, &v, &mut got).expect("gpu normalize");
+        assert!(
+            cells_same(&got, &want_n),
+            "{backend:?} normalize {got:?} vs {want_n:?}"
+        );
+        let mut got = vec![0.0f64; p.len()];
+        gpu::transform_points(client, &m, &p, &mut got).expect("gpu transform_points");
+        assert!(
+            cells_same(&got, &want_p),
+            "{backend:?} transform_points {got:?} vs {want_p:?}"
+        );
+    });
+}
