@@ -622,21 +622,23 @@ impl Topology {
             .map_or(&[], |s| s.faces.as_slice())
     }
 
-    /// The faces using an edge through their co-edges, in
-    /// co-edge order and with duplicates (a seam's face appears twice).
+    /// The faces using an edge (`BRepEdge.faces`): around the edge's
+    /// co-edge ring, each loop co-edge's face, each face once (a seam's face
+    /// is listed once); wire co-edges give none.
     #[must_use]
     pub fn edge_faces(&self, edge: EdgeId) -> Vec<FaceId> {
         let mut faces = Vec::new();
-        for &coedge in self.edge_coedges(edge) {
-            if let Some(loop_id) = self
+        for coedge in crate::traversal::coedge_ring(self, edge) {
+            if let Some(face) = self
                 .parts
                 .coedges
                 .get(coedge.index() as usize)
                 .and_then(|c| c.in_loop())
                 .and_then(|l| self.parts.loops.get(l.index() as usize))
                 .map(|l| l.face)
+                && !faces.contains(&face)
             {
-                faces.push(loop_id);
+                faces.push(face);
             }
         }
         faces
