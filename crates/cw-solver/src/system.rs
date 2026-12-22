@@ -4801,7 +4801,7 @@ mod tests {
     #[test]
     fn the_single_attempt_bit_reaches_the_solve_report() {
         let mut s = two_bodies();
-        s.add_constraint(f7_dist(10.0)).unwrap();
+        s.add_constraint(unit_dist(10.0)).unwrap();
         s.set_solve_mode(solve_mode::SINGLE_ATTEMPT);
         let report = s.solve().unwrap();
         assert_eq!(report.attempts, 1);
@@ -4867,7 +4867,7 @@ mod tests {
         assert!(s.all_constraints_met());
     }
 
-    fn f7_dist(value: f64) -> Constraint2D {
+    fn unit_dist(value: f64) -> Constraint2D {
         Constraint2D::PointPointDistance {
             geom: BodyPair {
                 body_a: Some(0),
@@ -4885,7 +4885,7 @@ mod tests {
     fn solve_flips_handle_statuses_from_the_outcome() {
         // A successful solve marks every satisfied active constraint Met.
         let mut s = two_bodies();
-        let h = s.add_constraint(f7_dist(10.0)).unwrap();
+        let h = s.add_constraint(unit_dist(10.0)).unwrap();
         assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
         s.solve().unwrap();
         assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
@@ -4894,7 +4894,7 @@ mod tests {
         let mut bad = two_bodies();
         bad.set_grounded(0, true).unwrap();
         bad.set_grounded(1, true).unwrap();
-        let hb = bad.add_constraint(f7_dist(10.0)).unwrap();
+        let hb = bad.add_constraint(unit_dist(10.0)).unwrap();
         assert!(bad.solve().is_err());
         assert_eq!(
             bad.handle(hb.id).unwrap().status,
@@ -4919,7 +4919,7 @@ mod tests {
                 local2: Local::pt(0.0, 0.0),
             })
             .unwrap();
-        let h_dist = s.add_constraint(f7_dist(0.0)).unwrap();
+        let h_dist = s.add_constraint(unit_dist(0.0)).unwrap();
         let full = s.body_freedom_report(false).unwrap();
         let dof = |r: &FreedomReport| (r.bodies[1].rotation_dof, r.bodies[1].translation_dof);
         assert_eq!(dof(&full), (1, 0));
@@ -4947,8 +4947,8 @@ mod tests {
         let mut s = ConstraintSystem::new();
         s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
-        s.add_constraint(f7_dist(5.0)).unwrap(); // satisfied: distance is 5
-        let bad = s.add_constraint(f7_dist(7.0)).unwrap(); // unmet: distance is 5
+        s.add_constraint(unit_dist(5.0)).unwrap(); // satisfied: distance is 5
+        let bad = s.add_constraint(unit_dist(7.0)).unwrap(); // unmet: distance is 5
         let conflicts = s.conflicts_for_body(1);
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].id, bad.id);
@@ -4969,7 +4969,7 @@ mod tests {
         assert_eq!(s.retained_motion(9).unwrap(), None); // unknown body
         // A distance between two free bodies removes no direction from either body:
         // the partner translates along, keeping the distance.
-        s.add_constraint(f7_dist(10.0)).unwrap();
+        s.add_constraint(unit_dist(10.0)).unwrap();
         assert_eq!(s.retained_motion(1).unwrap(), Some(3));
         assert_eq!(s.retained_motion(0).unwrap(), Some(3));
         // A coincidence between two free bodies: they translate together and each rotates
@@ -5024,7 +5024,7 @@ mod tests {
         s.add_body(anchored);
         s.add_body(RigidBody::new(1, 3.0, 4.0, 0.0));
         for _ in 0..3 {
-            s.add_constraint(f7_dist(5.0)).unwrap(); // satisfied: distance is 5
+            s.add_constraint(unit_dist(5.0)).unwrap(); // satisfied: distance is 5
         }
         let full = s.body_freedom_report(false).unwrap();
         let quick = s.body_freedom_report(true).unwrap();
@@ -5071,7 +5071,7 @@ mod tests {
         // A poisoned pose makes the Jacobian non-finite; the rank-wise
         // queries propagate the numerical error instead of answering silently.
         let mut s = two_bodies();
-        s.add_constraint(f7_dist(10.0)).unwrap();
+        s.add_constraint(unit_dist(10.0)).unwrap();
         s.body_mut(1).unwrap().x = f64::NAN;
         assert_eq!(s.retained_motion(1), Err(SolverError::Numerical));
         assert_eq!(s.body_freedom_report(false), Err(SolverError::Numerical));
@@ -5085,7 +5085,7 @@ mod tests {
     fn rows_satisfied_rejects_non_finite_rows() {
         // Poisoned (NaN) rows are unsatisfied, never silently met.
         let s = two_bodies();
-        let c = f7_dist(10.0);
+        let c = unit_dist(10.0);
         assert!(s.rows_satisfied(&c, &[0.0]));
         assert!(!s.rows_satisfied(&c, &[f64::NAN]));
         assert!(!s.rows_satisfied(&c, &[11.0])); // beyond linear_tolerance
