@@ -2250,7 +2250,7 @@ mod tests {
 
     /// Item 67 pin: the enumeration rule (minimum outer-loop entity id primary, area
     /// tie-break) is the engine's reading of §22.4/§22.5; Fusion's actual tie-break
-    /// behaviour is unrecoverable.
+    /// behaviour is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn enumeration_order_unconfirmed() {
@@ -2260,7 +2260,7 @@ mod tests {
 
     /// Item 68 pin (U-72): the orbit's starting curve within a loop is unpinned —
     /// the engine starts at the first seed dart; Fusion's starting point is
-    /// unrecoverable. The §22.1 fixture starts the rectangle orbit at EA; the engine
+    /// unknown. The §22.1 fixture starts the rectangle orbit at EA; the engine
     /// starts at AB.
     #[test]
     #[ignore = "needs differential confirmation"]
@@ -2268,20 +2268,20 @@ mod tests {
 
     /// Item 69 pin: the merge tolerance (1e-4 cm) is Fusion's absolute merge
     /// tolerance as recorded in the spec; its exact application in the
-    /// profile engine is unrecoverable.
+    /// profile engine is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn merge_tolerance_unconfirmed() {}
 
     /// Item 71 pin: reference curves participate in the boundary set (spec letter);
-    /// Fusion's actual behaviour is unrecoverable.
+    /// Fusion's actual behaviour is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn reference_curve_participation_unconfirmed() {}
 
     /// Item 72 pin: analytic intersections cover the line/conic families only; the
     /// NURBS family has no analytic solver (registered absence). Fusion's exact
-    /// intersection behaviour for splines is unrecoverable.
+    /// intersection behaviour for splines is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn analytic_intersection_limitation_unconfirmed() {}
@@ -2299,7 +2299,7 @@ mod tests {
     fn engine_side_constants_unconfirmed() {}
 
     /// Item 76 pin: the ellipse perimeter is an approximation (adaptive Simpson on
-    /// the speed integral); Fusion's exact value is unrecoverable.
+    /// the speed integral); Fusion's exact value is unknown.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn ellipse_perimeter_approximation_unconfirmed() {}
