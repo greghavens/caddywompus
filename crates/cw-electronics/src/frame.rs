@@ -653,11 +653,13 @@ type Placement = (i32, i32, f64, bool);
 /// Maps a sheet point into the symbol coordinates of an instance placed at
 /// `(x, y)` with `angle` and `mirror`: the inverse of the placement transform.
 fn to_symbol(p: EcadPoint2D, x: i32, y: i32, angle: f64, mirror: bool) -> EcadPoint2D {
+    // The placement rotates and then mirrors, so undo the mirror first.
     let dx = p.x().saturating_sub(x);
+    let dx = if mirror { dx.saturating_neg() } else { dx };
     let dy = p.y().saturating_sub(y);
     let back = (360 - (angle as i32).rem_euclid(360)) % 360;
     let (rx, ry) = rotate_mirror(dx, dy, f64::from(back), false);
-    EcadPoint2D::create(if mirror { -rx } else { rx }, ry)
+    EcadPoint2D::create(rx, ry)
 }
 
 impl Schematic {
