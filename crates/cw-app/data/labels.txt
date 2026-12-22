@@ -1180,3 +1180,11 @@ Publisher3DEnvironment	Animation
 SimulationEnvironment	Simulation
 CAMEnvironment	Manufacture
 FusionDocumentationEnvironment	Drawing
+ConstrainedOrbitCommand	Constrained Orbit
+SetOrbitCenterCommand	Set Orbit Center
+ResetOrbitCenterCommand	Reset Orbit Center
+ShowAllComponentsCmd	Show All Components
+ShowAllBodiesCmd	Show All Bodies
+UnisolateAllCmd	Unisolate All
+FusionChangeActiveUnitsCommand	Change Active Units
+VisibilityToggleCmd	Show/Hide
