@@ -25,8 +25,11 @@ pub enum ErrorKind {
     TrailingData,
     /// A pointer in an entity record is neither -1 (null) nor the index of an entity record.
     PointerOutOfRange(i64),
-    /// An integer does not fit the stream's integer width.
+    /// An integer does not fit the stream's integer width, or is outside the signed 32-bit
+    /// range the kernel accepts for integers of 8-byte streams.
     IntegerOutOfRange(i64),
+    /// A string or text block carries a negative length.
+    NegativeLength(i64),
     /// A string or name is too long for the form chosen for it.
     StringTooLong {
         /// The tag of the chosen form.
@@ -76,6 +79,7 @@ impl fmt::Display for SabError {
             ErrorKind::IntegerOutOfRange(v) => {
                 write!(f, "integer {v} does not fit the stream's integer width")?;
             }
+            ErrorKind::NegativeLength(len) => write!(f, "negative length {len}")?,
             ErrorKind::StringTooLong { tag, len } => {
                 write!(f, "length {len} too long for token tag 0x{tag:02x}")?;
             }
