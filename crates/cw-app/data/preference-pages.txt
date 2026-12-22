@@ -1,0 +1,1 @@
+# Preferences pages described by data. See src/pref_pages.rs for the format.
