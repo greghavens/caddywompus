@@ -1,7 +1,6 @@
-//! The AVK `avk::Formula` engine behind `StringGraphNodeProperty` (`Function*` nodes).
+//! The formula engine behind `StringGraphNodeProperty` (`Function*` nodes).
 //!
-//! The operator and function table is settled from the analysis of the AVK core graph library
-//! (feature map §10.8): binary operators `^` (power, tightest), then `*`, `/` and `%` (`%` is
+//! The operator and function table: binary operators `^` (power, tightest), then `*`, `/` and `%` (`%` is
 //! `fmod`), then `+` (loosest), and a prefix minus. One-argument functions `cos`, `sin`, `tan`,
 //! `cosh`, `sinh`, `tanh`, `acos`, `asin`, `atan`, `exp`, `log` (natural), `sqrt`, `abs`,
 //! `floor`, `ceil`, `round`, `isnan` (1 or 0); two-argument `atan2`, `pow`, `mod`;
@@ -11,15 +10,13 @@
 //! `P` (product), `norm` (0 arguments: 0; one: absolute value; several: square root of the sum
 //! of squares), `norm2` (sum of squares), and `rnd`. Constants `pi`, `pi2` (2π) and `e`.
 //! Variables are the node's input names (`x`; `x`, `y`; `x`, `y`, `z` for a vector input).
-//! Numbers are read with `std::stod` semantics.
+//! Numbers are read as C-style decimal literals with an optional exponent.
 //!
-//! Settled (UNCERTAIN-59): binary minus shares `+` precedence and is
-//! left-associative; the original's grouping is left-associative for every operator including
-//! `^` (the crate is right-associative — a documented divergence); the tokenizer skips
-//! whitespace silently; a trailing operator is dropped without an error
-//! on the original (the crate fails at parse time); `rnd` is seeded from the system random
-//! device at runtime (non-reproducible, matches in spirit); the `FunctionBinaryVectorScalar`
-//! scalar variable is `t` ("f(xyz, t)", bound with x/y/z).
+//! Binary minus shares `+` precedence and is left-associative. Known differences from Fusion
+//! (`UNCERTAIN.md` item 3): Fusion groups `^` left-associatively where the crate groups it to
+//! the right, and Fusion accepts a trailing operator without an error where the crate fails at
+//! parse time. Whitespace is ignored; `rnd` values differ between runs; the
+//! `FunctionBinaryVectorScalar` variables are `x`, `y`, `z` and `t`.
 
 use crate::types::Color;
 
@@ -42,8 +39,7 @@ pub enum Formula {
     Fmod(Box<Formula>, Box<Formula>),
     /// `a + b` (loosest binary operator).
     Add(Box<Formula>, Box<Formula>),
-    /// `a - b` (binary minus; its precedence is UNCERTAIN-59 and is implemented at the `+`
-    /// level, left-associative).
+    /// `a - b` (binary minus, at the `+` level, left-associative).
     Sub(Box<Formula>, Box<Formula>),
     /// `-a` (prefix minus).
     Neg(Box<Formula>),
@@ -211,10 +207,8 @@ impl Function {
 #[derive(Clone, Default, Debug)]
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
-    /// The `rnd` state: a 64-bit LCG stream, seeded from the system random device by default
-    /// (the per-thread native seeding recorded in the registry — so
-    /// results differ between runs; the exact seeding of the argument-taking `rnd` is
-    /// UNCERTAIN-59).
+    /// The `rnd` state: a 64-bit LCG stream, seeded from the system clock and process id by
+    /// default, so results differ between runs.
     rnd_state: u64,
 }
 
@@ -265,9 +259,8 @@ impl FormulaEnv {
     }
 }
 
-/// Seeds the `rnd` stream from the system random device (nanosecond clock mixed with the
-/// process id), mirroring "seeded from the system random device" as closely as a portable
-/// Rust build can.
+/// Seeds the `rnd` stream from the nanosecond clock mixed with the process id, so each run
+/// draws a different sequence.
 fn system_random_seed() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
@@ -283,8 +276,7 @@ fn system_random_seed() -> u64 {
 
 /// A parse error of the formula engine.
 ///
-/// Whitespace and error handling beyond these cases are UNCERTAIN-59; the message texts are
-/// pinned there.
+/// The message texts are the crate's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormulaError {
     what: String,
@@ -312,11 +304,9 @@ impl std::error::Error for FormulaError {}
 
 /// Parses a formula expression.
 ///
-/// Grammar (settled precedence): `^` tightest, then `* / %`, then `+ -` loosest, prefix minus
-/// binds tightest of all. Binary minus is implemented at the `+` level, left-associative
-/// (UNCERTAIN-59). Function arguments are separated by `,` (the reference engine's argument
-/// list is a comma-separated call; the feature map does not settle the separator text and it
-/// is pinned with the rest of UNCERTAIN-59).
+/// Grammar: `^` tightest, then `* / %`, then `+ -` loosest; prefix minus binds tightest of
+/// all. Binary minus is at the `+` level, left-associative. Function arguments are separated
+/// by `,`.
 pub fn parse(input: &str) -> Result<Formula, FormulaError> {
     let mut p = Parser {
         bytes: input.as_bytes(),
@@ -408,8 +398,8 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'^') {
             self.pos += 1;
             self.skip_ws();
-            // `^` is right-associative here — a documented divergence; the original is
-            // left-associative (UNCERTAIN-59).
+            // `^` is right-associative here — a documented divergence from Fusion, which
+            // groups it to the left (`UNCERTAIN.md` item 3).
             let exp = self.parse_power()?;
             return Ok(Formula::Pow(Box::new(base), Box::new(exp)));
         }
@@ -457,7 +447,7 @@ impl<'a> Parser<'a> {
         while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'.') {
             self.pos += 1;
         }
-        // Exponent part, as `std::stod` accepts.
+        // Optional exponent part.
         if matches!(self.peek(), Some(b'e' | b'E')) {
             let save = self.pos;
             self.pos += 1;
@@ -557,8 +547,7 @@ pub type FormulaEvalContext<'a> = &'a mut FormulaEnv;
 
 /// Evaluates a parsed formula against an environment.
 ///
-/// Returns `None` when a variable is unbound (the engine's behaviour for a missing variable is
-/// UNCERTAIN-59; NaN is the neutral reading and is what the unbound lookup yields).
+/// Returns `None` when a variable is unbound.
 pub fn eval(f: &Formula, env: &mut FormulaEnv) -> Option<f64> {
     match f {
         Formula::Literal(v) => Some(*v),
@@ -689,8 +678,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
         Function::Floor => v[0].floor(),
         Function::Ceil => v[0].ceil(),
         Function::Round => {
-            // C `round`: halfway cases away from zero (the engine's rounding rule is not
-            // spelled out in the reference table; pinned with UNCERTAIN-59).
+            // Halfway cases round away from zero.
             if v[0] >= 0.0 {
                 (v[0] + 0.5).floor()
             } else {
@@ -728,8 +716,7 @@ fn eval_call(f: Function, args: &[Formula], env: &mut FormulaEnv) -> Option<f64>
     })
 }
 
-/// min/max with NaN propagation: a NaN operand yields NaN (the settled `clamp` behaviour;
-/// the variadic min/max inherit it and are pinned with UNCERTAIN-59).
+/// min/max with NaN propagation: a NaN operand yields NaN, as in `clamp`.
 fn nan_propagating_min_max(which: Function, a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         return f64::NAN;
@@ -908,30 +895,22 @@ mod tests {
         assert_eq!(evaluate("2.5E-1", &mut e).unwrap(), 0.25);
     }
 
-    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+    // --- UNCERTAIN pins -------------------------------
 
-    /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVK core graph
-    /// library. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
-    /// binary minus sits at `+` precedence, left-associative (matches). Every operator
-    /// including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
-    /// from the crate's right-associative parse (512), which the assertion pins. The
-    /// tokenizer skips whitespace silently (matches). A trailing operator is dropped
-    /// without error on the original — divergence from the crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
-    /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
-    /// (signature string "f(xyz, t)" — the crate registers the same literal; the node's
-    /// evaluator binds x/y/z/t).
+    /// `UNCERTAIN.md` item 3: binary minus at `+` precedence, left-associative (matches
+    /// Fusion); `2^3^2` is 512 in the crate and 64 in Fusion (divergence, pinned); whitespace is
+    /// ignored (matches); a trailing operator is a parse error in the crate and accepted by
+    /// Fusion (divergence, pinned).
     #[test]
     fn uncertain_formula_gaps() {
         let mut e = env();
-        // Settled: the original parses binary minus at the `+` precedence, left-associative.
+        // Matches Fusion: binary minus at the `+` precedence, left-associative.
         assert_eq!(evaluate("2 - 3 - 4", &mut e).unwrap(), -5.0); // left-assoc
-        // Divergence: the original is left-associative for every operator
-        // including `^`, so it computes 64; the crate is right-associative.
+        // Divergence: Fusion gives 64 (left grouping); the crate groups `^` to the right.
         assert_eq!(evaluate("2 ^ 3 ^ 2", &mut e).unwrap(), 512.0); // right-assoc
-        // Settled: the original's tokenizer skips whitespace silently.
+        // Matches Fusion: whitespace is ignored.
         assert_eq!(evaluate(" 1 + 2 ", &mut e).unwrap(), 3.0); // whitespace tolerated
-        // Divergence: the original drops the 0-operand node without an error;
-        // the crate fails at parse time.
+        // Divergence: Fusion accepts a trailing operator; the crate fails at parse time.
         assert!(evaluate("1 +", &mut e).is_err()); // malformed → error
     }
 }
