@@ -290,8 +290,10 @@ mod tests {
         let (mut d, v) = drawing_with_cylinder();
         let sheet = d.active_sheet();
         // The cylinder's end disk is a boss.
-        let mut o = CenterMarkOptions::default();
-        o.is_applied_to_holes = true;
+        let mut o = CenterMarkOptions {
+            is_applied_to_holes: true,
+            ..CenterMarkOptions::default()
+        };
         d.set_view_center_mark_options(v, o).unwrap();
         assert_eq!(d.center_mark_count(sheet).unwrap(), 0);
         o.is_applied_to_round_extrudes = true;
