@@ -15,36 +15,34 @@
 //! input keeps the objects the caller passed, so mutating a direction after
 //! assigning it changes what the input carries. This crate's model keeps the
 //! values; the by-reference aliasing behaviour is an implementation-layer
-//! detail confirmed under Wine (UNCERTAIN pin).
+//! detail (UNCERTAIN pin).
 //!
 //! The primitive cages are model choices of this crate, not settled spec:
 //! box and quadball are the boundary grid of their control lattice (a hollow
 //! shell, topologically a sphere, whose face count matches the §5.3 budget
 //! 2·(xy + yz + xz)); cylinder is an open tube (no caps — the TSM cap type
 //! handles the ends); sphere is pole-collapsed with triangle bands; torus is
-//! a closed wrapped grid (genus 1); plane is an open grid. Symmetry flags are
-//! validated and passed through but do not change the cage topology here.
+//! a closed wrapped grid (genus 1); plane is an open grid.
+//!
+//! **Symmetry.** Circular symmetry builds `symmetricFaceCount` copies of the
+//! sector: the cylinder and sphere get `radial × symmetricFaceCount` faces
+//! around the axis and the torus `major × symmetricFaceCount`, and the body
+//! keeps a circular relation of that many sectors about the local Z axis
+//! (the mirror flags are ignored). Mirror flags give the body a mirror
+//! relation about the shape's centre planes; the revolved shapes start their
+//! angular grid at π/2 when X symmetry meets an odd count, so the cage is
+//! symmetric. The relation is kept for editing: moving a vertex moves its
+//! partners.
 
-use crate::cage::{Cage, CageEdgeId, CageGripId, CageVertexId};
-use crate::tsm::{TsmSurface, read_tsm};
+use std::sync::Arc;
+
+use crate::cage::Cage;
+use crate::design::{BodiesContext, BodiesOwner, Design};
+use crate::manager::{Manager, ManagerOwner};
+use crate::symmetry::Symmetry;
+use crate::tsm::{TsmSurface, decode_cage, read_tsm, read_tsm_file};
 use crate::{TsplineBody, TsplineError};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
-use std::collections::HashMap;
-use std::fs;
-
-/// A corner of an `addFace` input (§6.7): a cage vertex, a cage grip, or a
-/// point in the body's space. An input carries at least three corners (the
-/// factory refuses fewer, code 3).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FaceCorner {
-    /// An existing cage vertex (§4.4).
-    Vertex(CageVertexId),
-    /// An existing cage grip (§4.5).
-    Grip(CageGripId),
-    /// A point in the body's space — not an existing entity; the kernel
-    /// creates the corner it needs.
-    Point(Point3),
-}
 
 // ---------------------------------------------------------------------------
 // §5.2 the shape input base
@@ -54,7 +52,8 @@ pub enum FaceCorner {
 /// placement frame — origin plus the two direction vectors — and the three
 /// mirror-symmetry flags. The direction setters reject only null (code 3);
 /// zero length and perpendicularity are checked when the body is built
-/// (§5.1). The symmetry flags default to false and are plain properties here.
+/// (§5.1). The symmetry flags default to false; they set the body's mirror
+/// relation (see the module documentation).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeInputBase {
     /// The placement origin (§5.2 `origin`): the minimum corner of box and
@@ -144,7 +143,7 @@ impl ShapeInputBase {
 
 /// The "0 < value" check every size and radius setter applies (§5.3): a
 /// value ≤ 0 — NaN included — is refused with code 3. Positive infinity
-/// passes this layer; the kernel refuses it (§5.3 kernel limits).
+/// passes this layer; the build refuses it (§5.3 kernel limits).
 fn require_positive(value: f64, param: &str) -> Result<(), TsplineError> {
     if value > 0.0 {
         Ok(())
@@ -1025,17 +1024,20 @@ fn checked_directions(base: &ShapeInputBase) -> Result<(Vector3, Vector3), Tspli
 const KERNEL_RADIUS_MIN: f64 = 0.001;
 const KERNEL_RADIUS_MAX: f64 = 1e8;
 
-/// The refusal a kernel validator produces (§5.3): a refused input makes
-/// `primitive*` add a "create failed" status, so `addByShapeInput` fails with
-/// code 3 carrying that status text, and nothing is created. The outcome
-/// code (1 accepted, 22 below minimum, 21 above maximum, 6 refused symmetry)
-/// is not carried past the API layer.
+/// The status text of a refused primitive (this crate's wording).
+pub const KERNEL_REFUSAL_TEXT: &str = "the primitive could not be built within the kernel limits";
+
+/// The refusal a kernel validator produces (§5.3): `addByShapeInput` fails
+/// with code 3 carrying a status text and nothing is created. The kernel's
+/// outcome code (1 accepted, 22 below minimum, 21 above maximum, 6 refused
+/// symmetry) is not carried past the API layer.
 fn kernel_refusal() -> TsplineError {
-    TsplineError::status("create failed")
+    TsplineError::status(KERNEL_REFUSAL_TEXT)
 }
 
 /// The plane kernel checks (§5.3): the symmetry/count rules first (outcome
-/// 22), then the 1,024 cap (outcome 21). Sizes are not checked.
+/// 22), then the 1,024 cap (outcome 21). A size that is not finite cannot be
+/// built and is refused here too (this crate's rule).
 fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if (input.base.is_x_symmetric && input.x_face_count < 2)
         || (input.base.is_y_symmetric && input.y_face_count < 2)
@@ -1047,12 +1049,15 @@ fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if input.x_face_count > 1024 || input.y_face_count > 1024 {
         return Err(kernel_refusal());
     }
+    if !input.x_size.is_finite() || !input.y_size.is_finite() {
+        return Err(kernel_refusal());
+    }
     Ok(())
 }
 
 /// The box kernel checks (§5.3): a zero count (22) or a count above 128
-/// (21). The two corner points are not checked — an infinite box or plane
-/// size is not range-checked by the kernel (UNCERTAIN-16).
+/// (21). A size that is not finite cannot be built and is refused too (this
+/// crate's rule; UNCERTAIN-16 records the reference behaviour as open).
 fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
     if input.x_face_count == 0
         || input.y_face_count == 0
@@ -1061,6 +1066,9 @@ fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
         || input.y_face_count > 128
         || input.z_face_count > 128
     {
+        return Err(kernel_refusal());
+    }
+    if !input.x_size.is_finite() || !input.y_size.is_finite() || !input.z_size.is_finite() {
         return Err(kernel_refusal());
     }
     Ok(())
@@ -1168,11 +1176,10 @@ fn kernel_limits_quadball(input: &QuadballInput) -> Result<(), TsplineError> {
     Ok(())
 }
 
-/// The torus kernel checks (§5.3), in order: the radius bounds (22/21 — the
-/// request passes the minor values before the major ones, but both are
-/// checked), the count minimums (22), the mirror rules (22; X and Y with
-/// **majorFaceCount** not a multiple of 4 is outcome 6 — the API checked
-/// `minorFaceCount`, §5.3 consequences), then the caps.
+/// The torus kernel checks (§5.3), in order: the radius bounds (22/21 — both
+/// radii are checked), the count minimums (22), the mirror rules (22; X and
+/// Y with **majorFaceCount** not a multiple of 4 is outcome 6 — the API
+/// checked `minorFaceCount`, §5.3 consequences), then the caps.
 fn kernel_limits_torus(input: &TorusInput) -> Result<(), TsplineError> {
     if input.minor_radius < KERNEL_RADIUS_MIN || input.major_radius < KERNEL_RADIUS_MIN {
         return Err(kernel_refusal());
@@ -1220,50 +1227,49 @@ fn kernel_limits(input: &ShapeInput) -> Result<(), TsplineError> {
 // The primitive cage builders
 // ---------------------------------------------------------------------------
 
-/// Adds the edge between two vertices once: the dedup map keys on the ordered
-/// pair, so adjacent faces share one edge object.
-fn shared_edge(
-    cage: &mut Cage,
-    seen: &mut HashMap<(CageVertexId, CageVertexId), CageEdgeId>,
-    a: CageVertexId,
-    b: CageVertexId,
-) -> CageEdgeId {
-    let key = if a <= b { (a, b) } else { (b, a) };
-    if let Some(&id) = seen.get(&key) {
-        return id;
+/// The fraction `i / n` of a grid step. Positions are computed as
+/// `size · (i / n)` so a finite size never overflows on the way.
+fn step(i: usize, n: usize) -> f64 {
+    i as f64 / n as f64
+}
+
+/// The angle of step `i` of `n` around a full turn, starting at `start`.
+fn turn(start: f64, i: usize, n: usize) -> f64 {
+    start + std::f64::consts::TAU * step(i, n)
+}
+
+/// The start angle of a revolved grid of `count` steps: π/2 when X mirror
+/// symmetry meets an odd count (so the grid is symmetric about the local
+/// Y-Z plane), 0 otherwise.
+fn start_angle(x_symmetric: bool, count: usize) -> f64 {
+    if x_symmetric && count % 2 == 1 {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        0.0
     }
-    let id = cage.add_edge(a, b);
-    seen.insert(key, id);
-    id
 }
 
-/// Adds the quad face with its four boundary edges (shared with neighbours).
-fn quad_face(
-    cage: &mut Cage,
-    seen: &mut HashMap<(CageVertexId, CageVertexId), CageEdgeId>,
-    quad: [CageVertexId; 4],
-) {
-    let edges = [
-        shared_edge(cage, seen, quad[0], quad[1]),
-        shared_edge(cage, seen, quad[1], quad[2]),
-        shared_edge(cage, seen, quad[2], quad[3]),
-        shared_edge(cage, seen, quad[3], quad[0]),
-    ];
-    cage.add_face(edges.to_vec(), quad.to_vec());
+/// The mirror relation of the flags, about the planes through `centre`
+/// (local coordinates).
+fn mirror_relation(flags: [bool; 3], centre: Point3) -> Symmetry {
+    let normals = [Vector3::X, Vector3::Y, Vector3::Z];
+    let planes: Vec<(Point3, Vector3)> = flags
+        .iter()
+        .zip(normals)
+        .filter(|(on, _)| **on)
+        .map(|(_, n)| (centre, n))
+        .collect();
+    Symmetry::mirror(&planes)
 }
 
-/// Adds the triangle face with its three boundary edges.
-fn tri_face(
-    cage: &mut Cage,
-    seen: &mut HashMap<(CageVertexId, CageVertexId), CageEdgeId>,
-    tri: [CageVertexId; 3],
-) {
-    let edges = [
-        shared_edge(cage, seen, tri[0], tri[1]),
-        shared_edge(cage, seen, tri[1], tri[2]),
-        shared_edge(cage, seen, tri[2], tri[0]),
-    ];
-    cage.add_face(edges.to_vec(), tri.to_vec());
+/// The circular relation of `count` sectors about local Z through the
+/// origin; none for a single sector.
+fn circular_relation(count: usize) -> Symmetry {
+    if count > 1 {
+        Symmetry::circular(Point3::ORIGIN, Vector3::Z, count as u32)
+    } else {
+        Symmetry::none()
+    }
 }
 
 /// The plane cage: an open (nx+1)×(ny+1) vertex grid with nx·ny quad faces
@@ -1274,52 +1280,45 @@ fn build_plane_cage(input: &PlaneInput) -> Cage {
     let ny = input.y_face_count as usize;
     debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
     let mut cage = Cage::new();
-    let mut grid: Vec<Vec<CageVertexId>> = Vec::with_capacity(ny + 1);
-    for j in 0..=ny {
-        let mut row = Vec::with_capacity(nx + 1);
-        for i in 0..=nx {
-            row.push(cage.add_vertex(Point3::new(
-                input.x_size * i as f64 / nx as f64,
-                input.y_size * j as f64 / ny as f64,
-                0.0,
-            )));
-        }
-        grid.push(row);
-    }
-    let mut seen = HashMap::new();
+    let grid: Vec<Vec<u32>> = (0..=ny)
+        .map(|j| {
+            (0..=nx)
+                .map(|i| {
+                    cage.push_vertex(Point3::new(
+                        input.x_size * step(i, nx),
+                        input.y_size * step(j, ny),
+                        0.0,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
     for j in 0..ny {
         for i in 0..nx {
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[j][i],
-                    grid[j][i + 1],
-                    grid[j + 1][i + 1],
-                    grid[j + 1][i],
-                ],
-            );
+            cage.push_face_loop(&[
+                grid[j][i],
+                grid[j][i + 1],
+                grid[j + 1][i + 1],
+                grid[j + 1][i],
+            ]);
         }
     }
     cage
 }
 
 /// The box cage: the **boundary grid** of the (nx+1)×(ny+1)×(nz+1) control
-/// lattice — every vertex with at least one coordinate on the boundary, every
-/// lattice edge that lies on the boundary surface, and one quad per boundary
-/// cell of the six sides, wound outward. The topology is a sphere and the
-/// face count matches the §5.3 budget 2·(xy + yz + xz); this matches the
-/// Fusion wireframe recollection (a modeling choice of this crate).
+/// lattice — every vertex with at least one coordinate on the boundary and
+/// one quad per boundary cell of the six sides, wound outward (the faces
+/// create every boundary lattice edge). The topology is a sphere and the
+/// face count matches the §5.3 budget 2·(xy + yz + xz).
 ///
 /// `corner` and `size` are the minimum corner and the extents in the local
-/// placement frame: the box API passes the frame origin and the point
-/// (xSize, ySize, zSize) of the frame (the kernel builder takes two corner
-/// points); the quadball passes the centred cube of half-edge
-/// `radius / √3`.
+/// placement frame: the box passes the frame origin and (xSize, ySize,
+/// zSize); the quadball passes the centred cube of half-edge `radius / √3`.
 fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3) -> Cage {
     debug_assert!(nx >= 1 && ny >= 1 && nz >= 1, "validated before the build");
     let mut cage = Cage::new();
-    let mut grid: HashMap<(usize, usize, usize), CageVertexId> = HashMap::new();
+    let mut grid = std::collections::HashMap::new();
     for k in 0..=nz {
         for j in 0..=ny {
             for i in 0..=nx {
@@ -1328,123 +1327,49 @@ fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3
                     continue;
                 }
                 let position = Point3::new(
-                    corner.x + size.x * i as f64 / nx as f64,
-                    corner.y + size.y * j as f64 / ny as f64,
-                    corner.z + size.z * k as f64 / nz as f64,
+                    corner.x + size.x * step(i, nx),
+                    corner.y + size.y * step(j, ny),
+                    corner.z + size.z * step(k, nz),
                 );
-                grid.insert((i, j, k), cage.add_vertex(position));
+                grid.insert((i, j, k), cage.push_vertex(position));
             }
         }
     }
-    let mut seen = HashMap::new();
-    // Lattice edges along X at (j, k): on the surface when j or k is on the
-    // boundary of its axis.
-    for j in 0..=ny {
-        for k in 0..=nz {
-            if j == 0 || j == ny || k == 0 || k == nz {
-                for i in 0..nx {
-                    shared_edge(&mut cage, &mut seen, grid[&(i, j, k)], grid[&(i + 1, j, k)]);
-                }
-            }
-        }
-    }
-    // Lattice edges along Y at (i, k).
-    for i in 0..=nx {
-        for k in 0..=nz {
-            if i == 0 || i == nx || k == 0 || k == nz {
-                for j in 0..ny {
-                    shared_edge(&mut cage, &mut seen, grid[&(i, j, k)], grid[&(i, j + 1, k)]);
-                }
-            }
-        }
-    }
-    // Lattice edges along Z at (i, j).
-    for i in 0..=nx {
-        for j in 0..=ny {
-            if i == 0 || i == nx || j == 0 || j == ny {
-                for k in 0..nz {
-                    shared_edge(&mut cage, &mut seen, grid[&(i, j, k)], grid[&(i, j, k + 1)]);
-                }
-            }
-        }
-    }
-    // One quad per boundary cell of each of the six sides, wound outward.
+    let g = |i, j, k| grid[&(i, j, k)];
     for i in 0..nx {
         for j in 0..ny {
-            // Side z = 0 (outward −Z).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(i, j, 0)],
-                    grid[&(i, j + 1, 0)],
-                    grid[&(i + 1, j + 1, 0)],
-                    grid[&(i + 1, j, 0)],
-                ],
-            );
-            // Side z = nz (outward +Z).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(i, j, nz)],
-                    grid[&(i + 1, j, nz)],
-                    grid[&(i + 1, j + 1, nz)],
-                    grid[&(i, j + 1, nz)],
-                ],
-            );
+            // Side z = 0 (outward −Z), then z = nz (outward +Z).
+            cage.push_face_loop(&[g(i, j, 0), g(i, j + 1, 0), g(i + 1, j + 1, 0), g(i + 1, j, 0)]);
+            cage.push_face_loop(&[
+                g(i, j, nz),
+                g(i + 1, j, nz),
+                g(i + 1, j + 1, nz),
+                g(i, j + 1, nz),
+            ]);
         }
     }
     for i in 0..nx {
         for k in 0..nz {
-            // Side y = 0 (outward −Y).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(i, 0, k)],
-                    grid[&(i + 1, 0, k)],
-                    grid[&(i + 1, 0, k + 1)],
-                    grid[&(i, 0, k + 1)],
-                ],
-            );
-            // Side y = ny (outward +Y).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(i, ny, k)],
-                    grid[&(i, ny, k + 1)],
-                    grid[&(i + 1, ny, k + 1)],
-                    grid[&(i + 1, ny, k)],
-                ],
-            );
+            // Side y = 0 (outward −Y), then y = ny (outward +Y).
+            cage.push_face_loop(&[g(i, 0, k), g(i + 1, 0, k), g(i + 1, 0, k + 1), g(i, 0, k + 1)]);
+            cage.push_face_loop(&[
+                g(i, ny, k),
+                g(i, ny, k + 1),
+                g(i + 1, ny, k + 1),
+                g(i + 1, ny, k),
+            ]);
         }
     }
     for j in 0..ny {
         for k in 0..nz {
-            // Side x = 0 (outward −X).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(0, j, k)],
-                    grid[&(0, j, k + 1)],
-                    grid[&(0, j + 1, k + 1)],
-                    grid[&(0, j + 1, k)],
-                ],
-            );
-            // Side x = nx (outward +X).
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [
-                    grid[&(nx, j, k)],
-                    grid[&(nx, j + 1, k)],
-                    grid[&(nx, j + 1, k + 1)],
-                    grid[&(nx, j, k + 1)],
-                ],
-            );
+            // Side x = 0 (outward −X), then x = nx (outward +X).
+            cage.push_face_loop(&[g(0, j, k), g(0, j, k + 1), g(0, j + 1, k + 1), g(0, j + 1, k)]);
+            cage.push_face_loop(&[
+                g(nx, j, k),
+                g(nx, j + 1, k),
+                g(nx, j + 1, k + 1),
+                g(nx, j, k + 1),
+            ]);
         }
     }
     cage
@@ -1452,8 +1377,7 @@ fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3
 
 /// The quadball cage: the box boundary grid with three equal counts and the
 /// centred cube whose half-edge is `radius / √3` (§5.3 kernel rule: the cage
-/// cube's half-edge is radius/√3, so the cage corners lie on the sphere of
-/// the input radius).
+/// corners lie on the sphere of the input radius).
 fn build_quadball_cage(input: &QuadballInput) -> Cage {
     let n = input.face_count as usize;
     let half = input.radius / 3.0f64.sqrt();
@@ -1466,165 +1390,209 @@ fn build_quadball_cage(input: &QuadballInput) -> Cage {
     )
 }
 
-/// The cylinder cage: an open tube — `radial` vertices per ring, one ring per
-/// length step (`radial·(length+1)` vertices), `radial·length` quad side
-/// faces and no caps (the TSM cap type handles the ends). The origin is the
-/// centre of the base; the axis is local +Z and the height extends from
-/// z = 0 to z = height.
+/// The number of steps around the axis of a revolved shape: the count times
+/// `symmetricFaceCount` under circular symmetry.
+fn around(count: u32, circular: bool, symmetric: u32) -> usize {
+    if circular {
+        count as usize * symmetric as usize
+    } else {
+        count as usize
+    }
+}
+
+/// The cylinder cage: an open tube — `n` vertices per ring (`n` is the
+/// radial count, times `symmetricFaceCount` under circular symmetry), one
+/// ring per length step, `n·length` quad side faces and no caps (the TSM cap
+/// type handles the ends). The origin is the centre of the base; the axis is
+/// local +Z and the height extends from z = 0 to z = height.
 fn build_cylinder_cage(input: &CylinderInput) -> Cage {
-    let radial = input.radial_face_count as usize;
+    let radial = around(
+        input.radial_face_count,
+        input.is_circular_symmetry,
+        input.symmetric_face_count,
+    );
     let length = input.length_face_count as usize;
     debug_assert!(radial >= 3 && length >= 1, "validated before the build");
+    let start = start_angle(
+        !input.is_circular_symmetry && input.base.is_x_symmetric,
+        radial,
+    );
     let mut cage = Cage::new();
-    let mut rings: Vec<Vec<CageVertexId>> = Vec::with_capacity(length + 1);
-    for l in 0..=length {
-        let z = input.height * l as f64 / length as f64;
-        let mut ring = Vec::with_capacity(radial);
-        for i in 0..radial {
-            let theta = 2.0 * std::f64::consts::PI * i as f64 / radial as f64;
-            ring.push(cage.add_vertex(Point3::new(
-                input.radius * theta.cos(),
-                input.radius * theta.sin(),
-                z,
-            )));
-        }
-        rings.push(ring);
-    }
-    let mut seen = HashMap::new();
+    let rings: Vec<Vec<u32>> = (0..=length)
+        .map(|l| {
+            let z = input.height * step(l, length);
+            (0..radial)
+                .map(|i| {
+                    let theta = turn(start, i, radial);
+                    cage.push_vertex(Point3::new(
+                        input.radius * theta.cos(),
+                        input.radius * theta.sin(),
+                        z,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
     for l in 0..length {
         for i in 0..radial {
             let j = (i + 1) % radial;
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [rings[l][i], rings[l][j], rings[l + 1][j], rings[l + 1][i]],
-            );
+            cage.push_face_loop(&[rings[l][i], rings[l][j], rings[l + 1][j], rings[l + 1][i]]);
         }
     }
     cage
 }
 
-/// The sphere cage: two poles and (latitude−1) rings of longitude vertices —
-/// the top and bottom bands are triangles meeting at the poles, the middle
-/// bands are quads; `latitude·longitude` faces in total (the §5.3 budget).
-/// The origin is the centre; the pole axis is local Z. Winding is outward
-/// everywhere: shared edges are traversed in opposite directions by the two
-/// faces that use them.
+/// The sphere cage: two poles and (latitude−1) rings of `n` vertices (`n` is
+/// the longitude count, times `symmetricFaceCount` under circular symmetry)
+/// — the top and bottom bands are triangles meeting at the poles, the middle
+/// bands are quads; `latitude·n` faces in total. The origin is the centre;
+/// the pole axis is local Z. Winding is outward everywhere.
 fn build_sphere_cage(input: &SphereInput) -> Cage {
-    let lon = input.longitude_face_count as usize;
+    let lon = around(
+        input.longitude_face_count,
+        input.is_circular_symmetry,
+        input.symmetric_face_count,
+    );
     let lat = input.latitude_face_count as usize;
     debug_assert!(lon >= 3 && lat >= 2, "validated before the build");
+    let start = start_angle(!input.is_circular_symmetry && input.base.is_x_symmetric, lon);
     let mut cage = Cage::new();
-    let mut rings: Vec<Vec<CageVertexId>> = Vec::with_capacity(lat);
-    for r in 1..lat {
-        let phi = std::f64::consts::PI * r as f64 / lat as f64;
-        let ring_radius = input.radius * phi.sin();
-        let z = input.radius * phi.cos();
-        let mut ring = Vec::with_capacity(lon);
-        for i in 0..lon {
-            let theta = 2.0 * std::f64::consts::PI * i as f64 / lon as f64;
-            ring.push(cage.add_vertex(Point3::new(
-                ring_radius * theta.cos(),
-                ring_radius * theta.sin(),
-                z,
-            )));
-        }
-        rings.push(ring);
-    }
-    let north = cage.add_vertex(Point3::new(0.0, 0.0, input.radius));
-    let south = cage.add_vertex(Point3::new(0.0, 0.0, -input.radius));
-    let mut seen = HashMap::new();
-    // Top band: triangles at the north pole.
+    let rings: Vec<Vec<u32>> = (1..lat)
+        .map(|r| {
+            let phi = std::f64::consts::PI * step(r, lat);
+            let ring_radius = input.radius * phi.sin();
+            let z = input.radius * phi.cos();
+            (0..lon)
+                .map(|i| {
+                    let theta = turn(start, i, lon);
+                    cage.push_vertex(Point3::new(
+                        ring_radius * theta.cos(),
+                        ring_radius * theta.sin(),
+                        z,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    let north = cage.push_vertex(Point3::new(0.0, 0.0, input.radius));
+    let south = cage.push_vertex(Point3::new(0.0, 0.0, -input.radius));
     for i in 0..lon {
-        tri_face(
-            &mut cage,
-            &mut seen,
-            [north, rings[0][i], rings[0][(i + 1) % lon]],
-        );
+        cage.push_face_loop(&[north, rings[0][i], rings[0][(i + 1) % lon]]);
     }
-    // Middle bands: quads between consecutive rings.
     for b in 0..lat - 2 {
         for i in 0..lon {
             let j = (i + 1) % lon;
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [rings[b][i], rings[b + 1][i], rings[b + 1][j], rings[b][j]],
-            );
+            cage.push_face_loop(&[rings[b][i], rings[b + 1][i], rings[b + 1][j], rings[b][j]]);
         }
     }
-    // Bottom band: triangles at the south pole (the last ring is
-    // `lat - 2`: the rings run `1..lat`, one per latitude step above the
-    // equator side).
     let last = lat - 2;
     for i in 0..lon {
-        tri_face(
-            &mut cage,
-            &mut seen,
-            [rings[last][(i + 1) % lon], rings[last][i], south],
-        );
+        cage.push_face_loop(&[rings[last][(i + 1) % lon], rings[last][i], south]);
     }
     cage
 }
 
-/// The torus cage: a closed wrapped grid — `major·minor` vertices and the
-/// same number of quad faces, wrapped in both directions (genus 1, Euler
-/// characteristic 0). The origin is the centre; the axis is local +Z; the
-/// ring centre circle of radius `majorRadius` lies in the local X-Y plane
-/// and the tube radius is `minorRadius`. A `minorRadius ≥ majorRadius` is
-/// **not** refused anywhere (§5.1): the cage self-intersects and what it
-/// looks like is UNCERTAIN-16.
+/// The torus cage: a closed wrapped grid — `n·minor` vertices and faces (`n`
+/// is the major count, times `symmetricFaceCount` under circular symmetry),
+/// wrapped in both directions (genus 1). The origin is the centre; the axis
+/// is local +Z; the ring centre circle of radius `majorRadius` lies in the
+/// local X-Y plane and the tube radius is `minorRadius`. A `minorRadius ≥
+/// majorRadius` is **not** refused anywhere (§5.1): the cage self-intersects
+/// (UNCERTAIN-16).
 fn build_torus_cage(input: &TorusInput) -> Cage {
-    let major = input.major_face_count as usize;
+    let major = around(
+        input.major_face_count,
+        input.is_circular_symmetry,
+        input.symmetric_face_count,
+    );
     let minor = input.minor_face_count as usize;
     debug_assert!(major >= 3 && minor >= 3, "validated before the build");
+    let start = start_angle(
+        !input.is_circular_symmetry && input.base.is_x_symmetric,
+        major,
+    );
     let mut cage = Cage::new();
-    let mut grid: Vec<Vec<CageVertexId>> = Vec::with_capacity(major);
-    for i in 0..major {
-        let theta = 2.0 * std::f64::consts::PI * i as f64 / major as f64;
-        let mut ring = Vec::with_capacity(minor);
-        for j in 0..minor {
-            let phi = 2.0 * std::f64::consts::PI * j as f64 / minor as f64;
-            let ring_radius = input.major_radius + input.minor_radius * phi.cos();
-            ring.push(cage.add_vertex(Point3::new(
-                ring_radius * theta.cos(),
-                ring_radius * theta.sin(),
-                input.minor_radius * phi.sin(),
-            )));
-        }
-        grid.push(ring);
-    }
-    let mut seen = HashMap::new();
+    let grid: Vec<Vec<u32>> = (0..major)
+        .map(|i| {
+            let theta = turn(start, i, major);
+            (0..minor)
+                .map(|j| {
+                    let phi = turn(0.0, j, minor);
+                    let ring_radius = input.major_radius + input.minor_radius * phi.cos();
+                    cage.push_vertex(Point3::new(
+                        ring_radius * theta.cos(),
+                        ring_radius * theta.sin(),
+                        input.minor_radius * phi.sin(),
+                    ))
+                })
+                .collect()
+        })
+        .collect();
     for i in 0..major {
         let i2 = (i + 1) % major;
         for j in 0..minor {
             let j2 = (j + 1) % minor;
-            quad_face(
-                &mut cage,
-                &mut seen,
-                [grid[i][j], grid[i2][j], grid[i2][j2], grid[i][j2]],
-            );
+            cage.push_face_loop(&[grid[i][j], grid[i2][j], grid[i2][j2], grid[i][j2]]);
         }
     }
     cage
 }
 
-/// Builds the cage of a primitive in the **local coordinates** of the
-/// placement frame; the caller maps it into the frame.
-fn build_cage(input: &ShapeInput) -> Cage {
+/// Builds the cage of a primitive and its symmetry relation in the **local
+/// coordinates** of the placement frame; the caller maps both into the
+/// frame.
+fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
+    let flags = |base: &ShapeInputBase| [base.is_x_symmetric, base.is_y_symmetric, base.is_z_symmetric];
     match input {
-        ShapeInput::Box(input) => build_box_cage(
-            input.x_face_count as usize,
-            input.y_face_count as usize,
-            input.z_face_count as usize,
-            Point3::ORIGIN,
-            Vector3::new(input.x_size, input.y_size, input.z_size),
+        ShapeInput::Box(input) => {
+            let size = Vector3::new(input.x_size, input.y_size, input.z_size);
+            let cage = build_box_cage(
+                input.x_face_count as usize,
+                input.y_face_count as usize,
+                input.z_face_count as usize,
+                Point3::ORIGIN,
+                size,
+            );
+            let centre = Point3::new(size.x / 2.0, size.y / 2.0, size.z / 2.0);
+            (cage, mirror_relation(flags(&input.base), centre))
+        }
+        ShapeInput::Plane(input) => {
+            let centre = Point3::new(input.x_size / 2.0, input.y_size / 2.0, 0.0);
+            // The Z flag is ignored for the plane (§5.3).
+            let [x, y, _] = flags(&input.base);
+            (build_plane_cage(input), mirror_relation([x, y, false], centre))
+        }
+        ShapeInput::Cylinder(input) => {
+            let cage = build_cylinder_cage(input);
+            let symmetry = if input.is_circular_symmetry {
+                circular_relation(input.symmetric_face_count as usize)
+            } else {
+                mirror_relation(flags(&input.base), Point3::new(0.0, 0.0, input.height / 2.0))
+            };
+            (cage, symmetry)
+        }
+        ShapeInput::Sphere(input) => {
+            let cage = build_sphere_cage(input);
+            let symmetry = if input.is_circular_symmetry {
+                circular_relation(input.symmetric_face_count as usize)
+            } else {
+                mirror_relation(flags(&input.base), Point3::ORIGIN)
+            };
+            (cage, symmetry)
+        }
+        ShapeInput::Quadball(input) => (
+            build_quadball_cage(input),
+            mirror_relation(flags(&input.base), Point3::ORIGIN),
         ),
-        ShapeInput::Plane(input) => build_plane_cage(input),
-        ShapeInput::Cylinder(input) => build_cylinder_cage(input),
-        ShapeInput::Sphere(input) => build_sphere_cage(input),
-        ShapeInput::Quadball(input) => build_quadball_cage(input),
-        ShapeInput::Torus(input) => build_torus_cage(input),
+        ShapeInput::Torus(input) => {
+            let cage = build_torus_cage(input);
+            let symmetry = if input.is_circular_symmetry {
+                circular_relation(input.symmetric_face_count as usize)
+            } else {
+                mirror_relation(flags(&input.base), Point3::ORIGIN)
+            };
+            (cage, symmetry)
+        }
     }
 }
 
@@ -1632,23 +1600,11 @@ fn build_cage(input: &ShapeInput) -> Cage {
 // §5.1 the TSplineBodies collection
 // ---------------------------------------------------------------------------
 
-/// The owner a `TSplineBodies` collection was taken from (§5.1), mirroring
-/// [`ManagerOwner`](crate::ManagerOwner).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BodiesOwner {
-    /// `Component.tSplineBodies`: in a design that is not direct-modeling,
-    /// every creating method fails with code 3 — the Component collection
-    /// does **not** create a form feature implicitly (UNCERTAIN-12 resolved).
-    Component,
-    /// `FormFeature.tSplineBodies`: adds into that feature; always full.
-    FormFeature,
-}
-
 /// Whether a creating method is allowed for the owner (§5.1): the guard runs
 /// **before** any input check, mirroring the manager's mutator gate.
 fn creator_allowed(owner: BodiesOwner, direct_modeling: bool) -> bool {
     match owner {
-        BodiesOwner::FormFeature => true,
+        BodiesOwner::FormFeature(_) => true,
         BodiesOwner::Component => direct_modeling,
     }
 }
@@ -1662,29 +1618,44 @@ fn refused_creation() -> TsplineError {
 }
 
 /// The creation collection (§5.1 `TSplineBodies`): the six shape inputs and
-/// the TSM import entry points, over the bodies it owns.
+/// the TSM import entry points, over the bodies it owns. Every body it
+/// creates shares the collection's context (design, owner, light bulbs).
 #[derive(Debug)]
 pub struct TsplineBodies {
-    owner: BodiesOwner,
-    /// Whether the design is direct-modeling (the Component guard §5.1).
-    direct_modeling: bool,
+    context: Arc<BodiesContext>,
     bodies: Vec<TsplineBody>,
 }
 
 impl TsplineBodies {
-    /// A collection with the given owner and design mode.
-    pub fn new(owner: BodiesOwner, direct_modeling: bool) -> Self {
+    /// A collection of the design with the given owner.
+    pub fn new(design: Arc<Design>, owner: BodiesOwner) -> Self {
         Self {
-            owner,
-            direct_modeling,
+            context: BodiesContext::new(design, owner),
             bodies: Vec::new(),
         }
     }
 
     /// The owner the collection came from (§5.1).
     #[must_use]
-    pub const fn owner(&self) -> BodiesOwner {
-        self.owner
+    pub fn owner(&self) -> BodiesOwner {
+        self.context.owner()
+    }
+
+    /// The design the collection belongs to.
+    #[must_use]
+    pub fn design(&self) -> &Arc<Design> {
+        self.context.design()
+    }
+
+    /// The context the collection shares with its bodies (the Bodies-folder
+    /// and parent light bulbs live here).
+    #[must_use]
+    pub fn context(&self) -> &Arc<BodiesContext> {
+        &self.context
+    }
+
+    fn allowed(&self) -> bool {
+        creator_allowed(self.context.owner(), self.context.design().is_direct_modeling())
     }
 
     /// The browser name of the next created body: sequential
@@ -1725,10 +1696,51 @@ impl TsplineBodies {
         &self.bodies
     }
 
-    /// The mutable bodies in creation order — the borrowing path the manager
-    /// layer uses (§6.1: `Manager::new` takes `&mut` bodies).
+    /// The mutable bodies in creation order.
     pub fn bodies_mut(&mut self) -> &mut [TsplineBody] {
         &mut self.bodies
+    }
+
+    /// The manager of the collection's owner (§6.1) over its bodies.
+    pub fn manager(&mut self) -> Manager<'_> {
+        let owner = match self.context.owner() {
+            BodiesOwner::Component => ManagerOwner::Component,
+            BodiesOwner::FormFeature(_) => ManagerOwner::FormFeature,
+        };
+        let direct = self.context.design().is_direct_modeling();
+        Manager::new(owner, direct, self.bodies.iter_mut().collect())
+    }
+
+    /// Undoes the latest undoable change made to the collection's bodies (one
+    /// manager call or one body edit is one step); false when there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(latest) = self.bodies.iter().filter_map(TsplineBody::last_transaction).max() else {
+            return false;
+        };
+        for body in &mut self.bodies {
+            if body.last_transaction() == Some(latest) {
+                body.undo();
+            }
+        }
+        true
+    }
+
+    /// Redoes the latest undone step; false when there is none.
+    pub fn redo(&mut self) -> bool {
+        let Some(latest) = self
+            .bodies
+            .iter()
+            .filter_map(TsplineBody::last_undone_transaction)
+            .min()
+        else {
+            return false;
+        };
+        for body in &mut self.bodies {
+            if body.last_undone_transaction() == Some(latest) {
+                body.redo();
+            }
+        }
+        true
     }
 
     // ------------------------------------------------------------------
@@ -1749,7 +1761,7 @@ impl TsplineBodies {
         y_size: f64,
         z_size: f64,
     ) -> Result<BoxInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         BoxInput::new(origin, x_direction, y_direction, x_size, y_size, z_size)
@@ -1765,7 +1777,7 @@ impl TsplineBodies {
         x_size: f64,
         y_size: f64,
     ) -> Result<PlaneInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         PlaneInput::new(origin, x_direction, y_direction, x_size, y_size)
@@ -1781,7 +1793,7 @@ impl TsplineBodies {
         radius: f64,
         height: f64,
     ) -> Result<CylinderInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         CylinderInput::new(origin, x_direction, y_direction, radius, height)
@@ -1796,7 +1808,7 @@ impl TsplineBodies {
         y_direction: Option<Vector3>,
         radius: f64,
     ) -> Result<SphereInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         SphereInput::new(origin, x_direction, y_direction, radius)
@@ -1811,7 +1823,7 @@ impl TsplineBodies {
         y_direction: Option<Vector3>,
         radius: f64,
     ) -> Result<QuadballInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         QuadballInput::new(origin, x_direction, y_direction, radius)
@@ -1829,7 +1841,7 @@ impl TsplineBodies {
         major_radius: f64,
         minor_radius: f64,
     ) -> Result<TorusInput, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         TorusInput::new(origin, x_direction, y_direction, major_radius, minor_radius)
@@ -1842,21 +1854,20 @@ impl TsplineBodies {
     /// `addByShapeInput` (§5.1): builds the primitive of the input and adds
     /// it to the collection.
     ///
-    /// Order (§5.1/§5.3): the owner guard first; then a null input is code 3
-    /// (a foreign implementation cannot exist in this model); then the
-    /// per-shape validation of §5.3 (code 3, nothing created); then the
-    /// direction check, which runs **last** of the input checks when the
+    /// Order (§5.1/§5.3): the owner guard first; then a null input is code 3;
+    /// then the per-shape validation of §5.3 (code 3, nothing created); then
+    /// the direction check, which runs **last** of the input checks when the
     /// placement plane is built; then the kernel limits of §5.3 (a refused
-    /// input fails with the "create failed" status, code 3). The cage is
-    /// built in the placement frame's local coordinates — X is xDirection, Y
-    /// is yDirection and Z is X × Y (right-handed), both directions
-    /// normalised — and mapped into the frame. The kernel surface geometry
-    /// itself is not modeled: the body carries a neutral surface.
+    /// input fails with code 3 and a status text). The cage and its symmetry
+    /// relation are built in the placement frame's local coordinates — X is
+    /// xDirection, Y is yDirection and Z is X × Y (right-handed), both
+    /// directions normalised — and mapped into the frame. A cage that would
+    /// not be finite in the frame is refused like a kernel limit.
     pub fn add_by_shape_input(
         &mut self,
         input: Option<&ShapeInput>,
     ) -> Result<&TsplineBody, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         let Some(input) = input else {
@@ -1867,58 +1878,85 @@ impl TsplineBodies {
         kernel_limits(input)?;
         let z = x.cross(y);
         let frame = Matrix4::from_coordinate_system(input.base().origin, x, y, z);
-        let mut cage = build_cage(input);
-        cage.transform(&frame);
-        let body = TsplineBody::new(&self.next_body_name(), TsmSurface::new(), cage);
+        let (mut cage, symmetry) = build_cage(input);
+        if !cage.is_finite() {
+            return Err(kernel_refusal());
+        }
+        cage.transform_all(&frame);
+        if !cage.is_finite() {
+            return Err(kernel_refusal());
+        }
+        let symmetry = symmetry.conjugated(&frame);
+        let body = TsplineBody::new(
+            self.context.clone(),
+            &self.next_body_name(),
+            TsmSurface::primitive(),
+            cage,
+            symmetry,
+        );
         self.bodies.push(body);
         Ok(self.bodies.last().expect("the body was just pushed"))
     }
 
     /// `addByTSMFile` (§5.1): reads a TSM file and creates a body. A null
-    /// path is code 3; a read or parse failure is null with code 3. The TSM
-    /// body records carry no positional data the cage model uses, so the
-    /// imported body's cage is empty (UNCERTAIN-13).
+    /// path is code 3; a read or parse failure is null with code 3. The
+    /// reader checks the version tag before anything else and reads at most
+    /// the size the format allows.
     pub fn add_by_tsm_file(
         &mut self,
         tsm_filename: Option<&str>,
     ) -> Result<&TsplineBody, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         let Some(path) = tsm_filename else {
             return Err(TsplineError::validation("tsmFilename"));
         };
-        let text = fs::read_to_string(path).map_err(|_| {
-            TsplineError::validation_message(format!("cannot read the TSM file `{path}`"))
+        let surface = read_tsm_file(path).map_err(|error| {
+            TsplineError::validation_message(format!("TSM read failed: {}", error.message()))
         })?;
-        self.import_tsm(&text)
+        self.import_surface(&surface)
     }
 
     /// `addByTSMDescription` (§5.1): creates a body from in-memory TSM text.
     /// A null text is code 3; a parse failure is code 3 — the reader refuses
     /// anything whose first seven bytes are not the version tag (kernel
-    /// outcome 6). The creation happens inside one document transaction in
-    /// the original (one undo step); here it is a single collection push.
+    /// outcome 6).
     pub fn add_by_tsm_description(
         &mut self,
         tsm_description: Option<&str>,
     ) -> Result<&TsplineBody, TsplineError> {
-        if !creator_allowed(self.owner, self.direct_modeling) {
+        if !self.allowed() {
             return Err(refused_creation());
         }
         let Some(text) = tsm_description else {
             return Err(TsplineError::validation("tsmDescription"));
         };
-        self.import_tsm(text)
-    }
-
-    /// The import body shared by `addByTSMFile` and `addByTSMDescription`:
-    /// parse, then create the body with the parsed surface and an empty cage.
-    fn import_tsm(&mut self, text: &str) -> Result<&TsplineBody, TsplineError> {
         let surface = read_tsm(text).map_err(|error| {
             TsplineError::validation_message(format!("TSM parse failed: {}", error.message()))
         })?;
-        let body = TsplineBody::new(&self.next_body_name(), surface, Cage::new());
+        self.import_surface(&surface)
+    }
+
+    /// The import shared by both TSM entry points: the cage is decoded from
+    /// the body tables (a table that does not describe a valid cage is code
+    /// 3) and the header and trailer are kept for the next write.
+    fn import_surface(&mut self, surface: &TsmSurface) -> Result<&TsplineBody, TsplineError> {
+        let cage = decode_cage(surface).map_err(|error| {
+            TsplineError::validation_message(format!("TSM parse failed: {}", error.message()))
+        })?;
+        if !cage.is_finite() {
+            return Err(TsplineError::validation_message(
+                "TSM parse failed: a position is not finite",
+            ));
+        }
+        let body = TsplineBody::new(
+            self.context.clone(),
+            &self.next_body_name(),
+            surface.without_tables(),
+            cage,
+            Symmetry::none(),
+        );
         self.bodies.push(body);
         Ok(self.bodies.last().expect("the body was just pushed"))
     }
@@ -1927,8 +1965,9 @@ impl TsplineBodies {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::FormFeatureHandle;
     use crate::error::GenericErrorCode;
-    use crate::tsm::write_tsm;
+    use crate::manager::{EditFormInput, Entity};
 
     fn frame() -> (Option<Point3>, Option<Vector3>, Option<Vector3>) {
         (Some(Point3::ORIGIN), Some(Vector3::X), Some(Vector3::Y))
@@ -1940,7 +1979,23 @@ mod tests {
     }
 
     fn bodies() -> TsplineBodies {
-        TsplineBodies::new(BodiesOwner::FormFeature, false)
+        TsplineBodies::new(
+            Design::new(false),
+            BodiesOwner::FormFeature(FormFeatureHandle::new(1)),
+        )
+    }
+
+    fn euler(cage: &Cage) -> i64 {
+        cage.vertex_count() as i64 - cage.edge_count() as i64 + cage.face_count() as i64
+    }
+
+    fn positions(cage: &Cage) -> Vec<Point3> {
+        cage.vertices().map(|v| v.position()).collect()
+    }
+
+    /// Every edge borders one or two faces and every face is a closed loop.
+    fn assert_manifold(cage: &Cage) {
+        assert!(cage.edges().all(|e| (1..=2).contains(&e.faces().len())));
     }
 
     // -- §5.1/§5.3 input construction ------------------------------------
@@ -1959,7 +2014,8 @@ mod tests {
             let error = BoxInput::new(Some(Point3::ORIGIN), x, y, size, 1.0, 1.0).unwrap_err();
             assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
         }
-        // Positive infinity passes the API-layer check (§5.1 non-finite).
+        // Positive infinity passes the API-layer check (§5.1 non-finite);
+        // the build refuses it.
         let input = BoxInput::new(Some(Point3::ORIGIN), x, y, f64::INFINITY, 1.0, 1.0)
             .expect("infinity passes the API layer");
         assert_eq!(input.x_size, f64::INFINITY);
@@ -1975,16 +2031,13 @@ mod tests {
         assert!(!input.base.is_x_symmetric);
         assert!(!input.base.is_y_symmetric);
         assert!(!input.base.is_z_symmetric);
-        // Sizes: ≤ 0 refused, positive stored.
         assert!(!input.set_x_size(0.0));
         assert!(!input.set_x_size(-1.0));
         assert!(input.set_x_size(5.0));
         assert_eq!(input.x_size, 5.0);
-        // Counts: below the minimum (1) refused.
         assert!(!input.set_y_face_count(0));
         assert!(input.set_y_face_count(3));
         assert_eq!(input.y_face_count, 3);
-        // Directions: only null refused.
         assert!(!input.base.set_x_direction(None));
         assert!(input.base.set_x_direction(Some(Vector3::X * 2.0)));
     }
@@ -1996,9 +2049,9 @@ mod tests {
         assert_eq!((input.radial_face_count, input.length_face_count), (8, 4));
         assert!(!input.is_circular_symmetry);
         assert_eq!(input.symmetric_face_count, 2);
-        assert!(!input.set_radial_face_count(2)); // minimum 3
+        assert!(!input.set_radial_face_count(2));
         assert!(input.set_radial_face_count(3));
-        assert!(!input.set_length_face_count(0)); // minimum 1
+        assert!(!input.set_length_face_count(0));
         assert!(input.set_length_face_count(1));
         assert!(!input.set_symmetric_face_count(0));
         assert!(input.set_symmetric_face_count(1));
@@ -2014,16 +2067,15 @@ mod tests {
             (sphere.longitude_face_count, sphere.latitude_face_count),
             (8, 8)
         );
-        assert!(!sphere.set_longitude_face_count(2)); // minimum 3
-        assert!(!sphere.set_latitude_face_count(1)); // minimum 2
+        assert!(!sphere.set_longitude_face_count(2));
+        assert!(!sphere.set_latitude_face_count(1));
         assert!(sphere.set_latitude_face_count(2));
         let mut torus = TorusInput::new(origin, x, y, 8.0, 2.0).expect("valid");
         assert_eq!((torus.major_face_count, torus.minor_face_count), (8, 4));
-        // No minor < major check anywhere in the API layer (§5.1).
         let crossed = TorusInput::new(origin, x, y, 2.0, 8.0).expect("valid");
         assert!(crossed.minor_radius > crossed.major_radius);
-        assert!(!torus.set_major_face_count(2)); // minimum 3
-        assert!(!torus.set_minor_face_count(2)); // minimum 3
+        assert!(!torus.set_major_face_count(2));
+        assert!(!torus.set_minor_face_count(2));
         assert!(torus.set_minor_face_count(3));
     }
 
@@ -2040,10 +2092,8 @@ mod tests {
 
     #[test]
     fn component_guard_in_parametric_design() {
-        let mut collection = TsplineBodies::new(BodiesOwner::Component, false);
+        let mut collection = TsplineBodies::new(Design::new(false), BodiesOwner::Component);
         let (origin, x, y) = frame();
-        // Every creating method fails with code 3 (the guard runs before any
-        // input check).
         assert!(
             collection
                 .create_box_input(origin, x, y, 1.0, 1.0, 1.0)
@@ -2069,7 +2119,6 @@ mod tests {
         assert!(collection.add_by_shape_input(None).is_err());
         assert!(collection.add_by_tsm_file(None).is_err());
         assert!(collection.add_by_tsm_description(None).is_err());
-        // item/count/itemByName are not guarded.
         assert_eq!(collection.count(), 0);
         assert!(collection.item(0).is_err());
         assert!(collection.item_by_name("T-Spline1").is_none());
@@ -2077,7 +2126,7 @@ mod tests {
 
     #[test]
     fn component_guard_in_direct_modeling() {
-        let mut collection = TsplineBodies::new(BodiesOwner::Component, true);
+        let mut collection = TsplineBodies::new(Design::new(true), BodiesOwner::Component);
         let (origin, x, y) = frame();
         let input = collection
             .create_box_input(origin, x, y, 1.0, 1.0, 1.0)
@@ -2086,7 +2135,32 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
         assert_eq!(body.name(), "T-Spline1");
+        // A Component-owned body has no owning form feature (code 2).
+        let (feature, error) = body.parent_form_feature();
+        assert!(feature.is_none());
+        assert_eq!(
+            error.unwrap().code(),
+            GenericErrorCode::InternalValidationError
+        );
         assert_eq!(collection.count(), 1);
+    }
+
+    #[test]
+    fn created_bodies_carry_owner_and_token() {
+        let mut collection = bodies();
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .expect("created");
+        let (feature, error) = body.parent_form_feature();
+        assert_eq!(feature, Some(FormFeatureHandle::new(1)));
+        assert!(error.is_none());
+        let token = body.entity_token().to_string();
+        let serial = body.serial();
+        assert!(!token.is_empty());
+        assert_eq!(
+            collection.design().find_entity_by_token(&token),
+            Some(Entity::body(serial))
+        );
     }
 
     // -- §5.1 addByShapeInput: cage topology -----------------------------
@@ -2094,29 +2168,24 @@ mod tests {
     #[test]
     fn box_cage_is_the_boundary_grid() {
         let mut collection = bodies();
-        let input = box_input(); // 2, 2, 2 counts, sizes 2/3/4
         let body = collection
-            .add_by_shape_input(Some(&ShapeInput::Box(input)))
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
             .expect("created");
         let cage = body.cage();
         // Boundary grid of the 3×3×3 lattice: 27 − 1 interior vertex.
-        assert_eq!(cage.vertices().len(), 26);
-        // 48 boundary lattice edges, 24 faces = 2·(2·2 + 2·4 + 2·4)... = 2·(4+8+8)? no:
+        assert_eq!(cage.vertex_count(), 26);
         // 2·(xy + yz + xz) with the face counts = 2·(4 + 4 + 4) = 24.
-        assert_eq!(cage.faces().len(), 24);
-        assert_eq!(cage.edges().len(), 48);
-        // Euler characteristic of a sphere.
-        assert_eq!(
-            cage.vertices().len() as i64 - cage.edges().len() as i64 + cage.faces().len() as i64,
-            2
-        );
-        // Every face is a quad; the sizes set the extents (identity frame).
-        assert!(cage.faces().iter().all(|f| f.vertices().len() == 4));
-        let positions: Vec<Point3> = cage.vertices().iter().map(|v| v.position()).collect();
-        let max_x = positions.iter().fold(0.0f64, |m, p| m.max(p.x));
-        let max_y = positions.iter().fold(0.0f64, |m, p| m.max(p.y));
-        let max_z = positions.iter().fold(0.0f64, |m, p| m.max(p.z));
-        assert_eq!((max_x, max_y, max_z), (2.0, 3.0, 4.0));
+        assert_eq!(cage.face_count(), 24);
+        assert_eq!(cage.edge_count(), 48);
+        assert_eq!(euler(cage), 2);
+        assert!(cage.edges().all(|e| e.faces().len() == 2));
+        assert!(cage.faces().all(|f| f.vertices().len() == 4));
+        let b = body.bounding_box().expect("box");
+        assert_eq!(b.max(), Point3::new(2.0, 3.0, 4.0));
+        // The TSM description carries the cage.
+        let text = body.get_tsm_description().expect("description");
+        let decoded = decode_cage(&read_tsm(&text).expect("parse")).expect("decode");
+        assert_eq!(decoded, *cage);
     }
 
     #[test]
@@ -2128,15 +2197,11 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Plane(input)))
             .expect("created");
         let cage = body.cage();
-        // (2+1)×(2+1) vertices, 2·2 faces.
-        assert_eq!(cage.vertices().len(), 9);
-        assert_eq!(cage.faces().len(), 4);
-        // Euler characteristic of a disk.
-        assert_eq!(
-            cage.vertices().len() as i64 - cage.edges().len() as i64 + cage.faces().len() as i64,
-            1
-        );
-        assert!(cage.vertices().iter().all(|v| v.position().z == 0.0));
+        assert_eq!(cage.vertex_count(), 9);
+        assert_eq!(cage.face_count(), 4);
+        assert_eq!(euler(cage), 1);
+        assert_manifold(cage);
+        assert!(cage.vertices().all(|v| v.position().z == 0.0));
     }
 
     #[test]
@@ -2150,17 +2215,11 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(input)))
             .expect("created");
         let cage = body.cage();
-        // radial·(length+1) vertices, radial·length faces, no caps.
-        assert_eq!(cage.vertices().len(), 12);
-        assert_eq!(cage.faces().len(), 8);
-        // Euler characteristic of a tube.
-        assert_eq!(
-            cage.vertices().len() as i64 - cage.edges().len() as i64 + cage.faces().len() as i64,
-            0
-        );
-        // The base ring is at z = 0, the top at z = height; every vertex is
-        // on the cylinder surface.
-        let positions: Vec<Point3> = cage.vertices().iter().map(|v| v.position()).collect();
+        assert_eq!(cage.vertex_count(), 12);
+        assert_eq!(cage.face_count(), 8);
+        assert_eq!(euler(cage), 0);
+        assert_manifold(cage);
+        let positions = positions(cage);
         assert!(positions.iter().any(|p| p.z == 0.0));
         assert!(positions.iter().any(|p| (p.z - 10.0).abs() < 1e-12));
         assert!(
@@ -2181,31 +2240,20 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Sphere(input)))
             .expect("created");
         let cage = body.cage();
-        // 2 poles + (lat−1)·lon ring vertices; lat·lon faces.
-        assert_eq!(cage.vertices().len(), 14);
-        assert_eq!(cage.faces().len(), 16);
-        // Euler characteristic of a sphere.
-        assert_eq!(
-            cage.vertices().len() as i64 - cage.edges().len() as i64 + cage.faces().len() as i64,
-            2
-        );
-        // The poles are on the Z axis at ±radius; the triangle bands meet
-        // there.
-        let poles: Vec<&crate::cage::CageVertex> = cage
+        assert_eq!(cage.vertex_count(), 14);
+        assert_eq!(cage.face_count(), 16);
+        assert_eq!(euler(cage), 2);
+        assert!(cage.edges().all(|e| e.faces().len() == 2));
+        let poles = cage
             .vertices()
-            .iter()
             .filter(|v| {
                 let p = v.position();
                 p.x == 0.0 && p.y == 0.0 && (p.z.abs() - 7.0).abs() < 1e-12
             })
-            .collect();
-        assert_eq!(poles.len(), 2);
-        let triangles = cage
-            .faces()
-            .iter()
-            .filter(|f| f.vertices().len() == 3)
             .count();
-        assert_eq!(triangles, 8); // 2·lon
+        assert_eq!(poles, 2);
+        let triangles = cage.faces().filter(|f| f.vertices().len() == 3).count();
+        assert_eq!(triangles, 8);
     }
 
     #[test]
@@ -2219,22 +2267,17 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Torus(input)))
             .expect("created");
         let cage = body.cage();
-        // major·minor vertices and faces; wrapped in both directions.
-        assert_eq!(cage.vertices().len(), 12);
-        assert_eq!(cage.faces().len(), 12);
-        // Euler characteristic of genus 1.
-        assert_eq!(
-            cage.vertices().len() as i64 - cage.edges().len() as i64 + cage.faces().len() as i64,
-            0
-        );
-        // minorRadius ≥ majorRadius is not refused (§5.1): the cage builds.
+        assert_eq!(cage.vertex_count(), 12);
+        assert_eq!(cage.face_count(), 12);
+        assert_eq!(euler(cage), 0);
+        assert!(cage.edges().all(|e| e.faces().len() == 2));
         let mut crossed = TorusInput::new(origin, x, y, 2.0, 8.0).expect("valid");
         crossed.major_face_count = 4;
         crossed.minor_face_count = 3;
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Torus(crossed)))
             .expect("self-intersecting cage builds");
-        assert_eq!(body.cage().faces().len(), 12);
+        assert_eq!(body.cage().face_count(), 12);
     }
 
     #[test]
@@ -2246,20 +2289,12 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Quadball(input)))
             .expect("created");
         let cage = body.cage();
-        // faceCount 2 → the boundary grid of the 2×2×2 lattice: the same
-        // topology as the box cage (26 vertices, 48 edges) and the §5.3
-        // budget 6·2² = 24 faces.
-        assert_eq!(cage.vertices().len(), 26);
-        assert_eq!(cage.faces().len(), 24);
-        assert_eq!(cage.edges().len(), 48);
-        // The cage cube's half-edge is radius/√3: the eight cage corners
-        // (all three coordinates on the boundary) lie on the sphere of the
-        // input radius.
+        assert_eq!(cage.vertex_count(), 26);
+        assert_eq!(cage.face_count(), 24);
+        assert_eq!(cage.edge_count(), 48);
         let half = 3.0 / 3.0f64.sqrt();
-        let corners: Vec<Point3> = cage
-            .vertices()
-            .iter()
-            .map(|v| v.position())
+        let corners: Vec<Point3> = positions(cage)
+            .into_iter()
             .filter(|p| {
                 (p.x.abs() - half).abs() < 1e-12
                     && (p.y.abs() - half).abs() < 1e-12
@@ -2273,13 +2308,120 @@ mod tests {
         }
     }
 
+    // -- symmetry ---------------------------------------------------------
+
+    #[test]
+    fn circular_symmetry_builds_the_sectors() {
+        let mut collection = bodies();
+        let (origin, x, y) = frame();
+        // radial 4 × symmetricFaceCount 3 → 12 faces around, 120° sectors.
+        let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
+        cyl.radial_face_count = 4;
+        cyl.length_face_count = 1;
+        cyl.is_circular_symmetry = true;
+        cyl.symmetric_face_count = 3;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
+            .expect("created");
+        assert_eq!(body.cage().face_count(), 12);
+        assert_eq!(body.symmetry().order(), 3);
+        assert!(body.symmetry().holds_for(body.cage()));
+        let rotation = body.symmetry().elements()[0];
+        let p = rotation.transform_point(Point3::new(1.0, 0.0, 0.0));
+        let angle = p.y.atan2(p.x);
+        assert!((angle - std::f64::consts::TAU / 3.0).abs() < 1e-12);
+        // Sphere and torus multiply the count around the axis too.
+        let mut sphere = SphereInput::new(origin, x, y, 5.0).expect("valid");
+        sphere.longitude_face_count = 3;
+        sphere.latitude_face_count = 2;
+        sphere.is_circular_symmetry = true;
+        sphere.symmetric_face_count = 4;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Sphere(sphere)))
+            .expect("created");
+        assert_eq!(body.cage().face_count(), 24);
+        assert!(body.symmetry().holds_for(body.cage()));
+        let mut torus = TorusInput::new(origin, x, y, 8.0, 2.0).expect("valid");
+        torus.major_face_count = 3;
+        torus.minor_face_count = 3;
+        torus.is_circular_symmetry = true;
+        torus.symmetric_face_count = 2;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Torus(torus)))
+            .expect("created");
+        assert_eq!(body.cage().face_count(), 18);
+        assert!(body.symmetry().holds_for(body.cage()));
+    }
+
+    #[test]
+    fn mirror_symmetry_is_applied_and_kept_for_editing() {
+        let mut collection = bodies();
+        let (origin, x, y) = frame();
+        // X-only mirror with an odd radial count: the grid starts at π/2.
+        let mut cyl = CylinderInput::new(origin, x, y, 5.0, 4.0).expect("valid");
+        cyl.radial_face_count = 5;
+        cyl.length_face_count = 2;
+        cyl.base.is_x_symmetric = true;
+        cyl.base.is_z_symmetric = true;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
+            .expect("created");
+        assert_eq!(body.symmetry().order(), 4);
+        assert!(body.symmetry().holds_for(body.cage()));
+        // A box with all three flags, placed in a rotated, translated frame.
+        let mut b = BoxInput::new(
+            Some(Point3::new(3.0, -2.0, 1.0)),
+            Some(Vector3::Y),
+            Some(Vector3::new(-1.0, 0.0, 0.0)),
+            2.0,
+            4.0,
+            6.0,
+        )
+        .expect("valid");
+        b.x_face_count = 3;
+        b.base.is_x_symmetric = true;
+        b.base.is_y_symmetric = true;
+        b.base.is_z_symmetric = true;
+        collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("created");
+        let body = collection.item(1).unwrap();
+        assert_eq!(body.symmetry().order(), 8);
+        assert!(body.symmetry().holds_for(body.cage()));
+        // Editing one vertex moves its partners and keeps the relation.
+        let vertex = body.cage().vertices().next().unwrap().id();
+        let mut manager = collection.manager();
+        let input = EditFormInput::new(
+            vec![Entity::vertex(vertex)],
+            Matrix4::from_translation(Vector3::new(0.0, 0.0, -0.5)),
+        )
+        .unwrap();
+        let (ok, error) = manager.edit_form(&input);
+        assert!(ok, "{error:?}");
+        drop(manager);
+        let body = collection.item(1).unwrap();
+        assert!(body.symmetry().holds_for(body.cage()));
+        // Under circular symmetry the mirror flags are ignored.
+        let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
+        cyl.radial_face_count = 3;
+        cyl.length_face_count = 2;
+        cyl.is_circular_symmetry = true;
+        cyl.symmetric_face_count = 2;
+        cyl.base.is_x_symmetric = true;
+        cyl.base.is_y_symmetric = true;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
+            .expect("mirror flags ignored under circular symmetry");
+        assert_eq!(body.cage().face_count(), 12);
+        assert_eq!(body.symmetry().order(), 2);
+    }
+
     // -- §5.1 direction checks (last) ------------------------------------
 
     #[test]
     fn direction_checks_run_at_build_time() {
         let mut collection = bodies();
         let (origin, _, _) = frame();
-        // Zero-length X is refused before Y (X before Y).
         let mut input = BoxInput::new(origin, Some(Vector3::ZERO), Some(Vector3::Y), 1.0, 1.0, 1.0)
             .expect("setters do not check length");
         let error = collection
@@ -2287,20 +2429,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
         assert!(error.message().contains("xDirection"));
-        // Zero-length Y next.
         input.base.x_direction = Vector3::X;
         input.base.y_direction = Vector3::ZERO;
         let error = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input.clone())))
             .unwrap_err();
         assert!(error.message().contains("yDirection"));
-        // Then perpendicularity.
-        input.base.y_direction = Vector3::X; // parallel, not perpendicular
+        input.base.y_direction = Vector3::X;
         let error = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .unwrap_err();
         assert!(error.message().contains("perpendicular"));
-        // Nothing was created by any failure.
         assert_eq!(collection.count(), 0);
     }
 
@@ -2323,23 +2462,11 @@ mod tests {
         let body_a = short
             .add_by_shape_input(Some(&ShapeInput::Box(a)))
             .expect("created");
+        let pa = positions(body_a.cage());
         let body_b = long
             .add_by_shape_input(Some(&ShapeInput::Box(b)))
             .expect("created");
-        // Both directions are normalised at build time: identical cages.
-        let pa: Vec<Point3> = body_a
-            .cage()
-            .vertices()
-            .iter()
-            .map(|v| v.position())
-            .collect();
-        let pb: Vec<Point3> = body_b
-            .cage()
-            .vertices()
-            .iter()
-            .map(|v| v.position())
-            .collect();
-        assert_eq!(pa, pb);
+        assert_eq!(pa, positions(body_b.cage()));
     }
 
     // -- §5.3 validation order --------------------------------------------
@@ -2351,8 +2478,6 @@ mod tests {
         let mut input = PlaneInput::new(origin, x, y, 1.0, 1.0).expect("valid");
         input.x_face_count = 1;
         input.base.is_x_symmetric = true;
-        // Budget 1·1 ≤ 100,000 passes; the symmetry rule fails first of the
-        // two plane stages that can fail here.
         let error = collection
             .add_by_shape_input(Some(&ShapeInput::Plane(input)))
             .unwrap_err();
@@ -2364,10 +2489,9 @@ mod tests {
         let mut collection = bodies();
         let (origin, x, y) = frame();
         let mut input = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
-        input.radial_face_count = 3; // X symmetry needs ≥ 4
-        input.length_face_count = 40_000; // budget 3·40,000 > 100,000
+        input.radial_face_count = 3;
+        input.length_face_count = 40_000;
         input.base.is_x_symmetric = true;
-        // Symmetry is checked before the budget for the revolved shapes.
         let error = collection
             .add_by_shape_input(Some(&ShapeInput::Cylinder(input)))
             .unwrap_err();
@@ -2378,8 +2502,6 @@ mod tests {
     fn face_budget_is_100_000() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // Plane 400×400: budget 160,000 > 100,000 (and both counts ≤ 1,024,
-        // so only the API budget can catch it).
         let mut input = PlaneInput::new(origin, x, y, 1.0, 1.0).expect("valid");
         input.x_face_count = 400;
         input.y_face_count = 400;
@@ -2388,8 +2510,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
         assert!(error.message().contains("100,000"));
-        // Circular symmetry multiplies the total: cylinder 3×2 with
-        // symmetricFaceCount 17,000 → 3·2·17,000 > 100,000.
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
         cyl.radial_face_count = 3;
         cyl.length_face_count = 2;
@@ -2403,96 +2523,87 @@ mod tests {
 
     // -- §5.3 kernel limits ------------------------------------------------
 
+    /// A refused primitive: code 3 with this crate's status text, and the
+    /// collection is unchanged.
+    fn assert_refused(collection: &mut TsplineBodies, input: ShapeInput) {
+        let before = collection.count();
+        let error = collection.add_by_shape_input(Some(&input)).unwrap_err();
+        assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        assert_eq!(error.message(), KERNEL_REFUSAL_TEXT);
+        assert_eq!(collection.count(), before);
+    }
+
     #[test]
-    fn kernel_limits_refuse_with_create_failed() {
+    fn kernel_limits_refuse_with_code_3_and_nothing_created() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // Plane 1,025 > 1,024 (outcome 21): the API budget (1,025·2 = 2,050)
-        // passes; the kernel refuses.
+        // Plane 1,025 > 1,024: the API budget passes; the kernel refuses.
         let mut plane = PlaneInput::new(origin, x, y, 1.0, 1.0).expect("valid");
         plane.x_face_count = 1025;
         plane.y_face_count = 2;
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Plane(plane)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
-        // Box 129 > 128 (outcome 21): budget 2·3·129² = 99,846 passes.
+        assert_refused(&mut collection, ShapeInput::Plane(plane));
+        // Box 129 > 128: budget 2·3·129² = 99,846 passes.
         let mut b = BoxInput::new(origin, x, y, 1.0, 1.0, 1.0).expect("valid");
         b.x_face_count = 129;
         b.y_face_count = 129;
         b.z_face_count = 129;
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Box(b)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
-        // Cylinder radius in (0, 0.001) passes the API and fails the kernel.
+        assert_refused(&mut collection, ShapeInput::Box(b));
+        // Cylinder radius in (0, 0.001) and above 1e8.
         let cyl = CylinderInput::new(origin, x, y, 0.0005, 5.0).expect("valid");
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
-        // Radius above 1e8.
+        assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
         let cyl = CylinderInput::new(origin, x, y, 2e8, 5.0).expect("valid");
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
-        assert_eq!(collection.count(), 0);
+        assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
+        // An infinite box or plane size cannot be built.
+        let b = BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).expect("valid");
+        assert_refused(&mut collection, ShapeInput::Box(b));
+        let plane = PlaneInput::new(origin, x, y, 1.0, f64::INFINITY).expect("valid");
+        assert_refused(&mut collection, ShapeInput::Plane(plane));
+        // Finite sizes and origin whose placed cage overflows.
+        let b = BoxInput::new(
+            Some(Point3::new(f64::MAX, 0.0, 0.0)),
+            x,
+            y,
+            f64::MAX,
+            1.0,
+            1.0,
+        )
+        .expect("valid");
+        assert_refused(&mut collection, ShapeInput::Box(b));
+        // A huge finite size builds a finite grid (no i·size overflow).
+        let mut b = BoxInput::new(origin, x, y, f64::MAX / 2.0, 1.0, 1.0).expect("valid");
+        b.x_face_count = 4;
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("finite");
+        assert!(body.cage().is_finite());
     }
 
     #[test]
     fn torus_symmetry_api_checks_minor_kernel_checks_major() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // X and Y together: the API requires minorFaceCount % 4 == 0.
         let mut torus = TorusInput::new(origin, x, y, 8.0, 2.0).expect("valid");
         torus.base.is_x_symmetric = true;
         torus.base.is_y_symmetric = true;
         torus.major_face_count = 8;
-        torus.minor_face_count = 3; // not a multiple of 4
+        torus.minor_face_count = 3;
         let error = collection
             .add_by_shape_input(Some(&ShapeInput::Torus(torus.clone())))
             .unwrap_err();
         assert!(error.message().contains("minorFaceCount"));
-        // Both counts multiples of 4 pass the API; the kernel requires
-        // majorFaceCount % 4 == 0 — major 6 fails with outcome 6 (§5.3
-        // consequences: both must be multiples of 4).
         torus.major_face_count = 6;
         torus.minor_face_count = 4;
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Torus(torus)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
+        assert_refused(&mut collection, ShapeInput::Torus(torus));
     }
 
     #[test]
-    fn circular_symmetry_sends_mirror_flags_false() {
+    fn circular_symmetry_caps() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // With circular symmetry on, the API skips the mirror rules: radial 3
-        // would fail "X or Y symmetry needs radialFaceCount >= 4" with the
-        // flag off, but the flag is sent as false.
-        let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
-        cyl.radial_face_count = 3;
-        cyl.length_face_count = 2;
-        cyl.is_circular_symmetry = true;
-        cyl.symmetric_face_count = 2;
-        cyl.base.is_x_symmetric = true;
-        cyl.base.is_y_symmetric = true;
-        let body = collection
-            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
-            .expect("mirror flags ignored under circular symmetry");
-        assert_eq!(body.cage().faces().len(), 6); // radial 3 · length 2
-        // symmetricFaceCount above 16 fails the kernel cap.
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
         cyl.is_circular_symmetry = true;
         cyl.symmetric_face_count = 17;
-        let error = collection
-            .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
-            .unwrap_err();
-        assert_eq!(error.message(), "create failed");
-        // symmetricFaceCount 0 (mutated past the setter) fails the API
-        // re-check under circular symmetry.
+        assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
         cyl.is_circular_symmetry = true;
         cyl.symmetric_face_count = 0;
@@ -2500,6 +2611,7 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
             .unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        assert_eq!(collection.count(), 0);
     }
 
     // -- §5.1 placement frame ---------------------------------------------
@@ -2520,19 +2632,8 @@ mod tests {
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
-        let positions: Vec<Point3> = body
-            .cage()
-            .vertices()
-            .iter()
-            .map(|v| v.position())
-            .collect();
-        // Local X (0..2) maps to world Y; local Y (0..1) to world X; local Z
-        // (0..1) to world −Z.
-        let min_x = positions.iter().fold(f64::INFINITY, |m, p| m.min(p.x));
-        let max_y = positions.iter().fold(f64::NEG_INFINITY, |m, p| m.max(p.y));
-        let min_z = positions.iter().fold(f64::INFINITY, |m, p| m.min(p.z));
-        assert_eq!((min_x, max_y, min_z), (0.0, 2.0, -1.0));
-        // A translated frame: origin moves the whole cage.
+        let b = body.bounding_box().unwrap();
+        assert_eq!((b.min().x, b.max().y, b.min().z), (0.0, 2.0, -1.0));
         let mut collection = bodies();
         let input = BoxInput::new(
             Some(Point3::new(10.0, 20.0, 30.0)),
@@ -2546,11 +2647,7 @@ mod tests {
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
-        let min = body.cage().vertices().iter().map(|v| v.position()).fold(
-            Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
-            |m, p| Point3::new(m.x.min(p.x), m.y.min(p.y), m.z.min(p.z)),
-        );
-        assert_eq!(min, Point3::new(10.0, 20.0, 30.0));
+        assert_eq!(body.bounding_box().unwrap().min(), Point3::new(10.0, 20.0, 30.0));
     }
 
     // -- §5.1 collection access and TSM import -----------------------------
@@ -2580,44 +2677,113 @@ mod tests {
             .expect("created");
         assert_eq!(collection.count(), 2);
         assert!(collection.item(0).is_ok());
-        assert!(collection.item(2).is_err()); // out of range: code 3
-        // itemByName: case-sensitive match.
+        assert!(collection.item(2).is_err());
         assert!(collection.item_by_name("T-Spline1").is_some());
         assert!(collection.item_by_name("T-Spline2").is_some());
         assert!(collection.item_by_name("t-spline1").is_none());
         assert!(collection.item_by_name("T-Spline3").is_none());
-        // Names are sequential.
         assert_eq!(collection.item(0).unwrap().name(), "T-Spline1");
         assert_eq!(collection.item(1).unwrap().name(), "T-Spline2");
     }
 
+    /// A crate-authored nonempty fixture: a box with one vertex moved, one
+    /// creased edge and one unlinked tangency handle.
+    fn fixture(collection: &mut TsplineBodies) -> String {
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .expect("created");
+        let vertex = body.cage().vertices().nth(3).unwrap().id();
+        let edge = body.cage().edges().nth(5).unwrap().id();
+        let body = collection.bodies_mut().last_mut().unwrap();
+        let grip = body.cage().vertex(vertex).unwrap().grips()[0];
+        assert!(body.move_grip(grip, Point3::new(-1.0, 0.25, 0.5)).0);
+        assert!(body.set_edge_is_creased(edge, true).0);
+        let tangent = body
+            .cage_mut()
+            .add_tangency_grip(vertex, Point3::new(-1.5, 0.25, 0.5))
+            .unwrap();
+        assert!(body.move_grip(tangent, Point3::new(-1.5, 0.5, 0.5)).0);
+        body.get_tsm_description().expect("description")
+    }
+
     #[test]
-    fn tsm_import_creates_a_body_with_an_empty_cage() {
+    fn tsm_import_rebuilds_the_cage_through_both_entry_points() {
         let mut collection = bodies();
-        let surface = TsmSurface::new();
-        let text = write_tsm(&surface);
+        let text = fixture(&mut collection);
+        let source = collection.item(0).unwrap().cage().snapshot();
+        assert!(source.vertex_count() > 0);
+        // addByTSMDescription.
         let body = collection
             .add_by_tsm_description(Some(&text))
             .expect("imported");
-        assert_eq!(body.name(), "T-Spline1");
-        assert!(body.cage().vertices().is_empty());
-        // Round trip: the imported body's surface writes back.
-        let again = write_tsm(body.tsm_surface().unwrap());
-        assert_eq!(again, text);
-        // Null text: code 3. A parse failure: code 3.
+        assert_eq!(body.name(), "T-Spline2");
+        assert_eq!(*body.cage(), source);
+        assert_eq!(body.get_tsm_description().unwrap(), text);
+        // addByTSMFile, through a file the source body saved.
+        let dir = std::env::temp_dir().join(format!(
+            "cw-tspline-import-{}",
+            collection.item(0).unwrap().serial()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("fixture.tsm");
+        let path = path.to_str().expect("utf-8").to_string();
+        assert!(collection.item(0).unwrap().save_as_tsm_file(&path).0);
+        let body = collection.add_by_tsm_file(Some(&path)).expect("imported");
+        assert_eq!(*body.cage(), source);
+        assert!(body.bounding_box().is_ok());
+        // A file whose first bytes are not the tag is refused at once.
+        let bad = dir.join("bad.tsm");
+        std::fs::write(&bad, b"#TS0199\n\n").expect("write");
+        let error = collection
+            .add_by_tsm_file(Some(bad.to_str().unwrap()))
+            .unwrap_err();
+        assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        std::fs::remove_dir_all(&dir).ok();
+        // Null text, a parse failure and an unreadable path: code 3, nothing
+        // created.
+        let before = collection.count();
         assert!(collection.add_by_tsm_description(None).is_err());
         let error = collection
             .add_by_tsm_description(Some("not a TSM file"))
             .unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
-        // A null file path: code 3; an unreadable path: code 3.
         assert!(collection.add_by_tsm_file(None).is_err());
+        let missing = std::env::temp_dir().join("cw-tspline-missing-dir").join("x.tsm");
         assert!(
             collection
-                .add_by_tsm_file(Some("/nonexistent/tspline-file.tsm"))
+                .add_by_tsm_file(Some(missing.to_str().unwrap()))
                 .is_err()
         );
-        assert_eq!(collection.count(), 1);
+        assert_eq!(collection.count(), before);
+    }
+
+    #[test]
+    fn collection_undo_reverts_one_manager_call_across_bodies() {
+        let mut collection = bodies();
+        collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .expect("created");
+        collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .expect("created");
+        let serials: Vec<usize> = collection.bodies().iter().map(TsplineBody::serial).collect();
+        let before: Vec<Cage> = collection.bodies().iter().map(|b| b.cage().snapshot()).collect();
+        let mut manager = collection.manager();
+        let input = EditFormInput::new(
+            serials.iter().map(|&s| Entity::body(s)).collect(),
+            Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0)),
+        )
+        .unwrap();
+        assert!(manager.edit_form(&input).0);
+        drop(manager);
+        assert!(collection.undo());
+        for (body, cage) in collection.bodies().iter().zip(&before) {
+            assert_eq!(body.cage(), cage);
+        }
+        assert!(!collection.undo());
+        assert!(collection.redo());
+        assert_eq!(collection.item(0).unwrap().bounding_box().unwrap().min().x, 1.0);
+        assert_eq!(collection.item(1).unwrap().bounding_box().unwrap().min().x, 1.0);
     }
 
     #[test]
