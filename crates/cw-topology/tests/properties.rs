@@ -91,11 +91,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
             )| {
                 let coedges: Vec<CoEdge> = raw_coedges
                     .iter()
-                    .map(|(e, l, f)| CoEdge {
-                        edge: EdgeId::new(*e),
-                        in_loop: LoopId::new(*l),
-                        forward: *f,
-                    })
+                    .map(|(e, l, f)| CoEdge::in_loop_of(EdgeId::new(*e), LoopId::new(*l), *f))
                     .collect();
                 let loops: Vec<Loop> = raw_loops
                     .iter()
@@ -105,7 +101,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         coedges: coedges
                             .iter()
                             .enumerate()
-                            .filter(|(_, c)| c.in_loop.index() == index as u32)
+                            .filter(|(_, c)| c.in_loop() == Some(LoopId::new(index as u32)))
                             .map(|(j, _)| CoEdgeId::new(j as u32))
                             .collect(),
                     })
@@ -116,12 +112,15 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         surface: surface.clone(),
                         shell: ShellId::new(*shell),
                         loops: loop_ids.iter().map(|l| LoopId::new(*l)).collect(),
+                        reversed: false,
+                        double_sided: true,
                     })
                     .collect();
                 let shells: Vec<Shell> = raw_shells
                     .iter()
                     .map(|(face_ids, lump, closed)| Shell {
                         faces: face_ids.iter().map(|f| FaceId::new(*f)).collect(),
+                        wires: Vec::new(),
                         lump: LumpId::new(*lump),
                         closed: *closed,
                         void: false,
@@ -138,6 +137,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                     .iter()
                     .map(|lump_ids| Body {
                         lumps: lump_ids.iter().map(|l| LumpId::new(*l)).collect(),
+                        wires: Vec::new(),
                     })
                     .collect();
                 TopologyParts {
@@ -148,13 +148,16 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                     edges: edges
                         .iter()
                         .map(|curve| Edge {
-                            curve: curve.clone(),
+                            curve: Some(curve.clone()),
                             start: VertexId::new(0),
                             end: VertexId::new(0),
+                            reversed: false,
+                            range: None,
                         })
                         .collect(),
                     coedges,
                     loops,
+                    wires: Vec::new(),
                     faces,
                     shells,
                     lumps,
@@ -244,7 +247,7 @@ proptest! {
             repair::reverse_loop(&mut topo, LoopId::new(index as u32));
         }
         for (index, coedge) in topo.parts().coedges.iter().enumerate() {
-            let flipped = (coedge.in_loop.index() as usize) < loop_count;
+            let flipped = coedge.in_loop().is_some_and(|l| (l.index() as usize) < loop_count);
             prop_assert_eq!(coedge.forward, before[index] != flipped);
         }
     }
@@ -273,9 +276,12 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             surface: common::unit_z_plane(),
             shell: ShellId::new(0),
             loops: vec![LoopId::new(0)],
+            reversed: false,
+            double_sided: true,
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0)],
+            wires: Vec::new(),
             lump: LumpId::new(0),
             closed: false,
             void: false,
@@ -286,23 +292,18 @@ fn valid_seed_reaches_dangling_face_through_partner() {
         }],
         bodies: vec![Body {
             lumps: vec![LumpId::new(0)],
+            wires: Vec::new(),
         }],
         edges: vec![Edge {
-            curve: Curve3D::Line(Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap()),
+            curve: Some(Curve3D::Line(Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap())),
             start: VertexId::new(0),
             end: VertexId::new(0),
+            reversed: false,
+            range: None,
         }],
         coedges: vec![
-            CoEdge {
-                edge: EdgeId::new(0),
-                in_loop: LoopId::new(0),
-                forward: true,
-            },
-            CoEdge {
-                edge: EdgeId::new(0),
-                in_loop: LoopId::new(1),
-                forward: false,
-            },
+            CoEdge::in_loop_of(EdgeId::new(0), LoopId::new(0), true),
+            CoEdge::in_loop_of(EdgeId::new(0), LoopId::new(1), false),
         ],
         ..TopologyParts::default()
     };
