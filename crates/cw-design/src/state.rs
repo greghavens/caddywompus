@@ -17,7 +17,10 @@ use std::sync::{Mutex, OnceLock};
 use cw_features::{Component, FeatureClass, FeatureId, role_units};
 use cw_units::{ComplexUnit, DistanceUnits, MassUnits, UnitContext, UnitSystem};
 
-use crate::components::{ComponentData, NewComponentKind, ROOT, ROOT_NAME, fallback_component_id};
+use crate::components::{
+    ComponentData, NewComponentKind, ROOT, UNSAVED_ROOT_NAME, fallback_component_id,
+};
+use crate::groups::BrowserGroup;
 use crate::error::{DesignError, DesignResult};
 use crate::events::DesignEvent;
 use crate::health::ComputeStatus;
@@ -86,6 +89,8 @@ pub(crate) enum EntryData {
         name: String,
         /// The captured placements, by occurrence index.
         captured: Vec<(u64, Transform)>,
+        /// The captured position overrides, by occurrence path.
+        paths: Vec<(Vec<u64>, Transform)>,
     },
     /// A timeline group.
     Group {
@@ -279,6 +284,17 @@ pub(crate) struct State {
     pub isolated: Option<Vec<u64>>,
     /// Position overrides of occurrence paths, held by the root component.
     pub path_overrides: BTreeMap<Vec<u64>, Transform>,
+    /// Position overrides of occurrence paths moved since the last snapshot (parametric
+    /// designs).
+    pub pending_paths: BTreeMap<Vec<u64>, Transform>,
+    /// The name the root component reads as (the document's name).
+    pub root_name: String,
+    /// The browser groups, by index.
+    pub browser_groups: BTreeMap<u64, BrowserGroup>,
+    /// The top-level browser groups of each component and family, in order.
+    pub top_groups: BTreeMap<(u64, usize), Vec<u64>>,
+    /// The last group number of each component and family.
+    pub group_counters: BTreeMap<(u64, usize), u64>,
     /// Light bulbs set on occurrence paths through proxies.
     pub path_bulbs: BTreeMap<Vec<u64>, bool>,
     /// The occurrence paths that are not selectable.
@@ -421,7 +437,7 @@ impl State {
             components: BTreeMap::from([(
                 ROOT,
                 ComponentData::new(
-                    ROOT_NAME.to_owned(),
+                    None,
                     fallback_component_id(ROOT),
                     0,
                     NewComponentKind::Local,
@@ -431,6 +447,11 @@ impl State {
             owner_override: None,
             isolated: None,
             path_overrides: BTreeMap::new(),
+            pending_paths: BTreeMap::new(),
+            root_name: UNSAVED_ROOT_NAME.to_owned(),
+            browser_groups: BTreeMap::new(),
+            top_groups: BTreeMap::new(),
+            group_counters: BTreeMap::new(),
             path_bulbs: BTreeMap::new(),
             unselectable: BTreeSet::new(),
             fixed_bodies: Vec::new(),
@@ -545,12 +566,39 @@ impl State {
         Some(t)
     }
 
+    /// The position override of a path after the live snapshots, before pending moves.
+    pub fn captured_override(&self, path: &[u64]) -> Option<Transform> {
+        let mut t = self.path_overrides.get(path).copied();
+        for (pos, e) in self.entries.iter().enumerate() {
+            if pos >= self.marker {
+                break;
+            }
+            if e.suppressed {
+                continue;
+            }
+            if let EntryData::Snapshot { paths, .. } = &e.data
+                && let Some((_, c)) = paths.iter().find(|(p, _)| p.as_slice() == path)
+            {
+                t = Some(*c);
+            }
+        }
+        t
+    }
+
+    /// The effective position override of a path: a pending one, else the captured one.
+    pub fn path_override(&self, path: &[u64]) -> Option<Transform> {
+        self.pending_paths
+            .get(path)
+            .copied()
+            .or_else(|| self.captured_override(path))
+    }
+
     /// The name of an occurrence: its component's name, a colon and its instance
     /// number.
     pub fn occurrence_name(&self, occurrence: u64) -> Option<String> {
         let o = self.occurrences.get(&occurrence)?;
-        let c = self.components.get(&o.component)?;
-        Some(format!("{}:{}", c.name, o.instance))
+        self.components.get(&o.component)?;
+        Some(format!("{}:{}", self.component_name(o.component), o.instance))
     }
 
     /// Whether an occurrence exists at the current marker: its creation entry is live
@@ -566,7 +614,10 @@ impl State {
     /// Whether any live occurrence has a pending placement that differs from its computed
     /// one.
     pub fn has_pending(&self) -> bool {
-        self.occurrences.iter().any(|(i, o)| {
+        self.pending_paths
+            .iter()
+            .any(|(p, t)| self.path_context(p).is_some() && Some(*t) != self.captured_override(p))
+            || self.occurrences.iter().any(|(i, o)| {
             self.occurrence_live(*i)
                 && o.pending
                     .is_some_and(|p| Some(p) != self.computed_transform(*i))
@@ -891,13 +942,23 @@ impl State {
                 }
                 self.names.snapshot += 1;
                 let name = format!("Position{}", self.names.snapshot);
-                self.insert_at_marker(EntryData::Snapshot { name, captured }, &mut events)?;
+                let paths: Vec<(Vec<u64>, Transform)> =
+                    std::mem::take(&mut self.pending_paths).into_iter().collect();
+                self.insert_at_marker(
+                    EntryData::Snapshot {
+                        name,
+                        captured,
+                        paths,
+                    },
+                    &mut events,
+                )?;
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::RevertPendingSnapshot => {
                 for o in self.occurrences.values_mut() {
                     o.pending = None;
                 }
+                self.pending_paths.clear();
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::SetLightBulbs(items) => {
@@ -914,6 +975,20 @@ impl State {
                                     DesignError::internal("light bulb of an unknown occurrence")
                                 })?
                                 .light_bulb = *on;
+                        }
+                        BulbTarget::Body(source, ordinal) => {
+                            self.body_bulbs.insert((*source, *ordinal), *on);
+                        }
+                        BulbTarget::Group(g) => {
+                            let component = self
+                                .browser_groups
+                                .get_mut(g)
+                                .ok_or_else(|| DesignError::internal("light bulb of an unknown group"))
+                                .map(|g| {
+                                    g.light_bulb = *on;
+                                    g.component
+                                })?;
+                            self.touch(component);
                         }
                     }
                 }
@@ -972,6 +1047,28 @@ impl State {
                     parameter: self.param_key(*index),
                 });
             }
+            Op::SetComponentName(..)
+            | Op::SetPartNumber(..)
+            | Op::SetDescription(..)
+            | Op::SetOpacity(..)
+            | Op::SetComponentColor(..)
+            | Op::SetFolderBulb(..)
+            | Op::PasteTree { .. }
+            | Op::AddInstance { .. }
+            | Op::SetOccurrenceBase(..)
+            | Op::DeleteOccurrence(..)
+            | Op::SetPathOverride(..)
+            | Op::SetPathBulb(..)
+            | Op::SetGrounded(..)
+            | Op::SetGroundToParent(..)
+            | Op::SetSelectable(..)
+            | Op::SetIsolated(..)
+            | Op::Activate(..)
+            | Op::MoveOccurrence { .. } => self.apply_assembly(op, &mut events)?,
+            Op::AddBrowserGroup { .. }
+            | Op::MoveIntoGroup { .. }
+            | Op::RenameBrowserGroup(..)
+            | Op::DeleteBrowserGroup(..) => self.apply_group_op(op, &mut events)?,
             Op::DeleteParameter(index) => {
                 let name = self
                     .params
@@ -1009,15 +1106,6 @@ impl State {
             .last()
             .and_then(|o| self.occurrences.get(o))
             .map_or(ROOT, |o| o.component)
-    }
-
-    /// Takes the next instance number of a component.
-    pub fn take_instance(&mut self, component: u64) -> u64 {
-        self.components.get_mut(&component).map_or(1, |c| {
-            let n = c.next_instance;
-            c.next_instance += 1;
-            n
-        })
     }
 
     /// Consumes the next parameter number of the root component's counter.
@@ -1290,6 +1378,31 @@ impl State {
                     .keys()
                     .filter_map(|i| self.computed_transform(*i).map(|t| (*i, t)))
                     .collect();
+                let grounded: Vec<(u64, bool)> = self
+                    .occurrences
+                    .keys()
+                    .map(|i| (*i, self.is_grounded(*i)))
+                    .collect();
+                let overrides: BTreeMap<Vec<u64>, Transform> = self
+                    .path_overrides
+                    .keys()
+                    .chain(self.pending_paths.keys())
+                    .chain(self.entries.iter().flat_map(|e| match &e.data {
+                        EntryData::Snapshot { paths, .. } => {
+                            paths.iter().map(|(p, _)| p).collect::<Vec<_>>()
+                        }
+                        _ => Vec::new(),
+                    }))
+                    .filter_map(|p| self.path_override(p).map(|t| (p.clone(), t)))
+                    .collect();
+                self.path_overrides = overrides;
+                self.pending_paths.clear();
+                for (i, g) in grounded {
+                    if let Some(o) = self.occurrences.get_mut(&i) {
+                        o.grounded = g;
+                        o.moved_by = None;
+                    }
+                }
                 for (i, t) in placements {
                     if let Some(o) = self.occurrences.get_mut(&i) {
                         o.base = o.pending.take().unwrap_or(t);
@@ -1773,6 +1886,12 @@ impl State {
                 _ => None,
             },
             BulbTarget::Occurrence(i) => self.occurrences.get(&i).map(|o| o.light_bulb),
+            BulbTarget::Body(source, ordinal) => self
+                .bodies()
+                .iter()
+                .any(|b| b.source == source && b.ordinal == ordinal)
+                .then(|| self.body_bulb(source, ordinal)),
+            BulbTarget::Group(g) => self.browser_groups.get(&g).map(|g| g.light_bulb),
         }
     }
 

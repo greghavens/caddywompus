@@ -15,6 +15,8 @@ pub mod design;
 pub mod document;
 pub mod error;
 pub mod events;
+pub mod export;
+pub mod groups;
 pub mod health;
 pub mod journal;
 pub mod matrix;
@@ -33,6 +35,7 @@ pub use design::{DEFAULT_NEW_DESIGN_INTENT, Design, NewDesignOptions, ROLL_LABEL
 pub use document::{Document, Snapshot};
 pub use error::{DesignError, DesignResult, ErrorCode, last_error};
 pub use events::{DesignEvent, SubscriptionId};
+pub use groups::GroupCollection;
 pub use recompute::{BodyExtent, ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
 pub use types::{
     BodyKey, Color, ComponentFolder, ComponentKey, DesignIntent, DesignType, Entity, EntryKey,

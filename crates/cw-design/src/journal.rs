@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::NewComponentKind;
 use crate::types::{
-    Color, ComponentFolder, DesignIntent, DesignType, SketchDimensionKind, Transform,
+    Color, ComponentFolder, DesignIntent, DesignType, GroupFamily, SketchDimensionKind, Transform,
     VisibilityFlag,
 };
 
@@ -80,6 +80,19 @@ pub enum BulbTarget {
     Group(u64),
 }
 
+/// Something a browser group holds, by design-local indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GroupMember {
+    /// A body, by source and ordinal.
+    Body(u64, u32),
+    /// A sketch, by entry index.
+    Sketch(u64),
+    /// A construction plane, axis or point, by entry index.
+    Construction(u64),
+    /// A nested group, by group index.
+    Group(u64),
+}
+
 /// How a copied component tree is placed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PasteMode {
@@ -108,8 +121,8 @@ pub enum CopiedEntry {
         /// The expressions.
         expressions: Vec<String>,
     },
-    /// A sketch with its name.
-    Sketch(String),
+    /// A sketch with its name and its dimensions (role and expression).
+    Sketch(String, #[serde(default)] Vec<(String, String)>),
     /// A body without history (a direct body or a body of a referenced design), with
     /// its size box when known.
     Body(Option<[f64; 6]>),
@@ -286,6 +299,31 @@ pub enum Op {
         /// The target occurrence path (relative to the root).
         target: Vec<u64>,
     },
+    /// Create a browser group in a component (top level) or inside a group, and move
+    /// items into it in order.
+    AddBrowserGroup {
+        /// The component that owns the group.
+        component: u64,
+        /// The family.
+        family: GroupFamily,
+        /// The group it is nested in, or `None` for the component's top level.
+        parent: Option<u64>,
+        /// An explicit name; `None` reads as the default name.
+        name: Option<String>,
+        /// The items and groups moved into the new group.
+        items: Vec<GroupMember>,
+    },
+    /// Move an item or a group into a group (to the end of its section).
+    MoveIntoGroup {
+        /// The receiving group.
+        group: u64,
+        /// What moves.
+        member: GroupMember,
+    },
+    /// Rename a browser group.
+    RenameBrowserGroup(u64, String),
+    /// Delete a browser group; its contents move to its parent.
+    DeleteBrowserGroup(u64),
     /// Record that `consumer` consumes `supplier` with these dependency bits.
     AddDependency {
         /// The supplying entry index.
