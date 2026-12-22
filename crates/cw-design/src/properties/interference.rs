@@ -1,12 +1,14 @@
 //! Interference (design-structure.md §14.3).
 //!
-//! The inputs are bodies and occurrences in the root context. An occurrence stands for
-//! every body it holds, its sub-occurrences' bodies included, each placed in the root
-//! context. Every body is compared with every body of a later input, in input order and,
-//! within an input, in body order; a pair whose solids overlap in a volume gives one
-//! result with the overlap as a transient body. Touching bodies (coincident faces with no
-//! common volume) give a result only when the input includes coincident faces; those
-//! results follow every overlapping pair.
+//! The inputs are flattened into one ordered list of bodies in the root context: first
+//! the occurrences, in input order, each expanded depth first into its component's
+//! visible bodies in body order and then each visible child occurrence; then the bodies
+//! selected directly, in input order. A body that appears twice (same body, same
+//! occurrence path) keeps its first place. Every unordered pair of the list is tested in
+//! the order (1,2), (1,3) … (1,n), (2,3) …, bodies of one occurrence among themselves
+//! included. A pair whose solids overlap in a volume gives one result with the overlap as
+//! a transient body; touching bodies give a result only when coincident faces are
+//! included. Each result names its two bodies natively, the earlier one first.
 
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
@@ -71,13 +73,15 @@ pub struct InterferenceResult {
     pub body: BodySolid,
     /// The overlap volume (cm³), 0 for a contact-only result.
     pub volume: f64,
-    /// `isCreateBody` (a flag for `createBodies`).
+    /// `isCreateBody` (a flag for `createBodies`; off by default).
     pub is_create_body: bool,
 }
 
 /// One body in the root context.
 struct Placed {
+    #[allow(dead_code)]
     input: usize,
+    path: Vec<u64>,
     entity: InterferenceEntity,
     solid: BodySolid,
 }
@@ -92,6 +96,11 @@ impl Design {
         entities: Vec<InterferenceEntity>,
     ) -> DesignResult<InterferenceInput> {
         api(|| {
+            if entities.len() < 2 {
+                return Err(DesignError::bad_call(
+                    "an interference check needs at least two entities",
+                ));
+            }
             for e in &entities {
                 self.interference_check(e)?;
             }
@@ -128,13 +137,18 @@ impl Design {
     ) {
         let state = self.state();
         for b in state.bodies().into_iter().filter(|b| b.component == component) {
+            // Only visible bodies of an occurrence take part.
+            if !state.body_shown(b.source, b.ordinal, component) {
+                continue;
+            }
             let key = self.body_key(b.source, b.ordinal);
             if let Some(s) = source.body_solid(self, key) {
                 out.push(Placed {
                     input,
+                    path: path.to_vec(),
                     entity: InterferenceEntity::Body {
                         body: key,
-                        context: (!path.is_empty()).then(|| self.path_handle(path.to_vec())),
+                        context: None,
                     },
                     solid: s.transformed(placement),
                 });
@@ -146,6 +160,10 @@ impl Design {
         for o in state.child_occurrences(component) {
             let mut sub = path.to_vec();
             sub.push(o);
+            // A hidden child occurrence is skipped with everything under it.
+            if !state.path_visible(&sub) {
+                continue;
+            }
             let Some(placed) = state.path_transform(&sub) else {
                 continue;
             };
@@ -175,67 +193,81 @@ impl Design {
         source: &dyn SolidSource,
     ) -> DesignResult<Vec<InterferenceResult>> {
         api(|| {
-            let mut placed = Vec::new();
+            let mut placed: Vec<Placed> = Vec::new();
+            // Occurrences first, then the bodies selected directly.
             for (i, e) in input.entities.iter().enumerate() {
-                self.interference_check(e)?;
-                match e {
-                    InterferenceEntity::Body { body, context } => {
-                        let (path, t) = match context {
-                            Some(p) => {
-                                let path = self.path_indices(p)?;
-                                let t = self.state().path_transform(&path).ok_or_else(|| {
-                                    DesignError::internal("the occurrence path is not valid")
-                                })?;
-                                (path, t)
-                            }
-                            None => (Vec::new(), IDENTITY),
-                        };
-                        if let Some(s) = source.body_solid(self, *body) {
-                            placed.push(Placed {
-                                input: i,
-                                entity: InterferenceEntity::Body {
-                                    body: *body,
-                                    context: (!path.is_empty())
-                                        .then(|| self.path_handle(path.clone())),
-                                },
-                                solid: s.transformed(&t),
-                            });
+                if let InterferenceEntity::Occurrence(p) = e {
+                    // An occurrence whose path is not valid is dropped.
+                    let Ok(path) = self.path_indices(p) else {
+                        continue;
+                    };
+                    let Some(t) = self.state().path_transform(&path) else {
+                        continue;
+                    };
+                    let component = self.state().occurrences[&path[path.len() - 1]].component;
+                    self.placed_bodies(i, component, &path, &t, source, &mut placed);
+                }
+            }
+            for (i, e) in input.entities.iter().enumerate() {
+                if let InterferenceEntity::Body { body, context } = e {
+                    self.body_check(*body)?;
+                    let path = match context {
+                        Some(p) => self.path_indices(p)?,
+                        None => {
+                            // A body of a sub-component is placed under the component's
+                            // first occurrence.
+                            let owner = self.body_component(*body)?;
+                            self.state().first_path_to(owner).ok_or_else(|| {
+                                DesignError::internal("the body's component has no occurrence")
+                            })?
                         }
-                    }
-                    InterferenceEntity::Occurrence(p) => {
-                        let path = self.path_indices(p)?;
-                        let t = self.state().path_transform(&path).ok_or_else(|| {
+                    };
+                    let t = if path.is_empty() {
+                        IDENTITY
+                    } else {
+                        self.state().path_transform(&path).ok_or_else(|| {
                             DesignError::internal("the occurrence path is not valid")
-                        })?;
-                        let component = self.state().occurrences[&path[path.len() - 1]].component;
-                        self.placed_bodies(i, component, &path, &t, source, &mut placed);
+                        })?
+                    };
+                    if let Some(s) = source.body_solid(self, *body) {
+                        placed.push(Placed {
+                            input: i,
+                            path,
+                            entity: InterferenceEntity::Body {
+                                body: *body,
+                                context: None,
+                            },
+                            solid: s.transformed(&t),
+                        });
                     }
                 }
             }
+            // A body seen twice keeps its first place.
+            let mut seen = std::collections::BTreeSet::new();
+            placed.retain(|p| match &p.entity {
+                InterferenceEntity::Body { body, .. } => {
+                    seen.insert((body.source, body.ordinal, p.path.clone()))
+                }
+                InterferenceEntity::Occurrence(_) => true,
+            });
             let mut out = Vec::new();
-            let mut contacts = Vec::new();
             for (a, pa) in placed.iter().enumerate() {
                 for pb in &placed[a + 1..] {
-                    if pa.input == pb.input {
-                        continue;
-                    }
                     let o = pa.solid.overlap(&pb.solid);
                     let result = |body, volume| InterferenceResult {
                         entity_one: pa.entity.clone(),
                         entity_two: pb.entity.clone(),
                         body,
                         volume,
-                        is_create_body: true,
+                        is_create_body: false,
                     };
                     if o.volume > 0.0 {
                         out.push(result(o.solid, o.volume));
                     } else if input.coincident_faces && o.contact_area > 0.0 {
-                        contacts.push(result(o.contact, 0.0));
+                        out.push(result(o.contact, 0.0));
                     }
                 }
             }
-            // Touching pairs follow every overlapping pair.
-            out.extend(contacts);
             Ok(out)
         })
     }
