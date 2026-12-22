@@ -13,7 +13,8 @@ use cw_zip::{
 };
 
 use crate::blob::{
-    BODY_PREFIX, BlobKind, BlobName, PERSIST_MEMBERS_PHYSMAT, PROTEIN_PREFIX, parse_body,
+    BODY_PREFIX, BlobKind, BlobName, PERSIST_MEMBERS_PHYSMAT, PROTEIN_PREFIX, image_name_matches,
+    parse_body,
 };
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
@@ -971,8 +972,16 @@ impl<'a> F3dDocument<'a> {
         if let Some(t) = options.modified {
             opts.modified = t;
         }
+        // Image parts no record refers to are not written (see `SubAsset::unreferenced_images`).
+        let dropped: HashSet<&str> = self
+            .sub_assets()
+            .iter()
+            .flat_map(SubAsset::unreferenced_images)
+            .collect();
         let live: Vec<usize> = (0..self.members.len())
-            .filter(|&i| !self.members[i].removed)
+            .filter(|&i| {
+                !self.members[i].removed && !dropped.contains(self.members[i].name.as_str())
+            })
             .collect();
         let names: Vec<&str> = live
             .iter()
@@ -1308,10 +1317,46 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         })
     }
 
-    /// The blob part whose file name is `file_name`.
+    /// The blob part whose file name is `file_name`. Image parts are also found by a name
+    /// that differs only in ASCII case ([`image_name_matches`]), as records refer to them.
     #[must_use]
     pub fn blob(&self, file_name: &str) -> Option<BlobPart<'d>> {
-        self.blob_parts().find(|b| b.file_name == file_name)
+        self.blob_parts()
+            .find(|b| b.file_name == file_name)
+            .or_else(|| {
+                self.blob_parts().find(|b| {
+                    b.kind == BlobKind::Image && image_name_matches(b.file_name, file_name)
+                })
+            })
+    }
+
+    /// The paths of the image parts that no record of the sub-asset refers to (matching names
+    /// ignoring ASCII case); saving drops them. Records are searched for blob names of the
+    /// `<prefix>.<guid>.<extension>` form ([`BlobName::parse`]), so only image parts named that
+    /// way are candidates: a part with another name is kept, since a reference to it could not
+    /// be seen. Empty when a design segment cannot be read, so nothing is dropped on
+    /// incomplete knowledge.
+    #[must_use]
+    pub fn unreferenced_images(&self) -> Vec<&'d str> {
+        let images: Vec<BlobPart<'d>> = self
+            .blob_parts()
+            .filter(|b| b.kind == BlobKind::Image && BlobName::parse(b.file_name).is_some())
+            .collect();
+        if images.is_empty() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for seg in self.segment_folders() {
+            match self.design_in(seg) {
+                Ok(design) => names.extend(design.blob_references().into_iter().map(|r| r.name)),
+                Err(_) => return Vec::new(),
+            }
+        }
+        images
+            .into_iter()
+            .filter(|b| !names.iter().any(|n| image_name_matches(b.file_name, n)))
+            .map(|b| b.path)
+            .collect()
     }
 
     /// The bytes of a blob part.
@@ -1422,11 +1467,21 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         let blobs = self.blobs();
         let names: HashSet<&str> = blobs.iter().map(|b| b.file_name).collect();
         for b in &blobs {
-            let n = references.get(b.file_name).copied().unwrap_or(0);
+            let n = if b.kind == BlobKind::Image {
+                references
+                    .iter()
+                    .filter(|(name, _)| image_name_matches(b.file_name, name))
+                    .map(|(_, n)| n)
+                    .sum()
+            } else {
+                references.get(b.file_name).copied().unwrap_or(0)
+            };
             // The physical-material member `PersistMembers.physmat` is referenced by no
             // known document, so the reference rule does not apply to it; any other
-            // `.physmat` part is subject to the rule.
-            let exempt = b.kind == BlobKind::Physmat && b.file_name == PERSIST_MEMBERS_PHYSMAT;
+            // `.physmat` part is subject to the rule. An image part no record refers to is
+            // dropped by the next save, so only a repeated reference breaks the rule.
+            let exempt = (b.kind == BlobKind::Physmat && b.file_name == PERSIST_MEMBERS_PHYSMAT)
+                || (b.kind == BlobKind::Image && n == 0);
             if !exempt && n != 1 {
                 report(
                     DocumentRule::BlobReferences,
@@ -1458,7 +1513,10 @@ impl<'d, 'a> SubAsset<'d, 'a> {
             }
         }
         for name in references.keys() {
-            if !names.contains(name.as_str()) {
+            let image = blobs
+                .iter()
+                .any(|b| b.kind == BlobKind::Image && image_name_matches(b.file_name, name));
+            if !image && !names.contains(name.as_str()) {
                 report(
                     DocumentRule::BlobReferences,
                     folder,

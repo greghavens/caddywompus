@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::build;
 use cw_c3d::Container;
-use cw_f3d::blob::{BlobKind, BlobName, IMAGES_FOLDER};
+use cw_f3d::blob::{BlobKind, BlobName, IMAGES_FOLDER, image_part_name};
 use cw_f3d::document::save_order;
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, segment_folder, segment_folders,
@@ -168,16 +168,54 @@ fn member_order_of_edited_documents() {
     assert_eq!(save_order(&names, true), [1, 2, 0]);
 }
 
-/// Compare: a design with a canvas or decal image saved locally: the member name in
-/// `Images.BlobParts/` and how its record refers to it.
+/// Image parts are named `Image.<lowercase guid>.<extension>`; records refer to them by file
+/// name, matched ignoring case; a part no record refers to is dropped when saving.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: Images.BlobParts empty in all samples; naming is an assumption"]
 fn image_part_naming() {
+    const GUID: &str = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+    assert_eq!(
+        image_part_name(GUID, Some(".PNG")),
+        "Image.0f8fad5b-d9cb-469f-a165-70867728950e.png"
+    );
+    assert!(image_part_name(GUID, Some("jpeg")).ends_with(".jpg"));
+    assert!(image_part_name(GUID, Some("TIFF")).ends_with(".tif"));
+    assert!(image_part_name(GUID, None).ends_with(".jpg"));
+    assert!(image_part_name(GUID, Some("")).ends_with(".jpg"));
+    let name = image_part_name(GUID, Some("png"));
+    let parsed = BlobName::parse(&name).unwrap();
+    assert_eq!((parsed.prefix, parsed.extension), ("Image", "png"));
     assert_eq!(
         BlobKind::classify(IMAGES_FOLDER, "anything.png"),
         Some(BlobKind::Image)
     );
-    assert!(BlobName::parse("Image.0f8fad5b-d9cb-469f-a165-70867728950e.png").is_some());
+
+    // The record names the part with an upper-case GUID; the stored name is lower case.
+    let recorded = format!("Image.{GUID}.png");
+    let mut doc = build::document(&[build::BODY, &recorded]);
+    let kept = format!("{}/{IMAGES_FOLDER}/{name}", build::FOLDER);
+    let unreferenced = format!(
+        "{}/{IMAGES_FOLDER}/{}",
+        build::FOLDER,
+        image_part_name("6ba7b810-9dad-11d1-80b4-00c04fd430c8", Some("jpg"))
+    );
+    let other_name = format!("{}/{IMAGES_FOLDER}/picture.png", build::FOLDER);
+    for path in [&kept, &unreferenced, &other_name] {
+        doc.set_member(path, vec![1, 2, 3]).unwrap();
+    }
+    assert!(doc.check().is_empty(), "{:?}", doc.check());
+    let sub = doc.active_sub_asset().unwrap();
+    assert_eq!(sub.blob(&recorded).map(|b| b.path), Some(kept.as_str()));
+    assert_eq!(sub.unreferenced_images(), [unreferenced.as_str()]);
+    let saved = doc.save(&cw_f3d::SaveOptions::default()).unwrap();
+    let reopened = F3dDocument::open(&saved).unwrap();
+    let names: Vec<&str> = reopened.member_names().collect();
+    assert!(names.contains(&kept.as_str()));
+    assert!(names.contains(&other_name.as_str()));
+    assert!(!names.contains(&unreferenced.as_str()));
+    // An image referenced twice breaks the reference rule.
+    let mut twice = build::document(&[build::BODY, &recorded, &recorded]);
+    twice.set_member(&kept, vec![1]).unwrap();
+    assert!(!twice.check().is_empty());
 }
 
 /// The type texts written are the English ones; texts in another language are read and
