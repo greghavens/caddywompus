@@ -183,6 +183,9 @@ pub struct ScriptManager {
     settings: ReaderSettings,
     records: BTreeMap<EntryPath, ScriptRecord>,
     running: BTreeMap<EntryPath, Box<dyn ScriptHost>>,
+    /// The editable flag each running program's host started with; it answers
+    /// `isEditable` once the program has left the table while still running.
+    running_editable: BTreeMap<EntryPath, bool>,
     factories: HashMap<HostType, HostFactory>,
     loaders: HashMap<HostType, Rc<dyn ModuleLoader>>,
     context: RunStopContext,
@@ -233,6 +236,7 @@ impl ScriptManager {
             settings,
             records: BTreeMap::new(),
             running: BTreeMap::new(),
+            running_editable: BTreeMap::new(),
             factories: HashMap::new(),
             loaders,
             context: RunStopContext::new(),
@@ -519,6 +523,17 @@ impl ScriptManager {
             .ok_or_else(|| AddinError::bad_call(format!("there is no program at {entry}")))
     }
 
+    /// `Script.isEditable`: the manifest's `editEnabled` of a known program. A program that
+    /// left the table answers through its live host when it still runs (the flag it
+    /// started with) and is otherwise not editable.
+    #[must_use]
+    pub fn is_editable(&self, entry: &EntryPath) -> bool {
+        self.records.get(entry).map_or_else(
+            || self.running_editable.get(entry).copied().unwrap_or(false),
+            |record| record.manifest.edit_enabled,
+        )
+    }
+
     /// Whether a program is in the running table.
     #[must_use]
     pub fn is_running(&self, entry: &EntryPath) -> bool {
@@ -636,6 +651,8 @@ impl ScriptManager {
             let outcome = host.run(&self.context, debug);
             if outcome.success && !outcome.ended {
                 self.running.insert(entry.clone(), host);
+            } else {
+                self.running_editable.remove(entry);
             }
             return outcome.success;
         }
@@ -653,6 +670,8 @@ impl ScriptManager {
         let outcome = host.run(&self.context, debug);
         if outcome.success && !outcome.ended {
             self.running.insert(entry.clone(), host);
+            self.running_editable
+                .insert(entry.clone(), record.manifest.edit_enabled);
         }
         self.remember_run(entry);
         outcome.success
@@ -666,6 +685,7 @@ impl ScriptManager {
             self.hub.release_all_handlers(entry.as_str());
             return true;
         };
+        self.running_editable.remove(entry);
         self.stopping.insert(entry.clone());
         if self
             .records
@@ -686,6 +706,7 @@ impl ScriptManager {
     pub fn fire_closing_down(&mut self) -> bool {
         self.context = RunStopContext::closing();
         let running = std::mem::take(&mut self.running);
+        self.running_editable.clear();
         let mut all = true;
         for (_entry, mut host) in running {
             all &= host.stop(&self.context);
@@ -967,13 +988,16 @@ impl ScriptManager {
     /// `<Name>.vcxproj`, `<Name>.cpp`, `<Name>.cxx` that exists. A failure is code 3 with
     /// the editor's text.
     pub fn edit(&self, entry: &EntryPath) -> AddinResult<bool> {
-        let record = self.known(entry)?;
-        if !record.manifest.edit_enabled {
+        // Editability is checked before the lookup, so a program that left the table is
+        // normally refused as not editable; one still running and editable then fails
+        // the lookup.
+        if !self.is_editable(entry) {
             return Err(AddinError::bad_call(format!(
                 "{} is not editable",
-                record.name
+                entry.name()
             )));
         }
+        let record = self.known(entry)?;
         let Some(editor) = self.editor.as_ref() else {
             return Err(AddinError::bad_call("no code editor is configured"));
         };
