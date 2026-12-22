@@ -316,8 +316,17 @@ pub struct ProjectedCurve {
     pub origin: CurveOrigin,
 }
 
-/// Fraction of each end trimmed from a tangent edge shown shortened.
-pub const SHORTENED_TANGENT_FRACTION: f64 = 0.05;
+/// Fraction of its parameter length trimmed from each end of every visible piece of an open
+/// tangent edge shown shortened: half of one tenth, where the tenth is the double nearest
+/// `1 - 0.9` (so the value sits one unit in the last place below 0.05).
+pub const SHORTENED_TANGENT_FRACTION: f64 = 0.5 * 0.099_999_999_999_999_98;
+
+/// The parameter range left of a visible tangent-edge piece `[a, b]` shown shortened.
+#[must_use]
+pub fn shortened_piece(a: f64, b: f64) -> (f64, f64) {
+    let cut = SHORTENED_TANGENT_FRACTION * (b - a);
+    (a + cut, b - cut)
+}
 
 // ---------------------------------------------------------------------------------------
 // Scene preparation
@@ -1531,17 +1540,14 @@ pub fn project_bodies(
             {
                 continue;
             }
-            let Some((mut t0, mut t1)) = curve_range(curve) else {
+            let Some((t0, t1)) = curve_range(curve) else {
                 continue;
             };
-            let full = body.edge(*eid).is_some_and(|e| e.is_closed())
-                && matches!(curve, Curve3D::Circle(_) | Curve3D::Ellipse(_));
-            // Closed circles and ellipses are not shortened.
-            if tangent && options.tangent == TangentEdgeDisplayTypes::Shortened && !full {
-                let cut = SHORTENED_TANGENT_FRACTION * (t1 - t0);
-                t0 += cut;
-                t1 -= cut;
-            }
+            let closed = body.edge(*eid).is_some_and(|e| e.is_closed());
+            let full = closed && matches!(curve, Curve3D::Circle(_) | Curve3D::Ellipse(_));
+            // Visible pieces of open tangent edges are shortened after hidden-line removal.
+            let shorten =
+                tangent && options.tangent == TangentEdgeDisplayTypes::Shortened && !closed;
             let n = (curve_segments(curve) * 2).max(16);
             let eval = |t: f64| curve.point_at(t).ok();
             let hidden = |p: Point3| scene.occluded(p, projector, None, 0.0, scene.boundary_tol);
@@ -1554,7 +1560,10 @@ pub fn project_bodies(
             if !options.hidden && !any_visible {
                 continue;
             }
-            for (a, b, visible) in pieces {
+            for (mut a, mut b, visible) in pieces {
+                if shorten && visible {
+                    (a, b) = shortened_piece(a, b);
+                }
                 if let Some(g) = project_edge_piece(curve, a, b, projector, full && whole, tol) {
                     out.push(ProjectedCurve {
                         geometry: g,
@@ -1743,6 +1752,19 @@ mod tests {
 
     fn front() -> Projector {
         Projector::Orthographic(ViewFrame::for_orientation(ViewOrientationTypes::Front).unwrap())
+    }
+
+    #[test]
+    fn shortened_tangent_pieces_lose_a_twentieth_at_each_end() {
+        assert_eq!(SHORTENED_TANGENT_FRACTION, 0.5 * (1.0 - 0.9));
+        assert!(SHORTENED_TANGENT_FRACTION < 0.05);
+        let close = |x: (f64, f64), y: (f64, f64)| {
+            assert!((x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-12, "{x:?}");
+        };
+        close(shortened_piece(0.0, 10.0), (0.5, 9.5));
+        // Each visible piece is trimmed by its own length.
+        close(shortened_piece(0.0, 4.0), (0.2, 3.8));
+        close(shortened_piece(4.0, 10.0), (4.3, 9.7));
     }
 
     #[test]
