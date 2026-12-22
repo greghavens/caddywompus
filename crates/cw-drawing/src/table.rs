@@ -646,9 +646,7 @@ impl Drawing {
             Some(p) => self.to_paper(p.coordinate()),
             None => self.default_table_anchor(sheet)?,
         };
-        let has_bends = self
-            .bend_source(view)
-            .is_some_and(|f| !f.bends.is_empty());
+        let has_bends = self.bend_source(view).is_some_and(|f| !f.bends.is_empty());
         if !has_bends {
             check_status(EngineStatus::NoBendData, "bend table creation")?;
         }
