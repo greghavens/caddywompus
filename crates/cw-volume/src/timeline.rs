@@ -1,4 +1,4 @@
-//! The host feature/timeline model and the shared edit-precondition helper of section 10.
+//! The host feature/timeline model and the shared edit-precondition helper.
 //!
 //! Every graph-mutating method of the volumetric API (`GraphNodes.add`, `GraphNode.deleteMe`,
 //! `GraphNodePin.connect`/`disconnect`, every property setter including the control-point
@@ -9,13 +9,10 @@
 //!    `VolumetricModelFeature` cannot be edited through this API;
 //! 2. the **timeline marker must sit immediately after that custom feature**.
 //!
-//! The original makes the checks with shared helpers (helper structure recorded in
-//! the registry); this module holds the single decision so
-//! every caller can be tested against it.
+//! This module holds the single decision so every caller can be tested against it.
 //!
 //! Two documented exceptions: `registerCustomSDFCallback` has **no** timeline-marker
-//! precondition (section 10.1), and the `GraphNode.name` setter performs no precondition
-//! check at all (section 10.6).
+//! precondition, and the `GraphNode.name` setter performs no precondition check at all.
 
 use crate::error::{VolumeError, VolumeErrorCode};
 
@@ -43,7 +40,7 @@ pub enum TimelineMarkerState {
     Elsewhere,
 }
 
-/// The shared edit precondition of section 10. `Ok(())` means the mutating method may run;
+/// The shared edit precondition. `Ok(())` means the mutating method may run;
 /// the `Err` is [`VolumeError::EditPrecondition`], code 3, and leaves the model unchanged.
 ///
 /// The check order does not matter — both conditions must hold, and a failure of either
