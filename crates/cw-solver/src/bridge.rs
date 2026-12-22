@@ -26,7 +26,7 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 ///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
 ///   graph effects).
 /// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
-///   `(1,0,1)` written on distinct paths (write-site count, gate
+///   `(1,0,1)` reachable on offset paths (write-site count, gate
 ///   relationship and placement: registry §11;
 ///   UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
 ///   reach the same `(0,0,0)` epilogue.
@@ -214,8 +214,8 @@ impl SketchConstraintSolver {
     /// On failure the abort boundary re-sets `(1,0,0)`, aborts the transaction and clears
     /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
     /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
-    /// moved poses lives at the document layer — the abort site invokes the document
-    /// transaction manager's abort — not inside the solver library, and
+    /// moved poses lives at the document layer — the abort site invokes the document-layer
+    /// abort (the native call path: registry §11) — not inside the solver library, and
     /// the multi-constraint entry has no abort site and reports failure through its status
     /// object (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
@@ -247,8 +247,7 @@ impl SketchConstraintSolver {
     /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue (entered-transition
     /// write placement: registry §11).
     /// Unlike the single-constraint path there is no abort or graph-clear site
-    /// (the reference's abort sites — phase re-set `(1,0,0)`, abort with false,
-    /// sketch-graph clear — and their count and placement: registry §11), and
+    /// (the reference's abort sites — actions, count and placement: registry §11), and
     /// every exit of this entry — success or failure — ends at the `(0,0,0)` epilogue with
     /// the outcome returned. The entry takes the constraint set it operates on
     /// (verified signature: a vector of constraint pointers plus a status object);
@@ -478,7 +477,7 @@ impl VCSInterface {
     }
 
     /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on, plus the slot call's argument shape (value and
+    /// tolerance 0.0002 and restore on. The slot call's argument shape (value and
     /// position: registry §11). The slot's own return is true without
     /// checking solve status; the wrapper returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {

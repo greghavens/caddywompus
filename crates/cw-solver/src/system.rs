@@ -647,8 +647,8 @@ impl VcssSystem {
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
     /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
     /// and the restore flag), invokes the min-movement solve slot and **returns true
-    /// without checking solve status** (native replay lifecycle and the slot call's
-    /// argument shape: value and position: registry §11). The assembly-side wrapper passes option 0,
+    /// without checking solve status** (the native destination, replay lifecycle and the
+    /// slot call's argument shape: value and position: registry §11). The assembly-side wrapper passes option 0,
     /// redundancy check on, disturbance tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
@@ -666,12 +666,11 @@ impl VcssSystem {
     /// registry §11); the internal effect of
     /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
     ///
-    /// P-F9 field mapping (reference min-movement replay entry, native function name:
-    /// private registry §11): the third
-    /// field is the replay's "additional option" slot — the option argument of the
-    /// min-movement slot call. The crate models that slot as disturbed constraint handles;
-    /// the verified assembly-side path passes the option as 0, and the slot call's argument
-    /// shape (value and position: registry §11). What
+    /// P-F9 field mapping (reference min-movement replay entry — native function name and
+    /// the field-to-call mapping: private registry §11): the third
+    /// field is the replay's "additional option" slot. The crate models that slot as disturbed
+    /// constraint handles; the verified assembly-side path passes the option as 0, and the
+    /// slot call's argument shape (value and position: registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(

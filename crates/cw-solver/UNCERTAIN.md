@@ -20,8 +20,8 @@ one-constraint `solve` passes the abort sequence:
 status re-set `(1,0,0)`, transaction
 aborted with false, sketch graph
 cleared (native call names, abort-site count and source lines: registry §11), and the epilogue ends `(0,0,0)`.
-Pose rollback lives at the sketch-document layer (the document transaction
-manager's abort);
+Pose rollback lives at the sketch-document layer (the document-layer
+abort);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** `solveWithMultiCons` is
@@ -94,9 +94,8 @@ journaling convention; the wire format / binary serialization of the typed
 records remains unverified (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
 formatter maps the status enum to strings, with a fixed
-fallback string for unrecognized values (the dispatch mechanism, the exact
-case count, native case labels, numeric ranges, the fallback case and
-the fallback string: registry §11). The
+fallback string for unrecognized values (the dispatch mechanism and case
+structure: registry §11). The
 same type is the return type of the
 constraint-handle status getter AND the argument
 type of the transcript-manager status logger (vtable index: registry §11),
@@ -137,7 +136,7 @@ review):** both replays are verified —
 the min-movement replay reads the constraint handles,
 excluded bodies, the additional-option slot, the redundancy-check flag, the
 disturbance tolerance and the restore flag (default on), and invokes
-its slot (slot dispatch, argument shape and ABI position: registry §11); the equal-cons replay reads the two
+its slot (the native destination, argument shape and ABI position: registry §11); the equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field, and its slot receives the RECORDED restore value (native replay names and slot offsets:
 registry §11). Both replays initialise restore from
@@ -156,8 +155,8 @@ constraint handles) selects.
 (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
 flag) and the begin journal record writes them in that order. The third field is the
-replay's "additional option" slot — the option argument of the min-movement
-slot call; the crate models it as disturbed constraint handles. The verified
+replay's "additional option" slot (the field-to-call mapping: registry §11); the crate
+models it as disturbed constraint handles. The verified
 assembly-side path passes the option as 0, and the slot call's argument shape (its value and position in the call:
 registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
@@ -177,12 +176,12 @@ equal-cons slot does with the recorded flag is unverified.
 
 ## U-SOL-5 — Offset phase
 
-**Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
-DISTINCT paths.
-`solveWithMultiCons` writes `(1,0,1)` directly
+**Resolved (2026-12-21), refined on review:** `(1,0,1)` is produced by
+BOTH entries:
+`solveWithMultiCons` writes the triple
 (write-site count and source lines, the full branch predicates, the gate check
 and write placement: registry §11). `solveWithOffsets` enters offset
-processing through either entry family and reaches the triple (the entry
+processing and reaches the triple (the entry
 predicates, source lines and the
 binding/write ordering: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
@@ -205,13 +204,13 @@ crate convention; further binary version-string evidence: registry §11.
 ## U-TOL-1 — Tolerance defaults
 
 **Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
-tolerance at `1e-4` (storage template, field identity and slot
+tolerance at `1e-4` (native storage, field identity and slot
 offsets: registry §11). The `linTol` / `angTol` getters return the current
 tolerance values and `setTol` updates them (shared-field identity, getter read
 order and `setTol` write
 order: registry §11) — confirmed by the
 set-tolerance replay's transcript field order (native read order: registry
-§11). The constructor's tolerance read and the internal writer path:
+§11). The native tolerance access and the internal writer path:
 registry §11 (read timing, mechanism and provenance).
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).

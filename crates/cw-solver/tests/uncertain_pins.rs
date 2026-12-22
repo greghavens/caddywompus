@@ -98,7 +98,7 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
 /// abort boundary — phase re-set (1,0,0), transaction aborted with false,
 /// sketch graph cleared (abort-site count: registry §11) — and then the
 /// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
-/// sketch-document layer (the document transaction manager's abort); the model keeps the bodies
+/// sketch-document layer (the document-layer abort); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
 /// statuses.
 #[test]
@@ -230,7 +230,7 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// formatter maps the same status enum that the
 /// constraint-handle status getter returns and that
 /// the transcript-manager status logger accepts — one shared enum, not two
-/// candidates (the dispatch mechanism, the exact case count and labels:
+/// candidates (the dispatch mechanism and case structure:
 /// registry §11) — so the
 /// crate's four states are a projection of the native enum; the full enum
 /// stays unverified against crate behaviour.
@@ -365,11 +365,11 @@ fn pin_min_movement_replay_shape() {
 }
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
-/// written on DISTINCT paths — `solveWithMultiCons` has direct writes
+/// produced by BOTH entries — `solveWithMultiCons` writes it
 /// (write-site count and source lines, the full branch
 /// predicates, the gate check and write placement: registry §11),
-/// and `solveWithOffsets` enters offset processing through either entry
-/// family (the entry predicates, source lines and the binding/write
+/// and `solveWithOffsets` enters offset processing and reaches it
+/// (the entry predicates, source lines and the binding/write
 /// ordering: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
