@@ -48,7 +48,7 @@ use crate::context::RunStopContext;
 use crate::discovery::{BundleInfo, ScanContext, ScanReport, ScanScope, scan_all};
 use crate::enums::{ENTRY_EXTENSIONS, HostType, LocationType, ScriptKind};
 use crate::error::{AddinError, AddinResult, ErrorCode};
-use crate::events::{CustomEvents, EventHub};
+use crate::events::{CustomEvents, Event, EventHub};
 use crate::hosts::{
     Console, HostEnvironment, InterpretedHost, ModuleLoader, NativeHost, ProgramSpec, ScriptHost,
 };
@@ -148,6 +148,13 @@ impl ScriptRecord {
     }
 }
 
+/// The arguments of an application event (`ApplicationEventArgs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationEventArgs {
+    /// The name of the event that fired.
+    pub event_name: String,
+}
+
 /// Makes a host for one program.
 pub type HostFactory = Rc<dyn Fn(HostEnvironment) -> Box<dyn ScriptHost>>;
 
@@ -190,6 +197,9 @@ pub struct ScriptManager {
     ui_available: bool,
     debug_port: i32,
     editor: Option<Rc<dyn Editor>>,
+    startup_complete: bool,
+    startup_completed: Event<ApplicationEventArgs>,
+    startup_completed_fired: bool,
 }
 
 impl fmt::Debug for ScriptManager {
@@ -223,6 +233,7 @@ impl ScriptManager {
             loaders,
             context: RunStopContext::new(),
             custom_events: CustomEvents::new(hub.clone()),
+            startup_completed: hub.create_event("startupCompleted"),
             hub,
             console: Console::new(),
             tasks: VecDeque::new(),
@@ -236,6 +247,8 @@ impl ScriptManager {
             ui_available: true,
             debug_port: DEFAULT_DEBUG_PORT,
             editor: None,
+            startup_complete: false,
+            startup_completed_fired: false,
         };
         manager.register_standard_factories();
         manager
@@ -517,6 +530,45 @@ impl ScriptManager {
     #[must_use]
     pub const fn is_running_startup(&self) -> bool {
         self.running_startup
+    }
+
+    /// Marks the end of the start-up routine (after the run-on-startup pass and the rest of
+    /// the set-up). Until then `isStartupComplete` reads false, so it is false inside every
+    /// start-up program's `run`.
+    pub fn finish_startup(&mut self) {
+        self.startup_complete = true;
+    }
+
+    /// `Application.isStartupComplete`; without a UI it is a code-2 error.
+    pub fn is_startup_complete(&self) -> AddinResult<bool> {
+        crate::error::api(|| {
+            if self.ui_available {
+                Ok(self.startup_complete)
+            } else {
+                Err(AddinError::internal(
+                    "the start-up state needs a user interface",
+                ))
+            }
+        })
+    }
+
+    /// `Application.startupCompleted`.
+    #[must_use]
+    pub fn startup_completed(&self) -> &Event<ApplicationEventArgs> {
+        &self.startup_completed
+    }
+
+    /// The user interface became ready: `startupCompleted` fires, the first time only; a
+    /// handler added later never receives it. Returns whether it fired now.
+    pub fn fire_ui_ready(&mut self) -> bool {
+        if self.startup_completed_fired {
+            return false;
+        }
+        self.startup_completed_fired = true;
+        self.startup_completed.fire(&ApplicationEventArgs {
+            event_name: "startupCompleted".to_owned(),
+        });
+        true
     }
 
     /// Takes the queued start-up skip notifications (one per program the crash guard
@@ -1463,6 +1515,41 @@ pub(crate) mod tests {
         next.manager.load(ScanScope::Full);
         assert!(!next.manager.record(&crashed).unwrap().run_on_startup);
         assert_eq!(next.manager.run_scripts_on_startup(), 1);
+    }
+
+    #[test]
+    fn startup_completion_flag_and_event() {
+        use crate::events::EventHandler;
+        struct Count(Rc<Cell<usize>>);
+        impl EventHandler<ApplicationEventArgs> for Count {
+            fn notify(&self, args: &ApplicationEventArgs) {
+                assert_eq!(args.event_name, "startupCompleted");
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_addins();
+        fixture.write_program(&root, "Early", STARTUP_ADDIN, Script::default());
+        fixture.manager.load(ScanScope::Full);
+        let calls = Rc::new(Cell::new(0));
+        let early: Rc<dyn EventHandler<ApplicationEventArgs>> = Rc::new(Count(Rc::clone(&calls)));
+        fixture.manager.startup_completed().add(&early);
+        assert_eq!(fixture.manager.is_startup_complete(), Ok(false));
+        fixture.manager.run_scripts_on_startup();
+        assert_eq!(fixture.manager.is_startup_complete(), Ok(false));
+        fixture.manager.finish_startup();
+        assert_eq!(fixture.manager.is_startup_complete(), Ok(true));
+        assert!(fixture.manager.fire_ui_ready());
+        assert_eq!(calls.get(), 1);
+        let late: Rc<dyn EventHandler<ApplicationEventArgs>> = Rc::new(Count(Rc::clone(&calls)));
+        fixture.manager.startup_completed().add(&late);
+        assert!(!fixture.manager.fire_ui_ready());
+        assert_eq!(calls.get(), 1);
+        fixture.manager.set_ui_available(false);
+        assert_eq!(
+            fixture.manager.is_startup_complete().unwrap_err().code(),
+            ErrorCode::InternalValidation
+        );
     }
 
     #[test]
