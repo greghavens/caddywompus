@@ -813,15 +813,31 @@ impl Layout {
     #[must_use]
     pub fn from_layout(files: &[LayoutFile], skip: &[&str]) -> Self {
         let mut layout = Self::new();
-        for f in files.iter().filter(|f| !skip.contains(&f.key.as_str())) {
+        // The base toolbars (`Commands/...`) come first; a module's toolbar with the same id
+        // adds its controls after the base ones.
+        let mut ordered: Vec<&LayoutFile> = files
+            .iter()
+            .filter(|f| !skip.contains(&f.key.as_str()))
+            .collect();
+        ordered.sort_by_key(|f| !f.key.starts_with("Commands/"));
+        for f in ordered {
             for n in f.walk() {
                 match n.element.as_str() {
                     "CommandToolbar" => layout.add_asset_toolbar(n),
-                    "Toolbar" if !layout.toolbars.iter().any(|t| t.id == n.id()) => {
-                        layout.toolbars.push(Toolbar {
-                            id: n.id().to_owned(),
-                            controls: ToolbarControls::from_layout(&n.children),
-                        });
+                    "Toolbar" => {
+                        let added = ToolbarControls::from_layout(&n.children);
+                        if let Some(t) = layout.toolbars.iter_mut().find(|t| t.id == n.id()) {
+                            for c in added.items {
+                                if t.controls.item_by_id(c.id()).is_none() {
+                                    t.controls.items.push(c);
+                                }
+                            }
+                        } else {
+                            layout.toolbars.push(Toolbar {
+                                id: n.id().to_owned(),
+                                controls: added,
+                            });
+                        }
                     }
                     "MenuBar" => {
                         layout.menus = ToolbarControls::from_layout(&n.children);
