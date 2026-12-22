@@ -298,7 +298,9 @@ impl Timeline {
         state.name_numbers[class as usize]
     }
 
-    /// Adds a node with no geometric step at the marker; the marker moves past it.
+    /// Adds a node with no geometric step at the marker; the marker moves past it (the
+    /// timeline tests use it to arrange nodes).
+    #[cfg(test)]
     pub(crate) fn insert(&self) -> TimelineObject {
         self.insert_node(None)
     }
