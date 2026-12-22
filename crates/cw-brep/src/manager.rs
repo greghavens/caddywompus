@@ -2482,6 +2482,166 @@ mod tests {
         assert!((area.abs() - 12.0).abs() <= 1e-9, "area {area}");
     }
 
+    /// The volume of a solid whose faces are all caps at right angles to Z or sides along
+    /// Z: the flux of `z·ẑ` through its caps, each cap's loops sampled densely along
+    /// their edges (the signed XY area of a loop is the cap's area times its normal's Z
+    /// sign, as the loops run counter-clockwise about the outward normal).
+    fn z_prism_volume(body: &BRepBody) -> f64 {
+        use cw_math::eval::CurveEvaluator;
+        let topo = body.topology();
+        let mut volume = 0.0;
+        for face in body.faces() {
+            let Surface::Plane(plane) = &body.face(face).expect("the face resolves").surface
+            else {
+                continue;
+            };
+            if plane.unit_normal().z.abs() < 0.5 {
+                continue;
+            }
+            let z = plane.origin().z;
+            for &l in topo.face_loops(face) {
+                let mut pts: Vec<Point3> = Vec::new();
+                for &c in topo.loop_coedges(l) {
+                    let coedge = topo.coedge(c).expect("the co-edge exists");
+                    let curve = &topo.edge(coedge.edge).expect("the edge exists").curve;
+                    let r = curve.parameter_range();
+                    let n = 4000;
+                    for k in 0..n {
+                        let f = k as f64 / n as f64;
+                        let t = if coedge.forward {
+                            r.start + f * (r.end - r.start)
+                        } else {
+                            r.end - f * (r.end - r.start)
+                        };
+                        pts.push(curve.point_at(t).expect("evaluates"));
+                    }
+                }
+                let ring: Vec<(f64, f64)> = pts.iter().map(|p| (p.x, p.y)).collect();
+                volume += z * cw_topology::planar::signed_area(&ring);
+            }
+        }
+        volume
+    }
+
+    fn z_cylinder(center: Point3, radius: f64, height: f64) -> BRepBody {
+        TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                center,
+                radius,
+                center + Vector3::new(0.0, 0.0, height),
+                radius,
+            )
+            .expect("the cylinder builds")
+    }
+
+    /// Two cylinders of radius 1 and height 2 along Z with axes 1 apart unite into one
+    /// solid of 4 faces (the two remaining side strips and the two caps), volume
+    /// 2·(2π − (2π/3 − √3/2)) ≈ 10.1096.
+    #[test]
+    fn boolean_union_of_overlapping_cylinders() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = z_cylinder(Point3::ORIGIN, 1.0, 2.0);
+        let tool = z_cylinder(Point3::new(1.0, 0.0, 0.0), 1.0, 2.0);
+        assert!(
+            mgr.boolean_operation(Some(&mut target), Some(&tool), 2)
+                .expect("the cylinders unite")
+        );
+        assert!(target.validate().is_empty(), "{:?}", target.validate());
+        assert_eq!(target.faces().len(), 4);
+        assert_eq!(target.edges().len(), 6);
+        assert_eq!(target.vertices().len(), 4);
+        let lens = 2.0 * std::f64::consts::FRAC_PI_3 - 3f64.sqrt() / 2.0;
+        let expected = 2.0 * (std::f64::consts::TAU - lens);
+        let volume = z_prism_volume(&target);
+        assert!((volume - expected).abs() <= 1e-4, "volume {volume}");
+        assert!((expected - 10.1096).abs() <= 1e-4);
+        // The extent is exact: x ∈ [−1, 2], y ∈ [−1, 1], z ∈ [0, 2].
+        let bbox = target.bounding_box();
+        assert!(bbox.min.distance_to(Point3::new(-1.0, -1.0, 0.0)) <= 1e-9);
+        assert!(bbox.max.distance_to(Point3::new(2.0, 1.0, 2.0)) <= 1e-9);
+    }
+
+    /// A box with a cylinder through it: Difference leaves the box with a round hole —
+    /// the top and bottom faces each with a circular hole loop, the four sides, and the
+    /// hole's wall as one reversed cylindrical face; volume 4·4·2 − 2π.
+    #[test]
+    fn boolean_difference_drills_a_hole_through_a_box() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = mgr
+            .create_box(&obb_box(4.0, 4.0, 2.0))
+            .expect("the box builds");
+        let tool = z_cylinder(Point3::new(0.0, 0.0, -2.0), 1.0, 4.0);
+        assert!(
+            mgr.boolean_operation(Some(&mut target), Some(&tool), 0)
+                .expect("the hole is drilled")
+        );
+        assert!(target.validate().is_empty(), "{:?}", target.validate());
+        assert_eq!(target.faces().len(), 7);
+        assert_eq!(target.shells().len(), 1);
+        let wall: Vec<FaceId> = target
+            .faces()
+            .into_iter()
+            .filter(|&f| matches!(target.face(f).expect("resolves").surface, Surface::Cylinder(_)))
+            .collect();
+        assert_eq!(wall.len(), 1);
+        assert!(target.is_param_reversed(wall[0]));
+        let volume = z_prism_volume(&target);
+        assert!(
+            (volume - (32.0 - std::f64::consts::TAU)).abs() <= 1e-4,
+            "volume {volume}"
+        );
+    }
+
+    /// A cylinder wholly inside a box: Difference leaves a closed cavity — the box's
+    /// six faces in the outer shell, the cavity's three faces in a void shell of the
+    /// same lump; volume 64 − 2π.
+    #[test]
+    fn boolean_difference_leaves_a_cylindrical_cavity() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = mgr
+            .create_box(&obb_box(4.0, 4.0, 4.0))
+            .expect("the box builds");
+        let tool = z_cylinder(Point3::new(0.0, 0.0, -1.0), 1.0, 2.0);
+        assert!(
+            mgr.boolean_operation(Some(&mut target), Some(&tool), 0)
+                .expect("the cavity is cut")
+        );
+        assert!(target.validate().is_empty(), "{:?}", target.validate());
+        assert_eq!(target.faces().len(), 9);
+        let topo = target.topology();
+        assert_eq!(topo.parts().lumps.len(), 1);
+        assert_eq!(topo.parts().shells.len(), 2);
+        assert_eq!(topo.parts().shells.iter().filter(|s| s.void).count(), 1);
+        let volume = z_prism_volume(&target);
+        assert!(
+            (volume - (64.0 - std::f64::consts::TAU)).abs() <= 1e-4,
+            "volume {volume}"
+        );
+    }
+
+    /// Intersection keeps what both hold: a unit cylinder cut by the box x ∈ [0, 2] is
+    /// the half cylinder — the half strip, the cutting plane x = 0 and two half disks;
+    /// volume π for height 2.
+    #[test]
+    fn boolean_intersection_halves_a_cylinder() {
+        let mgr = TemporaryBRepManager::get();
+        let mut target = z_cylinder(Point3::ORIGIN, 1.0, 2.0);
+        let tool = mgr
+            .create_box(&obb_box_at(Point3::new(1.0, 0.0, 1.0), 2.0, 4.0, 4.0))
+            .expect("the box builds");
+        assert!(
+            mgr.boolean_operation(Some(&mut target), Some(&tool), 1)
+                .expect("the half cylinder builds")
+        );
+        assert!(target.validate().is_empty(), "{:?}", target.validate());
+        assert_eq!(target.faces().len(), 4);
+        let volume = z_prism_volume(&target);
+        assert!(
+            (volume - std::f64::consts::PI).abs() <= 1e-4,
+            "volume {volume}"
+        );
+    }
+
     /// Two boxes touching face to face unite into one block: the two
     /// coincident x = 1 faces face opposite ways and both go, and the
     /// coplanar side faces of the two boxes merge across the new edge, so
