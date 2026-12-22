@@ -548,8 +548,7 @@ pub fn scan_double(s: &[u8]) -> Option<(f64, usize)> {
     {
         return Some((signed(v), sign_len + 2 + used));
     }
-    let (v, used) = crate::cjson::strtod_prefix(body)?;
-    Some((signed(v), sign_len + used))
+    crate::cjson::strtod_prefix(s)
 }
 
 fn scan_hex(s: &[u8]) -> Option<(f64, usize)> {
@@ -2242,6 +2241,9 @@ mod tests {
         assert!(scan_double(b"nan(abc)").unwrap().0.is_nan());
         assert_eq!(scan_double(b"nan(abc)").unwrap().1, 8);
         assert_eq!(scan_double(b"x"), None);
+        // Only one sign is accepted.
+        assert_eq!(scan_double(b"--5"), None);
+        assert_eq!(scan_double(b"+-5"), None);
     }
 
     #[test]
