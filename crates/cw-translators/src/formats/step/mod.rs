@@ -3,4 +3,5 @@
 
 pub mod p21;
 pub mod read;
+pub mod translator;
 pub mod write;
