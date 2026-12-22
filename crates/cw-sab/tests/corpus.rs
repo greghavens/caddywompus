@@ -6,7 +6,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Member, for_each_member};
-use cw_sab::header::{FUSION_PRODUCT_ID, FUSION_RESABS, FUSION_RESNOR};
+use cw_sab::header::{
+    FUSION_PRODUCT_ID, FUSION_RESABS, FUSION_RESNOR, FUSION_UNITS, Header, history_units,
+};
 use cw_sab::{Format, Item, SabFile, Section, Token, Tokenizer, Writer};
 
 /// Rewrites `file` item by item, decoding and re-encoding every token of every record.
@@ -120,27 +122,33 @@ fn check_member(m: &Member, totals: &mut Totals) {
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
     // Ground truth (kernel 229.10): the recovered history bodies (.smbh) store 100.0 and the
-    // recovered ordinary bodies (.smb) store 10.0. Checked relationships: history bodies
-    // store the writing kernel's minor version × 10.0 and ordinary bodies 10.0.
-    // `history_units`'s rule (`227.2.x`→20.0, else→30.0) gives 30.0 for this kernel and is
-    // not the stored contract.
+    // recovered ordinary bodies (.smb) store 10.0 — the writing kernel's minor version × 10.0
+    // for history bodies, as `history_units` gives, and 10.0 for ordinary ones.
     // Scoped to the recovered kernel: a valid member from another kernel may store another
     // units value without failing the lossless round trip.
     if recovered_kernel {
         let units = if m.history {
-            let version = h.kernel_version.as_str().unwrap_or("");
-            let minor = version
-                .split(' ')
-                .nth(1)
-                .and_then(|v| v.split('.').nth(1))
-                .and_then(|part| part.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            minor * 10.0
+            history_units(h.kernel_version.bytes)
         } else {
-            10.0
+            FUSION_UNITS
         };
         assert_eq!(h.units, units, "{}", m.name);
     }
+    // Every observed kernel (226.3, 227.2, 227.3, 229.10, 232.8): a new header for the
+    // member's kernel carries the stored version, flags and units, so the writer's history
+    // units and format revision track the target kernel.
+    let fresh = Header::fusion(
+        h.kernel_version.as_str().unwrap(),
+        "",
+        h.entity_count,
+        m.history,
+    );
+    assert_eq!(
+        (fresh.version, fresh.flags, fresh.units.to_bits()),
+        (h.version, h.flags, h.units.to_bits()),
+        "{}",
+        m.name
+    );
     // full_version folds the revision in, so it carries the same kernel scope.
     if recovered_kernel {
         assert_eq!(h.full_version(), h.version * 100 + 1);
