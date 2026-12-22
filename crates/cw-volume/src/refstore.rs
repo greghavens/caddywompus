@@ -213,11 +213,7 @@ mod tests {
     fn register_then_lookup_forwards_unchanged() {
         let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
-        assert!(
-            store
-                .register_callback("cb1", handler.clone())
-                .unwrap()
-        );
+        assert!(store.register_callback("cb1", handler.clone()).unwrap());
         assert_eq!(store.len(), 1);
         assert_eq!(store.ids(), vec!["cb1"]);
         // The host forwards (x, y, z) unchanged: the value comes back as the
@@ -234,18 +230,10 @@ mod tests {
         let mut store = ReferenceStore::new();
         let first = CountingHandler::new();
         let second = CountingHandler::new();
-        assert!(
-            store
-                .register_callback("cb", first.clone())
-                .unwrap()
-        );
+        assert!(store.register_callback("cb", first.clone()).unwrap());
         // Crate behaviour: re-registering replaces the handler; the call returns true and
         // the store still holds one entry.
-        assert!(
-            store
-                .register_callback("cb", second.clone())
-                .unwrap()
-        );
+        assert!(store.register_callback("cb", second.clone()).unwrap());
         assert_eq!(store.len(), 1);
         assert_eq!(store.ids(), vec!["cb"]);
         let found = store.get("cb").unwrap();
@@ -259,9 +247,7 @@ mod tests {
     fn unregister_unknown_id_is_false_not_an_error() {
         let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
-        store
-            .register_callback("cb", handler)
-            .unwrap();
+        store.register_callback("cb", handler).unwrap();
         // True when an entry existed and was removed.
         assert!(store.unregister_callback("cb"));
         assert!(store.is_empty());
@@ -317,9 +303,7 @@ mod tests {
         // run in parallel (the trait is Send + Sync).
         let handler = CountingHandler::new();
         let mut store = ReferenceStore::new();
-        store
-            .register_callback("cb", handler.clone())
-            .unwrap();
+        store.register_callback("cb", handler.clone()).unwrap();
         let shared = store.get("cb").unwrap().clone();
         let mut handles = Vec::new();
         for _ in 0..4 {
@@ -348,9 +332,7 @@ mod tests {
     fn uncertain_callback_frame() {
         let mut store = ReferenceStore::new();
         let handler = CountingHandler::new();
-        store
-            .register_callback("cb", handler.clone())
-            .unwrap();
+        store.register_callback("cb", handler.clone()).unwrap();
         // Settled part: value forwarding and the degenerate-box read-back.
         let found = store.get("cb").unwrap();
         assert_eq!(found.signed_distance_at(1.0, 1.0, 1.0), 3.0);
