@@ -41,11 +41,11 @@ pub fn decode_base64(text: &str) -> (Vec<u8>, bool) {
         }
     }
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return (Vec::new(), false);
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for g in bytes.chunks_exact(4) {
+    for g in bytes.as_chunks::<4>().0 {
         let (Some(c0), Some(c1)) = (sextet(g[0]), sextet(g[1])) else {
             return (Vec::new(), false);
         };
