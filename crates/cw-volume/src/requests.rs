@@ -29,8 +29,9 @@ pub enum GraphRequest {
         /// The node's stable id.
         node: crate::graph::NodeId,
     },
-    /// `VolFieldGraphConnectRequest`: connect two pins, replacing the input pin's existing
-    /// connector first. The request runs the AVK `add_connector` checks (section 10.6); if
+    /// `VolFieldGraphConnectRequest`: connect two pins; the connection replacement removes
+    /// the input pin's existing connector and the new connector takes its place (the request
+    /// sequence recorded in the registry). The request runs the AVK `add_connector` checks (section 10.6); if
     /// AVK refuses the new connector the request fails and the removed connector comes
     /// back (inferred: the undoable transaction rolls back).
     Connect {
