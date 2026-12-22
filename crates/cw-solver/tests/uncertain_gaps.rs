@@ -9,13 +9,13 @@
 //! `Constraint2D` variant without updating it fails to compile, which forces
 //! the mapping and `UNCERTAIN.md` to be re-checked.
 
-use cw_solver::constraints::{Constraint2D, GeomPair, Local, pose_fn};
+use cw_solver::constraints::{BodyPair, Constraint2D, Local, pose_fn};
 use cw_solver::rigid::RigidBody;
 
-fn geom() -> GeomPair {
-    GeomPair {
-        geom1: Some(0),
-        geom2: Some(1),
+fn geom() -> BodyPair {
+    BodyPair {
+        body_a: Some(0),
+        body_b: Some(1),
     }
 }
 
@@ -24,16 +24,16 @@ fn geom() -> GeomPair {
 /// `UNCERTAIN.md` to be re-checked.
 fn modelled_variant_name(c: &Constraint2D) -> &'static str {
     match c {
-        Constraint2D::DistPtPt { .. } => "DistPtPt",
-        Constraint2D::DistPtLn { .. } => "DistPtLn",
-        Constraint2D::AngleVecVec { .. } => "AngleVecVec",
+        Constraint2D::PointPointDistance { .. } => "PointPointDistance",
+        Constraint2D::PointLineDistance { .. } => "PointLineDistance",
+        Constraint2D::DirectionAngle { .. } => "DirectionAngle",
         Constraint2D::EqualRadii { .. } => "EqualRadii",
-        Constraint2D::MatePtPt { .. } => "MatePtPt",
+        Constraint2D::CoincidentPoints { .. } => "CoincidentPoints",
         Constraint2D::Perpendicular { .. } => "Perpendicular",
         Constraint2D::Parallel { .. } => "Parallel",
-        Constraint2D::TangencyCirCir { .. } => "TangencyCirCir",
+        Constraint2D::TangentCircles { .. } => "TangentCircles",
         Constraint2D::PointOnLine { .. } => "PointOnLine",
-        Constraint2D::SymmetryPtPtLn { .. } => "SymmetryPtPtLn",
+        Constraint2D::MirroredPoints { .. } => "MirroredPoints",
     }
 }
 
@@ -42,8 +42,8 @@ fn modelled_variant_name(c: &Constraint2D) -> &'static str {
 fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     vec![
         (
-            "DistPtPt",
-            Constraint2D::DistPtPt {
+            "PointPointDistance",
+            Constraint2D::PointPointDistance {
                 geom: geom(),
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
@@ -53,8 +53,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
-            "DistPtLn",
-            Constraint2D::DistPtLn {
+            "PointLineDistance",
+            Constraint2D::PointLineDistance {
                 geom: geom(),
                 point: Local::pt(0.0, 0.0),
                 point_body: 0,
@@ -66,8 +66,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
-            "AngleVecVec",
-            Constraint2D::AngleVecVec {
+            "DirectionAngle",
+            Constraint2D::DirectionAngle {
                 geom: geom(),
                 dir1: Local::dir(1.0, 0.0),
                 dir2: Local::dir(1.0, 0.0),
@@ -76,8 +76,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
         ),
         ("EqualRadii", Constraint2D::EqualRadii { geom: geom() }),
         (
-            "MatePtPt",
-            Constraint2D::MatePtPt {
+            "CoincidentPoints",
+            Constraint2D::CoincidentPoints {
                 geom: geom(),
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(0.0, 0.0),
@@ -100,8 +100,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
-            "TangencyCirCir",
-            Constraint2D::TangencyCirCir {
+            "TangentCircles",
+            Constraint2D::TangentCircles {
                 geom: geom(),
                 internal: false,
             },
@@ -116,8 +116,8 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
             },
         ),
         (
-            "SymmetryPtPtLn",
-            Constraint2D::SymmetryPtPtLn {
+            "MirroredPoints",
+            Constraint2D::MirroredPoints {
                 geom: geom(),
                 local1: Local::pt(0.0, 0.0),
                 local2: Local::pt(1.0, 0.0),
@@ -136,16 +136,16 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
 /// Comparing family descriptions with Rust labels through this explicit
 /// mapping keeps a landed family visible even when its label differs from its
 /// description. The signed and unsigned point-point distances are both
-/// implemented by the `DistPtPt` variant (its `signed` flag selects the signed
+/// implemented by the `PointPointDistance` variant (its `signed` flag selects the signed
 /// projection form), so two families map to one label.
 const IMPLEMENTED_FAMILIES: &[(&str, &str)] = &[
-    ("angle between two directions", "AngleVecVec"),
-    ("point-line distance", "DistPtLn"),
-    ("point-point distance", "DistPtPt"),
+    ("angle between two directions", "DirectionAngle"),
+    ("point-line distance", "PointLineDistance"),
+    ("point-point distance", "PointPointDistance"),
     ("circle-circle equal radius", "EqualRadii"),
-    ("signed point-point distance", "DistPtPt"),
-    ("point pair symmetric about a line", "SymmetryPtPtLn"),
-    ("circle-circle tangency", "TangencyCirCir"),
+    ("signed point-point distance", "PointPointDistance"),
+    ("point pair symmetric about a line", "MirroredPoints"),
+    ("circle-circle tangency", "TangentCircles"),
 ];
 
 /// The recorded gap families (no implementation), in geometry terms — one
@@ -172,7 +172,12 @@ const GAP_FAMILIES: &[&str] = &[
 /// Modelled variants that are not reference creator families. They come from
 /// the sketch-palette side and are kept, but they are not creators of their
 /// own (UNCERTAIN U-CRT-1).
-const PALETTE_SIDE_VARIANTS: &[&str] = &["MatePtPt", "Perpendicular", "Parallel", "PointOnLine"];
+const PALETTE_SIDE_VARIANTS: &[&str] = &[
+    "CoincidentPoints",
+    "Perpendicular",
+    "Parallel",
+    "PointOnLine",
+];
 
 /// U-CRT-1: every recorded gap family is still absent from the modelled
 /// creator inventory. The check runs through the explicit family-to-
