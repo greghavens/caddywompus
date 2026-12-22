@@ -369,10 +369,18 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
     if let Some(e) = problem {
         return Err(TranslatorError::failed(format!("topology: {e}")));
     }
+    Ok(finish_body(t, &points))
+}
+
+/// A kernel body from a topology holding one body, with its bounding box: the box of
+/// `points` (vertices, edge samples and the extent of edgeless closed faces), grown to
+/// hold a coarse facet of the curved faces that bulge past their edges.
+#[must_use]
+pub fn finish_body(t: Topology, points: &[Point3]) -> BRepBody {
     let mut out = BRepBody::new_empty();
     *out.topology_mut() = t;
     let mut bb = BoundingBox3::EMPTY;
-    for p in &points {
+    for p in points {
         bb.expand(*p);
     }
     out.set_bounding_box(bb);
@@ -399,7 +407,7 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
         bb.expand(mb.max + g);
         out.set_bounding_box(bb);
     }
-    Ok(out)
+    out
 }
 
 /// The corners of the box around a closed surface with no edges (a whole sphere or
