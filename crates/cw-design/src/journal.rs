@@ -389,6 +389,8 @@ pub enum Op {
     SetParameterFavorite(u64, bool),
     /// Delete a parameter.
     DeleteParameter(u64),
+    /// A construction operation.
+    Construction(crate::construction::record::ConstructionOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
