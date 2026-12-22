@@ -158,13 +158,11 @@ the volumetric feature map (section 12) where an item exists there.
 10. **U-63 — odd `beams` length.** An odd `beams` length is not rejected by an explicit check;
     the crate accepts it (pairs are read left to right, the trailing index unpaired). Isolated in
     `properties::BeamNetwork` validation; test `uncertain_odd_beams`.
-    **Checked (2026-12-21):** `BeamNetworkData`'s stored record (the record layout and accessors
-    recorded in the registry);
-    the storage checks are recorded in the registry. No explicit odd-length rejection appears in the recorded
-    constructors or accessors, and the stored segments
-    are consistent with left-to-right pair
-    reading where a trailing odd index is left unpaired. The pair iteration's consumer and location are recorded in the registry, so the exact trailing-index behaviour is not
-    directly shown; the pin stands.
+    **Checked (2026-12-21):** `BeamNetworkData`'s stored record and its storage checks are
+    known. The original has no explicit odd-length rejection, and the stored segments are
+    consistent with left-to-right pair reading where a trailing odd index is left unpaired.
+    Where the pairs are consumed is not determined, so the exact trailing-index behaviour is
+    not directly shown; the pin stands.
 11. **U-86 — zero-length `primaryAxis` code.** Whether `setPlaneSampling` with a zero-length
     `primaryAxis` reports the core code 100 from `isPerpendicularTo` or its own code 3 is open;
     the crate propagates the core error (code 100). Isolated in `sampler::set_plane_sampling`;
