@@ -672,16 +672,26 @@ impl DocumentBackend {
         }
     }
 
-    /// The layers, grid, classes and findings of the document the tool reads first:
-    /// the board of a board document, otherwise the schematic.
-    fn drawing(&self) -> (&Layers, &Grid, &Classes, &[EcadFinding]) {
+    /// The layers, classes and findings of the document the tool reads first: the
+    /// board of a board document, otherwise the schematic.
+    fn drawing(&self) -> (&Layers, &Classes, &[EcadFinding]) {
         match &self.document {
-            ElectronicsDocument::Board(b) => (b.layers(), b.grid(), b.classes(), b.errors()),
-            ElectronicsDocument::Schematic(s) => (s.layers(), s.grid(), s.classes(), s.errors()),
+            ElectronicsDocument::Board(b) => (b.layers(), b.classes(), b.errors()),
+            ElectronicsDocument::Schematic(s) => (s.layers(), s.classes(), s.errors()),
             ElectronicsDocument::Design(d) => {
                 let s = d.schematic();
-                (s.layers(), s.grid(), s.classes(), s.errors())
+                (s.layers(), s.classes(), s.errors())
             }
+        }
+    }
+
+    /// The document's grid: a schematic or a board carries one; a linked design is a
+    /// schematic and a board in step and has no grid of its own.
+    fn document_grid(&self) -> Option<&Grid> {
+        match &self.document {
+            ElectronicsDocument::Schematic(s) => Some(s.grid()),
+            ElectronicsDocument::Board(b) => Some(b.grid()),
+            ElectronicsDocument::Design(_) => None,
         }
     }
 }
@@ -713,29 +723,35 @@ fn headline(description: &str) -> String {
 
 impl ElectronicsBackend for DocumentBackend {
     fn grid_unit_dist(&self) -> Option<i32> {
-        Some(self.drawing().1.unitdist().value())
+        self.document_grid().map(|grid| grid.unitdist().value())
     }
 
     #[allow(clippy::too_many_lines)]
     fn rows(&self, class: &EntityClass) -> Result<Vec<Row>, BackendFailure> {
-        let (layers, grid, classes, findings) = self.drawing();
+        let (layers, classes, findings) = self.drawing();
         let sch = self.schematic();
         let board = self.board();
         let rows: Vec<Row> = match class.name {
-            "Grid" => vec![row([
-                ("grid_on", Cell::Bool(grid.on())),
-                (
-                    "grid_distance",
-                    Cell::Num(
-                        grid.distance()
-                            * GridUnit::from_code(Some(grid.unitdist().value())).to_internal(),
-                    ),
-                ),
-                ("grid_unit", int(grid.unit().value())),
-                ("grid_unit_dist", int(grid.unitdist().value())),
-                ("grid_dots", Cell::Bool(grid.dots())),
-                ("grid_multiple", int(grid.multiple())),
-            ])],
+            "Grid" => self
+                .document_grid()
+                .map(|grid| {
+                    vec![row([
+                        ("grid_on", Cell::Bool(grid.on())),
+                        (
+                            "grid_distance",
+                            Cell::Num(
+                                grid.distance()
+                                    * GridUnit::from_code(Some(grid.unitdist().value()))
+                                        .to_internal(),
+                            ),
+                        ),
+                        ("grid_unit", int(grid.unit().value())),
+                        ("grid_unit_dist", int(grid.unitdist().value())),
+                        ("grid_dots", Cell::Bool(grid.dots())),
+                        ("grid_multiple", int(grid.multiple())),
+                    ])]
+                })
+                .unwrap_or_default(),
             "Layer" => {
                 let used = layer_use(sch, board);
                 layers
