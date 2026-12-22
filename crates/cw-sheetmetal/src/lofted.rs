@@ -32,7 +32,7 @@ use crate::enums::{
 };
 use crate::error::{SheetMetalError, failure};
 use crate::overrides::BendRadiusOverride;
-use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// §7.2: the null-array literal of the profiles setter.
@@ -676,13 +676,12 @@ impl LoftedFlangeFeature {
 /// factory and `add`.
 ///
 /// The collection lists features in creation order; `itemByName` is an exact match
-/// (§6.1 pattern). The naming counter follows the flange convention (first plain, nth is
-/// `LoftedFlange{n}`); the exact counter semantics are UNCERTAIN SM-21. The features go
+/// (§6.1 pattern). Lofted flanges take their number from the design's flange counter,
+/// shared with flanges and hems (`LoftedFlange{n}`). The features go
 /// into the collection's timeline.
 #[derive(Debug, Default)]
 pub struct LoftedFlangeFeatures {
     records: Vec<Rc<RefCell<LoftedFlangeRecord>>>,
-    count: u32,
     timeline: Timeline,
 }
 
@@ -783,12 +782,10 @@ impl LoftedFlangeFeatures {
         {
             return Err(SheetMetalError::BadApi(FACET_GATE_MSG));
         }
-        self.count += 1;
-        let name = if self.count <= 1 {
-            "LoftedFlange".to_owned()
-        } else {
-            format!("LoftedFlange{}", self.count)
-        };
+        let name = format!(
+            "LoftedFlange{}",
+            self.timeline.take_name_number(NameClass::Flange)
+        );
         let record = Rc::new(RefCell::new(LoftedFlangeRecord {
             id: LoftedFlangeId::new(self.records.len() as u32),
             name,
@@ -897,7 +894,7 @@ mod tests {
         );
         assert_eq!(input.facet_value(), Some(&ValueInput::Real(0.1)));
         let feature = features.add(input).unwrap();
-        assert_eq!(feature.name(), "LoftedFlange");
+        assert_eq!(feature.name(), "LoftedFlange1");
     }
 
     #[test]
@@ -1078,10 +1075,10 @@ mod tests {
 
     #[test]
     fn collection_naming_and_lookup() {
-        // §6.1-pattern naming: first plain, nth is LoftedFlange{n}; itemByName exact.
+        // §6.1-pattern naming: LoftedFlange{n} from the shared counter; itemByName exact.
         let mut features = LoftedFlangeFeatures::new();
         let first = features.add(ready_input()).unwrap();
-        assert_eq!(first.name(), "LoftedFlange");
+        assert_eq!(first.name(), "LoftedFlange1");
         let second = features.add(ready_input()).unwrap();
         assert_eq!(second.name(), "LoftedFlange2");
         assert_eq!(features.count(), 2);
