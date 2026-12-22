@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, ev, ev_any, kind};
-use cw_expr::{ErrorKind, NodeKind, parse, parse_equation};
+use cw_expr::{ErrorKind, Lookup, NodeKind, ParseOptions, parse, parse_value_input};
 
 #[test]
 fn number_formats() {
@@ -15,8 +15,9 @@ fn number_formats() {
     assert_eq!(ev_any("1E3"), 1000.0);
     assert_eq!(ev_any("2.5e-3"), 0.0025);
     assert_eq!(ev_any("2.5E+2"), 250.0);
-    // An exponent needs digits; `E` followed by a unit is the exa prefix.
-    assert_eq!(ev_any("1Em"), 1e20);
+    // An exponent needs digits: `1Em` fails; with a blank, `E` is the exa prefix.
+    assert_eq!(kind("1Em", ""), ErrorKind::FailedToParse);
+    assert_eq!(ev_any("1 Em"), 1e20);
 }
 
 #[test]
@@ -25,7 +26,7 @@ fn numeric_details_are_kept() {
     match a.node(a.root()).kind {
         NodeKind::Number { details, .. } => {
             assert_eq!(details.precision, 3);
-            assert!(!details.scientific);
+            assert!(!details.is_scientific());
         }
         _ => panic!("not a number"),
     }
@@ -33,7 +34,7 @@ fn numeric_details_are_kept() {
     match a.node(a.root()).kind {
         NodeKind::Number { details, .. } => {
             assert_eq!(details.precision, 1);
-            assert!(details.scientific);
+            assert!(details.is_scientific());
         }
         _ => panic!("not a number"),
     }
@@ -169,15 +170,19 @@ fn keywords_are_case_sensitive() {
 }
 
 #[test]
-fn equations() {
-    let (name, ast) = parse_equation("d1 = 10 mm + 2").unwrap();
-    assert_eq!(name, 0..2);
+fn value_inputs_naming_a_new_parameter() {
+    let opts = ParseOptions::default();
+    let new = |n: &str| n == "d1";
+    let mut lookup = |_: &str| Ok(Lookup::Unchecked);
+    let (name, ast) = parse_value_input("d1 = 10 mm + 2", &opts, &new, &mut lookup).unwrap();
+    assert_eq!(name.as_deref(), Some("d1"));
     assert_eq!(ast.source().trim(), "10 mm + 2");
-    assert_eq!(
-        parse_equation("10 = 2").unwrap_err().kind,
-        ErrorKind::FailedToParse
-    );
-    assert_eq!(cw_expr::construct_equation("d1", "10 mm"), "d1 = 10 mm");
+    let e = parse_value_input("d2 = 2", &opts, &new, &mut lookup).unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 0));
+    let e = parse_value_input("= 5", &opts, &new, &mut lookup).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::ExpressionIsEmpty);
+    let (name, _) = parse_value_input("10 mm", &opts, &new, &mut lookup).unwrap();
+    assert_eq!(name, None);
 }
 
 #[test]

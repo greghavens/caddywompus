@@ -7,7 +7,7 @@ mod common;
 use common::{close, compile_any, ev, kind, mm};
 use cw_expr::{
     Constant, ErrorKind, NoVariables, ParameterEdit, ParameterError, ParameterTable, parse,
-    parse_equation, set_random_seed, standardize_error_code, standardize_expression,
+    set_random_seed, standardize_error_code, standardize_expression,
 };
 use cw_units::DisplaySettings;
 
@@ -164,30 +164,28 @@ fn percent_before_a_logical_operator() {
 
 #[test]
 fn inch_symbol_inside_curly_braces() {
-    let s = cw_expr::evaluate_curly_braces(
-        "Width {5\"}",
-        &mm(),
-        &NoVariables,
-        &DisplaySettings::default(),
-    )
-    .unwrap();
-    assert_eq!(s, "Width 5.000 in");
-    // A double quote that does not follow a number still starts quoted text.
-    let s = cw_expr::evaluate_curly_braces(
-        "{\"a}b\"}",
-        &mm(),
-        &NoVariables,
-        &DisplaySettings::default(),
-    )
-    .unwrap();
+    let s = cw_expr::evaluate_curly_braces("Width {5\"}", &mm(), &NoVariables).unwrap();
+    assert_eq!(s, "Width 5 in");
+    // Quoted text inside braces is single-quoted; a `}` inside it does not close the brace.
+    let s = cw_expr::evaluate_curly_braces("{'a}b'}", &mm(), &NoVariables).unwrap();
     assert_eq!(s, "a}b");
 }
 
 #[test]
-fn equation_error_positions_are_in_the_whole_text() {
-    // Both errors are at character 6 of the equation.
-    assert_eq!(parse_equation("é = 1 2").unwrap_err().position, 6);
-    assert_eq!(parse_equation("é = 1 @").unwrap_err().position, 6);
+fn value_input_error_positions_are_in_the_whole_text() {
+    // Both errors are at character 6 of the text.
+    let at = |s: &str| {
+        cw_expr::parse_value_input(
+            s,
+            &cw_expr::ParseOptions::default(),
+            &|n| n == "é",
+            &mut |_| Ok(cw_expr::Lookup::Unchecked),
+        )
+        .unwrap_err()
+        .position
+    };
+    assert_eq!(at("é = 1 2"), 6);
+    assert_eq!(at("é = 1 @"), 6);
 }
 
 #[test]
@@ -418,6 +416,7 @@ fn full_recompute_recompiles_a_unit_that_moved_with_a_value() {
         t.get(ratio)
             .unwrap()
             .compiled()
+            .unwrap()
             .evaluate(t.values())
             .unwrap(),
         27.0,

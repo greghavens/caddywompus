@@ -388,21 +388,26 @@ fn creation_reads_bare_numbers_in_the_unit_and_edits_in_the_document_unit() {
 #[test]
 fn api_codes_of_parameter_failures() {
     let mut t = table();
-    // Creation fails with a bad API call (3) for an expression that does not evaluate.
-    let e = t.add("bad", "1 / 0", "", "").unwrap_err();
-    assert_eq!(e.add_api_code(), 3);
+    // Creation with a unit fails with an expression error (6) for an expression that does
+    // not evaluate; an empty expression is a bad API call (3).
+    let e = t.add("bad", "1 / 0", "mm", "").unwrap_err();
+    assert_eq!(e.add_api_code("mm"), 6);
     assert_eq!(t.id_by_name("bad"), None);
-    // A direct self reference is a cyclic reference (200) like an indirect one.
+    let e = t.add("bad", "", "mm", "").unwrap_err();
+    assert_eq!(e.add_api_code("mm"), 3);
+    // A unitless parameter is created in error instead.
+    let bad = t.add("bad", "1 / 0", "", "").unwrap();
+    assert_eq!(t.get(bad).unwrap().error().unwrap().kind, ErrorKind::DivisionByZero);
+    // The setter reports every refusal as a bad API call (3), self references included.
     let w = t.add("w", "1", "mm", "").unwrap();
     let e = t.set_expression(w, "w + 1").unwrap_err();
     assert_eq!(
         expr_err(Err::<(), _>(e.clone())),
         ErrorKind::SameVariableUsed
     );
-    assert_eq!(e.api_code(), CYCLIC_PARAMETER_REFERENCE_ERROR);
-    // Other expression errors are expression errors (6).
+    assert_eq!(e.api_code(), 3);
     let e = t.set_expression(w, "1 kg").unwrap_err();
-    assert_eq!(e.api_code(), 6);
+    assert_eq!(e.api_code(), 3);
 }
 
 #[test]

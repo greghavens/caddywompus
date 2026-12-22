@@ -4,7 +4,7 @@ mod common;
 
 use common::mm;
 use cw_expr::{
-    CompileOptions, Expected, Expression, NoVariables, ParameterTable, curly_braces_to_expression,
+    CompileOptions, Expected, Expression, NoVariables, ParameterTable, compile_curly_braces,
     expression_to_curly_braces, expression_to_literal_text, literal_text_to_expression, parse,
 };
 use proptest::prelude::*;
@@ -134,19 +134,15 @@ proptest! {
         prop_assert_eq!(expression_to_literal_text(&e), Some(s));
     }
 
-    /// Literal curly-brace text survives conversion to an expression and back.
+    /// Curly-brace text survives compilation and conversion back: literal parts are
+    /// verbatim (a `}` or a backslash is a plain character).
     #[test]
-    fn curly_braces_round_trip(lit in "[a-zA-Z {}\\\\:]{1,20}", name in "v[a-z]{0,3}") {
-        let mut escaped = String::new();
-        for c in lit.chars() {
-            if matches!(c, '{' | '}' | '\\') {
-                escaped.push('\\');
-            }
-            escaped.push(c);
-        }
-        let template = format!("{escaped}{{{name}}}{escaped}");
-        let expr = curly_braces_to_expression(&template).unwrap();
-        prop_assert_eq!(expression_to_curly_braces(&expr).unwrap(), template);
+    fn curly_braces_round_trip(lit in "[a-zA-Z }\\\\:]{1,20}", name in "q_[a-z]{0,3}") {
+        let template = format!("{lit}{{{name}}}{lit}");
+        let mut t = ParameterTable::new(mm());
+        t.add(&name, "1", "", "").unwrap();
+        let e = compile_curly_braces(&template, &mm(), &t).unwrap();
+        prop_assert_eq!(expression_to_curly_braces(&e), template);
     }
 
     /// A random dependency graph: incremental values equal a full recompute, and every
