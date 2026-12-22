@@ -9,7 +9,7 @@
 //!   version needed 1.0 for folders and 2.0 for files, no extra fields, no data descriptors,
 //!   folders Stored, tiny files Stored and the rest deflated by stock zlib at level 6; zstd
 //!   members (method 93) are available through [`ZipWriter::add_file_with_method`] at
-//!   [`ZstdOptions`], whose default reproduces Fusion's zstd frames byte for byte.
+//!   [`ZstdOptions`], whose default recompresses the sample zstd members byte for byte.
 //!   [`ArchiveBuilder`] adds Fusion's member order (folders first, then top-level files, then
 //!   sub-asset manifests, then the remaining files grouped by sub-asset).
 //!
