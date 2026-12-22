@@ -1,12 +1,15 @@
-//! The simulation stream processing chain: mode checks, controller state, cutter radius
-//! compensation, turning-thread spindle handling, tool insertion, the kinematic solver, motion
-//! recording and issue collection, in the specified stage order.
+//! The simulation stream processing stages. The post side runs mode checks, cutter radius
+//! compensation, the kinematic solver and turning threading, in that order, in front of the
+//! stream writer ([`ProcessingChain`]). The read side feeds a finished stream twice: once through
+//! tool insertion to the data store, and once through issue checking into the machine-motion
+//! recorder ([`ReadSide`]).
 //!
-//! Events that never reach the text stream (TCP and tilted-work-plane changes, compensation,
-//! retract to limit, tool changes) travel as [`Event`] variants next to the stream records.
-//! Issue codes: 14 for a tilted work plane started while TCP is active, 16 and 17 for a TCP or
-//! tilted-work-plane change while radius compensation is active, 8 for a failed solve and 23
-//! for a retract to limit without linear limits. Overtravel is not an issue: the solver stage
+//! Events that never reach the text stream as such (TCP and tilted-work-plane changes, retract
+//! to limit, post movements, and the context and tool data) travel as [`Event`] variants next
+//! to the stream records. Issue codes: 5 when the post's axis ordering does not fit the machine,
+//! 7 when the solver does not fit the ordering, 14 for a tilted work plane started while TCP is
+//! active, 16 and 17 for a TCP or tilted-work-plane change while radius compensation is active,
+//! 8 for a failed solve and 23 for a retract to limit without linear limits. Overtravel is not an issue: the solver stage
 //! collects it separately.
 
 use super::{
@@ -44,12 +47,12 @@ pub enum Event {
     TcpMode(bool),
     /// Tilted work plane change.
     TiltedWorkPlane(TiltedWorkPlane),
-    /// The tool of the coming section (from the tool-insertion stage).
+    /// The NC context (`NCContext`).
+    NcContext(super::radius::SimContext),
+    /// The tool (`NCTool`), from the post or the read-side tool insertion.
     NcTool(super::radius::SimTool),
     /// Retract along the tool axis to the machine limit.
     RetractAlongToolAxisToLimit,
-    /// Tool change: number and whether it is a turning tool.
-    ToolChange(i32, bool),
     /// A post movement to a target in work or machine coordinates.
     Movement(Movement),
 }
@@ -187,61 +190,203 @@ pub(crate) fn target_of(r: &Record) -> Option<[f64; 3]> {
     }
 }
 
-/// While speed-feed synchronisation is active with a turning tool, the turning spindle axis
-/// value is set back to zero so threads are simulated without accumulating spindle angle.
-#[derive(Debug)]
+/// Turning threading: while feed is synchronised with the spindle (command 12) and a turning
+/// tool is active, the table spindle axis follows the Z travel at the tool's thread pitch.
+///
+/// A turning tool is active when a context and a tool are known and either the context is
+/// turning (type 1), or it is milling (type 0) and the tool is a spinning type whose live flag
+/// is off (a non-driven mill or drill on a lathe).
+///
+/// - Commands 4/5 set the spindle direction (5 counts positive) and, like 6, switch the spindle
+///   on when a turning tool is active; 7 switches it off and ends synchronisation (turning tool
+///   active only); 12 starts synchronisation; both 7 and 12 reset the accumulated angle and drop
+///   held values. 13 ends synchronisation and, with the spindle on, first returns the spindle
+///   axis to 0 at the last point (axis values, then a disjoint rapid of movement 17).
+/// - While synchronised, axis values are held instead of forwarded, with the spindle slot set to
+///   the accumulated angle: each Z change adds ±360·|dz|/pitch degrees (pitch in mm).
+/// - While synchronised, a linear move sends the held values first and goes out with the
+///   shortest rotary traverse; with no values held it is dropped.
+#[derive(Debug, Default)]
 pub struct TurningThreading {
-    spindle_axis: String,
-    ordering: Vec<String>,
+    spindle_part: Option<String>,
+    z_slot: Option<usize>,
+    spindle_slot: Option<usize>,
+    positive: bool,
+    spindle_on: bool,
     synchronized: bool,
-    turning_tool: bool,
-    /// Last axis values seen.
-    pub last_axis_values: Vec<f64>,
+    last_z: f64,
+    last_point: Option<[f64; 3]>,
+    /// Last axis values forwarded.
+    pub last_axis_values: Option<Vec<f64>>,
+    context: Option<super::radius::SimContext>,
+    tool: Option<super::radius::SimTool>,
+    angle: f64,
+    pending: Option<Vec<f64>>,
 }
 
 impl TurningThreading {
-    /// A stage for the named turning spindle axis.
+    /// A stage whose spindle axis is the machine part `spindle_part` (the table's spindle axis).
     #[must_use]
-    pub fn new(spindle_axis: &str) -> Self {
+    pub fn new(spindle_part: Option<String>) -> Self {
         TurningThreading {
-            spindle_axis: spindle_axis.to_string(),
-            ordering: Vec::new(),
-            synchronized: false,
-            turning_tool: false,
-            last_axis_values: Vec::new(),
+            spindle_part,
+            ..TurningThreading::default()
         }
+    }
+
+    fn turning_active(&self) -> bool {
+        match (self.context, self.tool) {
+            (Some(c), Some(t)) => {
+                c.kind == 1 || (c.kind == 0 && t.tool_type.is_spinning() && !t.live)
+            }
+            _ => false,
+        }
+    }
+
+    fn teleport_spindle(&mut self, out: &mut Vec<Event>) {
+        let (Some(values), Some(point), Some(slot)) = (
+            self.last_axis_values.clone(),
+            self.last_point,
+            self.spindle_slot,
+        ) else {
+            return;
+        };
+        let mut values = values;
+        if let Some(v) = values.get_mut(slot) {
+            *v = 0.0;
+        }
+        out.push(Event::Record(Record::AxisValues(values.clone())));
+        let mut flags = super::MotionSettings::default();
+        flags.set_movement(17);
+        flags.set_disjoint(true);
+        out.push(Event::Record(Record::Rapid {
+            target: point,
+            flags: flags.0,
+        }));
+        self.last_axis_values = Some(values);
     }
 }
 
 impl Stage for TurningThreading {
     fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
         match ev {
+            Event::NcContext(c) => {
+                self.context = Some(c);
+                out.push(ev);
+            }
+            Event::NcTool(t) => {
+                self.tool = Some(t);
+                out.push(ev);
+            }
             Event::Record(Record::AxisOrdering(ref list)) => {
-                self.ordering = list.iter().map(|(n, _)| n.clone()).collect();
+                self.z_slot = list.iter().position(|(n, _)| n == "Z");
+                self.spindle_slot = self
+                    .spindle_part
+                    .as_ref()
+                    .and_then(|id| list.iter().position(|(_, p)| p == id));
                 out.push(ev);
             }
-            Event::Record(Record::Command(12)) => {
-                self.synchronized = true;
-                out.push(ev);
-            }
-            Event::Record(Record::Command(13)) => {
-                self.synchronized = false;
-                out.push(ev);
-            }
-            Event::ToolChange(_, turning) => {
-                self.turning_tool = turning;
-                out.push(ev);
-            }
-            Event::Record(Record::AxisValues(mut v)) => {
-                if self.synchronized
-                    && self.turning_tool
-                    && let Some(i) = self.ordering.iter().position(|n| *n == self.spindle_axis)
-                    && let Some(x) = v.get_mut(i)
-                {
-                    *x = 0.0;
+            Event::Record(Record::Command(c)) => {
+                match c {
+                    4..=6 => {
+                        if c != 6 {
+                            self.positive = c == 5;
+                        }
+                        if self.turning_active() {
+                            self.spindle_on = true;
+                        }
+                    }
+                    7 => {
+                        if self.turning_active() {
+                            self.spindle_on = false;
+                            self.synchronized = false;
+                            self.angle = 0.0;
+                            self.pending = None;
+                        }
+                    }
+                    12 => {
+                        self.synchronized = true;
+                        self.angle = 0.0;
+                        self.pending = None;
+                    }
+                    13 => {
+                        self.synchronized = false;
+                        if self.spindle_on {
+                            self.teleport_spindle(out);
+                        }
+                    }
+                    _ => {}
                 }
-                self.last_axis_values = v.clone();
-                out.push(Event::Record(Record::AxisValues(v)));
+                out.push(ev);
+            }
+            Event::Record(Record::AxisValues(v)) => {
+                let active = self.turning_active();
+                if let (Some(z), Some(slot), true, true, Some(t)) = (
+                    self.z_slot,
+                    self.spindle_slot,
+                    active,
+                    self.synchronized,
+                    self.tool,
+                ) {
+                    let pitch = t.thread_pitch * super::radius::unit_factor(t.inches, false);
+                    let new_z = v.get(z).copied().unwrap_or(f64::NAN);
+                    let dz = new_z - self.last_z;
+                    if pitch > 0.0 && dz.is_finite() && dz != 0.0 {
+                        let sign = if self.positive { 360.0 } else { -360.0 };
+                        let a = sign * dz.abs() / pitch;
+                        if a.is_finite() && a != 0.0 {
+                            self.angle += a;
+                        }
+                    }
+                    let mut held = v;
+                    if let Some(x) = held.get_mut(slot) {
+                        *x = self.angle;
+                    }
+                    self.last_z = new_z;
+                    self.pending = Some(held);
+                } else if active {
+                    if let Some(z) = self.z_slot.and_then(|z| v.get(z)) {
+                        self.last_z = *z;
+                    }
+                    self.last_axis_values = Some(v.clone());
+                    out.push(Event::Record(Record::AxisValues(v)));
+                } else {
+                    out.push(Event::Record(Record::AxisValues(v)));
+                }
+            }
+            Event::Record(Record::Linear {
+                target,
+                feed,
+                flags,
+            }) => {
+                self.last_point = Some(target);
+                if !self.synchronized {
+                    out.push(Event::Record(Record::Linear {
+                        target,
+                        feed,
+                        flags,
+                    }));
+                    return;
+                }
+                let mut f = super::MotionSettings(flags);
+                f.set_rotary_traverse_mode(false);
+                if let Some(p) = self.pending.clone() {
+                    out.push(Event::Record(Record::AxisValues(p.clone())));
+                    self.last_axis_values = Some(p);
+                    out.push(Event::Record(Record::Linear {
+                        target,
+                        feed,
+                        flags: f.0,
+                    }));
+                }
+            }
+            Event::Record(Record::Rapid { target, flags }) => {
+                self.last_point = Some(target);
+                out.push(Event::Record(Record::Rapid { target, flags }));
+            }
+            Event::Record(r @ Record::Rapid5D { .. }) => {
+                self.last_point = target_of(&r);
+                out.push(Event::Record(r));
             }
             other => out.push(other),
         }
@@ -579,201 +724,304 @@ fn motion_direction(r: &Record) -> Option<Option<[f64; 3]>> {
     }
 }
 
-/// One recorded machine motion.
+/// The context a machine motion was recorded in.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MachineMotion {
-    /// Operation id.
-    pub operation_id: Option<i32>,
-    /// Section index within the stream.
-    pub section: usize,
-    /// Pattern instance.
-    pub pattern_instance: Option<i32>,
-    /// Target position.
-    pub target: [f64; 3],
-    /// Machine axis values (when solved).
-    pub axis_values: Vec<f64>,
-    /// Feed (`None` for rapids).
-    pub feed: Option<f64>,
+pub struct MotionContext {
+    /// Operation id (−1 until set).
+    pub operation_id: i32,
+    /// Machine id (−1 until set).
+    pub machine_id: i32,
+    /// NC program id.
+    pub nc_program_id: Option<i32>,
+    /// Work offset.
+    pub work_offset: Option<i32>,
+    /// Open patterns, innermost last: (pattern id, instance, −1 until set).
+    pub patterns: Vec<(i32, i32)>,
 }
 
-/// Records motions per operation, section and pattern instance.
-#[derive(Debug, Default)]
+impl Default for MotionContext {
+    fn default() -> Self {
+        MotionContext {
+            operation_id: -1,
+            machine_id: -1,
+            nc_program_id: None,
+            work_offset: None,
+            patterns: Vec::new(),
+        }
+    }
+}
+
+impl MotionContext {
+    fn is_valid(&self) -> bool {
+        self.operation_id >= 0
+            && self.machine_id >= 0
+            && self.patterns.last().is_none_or(|p| p.1 >= 0)
+    }
+}
+
+/// One recorded machine motion: an operation section with its context, the axis ordering and
+/// the first axis values after the section start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachineMotion {
+    /// Context at the section start.
+    pub context: MotionContext,
+    /// Axis ordering.
+    pub ordering: Vec<(String, String)>,
+    /// Recorded axis values (at most one entry).
+    pub entities: Vec<Vec<f64>>,
+}
+
+/// The end of the read-side pipeline: records one motion per operation section. It forwards
+/// nothing. A section start in an invalid context (no operation or machine id, or an open
+/// pattern without an instance) stops it for the rest of the stream.
+#[derive(Debug)]
 pub struct MachineMotionRecorder {
-    operation_id: Option<i32>,
-    section: usize,
-    pattern_instance: Option<i32>,
-    axis_values: Vec<f64>,
-    /// Recorded motions.
-    pub motions: Vec<MachineMotion>,
+    context: MotionContext,
+    ordering: Vec<(String, String)>,
+    open: Option<MachineMotion>,
+    armed: bool,
+    motions: Vec<MachineMotion>,
+    is_ok: bool,
+}
+
+impl Default for MachineMotionRecorder {
+    fn default() -> Self {
+        MachineMotionRecorder {
+            context: MotionContext::default(),
+            ordering: Vec::new(),
+            open: None,
+            armed: false,
+            motions: Vec::new(),
+            is_ok: true,
+        }
+    }
 }
 
 impl MachineMotionRecorder {
-    /// Motions of one operation.
+    /// Every recorded motion.
     #[must_use]
-    pub fn motion_range(&self, operation_id: i32) -> Vec<&MachineMotion> {
-        self.motions
-            .iter()
-            .filter(|m| m.operation_id == Some(operation_id))
-            .collect()
+    pub fn motion_range(&self) -> &[MachineMotion] {
+        &self.motions
+    }
+
+    /// False once an invalid context stopped recording.
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.is_ok
     }
 }
 
 impl Stage for MachineMotionRecorder {
-    fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
-        if let Event::Record(r) = &ev {
-            match r {
-                Record::OperationId(id) => self.operation_id = Some(*id),
-                Record::Section(_) => self.section += 1,
-                Record::PatternChildInstance(i) => self.pattern_instance = Some(*i),
-                Record::PatternClose(_) => self.pattern_instance = None,
-                Record::AxisValues(v) => self.axis_values = v.clone(),
-                _ => {
-                    if let Some(target) = target_of(r) {
-                        let feed = match r {
-                            Record::Linear { feed, .. }
-                            | Record::Linear5D { feed, .. }
-                            | Record::Helical { feed, .. } => Some(*feed),
-                            _ => None,
-                        };
-                        self.motions.push(MachineMotion {
-                            operation_id: self.operation_id,
-                            section: self.section,
-                            pattern_instance: self.pattern_instance,
-                            target,
-                            axis_values: std::mem::take(&mut self.axis_values),
-                            feed,
-                        });
-                    }
+    fn process(&mut self, ev: Event, _out: &mut Vec<Event>) {
+        if !self.is_ok {
+            return;
+        }
+        let Event::Record(r) = ev else {
+            return;
+        };
+        match r {
+            Record::MachineId(id) => self.context.machine_id = id,
+            Record::NcProgramId(id) => self.context.nc_program_id = Some(id),
+            Record::OperationId(id) => self.context.operation_id = id,
+            Record::WorkOffset(w) => self.context.work_offset = Some(w),
+            Record::PatternOpen(n) => self.context.patterns.push((n, -1)),
+            Record::PatternChildInstance(i) => {
+                if let Some(top) = self.context.patterns.last_mut() {
+                    top.1 = i;
                 }
             }
+            Record::PatternClose(_) => {
+                self.context.patterns.pop();
+            }
+            Record::AxisOrdering(o) => {
+                if let Some(m) = self.open.as_mut() {
+                    m.ordering.clone_from(&o);
+                }
+                self.ordering = o;
+            }
+            Record::Section(t) => {
+                if !self.context.is_valid() {
+                    self.is_ok = false;
+                    return;
+                }
+                if t == SectionType::Operation {
+                    self.open = Some(MachineMotion {
+                        context: self.context.clone(),
+                        ordering: self.ordering.clone(),
+                        entities: Vec::new(),
+                    });
+                    self.armed = true;
+                }
+            }
+            Record::AxisValues(v) => {
+                if self.armed
+                    && let Some(m) = self.open.as_mut()
+                {
+                    m.entities.push(v);
+                    self.armed = false;
+                }
+            }
+            Record::SectionEnd => {
+                if let Some(m) = self.open.take() {
+                    self.motions.push(m);
+                }
+                self.armed = false;
+            }
+            _ => {}
         }
-        out.push(ev);
     }
 }
 
-/// A collected issue.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CollectedIssue {
-    /// Code.
-    pub code: i32,
-    /// Text.
-    pub text: String,
-    /// Severity (2 warning, 3 error).
-    pub severity: u8,
-    /// Operation id at the time.
-    pub operation_id: Option<i32>,
-}
-
-/// Collects issues.
+/// Keeps the error issues (code and text, in arrival order) and drops issue records; warnings
+/// (code 19) are not kept. Everything else is forwarded.
 #[derive(Debug, Default)]
 pub struct IssueChecking {
-    operation_id: Option<i32>,
-    /// Issues in order.
-    pub issues: Vec<CollectedIssue>,
+    errors: Vec<(i32, String)>,
 }
 
 impl IssueChecking {
-    /// Error-severity issues.
+    /// The error issues.
     #[must_use]
-    pub fn simulation_error_range(&self) -> Vec<&CollectedIssue> {
-        self.issues.iter().filter(|i| i.severity == 3).collect()
+    pub fn simulation_error_range(&self) -> &[(i32, String)] {
+        &self.errors
     }
 }
 
 impl Stage for IssueChecking {
     fn process(&mut self, ev: Event, out: &mut Vec<Event>) {
-        match &ev {
-            Event::Record(Record::OperationId(id)) => self.operation_id = Some(*id),
-            Event::Record(Record::Issue { code, text }) => self.issues.push(CollectedIssue {
-                code: *code,
-                text: text.clone(),
-                severity: severity_of_issue(*code),
-                operation_id: self.operation_id,
-            }),
-            _ => {}
+        if let Event::Record(Record::Issue { code, text }) = &ev {
+            if severity_of_issue(*code) == 3 {
+                self.errors.push((*code, text.clone()));
+            }
+            return;
         }
         out.push(ev);
     }
 }
 
-/// The assembled chain; its output is the stream records for the writer.
+/// The post-side chain: catch-errors, radius compensation, the solver and turning threading, in
+/// that order; its output goes to the stream writer. It exists only with a machine solver;
+/// without one the records go to the writer unchanged. Either way the first record of the
+/// stream is preceded by `ApiVersion 1 0` unless it is an `ApiVersion` itself, and the context
+/// and tool records reach the writer as bare `NCContext`/`NCTool` lines.
 #[derive(Debug)]
 pub struct ProcessingChain {
     /// Mode checks.
     pub catch_errors: CatchErrors,
     /// Radius compensation.
     pub compensation: super::radius::RadiusCompensation,
+    /// Solver; `None` when no chain is built (records pass straight to the writer).
+    pub solver: Option<SolverStage>,
     /// Turning threads.
     pub threading: TurningThreading,
-    /// Tool insertion.
-    pub tool_insertion: NcToolInsertion,
-    /// Solver (absent when no machine is known).
-    pub solver: Option<SolverStage>,
-    /// Motion recorder.
-    pub motions: MachineMotionRecorder,
-    /// Issue collector.
-    pub issues: IssueChecking,
+    started: bool,
     output: Vec<Record>,
 }
 
+/// Issue code when the post's axis ordering cannot be built on the machine.
+pub const ISSUE_ORDERING_FAILED: i32 = 5;
+/// Issue code when the machine's solver does not fit the post's axis ordering.
+pub const ISSUE_SOLVER_INCOMPATIBLE: i32 = 7;
+
 impl ProcessingChain {
-    /// A chain with an optional solver; `turning_spindle` names the axis reset by threading.
+    /// The chain around a machine solver, or a plain pass-through to the writer without one.
     #[must_use]
-    pub fn new(solver: Option<MachineSolver>, turning_spindle: &str) -> Self {
+    pub fn new(solver: Option<MachineSolver>) -> Self {
+        let spindle = solver
+            .as_ref()
+            .and_then(MachineSolver::table_spindle_part_id);
         ProcessingChain {
             catch_errors: CatchErrors::default(),
             compensation: super::radius::RadiusCompensation::default(),
-            threading: TurningThreading::new(turning_spindle),
-            tool_insertion: NcToolInsertion::default(),
             solver: solver.map(SolverStage::new),
-            motions: MachineMotionRecorder::default(),
-            issues: IssueChecking::default(),
+            threading: TurningThreading::new(spindle),
+            started: false,
             output: Vec::new(),
         }
     }
 
-    fn stages(&mut self) -> Vec<&mut dyn Stage> {
-        let mut v: Vec<&mut dyn Stage> = vec![
-            &mut self.catch_errors,
-            &mut self.compensation,
-            &mut self.threading,
-            &mut self.tool_insertion,
-        ];
-        if let Some(s) = self.solver.as_mut() {
-            v.push(s);
+    /// The post's set-up: with a machine solver and the post's axis ordering ((name, part id)
+    /// pairs), builds the chain; an ordering naming a part the machine lacks sends issue 5 and a
+    /// solver whose driven slots are not linear in that ordering sends issue 7, and either way
+    /// no chain is built.
+    #[must_use]
+    pub fn for_post(solver: Option<MachineSolver>, ordering: &[(String, String)]) -> Self {
+        let Some(mut solver) = solver else {
+            return ProcessingChain::new(None);
+        };
+        solver.set_ordering(ordering);
+        let refused = if solver.axis_values().len() != ordering.len() || ordering.is_empty() {
+            Some((
+                ISSUE_ORDERING_FAILED,
+                "the axis ordering does not match the machine",
+            ))
+        } else if !solver.is_compatible() {
+            Some((
+                ISSUE_SOLVER_INCOMPATIBLE,
+                "the machine's solver does not fit the axis ordering",
+            ))
+        } else {
+            None
+        };
+        match refused {
+            Some((code, text)) => {
+                let mut c = ProcessingChain::new(None);
+                c.push(issue(code, text));
+                c
+            }
+            None => ProcessingChain::new(Some(solver)),
         }
-        v.push(&mut self.motions);
-        v.push(&mut self.issues);
-        v
     }
 
-    fn run(&mut self, mut events: Vec<Event>, flush: bool) {
+    fn stages(&mut self) -> Vec<&mut dyn Stage> {
+        let Some(solver) = self.solver.as_mut() else {
+            return Vec::new();
+        };
+        vec![
+            &mut self.catch_errors,
+            &mut self.compensation,
+            solver,
+            &mut self.threading,
+        ]
+    }
+
+    fn collect(&mut self, events: Vec<Event>) {
+        for ev in events {
+            match ev {
+                Event::Record(r) => self.output.push(r),
+                Event::NcContext(_) => self.output.push(Record::NcContext),
+                Event::NcTool(_) => self.output.push(Record::NcTool),
+                _ => {}
+            }
+        }
+    }
+
+    fn run(&mut self, mut events: Vec<Event>) {
         self.catch_errors.compensating = self.compensation.is_compensating();
         for stage in self.stages() {
             let mut next = Vec::new();
             for ev in events {
                 stage.process(ev, &mut next);
             }
-            if flush {
-                stage.finish(&mut next);
-            }
             events = next;
         }
-        for ev in events {
-            if let Event::Record(r) = ev {
-                self.output.push(r);
-            }
-        }
+        self.collect(events);
     }
 
     /// Feeds one event.
     pub fn push(&mut self, ev: Event) {
-        self.run(vec![ev], false);
+        if !self.started {
+            self.started = true;
+            if !matches!(ev, Event::Record(Record::ApiVersion(..))) {
+                self.run(vec![Event::Record(Record::ApiVersion(1, 0))]);
+            }
+        }
+        self.run(vec![ev]);
     }
 
-    /// Flushes every stage and returns the records for the writer.
+    /// Closes the chain and returns the records for the writer (moves still held by the
+    /// compensation stage are discarded).
     pub fn finish(&mut self) -> Vec<Record> {
-        // Flush stage by stage so buffered events still pass the later stages.
         let n = self.stages().len();
         for i in 0..n {
             let mut out = Vec::new();
@@ -786,19 +1034,61 @@ impl ProcessingChain {
                 }
                 events = next;
             }
-            for ev in events {
-                if let Event::Record(r) = ev {
-                    self.output.push(r);
-                }
-            }
+            self.collect(events);
         }
         std::mem::take(&mut self.output)
+    }
+}
+
+/// The read side of a finished stream: one pass feeds tool insertion (its output is what the
+/// data store receives), a second, independent pass feeds issue checking and then the motion
+/// recorder.
+#[derive(Debug, Default)]
+pub struct ReadSide {
+    /// Tool insertion.
+    pub tool_insertion: NcToolInsertion,
+    /// Issue collector.
+    pub issues: IssueChecking,
+    /// Motion recorder.
+    pub motions: MachineMotionRecorder,
+    /// Events for the data store.
+    pub store: Vec<Event>,
+}
+
+impl ReadSide {
+    /// Feeds the records of one read stream through both pipelines.
+    pub fn load(&mut self, records: &[Record]) {
+        for r in records {
+            self.tool_insertion
+                .process(Event::Record(r.clone()), &mut self.store);
+        }
+        for r in records {
+            let mut next = Vec::new();
+            self.issues.process(Event::Record(r.clone()), &mut next);
+            let mut sink = Vec::new();
+            for ev in next {
+                self.motions.process(ev, &mut sink);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chain() -> ProcessingChain {
+        ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()))
+    }
+
+    fn codes(out: &[Record]) -> Vec<i32> {
+        out.iter()
+            .filter_map(|r| match r {
+                Record::Issue { code, .. } => Some(*code),
+                _ => None,
+            })
+            .collect()
+    }
 
     fn lin(x: f64, y: f64) -> Event {
         Event::Record(Record::Linear {
@@ -810,15 +1100,15 @@ mod tests {
 
     #[test]
     fn tilted_plane_with_tcp_is_an_error() {
-        let mut c = ProcessingChain::new(None, "C");
+        let mut c = chain();
         c.push(Event::TcpMode(true));
         let plane = TiltedWorkPlane::ByEulerAngles(18, [0.0; 3]);
         c.push(Event::TiltedWorkPlane(plane));
         // Turning the plane off never raises 14.
         c.push(Event::TiltedWorkPlane(TiltedWorkPlane::Off));
         let out = c.finish();
-        assert_eq!(c.issues.simulation_error_range().len(), 1);
-        assert!(matches!(out[0], Record::Issue { code: 14, .. }));
+        assert_eq!(out[0], Record::ApiVersion(1, 0));
+        assert_eq!(codes(&out), vec![ISSUE_TWP_WITH_TCP]);
         // The event still passes: the plane was set, then turned off.
         assert_eq!(c.catch_errors.state.twp_mode, 1);
         assert_eq!(c.catch_errors.state.tcp_mode, 2);
@@ -826,21 +1116,13 @@ mod tests {
 
     #[test]
     fn mode_changes_under_compensation_have_their_own_codes() {
-        let mut c = ProcessingChain::new(None, "C");
+        let mut c = chain();
         c.push(Event::Record(Record::Section(SectionType::Operation)));
         c.push(lin_f(0.0, 0.0, crate::sim::radius::FLAG_LEFT));
         c.push(Event::TcpMode(false));
         c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByAlignToPose));
-        let codes: Vec<i32> = c
-            .finish()
-            .iter()
-            .filter_map(|r| match r {
-                Record::Issue { code, .. } => Some(*code),
-                _ => None,
-            })
-            .collect();
         assert_eq!(
-            codes,
+            codes(&c.finish()),
             vec![ISSUE_TCP_DURING_COMPENSATION, ISSUE_TWP_DURING_COMPENSATION]
         );
     }
@@ -856,12 +1138,12 @@ mod tests {
     #[test]
     fn radius_compensation_offsets_and_trims_inside_corners() {
         let left = crate::sim::radius::FLAG_LEFT;
-        let mut c = ProcessingChain::new(None, "C");
+        let mut c = chain();
         c.push(Event::Record(Record::Section(SectionType::Operation)));
         c.push(Event::NcTool(crate::sim::radius::SimTool {
             number: 1,
             diameter: 2.0,
-            inches: false,
+            ..crate::sim::radius::SimTool::default()
         }));
         c.push(lin(0.0, 0.0));
         c.push(lin_f(10.0, 0.0, left));
@@ -884,7 +1166,9 @@ mod tests {
             .iter()
             .position(|r| matches!(r, Record::Issue { code: 16, .. }))
             .unwrap();
-        assert_eq!(issue, 2);
+        // After the version line, the section, the tool line and the first move.
+        assert_eq!(out[2], Record::NcTool);
+        assert_eq!(issue, 4);
         // The side bits are cleared on everything written.
         assert!(out.iter().all(|r| !matches!(
             r,
@@ -892,38 +1176,211 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn threading_zeroes_the_spindle_axis() {
-        let mut c = ProcessingChain::new(None, "C");
-        c.push(Event::ToolChange(1, true));
-        c.push(Event::Record(Record::AxisOrdering(vec![
-            ("X".into(), String::new()),
-            ("C".into(), String::new()),
-        ])));
-        c.push(Event::Record(Record::Command(12)));
-        c.push(Event::Record(Record::AxisValues(vec![1.0, 7.0])));
-        c.push(Event::Record(Record::Command(13)));
-        c.push(Event::Record(Record::AxisValues(vec![1.0, 7.0])));
-        let out = c.finish();
-        let values: Vec<&Vec<f64>> = out
-            .iter()
-            .filter_map(|r| match r {
-                Record::AxisValues(v) => Some(v),
+    fn values_of(out: &[Event]) -> Vec<Vec<f64>> {
+        out.iter()
+            .filter_map(|e| match e {
+                Event::Record(Record::AxisValues(v)) => Some(v.clone()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(values, vec![&vec![1.0, 0.0], &vec![1.0, 7.0]]);
+            .collect()
+    }
+
+    fn threading(kind: i32, tool: crate::sim::radius::SimTool) -> (TurningThreading, Vec<Event>) {
+        let mut s = TurningThreading::new(Some("c".into()));
+        let mut out = Vec::new();
+        s.process(
+            Event::NcContext(crate::sim::radius::SimContext {
+                kind,
+                inches: false,
+            }),
+            &mut out,
+        );
+        s.process(Event::NcTool(tool), &mut out);
+        s.process(
+            Event::Record(Record::AxisOrdering(vec![
+                ("X".into(), "x".into()),
+                ("Z".into(), "z".into()),
+                ("C".into(), "c".into()),
+            ])),
+            &mut out,
+        );
+        out.clear();
+        (s, out)
+    }
+
+    fn pitch_tool(pitch: f64, inches: bool) -> crate::sim::radius::SimTool {
+        crate::sim::radius::SimTool {
+            tool_type: crate::tool::ToolType::TurningThreading,
+            thread_pitch: pitch,
+            inches,
+            ..crate::sim::radius::SimTool::default()
+        }
+    }
+
+    #[test]
+    fn threading_turns_the_spindle_with_z_at_the_pitch() {
+        let (mut s, mut out) = threading(1, pitch_tool(2.0, false));
+        let cmd = |c| Event::Record(Record::Command(c));
+        let av = |v: Vec<f64>| Event::Record(Record::AxisValues(v));
+        s.process(cmd(5), &mut out);
+        s.process(av(vec![10.0, 0.0, 99.0]), &mut out);
+        s.process(cmd(12), &mut out);
+        // Synchronised: values are held with the spindle at the accumulated angle.
+        s.process(av(vec![10.0, -4.0, 99.0]), &mut out);
+        s.process(av(vec![10.0, -5.0, 99.0]), &mut out);
+        assert_eq!(values_of(&out), vec![vec![10.0, 0.0, 99.0]]);
+        // A linear move sends the held values first, with the shortest rotary traverse.
+        let programmed = {
+            let mut f = crate::sim::MotionSettings(0);
+            f.set_rotary_traverse_mode(true);
+            f.0
+        };
+        let line = Event::Record(Record::Linear {
+            target: [10.0, 0.0, -5.0],
+            feed: 1.0,
+            flags: programmed,
+        });
+        out.clear();
+        s.process(line.clone(), &mut out);
+        // 5 mm at a 2 mm pitch with the spindle positive: 2.5 turns.
+        assert_eq!(
+            out[0],
+            Event::Record(Record::AxisValues(vec![10.0, -5.0, 900.0]))
+        );
+        let Event::Record(Record::Linear { flags, .. }) = out[1] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(crate::sim::MotionSettings(flags).rotary_traverse_mode(), 0);
+        // The held values stay held and go again before the next move.
+        out.clear();
+        s.process(line, &mut out);
+        assert_eq!(values_of(&out), vec![vec![10.0, -5.0, 900.0]]);
+        // Ending synchronisation with the spindle on returns the spindle to 0 at the last point.
+        out.clear();
+        s.process(cmd(13), &mut out);
+        assert_eq!(out[0], av(vec![10.0, -5.0, 0.0]));
+        let Event::Record(Record::Rapid { target, flags }) = out[1] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(target, [10.0, 0.0, -5.0]);
+        let f = crate::sim::MotionSettings(flags);
+        assert_eq!((f.movement(), f.is_disjoint()), (17, true));
+        assert_eq!(out[2], cmd(13));
+    }
+
+    #[test]
+    fn threading_direction_unit_and_tool_rules() {
+        let cmd = |c| Event::Record(Record::Command(c));
+        let av = |v: Vec<f64>| Event::Record(Record::AxisValues(v));
+        let line = Event::Record(Record::Linear {
+            target: [0.0; 3],
+            feed: 1.0,
+            flags: 0,
+        });
+        // Command 4 turns negative; an inch pitch is converted to mm.
+        let (mut s, mut out) = threading(1, pitch_tool(0.1, true));
+        s.process(cmd(4), &mut out);
+        s.process(av(vec![0.0, 0.0, 0.0]), &mut out);
+        s.process(cmd(12), &mut out);
+        s.process(av(vec![0.0, 2.54, 5.0]), &mut out);
+        out.clear();
+        s.process(line.clone(), &mut out);
+        assert_eq!(values_of(&out), vec![vec![0.0, 2.54, -360.0]]);
+        // Synchronised without any held values: the linear move is dropped.
+        let (mut s, mut out) = threading(1, pitch_tool(2.0, false));
+        s.process(cmd(12), &mut out);
+        out.clear();
+        s.process(line.clone(), &mut out);
+        assert!(out.is_empty());
+        // A live mill in a milling context is no turning tool: values pass unchanged.
+        let mill = crate::sim::radius::SimTool {
+            tool_type: crate::tool::ToolType::FlatEndMill,
+            thread_pitch: 1.0,
+            ..crate::sim::radius::SimTool::default()
+        };
+        let (mut s, mut out) = threading(0, mill);
+        s.process(cmd(12), &mut out);
+        s.process(av(vec![0.0, 3.0, 7.0]), &mut out);
+        assert_eq!(values_of(&out), vec![vec![0.0, 3.0, 7.0]]);
+        // The same mill with its live flag off is a turning tool.
+        let (mut s, mut out) = threading(
+            0,
+            crate::sim::radius::SimTool {
+                live: false,
+                ..mill
+            },
+        );
+        s.process(cmd(12), &mut out);
+        out.clear();
+        s.process(av(vec![0.0, 3.0, 7.0]), &mut out);
+        assert!(out.is_empty());
+        // Command 7 with a turning tool ends synchronisation and drops held values.
+        s.process(cmd(7), &mut out);
+        out.clear();
+        s.process(line, &mut out);
+        assert!(values_of(&out).is_empty());
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn no_solver_means_no_chain() {
+        let mut c = ProcessingChain::new(None);
+        c.push(Event::Record(Record::Section(SectionType::Operation)));
+        c.push(lin_f(1.0, 0.0, crate::sim::radius::FLAG_LEFT));
+        c.push(Event::NcContext(crate::sim::radius::SimContext::default()));
+        let out = c.finish();
+        assert_eq!(
+            out,
+            vec![
+                Record::ApiVersion(1, 0),
+                Record::Section(SectionType::Operation),
+                Record::Linear {
+                    target: [1.0, 0.0, 0.0],
+                    feed: 100.0,
+                    flags: crate::sim::radius::FLAG_LEFT,
+                },
+                Record::NcContext,
+            ]
+        );
+        // An explicit version record is not doubled.
+        let mut c = ProcessingChain::new(None);
+        c.push(Event::Record(Record::ApiVersion(1, 0)));
+        assert_eq!(c.finish(), vec![Record::ApiVersion(1, 0)]);
+    }
+
+    #[test]
+    fn post_setup_checks_the_ordering_and_the_solver() {
+        let solver = || crate::machine::solver::tests::trunnion();
+        let o = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(n, i)| (n.to_string(), i.to_string()))
+                .collect()
+        };
+        let good = o(&[("X", "x"), ("Y", "y"), ("Z", "z"), ("A", "a"), ("C", "c")]);
+        assert!(
+            ProcessingChain::for_post(Some(solver()), &good)
+                .solver
+                .is_some()
+        );
+        let mut c = ProcessingChain::for_post(Some(solver()), &o(&[("X", "x"), ("Q", "q")]));
+        assert!(c.solver.is_none());
+        assert_eq!(codes(&c.finish()), vec![ISSUE_ORDERING_FAILED]);
+        let rotary_first = o(&[("A", "a"), ("C", "c"), ("X", "x"), ("Y", "y"), ("Z", "z")]);
+        let mut c = ProcessingChain::for_post(Some(solver()), &rotary_first);
+        assert!(c.solver.is_none());
+        assert_eq!(codes(&c.finish()), vec![ISSUE_SOLVER_INCOMPATIBLE]);
+        assert!(ProcessingChain::for_post(None, &good).solver.is_none());
     }
 
     #[test]
     fn solver_stage_solves_only_held_values() {
         let solver = crate::machine::solver::tests::trunnion();
-        let mut c = ProcessingChain::new(Some(solver), "C");
+        let mut c = ProcessingChain::new(Some(solver));
         let ordering: Vec<(String, String)> = ["x", "y", "z", "a", "c"]
             .iter()
             .map(|i| (i.to_uppercase(), i.to_string()))
             .collect();
-        c.push(Event::ToolChange(3, false));
+        c.push(Event::Record(Record::MachineId(1)));
         c.push(Event::Record(Record::OperationId(7)));
         c.push(Event::Record(Record::Section(SectionType::Operation)));
         c.push(Event::Record(Record::AxisOrdering(ordering.clone())));
@@ -974,18 +1431,28 @@ mod tests {
         // The tool tip sits at the head origin: X and Y move the part the opposite way.
         assert_eq!(values[1], &vec![-1.0, -2.0, 0.0, 0.0, 0.0]);
         assert!(values[2][0].is_nan() || values[2][0].is_infinite());
-        let codes: Vec<i32> = c.issues.issues.iter().map(|i| i.code).collect();
-        assert_eq!(codes, vec![ISSUE_SOLVE_FAILED]);
+        assert_eq!(codes(&out), vec![ISSUE_SOLVE_FAILED]);
         // The axis values come right before their motion.
         let i = out
             .iter()
             .position(|r| r == &Record::AxisValues(vec![-1.0, -2.0, 0.0, 0.0, 0.0]))
             .unwrap();
         assert!(matches!(out[i + 1], Record::Linear { .. }));
-        let motions = c.motions.motion_range(7);
-        assert_eq!(motions.len(), 3);
-        assert!(motions[0].axis_values.is_empty());
-        assert_eq!(motions[1].axis_values, vec![-1.0, -2.0, 0.0, 0.0, 0.0]);
+        // Read back: one motion for the operation section, with the first axis values after
+        // its start; the solve failure is the only error kept.
+        let mut read = ReadSide::default();
+        let mut records = out.clone();
+        records.push(Record::SectionEnd);
+        read.load(&records);
+        let motions = read.motions.motion_range();
+        assert_eq!(motions.len(), 1);
+        assert_eq!(motions[0].context.operation_id, 7);
+        assert_eq!(motions[0].entities, vec![vec![0.0, 0.0, 0.0, 0.0, 30.0]]);
+        // The ordering arrived after the section start and is applied to the open motion.
+        assert_eq!(motions[0].ordering.len(), 5);
+        let errors = read.issues.simulation_error_range();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, ISSUE_SOLVE_FAILED);
     }
 
     #[test]
@@ -1001,10 +1468,10 @@ mod tests {
             ("Y".into(), "y".into()),
             ("Z".into(), "z".into()),
         ]);
-        let mut c = ProcessingChain::new(Some(solver), "C");
+        let mut c = ProcessingChain::new(Some(solver));
         c.push(Event::RetractAlongToolAxisToLimit);
-        assert!(matches!(c.finish()[0], Record::Issue { code: 23, .. }));
-        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        assert!(matches!(c.finish()[1], Record::Issue { code: 23, .. }));
+        let mut c = chain();
         c.push(Event::RetractAlongToolAxisToLimit);
         assert!(
             c.finish()
@@ -1014,7 +1481,7 @@ mod tests {
     }
 
     fn trunnion_chain() -> ProcessingChain {
-        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        let mut c = chain();
         let ordering: Vec<(String, String)> = ["x", "y", "z", "a", "c"]
             .iter()
             .map(|i| (i.to_uppercase(), i.to_string()))
@@ -1052,26 +1519,26 @@ mod tests {
             ],
         ));
         let out = c.finish();
-        assert_eq!(out[1], Record::AxisValues(vec![0.0, 0.0, -20.0, 0.0, 0.0]));
+        assert_eq!(out[2], Record::AxisValues(vec![0.0, 0.0, -20.0, 0.0, 0.0]));
         let Record::Rapid5D {
             target,
             axis,
             flags,
-        } = out[2]
+        } = out[3]
         else {
-            panic!("{:?}", out[2]);
+            panic!("{:?}", out[3]);
         };
         assert!(close(target, [0.0, 0.0, -20.0]));
         assert!(close(axis, [0.0, 0.0, 1.0]));
         assert_eq!(flags, 0x10004);
-        assert_eq!(out.len(), 3);
+        assert_eq!(out.len(), 4);
         // Without an ordering nothing is forwarded.
-        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        let mut c = chain();
         let mut s = crate::machine::solver::tests::trunnion();
         s.set_ordering(&[]);
         c.solver = Some(SolverStage::new(s));
         c.push(movement(true, 0, vec![]));
-        assert!(c.finish().is_empty());
+        assert_eq!(c.finish(), vec![Record::ApiVersion(1, 0)]);
     }
 
     #[test]
@@ -1092,15 +1559,15 @@ mod tests {
             ],
         }));
         let out = c.finish();
-        assert_eq!(out[1], Record::AxisValues(vec![-1.0, -2.0, 3.0, 0.0, 0.0]));
+        assert_eq!(out[2], Record::AxisValues(vec![-1.0, -2.0, 3.0, 0.0, 0.0]));
         let Record::Linear5D {
             target,
             feed,
             flags,
             ..
-        } = out[2]
+        } = out[3]
         else {
-            panic!("{:?}", out[2]);
+            panic!("{:?}", out[3]);
         };
         assert!(close(target, [1.0, 2.0, 3.0]));
         assert_eq!(feed, 500.0);
@@ -1137,12 +1604,12 @@ mod tests {
             ],
         ));
         let out = c.finish();
-        let Record::AxisValues(v) = &out[3] else {
-            panic!("{:?}", out[3]);
+        let Record::AxisValues(v) = &out[4] else {
+            panic!("{:?}", out[4]);
         };
         assert_eq!(v[4], 90.0);
-        let Record::Linear5D { target, feed, .. } = out[4] else {
-            panic!("{:?}", out[4]);
+        let Record::Linear5D { target, feed, .. } = out[5] else {
+            panic!("{:?}", out[5]);
         };
         assert!(close(target, [10.0, 0.0, 0.0]), "{target:?}");
         assert_eq!(feed, 0.0);
