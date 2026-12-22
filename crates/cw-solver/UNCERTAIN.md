@@ -26,12 +26,11 @@ the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** `solveWithMultiCons` is
 verified to enter `(1,0,0)` → `(1,1,0)` with NO abort site — a failure
-reaches the epilogue unchanged and is reported via the status object's
-error-add method with the VCS solving-failed error code (native symbols
+reaches the epilogue unchanged and is reported via the status object
+with the VCS solving-failed error code (native symbols
 and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
-unverified: the reference's set walk has an internal purpose the crate
-does not model (registry §11).
+unverified (the reference's set walk: registry §11).
 **Modelled (verified transition shapes):** the single-constraint path enters
 `(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
 transaction aborted, sketch graph cleared (modelled as: all derived
@@ -139,9 +138,9 @@ disturbance tolerance and the restore flag (default on); the call destination is
 internal (argument shape and ABI position: registry §11). The equal-cons replay reads the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
-registry §11). Both replays initialise restore from
+registry §11). Both replays take the restore value from
 the transcript's restore record (init/overwrite order: registry §11), so the
-equal variant forwards the recorded flag and does NOT
+equal variant uses the recorded flag and does NOT
 force restore on internally. Native replay read order: registry §11. What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
@@ -149,27 +148,27 @@ does with the restore flag — is not visible from the replay bodies.
 constraint set the redundancy check covers for the equal-cons variant,
 what the equal-cons slot does internally with the recorded restore flag, the
 internal effect of the handle/body lists beyond the disturbance band, and what
-the additional-option slot (the third replay field, modelled as the disturbed
+the additional-option slot (modelled as the disturbed
 constraint handles) selects.
 **Modelled:** the min-movement replay carries all six verified inputs
 (new constraint handles, excluded bodies, disturbed
 constraint handles, redundancy-check flag, disturbance tolerance, restore
-flag) and the begin journal record writes them in that order. The third field is the
+flag) and the begin journal record writes them in that order. The option field is the
 replay's "additional option" slot (the field-to-call mapping: registry §11); the crate
 models it as disturbed constraint handles. The verified
-assembly-side path passes the option as 0, and the slot call's argument shape (its value and position in the call:
-registry §11); what the option
+assembly-side path passes the option as 0, and the slot call's argument shape
+(registry §11); what the option
 slot selects is internal to VCS. The disturbance band snaps back bodies that
 moved less than the tolerance only while the result still satisfies the active
 constraint set (otherwise the Newton pose is kept); with restore on, a failed
 solve rolls every body back to its pre-solve pose; changes are reported from
 the committed pose.
-The slot always returns true without checking solve status. The equal-constraint
+The slot always returns true (status-check mechanics: registry §11). The equal-constraint
 convenience wrapper (`minMovementSolveForEqualCons`) delegates to the same
 replay shape with restore on — that forced restore (and the 0.0002 tolerance
 the assembly-side wrapper passes) is the wrapper's default, NOT a verified
 property of the equal variant: the replay itself takes the restore flag and
-tolerance as inputs (verified: restore is forwarded from the transcript's
+tolerance as inputs (verified: the restore value is taken from the transcript's
 restore record — init/overwrite order: registry §11), and what the
 equal-cons slot does with the recorded flag is unverified.
 **Pins:** `pin_min_movement_replay_shape`
@@ -178,9 +177,8 @@ equal-cons slot does with the recorded flag is unverified.
 
 **Resolved (2026-12-21), refined on review:** `(1,0,1)` is produced by
 BOTH entries — `solveWithMultiCons` and `solveWithOffsets`
-(the write routing: write-site count and source lines, the full branch
-predicates, the gate check and write placement, the entry predicates, source
-lines and the binding/write ordering: registry §11). The crate has no offsets and no
+(the write routing: write-site count, source lines, predicates and
+placement details: registry §11). The crate has no offsets and no
 offset solver, so no modelled path can produce `(1,0,1)`; the active
 regression keeps the crate-level claim honest, and a future offset
 implementation must model both entries.

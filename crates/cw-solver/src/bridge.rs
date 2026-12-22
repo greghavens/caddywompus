@@ -214,10 +214,9 @@ impl SketchConstraintSolver {
     /// On failure the abort boundary re-sets `(1,0,0)`, aborts the transaction and clears
     /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
     /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
-    /// moved poses lives at the document layer — the abort site invokes the document-layer
-    /// abort (the native call path: registry §11) — not inside the solver library, and
-    /// the multi-constraint entry has no abort site and reports failure through its status
-    /// object (UNCERTAIN U-SOL-1).
+    /// moved poses lives at the document layer (the native call path: registry §11) — not
+    /// inside the solver library, and the multi-constraint entry has no abort site and reports
+    /// failure through its status object (UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
@@ -477,17 +476,18 @@ impl VCSInterface {
     }
 
     /// The min-movement solve slot: option 0, redundancy check on, disturbance
-    /// tolerance 0.0002 and restore on. The slot call's argument shape (value and
-    /// position: registry §11). The slot's own return is true without
-    /// checking solve status; the wrapper returns false only when the system is null.
+    /// tolerance 0.0002 and restore on. The slot call's argument shape (registry §11). The
+    /// replay returns true unconditionally (status-check mechanics: registry §11); the wrapper
+    /// returns false only when the system is null.
     pub fn min_movement_solve(&mut self) -> bool {
         // The assembly-side wrapper's verified arguments (F9).
         self.min_movement_solve_with(&[], &[], true, &[], 0.0002, true)
     }
 
     /// Carries the verified replay inputs through both entries (F9: the bridge used to
-    /// hardcode them with no way to carry the verified inputs). The slot's own return is
-    /// true without checking solve status; false only when the system is null.
+    /// hardcode them with no way to carry the verified inputs). The replay returns true
+    /// unconditionally (status-check mechanics: registry §11); false only when the system is
+    /// null.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
         &mut self,
@@ -513,8 +513,9 @@ impl VCSInterface {
 
     /// `minMovementSolveForEqualCons`: the equal-constraint replay entry, forwarding
     /// the verified inputs (P-F9: the bridge used to forward only the ordinary variant,
-    /// so the test claiming both entries exercised one). The slot's own return is true
-    /// without checking solve status; false only when the system is null.
+    /// so the test claiming both entries exercised one). The replay returns true
+    /// unconditionally (status-check mechanics: registry §11); false only when the system is
+    /// null.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_for_equal_cons_with(
         &mut self,
@@ -773,7 +774,7 @@ mod tests {
                 dir: Local::pt(1.0, 0.0),
             })
             .unwrap();
-        // Even an unsatisfiable system returns true: the slot does not check status.
+        // Even an unsatisfiable system returns true (status-check mechanics: registry §11).
         assert!(i.min_movement_solve());
     }
 }

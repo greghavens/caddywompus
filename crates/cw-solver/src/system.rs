@@ -4,8 +4,8 @@
 //!
 //! The solver is a Newton iteration over the DOF variables with a numerically differentiated
 //! Jacobian (central differences). VCS-internal convergence details are U-SOL-2; the replay
-//! functions pin the observable call shape (`minMovementSolve` returns true without checking
-//! solve status, disturbance tolerance 0.0002, restore on — see `UNCERTAIN.md`).
+//! functions pin the observable call shape (`minMovementSolve` returns true unconditionally,
+//! disturbance tolerance 0.0002, restore on — see `UNCERTAIN.md`).
 
 use std::collections::HashMap;
 
@@ -647,14 +647,14 @@ impl VcssSystem {
     /// `minMovementSolve`: solve with minimal body movement. Replay shape: reads the
     /// replay inputs (an additional option, the redundancy check, the disturbance tolerance
     /// and the restore flag) and **returns true
-    /// without checking solve status** (the native destination, replay lifecycle and the
-    /// slot call's argument shape: value and position: registry §11). The assembly-side wrapper passes option 0,
+    /// unconditionally** (the native destination, replay lifecycle, the slot call's argument
+    /// shape and the status-check mechanics: registry §11). The assembly-side wrapper passes option 0,
     /// redundancy check on, disturbance tolerance 0.0002 and restore on.
     ///
     /// Model: bodies whose displacement stays within `disturbance_tolerance` keep their
     /// original pose (the disturbance band); with `restore`, a failed solve rolls every body
-    /// back to its pre-solve pose. The return value is always `true` — solve status is not
-    /// checked (verified from the replay function).
+    /// back to its pre-solve pose. The return value is always `true` (status-check mechanics:
+    /// registry §11).
     pub fn min_movement_solve(&mut self, disturbance_tolerance: f64, restore: bool) -> bool {
         self.min_movement_solve_with(&[], &[], true, &[], disturbance_tolerance, restore)
     }
@@ -667,10 +667,10 @@ impl VcssSystem {
     /// the handle/body lists beyond the disturbance band is unverified (U-SOL-4).
     ///
     /// P-F9 field mapping (reference min-movement replay entry — native function name and
-    /// the field-to-call mapping: private registry §11): the third
-    /// field is the replay's "additional option" slot. The crate models that slot as disturbed
+    /// the field-to-call mapping: private registry §11): the option field
+    /// is the replay's "additional option" slot. The crate models that slot as disturbed
     /// constraint handles; the verified assembly-side path passes the option as 0, and the
-    /// slot call's argument shape (value and position: registry §11). What
+    /// slot call's argument shape (registry §11). What
     /// the option slot selects is internal to VCS.
     #[allow(clippy::too_many_arguments)]
     pub fn min_movement_solve_with(
@@ -749,8 +749,7 @@ impl VcssSystem {
         // P-F9: the begin record's argument order — handle collection, excluded-body
         // collection, the additional-option slot (modelled as disturbed constraint
         // handles), redundancy check, disturbance tolerance, restore flag (native read
-        // sequence: registry §11). The slot call's argument shape (value and position:
-        // registry §11).
+        // sequence: registry §11). The slot call's argument shape (registry §11).
         let mut args: Vec<JournalArg> =
             Vec::with_capacity(new_cons.len() + excluded_bodies.len() + disturbed_cons.len() + 3);
         args.extend(new_cons.iter().map(|&h| JournalArg::Handle(h)));
@@ -906,7 +905,8 @@ impl VcssSystem {
         let rows: usize = cons.iter().map(Constraint2D::rows).sum();
 
         // Per-row tolerances: angular rows compare against `angTol`, the rest against
-        // `linTol` — the split the VCS angle predicates use. (The diagnostics currently
+        // `linTol` — the crate's per-row selection rule; the native predicate evidence:
+        // registry §11. (The diagnostics currently
         // compare every row against `linTol`; identical under the default tolerances.)
         let mut row_tols = Vec::with_capacity(rows);
         let mut row_angular = Vec::with_capacity(rows);

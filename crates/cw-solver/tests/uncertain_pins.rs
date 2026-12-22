@@ -121,12 +121,11 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
 /// constraint pointers plus a status object in the reference). Verified
 /// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
-/// failure is reported via the status object's error-add method with the
+/// failure is reported via the status object with the
 /// VCS solving-failed error code (native symbols and source lines: registry
 /// §11). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
-/// is unverified, the reference's set walk has an internal purpose the crate
-/// does not model (registry §11) — and an unknown handle fails the entry closed before
+/// is unverified (the reference's set walk: registry §11) — and an unknown handle fails the entry closed before
 /// the solve (the crate's handle-validation convention).
 #[test]
 #[ignore = "U-SOL-1: multi-cons set effect unverified"]
@@ -342,12 +341,11 @@ fn pin_error_code_mapping() {
     assert_eq!(SolveErrorCode::InvalidHandle.as_i32(), 4);
 }
 
-/// U-SOL-4: the min-movement replay returns true without checking solve status,
-/// restores the pre-solve poses on failure, and the equal-constraint variant
+/// U-SOL-4: the min-movement replay returns true unconditionally (status-check
+/// mechanics: registry §11), restores the pre-solve poses on failure, and the equal-constraint variant
 /// delegates with restore on. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs
-/// (the slot call's argument shape: value
-/// and position — registry §11); the equal-cons replay forwards the transcript's recorded
+/// (the slot call's argument shape — registry §11); the equal-cons replay uses the transcript's recorded
 /// restore value (it does not
 /// force restore on internally; init/overwrite order and native slot offsets:
 /// registry §11);
@@ -366,9 +364,8 @@ fn pin_min_movement_replay_shape() {
 
 /// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
 /// produced by BOTH entries — `solveWithMultiCons` and `solveWithOffsets`
-/// (the write routing: write-site count and source lines, the full branch
-/// predicates, the gate check and write placement, the entry predicates,
-/// source lines and the binding/write ordering: registry §11).
+/// (the write routing: write-site count, source lines, predicates and
+/// placement details: registry §11).
 /// This crate models no offsets, so every modelled solve path ends at CLEAN,
 /// success or failure, and records its local transition sequence separately;
 /// the regression below keeps that crate-level claim honest.
