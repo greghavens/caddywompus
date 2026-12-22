@@ -332,7 +332,7 @@ fn unitless_parameter_next_to_length() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native unit hook bakes the unit from the exponent's value at unit-evaluation time and carries no exponent guard; rejection of a change that breaks a dependent is parameter-table policy the decompiled expression tree does not contain"]
 fn variable_exponent_of_a_length() {
     // With n = 2: "(3 mm)^n" has unit mm^2; changing n to 3 breaks a mm^2 parameter.
     let mut t = ParameterTable::new(mm());

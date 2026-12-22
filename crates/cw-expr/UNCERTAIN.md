@@ -291,6 +291,20 @@ and each has a test in `tests/uncertain.rs` marked
 25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
     when compiled; evaluating after `n` changed is a units error until recompiled (the
     parameter table recompiles). Compiler `power`; test `variable_exponent_of_a_length`.
+    RESOLVED IN PART: the native power unit hook unit-evaluates both operands (both must be
+    numbers), value-evaluates the exponent, and bakes the resulting unit from the exponent's
+    current value — the exponent unit must be dimensionless, a dimensionless base keeps its
+    unit, an integer exponent raises the base unit to that power (a negative exponent
+    inverts), and a reciprocal-integer exponent (one over an integer) takes a root through a
+    factor-merging helper; any other exponent fails unit evaluation. The value hook is a raw
+    power of the two operand values when both are numbers, else a type-mismatch error. This
+    matches cw's compile-time bake: `(3 mm)^n` with n = 2 is mm^2. What the expression layer
+    does NOT contain: cw's exponent guard (a runtime rejection when the exponent differs from
+    the baked value) and any invalidation of dependent nodes' unit caches — cache
+    invalidation happens on a node only when it adopts a unit or is marked to convert to its
+    default unit (both variable-node-only). Rejecting a parameter change whose dependent
+    fails is therefore a parameter-table policy; no decompiled parameter layer shows it, so
+    the pin's `set_expression` error remains a differential-confirmation target. PIN STANDS.
 26. **Temperatures.** Every literal with a temperature unit is an absolute temperature
     (`20 C + 5 C` is 571.3 K); a unary minus written before a number belongs to the number
     (`-20 C` is 253.15 K); an implicit Celsius or Fahrenheit unit applies once to a whole bare
