@@ -24,9 +24,8 @@ fn user_parameter_creation() {
     let b = d.add_user_parameter("b", &expr("5"), "in", "").unwrap();
     close(d.parameter_value(b).unwrap(), 12.7);
     assert_eq!(d.parameter_expression(b).unwrap(), "5 in");
-    // Empty units: a unitless parameter from a real value. A string is standardized
-    // with the default distance unit first, so a bare number becomes a length; empty
-    // units set no unit expectation, so the length is kept while the unit reads empty.
+    // Empty units: a unitless parameter. A string is passed on as typed, unchecked, and
+    // read as a unitless value.
     let c = d
         .add_user_parameter("c", &ValueInput::Real(3.0), "", "")
         .unwrap();
@@ -34,7 +33,20 @@ fn user_parameter_creation() {
     close(d.parameter_value(c).unwrap(), 3.0);
     let c2 = d.add_user_parameter("c2", &expr("3"), "", "").unwrap();
     assert_eq!(d.parameter_unit(c2).unwrap(), "");
-    close(d.parameter_value(c2).unwrap(), 0.3);
+    close(d.parameter_value(c2).unwrap(), 3.0);
+    assert_eq!(d.parameter_expression(c2).unwrap(), "3");
+    // A length with empty units is created too, but in error: its value is 0.
+    let c3 = d.add_user_parameter("c3", &expr("3 mm"), "", "").unwrap();
+    assert_eq!(d.parameter_expression(c3).unwrap(), "3 mm");
+    assert_eq!(d.parameter_value(c3).unwrap(), 0.0);
+    // The expression setter checks units, so it refuses the same length.
+    assert_eq!(
+        d.set_parameter_expression(c2, "3 mm")
+            .unwrap_err()
+            .code()
+            .value(),
+        3
+    );
     // Text.
     let t = d
         .add_user_parameter("t", &expr("'hello'"), "Text", "")
@@ -223,11 +235,12 @@ fn modify_parameters_is_all_or_nothing() {
     );
     let other = Design::new_parametric();
     let _ = other;
-    // One bad entry: nothing changes.
+    // One bad entry: nothing changes. An entry of a parameter with a unit is standardized in
+    // it first, so text that does not parse is an expression error.
     let err = d
         .modify_parameters(&[Some(a), Some(b)], &[Some(expr("5")), Some(expr("1 +"))])
         .unwrap_err();
-    assert_eq!(err.code().value(), 3);
+    assert_eq!(err.code().value(), 6);
     close(d.parameter_value(a).unwrap(), 0.1);
     // A good batch: strings are expressions, reals are internal values.
     d.modify_parameters(
