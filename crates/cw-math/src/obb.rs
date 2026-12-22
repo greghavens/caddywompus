@@ -54,11 +54,15 @@ impl OrientedBoundingBox3 {
     /// normalised).
     ///
     /// # Errors
-    /// - `InvalidArgument("lengthDirection")` for a zero-length length direction;
-    /// - `InvalidArgument("widthDirection")` for a zero-length width direction or one not
+    /// - `InvalidArgument("length_direction")` for a zero-length length direction;
+    /// - `InvalidArgument("width_direction")` for a zero-length width direction or one not
     ///   perpendicular to the length direction ([`obb_directions_perpendicular`]);
     /// - `InvalidArgument("length" | "width" | "height")` for a size rejected by
     ///   [`is_valid_obb_size`].
+    ///
+    /// The payloads are this crate's parameter names; the reference message spells the two
+    /// direction labels camel-case (mapping in the review registry), which the API layer
+    /// applies when translating.
     pub fn new(
         center: Point3,
         length_direction: Vector3,
@@ -90,12 +94,12 @@ impl OrientedBoundingBox3 {
     ) -> Result<(Vector3, Vector3, Vector3), MathError> {
         let l = length_direction
             .try_normalized()
-            .ok_or(MathError::InvalidArgument("lengthDirection"))?;
+            .ok_or(MathError::InvalidArgument("length_direction"))?;
         let w = width_direction
             .try_normalized()
-            .ok_or(MathError::InvalidArgument("widthDirection"))?;
+            .ok_or(MathError::InvalidArgument("width_direction"))?;
         if !obb_directions_perpendicular(l, w) {
-            return Err(MathError::InvalidArgument("widthDirection"));
+            return Err(MathError::InvalidArgument("width_direction"));
         }
         // Accepted directions may still be off a right angle by up to the tolerance; remove
         // that residue so the three axes are orthonormal and the box contains its own
@@ -293,15 +297,15 @@ mod tests {
         let c = Point3::ORIGIN;
         assert_eq!(
             OrientedBoundingBox3::new(c, Vector3::ZERO, Vector3::Y, 1.0, 1.0, 1.0),
-            Err(MathError::InvalidArgument("lengthDirection"))
+            Err(MathError::InvalidArgument("length_direction"))
         );
         assert_eq!(
             OrientedBoundingBox3::new(c, Vector3::X, Vector3::ZERO, 1.0, 1.0, 1.0),
-            Err(MathError::InvalidArgument("widthDirection"))
+            Err(MathError::InvalidArgument("width_direction"))
         );
         assert_eq!(
             OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-6, 1.0, 0.0), 1.0, 1.0, 1.0),
-            Err(MathError::InvalidArgument("widthDirection"))
+            Err(MathError::InvalidArgument("width_direction"))
         );
         assert_eq!(
             OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0),

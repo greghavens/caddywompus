@@ -15,8 +15,9 @@ use std::fmt;
 ///   tested for parallelism or perpendicularity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathError {
-    /// An argument is invalid. The payload is the argument name as Fusion spells it in its
-    /// message (for example `"from"`, `"axis"`, `"cells"`, `"coordinates"`).
+    /// An argument is invalid. The payload is the failing argument's name in this crate's API
+    /// (for example `"from"`, `"axis"`, `"cells"`, `"coordinates"`, `"length_direction"`);
+    /// the API layer translates it to the reference's own spelling when reporting.
     InvalidArgument(&'static str),
     /// A parallelism test was asked for with a zero-length vector (this vector or the
     /// argument), which Fusion refuses with a class-specific error.
