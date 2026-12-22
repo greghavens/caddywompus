@@ -187,7 +187,7 @@ fn side_count_excludes_t_junctions() {
         cage.vertex_faces(left)[0]
     };
     let mut manager = collection.manager();
-    let input = FormSubdivideInput::new(vec![Entity::face(left)], 2, 1).unwrap();
+    let input = FormSubdivideInput::new(vec![Entity::face(left)], 2, 2).unwrap();
     let (ok, error) = manager.subdivide(&input);
     assert!(ok, "{error:?}");
     drop(manager);
