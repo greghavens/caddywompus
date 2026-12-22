@@ -4,13 +4,12 @@
 use crate::atf::extension::ExtensionData;
 use crate::error::{Result, TranslatorError};
 
-/// The extension type id. The recorded id string is not known; this crate uses the class
-/// name (`UNCERTAIN.md`).
-pub const GEOLOCATION_TYPE_ID: &str = "SketchUpExtensionData::GeolocationExtensionData";
+/// The extension type id.
+pub const GEOLOCATION_TYPE_ID: &str = "CA795228-7B67-433D-81C7-E71B2936ECE0";
 
-/// The Boost serialization library version written in the archive header. The version of
-/// the reference build is not recorded (`UNCERTAIN.md`); readers accept any.
-pub const BOOST_ARCHIVE_LIBRARY_VERSION: u32 = 19;
+/// The Boost serialization library version written in the archive header (readers
+/// accept any).
+pub const BOOST_ARCHIVE_LIBRARY_VERSION: u32 = 20;
 
 /// The Boost archive signature.
 pub const BOOST_ARCHIVE_SIGNATURE: &str = "serialization::archive";
@@ -66,11 +65,9 @@ impl GeolocationExtensionData {
     }
 }
 
-/// A double as Boost text archives print it: 17 significant digits.
+/// A double as the archive prints it: scientific notation with 17 digits after the
+/// point and an exponent of at least two digits (`4.00000000000000000e+01`).
 fn boost_double(v: f64) -> String {
-    if v == 0.0 {
-        return "0".to_string();
-    }
     if !v.is_finite() {
         return if v.is_nan() {
             "nan".into()
@@ -80,46 +77,22 @@ fn boost_double(v: f64) -> String {
             "-inf".into()
         };
     }
-    // %.17g: shortest of fixed/scientific with 17 significant digits, trailing zeros cut.
-    let exp = v.abs().log10().floor() as i32;
-    if (-5..17).contains(&exp) {
-        let decimals = usize::try_from((16 - exp).max(0)).unwrap_or(0);
-        let mut s = format!("{v:.decimals$}");
-        if s.contains('.') {
-            while s.ends_with('0') {
-                s.pop();
-            }
-            if s.ends_with('.') {
-                s.pop();
-            }
-        }
-        s
-    } else {
-        let s = format!("{v:.16e}");
-        let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
-        let mut m = m.to_string();
-        if m.contains('.') {
-            while m.ends_with('0') {
-                m.pop();
-            }
-            if m.ends_with('.') {
-                m.pop();
-            }
-        }
-        let e: i32 = e.parse().unwrap_or(0);
-        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
-    }
+    let s = format!("{v:.17e}");
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let e: i32 = e.parse().unwrap_or(0);
+    format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
 }
 
 impl ExtensionData for GeolocationExtensionData {
     const TYPE_ID: &'static str = GEOLOCATION_TYPE_ID;
 
-    /// `22 serialization::archive <version> 0 0 <latitude> <longitude> <flag>`: the
-    /// archive header, the class information of the top-level object (tracking level and
-    /// class version 0), then the three members in order.
+    /// `22 serialization::archive 20 0 1 0`, a line break, then `0 <latitude>
+    /// <longitude> <flag>`: the archive header, the pointer's class information (class
+    /// id 0, tracking 1, version 0), the object id 0 and the three members; the flag is
+    /// written 0/1 and nothing follows the last member.
     fn to_bytes(&self) -> Vec<u8> {
         format!(
-            "{} {} {} 0 0 {} {} {}",
+            "{} {} {} 0 1 0\n0 {} {} {}",
             BOOST_ARCHIVE_SIGNATURE.len(),
             BOOST_ARCHIVE_SIGNATURE,
             BOOST_ARCHIVE_LIBRARY_VERSION,
@@ -180,14 +153,15 @@ mod tests {
         let text = String::from_utf8(g.to_bytes()).unwrap();
         assert_eq!(
             text,
-            "22 serialization::archive 19 0 0 0.10000000000000001 -122.25 1"
+            "22 serialization::archive 20 0 1 0\n0 1.00000000000000006e-01 -1.22250000000000000e+02 1"
         );
         assert_eq!(
             GeolocationExtensionData::from_bytes(text.as_bytes()).unwrap(),
             g
         );
-        assert_eq!(boost_double(1e20), "1e+20");
-        assert_eq!(boost_double(1.5e-7), "1.4999999999999999e-07");
+        assert_eq!(boost_double(40.0), "4.00000000000000000e+01");
+        assert_eq!(boost_double(0.0), "0.00000000000000000e+00");
+        assert_eq!(boost_double(1.5e-107), "1.49999999999999985e-107");
         assert!(GeolocationExtensionData::from_bytes(b"garbage").is_err());
     }
 }
