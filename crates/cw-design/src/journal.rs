@@ -413,6 +413,8 @@ pub enum Op {
     AddSolidBodies(u64, Vec<crate::properties::solid::BodySolid>),
     /// A sketch-geometry operation.
     Sketch(crate::sketch_geometry::SketchOp),
+    /// A fillet or chamfer definition operation.
+    Blend(crate::blends::BlendOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
