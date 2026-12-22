@@ -4498,6 +4498,169 @@ mod tests {
         assert_eq!(err.code(), expected, "unexpected code: {}", err.message());
     }
 
+    /// A body of two counter-clockwise triangles in the XY plane (normals
+    /// +Z), in face groups 1 and 2.
+    fn two_triangle_body(name: &str) -> MeshBody {
+        let mut mesh = crate::mesh_data::PolygonMesh::new();
+        mesh.add_node([0.0, 0.0, 0.0]);
+        mesh.add_node([1.0, 0.0, 0.0]);
+        mesh.add_node([0.0, 1.0, 0.0]);
+        mesh.add_node([5.0, 0.0, 0.0]);
+        mesh.add_node([6.0, 0.0, 0.0]);
+        mesh.add_node([5.0, 1.0, 0.0]);
+        mesh.add_face(crate::mesh_data::PolygonFace::Triangle([0, 1, 2]));
+        mesh.add_face(crate::mesh_data::PolygonFace::Triangle([3, 4, 5]));
+        mesh.set_triangle_face_group_temp_ids(vec![1, 2]);
+        let mut body = MeshBody::new(name);
+        body.set_mesh(mesh);
+        body
+    }
+
+    // -- §8.1 / §8.16: one record per feature ------------------------------
+
+    #[test]
+    fn returned_feature_and_item_share_one_record() {
+        let mut coll = MeshReduceFeatures::new(DesignMode::Parametric);
+        coll.roll_to(0);
+        let input = coll.create_input(Some(body("a"))).unwrap();
+        let mut feature = coll.add(Some(input)).unwrap().unwrap();
+        feature.set_mesh(body("b")).unwrap();
+        assert_eq!(coll.item(0).unwrap().mesh().unwrap().name(), "b");
+        assert_eq!(
+            coll.item_by_name("MeshReduce1")
+                .unwrap()
+                .mesh()
+                .unwrap()
+                .name(),
+            "b"
+        );
+    }
+
+    // -- §8.1 item 6: getters make no marker check --------------------------
+
+    #[test]
+    fn selection_getters_read_from_any_marker_position() {
+        // Readable with no marker, with the marker after the feature, and
+        // with the feature rolled back but suppressed.
+        macro_rules! readable {
+            ($coll:expr, $read:expr) => {{
+                assert!($read($coll.item(0).unwrap()), "no marker");
+                $coll.roll_to(1);
+                assert!($read($coll.item(0).unwrap()), "marker after the feature");
+                $coll.roll_to(0);
+                assert!($coll.timeline().set_suppressed(0, true));
+                assert!($read($coll.item(0).unwrap()), "suppressed");
+            }};
+        }
+        let named = |b: &MeshBody| b.name() == "a";
+        let selected = |s: &MeshSelection| matches!(s, MeshSelection::Body(b) if b.name() == "a");
+
+        let mut c = MeshReduceFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(Some(body("a"))).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshReduceFeature| f.mesh().is_ok_and(named));
+
+        let mut c = MeshRemeshFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(Some(body("a"))).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshRemeshFeature| f.mesh().is_ok_and(named));
+
+        let mut c = MeshRepairFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(Some(body("a"))).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshRepairFeature| f.mesh().is_ok_and(named));
+
+        let mut c = MeshShellFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(Some(body("a"))).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshShellFeature| f.mesh().is_ok_and(named));
+
+        let mut c = MeshSmoothFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(Some(body("a"))).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshSmoothFeature| f.mesh().is_ok_and(named));
+
+        let mut c = MeshReverseNormalFeatures::new(DesignMode::Parametric);
+        let i = c
+            .create_input(Some(MeshSelection::Body(body("a"))))
+            .unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshReverseNormalFeature| f
+            .mesh()
+            .is_ok_and(selected));
+
+        let mut c = MeshSeparateFeatures::new(DesignMode::Parametric);
+        let i = c
+            .create_input(Some(MeshSelection::Body(body("a"))))
+            .unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshSeparateFeature| f.mesh().is_ok_and(selected));
+
+        let mut c = MeshCombineFaceGroupsFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(vec![face_group(&body("a"), 1)]).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &MeshCombineFaceGroupsFeature| f
+            .input_face_groups()
+            .is_ok_and(|g| g.len() == 1));
+
+        let mut c = TessellateFeatures::new(DesignMode::Parametric);
+        let i = c.create_input(vec![BRepBody::new_empty()]).unwrap();
+        c.add(Some(i)).unwrap();
+        readable!(c, |f: &TessellateFeature| f
+            .input_bodies()
+            .is_ok_and(|b| b.len() == 1));
+    }
+
+    // -- §8.10 Reverse Normal applies the reversal --------------------------
+
+    #[test]
+    fn reverse_normal_reverses_the_whole_body() {
+        let mut coll = MeshReverseNormalFeatures::new(DesignMode::Parametric);
+        let input = coll
+            .create_input(Some(MeshSelection::Body(two_triangle_body("a"))))
+            .unwrap();
+        let feature = coll.add(Some(input)).unwrap().unwrap();
+        let MeshSelection::Body(reversed) = feature.mesh().unwrap() else {
+            panic!("body selection expected");
+        };
+        assert_eq!(
+            reversed.mesh().triangle_node_indices(),
+            vec![0, 2, 1, 3, 5, 4]
+        );
+        assert_eq!(
+            reversed.mesh().normal_vectors_as_double(),
+            vec![[0.0, 0.0, -1.0]; 6]
+        );
+        let display = reversed.display_meshes().item(0).unwrap();
+        assert_eq!(display.node_indices(), &[0, 2, 1, 3, 5, 4]);
+        assert_eq!(display.normal_vectors_as_double(), vec![[0.0, 0.0, -1.0]; 6]);
+    }
+
+    #[test]
+    fn reverse_normal_reverses_only_the_selected_face_groups() {
+        let mut coll = MeshReverseNormalFeatures::new(DesignMode::Parametric);
+        let source = two_triangle_body("a");
+        let input = coll
+            .create_input(Some(MeshSelection::FaceGroups(vec![face_group(
+                &source, 2,
+            )])))
+            .unwrap();
+        let feature = coll.add(Some(input)).unwrap().unwrap();
+        let groups = feature.mesh().unwrap().face_groups().unwrap();
+        let reversed = groups[0].parent_body();
+        assert_eq!(
+            reversed.mesh().triangle_node_indices(),
+            vec![0, 1, 2, 3, 5, 4]
+        );
+        let normals = reversed.mesh().normal_vectors_as_double();
+        assert_eq!(normals[..3], [[0.0, 0.0, 1.0]; 3]);
+        assert_eq!(normals[3..], [[0.0, 0.0, -1.0]; 3]);
+        assert_eq!(
+            reversed.display_meshes().item(0).unwrap().node_indices(),
+            &[0, 1, 2, 3, 5, 4]
+        );
+    }
+
     // -- §8.1 item 6: the marker gate ------------------------------------
 
     #[test]
