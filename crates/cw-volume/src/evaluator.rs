@@ -11,7 +11,9 @@
 //! [`GraphNode::has_valid_properties`]) fails with [`VolumeError::BadProperty`].
 //! Referenced-geometry nodes map the sample point by their transform-reference copies, then
 //! query the custom SDF store, the beam network or the host's geometry resolver of the
-//! [`ReferenceEnv`]. Texture images are not sampled locally: a texture node fails with
+//! [`ReferenceEnv`]. A non-zero `thin band limit` caps a beam network's distance at its
+//! magnitude and is passed to the resolver; custom SDFs ignore it. A `distance type` outside
+//! 0–2 writes no value in Fusion, so the value is undefined there; this crate gives NaN. Texture images are not sampled locally: a texture node fails with
 //! [`VolumeError::EvaluatorCannotBeBuilt`].
 //!
 //! Channel/output nodes carry no output pins, so their value is the value flowing into their
@@ -437,22 +439,26 @@ fn evaluate_output(
         // ------------------------------------------------------------ referenced geometry --
         "ReferencedGeometrySDF" => {
             let q = referenced_query(node, xyz()?);
+            let band = num("thin band limit", 0.0);
+            let band = (band != 0.0).then_some(band.abs());
             let d = match geometry_slot(node, "geometry")? {
                 GeometrySlot::CustomCallback { id } => env
                     .store
                     .signed_distance(id, q.x, q.y, q.z)
                     .ok_or(VolumeError::BadProperty)??,
-                GeometrySlot::Beam(net) => net.signed_distance(q),
+                // The band caps a beam network's distance from above.
+                GeometrySlot::Beam(net) => band.map_or(net.signed_distance(q), |b| {
+                    net.signed_distance(q).min(b)
+                }),
                 GeometrySlot::GeometryGroup { paths } => {
-                    let band = num("thin band limit", 0.0);
-                    let band = (band != 0.0).then_some(band.abs());
                     resolver(env)?.signed_distance(paths, q, band)
                 }
                 GeometrySlot::Empty => return Err(VolumeError::BadProperty),
             };
-            eval::apply_distance_type(d, int("distance type", 0))
-                .map(FieldValue::Scalar)
-                .ok_or(VolumeError::Unexpected("the distance type gives no value"))
+            // A distance type outside 0–2 writes no value: the crate reports NaN.
+            Ok(FieldValue::Scalar(
+                eval::apply_distance_type(d, int("distance type", 0)).unwrap_or(f64::NAN),
+            ))
         }
         "ReferencedCurveLength" => {
             let q = referenced_query(node, xyz()?);
@@ -919,5 +925,25 @@ mod tests {
         geometry_mut(&mut g, r).set_beam_network(Some(&net), &ctx()).unwrap();
         let v = eval_at(&g, out(&g, r), Vector3D::new(5.0, 3.0, 0.0)).unwrap();
         assert!((v.as_scalar().unwrap() - 2.625).abs() < 1e-15);
+        // The thin band caps the distance at |band|, whatever the band's sign; inside a beam
+        // the distance stays negative.
+        let net = BeamNetwork::new(
+            vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(1.0, 0.0, 0.0)],
+            vec![0, 1],
+            vec![0.1, 0.1],
+        );
+        geometry_mut(&mut g, r).set_beam_network(Some(&net), &ctx()).unwrap();
+        let far = Vector3D::new(0.5, 2.0, 0.0);
+        let inside = Vector3D::new(0.5, 0.05, 0.0);
+        for (band, want_far) in [(0.0, 1.9), (0.5, 0.5), (-0.5, 0.5), (3.0, 1.9)] {
+            set(&mut g, r, "thin band limit", NodePropertyValue::Scalar(band));
+            let v = eval_at(&g, out(&g, r), far).unwrap().as_scalar().unwrap();
+            assert!((v - want_far).abs() < 1e-12, "band {band}: {v}");
+            let v = eval_at(&g, out(&g, r), inside).unwrap().as_scalar().unwrap();
+            assert!((v + 0.05).abs() < 1e-12, "band {band}: {v}");
+        }
+        // A distance type outside 0–2 gives NaN.
+        set(&mut g, r, "distance type", NodePropertyValue::Int(5));
+        assert!(eval_at(&g, out(&g, r), far).unwrap().as_scalar().unwrap().is_nan());
     }
 }
