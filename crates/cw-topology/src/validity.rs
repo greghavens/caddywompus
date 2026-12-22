@@ -69,7 +69,7 @@ fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
     let mut problems = Vec::new();
     for index in 0..topo.parts().vertices.len() {
         if !fans.fan_is_manifold(topo, index) {
-            problems.push(TopologyError::NonManifoldVertex {
+            problems.push(TopologyError::BrokenVertexFan {
                 index: index as u32,
             });
         }
@@ -321,7 +321,7 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
         let edge_ok = parts.edges.get(coedge.edge.index() as usize).is_some();
         let loop_ok = parts.loops.get(coedge.in_loop.index() as usize).is_some();
         if !edge_ok || !loop_ok {
-            problems.push(TopologyError::InconsistentCoedges {
+            problems.push(TopologyError::BrokenCoedgeStructure {
                 index: index as u32,
             });
         }
@@ -339,14 +339,14 @@ fn check_references(topo: &Topology) -> Vec<TopologyError> {
     }
     for (index, loop_) in parts.loops.iter().enumerate() {
         if parts.faces.get(loop_.face.index() as usize).is_none() {
-            problems.push(TopologyError::InconsistentCoedges {
+            problems.push(TopologyError::BrokenCoedgeStructure {
                 index: index as u32,
             });
         }
     }
     for (index, face) in parts.faces.iter().enumerate() {
         if parts.shells.get(face.shell.index() as usize).is_none() {
-            problems.push(TopologyError::InconsistentCoedges {
+            problems.push(TopologyError::BrokenCoedgeStructure {
                 index: index as u32,
             });
         }
@@ -515,7 +515,7 @@ fn check_edges(topo: &Topology) -> Vec<TopologyError> {
     for (edge_index, edge) in parts.edges.iter().enumerate() {
         let coedges = topo.edge_coedges(EdgeId::new(edge_index as u32));
         if coedges.len() > 2 {
-            problems.push(TopologyError::NonManifoldEdge {
+            problems.push(TopologyError::EdgeUsedMoreThanTwice {
                 index: edge_index as u32,
             });
             continue;
@@ -626,7 +626,7 @@ fn check_edge_pair(
         // (deferred with the face-sense/trim model); until then the check
         // requires periodicity in at least one direction.
         if first.forward == second.forward {
-            problems.push(TopologyError::InconsistentOrientation { index: edge_index });
+            problems.push(TopologyError::MisorientedFaces { index: edge_index });
         }
         let periodic = topo
             .loop_(first.in_loop)
@@ -635,12 +635,12 @@ fn check_edge_pair(
                 face.surface.period_u().is_some() || face.surface.period_v().is_some()
             });
         if !periodic {
-            problems.push(TopologyError::InconsistentCoedges { index: edge_index });
+            problems.push(TopologyError::BrokenCoedgeStructure { index: edge_index });
         }
     } else if closed_shell(topo, first.in_loop) && closed_shell(topo, second.in_loop) {
         // Two faces of a closed shell cross this edge in opposite directions.
         if first.forward == second.forward {
-            problems.push(TopologyError::InconsistentOrientation { index: edge_index });
+            problems.push(TopologyError::MisorientedFaces { index: edge_index });
         }
     }
 }
@@ -675,7 +675,7 @@ fn check_degenerate(
         match forward {
             None => forward = Some(c.forward),
             Some(f) if f != c.forward => {
-                problems.push(TopologyError::SpurAtBothEnds { index: edge_index });
+                problems.push(TopologyError::DegenerateEdgeUsedBothWays { index: edge_index });
                 return;
             }
             Some(_) => {}
@@ -778,7 +778,7 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
                 next_edge.end
             };
             if end != start {
-                problems.push(TopologyError::InconsistentCoedges {
+                problems.push(TopologyError::BrokenCoedgeStructure {
                     index: loop_index as u32,
                 });
                 break;
@@ -1114,7 +1114,7 @@ fn check_shells(topo: &Topology) -> Vec<TopologyError> {
         // Incidence is validated within the shell: a co-edge living in
         // another shell does not close this one.
         if !shell_is_closed(topo, shell_index) {
-            problems.push(TopologyError::SheetNotClosed {
+            problems.push(TopologyError::ClosedShellWithBoundary {
                 index: shell_index as u32,
             });
             continue;
@@ -1198,9 +1198,9 @@ pub fn shell_is_closed(topo: &Topology, shell_index: usize) -> bool {
 }
 
 /// Whether the degenerate edge `edge` carries a valid collapse: all of its
-/// uses run in one direction (opposed uses are a spur, which
-/// `check_degenerate` reports), and every face owning a use carries the
-/// edge's start vertex on its singular locus. A use whose loop, face or the
+/// uses run in one direction (opposed uses are a degenerate edge used both
+/// ways, which `check_degenerate` reports), and every face owning a use
+/// carries the edge's start vertex on its singular locus. A use whose loop, face or the
 /// edge's start vertex does not resolve cannot show ownership and fails the
 /// exemption. Mirrors the degenerate-edge check without its diagnostics.
 fn degenerate_collapse_is_valid(topo: &Topology, edge: crate::ids::EdgeId) -> bool {
@@ -1215,7 +1215,7 @@ fn degenerate_collapse_is_valid(topo: &Topology, edge: crate::ids::EdgeId) -> bo
         };
         match forward {
             None => forward = Some(c.forward),
-            Some(f) if f != c.forward => return false, // spur, not a collapse
+            Some(f) if f != c.forward => return false, // used both ways, not a collapse
             Some(_) => {}
         }
         if let Some(face_id) = topo.loop_(c.in_loop).map(|l| l.face) {
