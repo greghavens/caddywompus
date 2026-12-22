@@ -24,6 +24,8 @@ pub trait Real:
 {
     /// A constant.
     fn c(v: f64) -> Self;
+    /// A value with derivative `d` along the seeded direction (plain values drop `d`).
+    fn dual(v: f64, d: f64) -> Self;
     /// The value (the derivative part dropped).
     fn v(self) -> f64;
     fn sqrt(self) -> Self;
@@ -58,6 +60,9 @@ pub trait Real:
 
 impl Real for f64 {
     fn c(v: f64) -> Self {
+        v
+    }
+    fn dual(v: f64, _d: f64) -> Self {
         v
     }
     fn v(self) -> f64 {
@@ -194,6 +199,9 @@ impl Div<f64> for Dual {
 impl Real for Dual {
     fn c(v: f64) -> Self {
         Self { v, d: 0.0 }
+    }
+    fn dual(v: f64, d: f64) -> Self {
+        Self { v, d }
     }
     fn v(self) -> f64 {
         self.v
