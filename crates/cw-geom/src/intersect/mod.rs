@@ -1,5 +1,12 @@
 //! Intersections of lines and planes with curves and surfaces.
 //!
+//! These eight methods are the whole intersection surface of the transient geometry API: no
+//! other curve or surface type has an intersection method, and the only surface/surface
+//! intersection is a plane's with another surface. Containment of a parameter and the other
+//! evaluation queries are the `cw-math` evaluator traits; the API has no distance,
+//! closest-point or projection query. No path caps or truncates its results: every crossing
+//! is returned, in the documented order.
+//!
 //! The functions are methods of the geometry types: [`Line3D::intersect_with_curve`],
 //! [`Line3D::intersect_with_surface`], the same pair on [`InfiniteLine3D`], and
 //! [`Plane::intersect_with_curve`] / [`Plane::intersect_with_surface`] (plus
