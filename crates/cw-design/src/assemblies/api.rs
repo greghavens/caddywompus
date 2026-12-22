@@ -1900,14 +1900,32 @@ impl Design {
         })
     }
 
-    /// `MotionLink.valueOne` and `valueTwo` (model parameters).
+    /// `MotionLink.valueOne` and `valueTwo`: the link's model parameters, `None` without
+    /// a timeline feature (a direct design).
     ///
     /// # Errors
     /// Code 4 for a deleted link.
-    pub fn motion_link_values(&self, k: &AssemblyKey) -> DesignResult<(ParamKey, ParamKey)> {
+    pub fn motion_link_values(&self, k: &AssemblyKey) -> DesignResult<Option<(ParamKey, ParamKey)>> {
         api(|| {
             let l = self.link(k)?;
-            Ok((self.state.param_key(l.params[0]), self.state.param_key(l.params[1])))
+            if self.state.entry(k.index).is_none() {
+                return Ok(None);
+            }
+            Ok(Some((self.state.param_key(l.params[0]), self.state.param_key(l.params[1]))))
+        })
+    }
+
+    /// `MotionLink.isReversed` setter: the link's motions and values are passed again with
+    /// the new reversal, which needs two distinct joints.
+    ///
+    /// # Errors
+    /// Code 3 for a link whose two motions are on one joint; code 4 for a deleted link.
+    pub fn set_motion_link_is_reversed(&mut self, k: &AssemblyKey, is_reversed: bool) -> DesignResult<bool> {
+        api(|| {
+            let l = self.link(k)?.clone();
+            let expression = |p: u64| self.state.params.param(p).map(|x| x.expression().to_owned()).unwrap_or_default();
+            let (v1, v2) = (expression(l.params[0]), expression(l.params[1]));
+            self.set_motion_link_data(k, l.motion_one, Some(&v1), l.motion_two, Some(&v2), is_reversed)
         })
     }
 
@@ -1938,6 +1956,11 @@ impl Design {
             let v1 = value_one.ok_or_else(|| bad("invalid argument valueOne"))?;
             let v2 = value_two.ok_or_else(|| bad("invalid argument valueTwo"))?;
             let l = self.link(k)?.clone();
+            // The edit looks for side two's joint apart from side one's, so a link of one
+            // joint's two motions has no first joint to give.
+            if l.joint_two.is_none_or(|j| j == l.joint_one) {
+                return Err(bad("the first joint is not provided"));
+            }
             self.check_link(l.joint_one, l.joint_two, motion_one, motion_two, Some(i))?;
             self.commit(
                 "Edit Motion Link",
