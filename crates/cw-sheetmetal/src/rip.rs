@@ -54,16 +54,18 @@
 //!
 //! Units: lengths (the gap, the offsets) in cm (§1.5).
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use crate::body::{EdgeRef, FaceRef, VertexRef};
 use cw_features::ValueInput;
+use cw_math::Point3;
 
 use crate::enums::RipFeatureDefinitionTypes;
-use crate::error::SheetMetalError;
-use crate::timeline::{Timeline, TimelineObject};
-use crate::value::api;
+use crate::error::{SheetMetalError, failure};
+use crate::geometry;
+use crate::timeline::{BodySet, ComputeStep, Timeline, TimelineObject};
+use crate::value::{api, evaluate};
 
 /// §9.2: the null-face message of `setByFace`.
 const INVALID_FACE_ARG_MSG: &str = "Invalid face argument";
@@ -422,6 +424,121 @@ impl RipRecord {
         candidate.check_edge_offsets()?;
         record.borrow_mut().data = candidate;
         Ok(result)
+    }
+}
+
+/// A rip gap that is not a positive length.
+const RIP_GAP_NOT_POSITIVE_MSG: &str = "the rip gap must be a positive length";
+
+/// The model point an endpoint names: a vertex's point, or the point `offset` along an
+/// edge from its start, an offset outside the edge snapping to the nearer end.
+fn endpoint_point(
+    bodies: &BodySet,
+    edge: Option<EdgeRef>,
+    vertex: Option<VertexRef>,
+    offset: Option<&ValueInput>,
+) -> Result<Point3, SheetMetalError> {
+    let missing = || SheetMetalError::Compute(failure::RIP_MISSING_INPUTS);
+    match RipData::resolve_point(edge, vertex)? {
+        RipPointEntity::Vertex(vertex) => bodies
+            .body_of_vertex(vertex)
+            .and_then(|body| body.vertex_point(vertex))
+            .ok_or_else(missing),
+        RipPointEntity::Edge(edge) => {
+            let (a, b) = bodies
+                .body_of_edge(edge)
+                .and_then(|body| body.edge_ends(edge))
+                .ok_or_else(missing)?;
+            let offset = offset
+                .and_then(|value| evaluate(value, "cm"))
+                .ok_or_else(missing)?;
+            let length = (b - a).length();
+            let s = offset.clamp(0.0, length);
+            Ok(a + (b - a) * (s / length))
+        }
+    }
+}
+
+/// The geometric step of a rip: the body the rip's entities lie on is cut (a whole face,
+/// a slot along a bend edge or a slot between two points), and the parts it falls into
+/// become bodies of their own, the largest keeping the body.
+struct RipStep {
+    record: OnceCell<Weak<RefCell<RipRecord>>>,
+    initial: RipData,
+}
+
+impl ComputeStep for RipStep {
+    fn compute(&self, bodies: &mut BodySet) -> Result<(), SheetMetalError> {
+        let data = match self.record.get().and_then(Weak::upgrade) {
+            Some(record) => record.borrow().data.clone(),
+            None => self.initial.clone(),
+        };
+        let missing = || SheetMetalError::Compute(failure::RIP_MISSING_INPUTS);
+        let gap = || -> Result<f64, SheetMetalError> {
+            let gap = data
+                .gap
+                .as_ref()
+                .and_then(|value| evaluate(value, "cm"))
+                .ok_or_else(missing)?;
+            if gap <= 0.0 {
+                return Err(SheetMetalError::Compute(RIP_GAP_NOT_POSITIVE_MSG));
+            }
+            Ok(gap)
+        };
+        let (key, parts) = match data.rip_type {
+            RipFeatureDefinitionTypes::Undefined => return Err(missing()),
+            RipFeatureDefinitionTypes::Face => {
+                let face = data.face.ok_or_else(missing)?;
+                let body = bodies.body_of_face(face).ok_or_else(missing)?.clone();
+                let key = body.key();
+                (key, geometry::rip_face(body, face, || bodies.new_key())?)
+            }
+            RipFeatureDefinitionTypes::AlongEdge => {
+                let edge = data.edge.ok_or_else(missing)?;
+                let gap = gap()?;
+                let body = bodies.body_of_edge(edge).ok_or_else(missing)?.clone();
+                let key = body.key();
+                (
+                    key,
+                    geometry::rip_along_edge(body, edge, gap, || bodies.new_key())?,
+                )
+            }
+            RipFeatureDefinitionTypes::BetweenPoints => {
+                let gap = gap()?;
+                let a = endpoint_point(
+                    bodies,
+                    data.point_one_edge,
+                    data.point_one_vertex,
+                    data.offset_one.as_ref(),
+                )?;
+                let b = endpoint_point(
+                    bodies,
+                    data.point_two_edge,
+                    data.point_two_vertex,
+                    data.offset_two.as_ref(),
+                )?;
+                let body_of = |edge: Option<EdgeRef>, vertex: Option<VertexRef>| {
+                    edge.map(|e| e.body()).or(vertex.map(|v| v.body()))
+                };
+                let key =
+                    body_of(data.point_one_edge, data.point_one_vertex).ok_or_else(missing)?;
+                if body_of(data.point_two_edge, data.point_two_vertex) != Some(key) {
+                    return Err(SheetMetalError::Compute(
+                        failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE,
+                    ));
+                }
+                let body = bodies.take_copy(key).ok_or_else(missing)?;
+                (
+                    key,
+                    geometry::rip_between_points(body, a, b, gap, || bodies.new_key())?,
+                )
+            }
+        };
+        bodies.remove(key);
+        for part in parts {
+            bodies.insert(part)?;
+        }
+        Ok(())
     }
 }
 
@@ -897,6 +1014,11 @@ impl RipFeatures {
             }
             let data = RipData::from_input(&input);
             data.check_edge_offsets()?;
+            let step = Rc::new(RipStep {
+                record: OnceCell::new(),
+                initial: data.clone(),
+            });
+            let timeline = self.timeline.add_step(step.clone())?;
             self.count += 1;
             // Naming by the flange/hem convention (first plain, nth "Rip{n}") —
             // unmeasured for rips (UNCERTAIN SM-32).
@@ -908,10 +1030,11 @@ impl RipFeatures {
             let record = Rc::new(RefCell::new(RipRecord {
                 id: RipId::new(self.records.borrow().len() as u32),
                 name,
-                timeline: self.timeline.insert(),
+                timeline,
                 data,
                 history_based: true,
             }));
+            let _ = step.record.set(Rc::downgrade(&record));
             self.records.borrow_mut().push(Rc::clone(&record));
             Ok(RipFeature { record })
         })
@@ -926,6 +1049,7 @@ impl RipFeatures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::body::{FaceKind, SheetBody};
     use cw_features::FeatureErrorCode;
 
     fn real(value: f64) -> ValueInput {
@@ -936,23 +1060,36 @@ mod tests {
         real(0.2)
     }
 
-    fn along_edge_input() -> RipFeatureInput {
+    /// The tangent edge where the flanged plate's flat meets its bend, on the reference
+    /// side (from (10, 6, 0) to (0, 6, 0)).
+    fn bend_edge(timeline: &Timeline) -> EdgeRef {
+        crate::testing::edge(timeline, [10.0, 6.0, 0.0], [0.0, 6.0, 0.0])
+    }
+
+    fn along_edge_input(timeline: &Timeline) -> RipFeatureInput {
         let mut input = RipFeatureInput::new();
         assert!(
             input
-                .set_along_edge(Some(crate::testing::loose_edge(3)), Some(gap()))
+                .set_along_edge(Some(bend_edge(timeline)), Some(gap()))
                 .unwrap()
         );
         input
     }
 
-    fn vertex_vertex_input() -> RipFeatureInput {
+    /// The plate's corners (0, 0, 0) and (10, 6, 0): a rip across its diagonal.
+    fn vertex_vertex_input(timeline: &Timeline) -> RipFeatureInput {
         let mut input = RipFeatureInput::new();
         assert!(
             input
                 .set_between_points(
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
+                    Some(RipPointEntity::Vertex(crate::testing::vertex(
+                        timeline,
+                        [0.0, 0.0, 0.0]
+                    ))),
+                    Some(RipPointEntity::Vertex(crate::testing::vertex(
+                        timeline,
+                        [10.0, 6.0, 0.0]
+                    ))),
                     Some(gap()),
                     None,
                     None
@@ -960,6 +1097,43 @@ mod tests {
                 .unwrap()
         );
         input
+    }
+
+    /// The plate's bottom edges along y = 0 (starting at (0, 0, 0)) and y = 6 (starting
+    /// at (10, 6, 0)).
+    fn plate_edges(timeline: &Timeline) -> (EdgeRef, EdgeRef) {
+        (
+            crate::testing::edge(timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            crate::testing::far_bottom_edge(timeline),
+        )
+    }
+
+    fn edge_edge_input(timeline: &Timeline, one: f64, two: f64) -> RipFeatureInput {
+        let (near, far) = plate_edges(timeline);
+        let mut input = RipFeatureInput::new();
+        assert!(
+            input
+                .set_between_points(
+                    Some(RipPointEntity::Edge(near)),
+                    Some(RipPointEntity::Edge(far)),
+                    Some(gap()),
+                    Some(real(one)),
+                    Some(real(two))
+                )
+                .unwrap()
+        );
+        input
+    }
+
+    /// The flat areas of the timeline's bodies, largest first.
+    fn areas(timeline: &Timeline) -> Vec<f64> {
+        let mut areas: Vec<f64> = timeline.bodies().iter().map(SheetBody::flat_area).collect();
+        areas.sort_by(|a, b| b.total_cmp(a));
+        areas
+    }
+
+    fn assert_near(got: f64, expected: f64) {
+        assert!((got - expected).abs() < 1e-9, "{got} != {expected}");
     }
 
     #[test]
@@ -1024,81 +1198,109 @@ mod tests {
     }
 
     #[test]
-    fn along_edge_flow_and_definition_guards() {
-        let mut features = RipFeatures::new();
-        let feature = features.add(along_edge_input()).unwrap();
+    fn along_edge_cuts_the_slot_across_the_bend_edge() {
+        // The slot is centred on the edge: the flat loses half the gap beside the edge
+        // and the bend the other half, so the flange comes away as a body of its own.
+        let timeline = crate::testing::flanged_plate();
+        let key = crate::testing::body(&timeline).key();
+        let flange_area = crate::testing::body(&timeline).flat_area() - 60.0;
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let edge = bend_edge(&timeline);
+        let feature = features.add(along_edge_input(&timeline)).unwrap();
         assert_eq!(
             feature.definition_type(),
             RipFeatureDefinitionTypes::AlongEdge
         );
-        assert_eq!(
-            feature.definition().rip_edge().unwrap(),
-            crate::testing::loose_edge(3)
-        );
+        assert_eq!(feature.definition().rip_edge().unwrap(), edge);
         assert_eq!(
             feature.definition().gap_distance(),
             Some(ValueInput::Real(0.2))
         );
+        assert_eq!(timeline.bodies().len(), 2);
+        // The plate holds the most material and keeps the body.
+        let plate = timeline.body(key).unwrap();
+        assert_near(plate.flat_area(), 10.0 * 5.9);
+        let bb = plate.bounding_box();
+        assert_near(bb.max.y, 5.9);
+        assert_near(bb.min.z, 0.0);
+        assert_near(areas(&timeline)[1], flange_area - 10.0 * 0.1);
         // Wrong-type guards.
         let err = feature.definition().rip_face().unwrap_err();
-        assert_eq!(err.message(), "This rip feature is not a face rip");
+        assert_eq!(err.message(), NOT_A_FACE_RIP_MSG);
         let err = feature.definition().point_one_entity().unwrap_err();
-        assert_eq!(
-            err.message(),
-            "This rip feature is not a between points rip"
-        );
+        assert_eq!(err.message(), NOT_A_BETWEEN_POINTS_RIP_MSG);
     }
 
     #[test]
-    fn face_flow() {
-        let mut features = RipFeatures::new();
+    fn along_edge_needs_a_bend_edge() {
+        // An outline edge of a flat plate is not where a flat meets a bend.
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
         let mut input = RipFeatureInput::new();
-        assert!(
-            input
-                .set_by_face(Some(crate::testing::loose_face(9)))
-                .unwrap()
-        );
+        input
+            .set_along_edge(
+                Some(crate::testing::far_bottom_edge(&timeline)),
+                Some(gap()),
+            )
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.message(), failure::RIP_NOT_TANGENT_CONTINUOUS);
+        assert_eq!(features.count(), 0);
+        assert_eq!(timeline.bodies().len(), 1);
+    }
+
+    #[test]
+    fn face_rip_removes_the_bend() {
+        let timeline = crate::testing::flanged_plate();
+        let key = crate::testing::body(&timeline).key();
+        let bend = crate::testing::faces_of(&timeline, FaceKind::BendInner)[0];
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let mut input = RipFeatureInput::new();
+        assert!(input.set_by_face(Some(bend)).unwrap());
         let feature = features.add(input).unwrap();
         assert_eq!(feature.definition_type(), RipFeatureDefinitionTypes::Face);
-        assert_eq!(
-            feature.definition().rip_face().unwrap(),
-            crate::testing::loose_face(9)
-        );
-        // A face rip never stores a gap; the modeled getter returns None
-        // (no message is known for the wrong-class read).
+        assert_eq!(feature.definition().rip_face().unwrap(), bend);
         assert_eq!(feature.definition().gap_distance(), None);
+        // The plate and the flange part: 10 × 6 and 10 × 1.5.
+        assert_eq!(timeline.bodies().len(), 2);
+        assert_near(timeline.body(key).unwrap().flat_area(), 60.0);
+        assert_near(areas(&timeline)[1], 15.0);
+        let flange = timeline
+            .bodies()
+            .into_iter()
+            .find(|b| b.key() != key)
+            .unwrap();
+        let bb = flange.bounding_box();
+        assert_near(bb.max.z, -0.25);
+        assert_near(bb.min.z, -1.75);
     }
 
     #[test]
-    fn between_points_flow_and_offset_getters() {
-        let mut features = RipFeatures::new();
-        // Vertex-vertex: each offset getter is null precisely for its own
-        // vertex endpoint (§22.1).
-        let feature = features.add(vertex_vertex_input()).unwrap();
-        assert_eq!(
-            feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Vertex(crate::testing::loose_vertex(1))
-        );
-        assert_eq!(feature.definition().point_one_offset(), None);
-        assert_eq!(feature.definition().point_two_offset(), None);
-
-        // Edge endpoints with offsets.
+    fn face_rip_of_a_side_face_fails() {
+        let timeline = crate::testing::plate();
+        let side = crate::testing::faces_of(&timeline, FaceKind::Side)[0];
+        let mut features = RipFeatures::with_timeline(&timeline);
         let mut input = RipFeatureInput::new();
-        assert!(
-            input
-                .set_between_points(
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
-                    Some(gap()),
-                    Some(real(1.0)),
-                    Some(real(2.0))
-                )
-                .unwrap()
-        );
-        let feature = features.add(input).unwrap();
+        input.set_by_face(Some(side)).unwrap();
+        assert!(features.add(input).is_err());
+        assert_eq!(features.count(), 0);
+    }
+
+    #[test]
+    fn between_points_with_edge_offsets_splits_the_plate() {
+        // The measured edge-edge case: offsets 1 and 2 along the two 10 cm edges, from
+        // their starts (0, 0) and (10, 6), so the slot runs from (1, 0) to (8, 6).
+        let timeline = crate::testing::plate();
+        let (near, far) = plate_edges(&timeline);
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(edge_edge_input(&timeline, 1.0, 2.0)).unwrap();
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Edge(crate::testing::loose_edge(5))
+            RipPointEntity::Edge(near)
+        );
+        assert_eq!(
+            feature.definition().point_two_entity().unwrap(),
+            RipPointEntity::Edge(far)
         );
         assert_eq!(
             feature.definition().point_one_offset(),
@@ -1108,6 +1310,103 @@ mod tests {
             feature.definition().point_two_offset(),
             Some(ValueInput::Real(2.0))
         );
+        // Across the 6 cm depth the slot is 0.2·√85/6 wide in x.
+        let half = 0.1 * 85f64.sqrt() / 6.0;
+        let got = areas(&timeline);
+        assert_eq!(got.len(), 2);
+        assert_near(got[0], 33.0 - 6.0 * half);
+        assert_near(got[1], 27.0 - 6.0 * half);
+    }
+
+    #[test]
+    fn between_points_offsets_outside_the_edge_snap_to_its_ends() {
+        // −1 snaps to the near edge's start (0, 0) and 20 to the far edge's end (0, 6):
+        // the slot runs along the plate's side and trims half the gap off it.
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        features
+            .add(edge_edge_input(&timeline, -1.0, 20.0))
+            .unwrap();
+        assert_eq!(timeline.bodies().len(), 1);
+        crate::testing::assert_bounds(&timeline, [0.1, 0.0, 0.0, 10.0, 6.0, 0.25]);
+    }
+
+    #[test]
+    fn between_points_vertices_split_the_plate_in_halves() {
+        // Each offset getter is null precisely for its own vertex endpoint (§22.1); the
+        // diagonal slot leaves two halves of equal area.
+        let timeline = crate::testing::plate();
+        let origin = crate::testing::vertex(&timeline, [0.0, 0.0, 0.0]);
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(vertex_vertex_input(&timeline)).unwrap();
+        assert_eq!(
+            feature.definition().point_one_entity().unwrap(),
+            RipPointEntity::Vertex(origin)
+        );
+        assert_eq!(feature.definition().point_one_offset(), None);
+        assert_eq!(feature.definition().point_two_offset(), None);
+        let got = areas(&timeline);
+        assert_eq!(got.len(), 2);
+        // Each half is its triangle shrunk by the slot's half width over the triangle's
+        // height above the diagonal (60 / √136).
+        let half = 30.0 * (1.0 - 0.1 * 136f64.sqrt() / 60.0).powi(2);
+        assert_near(got[0], half);
+        assert_near(got[1], half);
+    }
+
+    #[test]
+    fn between_points_needs_a_shared_face() {
+        // A point on the reference side and one on the opposite side share no face.
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let mut input = RipFeatureInput::new();
+        input
+            .set_between_points(
+                Some(RipPointEntity::Vertex(crate::testing::vertex(
+                    &timeline,
+                    [0.0, 0.0, 0.0],
+                ))),
+                Some(RipPointEntity::Vertex(crate::testing::vertex(
+                    &timeline,
+                    [10.0, 6.0, 0.25],
+                ))),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.message(), failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE);
+        assert_eq!(features.count(), 0);
+    }
+
+    #[test]
+    fn a_gap_that_is_not_positive_fails() {
+        for bad in [0.0, -0.2] {
+            let timeline = crate::testing::flanged_plate();
+            let mut features = RipFeatures::with_timeline(&timeline);
+            let mut input = RipFeatureInput::new();
+            input
+                .set_along_edge(Some(bend_edge(&timeline)), Some(real(bad)))
+                .unwrap();
+            let err = features.add(input).unwrap_err();
+            assert_eq!(err.message(), RIP_GAP_NOT_POSITIVE_MSG);
+            assert_eq!(features.count(), 0);
+            assert_eq!(timeline.bodies().len(), 1);
+        }
+    }
+
+    #[test]
+    fn references_to_no_body_fail_at_add() {
+        let timeline = crate::testing::plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let mut input = RipFeatureInput::new();
+        input
+            .set_by_face(Some(crate::testing::loose_face(0)))
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.message(), failure::RIP_MISSING_INPUTS);
+        assert_eq!(features.count(), 0);
     }
 
     #[test]
@@ -1148,30 +1447,24 @@ mod tests {
     fn offset_residue_edge_then_edge_null_keeps_offset() {
         // The offset is stored only when non-null: an edge endpoint whose
         // second call passes a null offset keeps the first call's offset.
+        let timeline = crate::testing::plate();
+        let (near, _) = plate_edges(&timeline);
+        let corner = crate::testing::vertex(&timeline, [10.0, 6.0, 0.0]);
         let mut input = RipFeatureInput::new();
-        assert!(
-            input
-                .set_between_points(
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
-                    Some(gap()),
-                    Some(real(1.0)),
-                    None
-                )
-                .unwrap()
-        );
-        assert!(
-            input
-                .set_between_points(
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
-                    Some(gap()),
-                    None,
-                    None
-                )
-                .unwrap()
-        );
-        let mut features = RipFeatures::new();
+        for offset in [Some(real(1.0)), None] {
+            assert!(
+                input
+                    .set_between_points(
+                        Some(RipPointEntity::Edge(near)),
+                        Some(RipPointEntity::Vertex(corner)),
+                        Some(gap()),
+                        offset,
+                        None
+                    )
+                    .unwrap()
+            );
+        }
+        let mut features = RipFeatures::with_timeline(&timeline);
         let feature = features.add(input).unwrap();
         assert_eq!(
             feature.definition().point_one_offset(),
@@ -1182,53 +1475,65 @@ mod tests {
     #[test]
     fn redefine_gate_order() {
         // §9.3 gate messages: history gate first, then the edit gate.
-        let mut features = RipFeatures::new();
-        let feature = features.add(along_edge_input()).unwrap();
+        let timeline = crate::testing::flanged_plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(along_edge_input(&timeline)).unwrap();
         feature.set_history_based(false);
-        let err = feature
-            .set_by_face(Some(crate::testing::loose_face(9)))
-            .unwrap_err();
+        let bend = crate::testing::faces_of(&timeline, FaceKind::BendInner);
+        let err = feature.set_by_face(bend.first().copied()).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(
-            err.message(),
-            "This is currently supported just with history based model"
-        );
+        assert_eq!(err.message(), HISTORY_BASED_MSG);
         feature.set_history_based(true);
         // At the timeline end the feature is not rolled back to.
         assert!(!feature.can_be_edited());
+        let edge = feature.definition().rip_edge().unwrap();
         let err = feature
-            .redefine_to_along_edge(Some(crate::testing::loose_edge(4)), Some(gap()))
+            .redefine_to_along_edge(Some(edge), Some(gap()))
             .unwrap_err();
-        assert_eq!(err.message(), "The feature cannot be edited");
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
         assert!(feature.timeline_object().roll_to(true));
         assert!(feature.can_be_edited());
+        // Rolled back, the references are read on the body before the rip.
+        let before = crate::testing::body(&timeline);
+        let other = before
+            .find_edge(
+                Point3::new(10.0, 6.25, -0.25),
+                Point3::new(0.0, 6.25, -0.25),
+            )
+            .unwrap();
         assert!(
             feature
-                .redefine_to_along_edge(Some(crate::testing::loose_edge(4)), Some(gap()))
+                .redefine_to_along_edge(Some(other), Some(gap()))
                 .unwrap()
         );
         assert_eq!(
             feature.definition_type(),
             RipFeatureDefinitionTypes::AlongEdge
         );
-        assert_eq!(
-            feature.definition().rip_edge().unwrap(),
-            crate::testing::loose_edge(4)
-        );
+        assert_eq!(feature.definition().rip_edge().unwrap(), other);
+        // Moving on recomputes the rip at the bend's other edge: the flat keeps its
+        // whole depth and the flange part loses half the gap below the bend.
+        timeline.move_to_end();
+        assert!(feature.timeline_object().compute_error().is_none());
+        assert_eq!(timeline.bodies().len(), 2);
+        assert_near(areas(&timeline)[1], 15.0 - 10.0 * 0.1);
     }
 
     #[test]
     fn feature_redefine_residue_and_resolver_preference() {
         // §9.3 redefine applies the same residue semantics; the resolver
         // reading prefers the edge slot when both are set.
-        let mut features = RipFeatures::new();
-        let feature = features.add(vertex_vertex_input()).unwrap();
+        let timeline = crate::testing::plate();
+        let (near, _) = plate_edges(&timeline);
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(vertex_vertex_input(&timeline)).unwrap();
         assert!(feature.timeline_object().roll_to(true));
+        let corner = crate::testing::vertex(&timeline, [10.0, 6.0, 0.0]);
         assert!(
             feature
                 .redefine_to_between_points(
-                    Some(RipPointEntity::Edge(crate::testing::loose_edge(7))),
-                    Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
+                    Some(RipPointEntity::Edge(near)),
+                    Some(RipPointEntity::Vertex(corner)),
                     Some(gap()),
                     Some(real(1.5)),
                     None
@@ -1238,50 +1543,86 @@ mod tests {
         // The vertex slot was never cleared; the resolver prefers the edge.
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Edge(crate::testing::loose_edge(7))
+            RipPointEntity::Edge(near)
         );
         assert_eq!(
             feature.definition().point_one_offset(),
             Some(ValueInput::Real(1.5))
         );
+        timeline.move_to_end();
+        assert!(feature.timeline_object().compute_error().is_none());
+        assert_eq!(timeline.bodies().len(), 2);
     }
 
     #[test]
     fn naming_is_modeled_by_convention() {
-        // UNCERTAIN SM-32: first plain, nth "Rip{n}" (unmeasured).
-        let mut features = RipFeatures::new();
-        let first = features.add(along_edge_input()).unwrap();
+        // First plain, nth "Rip{n}"; a failed add takes no name.
+        let timeline = crate::testing::plate();
+        crate::testing::add_plate(
+            &timeline,
+            &[
+                [20.0, 0.0, 0.0],
+                [30.0, 0.0, 0.0],
+                [30.0, 6.0, 0.0],
+                [20.0, 6.0, 0.0],
+            ],
+            [0.0, 0.0, 1.0],
+        );
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let first = features.add(vertex_vertex_input(&timeline)).unwrap();
         assert_eq!(first.name(), "Rip");
-        let second = features.add(along_edge_input()).unwrap();
-        assert_eq!(second.name(), "Rip2");
-        assert_eq!(features.count(), 2);
-        assert!(features.item_by_name("Rip2").is_some());
-        assert!(features.item_by_name("rip").is_none());
-    }
-    #[test]
-    fn edge_endpoints_need_their_offsets() {
-        // §9.2: an edge endpoint needs its offset. A between-points rip with an edge
-        // endpoint and no offset fails at add (code 3); a redefinition that leaves an
-        // edge endpoint without one fails and changes nothing.
+        let mut bad = RipFeatureInput::new();
+        bad.set_by_face(Some(crate::testing::loose_face(0)))
+            .unwrap();
+        assert!(features.add(bad).is_err());
+        let a = crate::testing::vertex_anywhere(&timeline, [20.0, 0.0, 0.0]);
+        let b = crate::testing::vertex_anywhere(&timeline, [30.0, 6.0, 0.0]);
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(2))),
+                Some(RipPointEntity::Vertex(a)),
+                Some(RipPointEntity::Vertex(b)),
                 Some(gap()),
                 None,
                 None,
             )
             .unwrap();
-        let mut features = RipFeatures::new();
+        let second = features.add(input).unwrap();
+        assert_eq!(second.name(), "Rip2");
+        assert_eq!(features.count(), 2);
+        assert!(features.item_by_name("Rip2").is_some());
+        assert!(features.item_by_name("rip").is_none());
+        assert_eq!(timeline.bodies().len(), 4);
+    }
+
+    #[test]
+    fn edge_endpoints_need_their_offsets() {
+        // §9.2: an edge endpoint needs its offset. A between-points rip with an edge
+        // endpoint and no offset fails at add (code 3); a redefinition that leaves an
+        // edge endpoint without one fails and changes nothing.
+        let timeline = crate::testing::plate();
+        let (near, far) = plate_edges(&timeline);
+        let origin = crate::testing::vertex(&timeline, [0.0, 0.0, 0.0]);
+        let corner = crate::testing::vertex(&timeline, [10.0, 6.0, 0.0]);
+        let mut input = RipFeatureInput::new();
+        input
+            .set_between_points(
+                Some(RipPointEntity::Edge(near)),
+                Some(RipPointEntity::Vertex(corner)),
+                Some(gap()),
+                None,
+                None,
+            )
+            .unwrap();
+        let mut features = RipFeatures::with_timeline(&timeline);
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
-                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
+                Some(RipPointEntity::Vertex(origin)),
+                Some(RipPointEntity::Edge(far)),
                 Some(gap()),
                 None,
                 None,
@@ -1293,12 +1634,12 @@ mod tests {
         );
         assert_eq!(features.count(), 0);
         // Redefinition.
-        let feature = features.add(vertex_vertex_input()).unwrap();
+        let feature = features.add(vertex_vertex_input(&timeline)).unwrap();
         feature.timeline_object().roll_to(true);
         let err = feature
             .redefine_to_between_points(
-                Some(RipPointEntity::Vertex(crate::testing::loose_vertex(1))),
-                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
+                Some(RipPointEntity::Vertex(origin)),
+                Some(RipPointEntity::Edge(far)),
                 Some(gap()),
                 None,
                 None,
@@ -1307,16 +1648,16 @@ mod tests {
         assert_eq!(err.message(), POINT_TWO_OFFSET_REQUIRED_MSG);
         assert_eq!(
             feature.definition().point_two_entity().unwrap(),
-            RipPointEntity::Vertex(crate::testing::loose_vertex(2))
+            RipPointEntity::Vertex(corner)
         );
         let err = feature
             .definition()
-            .set_point_one_entity(RipPointEntity::Edge(crate::testing::loose_edge(8)))
+            .set_point_one_entity(RipPointEntity::Edge(near))
             .unwrap_err();
         assert_eq!(err.message(), POINT_ONE_OFFSET_REQUIRED_MSG);
         assert_eq!(
             feature.definition().point_one_entity().unwrap(),
-            RipPointEntity::Vertex(crate::testing::loose_vertex(1))
+            RipPointEntity::Vertex(origin)
         );
     }
 
@@ -1324,20 +1665,24 @@ mod tests {
     fn member_access_follows_the_active_definition() {
         // An along-edge rip redefined as a face rip no longer exposes its gap; a
         // between-points rip redefined as along-edge no longer exposes its offsets.
-        let mut features = RipFeatures::new();
-        let feature = features.add(along_edge_input()).unwrap();
+        let timeline = crate::testing::flanged_plate();
+        let bend = crate::testing::faces_of(&timeline, FaceKind::BendInner)[0];
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(along_edge_input(&timeline)).unwrap();
         feature.timeline_object().roll_to(true);
-        assert!(
-            feature
-                .set_by_face(Some(crate::testing::loose_face(9)))
-                .unwrap()
-        );
+        assert!(feature.set_by_face(Some(bend)).unwrap());
         assert_eq!(feature.definition().gap_distance(), None);
+        timeline.move_to_end();
+        assert!(feature.timeline_object().compute_error().is_none());
+
+        let timeline = crate::testing::flanged_plate();
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let (near, far) = plate_edges(&timeline);
         let mut input = RipFeatureInput::new();
         input
             .set_between_points(
-                Some(RipPointEntity::Edge(crate::testing::loose_edge(5))),
-                Some(RipPointEntity::Edge(crate::testing::loose_edge(6))),
+                Some(RipPointEntity::Edge(near)),
+                Some(RipPointEntity::Edge(far)),
                 Some(gap()),
                 Some(real(1.0)),
                 Some(real(2.0)),
@@ -1347,41 +1692,30 @@ mod tests {
         feature.timeline_object().roll_to(true);
         assert_eq!(feature.definition().point_one_offset(), Some(real(1.0)));
         feature
-            .redefine_to_along_edge(Some(crate::testing::loose_edge(3)), Some(gap()))
+            .redefine_to_along_edge(Some(bend_edge(&timeline)), Some(gap()))
             .unwrap();
         assert_eq!(feature.definition().point_one_offset(), None);
         assert_eq!(feature.definition().point_two_offset(), None);
         assert_eq!(feature.definition().gap_distance(), Some(gap()));
         // The edit is seen through the collection's handle too.
         assert_eq!(
-            features.item(1).unwrap().definition_type(),
+            features.item(0).unwrap().definition_type(),
             RipFeatureDefinitionTypes::AlongEdge
         );
     }
 
     #[test]
     fn definition_setters_need_the_roll_back() {
-        let mut features = RipFeatures::new();
-        let feature = features.add(along_edge_input()).unwrap();
-        let err = feature
-            .definition()
-            .set_rip_edge(crate::testing::loose_edge(4))
-            .unwrap_err();
+        let timeline = crate::testing::flanged_plate();
+        let edge = bend_edge(&timeline);
+        let other = crate::testing::edge(&timeline, [10.0, 6.25, -0.25], [0.0, 6.25, -0.25]);
+        let mut features = RipFeatures::with_timeline(&timeline);
+        let feature = features.add(along_edge_input(&timeline)).unwrap();
+        let err = feature.definition().set_rip_edge(other).unwrap_err();
         assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
-        assert_eq!(
-            feature.definition().rip_edge().unwrap(),
-            crate::testing::loose_edge(3)
-        );
+        assert_eq!(feature.definition().rip_edge().unwrap(), edge);
         feature.timeline_object().roll_to(true);
-        assert!(
-            feature
-                .definition()
-                .set_rip_edge(crate::testing::loose_edge(4))
-                .unwrap()
-        );
-        assert_eq!(
-            feature.definition().rip_edge().unwrap(),
-            crate::testing::loose_edge(4)
-        );
+        assert!(feature.definition().set_rip_edge(other).unwrap());
+        assert_eq!(feature.definition().rip_edge().unwrap(), other);
     }
 }
