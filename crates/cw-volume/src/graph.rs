@@ -652,6 +652,16 @@ impl Graph {
         Ok(())
     }
 
+    /// Removes a node and every connector attached to it, as part of a model update (no
+    /// edit preconditions, no request). True when the node existed.
+    pub(crate) fn remove_node_internal(&mut self, id: NodeId) -> bool {
+        let before = self.nodes.len();
+        self.connectors
+            .retain(|c| c.source.node != id && c.target.node != id);
+        self.nodes.retain(|n| n.id != id);
+        self.nodes.len() != before
+    }
+
     /// `GraphNodePin.connect(otherPin)`. Rejection conditions (each → code 3): failed edit
     /// preconditions; the argument pin null or not a pin of this implementation (a handle
     /// that does not resolve here); both pins the same direction (argument order does not
