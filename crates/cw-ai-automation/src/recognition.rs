@@ -332,8 +332,7 @@ pub fn pattern_search_plan(target_set: &[u32]) -> Vec<&'static str> {
 }
 
 /// The template catalog (§11.3). The extrude and hole names follow the
-/// `PatternExtrude*` and `PatternHole{...}{...}` families; the exact node and
-/// arc lists of every template are the U-58 residual.
+/// `PatternExtrude*` and `PatternHole{...}{...}` families.
 pub const TEMPLATE_EXTRUDE_CUT: &str = "PatternExtrudeCut";
 /// See `TEMPLATE_EXTRUDE_CUT`.
 pub const TEMPLATE_EXTRUDE_CUT_THROUGH: &str = "PatternExtrudeCutThrough";
