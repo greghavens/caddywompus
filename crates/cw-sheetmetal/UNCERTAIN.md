@@ -388,9 +388,9 @@ number.
 object; this crate has no ModelParameters (SM-21 covers the parameter fate). **Modeled:**
 a lightweight `LoftedFacetParameter { value, units }` — null for DieForm; an expression
 value is evaluated in its role's unit context (a facet count is truncated); the
-feature-side facet setters accept DieForm unconditionally (no
-known gate; the edit-request/roll-back behavior of a live feature is not modeled, and what
-the kernel does with the stored facet control when DieForm is the U-69 residue).
+feature-side facet setters need the roll-back like every feature edit (§1.4) and then
+accept DieForm unconditionally (no known gate; what the kernel does with the stored facet
+control when DieForm is the U-69 residue).
 **Checked (2026-12-21):** the feature-side facet members exist as documented, but the
 `d<N>` parameter name/role, the DieForm outcome on a live feature, and the expression-value
 parameter text are decided below the API and are not known.
