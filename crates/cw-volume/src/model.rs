@@ -562,12 +562,10 @@ mod tests {
     /// U-81 (item 9): the pickup mechanism is settled; the eval-time behaviour stands.
     /// Settled (2026-12-21, decompiled): occurrence transforms are not read live at
     /// evaluation. `DcVolFieldCustomModel::compute` revalidates the
-    /// transform-ref list (field offset recorded in the registry) via `updateTransformRef` — an
-    /// FNV-1a map lookup of the stored old UUID (offsets recorded in the registry), empty path → false —
-    /// then `AvkRefStore::ensureRefFromObjectPath`, which requires the path
-    /// leaf to be a live `Ns::Entity` (liveness virtual and `PassiveRefBase::isNull`, else a
-    /// nil UUID), revalidated via `AvkRefWrapper::isAvkRefUpToDate`; geometry refs (recorded
-    /// field offset) go through `updateGeometryRef`, then `VolFieldModel::onGraphChanged(true,
+    /// transform-ref list (field offset recorded in the registry) via `updateTransformRef` →
+    /// `AvkRefStore::ensureRefFromObjectPath` (lookup and revalidation chain recorded in the
+    /// registry): an empty path gives false, a dead path leaf resolves to a
+    /// nil UUID, and the recompute ends with `VolFieldModel::onGraphChanged(true,
     /// false)`. Without a volumetric model: the no-model diagnostic, recorded in the
     /// registry. Moves are therefore picked up at
     /// the design-capture recompute boundary, and a deleted occurrence fails the liveness
@@ -601,8 +599,8 @@ mod tests {
     /// Settled (2026-12-21, decompiled; UNCERTAIN.md item 16): Fusion does wire a
     /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
     /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc`, then a wiring
-    /// helper validates the reference, checks the `boundary_sdf` channel descriptor, sets
-    /// the object path and connects it via `FieldGraph::get_channel`; the body is also
+    /// helper wires that reference to the channel (the validate → check-descriptor →
+    /// set-path → fetch → connect steps recorded in the registry); the body is also
     /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
     /// the wiring helper are model-update helpers whose exact trigger is untraced, and the
     /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a

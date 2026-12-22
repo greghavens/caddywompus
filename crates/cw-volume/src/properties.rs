@@ -1076,9 +1076,9 @@ mod tests {
     /// evaluator — a caller names
     /// the struct `ControlPointMapEval<double>`; also called from two-map
     /// component evals (dump-line locators recorded in the registry). Structure: empty → 0.0; clamp at both ends (x ≤ first key → first
-    /// value; x ≥ last key → last value); entries are fixed-size (11-double) records; the
-    /// per-entry interpolation callable sits at the recorded entry offset and is
-    /// called as (x, map_ptr); the scan picks the first entry with key ≥ x. The
+    /// value; x ≥ last key → last value); entries are fixed-size records; the
+    /// per-entry interpolation callable sits at the recorded entry offset (record layout and
+    /// call convention recorded in the registry); the scan picks the first entry with key ≥ x. The
     /// interpolation-type strings exist (type name, unsupported-type diagnostic and the
     /// cubic/smooth/linear/nearest kind names — recorded in the registry), and a callable region is referenced as stored function
     /// pointers (locators recorded in the registry; one site builds a
@@ -1120,9 +1120,8 @@ mod tests {
     }
 
     /// U-63 (item 10): settled (2026-12-21, decompiled): `BeamNetworkData` stores the
-    /// segments as a flat `vector<int>` (`segments()`, object offset recorded in the
-    /// registry) and the radii as a `vector<double>` (`radii()`, offset recorded in the
-    /// registry); `operator_bool` is only a null check. No explicit odd-length
+    /// segments in a flat integer vector and the radii in a double vector (element types,
+    /// accessors and object offsets recorded in the registry); `operator_bool` is only a null check. No explicit odd-length
     /// rejection appears in the dumped constructors or accessors, and a flat index
     /// vector is consistent with left-to-right pair reading where a trailing odd index
     /// is left unpaired; the pair iteration lives in the SDF consumer, outside the

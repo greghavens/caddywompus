@@ -913,11 +913,12 @@ mod tests {
     /// U-59 (resolved 2026-12-21): the formula engine gaps are settled from the AVKCoreGraph
     /// decompile. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
     /// binary minus sits at `+` precedence, left-associative (matches). The grouping pass
-    /// scans each precedence bucket absorbing items left-to-right, so every
+    /// runs per precedence bucket (scan order recorded in the registry), so every
     /// operator including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
     /// from the crate's right-associative parse (512), which the assertion pins. The tokenizer
-    /// skips whitespace silently (matches). A trailing operator is never absorbed,
-    /// compiles to NULL and is dropped without error on the original — divergence from the
+    /// skips whitespace silently (matches). A trailing operator compiles to NULL and
+    /// is dropped without error on the original (the compile chain recorded in the
+    /// registry) — divergence from the
     /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
     /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
     /// (signature string "f(xyz, t)" — the crate registers the same literal; the node's

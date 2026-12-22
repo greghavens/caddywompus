@@ -3,7 +3,7 @@
 //!
 //! The original runs every mutating graph operation through a document request — the
 //! undoable `NaVF::VolFieldGraphAddNodeRequest`, `…DeleteNodeRequest` and
-//! `…ConnectRequest` classes, dispatched by the timeline. This crate models that flow
+//! `…ConnectRequest` classes (dispatch structure recorded in the registry). This crate models that flow
 //! locally: each mutator of [`crate::graph::Graph`] first runs the API-layer checks, then
 //! appends the request to the log and executes its own re-checks inside the request body.
 //! The log is the local model of the request stack: it records what ran, in order, and is

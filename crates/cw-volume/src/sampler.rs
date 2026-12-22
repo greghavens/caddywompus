@@ -805,10 +805,10 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     fn uncertain_nan_element_size() {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
-        // (`NaN <= 0` is false); the quotient saturates to INT64_MIN under the unsigned
-        // `≥ 2` count test, the three-count product wraps to 0 (2^126 mod 2^64), and the
-        // fill loop — bounded by 2^63 per axis — ends in an escaping std::bad_alloc that
-        // `setBoundingBoxSampling_raw` does not catch. The crate's code-2
+        // (`NaN <= 0` is false); the resulting counts pass the unsigned `≥ 2` count test,
+        // and the fill ends in an escaping std::bad_alloc that
+        // `setBoundingBoxSampling_raw` does not catch (the NaN-quotient → INT64_MIN →
+        // wrap-to-0 → reserve → fill trace recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
         // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
@@ -939,8 +939,8 @@ mod tests {
         // vtable slot recorded in the registry) has no try/catch. The host's
         // null/`isValid` guards pass a zero-length axis (`isValid` is the proxy-state
         // check, not a magnitude check), and the normalised copy of the axis stays
-        // zero-length (`normalize_raw` ignores the kernel's failure), so the test runs on
-        // the zero vector. The host's code-3 "not orthogonal" branch is only reached for
+        // zero-length (the copy/normalise chain ignores the kernel's failure — recorded in
+        // the registry), so the test runs on the zero vector. The host's code-3 "not orthogonal" branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);

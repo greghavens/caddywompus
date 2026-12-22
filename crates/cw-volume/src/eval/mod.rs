@@ -1052,9 +1052,9 @@ mod tests {
     /// n-th-closest distances (FNumber = selection index over the 27-cell neighbourhood,
     /// sqrt after selection, Manhattan = L1 without sqrt, weight (2p)^i;
     /// persistence default 0.35) where the crate maps distances onto
-    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum hashes `type` into
-    /// a six-entry registry (root default; unknown → first entry) and
-    /// implements `maximum` as a sign flip (sign·f(sign·a, sign·b, tol); tolerance
+    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum selects a body by
+    /// the `type` property (six-entry registry recorded in the registry; unknown → first
+    /// entry) and implements `maximum` as a sign flip (sign·f(sign·a, sign·b, tol); tolerance
     /// default 0.05) where the crate ignores the kind and
     /// clamps at `maximum`; SineWave is amplitude·sin(2π·(dot(direction, p) −
     /// shift)/wavelength) with the direction used raw and `cosine` never consumed on

@@ -355,9 +355,8 @@ mod tests {
     /// clips to, the throw behaviour and the call pattern.
     /// U-52/U-52b (item 8): the callback shape is settled; frame, clipping, throw
     /// behaviour and scheduling stand open. Settled (2026-12-21, decompiled):
-    /// `NaVF::CustomCallbackSDF` (NaVolField10; dump-line locator recorded in the
-    /// registry) is a
-    /// plain struct with two `std::function` members; the mangled ctor decodes to a box
+    /// `NaVF::CustomCallbackSDF` (NaVolField10; dump-line locator and member layout
+    /// recorded in the registry) carries a box
     /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
     /// `AvkRefSDFCustom::getCustomCallbackSDF` /
     /// `setCustomCallbackSDF` wrap/unwrap it. Callbacks receive bare

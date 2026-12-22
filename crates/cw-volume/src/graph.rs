@@ -691,8 +691,8 @@ impl Graph {
     /// when every required channel passes.
     ///
     /// Settled against the decompiled `canEvaluateGraph_raw`
-    /// (`VolumetricXLayer10`): the original loops the model's channel nodes and, per node,
-    /// calls `field_ref_for_channel` on its descriptor (vtable slot recorded in the
+    /// (`VolumetricXLayer10`): the original loops the model's channel nodes, resolving each
+    /// node's channel descriptor (the resolution call and vtable slot recorded in the
     /// registry). Types 1/2 only
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
@@ -1229,10 +1229,8 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` → two helper calls:
-    /// the last fetches the node's
-    /// property object through a virtual (vtable offset recorded in the registry), then its usability bool through a second
-    /// virtual; false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` → two helper calls (the
+    /// property-fetch and usability-virtual chain recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1261,12 +1259,11 @@ mod tests {
     /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
-    /// "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated at the
-    /// inline-string limit (native names recorded in the registry). The scalar/vector/colour
+    /// "lattice_coords" = vector) plus a name; the cell-mapping names are stored truncated
+    /// (the inline-string limit and native names recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
-    /// (`GraphNode::name()` reads it from the node's property map; the setter fires
-    /// `onGraphChanged`), `outputNode_raw` never assigns one, and VolumetricXLayer10
+    /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10
     /// contains no built-in name string; whether graph initialisation names the channel
     /// nodes is runtime-only. The crate's `"output:<TypeName>"` naming is a local
     /// convention with no original counterpart.
@@ -1286,8 +1283,8 @@ mod tests {
     /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` checks
     /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
     /// descriptor filter and no required-channel presence test — each channel node's
-    /// descriptor is passed to `field_ref_for_channel` (vtable slot recorded in the
-    /// registry) and only
+    /// descriptor is resolved through the registry lookup (the resolution call and vtable
+    /// slot recorded in the registry) and only
     /// `Outcome::ok` is required (types 1/2 additionally require a non-null payload and
     /// skip descriptors outside their set). The crate checks every channel node for type 3
     /// via the input walk. Divergences: the original has no presence test (a missing

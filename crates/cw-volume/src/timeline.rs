@@ -9,8 +9,8 @@
 //!    `VolumetricModelFeature` cannot be edited through this API;
 //! 2. the **timeline marker must sit immediately after that custom feature**.
 //!
-//! The original makes the checks with shared helpers (one per property family, plus inline
-//! copies in `GraphNodes.add` and the pin methods); this module holds the single decision so
+//! The original makes the checks with shared helpers (helper structure recorded in
+//! the registry); this module holds the single decision so
 //! every caller can be tested against it.
 //!
 //! Two documented exceptions: `registerCustomSDFCallback` has **no** timeline-marker
