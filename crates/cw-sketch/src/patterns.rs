@@ -98,9 +98,29 @@ pub struct RectangularPatternConstraintInput {
     symmetric_one: bool,
     symmetric_two: bool,
     distance_type: PatternDistanceType,
-    /// §12.1: initially empty; the setter validates the length against the evaluated
-    /// quantities (`q1 × q2 − 1`, U-67).
-    suppressed: Vec<bool>,
+    /// §12.1: the mask the caller assigned, if any; the setter validates the length against
+    /// the evaluated quantities (`q1 × q2 − 1`, U-67). Without an assignment the getter
+    /// reports the default all-false mask for the current quantities (§22.4).
+    suppressed: Option<Vec<bool>>,
+}
+
+/// The largest instance count one pattern axis accepts. The reference records no upper
+/// bound; the crate refuses larger counts (code 3) so a huge finite quantity cannot exhaust
+/// memory before any geometry is created.
+pub const MAX_PATTERN_AXIS_COUNT: usize = 10_000;
+
+/// The largest number of entities one pattern may create (instances × patterned entities,
+/// hidden instances included). Same rationale as [`MAX_PATTERN_AXIS_COUNT`].
+pub const MAX_PATTERN_COPIES: usize = 100_000;
+
+/// The number of mask entries of a `q1 × q2` grid (`q1 × q2 − 1`), or `None` when the grid
+/// exceeds the crate's resource limits.
+fn mask_len(q1: usize, q2: usize) -> Option<usize> {
+    let cells = q1.checked_mul(q2)?;
+    if q1 > MAX_PATTERN_AXIS_COUNT || q2 > MAX_PATTERN_AXIS_COUNT || cells > MAX_PATTERN_COPIES {
+        return None;
+    }
+    cells.checked_sub(1)
 }
 
 impl RectangularPatternConstraintInput {
