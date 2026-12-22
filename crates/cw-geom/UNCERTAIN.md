@@ -348,8 +348,9 @@ ignored pending differential confirmation of that path.
 44. **Leaf-cap exhaustion contours the remainder unrefined and may omit crossings**: the
     split tree of `line_nurbs_surface` stops subdividing once it has produced
     `SURFACE_MAX_LEAVES` (`100_000`) leaves; every later cell that bounds pruning has not
-    already dropped is contoured at its current
-    size and seeded into Newton without further splitting. A surface whose residuals do not
+    already dropped is contoured at its current size without further splitting, and any
+    seeds the contouring produces run through Newton — contouring can produce zero seeds.
+    A surface whose residuals do not
     localise under control-net subdivision — e.g. dense uniform knots with alternating
     control values, which oscillate across every span — consumes the whole budget, and
     crossings in cells the cap never refined are silently dropped: the result is a subset of

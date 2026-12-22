@@ -272,8 +272,10 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// its coarse and fine chains coexist), and a component lying entirely inside one grid cell
 /// is searched by the enclosed-component probes only: refinement is triggered when a
 /// monosign cell's probes flip sign, so a component containing none of them cannot itself
-/// trigger refinement and yields no curve unless its cell is refined by a neighbour's flip
-/// or by propagated refinement (UNCERTAIN item 42). The fit error is the
+/// trigger refinement and yields no curve unless its cell is refined — either another
+/// component sharing the cell flips one of its probes, or propagation from a refined
+/// neighbour enqueues it through a fine crossing on the edge they share (UNCERTAIN
+/// item 42). The fit error is the
 /// distance from a fitted point to the returned
 /// projection iterate when the projection returns a point; when the projection returns no
 /// point it falls back to the larger of the point's distance to the plane and its distance

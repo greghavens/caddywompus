@@ -59,7 +59,9 @@ const DISTANT_ORIGIN_NOISE_ULPS: f64 = 8.0;
 /// A subdivision cell stops refining once it is narrower than this fraction of its direction's
 /// parameter range, or once the leaf cap stops subdivision when the bounds stay
 /// conservative over a whole region. The cap bounds subdivision only: the cells it leaves
-/// unrefined are still queued, contoured and seeded into Newton.
+/// unrefined are still queued; each still faces bounds pruning when popped, and a cell
+/// that pruning has not dropped is contoured at its current size. The contouring can
+/// produce zero seeds; any seeds it does produce run through Newton.
 const SURFACE_SPLIT_REL: f64 = 1e-12;
 const SURFACE_MAX_LEAVES: usize = 100_000;
 
