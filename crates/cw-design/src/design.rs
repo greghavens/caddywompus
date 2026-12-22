@@ -232,6 +232,18 @@ impl Design {
         Ok(())
     }
 
+    /// Withdraws the transaction just committed (a creation whose result failed) and
+    /// rebuilds the state without it.
+    pub(crate) fn retract_last(&mut self) -> DesignResult<()> {
+        self.journal.pop();
+        self.rebuild()
+    }
+
+    /// The health message catalog.
+    pub(crate) fn message_catalog(&self) -> &dyn MessageCatalog {
+        self.catalog.as_ref()
+    }
+
     /// Rebuilds the state from the seed and the history: each transaction is applied and
     /// followed by its recompute, exactly as when it was committed.
     fn rebuild(&mut self) -> DesignResult<()> {
@@ -1738,6 +1750,7 @@ impl Design {
                 let i = self.entry_index(k)?;
                 match self.state.entry(i).map(|e| &e.data) {
                     Some(EntryData::Sketch { .. }) => Ok(BulbTarget::Sketch(i)),
+                    Some(EntryData::Construction { .. }) => Ok(BulbTarget::Construction(i)),
                     _ => Err(DesignError::bad_call("the entity has no light bulb")),
                 }
             }
