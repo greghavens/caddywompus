@@ -983,6 +983,37 @@ impl Drawing {
         self.push_dimension(sheet, a.view, kind, q, false)
     }
 
+    /// Whether two dimension ends lie on the two silhouette edges of one cylindrical face
+    /// (the dimension then measures a diameter seen from the side).
+    pub(crate) fn ends_on_one_cylinder(&self, start: Attachment, end: Attachment) -> bool {
+        use crate::projection::CurveOrigin;
+        if start.curve.view != end.curve.view || start.curve.handle == end.curve.handle {
+            return false;
+        }
+        let Ok(view) = self.view(start.curve.view) else {
+            return false;
+        };
+        let origin = |a: Attachment| view.curve(a.curve.handle).map(|c| c.origin);
+        let (
+            Some(CurveOrigin::Silhouette { body, face }),
+            Some(CurveOrigin::Silhouette {
+                body: body2,
+                face: face2,
+            }),
+        ) = (origin(start), origin(end))
+        else {
+            return false;
+        };
+        if body != body2 || face != face2 {
+            return false;
+        }
+        self.view_bodies(view).get(body).is_some_and(|(b, _)| {
+            b.topology()
+                .face(face)
+                .is_some_and(|f| matches!(f.surface, cw_geom::Surface::Cylinder(_)))
+        })
+    }
+
     /// The text a dimension shows.
     pub fn dimension_text(&self, id: EntityId) -> DrawingResult<String> {
         let d = self.dimension(id)?;
