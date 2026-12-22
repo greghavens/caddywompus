@@ -21,9 +21,9 @@ fn accepted_magic_variants() {
 }
 
 /// Compare: a stream with the legacy magic as Fusion's kernel reads it (integer width, byte
-/// order, marker spelling). The kernel keys the marker spelling off a different input
-/// (selection in the registry); this pin checks the magic-based helper, so its parity
-/// claim covers only the cases where the two readings agree.
+/// order, marker spelling). The kernel's marker selection input is recorded in the registry
+/// (UNCERTAIN item 2); this pin checks the magic-based helper, so its parity claim covers
+/// only the cases where the two readings agree.
 #[test]
 fn legacy_magic_format_and_markers() {
     assert_eq!(LEGACY_FORMAT, Format::new(4, Endian::Little).unwrap());
@@ -32,10 +32,11 @@ fn legacy_magic_format_and_markers() {
 }
 
 /// Compare: the header units value of `.smbh` members saved by the current build, with and
-/// without history-heavy designs. The ignore string below states the settled divergence: the
-/// × 10.0 history multiplier and the 10.0 ordinary-body value are registry-backed
-/// relationships (UNCERTAIN item 3), not observations across kernels; the recovered corpus
-/// stores 100.0 for history bodies and 10.0 for ordinary ones (kernel 229.10).
+/// without history-heavy designs. The ignore string below states the settled divergence.
+/// Evidence separation (UNCERTAIN item 3): the × 10.0 history multiplier and the 10.0
+/// ordinary-body value are registry-backed relationships, not observations across kernels;
+/// the corpus evidence is separate — the recovered 229.10 members store 100.0 (history
+/// bodies) and 10.0 (ordinary ones), where the crate's rule gives 30.0 for that kernel.
 #[test]
 #[ignore = "settled with divergence — re-checked 2026-12-22: the true units value is the kernel minor version × 10.0 for history bodies (samples by kernel 229.10 store 100.0, the crate rule says 30.0) and 10.0 for ordinary bodies; the 227.2.x→20.0/else-30.0 rule is a coarse approximation that only holds for 226.x/227.x-era kernels, pin stands"]
 fn history_units_value() {
@@ -64,9 +65,10 @@ fn history_index_space() {
 /// Compare: save a body with the current build and inspect the file-format revision the writer
 /// puts in the header flags. The writer stores `FUSION_FORMAT_REVISION` (2) in flags bits 1-7;
 /// every recovered ground-truth member (kernel 229.10) carries revision 1, and the native
-/// kernel writes its own save-file-format version there — the writing kernel's packed save
-/// version % 100 (@1804c06f0; UNCERTAIN item 6). This pin records the current contract: the
-/// revision lands in bits 1-7 of flags and is independent of the history bit.
+/// kernel writes its own save-file-format version there — a value computed from the writing
+/// kernel's packed save version (the arithmetic is in the registry; UNCERTAIN item 6). This
+/// pin records the current contract: the revision lands in bits 1-7 of flags and is
+/// independent of the history bit.
 #[test]
 #[ignore = "needs differential confirmation"]
 fn writer_revision_contract() {

@@ -39,9 +39,11 @@ pub const FUSION_RESNOR: f64 = 1e-10;
 
 /// The units value this crate's writer stores in the header of a body with modelling history.
 ///
-/// It is not the model unit. The registry-backed rule is the kernel's minor version × 10.0
-/// (the 229.10 corpus stores 100.0); the rule used here (`227.2.x`→20.0, else→30.0) is a coarse
-/// approximation that only holds for 226.x/227.x-era kernels (UNCERTAIN item 3).
+/// It is not the model unit. A registry-backed relationship says history bodies store the
+/// kernel's minor version × 10.0 (UNCERTAIN item 3); that relationship is registry evidence,
+/// not a cross-kernel observation. The corpus is separate evidence: the recovered 229.10
+/// members store 100.0, while the rule used here (`227.2.x`→20.0, else→30.0) gives 30.0 for
+/// that kernel.
 pub fn history_units(kernel_version: &[u8]) -> f64 {
     if kernel_version.starts_with(b"ASM 227.2.") {
         20.0
