@@ -1403,18 +1403,13 @@ impl Drawing {
     }
 
     pub(crate) fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
-        if view.kind == ViewTypes::FlatPattern {
+        // Dependent views show what their root view shows.
+        let root = self.root_of(view);
+        if root.kind == ViewTypes::FlatPattern {
             return self
-                .reference
-                .as_ref()
-                .and_then(|r| r.model.flat_pattern())
+                .view_flat_pattern(view)
                 .map(|f| vec![(f.body.body, f.body.transform)])
                 .unwrap_or_default();
-        }
-        // Dependent views show what their root view shows.
-        let mut root = view;
-        while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
-            root = parent;
         }
         let components = root.components.clone();
         self.model_bodies()
@@ -1425,13 +1420,22 @@ impl Drawing {
     }
 
     /// Restricts a view (and the views projected from it) to some design components, then
-    /// recomputes it.
+    /// recomputes it. A root view records the kind of design it now shows.
     pub(crate) fn set_view_components(
         &mut self,
         id: ViewId,
         components: Option<Vec<String>>,
     ) -> DrawingResult<()> {
-        self.view_mut(id)?.components = components;
+        let (kind, root) = {
+            let v = self.view(id)?;
+            (v.kind, v.parent.is_none())
+        };
+        let source = root.then(|| self.design_kind_of(kind, components.as_deref()));
+        let v = self.view_mut(id)?;
+        v.components = components;
+        if root {
+            v.source = source;
+        }
         self.regenerate_view(id)
     }
 
