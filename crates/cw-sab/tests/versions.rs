@@ -8,7 +8,7 @@ use cw_sab::header::{
     format_revision_for_major, format_revision_for_version, full_version, history_units,
     save_version,
 };
-use cw_sab::{Endian, ErrorKind, Format, Magic, SabFile, Token, Writer};
+use cw_sab::{Endian, ErrorKind, Format, Magic, Restore, SabFile, Token, Writer};
 
 /// Writes the header `Header::fusion` builds for `kernel` and returns the serialized version,
 /// flags and units fields, read straight from the bytes (`ASM BinaryFile4` layout: version at
@@ -165,7 +165,7 @@ fn old_kernels_take_the_legacy_magic_and_drop_what_their_version_lacks() {
         bytes[31], 0x0d,
         "the first record follows the four integers"
     );
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     assert!(!file.header().has_block());
     assert_eq!(file.header().product_id.bytes, b"");
     assert_eq!(file.to_vec().unwrap(), bytes);
