@@ -45,6 +45,8 @@ pub struct NurbsCurve<P: ControlPoint> {
     ev_hw: Vec<Homogeneous>,
     /// True when evaluation divides by the accumulated weight (rational, or padded).
     ev_divide: bool,
+    /// The reported parameter range when a trim set it apart from the knots.
+    range: Option<Interval>,
     _point: PhantomData<P>,
 }
 
@@ -314,6 +316,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             ev_knots,
             ev_hw,
             ev_divide,
+            range: None,
             _point: PhantomData,
         }
     }
@@ -518,6 +521,13 @@ impl<P: ControlPoint> NurbsCurve<P> {
     #[inline]
     #[must_use]
     pub fn parameter_range(&self) -> Interval {
+        self.range.unwrap_or_else(|| self.knot_range())
+    }
+
+    /// The parameter range given by the knots (see [`parameter_range`](Self::parameter_range)).
+    #[inline]
+    #[must_use]
+    pub(crate) fn knot_range(&self) -> Interval {
         let k = &self.ev_knots;
         Interval::new(k[self.degree], k[k.len() - 1 - self.degree])
     }
@@ -682,38 +692,72 @@ impl<P: ControlPoint> NurbsCurve<P> {
         let p = self.degree;
         let open = self.to_spline().opened_periodic(self.rational);
         let closed = reversed_spline(&open).closed_periodic();
-        *self = Self::from_stored(p, closed.knots, closed.cps, self.rational, true);
-        self.remove_seam_copy();
+        let closed = Self::from_stored(p, closed.knots, closed.cps, self.rational, true);
+        let u = closed.knots[0];
+        *self = closed.junction_removed(u);
     }
 
-    /// After closing a curve into the compact periodic layout: when the first knot has
-    /// multiplicity `degree + 1` and the curve is continuous across the seam within
-    /// [`POINT_TOLERANCE`] (compared one rounding step before and after the first knot), one
-    /// copy of the first knot and the first control point are removed and the new first
-    /// control point is copied over the last one.
-    fn remove_seam_copy(&mut self) {
+    /// Removes one copy of the knot `u` where the curve is continuous there.
+    ///
+    /// Nothing happens unless a knot lies within [`KNOT_TOLERANCE`] of `u`. The knot `i` is
+    /// the span of `u + KNOT_TOLERANCE` (see [`Spline::search_span`]) and `g` its
+    /// multiplicity. Copies beyond `degree + 1` are removed first, each with control point
+    /// `i − degree − 1`, nothing being recomputed. A knot of multiplicity `degree + 1` then
+    /// loses one copy, with control point `i − degree` (counted from the end for a periodic
+    /// curve when negative), when the points one rounding step before and after `u` (a
+    /// periodic curve wraps `u` into its range first) are within [`POINT_TOLERANCE`]. No
+    /// other control point is recomputed. A periodic curve's first control point is then
+    /// copied over its last one.
+    fn junction_removed(&self, u: f64) -> Self {
         let p = self.degree;
-        let Some(&u) = self.knots.first() else {
-            return;
+        if !self.knots.iter().any(|&k| (k - u).abs() < KNOT_TOLERANCE) {
+            return self.clone();
+        }
+        let mut s = self.to_spline();
+        let (lo, hi) = s.search_bounds(self.periodic);
+        let mut i = s.search_span(u + KNOT_TOLERANCE, lo, hi);
+        let g = s.multiplicity_at(i);
+        if g > p + 1 {
+            for _ in 0..g - p - 1 {
+                if i < p + 1 || i - p - 1 >= s.cps.len() {
+                    break;
+                }
+                s.knots.remove(i);
+                s.cps.remove(i - p - 1);
+                i -= 1;
+            }
+        }
+        let cur = Self::from_stored(p, s.knots.clone(), s.cps.clone(), self.rational, self.periodic);
+        if g < p + 1 {
+            return cur;
+        }
+        let u = cur.wrap(u);
+        let left = cur.eval_at(step_off(u, -1.0), 0)[0];
+        let right = cur.eval_at(step_off(u, 1.0), 0)[0];
+        let d2: f64 = (0..3).map(|k| (left[k] - right[k]) * (left[k] - right[k])).sum();
+        if !(d2 <= POINT_TOLERANCE * POINT_TOLERANCE) {
+            return cur;
+        }
+        let count = s.cps.len();
+        let point = if i >= p {
+            i - p
+        } else if self.periodic && count > 0 {
+            (i + count - 1).saturating_sub(p)
+        } else {
+            return cur;
         };
-        if knot_multiplicity_near(&self.knots, u) != p + 1 || self.hw.len() < 2 {
-            return;
+        if i >= s.knots.len() || point >= count {
+            return cur;
         }
-        let left = self.eval_at(step_off(u, -1.0), 0)[0];
-        let right = self.eval_at(step_off(u, 1.0), 0)[0];
-        let d2: f64 = (0..3).map(|i| (left[i] - right[i]) * (left[i] - right[i])).sum();
-        if d2 > POINT_TOLERANCE * POINT_TOLERANCE {
-            return;
+        s.knots.remove(i);
+        s.cps.remove(point);
+        if self.periodic && !s.cps.is_empty() {
+            let first = s.cps[0];
+            if let Some(last) = s.cps.last_mut() {
+                *last = first;
+            }
         }
-        let mut knots = self.knots.clone();
-        let mut hw = self.hw.clone();
-        knots.remove(p);
-        hw.remove(0);
-        let first = hw[0];
-        if let Some(last) = hw.last_mut() {
-            *last = first;
-        }
-        *self = Self::from_stored(p, knots, hw, self.rational, true);
+        Self::from_stored(p, s.knots, s.cps, self.rational, self.periodic)
     }
 
     /// Fusion's `transformBy`: maps every control point by `m` (with the projective division
@@ -739,13 +783,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
 
     /// Fusion's `extract`: the part of the curve from `start_param` to `end_param`.
     ///
-    /// The parameters are checked against the range with no tolerance; their order is not
-    /// checked. Each side that is not at its end of the range (within [`KNOT_TOLERANCE`]) gets
-    /// knots inserted up to multiplicity `degree + 1` there and the curve is cut at that knot
-    /// (the start side first, keeping what follows it; then the end side, keeping what
-    /// precedes it); a side where no knot had to be inserted is not cut. When both sides are
-    /// at the ends the curve is returned unchanged. The result keeps the original parameter
-    /// values. A periodic curve is opened into its clamped form over one period first.
+    /// The parameters are checked against the parameter range with no tolerance; their order
+    /// is not checked. The curve is then trimmed (see [`trimmed`](Self::trimmed)).
     ///
     /// # Errors
     /// `invalid argument startParam` when `start_param` is before the range, `endParam` when
@@ -758,88 +797,125 @@ impl<P: ControlPoint> NurbsCurve<P> {
         if !(end_param <= r.end) {
             return invalid("endParam");
         }
-        let start_at_end = (r.start - start_param).abs() < KNOT_TOLERANCE;
-        let end_at_end = (r.end - end_param).abs() < KNOT_TOLERANCE;
-        if start_at_end && end_at_end {
-            return Ok(self.clone());
+        Ok(self.trimmed(start_param, end_param))
+    }
+
+    /// The curve trimmed to `[a, b]`, the parameters used exactly as given.
+    ///
+    /// The bounds are `[knots[d], knots[K − d − 1]]` (`[t₀, t_L]` for a periodic curve). A
+    /// side within [`KNOT_TOLERANCE`] of its bound, or beyond it (then moved onto it), is at
+    /// its end. When both sides are, only the reported parameter range becomes `[a, b]`.
+    /// Otherwise a periodic curve with a side at its end is first opened into its clamped
+    /// form (see [`Spline::opened_periodic`]). An interior start side gets the knot `a`
+    /// inserted up to multiplicity `d + 1` and everything before it cut away; then an
+    /// interior end side gets `b` inserted and everything after it cut away (see
+    /// [`Spline::insert`] and [`Spline::cut`]). A side where no knot had to be inserted is
+    /// not cut. The result keeps the original parameter values, and a periodic curve with
+    /// both sides interior keeps its periodic flag on the trimmed layout.
+    pub(crate) fn trimmed(&self, a: f64, b: f64) -> Self {
+        let p = self.degree;
+        let k = &self.knots;
+        let kc = k.len();
+        if kc == 0 {
+            return self.clone();
         }
-        let mut s = if self.periodic {
-            self.to_spline().opened_periodic(self.rational)
+        let (lo, hi) = if self.periodic {
+            (k[0], k[kc - 1])
         } else {
-            self.to_spline()
+            (k[p.min(kc - 1)], k[kc.saturating_sub(p + 1)])
         };
-        if !start_at_end && let Some(i) = s.insert_to_full_multiplicity(start_param) {
-            s = s.split_at_knot(i).1;
+        let (mut a, mut b) = (a, b);
+        let a_at = (lo - a).abs() < KNOT_TOLERANCE;
+        let a_before = a - lo < 0.0;
+        if a_before {
+            a = lo;
         }
-        if !end_at_end && let Some(i) = s.insert_to_full_multiplicity(end_param) {
-            s = s.split_at_knot(i).0;
+        let b_at = (hi - b).abs() < KNOT_TOLERANCE;
+        let b_after = hi - b < 0.0;
+        if b_after {
+            b = hi;
         }
-        Ok(Self::from_spline(s, self.rational))
+        let start_end = a_before || a_at;
+        let end_end = b_after || b_at;
+        if start_end && end_end {
+            let mut out = self.clone();
+            out.range = Some(Interval::new(a, b));
+            return out;
+        }
+        let mut periodic = self.periodic;
+        let mut s = self.to_spline();
+        if periodic && (start_end || end_end) {
+            s = s.opened_periodic(self.rational);
+            periodic = false;
+        }
+        if !start_end {
+            let before = s.knots.len();
+            s.insert(a, p + 1, periodic, self.rational);
+            if s.knots.len() > before {
+                s.cut(a, true, periodic);
+            }
+        }
+        if !end_end {
+            let before = s.knots.len();
+            s.insert(b, p + 1, periodic, self.rational);
+            if s.knots.len() > before {
+                s.cut(b, false, periodic);
+            }
+        }
+        Self::from_stored(p, s.knots, s.cps, self.rational, periodic)
     }
 
     /// Fusion's `merge`: a new curve made of this curve followed by `other`, its start
     /// attached to this curve's end even when the two are apart (callers check the gap).
     ///
-    /// The lower degree is raised to the higher one. When only one curve is rational the
-    /// other gets uniform weights equal to the rational curve's weight at the junction; when
-    /// both are and their junction weights differ, `other`'s weights are scaled by the ratio.
-    /// `other`'s knots are shifted so its first knot equals this curve's last knot and its
+    /// A curve whose reported range ends (for `other`: starts) inside its knot range is first
+    /// trimmed there. When only one curve is rational the other gets uniform weights equal to
+    /// the rational curve's weight at the junction. The lower degree is then raised to the
+    /// higher one. `other`'s knots are shifted so its first knot equals this curve's last knot and its
     /// leading `degree + 1` knots are dropped; all control points are kept, giving a junction
-    /// knot of multiplicity `degree + 1`. One copy of it is then removed when the curve is
-    /// continuous there within [`POINT_TOLERANCE`]. The result keeps this curve's periodic
+    /// knot of multiplicity `degree + 1`. One copy of it and `other`'s first control point
+    /// are then removed when the curve is continuous there within [`POINT_TOLERANCE`], with
+    /// no other control point recomputed. The result keeps this curve's periodic
     /// flag.
     #[must_use]
     pub fn merge(&self, other: &Self) -> Self {
-        let mut a = self.to_spline();
-        let mut b = other.to_spline();
+        let (ra, ka) = (self.parameter_range(), self.knot_range());
+        let first = if ra.end == ka.end {
+            self.clone()
+        } else {
+            self.trimmed(ka.start, ra.end)
+        };
+        let (rb, kb) = (other.parameter_range(), other.knot_range());
+        let second = if rb.start == kb.start {
+            other.clone()
+        } else {
+            other.trimmed(rb.start, kb.end)
+        };
+        let mut a = first.to_spline();
+        let mut b = second.to_spline();
+        let (ra, rb) = (self.rational, other.rational);
+        if ra && !rb {
+            let w = a.cps.last().map_or(1.0, |h| h[3]);
+            b = b.reweighted(w);
+        } else if rb && !ra {
+            let w = b.cps.first().map_or(1.0, |h| h[3]);
+            a = a.reweighted(w);
+        }
         if a.degree < b.degree {
             a = a.elevate_degree(b.degree - a.degree);
         } else if b.degree < a.degree {
             b = b.elevate_degree(a.degree - b.degree);
         }
         let p = a.degree;
-        let (ra, rb) = (self.rational, other.rational);
-        let wa = a.cps.last().map_or(1.0, |h| h[3]);
-        let wb = b.cps.first().map_or(1.0, |h| h[3]);
-        if ra && !rb {
-            b = b.reweighted(wa);
-        } else if rb && !ra {
-            a = a.reweighted(wb);
-        } else if ra && rb && wa != wb {
-            b = b.reweighted(wa / wb);
-        }
         let junction = *a.knots.last().expect("knots");
         let shift = junction - b.knots[0];
         let mut knots = a.knots;
-        knots.extend(b.knots.iter().skip(p + 1).map(|&k| k + shift));
-        let a_count = a.cps.len();
+        knots.extend(b.knots.iter().skip(p + 1).map(|&k| shift + k));
         let mut cps = a.cps;
         cps.extend_from_slice(&b.cps);
-        let mut s = Spline {
-            degree: p,
-            knots,
-            cps,
-        };
-        let first_count = a_count;
         let rational = ra || rb;
-        let hw = |s: Spline| -> Vec<Homogeneous> {
-            if rational {
-                s.cps
-            } else {
-                s.cps.iter().map(|h| [h[0], h[1], h[2], 1.0]).collect()
-            }
-        };
-        if knot_multiplicity_near(&s.knots, junction) == p + 1 {
-            // Compare the curve one rounding step before and after the junction.
-            let joined = Self::from_stored(p, s.knots.clone(), hw(s.clone()), rational, self.periodic);
-            let left = joined.eval_at(step_off(junction, -1.0), 0)[0];
-            let right = joined.eval_at(step_off(junction, 1.0), 0)[0];
-            let d2: f64 = (0..3).map(|i| (left[i] - right[i]) * (left[i] - right[i])).sum();
-            if d2 <= POINT_TOLERANCE * POINT_TOLERANCE {
-                s.remove_copy_and_point(junction, first_count);
-            }
-        }
-        Self::from_stored(p, s.knots.clone(), hw(s), rational, self.periodic)
+        let joined = Self::from_stored(p, knots, cps, rational, self.periodic);
+        joined.junction_removed(junction)
     }
 
     /// The bounding box of the stored control points (Cartesian), as `(min, max)`
