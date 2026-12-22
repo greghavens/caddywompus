@@ -364,9 +364,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     (`w·x, w·y, w·z, w`); their projections are the Cartesian Bézier control points. Fusion's
     own conversion to Bézier form is not yet confirmed. Where: `NurbsCurve::bezier_segments`.
     Test: `bezier_decomposition_convention`.
-    **Checked (2026-12-21):** no confirmation found. No Bézier-conversion API
-    for NURBS curves exists anywhere in the public corpus (no Bézier symbols in the curve
-    geometry, layer or API-binding bodies). The crate's one-polygon-per-nonempty-span
+    **Checked (2026-12-21):** no confirmation found. Fusion's API has no
+    Bézier-conversion method for NURBS curves. The crate's one-polygon-per-nonempty-span
     convention has no Fusion counterpart to confirm against and stays local; the pin stays
     ignored.
 
