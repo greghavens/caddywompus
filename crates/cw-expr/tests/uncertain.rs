@@ -234,9 +234,11 @@ fn exact_equality() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the expression evaluation has no general finiteness check and no non-finite-result kind — 1 / 0 is its own division-by-zero error (cw folds it into a non-finite result) and if(true; 1; 1/0) = 1 matches because if evaluates only the chosen branch — but sqrt(-1) is a successful not-a-number, not an error"]
 fn non_finite_results() {
     // "1 / 0" fails (an error rather than infinity); "if(true; 1; 1/0)" is 1.
+    // Native 1 / 0 is a division-by-zero error (cw folds it into NonFiniteResult); the
+    // chosen-branch-only if half matches (item 24).
     assert_eq!(kind("1 / 0", ""), ErrorKind::NonFiniteResult);
     assert_eq!(ev("if(true; 1; 1/0)", "").unwrap(), 1.0);
 }
@@ -378,10 +380,12 @@ fn rounding_ignores_conversion_noise() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the expression evaluation has no finiteness check on intermediates, so max(1; sqrt(-1)) is a successful not-a-number (cw errors), if(sqrt(-1) > 0; 1; 2) picks the else branch and returns 2 (cw errors), and sign(1 / 0) fails with the division-by-zero status rather than a non-finite-result kind; only the chosen-branch-only if evaluation matches"]
 fn non_finite_intermediate_values() {
     // "max(1; sqrt(-1))" and "if(sqrt(-1) > 0; 1; 2)" fail here like "sqrt(-1)" itself; a
     // comparison or max does not hide the invalid value.
+    // Native has no finiteness check on intermediates: max returns a successful not-a-number and
+    // the if comparison is false so the else branch (2) is returned — both diverge (item 24).
     assert_eq!(kind("max(1; sqrt(-1))", ""), ErrorKind::NonFiniteResult);
     assert_eq!(
         kind("if(sqrt(-1) > 0; 1; 2)", ""),

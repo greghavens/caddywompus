@@ -257,6 +257,13 @@ and each has a test in `tests/uncertain.rs` marked
     fail too; `if` evaluates only the chosen branch. `policy::NON_FINITE_IS_ERROR`,
     `policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY`; tests `non_finite_results`,
     `non_finite_intermediate_values`.
+    RESOLVED WITH DIVERGENCE: the expression evaluation has no general finiteness check — a
+    function outside its domain (sqrt of a negative) returns not-a-number as a success, not an
+    error — so `max(1; sqrt(-1))` does not fail and `if(sqrt(-1) > 0; 1; 2)` picks the else
+    branch and returns 2, where cw reports a non-finite result for both. Division by zero is its
+    own error in Fusion (a dedicated status, which cw folds into the non-finite-result kind),
+    and `if` evaluates only the chosen branch, so `if(true; 1; 1/0)` = 1 matches. Both pins stay
+    ignored.
 25. **Variable exponents of dimensioned values.** `(3 mm)^n` takes its unit from `n`'s value
     when compiled; evaluating after `n` changed is a units error until recompiled (the
     parameter table recompiles). Compiler `power`; test `variable_exponent_of_a_length`.
