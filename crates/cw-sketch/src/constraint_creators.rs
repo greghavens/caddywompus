@@ -240,7 +240,7 @@ mod tests {
     }
 
     fn push_circle(s: &mut Sketch, radius: f64) -> EntityId {
-        let circle = Circle3D::create_by_center(Point3::new(0.0, 0.0, 0.0), Vector3::Z, radius)
+        let circle = Circle3D::create_proper(Point3::new(0.0, 0.0, 0.0), Vector3::Z, radius)
             .expect("valid circle");
         s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![])
     }
@@ -432,7 +432,7 @@ mod tests {
         );
         let c1 = push_circle(&mut s, 1.0);
         let c2 = push_circle(&mut s, 2.0);
-        let arc = cw_geom::Arc3D::create_by_center(
+        let arc = cw_geom::Arc3D::create_proper(
             Point3::new(4.0, 0.0, 0.0),
             Vector3::Z,
             Vector3::X,
@@ -442,7 +442,7 @@ mod tests {
         )
         .expect("arc");
         let arc = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), vec![]);
-        let ellipse = cw_geom::Ellipse3D::create(
+        let ellipse = cw_geom::Ellipse3D::create_proper(
             Point3::new(0.0, 5.0, 0.0),
             Vector3::Z,
             Vector3::X,
@@ -451,7 +451,7 @@ mod tests {
         )
         .expect("ellipse");
         let ellipse = s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), vec![]);
-        let earc = cw_geom::EllipticalArc3D::create(
+        let earc = cw_geom::EllipticalArc3D::create_proper(
             Point3::new(0.0, -5.0, 0.0),
             Vector3::Z,
             Vector3::X,
