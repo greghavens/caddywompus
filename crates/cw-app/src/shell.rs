@@ -66,7 +66,7 @@ pub fn display_label(id: &str) -> String {
         if i > 0 && c.is_uppercase() {
             let prev = chars[i - 1];
             let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
-            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+            if prev.is_lowercase() || ((prev.is_uppercase() || prev.is_ascii_digit()) && next_lower) {
                 out.push(' ');
             }
         }
@@ -407,10 +407,14 @@ impl Shell {
                 if let Err(e) = doc.design_mut().delete_construction(&k) {
                     failures.push(e.message().to_owned());
                 }
-            } else if let Some(item) = timeline::bar(doc.design()).items.iter().find(|i| timeline_entity_id(i.key) == *id) {
-                if let Err(e) = timeline::apply(doc.design_mut(), &Action::Delete(item.key)) {
-                    failures.push(e.message().to_owned());
-                }
+            } else if let Some(key) = timeline::bar(doc.design())
+                .items
+                .iter()
+                .find(|i| timeline_entity_id(i.key) == *id)
+                .map(|i| i.key)
+                && let Err(e) = timeline::apply(doc.design_mut(), &Action::Delete(key))
+            {
+                failures.push(e.message().to_owned());
             }
         }
         doc.selection.clear();
