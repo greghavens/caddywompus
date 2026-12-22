@@ -135,12 +135,11 @@ impl Consumer for SatConsumer {
     ) -> ConsumptionReturn {
         if let AtfData::Brep { body, .. } = &u.node(ctx.node).data {
             let mut b = (**body).clone();
-            if ctx.world != cw_math::Matrix4::IDENTITY {
-                if let Err(e) = TemporaryBRepManager::get().transform(Some(&mut b), Some(ctx.world))
-                {
-                    events.object(Severity::Error, Some(ctx.node), e.to_string());
-                    return ConsumptionReturn::Continue;
-                }
+            if ctx.world != cw_math::Matrix4::IDENTITY
+                && let Err(e) = TemporaryBRepManager::get().transform(Some(&mut b), Some(ctx.world))
+            {
+                events.object(Severity::Error, Some(ctx.node), e.to_string());
+                return ConsumptionReturn::Continue;
             }
             self.bodies.push(b);
         }
