@@ -873,7 +873,7 @@ fn create_rectangular_pattern(
         }
         None => {
             return Err(FeatureError::InternalValidation(
-                "quantityOne is unset: add fails with code 2 (§4.5 executeRequest)",
+                "quantityOne is unset, so the pattern cannot be created",
             ));
         }
     };
@@ -887,7 +887,7 @@ fn create_rectangular_pattern(
         }
         None => {
             return Err(FeatureError::InternalValidation(
-                "distanceOne is unset: add fails with code 2 (§4.5 executeRequest)",
+                "distanceOne is unset, so the pattern cannot be created",
             ));
         }
     };
