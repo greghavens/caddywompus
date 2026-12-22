@@ -4322,7 +4322,7 @@ pub const CLEARANCE_HOLE_DATA: &[ClearanceStandard] = &[
 
 // ---------------------------------------------------------------------------
 // Query layer (§6.5 `ClearanceHoleDataQuery`, §6.6 `ClearanceHoleInfo`,
-// §6.7 the native lookup, §6.8 the reader's ordering and unit rules).
+// §6.7 the reference lookup, §6.8 the reader's ordering and unit rules).
 // ---------------------------------------------------------------------------
 
 use crate::error::FeatureError;
