@@ -440,7 +440,7 @@ fn checksum_and_body_corruption() {
 
 #[test]
 fn concatenated_frames_decode_to_their_sum() {
-    // libzstd concatenates frames natively — a completed frame ends with a hint of 0 and
+    // libzstd concatenates frames by itself — a completed frame ends with a hint of 0 and
     // the next frame continues transparently — so a member may hold more than one frame:
     // they must decode in order and their outputs must sum to the recorded size.
     let d1 = b"hello hello hello hello";
