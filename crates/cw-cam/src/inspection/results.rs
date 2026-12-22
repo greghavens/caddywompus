@@ -1168,3 +1168,130 @@ pub fn split_sections(parser: &LineParser<'_>, lines: &[String]) -> Sections {
     }
     Sections { ranges, status }
 }
+
+/// The version a results file declares: major.minor.build, or unversioned (0.0.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResultsFileVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub build: u32,
+}
+
+impl ResultsFileVersion {
+    /// Reads "major.minor.build": three base-10 numbers, major above 0; anything else is
+    /// unversioned.
+    pub fn parse(text: &str) -> Self {
+        let mut parts = text.splitn(3, '.');
+        let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+            return Self::default();
+        };
+        let number = |s: &str| -> Option<i32> {
+            let t = s.trim_end_matches(|ch: char| ch.is_ascii_whitespace());
+            if t.is_empty() {
+                return None;
+            }
+            i32::try_from(t.trim_start().parse::<i64>().ok()?).ok()
+        };
+        match (number(a), number(b), number(c)) {
+            (Some(major), Some(minor), Some(build)) if major > 0 && minor >= 0 && build >= 0 => {
+                Self { major: major as u32, minor: minor as u32, build: build as u32 }
+            }
+            _ => Self::default(),
+        }
+    }
+    pub fn unversioned(&self) -> bool {
+        self.major == 0
+    }
+    /// Ordering by major, then minor, then build.
+    pub fn is_less_than(&self, other: &Self) -> bool {
+        (self.major, self.minor, self.build) < (other.major, other.minor, other.build)
+    }
+}
+
+/// The file references a results file names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileReferences {
+    pub results_file_version: String,
+    pub cad_file_name: String,
+    pub cldata_file_name: String,
+    pub settings_file_name: String,
+    pub document_id: String,
+    pub document_version: String,
+    pub model_version: String,
+}
+
+impl FileReferences {
+    pub fn version(&self) -> ResultsFileVersion {
+        ResultsFileVersion::parse(&self.results_file_version)
+    }
+}
+
+/// Reads the file references: each key takes its value from the first line where
+/// `KEY` is followed by blanks or '*' and a non-empty value (trailing blanks, '*' and '\'
+/// dropped). RESULTSFILEVERSION must read major.minor.build without leading zeros.
+pub fn extract_file_references(bytes: &[u8]) -> FileReferences {
+    let value = r"[\s*]+(.*?)[\s*\\]*$";
+    let version = r"[\s*]+([1-9]\d*\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))[\s*\\]*$";
+    let key = |k: &str, tail: &str| re(&format!("^.*{k}{tail}"));
+    let patterns = [
+        key("RESULTSFILEVERSION", version),
+        key("CADFILENAME", value),
+        key("CLDATAFILENAME", value),
+        key("SETTINGSFILENAME", value),
+        key("DOCUMENTID", value),
+        key("DOCUMENTVERSION", value),
+        key("MODELVERSION", value),
+    ];
+    let mut found: [String; 7] = Default::default();
+    for line in read_lines(bytes) {
+        for (slot, pattern) in found.iter_mut().zip(&patterns) {
+            if slot.is_empty() {
+                if let Some(c) = pattern.captures(&line).filter(|c| count(c) == 2) {
+                    *slot = group(&c, 1).to_owned();
+                }
+            }
+        }
+        if found.iter().all(|s| !s.is_empty()) {
+            break;
+        }
+    }
+    let [results_file_version, cad_file_name, cldata_file_name, settings_file_name, document_id, document_version, model_version] =
+        found;
+    FileReferences {
+        results_file_version,
+        cad_file_name,
+        cldata_file_name,
+        settings_file_name,
+        document_id,
+        document_version,
+        model_version,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_take_the_first_value_and_versions_order() {
+        let refs = extract_file_references(
+            b"(RESULTSFILEVERSION 2.10.0)\n* CADFILENAME  part.f3d **\nCADFILENAME other\nRESULTSFILEVERSION 02.1.1\n",
+        );
+        assert_eq!(refs.cad_file_name, "part.f3d");
+        assert_eq!(refs.results_file_version, "");
+        let v = ResultsFileVersion::parse("2.10.0");
+        assert!(ResultsFileVersion::parse("2.9.7").is_less_than(&v));
+        assert!(ResultsFileVersion::parse("0.1.1").unversioned());
+    }
+
+    #[test]
+    fn machine_values_and_records_follow_the_grammar() {
+        assert_eq!(clean_number("- 1.5"), -1.5);
+        assert_eq!(clean_number("+2."), 2.0);
+        let v = split_values("*G801 N1 X-1 Y2. Z 3 R0.5\\", "G801", "NXYZR").unwrap();
+        assert_eq!(v, ["1 ", "-1 ", "2. ", " 3 ", "0.5"].map(String::from));
+        assert!(split_values("G801 N1 X1 Y2 R0.5", "G801", "NXYZR").is_none());
+        let a = SinCos::from_degrees(-90.0);
+        assert!((a.sin + 1.0).abs() < 1e-15 && a.cos.abs() < 1e-15);
+    }
+}
