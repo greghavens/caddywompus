@@ -43,17 +43,19 @@
 //!   license branch (§19).
 //! - The same-component checks (a boundary body or volumetric model must lie in
 //!   the collection's component: code 3 for the model feature, code 2 for the
-//!   to-mesh feature) resolve through the process-wide owner registry
-//!   (`record_boundary_body` / `record_volumetric_model`): the crate id types
-//!   carry no component qualification, so the owning component is registered
-//!   alongside the handle. The registry key carries the owning arena (finding
-//!   4): a `BodyId` is an index within a topology, and two topologies can each
-//!   allocate the same index, so an unqualified key would let the second
-//!   registration overwrite the first. An unregistered or foreign handle fails
-//!   with the settled code. The handle itself carries no arena identity: a
-//!   colliding foreign handle can still resolve as local (CF-232). The internal
-//!   component/asset checks (code 2) stay unmodelled — the registry stands in
-//!   for them (CF-203).
+//!   to-mesh feature) resolve through the component's own asset tables
+//!   (`record_boundary_body` / `record_volumetric_model` register an asset,
+//!   `forget_boundary_body` / `forget_volumetric_model` unregister it when the
+//!   asset is deleted): the crate id types carry no component qualification,
+//!   so the owning component holds the handles of its arena (finding 4). Two
+//!   components that each register the same raw index keep their own
+//!   ownership, the tables die with their component, and a deleted asset no
+//!   longer resolves. A BRep boundary body must also be present in the current
+//!   timeline state (a body an active Remove has removed is absent, §3.5). An
+//!   unregistered, foreign, deleted or removed handle fails with the settled
+//!   code. The handle itself carries no arena identity: a colliding foreign
+//!   handle can still resolve as local (CF-232). The internal component/asset
+//!   checks (code 2) stay unmodelled — the tables stand in for them (CF-203).
 //! - `VolumetricModel` is typed `core::Base` in the fusion headers; the model
 //!   carries it as a raw `u64` handle (the derive `MeshBody(u64)` precedent,
 //!   CF-165) and `meshBody` stays unset until the compute wiring (CF-205).
@@ -62,84 +64,63 @@
 //!   either: the to-mesh roles are provisional (CF-202) and the failure lists
 //!   come from §19 alone.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
 use cw_topology::BodyId;
 
-use crate::component::{Component, ComponentId};
+use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::ModelParameter;
 
 // ---------------------------------------------------------------------------
-// The boundary-body and volumetric-model owner registry (finding 4)
+// The boundary-body and volumetric-model ownership (finding 4)
 // ---------------------------------------------------------------------------
 
-/// The process-wide registry of boundary bodies and the components they lie in
-/// (finding 4): §19's same-component checks need a component qualification the
-/// crate id types do not carry, so the owning component is registered here (the
-/// derive `SOURCE_VERSIONS` precedent). The key carries the owning arena:
-/// `BodyId` is an index within a topology, and two topologies can each allocate
-/// the same index, so an unqualified key would let the second registration
-/// overwrite the first (finding 4). An unregistered handle is unresolvable —
-/// the model add path rejects it with the settled code 3. The handle itself
-/// carries no arena identity: a colliding foreign handle that matches a
-/// registration in the checking component still resolves as local (CF-232).
-static BODY_OWNERS: OnceLock<Mutex<HashMap<(VolumetricBoundaryBody, ComponentId), ()>>> =
-    OnceLock::new();
-
-fn body_owners() -> &'static Mutex<HashMap<(VolumetricBoundaryBody, ComponentId), ()>> {
-    BODY_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Records that `body` lies in `comp` (the topology or mesh layer's
+/// body-creation event; the API layer only resolves). The ownership lives in
+/// the component's own asset tables ([`Component::register_body`],
+/// [`Component::register_mesh_body`]), so it is scoped to the arena that owns
+/// the body, is dropped with the component and never grows a process-wide
+/// table.
+pub fn record_boundary_body(comp: &mut Component, body: VolumetricBoundaryBody) {
+    match body {
+        VolumetricBoundaryBody::BRepBody(body) => comp.register_body(body),
+        VolumetricBoundaryBody::MeshBody(mesh) => comp.register_mesh_body(mesh),
+    }
 }
 
-fn body_owners_lock() -> MutexGuard<'static, HashMap<(VolumetricBoundaryBody, ComponentId), ()>> {
-    body_owners()
-        .lock()
-        .expect("the boundary-body registry is not poisoned")
+/// Forgets `body` in `comp` (the body-deletion event): a deleted body no
+/// longer resolves as lying in the component. Returns whether it was
+/// registered.
+pub fn forget_boundary_body(comp: &mut Component, body: VolumetricBoundaryBody) -> bool {
+    match body {
+        VolumetricBoundaryBody::BRepBody(body) => comp.unregister_body(body),
+        VolumetricBoundaryBody::MeshBody(mesh) => comp.unregister_mesh_body(mesh),
+    }
 }
 
-/// Records that `body` lies in `owner`'s component (the topology layer's
-/// registration event; the API layer only resolves). The arena-qualified key
-/// keeps two components' registrations of the same raw handle distinct.
-pub fn record_boundary_body(body: VolumetricBoundaryBody, owner: ComponentId) {
-    body_owners_lock().insert((body, owner), ());
+/// Whether `body` resolves as a live body of `comp` in the current timeline
+/// state (the same-component resolution): a BRep body must be registered in
+/// the component and not removed by an active Remove (§3.5,
+/// [`Component::resolve_body`]); a mesh body must be registered.
+fn body_resolves(comp: &Component, body: VolumetricBoundaryBody) -> bool {
+    match body {
+        VolumetricBoundaryBody::BRepBody(body) => comp.resolve_body(body).is_some(),
+        VolumetricBoundaryBody::MeshBody(mesh) => comp.owns_mesh_body(mesh),
+    }
 }
 
-/// Whether `body` is registered as lying in `owner`'s component (the
-/// arena-qualified same-component resolution).
-fn body_registered(body: VolumetricBoundaryBody, owner: ComponentId) -> bool {
-    body_owners_lock().contains_key(&(body, owner))
+/// Records that the volumetric model `model` lies in `comp` (the volume
+/// layer's model-creation event), in the component's own asset table
+/// ([`Component::register_volumetric_model`]).
+pub fn record_volumetric_model(comp: &mut Component, model: u64) {
+    comp.register_volumetric_model(model);
 }
 
-/// The process-wide registry of volumetric models and the components they lie
-/// in (finding 4; the same arena-qualified shape as [`BODY_OWNERS`]). The
-/// to-mesh feature's same-component condition is "only an internal sanity
-/// check (code 2, §19)".
-static MODEL_OWNERS: OnceLock<Mutex<HashMap<(u64, ComponentId), ()>>> = OnceLock::new();
-
-fn model_owners() -> &'static Mutex<HashMap<(u64, ComponentId), ()>> {
-    MODEL_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn model_owners_lock() -> MutexGuard<'static, HashMap<(u64, ComponentId), ()>> {
-    model_owners()
-        .lock()
-        .expect("the volumetric-model registry is not poisoned")
-}
-
-/// Records that the volumetric model `model` lies in `owner`'s component. The
-/// arena-qualified key keeps two components' registrations of the same raw
-/// handle distinct (finding 4).
-pub fn record_volumetric_model(model: u64, owner: ComponentId) {
-    model_owners_lock().insert((model, owner), ());
-}
-
-/// Whether `model` is registered as lying in `owner`'s component (the
-/// arena-qualified same-component resolution).
-fn model_registered(model: u64, owner: ComponentId) -> bool {
-    model_owners_lock().contains_key(&(model, owner))
+/// Forgets the volumetric model `model` in `comp` (the model-deletion event).
+/// Returns whether it was registered.
+pub fn forget_volumetric_model(comp: &mut Component, model: u64) -> bool {
+    comp.unregister_volumetric_model(model)
 }
 
 // ---------------------------------------------------------------------------
@@ -834,8 +815,8 @@ impl<'a> VolumetricModelFeatures<'a> {
 
     /// §19.1 `createInput(boundaryBody)`: the boundary body fills the input.
     /// The body must be a BRepBody or MeshBody in the same parent component as
-    /// the collection — the add path resolves it through the owner registry
-    /// (finding 4); the internal component/asset checks (code 2) stay
+    /// the collection — the add path resolves it through the component's asset
+    /// tables (finding 4); the internal component/asset checks (code 2) stay
     /// unmodelled (CF-203).
     #[must_use]
     pub fn create_input(boundary_body: VolumetricBoundaryBody) -> VolumetricModelFeatureInput {
@@ -1011,8 +992,8 @@ impl<'a> VolumetricModelToMeshFeatures<'a> {
     /// §19.3 `createInput(volumetricModel)`: the model fills the input. The
     /// model must be in the same parent component as the collection — for the
     /// to-mesh feature that condition is only an internal sanity check
-    /// (code 2, §19); the add path resolves it through the model-owner
-    /// registry (finding 4).
+    /// (code 2, §19); the add path resolves it through the component's model
+    /// table (finding 4).
     #[must_use]
     pub fn create_input(volumetric_model: u64) -> VolumetricModelToMeshFeatureInput {
         let mut input = VolumetricModelToMeshFeatureInput::new();
@@ -1083,10 +1064,11 @@ fn create_volumetric_model(
         ));
     };
     // The same-component condition (§19.1): the boundary body must lie in the
-    // collection's component. An unregistered or foreign handle fails with the
-    // settled code 3 (finding 4: the registry key carries the owning arena, so
-    // a colliding registration in another component cannot overwrite it).
-    if !body_registered(*boundary_body, comp.id()) {
+    // collection's component — registered in its asset tables and present in
+    // the current timeline state (a body an active Remove has removed is
+    // absent, §3.5). An unregistered, foreign, deleted or removed body fails
+    // with the settled code 3.
+    if !body_resolves(comp, *boundary_body) {
         return Err(FeatureError::RequestFailed(
             "the boundary body lies outside the collection's component",
         ));
@@ -1258,7 +1240,7 @@ fn create_volumetric_model_to_mesh(
     // An unset model stays accepted here: the spec does not settle a rejection
     // for the never-set form.
     if let Some(model) = input.volumetric_model()
-        && !model_registered(model, comp.id())
+        && !comp.owns_volumetric_model(model)
     {
         return Err(FeatureError::InternalValidation(
             "the volumetric model lies outside the collection's component",
@@ -1576,7 +1558,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         };
         comp.rollback_state(feature).check()?;
         Self::require_to_mesh_feature(comp, feature)?;
-        if !model_registered(model, comp.id()) {
+        if !comp.owns_volumetric_model(model) {
             return Err(FeatureError::InternalValidation(
                 "the volumetric model lies outside the collection's component",
             ));
@@ -1703,21 +1685,21 @@ mod tests {
         VolumetricBoundaryBody::BRepBody(BodyId::new(n))
     }
 
-    // The owner registry is process-wide and the tests run in parallel, so
-    // every test needs its own handles: fresh registered bodies and models
-    // come from the counter range; the negative-path range never registers.
-    fn fresh_body(owner: &Component) -> VolumetricBoundaryBody {
+    // Fresh registered bodies and models come from the counter range; the
+    // negative-path range never registers, so a negative test cannot hit a
+    // handle some other component of the same test registered.
+    fn fresh_body(owner: &mut Component) -> VolumetricBoundaryBody {
         static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
         let body =
             VolumetricBoundaryBody::BRepBody(BodyId::new(NEXT.fetch_add(1, Ordering::Relaxed)));
-        record_boundary_body(body, owner.id());
+        record_boundary_body(owner, body);
         body
     }
 
-    fn fresh_model(owner: &Component) -> u64 {
+    fn fresh_model(owner: &mut Component) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1_000_000);
         let model = NEXT.fetch_add(1, Ordering::Relaxed);
-        record_volumetric_model(model, owner.id());
+        record_volumetric_model(owner, model);
         model
     }
 
@@ -1883,7 +1865,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
         assert!(matches!(err, FeatureError::RequestFailed(_)));
 
-        let boundary = fresh_body(&comp);
+        let boundary = fresh_body(&mut comp);
         let input = VolumetricModelFeatures::create_input(boundary);
         let id = add_volumetric_model(&mut comp, &input).unwrap();
         assert!(comp.feature(id).is_some());
@@ -1908,7 +1890,7 @@ mod tests {
 
         // A foreign handle: registered to another component.
         let mut other = Component::new();
-        let foreign = fresh_body(&other);
+        let foreign = fresh_body(&mut other);
         let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(foreign))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1920,7 +1902,7 @@ mod tests {
     #[test]
     fn two_components_registering_the_same_raw_handle_do_not_overwrite_ownership() {
         // Finding 4: `BodyId` is an index within a topology, and two topologies
-        // can each allocate body 0. The registry key carries the owning arena,
+        // can each allocate body 0. Each component holds its own asset table,
         // so the second registration does not overwrite the first: both
         // components' own body 0 resolves, and a component that never
         // registered the handle stays foreign.
@@ -1928,10 +1910,10 @@ mod tests {
         let mut comp_b = Component::new();
         let mut comp_c = Component::new();
         let body0 = VolumetricBoundaryBody::BRepBody(BodyId::new(0));
-        record_boundary_body(body0, comp_a.id());
-        record_boundary_body(body0, comp_b.id());
+        record_boundary_body(&mut comp_a, body0);
+        record_boundary_body(&mut comp_b, body0);
 
-        // Each component's own body 0 resolves (under the old unqualified key,
+        // Each component's own body 0 resolves (under a shared unqualified key,
         // comp_b's registration overwrote comp_a's and comp_a's valid body
         // failed the same-component check).
         add_volumetric_model(&mut comp_a, &VolumetricModelFeatures::create_input(body0)).unwrap();
@@ -1947,8 +1929,8 @@ mod tests {
     #[test]
     fn a_body_gets_at_most_one_volumetric_model() {
         let mut comp = Component::new();
-        let first = fresh_body(&comp);
-        let second = fresh_body(&comp);
+        let first = fresh_body(&mut comp);
+        let second = fresh_body(&mut comp);
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
         // The same boundary body: the settled "already has a volumetric model"
         // rejection (code 3).
@@ -1979,7 +1961,7 @@ mod tests {
 
         // Happy path: the body must already have a volumetric model (the
         // model-graph check, code 2) — add the model first.
-        let boundary = fresh_body(&comp);
+        let boundary = fresh_body(&mut comp);
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(boundary)).unwrap();
         let id = add_volumetric_custom(
             &mut comp,
@@ -1995,8 +1977,8 @@ mod tests {
     fn a_body_gets_at_most_one_custom_feature() {
         let mut comp = Component::new();
         // Each body needs a volumetric model first (the model-graph check).
-        let first = fresh_body(&comp);
-        let second = fresh_body(&comp);
+        let first = fresh_body(&mut comp);
+        let second = fresh_body(&mut comp);
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(second)).unwrap();
         add_volumetric_custom(
@@ -2025,7 +2007,7 @@ mod tests {
         // The model-graph check (code 2, finding 4): a registered body without
         // a volumetric model fails the internal validation.
         let mut comp = Component::new();
-        let bare = fresh_body(&comp);
+        let bare = fresh_body(&mut comp);
         let err = add_volumetric_custom(
             &mut comp,
             &VolumetricCustomFeatures::create_input(VolumetricCustomEntity::BoundaryBody(bare)),
@@ -2051,7 +2033,7 @@ mod tests {
         // other collection (the modelled reading); the internal-name FORM
         // stays an open question (CF-206).
         let mut comp = Component::new();
-        let boundary = fresh_body(&comp);
+        let boundary = fresh_body(&mut comp);
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(boundary)).unwrap();
         let id = add_volumetric_custom(
             &mut comp,
@@ -2072,7 +2054,7 @@ mod tests {
         // not run — an expression the layer cannot evaluate passes through
         // (CF-208), so a "2" expression is accepted at creation.
         let mut comp = Component::new();
-        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp));
+        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&mut comp));
         input
             .set_small_shell_threshold(Some(ValueInput::Expression("2".to_owned())))
             .unwrap();
@@ -2083,7 +2065,7 @@ mod tests {
         // real values. The setter's open range (0, 1) blocks
         // the out-of-range reals, so the tests set the field directly.
         let mut comp2 = Component::new();
-        let mut input2 = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp2));
+        let mut input2 = VolumetricModelToMeshFeatures::create_input(fresh_model(&mut comp2));
         input2.set_is_small_shells_removed(true);
         input2.small_shell_threshold = ValueInput::Real(1.5);
         let err = add_volumetric_model_to_mesh(&mut comp2, &input2).unwrap_err();
@@ -2098,7 +2080,7 @@ mod tests {
         // The closed-range edges pass the re-check (§19.3: an expression that
         // evaluates to exactly 0 or 1 passes there) — 1.0 is inside [0, 1].
         let mut comp3 = Component::new();
-        let mut input3 = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp3));
+        let mut input3 = VolumetricModelToMeshFeatures::create_input(fresh_model(&mut comp3));
         input3.set_is_small_shells_removed(true);
         input3.small_shell_threshold = ValueInput::Real(1.0);
         add_volumetric_model_to_mesh(&mut comp3, &input3).unwrap();
@@ -2121,7 +2103,7 @@ mod tests {
 
         // A foreign model: registered to another component.
         let mut other = Component::new();
-        let foreign = fresh_model(&other);
+        let foreign = fresh_model(&mut other);
         let err = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(foreign),
@@ -2147,8 +2129,8 @@ mod tests {
         let mut comp_b = Component::new();
         let mut comp_c = Component::new();
         let model = 777u64;
-        record_volumetric_model(model, comp_a.id());
-        record_volumetric_model(model, comp_b.id());
+        record_volumetric_model(&mut comp_a, model);
+        record_volumetric_model(&mut comp_b, model);
 
         add_volumetric_model_to_mesh(
             &mut comp_a,
@@ -2179,7 +2161,7 @@ mod tests {
         // expression (which bypasses both checks, CF-208); the real-edge path
         // is exercised by the setter tests above.
         let mut comp = Component::new();
-        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp));
+        let mut input = VolumetricModelToMeshFeatures::create_input(fresh_model(&mut comp));
         input.set_is_small_shells_removed(true);
         input
             .set_small_shell_threshold(Some(ValueInput::Real(0.5)))
@@ -2191,7 +2173,7 @@ mod tests {
     #[test]
     fn to_mesh_feature_setters_run_the_gate() {
         let mut comp = Component::new();
-        let model = fresh_model(&comp);
+        let model = fresh_model(&mut comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(model),
@@ -2206,7 +2188,7 @@ mod tests {
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 
         // Then the roll-back gate: code 3 when not rolled back.
-        let own = fresh_model(&comp);
+        let own = fresh_model(&mut comp);
         let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own))
             .unwrap_err();
         assert!(matches!(err, FeatureError::NotRolledBack));
@@ -2243,20 +2225,20 @@ mod tests {
         // The model resolution runs after the gate (§19.3 settled order): a
         // model outside the component fails with code 2 even when rolled back.
         let mut comp = Component::new();
-        let model = fresh_model(&comp);
+        let model = fresh_model(&mut comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(model),
         )
         .unwrap();
         comp.roll_to(id).unwrap();
-        let other = Component::new();
-        let foreign = fresh_model(&other);
+        let mut other = Component::new();
+        let foreign = fresh_model(&mut other);
         let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(foreign))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         // The component's own model succeeds.
-        let own = fresh_model(&comp);
+        let own = fresh_model(&mut comp);
         VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(own)).unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.volumetric_model(), Some(Some(own)));
@@ -2269,7 +2251,7 @@ mod tests {
         // class check — neither setter reports success without updating
         // anything.
         let mut comp = Component::new();
-        let model = fresh_model(&comp);
+        let model = fresh_model(&mut comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(model),
@@ -2280,7 +2262,7 @@ mod tests {
         // code 3 before any mutation.
         let mut other = Component::new();
         let foreign = other.add_feature(FeatureClass::Box);
-        let own = fresh_model(&comp);
+        let own = fresh_model(&mut comp);
         let err = VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, foreign, Some(own))
             .unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -2289,7 +2271,7 @@ mod tests {
         // class check fails with code 3.
         let other_class = comp.add_feature(FeatureClass::Box);
         comp.roll_to(other_class).unwrap();
-        let candidate = fresh_model(&comp);
+        let candidate = fresh_model(&mut comp);
         let err = VolumetricModelToMeshFeature::set_volumetric_model(
             &mut comp,
             other_class,
@@ -2305,7 +2287,7 @@ mod tests {
         // Contrast: rolled back, the same setter on the real to-mesh feature
         // succeeds — the rejections above were class-specific, not gate-wide.
         comp.roll_to(id).unwrap();
-        let replacement = fresh_model(&comp);
+        let replacement = fresh_model(&mut comp);
         VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, Some(replacement))
             .unwrap();
         let view = VolumetricModelToMeshFeatures::new(&comp).item(0).unwrap();
@@ -2315,7 +2297,7 @@ mod tests {
     #[test]
     fn direct_to_mesh_features_carry_no_state_but_keep_the_roles() {
         let mut comp = Component::new_direct();
-        let model = fresh_model(&comp);
+        let model = fresh_model(&mut comp);
         let id = add_volumetric_model_to_mesh(
             &mut comp,
             &VolumetricModelToMeshFeatures::create_input(model),
@@ -2339,8 +2321,8 @@ mod tests {
     #[test]
     fn collections_index_by_creation_order() {
         let mut comp = Component::new();
-        let first = fresh_body(&comp);
-        let second = fresh_body(&comp);
+        let first = fresh_body(&mut comp);
+        let second = fresh_body(&mut comp);
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(first)).unwrap();
         add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(second)).unwrap();
         let views = VolumetricModelFeatures::new(&comp);
@@ -2389,6 +2371,68 @@ mod tests {
             FeatureClass::VolumetricModelToMesh
                 .initial_parameter_roles()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_deleted_asset_no_longer_resolves() {
+        // Finding 4: the asset tables follow the asset lifecycle. A body or
+        // model forgotten at deletion no longer lies in the component, so
+        // the same-component checks refuse it (code 3 for the model feature,
+        // code 2 for the to-mesh feature); a fresh registration restores it.
+        let mut comp = Component::new();
+        let body = fresh_body(&mut comp);
+        let model = fresh_model(&mut comp);
+        assert!(forget_boundary_body(&mut comp, body));
+        assert!(!forget_boundary_body(&mut comp, body));
+        assert!(forget_volumetric_model(&mut comp, model));
+
+        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = add_volumetric_model_to_mesh(
+            &mut comp,
+            &VolumetricModelToMeshFeatures::create_input(model),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+        // A mesh boundary body follows the same lifecycle.
+        let mesh = VolumetricBoundaryBody::MeshBody(4_000_001);
+        record_boundary_body(&mut comp, mesh);
+        assert!(forget_boundary_body(&mut comp, mesh));
+        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(mesh))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        record_boundary_body(&mut comp, body);
+        assert!(
+            add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_boundary_body_a_remove_has_removed_is_refused() {
+        // §3.5: the boundary body resolves in the current timeline state. A
+        // registered body an active Remove has removed is absent (code 3);
+        // rolled back before the Remove it resolves again.
+        let mut comp = Component::new();
+        let body = fresh_body(&mut comp);
+        let VolumetricBoundaryBody::BRepBody(brep) = body else {
+            unreachable!("fresh_body registers a BRep body");
+        };
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(brep)),
+        )
+        .unwrap();
+        let err = add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body))
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(
+            add_volumetric_model(&mut comp, &VolumetricModelFeatures::create_input(body)).is_ok()
         );
     }
 }
