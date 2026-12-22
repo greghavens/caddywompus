@@ -128,8 +128,12 @@ impl OffsetConstraintInput {
 
 /// §13.2: the offset constraint created by `addOffset2`/`addTwoSidesOffset`. The
 /// reference's `dimension` member (normally a SketchOffsetCurvesDimension, or a
-/// SketchOffsetDimension after the user deleted it, or null) is unrepresentable until the
-/// §10 dimension step; the record omits it (noted in the report). `childCurves` is stored
+/// SketchOffsetDimension after the user deleted it, or null) is the id of the dimension the
+/// creator made automatically (§13.2: "there is no add method"; §10); the retired paths
+/// (§11.2 `addOffset`, §6.5 `offset`) record `None` — §13.2's null arm (item 64). The
+/// "SketchOffsetDimension after the user deleted it" arm is unconstructible here: the
+/// OffsetCurves dimension cannot become an offset dimension, and deleting the dimension
+/// nulls the link instead. `childCurves` is stored
 /// as ids resolvable through [`Sketch::entity_by_id`] (the pattern precedent stores the
 /// created copies as ids too); the reference's parent/child orders are unspecified (§13.2),
 /// so the crate stores both in chain order.
@@ -141,10 +145,13 @@ pub struct OffsetConstraint {
     /// `isTopologyMatched = false`) has no entry.
     child_curve_ids: Vec<EntityId>,
     /// The current offset in cm; read-only (change it through the dimension's parameter —
-    /// unrepresentable until §10).
+    /// §10's dimension records the value; the crate has no parameter table).
     distance: f64,
     /// Get-only (§13.2): mirrors the input's flag.
     is_topology_matched: bool,
+    /// The automatically created §10 offset dimension's id (§13.2), or `None` on the
+    /// retired paths; deleting the dimension nulls the link (§13.2's null arm).
+    pub(crate) dimension: Option<crate::dimensions::DimensionId>,
 }
 
 impl OffsetConstraint {
@@ -171,6 +178,13 @@ impl OffsetConstraint {
     #[must_use]
     pub fn is_topology_matched(&self) -> bool {
         self.is_topology_matched
+    }
+
+    /// `dimension` getter (§13.2): the automatically created offset dimension's id, or
+    /// `None` on the retired paths or after the dimension was deleted.
+    #[must_use]
+    pub fn dimension(&self) -> Option<crate::dimensions::DimensionId> {
+        self.dimension
     }
 }
 
@@ -460,32 +474,56 @@ impl Sketch {
     }
 
     /// Create the planned child curves (fresh flags, empty point references — the pattern
-    /// precedent) and record the constraint (§13.2).
+    /// precedent) and record the constraint (§13.2). `dimension_text_position` is `Some` on
+    /// the §13.3 paths, which create the linked SketchOffsetCurvesDimension (§13.2:
+    /// "there is no add method"); the retired paths pass `None` and record no dimension
+    /// (§13.2's null arm — item 64). The dimension is created before the constraint is
+    /// pushed and holds the index the constraint will occupy; offsets are append-only, so
+    /// the index is stable. Each offset gets its own dimension, so the signatures never
+    /// collide and the duplicate-driving check never fires (item 64).
     fn commit_offset(
         &mut self,
         curves: &[SketchCurve],
         planned: Vec<Option<(CurveKind, CurveGeometry)>>,
         distance: f64,
         is_topology_matched: bool,
+        dimension_text_position: Option<Point3>,
     ) -> OffsetConstraint {
         let mut child_curve_ids = Vec::new();
         for (kind, geometry) in planned.into_iter().flatten() {
             let id = self.push_curve(kind, geometry, Vec::new());
             child_curve_ids.push(id);
         }
+        let mut dimension = None;
+        if let Some(text_position) = dimension_text_position {
+            let dim = self
+                .commit_dimension(
+                    crate::dimensions::DimensionKind::OffsetCurves {
+                        offset_constraint: self.offsets.len(),
+                    },
+                    distance,
+                    text_position,
+                    true,
+                )
+                .expect("each offset dimension has a unique signature");
+            dimension = Some(dim.id());
+        }
         let constraint = OffsetConstraint {
             parent_curves: curves.to_vec(),
             child_curve_ids,
             distance,
             is_topology_matched,
+            dimension,
         };
         self.offsets.push(constraint.clone());
         constraint
     }
 
-    /// §13.3: `addOffset2(input) → OffsetConstraint` — creates the child curves and the
-    /// offset constraint. The reference also creates a SketchOffsetCurvesDimension and its
-    /// ModelParameter (§10 — unrepresentable until then).
+    /// §13.3: `addOffset2(input) → OffsetConstraint` — creates the child curves, the
+    /// offset constraint and the linked SketchOffsetCurvesDimension (§13.2: the creator
+    /// makes it automatically; its text position is the input's `dimensionPoint`, or the
+    /// origin when null — item 64). The reference also creates the dimension's
+    /// ModelParameter (§10); the crate has no parameter table (module doc).
     pub fn add_offset2(
         &mut self,
         input: &OffsetConstraintInput,
@@ -497,6 +535,7 @@ impl Sketch {
             planned,
             distance,
             input.is_topology_matched(),
+            Some(input.dimension_point().unwrap_or(Point3::ORIGIN)),
         ))
     }
 
@@ -519,13 +558,20 @@ impl Sketch {
         let distance = Self::validate_offset_input(input)?;
         let first = self.plan_offset(input.curves(), distance, input.is_topology_matched())?;
         let second = self.plan_offset(input.curves(), -distance, input.is_topology_matched())?;
-        let first_constraint =
-            self.commit_offset(input.curves(), first, distance, input.is_topology_matched());
+        let text_position = Some(input.dimension_point().unwrap_or(Point3::ORIGIN));
+        let first_constraint = self.commit_offset(
+            input.curves(),
+            first,
+            distance,
+            input.is_topology_matched(),
+            text_position,
+        );
         let second_constraint = self.commit_offset(
             input.curves(),
             second,
             -distance,
             input.is_topology_matched(),
+            text_position,
         );
         Ok(vec![first_constraint, second_constraint])
     }
@@ -575,7 +621,8 @@ impl Sketch {
         };
         // X13:67695: the retired request never matches topology.
         let planned = self.plan_offset(curves, distance, false)?;
-        Ok(self.commit_offset(curves, planned, distance, false))
+        // The retired path records no dimension (§13.2's null arm — item 64).
+        Ok(self.commit_offset(curves, planned, distance, false, None))
     }
 
     /// §6.5 (retired): `Sketch.offset(curves, directionPoint, offset = 0) →
@@ -624,7 +671,8 @@ impl Sketch {
         let signed = side * distance;
         // X14:30959: the retired request never matches topology.
         let planned = self.plan_offset(curves, signed, false)?;
-        let constraint = self.commit_offset(curves, planned, signed, false);
+        // The retired path records no dimension (§13.2's null arm — item 64).
+        let constraint = self.commit_offset(curves, planned, signed, false, None);
         Ok(constraint.child_curve_ids().to_vec())
     }
 }

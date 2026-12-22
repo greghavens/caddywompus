@@ -562,3 +562,86 @@ that state what to compare against Fusion.
     `is2D` behaviour is not recorded. The path itself is kept on the `TextDefinition`
     (the entity has no path field — absence registered with the §6.4 BRep precedent).
     Pinned by `path_text_is2d_unrecorded` (ignored, `text.rs`).
+
+56. **The §10 dimension creators' rejection message strings.** §10.1 records the failure
+    modes (unsupported entity types fail code 3; the over-constraint fixture of §22.1
+    fails code 3) and §22.1 records code 2 for an elliptical arc in the ellipse-radius
+    creators, but none of the verbatim strings is recorded; the crate uses its
+    sentence-case `InvalidGeometry` strings ("Dimension would over-constrain the sketch",
+    "Dimension curve geometry is degenerate", the kind-gate strings) and the
+    "InternalValidationError : ellipseRequired" interpolation. Pinned by
+    `dimension_creator_message_strings_unconfirmed` (ignored, `dimensions.rs`).
+
+57. **The orientation measurement's absolute value.** §10.2 records the three orientations
+    (Aligned/Horizontal/Vertical) but not the measurement's sign: the crate measures
+    Horizontal as |Δx| and Vertical as |Δy| (Aligned is the full point-to-point distance),
+    so reversed point order gives the same value; the signed reading is unconfirmed.
+    Pinned by `orientation_measurement_absolute_unconfirmed` (ignored, `dimensions.rs`).
+
+58. **The angular dimension's quadrant selection.** §10.2 records that the text position
+    selects which of the 4 angles is dimensioned at creation, but not the selection
+    mechanics; the crate records the unsigned angle between the lines' directions (rad, in
+    `[0, π]`) and does not model the quadrant selection (the text position is stored but
+    inert for the value). Pinned by `angular_quadrant_unrecorded` (ignored,
+    `dimensions.rs`).
+
+59. **The concentric-circle dimension's gap convention.** §22.1 records "Concentric radii
+    2,3 yield parameter value 1 in driving and driven mode" but not the order/sign
+    convention or a concentricity check; the crate takes |r_one − r_two| and does not
+    enforce concentricity (a non-concentric pair records the gap). Pinned by
+    `concentric_gap_absolute_unconfirmed` (ignored, `dimensions.rs`).
+
+60. **The tangent-distance measurement formula.** §10.2 records the two side flags
+    (`isCloseToEnityTwo`/`isCloseToEnityOne`, the first ignored for a point/line
+    `entityOne`) but not the measurement; the crate reads `|d − s₂·r₂ − s₁·r₁|` with `d`
+    the reference-to-centre distance and `s = +1` for a near-side tangent (the `r₁` term
+    only when `entityOne` is a circle/arc; a line `entityOne` references its start point).
+    Pinned by `tangent_distance_formula_unconfirmed` (ignored, `dimensions.rs`).
+
+61. **The duplicate-driving check's scope.** §22.1 records the concentric fixture only
+    ("Repeating a driving dimension raises code 3"; a driven one allows a subsequent
+    driving one); the crate generalises it to every creator: an existing **driving**
+    dimension with the same kind and the same unordered entity pair (orientation-sensitive
+    for `Linear`) fails code 3, driven duplicates always record. The generalisation and
+    the orientation arm are the crate's reading; the tangent-side flags are creator
+    params only (§10.3 records no flag member), so two tangent dimensions on the same
+    pair always collide when both drive. Pinned by
+    `duplicate_check_scope_unconfirmed` (ignored, `dimensions.rs`).
+
+62. **The driven dimensions' set messages and the toggle re-check.** §10.1 records that a
+    driven dimension's `value` is read-only (edits go through
+    `Na::SketchEditDimensionRequest`) but not the dedicated message; the crate fails code 3
+    with "invalid argument dimensionValue" (the dominant spelling). The `isDriving`
+    setter's duplicate re-check (setting true fails when another driving dimension carries
+    the same signature) is the crate's solver-free reading. Pinned by
+    `driven_toggle_and_value_messages_unconfirmed` (ignored, `dimensions.rs`).
+
+63. **The `isDeletable` default.** §10.1 records the `isDeletable` member but not what
+    makes it false; every crate dimension is created deletable and
+    `Sketch::delete_dimension` removes it (clearing any [`OffsetConstraint`] link that
+    points at it — §13.2's null arm). Pinned by `is_deletable_default_unconfirmed`
+    (ignored, `dimensions.rs`).
+
+64. **The offset dimensions' defaults.** §13.2 records that the offset creators make a
+    SketchOffsetCurvesDimension automatically ("there is no add method") but not its
+    properties; the crate creates it driving, with the signed offset as its value and the
+    input's `dimensionPoint` as its text position (the origin when null). The §13.3
+    attribute of dimension creation to `addOffset2`/`addTwoSidesOffset` only leaves the
+    retired `addOffset`/`offset` paths without a dimension (§13.2's null arm). The
+    "SketchOffsetDimension after the user deleted it" arm is unconstructible (the
+    OffsetCurves dimension cannot become an offset dimension; deleting the dimension
+    nulls the link instead). Pinned by `offset_dimension_defaults_unconfirmed` (ignored,
+    `dimensions.rs`).
+
+65. **The dimension kind gates' tolerances.** §10.2 records the parallel-line requirement
+    for the offset and linear-diameter creators but not the parallelism tolerance or the
+    degeneracy threshold; the crate uses a scale-relative `f64::EPSILON` cross test and
+    `SketchLine::is_zero_length` (the global point tolerance). Pinned by
+    `kind_gate_tolerances_unconfirmed` (ignored, `dimensions.rs`).
+
+66. **Entity deletion's effect on dimensions.** The store's dangling-reference invariant
+    (a deleted entity leaves no dangling references behind) is extended to the dimensions
+    store: deleting an entity a dimension dimensioning removes the dimension; the native's
+    behaviour is not recorded. `OffsetCurves` dimensions reference offset constraints, not
+    entities, so entity deletion never removes them. Pinned by
+    `entity_deletion_removes_dimensions_unconfirmed` (ignored, `dimensions.rs`).

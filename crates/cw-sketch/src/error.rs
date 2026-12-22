@@ -248,6 +248,11 @@ impl SketchError {
                 // verbatim string is not (UNCERTAIN item 51 — it follows the dominant
                 // "invalid argument <name>" spelling).
                 "height" => "invalid argument height",
+                // The §10.1 value setter's driven-dimension rejection (a driven dimension
+                // is read-only; edits go through Na::SketchEditDimensionRequest). The
+                // code-3 rejection is recorded; the dedicated message is not (UNCERTAIN
+                // item 62 — it follows the dominant "invalid argument <name>" spelling).
+                "dimensionValue" => "invalid argument dimensionValue",
                 // The empty name is the center/start/sweep arc creator's null-argument
                 // string: the body gives no argument-specific text (X14:42456/:42462).
                 // The ellipse creator (X14:80935–81260) logs the same bare string for
@@ -328,6 +333,16 @@ impl SketchError {
                 "project_unsupported_entity" => "Projected entity kind is not supported",
                 "project_curve_not_in_plane" => "Projected curve is not in the sketch plane",
                 "intersect_unsupported_curve" => "Intersection curve variant is not supported",
+                // The §10 dimension creators' kind gates and geometry failures. The code-3
+                // rejections are recorded (§10.1 failure modes; §22.1's over-constraint
+                // fixture) but the verbatim strings are not (UNCERTAIN items 56/65 — they
+                // follow the crate's sentence-case pattern).
+                "dimension_over_constrained" => "Dimension would over-constrain the sketch",
+                "degenerate_dimension_curve" => "Dimension curve geometry is degenerate",
+                "not_parallel" => "Dimension lines are not parallel",
+                "entity_not_a_point" => "Entity is not a point",
+                "entity_not_a_line" => "Entity is not a line",
+                "unsupported_curve_kind" => "Curve kind is not supported by this dimension",
                 _ => "invalid geometry",
             },
             Self::MirrorInput(cond) => match *cond {
@@ -526,6 +541,11 @@ impl SketchError {
                 "Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)" => {
                     "InternalValidationError : Fusion::SketchCurves::getAcGePoint3D(item, acPoint, &pPoint)"
                 }
+                // The §10.2 ellipse-radius creators' elliptical-arc rejection (§22.1:
+                // radii 3,1 spanning 0…2 raise code 2 in both creators). The code-2
+                // rejection is recorded; the condition string is the crate's reading
+                // (UNCERTAIN item 56).
+                "ellipseRequired" => "InternalValidationError : ellipseRequired",
                 _ => "InternalValidationError",
             },
             Self::Deleted => "underlying object deleted",

@@ -258,7 +258,12 @@ pub struct Sketch {
     pub(crate) patterns: Vec<crate::patterns::RectangularPatternConstraint>,
     /// §13 offset constraints: likewise a distinct API class, with their own store.
     pub(crate) offsets: Vec<crate::offsets::OffsetConstraint>,
+    /// §10 dimensions: likewise a distinct API class (dimensions are not entities), with
+    /// their own store and their own id counter (counting from 0 per sketch).
+    pub(crate) dimensions: Vec<crate::dimensions::SketchDimension>,
     next_id: EntityId,
+    /// The next dimension id (the dimensions' own counter, independent of [`Self::next_id`]).
+    pub(crate) next_dimension_id: crate::dimensions::DimensionId,
 }
 
 impl Clone for Sketch {
@@ -274,7 +279,9 @@ impl Clone for Sketch {
             constraints: self.constraints.clone(),
             patterns: self.patterns.clone(),
             offsets: self.offsets.clone(),
+            dimensions: self.dimensions.clone(),
             next_id: self.next_id,
+            next_dimension_id: self.next_dimension_id,
         }
     }
 }
@@ -291,7 +298,9 @@ impl Sketch {
             constraints: Vec::new(),
             patterns: Vec::new(),
             offsets: Vec::new(),
+            dimensions: Vec::new(),
             next_id: 0,
+            next_dimension_id: 0,
         };
         // The origin point is always projected: invisible, reference, fixed.
         let origin = SketchPoint {
@@ -383,6 +392,9 @@ impl Sketch {
         let id = self.entities[index].id();
         self.entities.remove(index);
         self.constraints.retain(|c| !c.entities().contains(&id));
+        // Dimensions dimensioning the deleted entity go with it (§10; the dangling-
+        // reference invariant extends to the dimensions store — item 66).
+        self.dimensions.retain(|d| !d.kind.references(id));
         for entity in &mut self.entities {
             if let SketchEntity::Curve(c) = entity {
                 c.point_refs.retain(|r| *r != id);
@@ -477,10 +489,26 @@ impl Sketch {
     }
 
     /// The §13 offset constraints the sketch's operations created (likewise a distinct API
-    /// class; `dimension` members are unrepresentable until the §10 step).
+    /// class; each carries the id of its automatically created §10 offset dimension, or
+    /// `None` on the retired paths — §13.2).
     #[must_use]
     pub fn offset_constraints(&self) -> &[crate::offsets::OffsetConstraint] {
         &self.offsets
+    }
+
+    /// The §10 dimensions, in creation order.
+    #[must_use]
+    pub fn dimensions(&self) -> &[crate::dimensions::SketchDimension] {
+        &self.dimensions
+    }
+
+    /// The dimension with this id, if present.
+    #[must_use]
+    pub fn dimension_by_id(
+        &self,
+        id: crate::dimensions::DimensionId,
+    ) -> Option<&crate::dimensions::SketchDimension> {
+        self.dimensions.iter().find(|d| d.id == id)
     }
 
     /// The geometric-constraint collection (§2.5).

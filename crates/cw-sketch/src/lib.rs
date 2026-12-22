@@ -11,6 +11,7 @@ pub mod collections;
 pub mod constraint_creators;
 pub mod constraints;
 pub mod creators;
+pub mod dimensions;
 pub mod entity;
 pub mod error;
 pub mod helpers;
@@ -27,6 +28,7 @@ pub use collections::{
     SketchLines, SketchPoints, SketchTexts, Sketches,
 };
 pub use constraints::GeometricConstraint;
+pub use dimensions::{DimensionId, DimensionKind, DimensionOrientations, SketchDimension};
 pub use entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
     SketchPoint, SketchText, TextKind, TextPlane,
