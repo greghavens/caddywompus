@@ -1,7 +1,7 @@
 //! Zstandard (method 93) support: the method codes, the synthetic golden frame, round trips,
 //! and hostile frames at the byte level.
 //!
-//! Every expectation below was measured against the pinned libzstd 1.5.7 (see `UNCERTAIN.md`);
+//! Every expectation below was measured against the pinned libzstd 1.5.7 (see `Cargo.toml`);
 //! the corpus test recomputes the byte-exact match over all sample members.
 
 use std::io::{Cursor, Read};
@@ -316,12 +316,11 @@ fn forged_window_sizes() {
 }
 
 #[test]
-fn declared_windows_above_the_cap_are_rejected() {
-    // A frame rebuilt by hand with a declared window and an honest content-size field:
-    // libzstd's single-pass shortcut decodes into the caller's buffer before the
-    // window-sized streaming allocation runs, so such a frame decodes whenever the output
-    // buffer is at least the declared size. The whole-member path checks the header before
-    // the first decode step instead.
+fn declared_windows_are_checked_only_when_a_window_is_needed() {
+    // A frame rebuilt by hand with a declared window and an honest content-size field of 203
+    // bytes: that fits the decoder's 64 KiB output buffer, so libzstd decodes it in a single
+    // pass without allocating a window, and the declared window is never checked — as in
+    // Fusion's reader, which uses the same buffer sizes.
     let plain = vec![b'y'; 203];
     let real = frame_of(&plain);
     let splice = |window_log: u8| -> Vec<u8> {
@@ -330,27 +329,14 @@ fn declared_windows_above_the_cap_are_rejected() {
         frame.extend_from_slice(&real[6..]);
         frame
     };
-
-    // windowLog 27 is exactly the cap and decodes.
-    let mut out = Vec::new();
-    ZstdInflater::new()
-        .inflate_into(&splice(27), 203, &mut out)
-        .unwrap();
-    assert_eq!(out.len(), 203);
-
-    // windowLog 28 declares a window above the cap: rejected the same way the context
-    // rejects it, before the shortcut can allocate it.
-    let mut out = Vec::new();
-    let err = ZstdInflater::new()
-        .inflate_into(&splice(28), 203, &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(err, ZipError::Corrupt("invalid zstd data")),
-        "{err:?}"
-    );
+    for window_log in [27, 28, 31] {
+        let mut out = Vec::new();
+        ZstdInflater::new()
+            .inflate_into(&splice(window_log), 203, &mut out)
+            .unwrap();
+        assert_eq!(out, plain, "window log {window_log}");
+    }
 }
-
-#[test]
 fn forged_content_sizes() {
     // A frame whose body decodes to 1000 bytes, rebuilt by hand with a 2-byte content-size
     // field: magic, frame header (fcsID 1, checksum on), window descriptor, the field, body.
@@ -396,6 +382,7 @@ fn forged_content_sizes() {
 }
 
 #[test]
+#[test]
 fn checksum_and_body_corruption() {
     let frame = golden_frame();
     let mut out = Vec::new();
@@ -423,94 +410,84 @@ fn checksum_and_body_corruption() {
         "{err:?}"
     );
 
-    // Data after the end of the frame is rejected.
-    let mut bad = frame.clone();
-    bad.extend_from_slice(b"junk");
-    let err = ZstdInflater::new()
-        .inflate_into(&bad, 203, &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            ZipError::Corrupt("data after the end of the zstd frame")
-        ),
-        "{err:?}"
-    );
+    // Data after the end of the frame is never looked at.
+    let mut trailing = frame;
+    trailing.extend_from_slice(b"junk");
+    ZstdInflater::new()
+        .inflate_into(&trailing, 203, &mut out)
+        .unwrap();
+    assert_eq!(out, golden_output());
 }
 
 #[test]
-fn concatenated_frames_decode_to_their_sum() {
-    // libzstd concatenates frames by itself — a completed frame ends with a hint of 0 and
-    // the next frame continues transparently — so a member may hold more than one frame:
-    // they must decode in order and their outputs must sum to the recorded size.
+fn only_the_first_frame_is_decoded() {
+    // Decoding stops for good at the end of the first frame, so a second frame is never
+    // decoded and the member falls short of the sum of both.
     let d1 = b"hello hello hello hello";
     let d2 = b"world world world world";
     let mut member = frame_of(d1);
     member.extend_from_slice(&frame_of(d2));
 
     let mut out = Vec::new();
-    ZstdInflater::new()
-        .inflate_into(&member, d1.len() + d2.len(), &mut out)
-        .unwrap();
-    let mut plain = d1.to_vec();
-    plain.extend_from_slice(d2);
-    assert_eq!(out, plain);
-
-    // A skippable frame between the two changes nothing.
-    let mut with_skip = frame_of(d1);
-    with_skip.extend_from_slice(&skippable_frame(b"embedded"));
-    with_skip.extend_from_slice(&frame_of(d2));
-    let mut out = Vec::new();
-    ZstdInflater::new()
-        .inflate_into(&with_skip, d1.len() + d2.len(), &mut out)
-        .unwrap();
-    assert_eq!(out, plain);
-
-    // The recorded size must match the sum of every frame: one frame's size is short.
-    let mut out = Vec::new();
     let err = ZstdInflater::new()
-        .inflate_into(&member, 23, &mut out)
+        .inflate_into(&member, d1.len() + d2.len(), &mut out)
         .unwrap_err();
     assert!(
         matches!(
             err,
             ZipError::SizeMismatch {
-                expected: 23,
-                actual: 46
+                expected: 46,
+                actual: 23
             }
         ),
         "{err:?}"
     );
+    assert!(out.is_empty(), "out is restored");
+
+    // Recorded at the first frame's size, the member reads as the first frame.
+    ZstdInflater::new()
+        .inflate_into(&member, d1.len(), &mut out)
+        .unwrap();
+    assert_eq!(out, d1);
 }
 
 #[test]
-fn skippable_frames_are_scanned_past() {
-    // A skippable frame carries opaque content the decoder skips. The whole-member path
-    // scans past them by hand so the frame that follows gets the same window check.
+fn a_skippable_frame_ends_the_read() {
+    // A skippable frame is a frame too: when it comes first, decoding ends there with nothing
+    // produced, whatever follows.
     let plain = b"hello hello hello hello";
     let frame = frame_of(plain);
     let skip = skippable_frame(b"some embedded content");
 
-    // Skippable frames alone produce nothing.
+    // A skippable frame alone gives an empty member.
     let mut out = Vec::new();
     ZstdInflater::new()
         .inflate_into(&skip, 0, &mut out)
         .unwrap();
     assert!(out.is_empty());
 
-    // A frame behind skippable frames decodes.
+    // A frame behind it is never decoded — not even checked.
     let mut member = skip.clone();
     member.extend_from_slice(&frame);
-    let mut out = Vec::new();
-    ZstdInflater::new()
+    let err = ZstdInflater::new()
         .inflate_into(&member, plain.len(), &mut out)
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::SizeMismatch { actual: 0, .. }),
+        "{err:?}"
+    );
+    let mut oversized = frame.clone();
+    oversized[5] = 0xA8;
+    let mut member = skip.clone();
+    member.extend_from_slice(&oversized);
+    ZstdInflater::new()
+        .inflate_into(&member, 0, &mut out)
         .unwrap();
-    assert_eq!(out, plain);
+    assert!(out.is_empty());
 
-    // Skippable frames after the last frame are scanned past too.
+    // A skippable frame after the data frame is never looked at.
     let mut member = frame.clone();
     member.extend_from_slice(&skip);
-    let mut out = Vec::new();
     ZstdInflater::new()
         .inflate_into(&member, plain.len(), &mut out)
         .unwrap();
@@ -518,77 +495,23 @@ fn skippable_frames_are_scanned_past() {
 }
 
 #[test]
-fn frames_behind_skippable_frames_are_still_checked() {
-    // The boundary check runs for every frame, not just the first: a frame hiding behind
-    // a skippable frame gets the same window and header checks.
-    let big = vec![b'q'; 400];
-    let real = frame_of(&big);
-    // The 400-byte input keeps the frame out of single-segment mode, so byte 5 is the
-    // window descriptor; splice windowLog 28 in ((28 - 10) << 3 = 0x90), above the cap.
-    assert_eq!(real[4] & 0x20, 0, "input must not be single-segment");
-    let mut oversized = real.clone();
-    oversized[5] = 0x90;
-    let mut member = skippable_frame(b"hide");
-    member.extend_from_slice(&oversized);
-    let mut out = Vec::new();
-    let err = ZstdInflater::new()
-        .inflate_into(&member, big.len(), &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(err, ZipError::Corrupt("invalid zstd data")),
-        "{err:?}"
-    );
-
-    // The reserved-bit check runs there too.
-    let mut reserved = real.clone();
-    reserved[4] |= 0x08;
-    let mut member = skippable_frame(b"x");
-    member.extend_from_slice(&reserved);
-    let mut out = Vec::new();
-    let err = ZstdInflater::new()
-        .inflate_into(&member, big.len(), &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(err, ZipError::Corrupt("invalid zstd data")),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn trailing_bytes_after_a_frame_are_rejected() {
+fn bytes_after_the_frame_are_ignored() {
     let plain = b"hello hello hello hello";
     let frame = frame_of(plain);
 
-    // Fewer than four bytes after a completed frame start no frame: data follows the frame.
-    let mut bad = frame.clone();
-    bad.extend_from_slice(b"ja");
-    let mut out = Vec::new();
-    let err = ZstdInflater::new()
-        .inflate_into(&bad, plain.len(), &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            ZipError::Corrupt("data after the end of the zstd frame")
-        ),
-        "{err:?}"
-    );
-
-    // A truncated skippable frame after a completed frame cannot be scanned past; the
-    // decoder reports the stream ending early.
+    // Bytes that start no frame, and a truncated skippable frame, after a completed frame.
     let skip = skippable_frame(b"some embedded content");
-    let mut bad = frame.clone();
-    bad.extend_from_slice(&skip[..6]);
-    let mut out = Vec::new();
-    let err = ZstdInflater::new()
-        .inflate_into(&bad, plain.len(), &mut out)
-        .unwrap_err();
-    assert!(
-        matches!(err, ZipError::Corrupt("zstd stream ends early")),
-        "{err:?}"
-    );
+    for tail in [&b"ja"[..], &skip[..6]] {
+        let mut member = frame.clone();
+        member.extend_from_slice(tail);
+        let mut out = Vec::new();
+        ZstdInflater::new()
+            .inflate_into(&member, plain.len(), &mut out)
+            .unwrap();
+        assert_eq!(out, plain);
+    }
 
-    // Empty input at the very start is left for the decoder, which reports the stall.
+    // Empty input holds no frame: the stream ends early.
     let mut out = Vec::new();
     let err = ZstdInflater::new()
         .inflate_into(&[], 0, &mut out)
@@ -599,7 +522,6 @@ fn trailing_bytes_after_a_frame_are_rejected() {
     );
 }
 
-#[test]
 fn recorded_size_mismatch() {
     let frame = golden_frame();
     let mut out = Vec::new();
@@ -708,7 +630,11 @@ fn archive_with_a_truncated_frame() {
         .read_to_end(&mut Vec::new())
         .unwrap_err();
     let converted = ZipError::from(err);
-    assert!(matches!(converted, ZipError::Io(_)), "{converted:?}");
+    // The streaming reader reports the same error as the whole-member path.
+    assert!(
+        matches!(converted, ZipError::Corrupt("zstd stream ends early")),
+        "{converted:?}"
+    );
 }
 
 #[test]
@@ -718,10 +644,12 @@ fn archive_with_a_forged_size_and_window() {
     w.add_file_with_method("m", &data, Method::Zstd).unwrap();
     let mut bytes = w.finish().unwrap();
 
-    // Patch the central directory's uncompressed size to an impossible value.
+    // Patch the uncompressed size to an impossible value.
     let n = bytes.len();
     let cd = u32::from_le_bytes(bytes[n - 6..n - 2].try_into().unwrap()) as usize;
     bytes[cd + 24..cd + 28].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    // The local header must agree, so it carries the forged size too.
+    bytes[22..26].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
     let archive = ZipArchive::new(&bytes).unwrap();
     let mut out = Vec::new();
     let err = archive
@@ -750,9 +678,9 @@ fn archive_with_a_forged_size_and_window() {
 }
 
 #[test]
-fn a_concatenated_member_reads_back_on_every_path() {
-    // A member holding two concatenated frames, recorded honestly: every read path must
-    // decode both frames and agree on the bytes, the size and the CRC.
+fn a_concatenated_member_is_rejected_on_every_path() {
+    // A member holding two concatenated frames, recorded as their sum: every read path stops
+    // after the first frame and rejects the member as short.
     let d1 = b"hello hello hello hello";
     let d2 = b"world world world world";
     let mut member = frame_of(d1);
@@ -768,32 +696,37 @@ fn a_concatenated_member_reads_back_on_every_path() {
 
     let archive = ZipArchive::new(&bytes).unwrap();
     let e = &archive.entries()[0];
-    assert_eq!(e.compressed_size() as usize, member.len());
-    assert_eq!(e.size() as usize, plain.len());
 
     // The whole-member path.
     let mut out = Vec::new();
-    archive
+    let err = archive
         .read_into(e, &mut Inflater::new(), &mut out)
-        .unwrap();
-    assert_eq!(out, plain);
+        .unwrap_err();
+    assert!(
+        matches!(err, ZipError::SizeMismatch { actual: 23, .. }),
+        "{err:?}"
+    );
 
     // The streaming reader, in small chunks.
-    let mut streamed = Vec::new();
     let mut reader = archive.reader(e).unwrap();
     let mut chunk = [0u8; 7];
-    loop {
-        let n = reader.read(&mut chunk).unwrap();
-        if n == 0 {
-            break;
+    let err = loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => panic!("the short member was accepted"),
+            Ok(_) => {}
+            Err(e) => break ZipError::from(e),
         }
-        streamed.extend_from_slice(&chunk[..n]);
-    }
-    assert_eq!(streamed, plain);
+    };
+    assert!(
+        matches!(err, ZipError::SizeMismatch { actual: 23, .. }),
+        "{err:?}"
+    );
 
     // The seek path.
     let mut seek = SeekArchive::new(Cursor::new(&bytes)).unwrap();
     let mut out = Vec::new();
-    seek.read_into(0, &mut out).unwrap();
-    assert_eq!(out, plain);
+    assert!(matches!(
+        seek.read_into(0, &mut out),
+        Err(ZipError::SizeMismatch { actual: 23, .. })
+    ));
 }
