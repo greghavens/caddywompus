@@ -661,7 +661,7 @@ fn pattern_formatting() {
 #[ignore = "needs differential confirmation"]
 fn kind_one_symbol_display_matches_fusion() {
     // Decoded parse side: the bare-number path follows a fallback priority recorded in the
-    // registry, and a failing parse-interface check makes the parser fail.
+    // registry, and a failing parse-symbol check makes the parser fail.
     // The display fallback to the global name for units whose catalog starts at kind 2 is not
     // decoded. Format a metre value with no default symbol set; this port shows the global name
     // for the kind-1 symbol. Compare with the reference formatter's output in a harness.

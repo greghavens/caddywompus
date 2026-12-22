@@ -23,8 +23,8 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    SI-style units accept them (metre, gram, second, ampere, kelvin, mole, candela, radian,
    steradian, litre, pascal, newton, joule, watt, volt, ohm, coulomb, farad, siemens, weber,
    tesla, henry, hertz, lumen, lux); inch, foot, degree, bar and the other non-SI units do not.
-   Decoded mechanism: the true/false split is not readable from the export table
-   (the dispatch mechanism is recorded in the registry). The expectation is SI-style units only, which is the set below; the exact split
+   Decoded mechanism: the per-class true/false split is confirmed; the export table and the
+   dispatch mechanism are recorded in the registry. The expectation is SI-style units only, which is the set below; the exact split
    is an open question in the decoded reference. Isolated in the `supports_magnitude` column of
    `simple::SIMPLE_UNITS`.
 3. **Prefix spelling combinations.** OPEN, pinned: `case_plural_and_juxtaposition_rules` (shared
@@ -33,14 +33,14 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    NO binding rule between a prefix form (long/short) and a unit form (name/symbol) — the search's
    resolution order is recorded in the registry. So `kilom` (long prefix + symbol) and `kmeter` (short prefix + name) parse
    in the reference; the port rejects them via `parse::prefix_combination_allowed` — a settled
-   divergence recorded by the pin. Micro has no short form of its own (the prefix-table layout is
-   recorded in the registry), so `microm` parses and is the canonical text of a micrometre, while `um` and `µm` do
-   not parse. Isolated in
+   divergence recorded by the pin. Micro has no short form of its own (the prefix table is
+   recorded in the registry); `microm` parses and is the canonical text of a micrometre, while
+   `um` and `µm` do not parse. Isolated in
    `parse::prefix_combination_allowed`.
 4. **Case, plurals and juxtaposed units.** OPEN, pinned: `case_plural_and_juxtaposition_rules`
    (shared with item 3). Unit names are case-sensitive, plurals (`inches`) are rejected, and two
-   units side by side without an operator (`N m`) are rejected. Decoded contract: the search and
-   fallback rules are recorded in the registry. So the reference parses
+   units side by side without an operator (`N m`) are rejected. Decoded contract: the ambiguity
+   and magnitude branches are recorded in the registry. So the reference parses
    `INCH` and `FT` (units without magnitudes) but not `MM`; the port is fully case-sensitive
    (`parse::UNIT_NAMES_CASE_SENSITIVE`). The `MM`, `inches` and `N m` assertions are confirmed;
    the `kilom` assertion records the item 3 divergence. Isolated in
@@ -68,10 +68,10 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    exposure value's quantity assignment is NOT confirmed (the decoded reference shows conversion 1.0 /
    offset 0 for it, and the supporting evidence is recorded in the registry; the port groups
    it with luminous intensity. Isolated in `dims::Quantity::dimensions`.
-8. **Factor arithmetic of prefixed and powered units.** RESOLVED. A unit's base factor is the
-   product of its conversion value raised to its power times the prefix factor (formula in the
-   registry); the expression factor's evaluation chain is recorded in the registry, so an extreme
-   unit such as `km^127/km^127` overflows to a NaN factor. The
+8. **Factor arithmetic of prefixed and powered units.** RESOLVED. In this crate, a unit's base
+   factor is the product of its conversion value raised to its power times the prefix factor
+   (formula in the registry); the expression factor's evaluation chain is recorded in the
+   registry. An extreme unit such as `km^127/km^127` overflows to a NaN factor. The
    internal length unit is the centimetre, so 1 mm is bit-identical to 0.1 internal units.
    Isolated in `ComplexUnit::conversion_factor`; test `prefixed_factor_rounding` is a normal test.
 9. **Default display preferences.** OPEN, pinned: `default_display_preferences_match_fusion`.
@@ -81,10 +81,11 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
    off. Decoded reference: the field list and the 0..9 precision range are confirmed, but no
    default values are recorded anywhere — the reference's defaults are an open question.
    Isolated in `DisplaySettings::default`.
-10. **Angles in `formatInternalValue`.** RESOLVED. With a unit string the call forces the general
-    precision to 7 with trailing zeros hidden (an empty unit string prints the bare number with
-    17 significant digits). Angle values keep the user's angular precision here (the replaced
-    fields are recorded in the registry). Isolated in `display::format_internal_value`; test
+10. **Angles in `formatInternalValue`.** RESOLVED. In this crate, a unit string forces the
+    general precision to 7 with trailing zeros hidden (an empty unit string prints the bare
+    number with 17 significant digits). Angle values keep the user's angular precision here
+    (the replaced fields are recorded in the registry). Isolated in
+    `display::format_internal_value`; test
     `format_internal_value_angle_precision_matches_fusion` is a normal test.
 11. **Scientific display.** OPEN, pinned: `scientific_layout_matches_fusion`. Thresholds (more
     whole digits than the "above" setting, or a value below `10^-below`) and the layout
@@ -100,10 +101,10 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     `write_fractional` / `write_architectural` helpers. With `showUnits` false the
     degree-minute-second and architectural marks are kept (they are part of the value's
     layout); non-finite values skip these layouts and print as plain numbers.
-13. **Explicit precision and angles in `formatValue`.** RESOLVED. An explicit `precision`
-    replaces only some fields of the display settings (recorded in
-    the registry); angle values are shown with the angular precision, so the explicit precision does
-    not reach them (recorded proof: `formatValue` of pi/4 "deg" with general precision 4 and
+13. **Explicit precision and angles in `formatValue`.** RESOLVED. In this crate, an explicit
+    `precision` replaces only some fields of the display settings (recorded in the registry);
+    angle values are shown with the angular precision and the explicit precision does not
+    reach them (recorded proof: `formatValue` of pi/4 "deg" with general precision 4 and
     angular precision 1 gives `45.0 deg`, not `45.000 deg`). Precision is clamped to 9,
     minimum precision to 8, and -1 means "use the preference". Isolated in
     `display::EXPLICIT_PRECISION_APPLIES_TO_ANGLES`; test
@@ -138,7 +139,7 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     unit has no default symbol, symbol kind 1 is used; for units whose catalog starts at kind 2
     this port displays the unit's global name. Decoded parse side: the bare-number path follows
     a fallback priority recorded in the registry, and a failing
-    parse-interface check makes the parser fail. The display fallback to the global
+    parse-symbol check makes the parser fail. The display fallback to the global
     name is not decoded. Isolated in `UnitsFormatter::format`.
 18. **Number post-processing.** RESOLVED for the asserted case. The rendered value passes
     through a post-processing pipeline recorded in the registry.
@@ -175,9 +176,9 @@ Each item is also tracked in the private consolidated registry under its `cw-uni
     offset converter (kelvin and Celsius) is not available. Isolated in `Converter::factor_to`;
     covered by `tests/material.rs::factors`.
 23. **Locale.** RESOLVED. Only en-US symbol texts are built in, so every locale name uses them —
-    a scope decision: the decoded reference changes only the symbol strings by locale (its
-    locale translators are recorded in the registry); the punctuation, sign and
+    a scope decision: the decoded reference changes only the symbol strings by locale
+    (recorded in the registry); the punctuation, sign and
     group-separator defaults are fixed regardless of the locale name (the fixed-default list
     is recorded in the registry). Surveyor bearings are formatted (item 19)
-    but not parsed (the parser's feed-list exclusion is recorded in the
+    but not parsed (the parser's feed list is recorded in the
     registry), which the port agrees with.

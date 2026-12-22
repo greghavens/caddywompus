@@ -26,8 +26,8 @@ fn unconfirmed_unit_spellings() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn magnitude_prefix_support_set() {
-    // Decoded mechanism: the true/false split is not readable from the export table
-    // (the dispatch mechanism is recorded in the registry). The expectation is SI-style units only (not inch/foot/degree), which is the
+    // Decoded mechanism: the per-class true/false split is confirmed; the export table and
+    // the dispatch mechanism are recorded in the registry. The expectation is SI-style units only (not inch/foot/degree), which is the
     // set below. For every simple unit, evaluate "1 k<symbol>" and "1 m<symbol>": the set that
     // parses must equal the units marked as accepting prefixes here.
     let with: Vec<_> = SimpleUnit::ALL
@@ -107,9 +107,9 @@ fn independent_dimensions() {
 
 #[test]
 fn prefixed_factor_rounding() {
-    // Confirmed: a unit's base factor is the product of its conversion value raised to its power
-    // times the prefix factor; the expression factor's evaluation chain is recorded in the
-    // registry. So 1 mm is bit-identical to 0.1
+    // Confirmed: in this crate a unit's base factor is the product of its conversion value
+    // raised to its power times the prefix factor; the expression factor's evaluation chain is
+    // recorded in the registry. 1 mm is bit-identical to 0.1
     // internal units, and in^3 is 2.54 multiplied three times.
     assert_eq!(convert(1.0, "mm", "internalUnits", None).unwrap(), 0.1);
     assert_eq!(

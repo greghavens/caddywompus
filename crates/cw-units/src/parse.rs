@@ -20,14 +20,14 @@ use crate::prefix::Prefix;
 use crate::simple::SimpleUnit;
 
 /// Whether unit names are matched case-sensitively. Case matters (`m` milli versus `M` mega,
-/// `K` kelvin versus `k` kilo), so lookups are exact. The decoded reference's search and
-/// fallback rules are recorded in the registry: `INCH`
+/// `K` kelvin versus `k` kilo), so lookups are exact. The decoded reference's ambiguity and
+/// magnitude branches are recorded in the registry: `INCH`
 /// and `FT` parse there but `MM` does not. This port is fully case-sensitive — a settled
 /// divergence (UNCERTAIN.md item 4).
 pub const UNIT_NAMES_CASE_SENSITIVE: bool = true;
 
 /// Whether plural spellings (`inches`, `meters`) are accepted. They are not — confirmed: the
-/// decoded reference performs no plural removal (UNCERTAIN.md
+/// decoded reference performs no plural removal (recorded in the registry; UNCERTAIN.md
 /// item 4).
 pub const ACCEPTS_PLURALS: bool = false;
 
@@ -225,9 +225,9 @@ pub fn resolve_name(s: &str) -> Option<UnitFactor> {
             spelling,
         });
     }
-    // Long forms before short forms. `micro` has no short form of its own: its short slot
-    // holds `micro` again, so `microm` (the canonical text of a micrometre) parses while `um`
-    // and `µm` do not.
+    // Long forms before short forms. In the Rust implementation `micro` has no short form of
+    // its own: its short slot holds `micro` again, so `microm` (the canonical text of a
+    // micrometre) parses while `um` and `µm` do not.
     for long in [true, false] {
         for p in Prefix::ALL {
             let text = if long { p.long() } else { p.short() };
