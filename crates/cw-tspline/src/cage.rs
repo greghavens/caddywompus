@@ -1221,6 +1221,38 @@ impl Cage {
         self.faces[face as usize] = None;
     }
 
+    /// Removes an edge that borders no face, detaching it from its vertices.
+    pub(crate) fn remove_edge(&mut self, edge: u32) {
+        let (start, end) = {
+            let e = self.raw_edge(edge).expect("live edge");
+            debug_assert!(e.faces.is_empty(), "only a faceless edge is removed");
+            (e.start, e.end)
+        };
+        self.vertex_mut(start).edges.retain(|&x| x != edge);
+        self.vertex_mut(end).edges.retain(|&x| x != edge);
+        self.edges[edge as usize] = None;
+    }
+
+    /// Removes a vertex that has no edge, with its grips.
+    pub(crate) fn remove_vertex(&mut self, vertex: u32) {
+        let grips = {
+            let v = self.raw_vertex(vertex).expect("live vertex");
+            debug_assert!(v.edges.is_empty(), "only an isolated vertex is removed");
+            v.grips.clone()
+        };
+        for grip in grips {
+            self.grips[grip as usize] = None;
+        }
+        self.vertices[vertex as usize] = None;
+    }
+
+    /// Replaces the T-junction marks of a face (each must be a loop vertex).
+    pub(crate) fn set_t_junctions(&mut self, face: u32, t_junctions: Vec<u32>) {
+        let f = self.face_mut(face);
+        debug_assert!(t_junctions.iter().all(|v| f.vertices.contains(v)));
+        f.t_junctions = t_junctions;
+    }
+
     /// Marks a loop vertex of a face as a T-junction of that face.
     pub(crate) fn mark_t_junction(&mut self, face: u32, vertex: u32) {
         let f = self.face_mut(face);
@@ -1415,6 +1447,20 @@ impl CageBox {
     #[must_use]
     pub const fn max(&self) -> Point3 {
         self.max
+    }
+
+    /// The box of a set of points, or `None` for an empty set.
+    pub(crate) fn of_points(points: impl IntoIterator<Item = Point3>) -> Option<Self> {
+        let mut points = points.into_iter();
+        let first = points.next()?;
+        let mut b = Self {
+            min: first,
+            max: first,
+        };
+        for p in points {
+            b.include(p);
+        }
+        Some(b)
     }
 
     fn include(&mut self, p: Point3) {
