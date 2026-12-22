@@ -209,7 +209,7 @@ impl Shape {
                 )
             }
             Self::Nurbs(n) => {
-                let d = n.eval_mapped(n.map_parameter(t), 1);
+                let d = n.eval_at(t, 1);
                 (
                     Point3::new(d[0][0], d[0][1], d[0][2]),
                     Vector3::new(d[1][0], d[1][1], d[1][2]),
@@ -448,7 +448,7 @@ fn piece(
             } else {
                 let head = n.extract(t0, hi).map_err(|_| failed())?;
                 let tail = n.extract(lo, t1 - (hi - lo)).map_err(|_| failed())?;
-                head.merge(&tail).map_err(|_| failed())?
+                head.merge(&tail)
             };
             spline_geometry(original, &sub)?
         }
@@ -487,7 +487,7 @@ fn spline_geometry(
             degree,
             control_points: sub.control_points().to_vec(),
             knots: sub.knots().to_vec(),
-            weights: sub.weights().map(<[f64]>::to_vec),
+            weights: sub.weights(),
             fit_points: Vec::new(),
         },
     })
