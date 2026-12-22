@@ -34,6 +34,9 @@ pub struct BRepBody {
     /// The topology slots of the faces marked double-sided (a sheet both of whose sides
     /// are material boundaries).
     double_sided: Vec<FaceId>,
+    /// The topology slots of the faces whose normal is opposite their surface's normal
+    /// (`isParamReversed`).
+    param_reversed: Vec<FaceId>,
 }
 
 impl BRepBody {
@@ -52,6 +55,7 @@ impl BRepBody {
             extent: BoundingBox3::EMPTY,
             face_slots: None,
             double_sided: Vec::new(),
+            param_reversed: Vec::new(),
         }
     }
 
@@ -66,6 +70,7 @@ impl BRepBody {
             extent,
             face_slots: None,
             double_sided: Vec::new(),
+            param_reversed: Vec::new(),
         }
     }
 
@@ -76,6 +81,7 @@ impl BRepBody {
         self.topo = topo;
         self.face_slots = None;
         self.double_sided.clear();
+        self.param_reversed.clear();
     }
 
     /// The topology slot a face handle names, or `None` when the handle does not
@@ -105,6 +111,25 @@ impl BRepBody {
         if !self.double_sided.contains(&slot) {
             self.double_sided.push(slot);
         }
+    }
+
+    /// Marks the face in topology slot `slot` as running opposite its surface's normal.
+    pub(crate) fn mark_param_reversed(&mut self, slot: FaceId) {
+        if !self.param_reversed.contains(&slot) {
+            self.param_reversed.push(slot);
+        }
+    }
+
+    /// True when the face in topology slot `slot` runs opposite its surface's normal.
+    pub(crate) fn slot_is_param_reversed(&self, slot: FaceId) -> bool {
+        self.param_reversed.contains(&slot)
+    }
+
+    /// True when the face's normal is opposite its surface's normal (`isParamReversed`).
+    #[must_use]
+    pub fn is_param_reversed(&self, face: FaceId) -> bool {
+        self.face_slot(face)
+            .is_some_and(|slot| self.param_reversed.contains(&slot))
     }
 
     /// True when the face in topology slot `slot` is double-sided.
@@ -377,6 +402,11 @@ impl BRepBody {
         };
         self.face_slots = Some(issued.into_iter().map(|s| s.and_then(remap)).collect());
         self.double_sided = self.double_sided.iter().filter_map(|s| remap(*s)).collect();
+        self.param_reversed = self
+            .param_reversed
+            .iter()
+            .filter_map(|s| remap(*s))
+            .collect();
         topo
     }
 }
