@@ -485,7 +485,12 @@ fn compute_edited(
             .unwrap_or_default();
         computer.pre_compute(key);
         let construction = matches!(entry.data, EntryData::Construction { .. });
-        let output = if construction {
+        let ucs = matches!(entry.data, EntryData::Ucs);
+        let output = if ucs {
+            // A coordinate system places itself from its definition; a placement that
+            // cannot be made keeps the last good one with an error.
+            state.compute_ucs(index)
+        } else if construction {
             // Construction geometry is the design layer's own: its definition is
             // evaluated here, and a lost input leaves a warning, not an error.
             state.compute_construction(index, &lost)
