@@ -54,6 +54,8 @@ pub mod lofted;
 pub mod overrides;
 pub mod rip;
 pub mod rules;
+#[cfg(test)]
+mod testing;
 pub mod timeline;
 pub mod tolerance;
 pub mod unfold;
