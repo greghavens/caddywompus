@@ -1,11 +1,14 @@
-//! A DXF writer for sheet display lists (AutoCAD 2000 text format, millimetres).
+//! A DXF writer for sheet display lists (AutoCAD 2013 text format, six decimal places).
 //!
-//! Everything goes to model space at paper coordinates: one DXF layer per display-list
-//! layer, the stroke's line type, true colour and the nearest standard line weight.
-//! Lines, arcs, circles and ellipses keep their exact form; polylines become lightweight
-//! polylines, and splines become either fit-point splines or polylines. Filled marks become
-//! solids (a fan of triangles beyond four corners) and texts single-line texts. Raster
-//! images are not written: a DXF image only references an external file.
+//! Everything goes to model space at 1:1 paper coordinates, in millimetres for ISO drawings
+//! and inches for ASME drawings; paper space holds only the default empty layout. Each
+//! display-list layer becomes a DXF layer, and each entity carries the stroke's line type,
+//! true colour and the nearest standard line weight. Lines, arcs, circles and ellipses keep
+//! their exact form; polylines become lightweight polylines, and splines become either
+//! fit-point splines or polylines. Filled marks become solids (a fan of triangles beyond
+//! four corners) and texts single-line texts. Raster images become image entities that
+//! reference their file by name only; the caller copies each file next to the DXF
+//! ([`image_files`]).
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -17,11 +20,62 @@ use crate::geometry2d::ViewGeometry;
 use crate::render::{Primitive, SheetPicture, Stroke, TextAnchor, dash_pattern_mm};
 use crate::settings::Color;
 
-/// DXF writer options.
+/// The length unit of a DXF file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DxfUnits {
+    /// Millimetres (ISO drawings).
+    #[default]
+    Millimeters,
+    /// Inches (ASME drawings).
+    Inches,
+}
+
+impl DxfUnits {
+    /// Paper millimetres per file unit.
+    #[must_use]
+    pub fn mm_per_unit(self) -> f64 {
+        match self {
+            Self::Millimeters => 1.0,
+            Self::Inches => 25.4,
+        }
+    }
+}
+
+/// DXF writer options.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DxfOptions {
     /// Write splines as spline entities (otherwise as polylines).
     pub splines_as_splines: bool,
+    /// The file's length unit.
+    pub units: DxfUnits,
+    /// The drawing's line-type scale (`$LTSCALE`).
+    pub line_type_scale: f64,
+}
+
+impl Default for DxfOptions {
+    fn default() -> Self {
+        Self {
+            splines_as_splines: false,
+            units: DxfUnits::Millimeters,
+            line_type_scale: 1.0,
+        }
+    }
+}
+
+/// The image files a display list references: each distinct file name once, with the bytes
+/// to write next to the DXF.
+#[must_use]
+pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>)> {
+    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+    for p in pic.primitives() {
+        if let Primitive::Image { data, name, .. } = p
+            && !name.is_empty()
+            && !out.iter().any(|(n, _)| n == name)
+        {
+            out.push((name.clone(), data.clone()));
+        }
+    }
+    out
 }
 
 /// The standard line weights of the format (hundredths of a millimetre).
@@ -62,29 +116,62 @@ fn true_color(c: Color) -> u32 {
     (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
 }
 
+/// An image entity written to the entities section: its handle, its reactor's handle and
+/// the handle of its definition.
+struct PlacedImage {
+    entity: String,
+    reactor: String,
+    definition: String,
+}
+
 struct Writer {
     out: String,
     next_handle: u64,
+    /// File units per paper millimetre.
+    k: f64,
+    images: Vec<PlacedImage>,
+}
+
+/// A real number with six decimal places, trailing zeros dropped (one kept after the
+/// point).
+fn format_real(v: f64) -> String {
+    let v = if v.abs() < 5e-7 { 0.0 } else { v };
+    let t = format!("{v:.6}");
+    let t = t.trim_end_matches('0');
+    if t.ends_with('.') {
+        format!("{t}0")
+    } else {
+        t.to_string()
+    }
 }
 
 impl Writer {
+    fn new(next_handle: u64, k: f64) -> Self {
+        Self {
+            out: String::new(),
+            next_handle,
+            k,
+            images: Vec::new(),
+        }
+    }
+
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
         let _ = write!(self.out, "{code:>3}\n{value}\n");
     }
 
     fn real(&mut self, code: i32, v: f64) {
-        let v = if v.abs() < 1e-12 { 0.0 } else { v };
-        self.pair(
-            code,
-            format!("{v:.10}")
-                .trim_end_matches('0')
-                .trim_end_matches('.'),
-        );
+        self.pair(code, format_real(v));
     }
 
+    /// A length given in paper millimetres, written in file units.
+    fn len(&mut self, code: i32, v: f64) {
+        self.real(code, v * self.k);
+    }
+
+    /// A point given in paper millimetres, written in file units.
     fn point(&mut self, code: i32, p: Point2) {
-        self.real(code, p.x);
-        self.real(code + 10, p.y);
+        self.len(code, p.x);
+        self.len(code + 10, p.y);
         self.real(code + 20, 0.0);
     }
 
@@ -104,16 +191,18 @@ struct Fixed {
     root_dict: String,
     layout_dict: String,
     group_dict: String,
+    image_dict: String,
+    raster_vars: String,
+    /// One definition per distinct image file name: name, handle, pixel size.
+    image_defs: Vec<(String, String, (u32, u32))>,
 }
 
 /// Writes one display list as a DXF document.
 #[must_use]
 pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
-    let mut w = Writer {
-        out: String::new(),
-        next_handle: 0x20,
-    };
-    let fixed = Fixed {
+    let k = 1.0 / options.units.mm_per_unit();
+    let mut w = Writer::new(0x20, k);
+    let mut fixed = Fixed {
         model_record: w.handle(),
         paper_record: w.handle(),
         model_layout: w.handle(),
@@ -121,7 +210,16 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         root_dict: w.handle(),
         layout_dict: w.handle(),
         group_dict: w.handle(),
+        image_dict: w.handle(),
+        raster_vars: w.handle(),
+        image_defs: Vec::new(),
     };
+    for (name, data) in image_files(pic) {
+        if let Some(size) = crate::image::image_pixel_size(&data) {
+            let h = w.handle();
+            fixed.image_defs.push((name, h, size));
+        }
+    }
     let mut line_types: BTreeSet<&'static str> = BTreeSet::new();
     let mut patterns: Vec<(&'static str, &'static [f64])> = Vec::new();
     for p in pic.primitives() {
@@ -135,10 +233,7 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
             ));
         }
     }
-    let mut entities = Writer {
-        out: String::new(),
-        next_handle: 0,
-    };
+    let mut entities = Writer::new(0, k);
     let mut handles = w.next_handle;
     for layer in &pic.layers {
         let name = layer_name(&layer.name);
@@ -149,26 +244,48 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         }
     }
     w.next_handle = handles;
+    let placed = std::mem::take(&mut entities.images);
+    let inches = options.units == DxfUnits::Inches;
 
     // Header.
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
     w.pair(9, "$ACADVER");
-    w.pair(1, "AC1015");
+    w.pair(1, "AC1027");
+    w.pair(9, "$DWGCODEPAGE");
+    w.pair(3, "ANSI_1252");
     w.pair(9, "$INSUNITS");
-    w.pair(70, 4);
+    w.pair(70, if inches { 1 } else { 4 });
     w.pair(9, "$MEASUREMENT");
+    w.pair(70, i32::from(!inches));
+    w.pair(9, "$LUNITS");
+    w.pair(70, 2);
+    w.pair(9, "$LUPREC");
+    w.pair(70, 4);
+    w.pair(9, "$AUPREC");
+    w.pair(70, 0);
+    w.pair(9, "$LTSCALE");
+    w.real(40, options.line_type_scale);
+    w.pair(9, "$CELTSCALE");
+    w.real(40, 1.0);
+    w.pair(9, "$MSLTSCALE");
     w.pair(70, 1);
+    w.pair(9, "$PSLTSCALE");
+    w.pair(70, 1);
+    w.pair(9, "$TILEMODE");
+    w.pair(70, 1);
+    w.pair(9, "$THICKNESS");
+    w.real(40, 0.0);
     w.pair(9, "$EXTMIN");
     w.point(10, Point2::ORIGIN);
     w.pair(9, "$EXTMAX");
     w.point(10, Point2::new(pic.width, pic.height));
     w.pair(9, "$LIMMIN");
-    w.real(10, 0.0);
-    w.real(20, 0.0);
+    w.len(10, 0.0);
+    w.len(20, 0.0);
     w.pair(9, "$LIMMAX");
-    w.real(10, pic.width);
-    w.real(20, pic.height);
+    w.len(10, pic.width);
+    w.len(20, pic.height);
     w.pair(9, "$LWDISPLAY");
     w.pair(290, 1);
     // The seed is fixed after the tables are counted; reserve enough room below.
@@ -176,6 +293,30 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
     w.pair(0, "ENDSEC");
     w.pair(0, "SECTION");
     w.pair(2, "CLASSES");
+    if !placed.is_empty() {
+        let n_images = placed.len();
+        for (name, class, flags, count, entity) in [
+            ("IMAGE", "AcDbRasterImage", 127, n_images, 1),
+            ("IMAGEDEF", "AcDbRasterImageDef", 0, fixed.image_defs.len(), 0),
+            (
+                "IMAGEDEF_REACTOR",
+                "AcDbRasterImageDefReactor",
+                1,
+                n_images,
+                0,
+            ),
+            ("RASTERVARIABLES", "AcDbRasterVariables", 0, 1, 0),
+        ] {
+            w.pair(0, "CLASS");
+            w.pair(1, name);
+            w.pair(2, class);
+            w.pair(3, "ISM");
+            w.pair(90, flags);
+            w.pair(91, count);
+            w.pair(280, 0);
+            w.pair(281, entity);
+        }
+    }
     w.pair(0, "ENDSEC");
 
     // Tables.
@@ -210,9 +351,9 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
     w.real(20, 0.0);
     w.real(11, 1.0);
     w.real(21, 1.0);
-    w.real(12, pic.width / 2.0);
-    w.real(22, pic.height / 2.0);
-    w.real(40, pic.height);
+    w.len(12, pic.width / 2.0);
+    w.len(22, pic.height / 2.0);
+    w.len(40, pic.height);
     w.real(41, pic.width / pic.height.max(1e-9));
     w.pair(0, "ENDTAB");
 
@@ -240,9 +381,9 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         w.pair(3, name);
         w.pair(72, 65);
         w.pair(73, pattern.len());
-        w.real(40, pattern.iter().map(|d| d.abs()).sum());
+        w.len(40, pattern.iter().map(|d| d.abs()).sum());
         for d in *pattern {
-            w.real(49, *d);
+            w.len(49, *d);
             w.pair(74, 0);
         }
     }
@@ -359,6 +500,12 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
     w.pair(281, 1);
     w.pair(3, "ACAD_GROUP");
     w.pair(350, &fixed.group_dict);
+    if !placed.is_empty() {
+        w.pair(3, "ACAD_IMAGE_DICT");
+        w.pair(350, &fixed.image_dict);
+        w.pair(3, "ACAD_IMAGE_VARS");
+        w.pair(350, &fixed.raster_vars);
+    }
     w.pair(3, "ACAD_LAYOUT");
     w.pair(350, &fixed.layout_dict);
     w.pair(0, "DICTIONARY");
@@ -412,10 +559,10 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         w.pair(1, name);
         w.pair(70, 1);
         w.pair(71, order);
-        w.real(10, 0.0);
-        w.real(20, 0.0);
-        w.real(11, pic.width);
-        w.real(21, pic.height);
+        w.len(10, 0.0);
+        w.len(20, 0.0);
+        w.len(11, pic.width);
+        w.len(21, pic.height);
         w.point(12, Point2::ORIGIN);
         w.point(14, Point2::ORIGIN);
         w.point(15, Point2::new(pic.width, pic.height));
@@ -429,6 +576,56 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         w.real(37, 0.0);
         w.pair(76, 0);
         w.pair(330, record);
+    }
+    if !placed.is_empty() {
+        w.pair(0, "DICTIONARY");
+        w.pair(5, &fixed.image_dict);
+        w.pair(330, &fixed.root_dict);
+        w.pair(100, "AcDbDictionary");
+        w.pair(281, 1);
+        for (name, h, _) in &fixed.image_defs {
+            let stem = std::path::Path::new(name)
+                .file_stem()
+                .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
+            w.pair(3, stem);
+            w.pair(350, h);
+        }
+        for (name, h, (pw, ph)) in &fixed.image_defs {
+            w.pair(0, "IMAGEDEF");
+            w.pair(5, h);
+            w.pair(102, "{ACAD_REACTORS");
+            w.pair(330, &fixed.image_dict);
+            for p in placed.iter().filter(|p| &p.definition == h) {
+                w.pair(330, &p.reactor);
+            }
+            w.pair(102, "}");
+            w.pair(330, &fixed.image_dict);
+            w.pair(100, "AcDbRasterImageDef");
+            w.pair(90, 0);
+            w.pair(1, name);
+            w.real(10, f64::from(*pw));
+            w.real(20, f64::from(*ph));
+            w.real(11, 1.0);
+            w.real(21, 1.0);
+            w.pair(280, 1);
+            w.pair(281, 0);
+        }
+        for p in &placed {
+            w.pair(0, "IMAGEDEF_REACTOR");
+            w.pair(5, &p.reactor);
+            w.pair(330, &p.entity);
+            w.pair(100, "AcDbRasterImageDefReactor");
+            w.pair(90, 2);
+            w.pair(330, &p.entity);
+        }
+        w.pair(0, "RASTERVARIABLES");
+        w.pair(5, &fixed.raster_vars);
+        w.pair(330, &fixed.root_dict);
+        w.pair(100, "AcDbRasterVariables");
+        w.pair(90, 0);
+        w.pair(70, 1);
+        w.pair(71, 1);
+        w.pair(72, 0);
     }
     w.pair(0, "ENDSEC");
     w.pair(0, "EOF");
@@ -464,8 +661,8 @@ fn polyline(w: &mut Writer, f: &Fixed, layer: &str, s: &Stroke, pts: &[Point2], 
     w.pair(90, pts.len());
     w.pair(70, i32::from(closed));
     for p in pts {
-        w.real(10, p.x);
-        w.real(20, p.y);
+        w.len(10, p.x);
+        w.len(20, p.y);
     }
 }
 
@@ -482,7 +679,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 styled(w, f, "CIRCLE", layer, stroke);
                 w.pair(100, "AcDbCircle");
                 w.point(10, *center);
-                w.real(40, *radius);
+                w.len(40, *radius);
             }
             ViewGeometry::Arc {
                 center,
@@ -493,7 +690,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 styled(w, f, "ARC", layer, stroke);
                 w.pair(100, "AcDbCircle");
                 w.point(10, *center);
-                w.real(40, *radius);
+                w.len(40, *radius);
                 w.pair(100, "AcDbArc");
                 w.real(50, start_angle.to_degrees());
                 w.real(51, end_angle.to_degrees());
@@ -508,8 +705,8 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 styled(w, f, "ELLIPSE", layer, stroke);
                 w.pair(100, "AcDbEllipse");
                 w.point(10, *center);
-                w.real(11, major.x);
-                w.real(21, major.y);
+                w.len(11, major.x);
+                w.len(21, major.y);
                 w.real(31, 0.0);
                 w.real(210, 0.0);
                 w.real(220, 0.0);
@@ -576,7 +773,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             w.pair(420, true_color(*color));
             w.pair(100, "AcDbText");
             w.point(10, *position);
-            w.real(40, *height);
+            w.len(40, *height);
             w.pair(1, text.replace(['\n', '\r'], " "));
             w.real(50, angle.to_degrees());
             w.pair(7, "Standard");
@@ -591,7 +788,51 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             }
             w.pair(100, "AcDbText");
         }
-        Primitive::Image { .. } => {}
+        Primitive::Image {
+            origin, u, v, name, ..
+        } => {
+            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == name)
+            else {
+                return;
+            };
+            let (pw, ph) = (f64::from(*pw), f64::from(*ph));
+            let entity = w.handle();
+            let reactor = w.handle();
+            w.pair(0, "IMAGE");
+            w.pair(5, &entity);
+            w.pair(330, &f.model_record);
+            w.pair(100, "AcDbEntity");
+            w.pair(8, layer);
+            w.pair(100, "AcDbRasterImage");
+            w.pair(90, 0);
+            w.point(10, *origin);
+            w.len(11, u.x / pw);
+            w.len(21, u.y / pw);
+            w.real(31, 0.0);
+            w.len(12, v.x / ph);
+            w.len(22, v.y / ph);
+            w.real(32, 0.0);
+            w.real(13, pw);
+            w.real(23, ph);
+            w.pair(340, def);
+            w.pair(70, 7);
+            w.pair(280, 0);
+            w.pair(281, 50);
+            w.pair(282, 50);
+            w.pair(283, 0);
+            w.pair(360, &reactor);
+            w.pair(71, 1);
+            w.pair(91, 2);
+            w.real(14, -0.5);
+            w.real(24, -0.5);
+            w.real(14, pw - 0.5);
+            w.real(24, ph - 0.5);
+            w.images.push(PlacedImage {
+                entity,
+                reactor,
+                definition: def.clone(),
+            });
+        }
     }
 }
 
@@ -645,7 +886,7 @@ mod tests {
     fn writes_sections_and_entities() {
         let text = write_dxf(&pic(), &DxfOptions::default());
         for needle in [
-            "AC1015",
+            "AC1027",
             "$HANDSEED",
             "HIDDEN2",
             "LINE",
@@ -661,12 +902,65 @@ mod tests {
             &pic(),
             &DxfOptions {
                 splines_as_splines: true,
+                ..DxfOptions::default()
             },
         );
         assert!(text.contains("\nSPLINE\n"));
         // Group codes and values alternate: an even number of lines.
         assert_eq!(text.lines().count() % 2, 0);
         assert!(text.trim_end().ends_with("EOF"));
+    }
+
+    #[test]
+    fn inch_files_scale_every_length() {
+        let text = write_dxf(
+            &pic(),
+            &DxfOptions {
+                units: DxfUnits::Inches,
+                line_type_scale: 2.0,
+                ..DxfOptions::default()
+            },
+        );
+        // The 10 mm line ends at 10 / 25.4 inches; limits are the sheet in inches.
+        assert!(text.contains(" 11\n0.393701\n"), "{text}");
+        assert!(text.contains("$INSUNITS\n 70\n1\n"));
+        assert!(text.contains("$MEASUREMENT\n 70\n0\n"));
+        assert!(text.contains("$LTSCALE\n 40\n2.0\n"));
+        assert!(text.contains("$LIMMAX\n 10\n16.535433\n 20\n11.692913\n"));
+        let mm = write_dxf(&pic(), &DxfOptions::default());
+        assert!(mm.contains("$INSUNITS\n 70\n4\n") && mm.contains("$MEASUREMENT\n 70\n1\n"));
+        assert!(mm.contains("$LUNITS\n 70\n2\n$LUPREC") || mm.contains("$LUNITS\n 70\n2\n  9\n$LUPREC"));
+        assert!(mm.contains("$TILEMODE\n 70\n1\n"));
+        assert_eq!(format_real(1.0), "1.0");
+        assert_eq!(format_real(0.1234567), "0.123457");
+        assert_eq!(format_real(-1e-9), "0.0");
+    }
+
+    #[test]
+    fn images_reference_their_file_by_name() {
+        let mut p = pic();
+        let png = std::sync::Arc::new(crate::image::tests::tiny_png());
+        for _ in 0..2 {
+            p.layers[0].primitives.push(Primitive::Image {
+                data: png.clone(),
+                origin: Point2::new(5.0, 5.0),
+                u: cw_math::Vector2::new(20.0, 0.0),
+                v: cw_math::Vector2::new(0.0, 10.0),
+                name: "logo.png".into(),
+            });
+        }
+        let files = image_files(&p);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "logo.png");
+        let text = write_dxf(&p, &DxfOptions::default());
+        assert_eq!(text.matches("  0\nIMAGE\n").count(), 2);
+        assert_eq!(text.matches("  0\nIMAGEDEF\n").count(), 1);
+        assert_eq!(text.matches("  0\nIMAGEDEF_REACTOR\n").count(), 2);
+        assert!(text.contains("  1\nlogo.png\n"));
+        assert!(text.contains("ACAD_IMAGE_DICT") && text.contains("RASTERVARIABLES"));
+        // Two pixels across 20 mm: 10 mm per pixel.
+        assert!(text.contains(" 11\n10.0\n"));
+        assert_eq!(text.lines().count() % 2, 0);
     }
 
     #[test]
