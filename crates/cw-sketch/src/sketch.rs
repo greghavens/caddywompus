@@ -1503,10 +1503,12 @@ impl Sketch {
 
     /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)`: uniform scale of points
     /// and curves about the reference point. Checked in this order, each failing with code 3:
-    /// a null referencePoint (and, as hardening, a non-finite one); `scaleFactor <= 0` (and a
-    /// non-finite factor); then one pass over the entries in order, where the first entry
-    /// that belongs to another sketch, is a text or is fixed decides the failure; and finally
-    /// nothing collected (an empty array included) → `EditInput("nothing_left")`.
+    /// a null referencePoint; `scaleFactor <= 0` (a NaN or infinite factor and a non-finite
+    /// reference point are not refused here); then one pass over the entries in order, where
+    /// the first entry that belongs to another sketch, is a text or is fixed decides the
+    /// failure; and finally nothing collected (an empty array included) →
+    /// `EditInput("nothing_left")`. A scale whose result is not finite fails with code 3
+    /// (`EditInput("degenerate_transform")`) and changes nothing.
     pub fn scale_entities(
         &mut self,
         entities: &[EntityId],
@@ -1514,10 +1516,9 @@ impl Sketch {
         scale_factor: f64,
     ) -> Result<(), SketchError> {
         let reference = reference_point.ok_or(SketchError::EditInput("null_reference_point"))?;
-        if !reference.x.is_finite() || !reference.y.is_finite() || !reference.z.is_finite() {
-            return Err(SketchError::EditInput("nonfinite_reference_point"));
-        }
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        // Only a factor at or below zero is refused here: NaN and infinity pass, as does any
+        // reference point, and fail later if the scaled geometry is not usable.
+        if scale_factor <= 0.0 {
             return Err(SketchError::EditInput("nonpositive_scale_factor"));
         }
         let mut targets: Vec<EntityId> = Vec::with_capacity(entities.len());
@@ -5567,6 +5568,24 @@ mod tests {
         let m = t.matrix.expect("legacy placement");
         assert!((m.transform_vector(Vector3::X).length() - 1.0).abs() < 1e-12);
         assert_eq!(t.format.height, crate::patterns::ValueInput::Real(3.0));
+    }
+
+    #[test]
+    fn a_non_finite_scale_passes_the_checks_and_fails_as_a_degenerate_scale() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        for (reference, factor) in [
+            (Point3::ORIGIN, f64::NAN),
+            (Point3::ORIGIN, f64::INFINITY),
+            (Point3::new(f64::INFINITY, 0.0, 0.0), 2.0),
+        ] {
+            let err = s
+                .scale_entities(&[line], Some(reference), factor)
+                .expect_err("not finite");
+            assert_eq!(err, SketchError::EditInput("degenerate_transform"));
+            assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+            assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
+        }
     }
 
     #[test]
