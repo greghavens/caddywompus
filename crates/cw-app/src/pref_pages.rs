@@ -208,7 +208,11 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
             "text" => {
                 let id = next();
                 let (d, label) = split1(&next());
-                let d = if d == "-" { String::new() } else { d.replace('_', " ") };
+                let d = if d == "-" {
+                    String::new()
+                } else {
+                    d.replace('_', " ")
+                };
                 Some(Item {
                     id,
                     label,
@@ -220,7 +224,11 @@ fn parse(text: &str) -> Vec<(String, Vec<Item>)> {
             "choice" => {
                 let id = next();
                 let (d, label) = split1(&next());
-                let d = if d == "-" { String::new() } else { d.replace('_', " ") };
+                let d = if d == "-" {
+                    String::new()
+                } else {
+                    d.replace('_', " ")
+                };
                 Some(Item {
                     id,
                     label,
@@ -317,67 +325,68 @@ pub fn draw(ui: &mut Ui, items: &[Item], values: &mut BTreeMap<String, Value>) -
             .as_deref()
             .is_none_or(|p| value_of(p, items, values).as_bool().unwrap_or(false));
         ui.label(&item.label);
-        let new = ui.add_enabled_ui(enabled, |ui| match &item.kind {
-            Kind::Bool(_) => {
-                let mut on = current.as_bool().unwrap_or(false);
-                ui.checkbox(&mut on, "").changed().then(|| json!(on))
-            }
-            Kind::Int(_, lo, hi) => {
-                let mut v = current.as_i64().unwrap_or(*lo);
-                ui.add(egui::DragValue::new(&mut v).range(*lo..=*hi))
+        let new = ui
+            .add_enabled_ui(enabled, |ui| match &item.kind {
+                Kind::Bool(_) => {
+                    let mut on = current.as_bool().unwrap_or(false);
+                    ui.checkbox(&mut on, "").changed().then(|| json!(on))
+                }
+                Kind::Int(_, lo, hi) => {
+                    let mut v = current.as_i64().unwrap_or(*lo);
+                    ui.add(egui::DragValue::new(&mut v).range(*lo..=*hi))
+                        .changed()
+                        .then(|| json!(v))
+                }
+                Kind::Double(_, lo, hi, step) => {
+                    let mut v = current.as_f64().unwrap_or(*lo);
+                    ui.add(
+                        egui::DragValue::new(&mut v)
+                            .range(*lo..=*hi)
+                            .speed(if *step > 0.0 { *step } else { 0.1 }),
+                    )
                     .changed()
                     .then(|| json!(v))
-            }
-            Kind::Double(_, lo, hi, step) => {
-                let mut v = current.as_f64().unwrap_or(*lo);
-                ui.add(
-                    egui::DragValue::new(&mut v)
-                        .range(*lo..=*hi)
-                        .speed(if *step > 0.0 { *step } else { 0.1 }),
-                )
-                .changed()
-                .then(|| json!(v))
-            }
-            Kind::Text(_) => {
-                let mut t = current.as_str().unwrap_or("").to_owned();
-                ui.text_edit_singleline(&mut t).changed().then(|| json!(t))
-            }
-            Kind::Choice(_, list) => {
-                let value = current.as_str().unwrap_or("").to_owned();
-                let offered: Vec<&ChoiceItem> = list
-                    .iter()
-                    .filter(|c| {
-                        c.only_when.as_ref().is_none_or(|(o, w)| {
-                            value_of(o, items, values).as_str() == Some(w.as_str())
+                }
+                Kind::Text(_) => {
+                    let mut t = current.as_str().unwrap_or("").to_owned();
+                    ui.text_edit_singleline(&mut t).changed().then(|| json!(t))
+                }
+                Kind::Choice(_, list) => {
+                    let value = current.as_str().unwrap_or("").to_owned();
+                    let offered: Vec<&ChoiceItem> = list
+                        .iter()
+                        .filter(|c| {
+                            c.only_when.as_ref().is_none_or(|(o, w)| {
+                                value_of(o, items, values).as_str() == Some(w.as_str())
+                            })
                         })
-                    })
-                    .collect();
-                // A value matching no item shows the first item, as the product's lists do.
-                let shown = offered
-                    .iter()
-                    .find(|c| c.value == value)
-                    .or_else(|| offered.first())
-                    .map_or("", |c| c.label.as_str());
-                let mut picked = None;
-                egui::ComboBox::from_id_salt(("pref", &item.id))
-                    .width(250.0)
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        for c in &offered {
-                            if ui.selectable_label(c.value == value, &c.label).clicked() {
-                                picked = Some(json!(c.value));
+                        .collect();
+                    // A value matching no item shows the first item, as the product's lists do.
+                    let shown = offered
+                        .iter()
+                        .find(|c| c.value == value)
+                        .or_else(|| offered.first())
+                        .map_or("", |c| c.label.as_str());
+                    let mut picked = None;
+                    egui::ComboBox::from_id_salt(("pref", &item.id))
+                        .width(250.0)
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for c in &offered {
+                                if ui.selectable_label(c.value == value, &c.label).clicked() {
+                                    picked = Some(json!(c.value));
+                                }
                             }
-                        }
-                    });
-                picked
-            }
-            Kind::Label(_) => {
-                ui.label(current.as_str().unwrap_or(""));
-                None
-            }
-            Kind::Heading => None,
-        })
-        .inner;
+                        });
+                    picked
+                }
+                Kind::Label(_) => {
+                    ui.label(current.as_str().unwrap_or(""));
+                    None
+                }
+                Kind::Heading => None,
+            })
+            .inner;
         ui.end_row();
         if let Some(v) = new {
             if v == json!(false) && matches!(item.kind, Kind::Bool(_)) {
