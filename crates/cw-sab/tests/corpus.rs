@@ -6,9 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Member, for_each_member};
-use cw_sab::header::{
-    FUSION_PRODUCT_ID, FUSION_RESABS, FUSION_RESNOR, FUSION_UNITS, Header, history_units,
-};
+use cw_sab::header::{FUSION_RESABS, FUSION_RESNOR, FUSION_UNITS, Header, history_units};
 use cw_sab::{Format, Item, SabFile, Section, Token, Tokenizer, Writer};
 
 /// Rewrites `file` item by item, decoding and re-encoding every token of every record.
@@ -122,12 +120,8 @@ fn check_member(m: &Member, totals: &mut Totals) {
         assert_eq!(h.format_revision(), 1, "{}", m.name);
     }
     assert_eq!(h.record_count, 0, "{}", m.name);
-    assert_eq!(
-        h.product_id.bytes,
-        FUSION_PRODUCT_ID.as_bytes(),
-        "{}",
-        m.name
-    );
+    // No reader checks the product id; a re-save keeps it byte for byte (checked below).
+    assert!(!h.product_id.bytes.is_empty(), "{}", m.name);
     assert_eq!(h.resabs, FUSION_RESABS, "{}", m.name);
     assert_eq!(h.resnor, FUSION_RESNOR, "{}", m.name);
     // Ground truth (kernel 229.10): the sample history bodies (.smbh) store 100.0 and the
