@@ -58,13 +58,13 @@ pub use error::{
     PARAMETER_REFERENCED_BY_OTHER_PARAMETER_ERROR, STANDARDIZE_EMPTY_ERROR_CODE,
 };
 pub use eval::Value;
-pub use format::construct_equation;
+pub use format::EquationContext;
 pub use functions::{Constant, Function};
 pub use params::{
     ParamId, Parameter, ParameterEdit, ParameterError, ParameterKind, ParameterTable,
     ParameterUnit, is_valid_parameter_name,
 };
-pub use parser::{parse, parse_equation};
+pub use parser::{Lookup, ParseOptions, parse, parse_value_input, parse_with};
 pub use text::{
     TextPart, curly_braces_to_expression, evaluate_curly_braces, expression_to_curly_braces,
     expression_to_literal_text, literal_text_to_expression, split_curly_braces,

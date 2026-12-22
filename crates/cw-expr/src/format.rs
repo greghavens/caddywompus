@@ -5,7 +5,7 @@ use core::fmt::Write as _;
 
 use cw_units::{
     ComplexUnit, DisplaySettings, FormatOptions, SimpleUnit, UnitFactor, format_value_in,
-    unit_display_symbol,
+    display::unit_display_symbol,
 };
 
 use crate::ast::{BinOp, NodeId, NodeKind, NumberForm, NumericDetails};
