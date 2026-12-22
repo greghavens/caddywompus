@@ -537,6 +537,24 @@ fn writer_errors_leave_the_buffer_unchanged() {
     );
     assert!(w8.is_empty());
     w8.token(&Token::Int64(1 << 40)).unwrap();
+    // Values are 32-bit and sign-extended to the 8-byte width; 2^31 does not fit.
+    let mut w8 = Writer::new(Format::LE8);
+    for t in [Token::Int(-1), Token::Pointer(-1), Token::Enum(-1)] {
+        w8.token(&t).unwrap();
+    }
+    assert_eq!(
+        w8.as_bytes(),
+        [
+            [&[tag::INT][..], &[0xFF; 8]].concat(),
+            [&[tag::POINTER][..], &[0xFF; 8]].concat(),
+            [&[tag::ENUM][..], &[0xFF; 8]].concat(),
+        ]
+        .concat()
+    );
+    assert_eq!(
+        w8.token(&Token::Pointer(1 << 31)).unwrap_err().kind,
+        ErrorKind::IntegerOutOfRange(1 << 31)
+    );
 }
 
 #[test]
