@@ -2,11 +2,10 @@
 //! members, the statuses, and the rule run that follows every change of a configured
 //! design that has rules.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::apply::ConfigOp;
-use super::rules::engine::{RowEnv, RuleCell, RuleStatus, StatusSeverity, run_row};
+use super::rules::engine::{Aspect, AspectValue, RowData, RuleStatus, StatusSeverity, run_row};
 use super::rules::manager::{
     ColumnCatalog, ColumnRole, ModifyInput, RulesFatal, RulesIssue, RulesResult, RulesWorkspace,
 };
@@ -86,61 +85,6 @@ fn file_rows(file: &str) -> Option<Vec<String>> {
 
 fn fatal(e: &RulesFatal) -> DesignError {
     DesignError::bad_call(e.message())
-}
-
-/// The rule run's view of the design: columns by id.
-struct Env<'a> {
-    design: &'a Design,
-}
-
-impl Env<'_> {
-    fn target(&self, column: &str) -> Option<Target> {
-        let top = self.design.configs().top()?;
-        top.columns
-            .iter()
-            .find(|c| c.id == column)
-            .map(|c| c.target.clone())
-    }
-}
-
-impl RowEnv for Env<'_> {
-    fn evaluate(&self, column: &str, expression: &str) -> Option<RuleCell> {
-        let Some(Target::Parameter(i)) = self.target(column) else {
-            return None;
-        };
-        let params = self.design.params();
-        let p = probe(params, i, ParamEdit::Expression(expression.to_owned()))?;
-        if p.param(i).is_some_and(crate::params::is_text) {
-            probe_text(&p, i).map(RuleCell::Text)
-        } else {
-            p.value(i).map(RuleCell::Number)
-        }
-    }
-
-    fn options(&self, column: &str) -> Option<Vec<String>> {
-        let configs = self.design.configs();
-        match self.target(column)? {
-            Target::Theme(t) => configs
-                .table(&t)
-                .map(|t| t.visible().map(|r| r.id.clone()).collect()),
-            Target::Insert(path) => {
-                let state = self.design.state();
-                let c = state.occurrences.get(path.last()?)?.component;
-                file_rows(&state.reference_path(c)?)
-            }
-            Target::InsertStandard(_) => {
-                let top = configs.top()?;
-                let col = top.columns.iter().find(|c| c.id == column)?;
-                Some(col.replaces.iter().map(|r| r.id.clone()).collect())
-            }
-            _ => None,
-        }
-    }
-
-    fn settable(&self, column: &str) -> bool {
-        self.target(column)
-            .is_some_and(|t| role_of(&t) == ColumnRole::Settable)
-    }
 }
 
 impl Design {
@@ -362,57 +306,83 @@ impl Design {
         })
     }
 
-    /// A cell as the rules see it (`None` for a value they cannot read).
-    fn rule_cell(&self, target: &Target, cell: &Cell) -> Option<RuleCell> {
-        Some(match (target, cell) {
+    /// The option keys of an option column (`None` for other columns).
+    fn rule_options(&self, column: &super::table::Column) -> Option<Vec<AspectValue>> {
+        let text = |v: Vec<String>| v.into_iter().map(AspectValue::Text).collect();
+        match &column.target {
+            Target::Theme(t) => self
+                .configs()
+                .table(t)
+                .map(|t| text(t.visible().map(|r| r.id.clone()).collect())),
+            Target::Insert(path) => {
+                let state = self.state();
+                let c = state.occurrences.get(path.last()?)?.component;
+                file_rows(&state.reference_path(c)?).map(text)
+            }
+            Target::InsertStandard(_) => {
+                let mut keys = vec![String::new()];
+                keys.extend(column.replaces.iter().map(|r| r.id.clone()));
+                Some(text(keys))
+            }
+            Target::Aspect(..) if !column.snaps.is_empty() => {
+                Some(text(column.snaps.iter().map(|s| s.id.clone()).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// A cell as the rules see it. Property and appearance, material and rule columns
+    /// are not part of the rules input (`None`).
+    fn rule_aspect(&self, column: &super::table::Column, cell: &Cell) -> Option<Aspect> {
+        let value = match (&column.target, cell) {
+            (Target::Property(..) | Target::Appearance(_) | Target::Material(_), _)
+            | (Target::PlasticRule(_) | Target::SheetMetalRule(_), _) => return None,
             (Target::Parameter(i), Cell::Expression(e)) => {
                 let p = probe(self.params(), *i, ParamEdit::Expression(e.clone()))?;
                 if p.param(*i).is_some_and(crate::params::is_text) {
-                    RuleCell::Text(probe_text(&p, *i)?)
+                    AspectValue::Text(probe_text(&p, *i)?)
                 } else {
-                    RuleCell::Number(p.value(*i)?)
+                    AspectValue::Number(p.value(*i)?)
                 }
             }
             // Suppression cells store isSuppressed; rules see presence.
-            (Target::Suppress(_), Cell::Bool(s)) => RuleCell::Bool(!s),
-            (_, Cell::Bool(b)) => RuleCell::Bool(*b),
-            (_, Cell::Text(t)) => RuleCell::Text(t.clone()),
-            (_, Cell::Row(r) | Cell::Snap(r)) => RuleCell::Key(r.clone()),
-            (_, Cell::Replace(r) | Cell::Asset(r)) => RuleCell::Key(r.clone().unwrap_or_default()),
-            (_, Cell::Expression(_)) => return None,
+            (Target::Suppress(_), Cell::Bool(s)) => AspectValue::Bool(!s),
+            (_, Cell::Bool(b)) => AspectValue::Bool(*b),
+            (_, Cell::Text(t)) => AspectValue::Text(t.clone()),
+            (_, Cell::Row(r) | Cell::Snap(r)) => AspectValue::Text(r.clone()),
+            (_, Cell::Replace(r)) => AspectValue::Text(r.clone().unwrap_or_default()),
+            _ => return None,
+        };
+        Some(match self.rule_options(column) {
+            Some(options) => Aspect::options(value, options),
+            None => Aspect::of(value),
         })
     }
 
     /// The cell a rule result writes.
-    fn cell_of(&self, target: &Target, value: &RuleCell) -> Option<Cell> {
+    fn rule_cell_of(&self, target: &Target, value: &AspectValue) -> Option<Cell> {
         Some(match (target, value) {
-            (Target::Parameter(i), RuleCell::Number(v)) => {
+            (Target::Parameter(i), AspectValue::Number(v)) => {
                 let p = probe(self.params(), *i, ParamEdit::Value(*v))?;
                 Cell::Expression(p.param(*i)?.expression().to_owned())
             }
-            (Target::Parameter(i), RuleCell::Text(t)) => {
+            (Target::Parameter(i), AspectValue::Text(t)) => {
                 let p = probe(self.params(), *i, ParamEdit::Text(t.clone()))?;
                 Cell::Expression(p.param(*i)?.expression().to_owned())
             }
-            (Target::Suppress(_), RuleCell::Bool(b)) => Cell::Bool(!b),
-            (_, RuleCell::Bool(b)) => Cell::Bool(*b),
-            (Target::Theme(_) | Target::Insert(_), RuleCell::Key(k)) => Cell::Row(k.clone()),
-            (Target::InsertStandard(_), RuleCell::Key(k)) => {
+            (Target::Suppress(_), AspectValue::Bool(b)) => Cell::Bool(!b),
+            (_, AspectValue::Bool(b)) => Cell::Bool(*b),
+            (Target::Theme(_) | Target::Insert(_), AspectValue::Text(k)) => Cell::Row(k.clone()),
+            (Target::InsertStandard(_), AspectValue::Text(k)) => {
                 Cell::Replace((!k.is_empty()).then(|| k.clone()))
             }
-            (
-                Target::Appearance(_)
-                | Target::Material(_)
-                | Target::PlasticRule(_)
-                | Target::SheetMetalRule(_),
-                RuleCell::Key(k),
-            ) => Cell::Asset((!k.is_empty()).then(|| k.clone())),
+            (Target::Aspect(..), AspectValue::Text(k)) => Cell::Snap(k.clone()),
             _ => return None,
         })
     }
 
     /// The history steps that bring the table in line with the rules: the cells the
-    /// rules correct on every configuration, and the new statuses. Empty when nothing
+    /// rules change on every configuration, and the new statuses. Empty when nothing
     /// changes.
     pub(crate) fn rules_follow_up(&self) -> Vec<Op> {
         let configs = self.configs();
@@ -423,29 +393,28 @@ impl Design {
             return Vec::new();
         }
         let rules = self.rules_workspace().rules;
-        let env = Env { design: self };
         let mut ops = Vec::new();
         let mut statuses = Vec::new();
         for (p, row) in top.rows.iter().enumerate() {
             if row.test {
                 continue;
             }
-            let mut values = BTreeMap::new();
+            let mut input = RowData::new();
             for col in &top.columns {
-                if let Some(v) = col.cells.get(p).and_then(|c| self.rule_cell(&col.target, c)) {
-                    values.insert(col.id.clone(), v);
+                if let Some(a) = col.cells.get(p).and_then(|c| self.rule_aspect(col, c)) {
+                    input.insert(col.id.clone(), a);
                 }
             }
-            let before = values.clone();
-            statuses.extend(run_row(&rules, &row.id, &mut values, &env));
+            let outcome = run_row(&rules, &row.id, &input);
+            statuses.extend(outcome.statuses);
             for col in &top.columns {
-                let (Some(new), Some(old)) = (values.get(&col.id), before.get(&col.id)) else {
+                let Some(new) = outcome.changed.get(&col.id).and_then(|a| a.value.as_ref()) else {
                     continue;
                 };
-                if new == old {
+                if input.get(&col.id).and_then(|a| a.value.as_ref()) == Some(new) {
                     continue;
                 }
-                if let Some(cell) = self.cell_of(&col.target, new) {
+                if let Some(cell) = self.rule_cell_of(&col.target, new) {
                     ops.push(Op::Config(ConfigOp::SetCell {
                         column: col.id.clone(),
                         row: row.id.clone(),
