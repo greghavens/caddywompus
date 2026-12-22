@@ -3682,7 +3682,8 @@ mod r2007 {
         let mut body: Vec<u8> = Vec::new();
         let mut pages: Vec<(u64, u64)> = Vec::new();
         let mut infos: Vec<Vec<PageInfo>> = sections.map.iter().map(|_| Vec::new()).collect();
-        let mut first_page: Vec<u64> = vec![0; sections.map.len()];
+        // Where the first page of each section ends, counted from the start of the pages.
+        let mut first_page_end: Vec<u64> = vec![0; sections.map.len()];
         for name in &sections.stream {
             let i = sections
                 .map
@@ -3699,7 +3700,7 @@ mod r2007 {
                 let size = round_up(coded.len(), 0x20);
                 let offset = body.len() as u64;
                 if k == 0 {
-                    first_page[i] = offset;
+                    first_page_end[i] = offset + size as u64;
                 }
                 body.extend_from_slice(&coded);
                 body.resize(offset as usize + size, 0);
@@ -3855,7 +3856,10 @@ mod r2007 {
         }
 
         let index = |name: &str| sections.map.iter().position(|s| s.name == name);
-        let first = |name: &str| index(name).map_or(0, |i| (BASE as u64 + first_page[i]) as u32);
+        // The preview and summary addresses of release 2007 point past the section's first
+        // page (readers check them against that position).
+        let first =
+            |name: &str| index(name).map_or(0, |i| (BASE as u64 + first_page_end[i]) as u32);
         let mut file = file_metadata(p.ver, first("AcDb:Preview"), first("AcDb:SummaryInfo"));
         file.extend_from_slice(&page);
         debug_assert_eq!(file.len(), BASE);
