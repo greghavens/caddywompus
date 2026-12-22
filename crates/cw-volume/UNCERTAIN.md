@@ -194,19 +194,16 @@ the volumetric feature map (section 12) where an item exists there.
     maps the ordinal to a channel descriptor: primary 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
     5→voltex_cellmapping; cell graph 1/6→lattice_cellshape, 4/7→voltex_cellshape — the cell
     graph also accepts ordinals 1/4, which the crate rejects (its cell graph creates only
-    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the reference
+    6/7; the feature map's "primary 0–5, cell 6–7" matches the crate, not the original's
     acceptance). Outside the set → null without an exception; missing channel node → code 2
-    with the node validation diagnostic, recorded in the registry. Each descriptor carries a kind tag ("density" = scalar,
-    "lattice_coords" = vector) — the tag assignment recorded in the registry; the
-    cell-mapping names are stored truncated (recorded in the registry). The
-    scalar/vector/colour split matches the kind tags and the output-channel type assertions
+    with a node validation diagnostic. Each descriptor carries a kind tag ("density" =
+    scalar, "lattice_coords" = vector); the cell-mapping names are stored truncated. The
+    scalar/vector/colour split matches the kind tags and the output-channel types
     (boundary/lat-density/tex-density/cell channels → ScalarChannel, color → ColorChannel,
-    lat/tex coords → VectorChannel; the cell graph asserts !boundary/!color/!coords
-    outputs). Name half open: a node's name in Fusion is the optional "name" property
-    (the read path and change notification recorded in the
-    registry), `outputNode` never assigns one, and the volumetric layer contains
-    no built-in name string — whether graph initialisation names the channel nodes is
-    runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
+    lat/tex coords → VectorChannel; the cell graph has no boundary, colour or coordinate
+    outputs). Name half open: a node's name in Fusion is the optional "name" property,
+    `outputNode` never assigns one, and no built-in output-node name is known — whether
+    graph initialisation names the channel nodes is runtime-only; the crate's `"output:<TypeName>"` naming is a local convention with no
     original counterpart.
 14. **canEvaluateGraph for model type 3.** The reference branch checks every channel node for
     `VolFieldModelType::TexturedLattice` and no required-channel presence test runs; the feature
