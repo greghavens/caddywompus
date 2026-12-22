@@ -339,16 +339,20 @@ impl Stage for NcToolInsertion {
     }
 }
 
-/// Solves each Cartesian motion into machine axis values (an `AxisOrdering` once, then
-/// `AxisValues` before each motion), reporting solve failures (code 8) and a retract to limit
-/// on a machine without linear limits (code 23), and collecting overtravel separately. The
-/// rotary values are the ones the post supplied in its last `AxisValues` record, or the
-/// current pose.
+/// The kinematic solver stage. The post's `AxisOrdering` is applied to the machine and
+/// forwarded unchanged; the stage never writes one itself. An `AxisValues` record with at least
+/// two values and a NaN first value asks for a solve: it is held back, and the next motion
+/// (rapid, linear, 5D or helical) moves the machine to the held values (refused when the count
+/// differs from the ordering), solves the linear axes for the motion's end point, reports a
+/// failure with code 8, and forwards the machine's whole pose as `AxisValues` before the motion.
+/// Any other `AxisValues` record moves the machine and is forwarded at once. A motion with
+/// nothing held passes unchanged. A retract to the limit on a machine whose solved axes have no
+/// limits is reported with code 23. The overtravel of every solved pose is collected
+/// separately.
 #[derive(Debug)]
 pub struct SolverStage {
     solver: MachineSolver,
-    ordering_sent: bool,
-    rotary: Vec<f64>,
+    pending: Option<Vec<f64>>,
     /// The tool reference frame (set by a `ToolReference` frame based on `ToolCS`); its origin
     /// is the solved tool tip.
     pub tool_reference: Option<super::Frame>,
@@ -357,17 +361,21 @@ pub struct SolverStage {
 }
 
 impl SolverStage {
-    /// A stage for a solver.
+    /// A stage for a solver (the machine is at home).
     #[must_use]
     pub fn new(solver: MachineSolver) -> Self {
-        let rotary = vec![0.0; solver.rotary_count()];
         SolverStage {
             solver,
-            ordering_sent: false,
-            rotary,
+            pending: None,
             tool_reference: None,
             overtravels: Vec::new(),
         }
+    }
+
+    /// The machine model and its current pose.
+    #[must_use]
+    pub fn solver(&self) -> &MachineSolver {
+        &self.solver
     }
 }
 
@@ -383,9 +391,8 @@ impl Stage for SolverStage {
             Event::RetractAlongToolAxisToLimit => {
                 if self
                     .solver
-                    .limits()
+                    .solved_limits()
                     .iter()
-                    .take(3)
                     .all(|l| l.range.is_non_range())
                 {
                     out.push(issue(
@@ -394,28 +401,34 @@ impl Stage for SolverStage {
                     ));
                 }
             }
+            Event::Record(Record::AxisOrdering(o)) => self.solver.set_ordering(o),
             Event::Record(Record::AxisValues(v)) => {
-                // Post-supplied values: their rotary part drives the next solves.
-                let n = self.rotary.len();
-                if v.len() >= n {
-                    self.rotary.copy_from_slice(&v[v.len() - n..]);
+                if v.len() >= 2 && v[0].is_nan() {
+                    self.pending = Some(v.clone());
+                    return;
                 }
+                self.solver.move_to(v);
             }
             Event::Record(r) => {
-                if let (Some(target), Some(_)) = (target_of(r), motion_direction(r)) {
-                    if !self.ordering_sent {
-                        self.ordering_sent = true;
-                        out.push(Event::Record(Record::AxisOrdering(
-                            self.solver.axis_ordering(),
-                        )));
+                if let (Some(target), Some(_)) = (target_of(r), motion_direction(r))
+                    && let Some(held) = self.pending.take()
+                {
+                    self.solver.move_to(&held);
+                    if let Err(e) = self.solver.solve(target) {
+                        out.push(issue(ISSUE_SOLVE_FAILED, &e.to_string()));
                     }
-                    match self.solver.solve(target, &self.rotary) {
-                        Ok(pose) => {
-                            self.overtravels.extend(pose.violations);
-                            out.push(Event::Record(Record::AxisValues(pose.values)));
-                        }
-                        Err(e) => out.push(issue(ISSUE_SOLVE_FAILED, &e.to_string())),
-                    }
+                    let values = self.solver.axis_values();
+                    self.overtravels
+                        .extend(
+                            self.solver
+                                .limits()
+                                .iter()
+                                .zip(&values)
+                                .filter_map(|(l, v)| {
+                                    crate::machine::overtravel::compute_value_violation(l, *v)
+                                }),
+                        );
+                    out.push(Event::Record(Record::AxisValues(values)));
                 }
             }
             _ => {}
@@ -656,7 +669,6 @@ impl ProcessingChain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{Axis, MachineConfiguration, Range, range::Actuator};
 
     fn lin(x: f64, y: f64) -> Event {
         Event::Record(Record::Linear {
@@ -740,49 +752,100 @@ mod tests {
     }
 
     #[test]
-    fn solver_stage_emits_axis_values_and_issues() {
-        let mut m = MachineConfiguration::empty();
-        for c in 0..3 {
-            let mut v = [0.0; 3];
-            v[c as usize] = 1.0;
-            m.add_axis(Axis::linear(
-                c,
-                v,
-                Some(Range::new(-50.0, 50.0, Actuator::Linear)),
-            ))
-            .unwrap();
-        }
-        let solver = MachineSolver::new(&m).unwrap();
+    fn solver_stage_solves_only_held_values() {
+        let solver = crate::machine::solver::tests::trunnion();
         let mut c = ProcessingChain::new(Some(solver), "C");
+        let ordering: Vec<(String, String)> = ["x", "y", "z", "a", "c"]
+            .iter()
+            .map(|i| (i.to_uppercase(), i.to_string()))
+            .collect();
         c.push(Event::ToolChange(3, false));
         c.push(Event::Record(Record::OperationId(7)));
         c.push(Event::Record(Record::Section(SectionType::Operation)));
+        c.push(Event::Record(Record::AxisOrdering(ordering.clone())));
+        // A motion with nothing held passes unchanged, without axis values.
         c.push(Event::Record(Record::Rapid {
             target: [1.0, 2.0, 3.0],
             flags: 0,
         }));
-        c.push(lin(80.0, 0.0));
-        c.push(Event::RetractAlongToolAxisToLimit);
+        // Plain axis values move the machine and are forwarded.
+        c.push(Event::Record(Record::AxisValues(vec![
+            0.0, 0.0, 0.0, 0.0, 30.0,
+        ])));
+        // Held values: solved on the next motion, rotaries taken from them.
+        c.push(Event::Record(Record::AxisValues(vec![
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            0.0,
+            0.0,
+        ])));
+        c.push(lin(1.0, 2.0));
+        // A failing solve is reported and its values still forwarded.
+        c.push(Event::Record(Record::AxisValues(vec![f64::NAN, 0.0])));
+        c.push(Event::Record(Record::AxisValues(vec![
+            f64::NAN,
+            f64::NAN,
+            f64::NAN,
+            0.0,
+            0.0,
+        ])));
+        c.push(Event::Record(Record::Linear {
+            target: [f64::INFINITY, 0.0, 0.0],
+            feed: 100.0,
+            flags: 0,
+        }));
         let out = c.finish();
         assert!(out.contains(&Record::Command(9)));
-        assert!(
-            out.iter()
-                .any(|r| matches!(r, Record::AxisOrdering(l) if l.len() == 3))
-        );
-        assert!(out.contains(&Record::AxisValues(vec![1.0, 2.0, 3.0])));
-        // Overtravel is collected by the solver stage, not reported as an issue.
-        assert!(c.issues.simulation_error_range().is_empty());
-        assert_eq!(c.solver.as_ref().unwrap().overtravels.len(), 1);
-        let motions = c.motions.motion_range(7);
-        assert_eq!(motions.len(), 2);
-        assert_eq!(motions[0].axis_values, vec![1.0, 2.0, 3.0]);
-        assert_eq!(motions[1].feed, Some(100.0));
-        // Without linear limits a retract to the limit is reported with code 23.
-        let mut free = MachineConfiguration::default();
-        free.add_axis(Axis::rotary(true, [0.0, 0.0, 1.0], 2, None))
+        assert!(out.contains(&Record::AxisOrdering(ordering)));
+        let values: Vec<&Vec<f64>> = out
+            .iter()
+            .filter_map(|r| match r {
+                Record::AxisValues(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0], &vec![0.0, 0.0, 0.0, 0.0, 30.0]);
+        // The tool tip sits at the head origin: X and Y move the part the opposite way.
+        assert_eq!(values[1], &vec![-1.0, -2.0, 0.0, 0.0, 0.0]);
+        assert!(values[2][0].is_nan() || values[2][0].is_infinite());
+        let codes: Vec<i32> = c.issues.issues.iter().map(|i| i.code).collect();
+        assert_eq!(codes, vec![ISSUE_SOLVE_FAILED]);
+        // The axis values come right before their motion.
+        let i = out
+            .iter()
+            .position(|r| r == &Record::AxisValues(vec![-1.0, -2.0, 0.0, 0.0, 0.0]))
             .unwrap();
-        let mut c = ProcessingChain::new(Some(MachineSolver::new(&free).unwrap()), "C");
+        assert!(matches!(out[i + 1], Record::Linear { .. }));
+        let motions = c.motions.motion_range(7);
+        assert_eq!(motions.len(), 3);
+        assert!(motions[0].axis_values.is_empty());
+        assert_eq!(motions[1].axis_values, vec![-1.0, -2.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn retract_to_limit_without_linear_limits() {
+        let text = crate::machine::solver::tests::TRUNNION
+            .replace(", \"min\": -300, \"max\": 300", "")
+            .replace(", \"min\": -200, \"max\": 200", "")
+            .replace(", \"min\": -400, \"max\": 0", "");
+        let d = crate::machine::MachineDefinition::from_json_text(&text).unwrap();
+        let mut solver = MachineSolver::new(&d, None).unwrap().unwrap();
+        solver.set_ordering(&[
+            ("X".into(), "x".into()),
+            ("Y".into(), "y".into()),
+            ("Z".into(), "z".into()),
+        ]);
+        let mut c = ProcessingChain::new(Some(solver), "C");
         c.push(Event::RetractAlongToolAxisToLimit);
         assert!(matches!(c.finish()[0], Record::Issue { code: 23, .. }));
+        let mut c = ProcessingChain::new(Some(crate::machine::solver::tests::trunnion()), "C");
+        c.push(Event::RetractAlongToolAxisToLimit);
+        assert!(
+            c.finish()
+                .iter()
+                .all(|r| !matches!(r, Record::Issue { .. }))
+        );
     }
 }
