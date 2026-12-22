@@ -213,6 +213,11 @@ fn general_page(ui: &mut Ui, p: &mut Preferences, zoom_window_view: &mut bool) -
             .changed()
     });
     let _ = g.set_automatic_recovery_backup_interval(backup);
+    c |= check(
+        ui,
+        "Show Recover Documents on startup",
+        &mut g.is_show_recover_documents_on_startup,
+    );
     let mut orient = g.default_modeling_orientation();
     c |= row(ui, "Default modeling orientation", |ui| {
         combo(ui, "orientation", &mut orient, &[(0, "Y up"), (1, "Z up")])
@@ -383,6 +388,79 @@ fn graphics_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     c
 }
 
+/// The SpaceMouse driver choices: (latest driver, text).
+const SPACE_MOUSE_DRIVERS: [(i32, &str); 2] = [(1, "Latest"), (0, "Legacy")];
+
+fn compatibility_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let k = &mut p.compatibility;
+    let mut c = check(ui, "High-DPI Application Scaling", &mut k.is_high_dpi_scaling);
+    let mut disable = !k.is_accelerated_data_transfer;
+    if check(ui, "Disable data transfer acceleration", &mut disable) {
+        k.is_accelerated_data_transfer = !disable;
+        c = true;
+    }
+    c |= check(
+        ui,
+        "Legacy data transfer compatibility",
+        &mut k.is_compatible_legacy_data_transfer,
+    );
+    c |= check(
+        ui,
+        "Event performance logging",
+        &mut k.is_event_performance_logged,
+    );
+    c |= check(
+        ui,
+        "Cache graphics on document save",
+        &mut k.is_cache_graphics_on_document_save,
+    );
+    let mut driver = i32::from(k.is_use_latest_space_mouse_driver);
+    if row(ui, "SpaceMouse driver", |ui| {
+        combo(ui, "spacemouse", &mut driver, &SPACE_MOUSE_DRIVERS)
+    }) {
+        k.is_use_latest_space_mouse_driver = driver == 1;
+        c = true;
+    }
+    c |= check(
+        ui,
+        "Enforce window parenting for command palettes",
+        &mut k.is_window_parenting_for_palettes_enforced,
+    );
+    c |= check(
+        ui,
+        "Override Chromium GPU Workarounds",
+        &mut k.is_override_gpu_workarounds,
+    );
+    let mut log = k.stored_log_http_bodies();
+    if check(ui, "Log HTTP Request and Response Bodies", &mut log) {
+        k.set_is_log_http_request_and_response_bodies(log);
+        c = true;
+    }
+    let mut scan = k.recover_save_scan_frequency();
+    if row(ui, "Recovery Save Scan Frequency", |ui| {
+        ui.add(egui::DragValue::new(&mut scan).range(1..=u64::from(u32::MAX >> 1)))
+            .changed()
+    }) {
+        let _ = k.set_recover_save_scan_frequency(scan);
+        c = true;
+    }
+    c
+}
+
+fn api_page(ui: &mut Ui, p: &mut Preferences) -> bool {
+    let a = &mut p.api;
+    let mut c = check(ui, "Developer Tools", &mut a.is_developer_tools_enabled);
+    let mut port = a.debugging_port();
+    if row(ui, "Debugging Port", |ui| {
+        ui.add(egui::DragValue::new(&mut port).range(0..=65535))
+            .changed()
+    }) {
+        let _ = a.set_debugging_port(port);
+        c = true;
+    }
+    c
+}
+
 fn units_page(ui: &mut Ui, p: &mut Preferences) -> bool {
     let u = &mut p.units;
     let mut c = false;
@@ -466,6 +544,8 @@ impl Shell {
                                     (1, _) => design_page(ui, p, &mut timeline),
                                     (_, "Graphics") => graphics_page(ui, p),
                                     (_, "Unit and Value Display") => units_page(ui, p),
+                                    (_, "Compatibility & Troubleshooting") => compatibility_page(ui, p),
+                                    (_, "API") => api_page(ui, p),
                                     (_, n) if CLOUD_PAGES.contains(&n) => {
                                         ui.label("These settings belong to the vendor's cloud services, which this application does not use.");
                                         ui.end_row();
