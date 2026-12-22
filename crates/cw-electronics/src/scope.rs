@@ -586,6 +586,297 @@ fn caseless(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+// ------------------------------------------------------------ evaluation --
+
+/// What kind of object a scope looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKind {
+    /// A copper or other wire.
+    Wire,
+    /// A through-hole pad.
+    Pad,
+    /// A surface pad.
+    Smd,
+    /// A via.
+    Via,
+    /// A copper pour.
+    Pour,
+    /// A cutout of a pour.
+    PolyCutout,
+    /// A free text.
+    Text,
+    /// An attribute text.
+    Attribute,
+    /// A signal.
+    Signal,
+    /// Anything else.
+    Other,
+}
+
+/// A via's layer span and drill, for the via predicates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViaSpan {
+    /// The first copper layer (1-based, flattened).
+    pub start: u16,
+    /// The last copper layer.
+    pub end: u16,
+    /// The drill, 0 for the rules' default.
+    pub drill: i32,
+}
+
+/// The facts about one object that the scope predicates read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeObject {
+    /// The kind.
+    pub kind: ObjectKind,
+    /// The object type number ([`object_type_name`]).
+    pub object_type: i32,
+    /// The object's own layer when it has one.
+    pub layer: Option<u16>,
+    /// Every layer the object is on.
+    pub on_layers: Vec<u16>,
+    /// For a pad or via, the layers it spans; empty when it spans none.
+    pub span: Option<Vec<u16>>,
+    /// The signal the object is or belongs to as a contact: name and class.
+    pub signal: Option<(String, i32)>,
+    /// The element the object belongs to.
+    pub element: Option<String>,
+    /// For an attribute of an element, the attribute name.
+    pub element_attribute: Option<String>,
+    /// For a via, its span and drill.
+    pub via: Option<ViaSpan>,
+    /// For a pad or via, the layers on which it has no annular ring.
+    pub ringless_layers: Vec<u16>,
+    /// The bounding box (min x, min y, max x, max y).
+    pub bounds: (i32, i32, i32, i32),
+}
+
+/// The design facts the scope predicates read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopeContext {
+    /// The outermost copper layers of the stack, top and bottom.
+    pub outer: (u16, u16),
+    /// The copper layers the stack uses.
+    pub used_layers: Vec<u16>,
+    /// The micro via drill limit from the rules, when set.
+    pub micro_via_drill: Option<i32>,
+    /// The rules' default via drill.
+    pub default_drill: i32,
+    /// Layer pairs a via may not be a micro via between.
+    pub non_micro_pairs: Vec<(u16, u16)>,
+    /// Net class numbers that exist with a name.
+    pub classes: Vec<i32>,
+    /// Layers that exist with a name.
+    pub layers: Vec<u16>,
+    /// Signal layers of the stack.
+    pub signal_layers: Vec<u16>,
+    /// Signal names.
+    pub signals: Vec<String>,
+    /// Element names.
+    pub elements: Vec<String>,
+    /// Whether a document stands behind the scope; without one every term counts.
+    pub has_document: bool,
+}
+
+impl ScopeContext {
+    fn is_micro_via(&self, v: ViaSpan) -> bool {
+        let drill = if v.drill == 0 {
+            self.default_drill
+        } else {
+            v.drill
+        };
+        if (v.start, v.end) == self.outer {
+            return false;
+        }
+        let used = self
+            .used_layers
+            .iter()
+            .filter(|l| (v.start..=v.end).contains(l))
+            .count();
+        if used >= 3 {
+            return false;
+        }
+        let allowed = !self.non_micro_pairs.contains(&(v.start, v.end));
+        self.micro_via_drill.is_some_and(|m| drill < m) && allowed
+    }
+
+    fn outer_inside(&self, v: ViaSpan) -> (bool, bool) {
+        let inside = |l: u16| (v.start..=v.end).contains(&l);
+        (inside(self.outer.0), inside(self.outer.1))
+    }
+}
+
+/// Whether a term counts: a term naming a class, signal, component or layer the
+/// document does not have is left out of the scope.
+#[must_use]
+pub fn term_counts(term: &Term, ctx: &ScopeContext) -> bool {
+    if !ctx.has_document {
+        return true;
+    }
+    match (term.predicate.0, &term.value) {
+        (19, ScopeValue::Int(c)) => *c < 0 || ctx.classes.contains(c),
+        (20, ScopeValue::Ints(cs)) => cs.iter().all(|c| ctx.classes.contains(c)),
+        (21, ScopeValue::Text(s)) => s.is_empty() || ctx.signals.contains(s),
+        (22, ScopeValue::Text(s)) => s.is_empty() || ctx.elements.contains(s),
+        (23, ScopeValue::Text(s)) => s.is_empty(),
+        (24 | 26, ScopeValue::Int(l)) => {
+            if *l < 0 {
+                return true;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let l = *l as u16;
+            ctx.layers.contains(&l) && (term.predicate.0 == 24 || ctx.signal_layers.contains(&l))
+        }
+        (25 | 27 | 28 | 29, ScopeValue::Layers(ls)) => ls.iter().all(|l| {
+            ctx.layers.contains(l) && (term.predicate.0 == 25 || ctx.signal_layers.contains(l))
+        }),
+        _ => true,
+    }
+}
+
+fn is_signal_layer(l: u16) -> bool {
+    (1..=16).contains(&l)
+}
+
+/// Whether a scope holds for an object: every counting term must hold.
+#[must_use]
+pub fn scope_holds(terms: &[Term], obj: &ScopeObject, ctx: &ScopeContext) -> bool {
+    terms
+        .iter()
+        .filter(|t| term_counts(t, ctx))
+        .all(|t| term_holds(t, obj, ctx))
+}
+
+/// Whether one term holds for an object.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn term_holds(term: &Term, obj: &ScopeObject, ctx: &ScopeContext) -> bool {
+    use ObjectKind as K;
+    let neg = term.negated || term.operator == Some(Operator::NotEqual);
+    let flip = |b: bool| b != neg;
+    let copper = obj.layer.is_some_and(is_signal_layer);
+    let is = |k: K| obj.kind == k;
+    match term.predicate.0 {
+        0 => true,
+        1 => flip(copper && !is(K::PolyCutout)),
+        2 => flip(copper && !is(K::Smd) && !is(K::Pad) && !is(K::Via) && !is(K::PolyCutout)),
+        3 => flip(is(K::Pad)),
+        4 => flip(is(K::Smd)),
+        5 => flip(is(K::Via)),
+        6 => flip(is(K::Pad) || is(K::Smd)),
+        7 | 8 => flip(is(K::Pad) || is(K::Via)),
+        9..=12 => match obj.via {
+            None => neg,
+            Some(v) => {
+                let (top, bottom) = ctx.outer_inside(v);
+                let micro = ctx.is_micro_via(v);
+                flip(match term.predicate.0 {
+                    9 => (v.start, v.end) == ctx.outer,
+                    10 => micro,
+                    11 => top != bottom && !micro,
+                    _ => !top && !bottom && !micro,
+                })
+            }
+        },
+        13 => flip(is(K::Text) || is(K::Attribute)),
+        14 | 15 => match &obj.element_attribute {
+            Some(name) if is(K::Attribute) => {
+                let want = if term.predicate.0 == 14 {
+                    "NAME"
+                } else {
+                    "VALUE"
+                };
+                flip(name == want)
+            }
+            _ => neg,
+        },
+        16 => flip(is(K::Attribute)),
+        17 => flip(obj.signal.is_some()),
+        18 => flip(is(K::Pour)),
+        19 => match (&term.value, &obj.signal) {
+            (ScopeValue::Int(c), Some((_, class))) if *c >= 0 => flip(class == c),
+            _ => false,
+        },
+        20 => match (&term.value, &obj.signal) {
+            (ScopeValue::Ints(cs), Some((_, class))) if !cs.is_empty() => flip(cs.contains(class)),
+            _ => false,
+        },
+        21 => match (&term.value, &obj.signal) {
+            (ScopeValue::Text(s), Some((name, _))) if !s.is_empty() => flip(name == s),
+            _ => false,
+        },
+        22 => match (&term.value, &obj.element) {
+            (ScopeValue::Text(s), Some(name)) if !s.is_empty() => flip(name == s),
+            _ => false,
+        },
+        23 => false,
+        24 => match &term.value {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            ScopeValue::Int(l) if *l >= 0 => flip(obj.on_layers.contains(&(*l as u16))),
+            _ => false,
+        },
+        25 => match &term.value {
+            ScopeValue::Layers(ls) if !ls.is_empty() => {
+                flip(ls.iter().any(|l| obj.on_layers.contains(l)))
+            }
+            _ => false,
+        },
+        26 => match &term.value {
+            ScopeValue::Int(l) => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let l = *l as u16;
+                if !is_signal_layer(l) {
+                    return false;
+                }
+                match &obj.span {
+                    Some(span) if !span.is_empty() => flip(span.contains(&l)),
+                    _ => flip(obj.on_layers.contains(&l)),
+                }
+            }
+            _ => false,
+        },
+        27 => match &term.value {
+            ScopeValue::Layers(ls) if !ls.is_empty() => match &obj.span {
+                Some(span) if !span.is_empty() => flip(ls.iter().any(|l| span.contains(l))),
+                _ => flip(ls.iter().any(|l| obj.on_layers.contains(l))),
+            },
+            _ => false,
+        },
+        28 | 29 => match &term.value {
+            ScopeValue::Layers(ls) if !ls.is_empty() && (is(K::Pad) || is(K::Via)) => {
+                let want_ring = term.predicate.0 == 28;
+                let all = ls.iter().all(|l| {
+                    obj.on_layers.contains(l) && (obj.ringless_layers.contains(l) != want_ring)
+                });
+                flip(all)
+            }
+            _ => false,
+        },
+        30 => match &term.value {
+            ScopeValue::ObjectType(t) if *t != 68 => flip(obj.object_type == *t),
+            _ => false,
+        },
+        31 => match (&term.value, &obj.signal) {
+            (ScopeValue::Text(s), Some((name, _))) if !s.is_empty() => {
+                let paired = name.chars().count() >= 3
+                    && s.contains(name.as_str())
+                    && (name.ends_with("_P") || name.ends_with("_N"));
+                flip(paired)
+            }
+            _ => false,
+        },
+        32 => match &term.value {
+            ScopeValue::Area(x1, y1, x2, y2) if x2 >= x1 => {
+                let (bx1, by1, bx2, by2) = obj.bounds;
+                let meets = !(*x2 < bx1 || bx2 < *x1 || *y2 < by1 || by2 < *y1);
+                flip(meets)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,5 +982,140 @@ mod tests {
             None,
             "an empty piece does not read"
         );
+    }
+}
+
+#[cfg(test)]
+mod eval_tests {
+    use super::*;
+
+    fn via(start: u16, end: u16, drill: i32) -> ScopeObject {
+        ScopeObject {
+            kind: ObjectKind::Via,
+            object_type: 54,
+            layer: None,
+            on_layers: (start..=end).collect(),
+            span: Some((start..=end).collect()),
+            signal: Some(("GND".into(), 1)),
+            element: None,
+            element_attribute: None,
+            via: Some(ViaSpan { start, end, drill }),
+            ringless_layers: vec![],
+            bounds: (0, 0, 10, 10),
+        }
+    }
+
+    fn wire(layer: u16) -> ScopeObject {
+        ScopeObject {
+            kind: ObjectKind::Wire,
+            object_type: 56,
+            layer: Some(layer),
+            on_layers: vec![layer],
+            span: None,
+            signal: None,
+            element: None,
+            element_attribute: None,
+            via: None,
+            ringless_layers: vec![],
+            bounds: (100, 100, 200, 200),
+        }
+    }
+
+    fn ctx() -> ScopeContext {
+        ScopeContext {
+            outer: (1, 16),
+            used_layers: vec![1, 2, 15, 16],
+            micro_via_drill: Some(5000),
+            default_drill: 10_000,
+            ..ScopeContext::default()
+        }
+    }
+
+    fn holds(s: &str, o: &ScopeObject) -> bool {
+        scope_holds(&parse_scope(s).unwrap(), o, &ctx())
+    }
+
+    #[test]
+    fn via_kinds_follow_the_span_and_drill() {
+        assert!(holds("is_thruvia", &via(1, 16, 0)));
+        assert!(holds("is_blindvia", &via(1, 15, 8000)));
+        assert!(
+            holds("is_microvia", &via(1, 2, 3000)),
+            "two used layers, small drill"
+        );
+        assert!(
+            !holds("is_blindvia", &via(1, 2, 3000)),
+            "a micro via is not blind"
+        );
+        assert!(holds("is_buriedvia", &via(2, 15, 8000)));
+        assert!(
+            holds("!is_thruvia", &wire(1)),
+            "a negated via test holds off vias"
+        );
+        assert!(!holds("is_thruvia", &wire(1)));
+    }
+
+    #[test]
+    fn copper_tests_read_the_layer_and_kind() {
+        assert!(holds("is_copper", &wire(1)));
+        assert!(!holds("is_copper", &wire(21)));
+        assert!(holds("!is_copper", &wire(21)));
+        assert!(holds("is_wire_polygon", &wire(16)));
+        assert!(holds("is_pad_via && multilayer_object", &via(1, 16, 0)));
+    }
+
+    #[test]
+    fn comparing_terms_need_the_property() {
+        assert!(holds("class=1", &via(1, 16, 0)));
+        assert!(!holds("class!=1", &via(1, 16, 0)));
+        assert!(
+            !holds("class!=1", &wire(1)),
+            "no signal, no match either way"
+        );
+        assert!(holds("signal=GND", &via(1, 16, 0)));
+        assert!(
+            !holds("signal=gnd", &via(1, 16, 0)),
+            "names compare exactly"
+        );
+        assert!(holds("signal_layer=5", &via(1, 16, 0)));
+        assert!(holds("signal_layer=1", &wire(1)));
+        assert!(!holds("signal_layer=21", &wire(21)), "not a signal layer");
+        assert!(holds("object_type=via", &via(1, 16, 0)));
+        assert!(!holds("object_type=nonsense", &via(1, 16, 0)));
+    }
+
+    #[test]
+    fn areas_hold_when_the_bounds_meet() {
+        let w = wire(1);
+        assert!(scope_holds(
+            &[Term {
+                value: ScopeValue::Area(150, 150, 300, 300),
+                ..Term::new(Predicate::AREA, false)
+            }],
+            &w,
+            &ctx()
+        ));
+        assert!(!scope_holds(
+            &[Term {
+                value: ScopeValue::Area(201, 0, 300, 300),
+                ..Term::new(Predicate::AREA, false)
+            }],
+            &w,
+            &ctx()
+        ));
+    }
+
+    #[test]
+    fn terms_naming_missing_things_are_left_out() {
+        let mut c = ctx();
+        c.has_document = true;
+        c.classes = vec![0, 1];
+        let t = parse_scope("class=7 && is_via").unwrap();
+        assert!(!term_counts(&t[0], &c));
+        assert!(
+            scope_holds(&t, &via(1, 16, 0), &c),
+            "the class term is left out"
+        );
+        assert!(!scope_holds(&t, &wire(1), &c));
     }
 }
