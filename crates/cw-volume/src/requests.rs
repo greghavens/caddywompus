@@ -54,13 +54,13 @@ impl RequestLog {
     }
 
     /// `count`: how many requests ran.
-    #[must_use]
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.entries.len()
     }
 
     /// The requests in run order.
-    #[must_use]
+    #[cfg(test)]
     pub fn entries(&self) -> &[GraphRequest] {
         &self.entries
     }
