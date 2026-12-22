@@ -689,7 +689,7 @@ fn classify_round(
     let e = topo.edge(edge)?;
     let mut c3 = e.curve.clone();
     if *m != Matrix4::IDENTITY {
-        c3.transform_by(m).ok()?;
+        c3.transform_proper(m).ok()?;
     }
     let (full, radius) = match &c3 {
         Curve3D::Circle(c) => (true, c.radius()),
@@ -709,7 +709,7 @@ fn classify_round(
             continue;
         };
         let mut surface = face.surface.clone();
-        if *m != Matrix4::IDENTITY && surface.transform_by(m).is_err() {
+        if *m != Matrix4::IDENTITY && surface.transform_proper(m).is_err() {
             continue;
         }
         let (origin, axis) = match &surface {
@@ -740,7 +740,7 @@ fn classify_round(
                     continue;
                 };
                 let mut k = e2.curve.clone();
-                if *m != Matrix4::IDENTITY && k.transform_by(m).is_err() {
+                if *m != Matrix4::IDENTITY && k.transform_proper(m).is_err() {
                     continue;
                 }
                 let kr = cw_math::eval::CurveEvaluator::parameter_range(&k);
@@ -1825,7 +1825,7 @@ fn axis_lines(
         for fid in body.faces() {
             let Some(face) = topo.face(fid) else { continue };
             let mut s = face.surface.clone();
-            if *m != Matrix4::IDENTITY && s.transform_by(m).is_err() {
+            if *m != Matrix4::IDENTITY && s.transform_proper(m).is_err() {
                 continue;
             }
             let (origin, axis) = match &s {
@@ -1849,7 +1849,7 @@ fn axis_lines(
                     let Some(c) = topo.coedge(*ce) else { continue };
                     let Some(e) = topo.edge(c.edge) else { continue };
                     let mut curve = e.curve.clone();
-                    if *m != Matrix4::IDENTITY && curve.transform_by(m).is_err() {
+                    if *m != Matrix4::IDENTITY && curve.transform_proper(m).is_err() {
                         continue;
                     }
                     let r = cw_math::eval::CurveEvaluator::parameter_range(&curve);
