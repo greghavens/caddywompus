@@ -81,7 +81,7 @@ totals; a generic run against any other corpus reports the confirmed claims as s
    `layout::inside_ogs_blob_folder` and `layout::member_order`; test `ogs_member_order_rule`.
 10. **Concatenated and skippable frames.** A member may hold more than one frame, with
     skippable frames (RFC 8878 section 3.1.2) between them: libzstd concatenates frames and
-    skips them natively, and both read paths mirror that. Every sample member is a single
+    skips them by itself, and both read paths mirror that. Every sample member is a single
     frame, so whether Fusion's readers accept such members — or its writer can produce them
     — is not confirmed. Isolated in `zstd::check_frame_boundary` and the streaming reader's
     frame handling; test `concatenated_frames_accepted`.
