@@ -893,3 +893,38 @@ real path rejects it the same way is unsettled.
 **Needs:** differential confirmation of `createInput` with an empty entity
 collection.
 **Pin:** `circular_pattern_empty_entity_collection`.
+
+### CF-86 — draft angle-setter success return
+§11.2 declares `setSingleAngle(isSymmetric, angle)` and
+`setTwoAngles(angleOne, angleTwo)` with a `-> bool` return, but the success
+value was not read. The model returns `true` on success; a differential run
+needs to confirm the settled success return of both members.
+**Needs:** differential confirmation of the `setSingleAngle`/`setTwoAngles`
+success return.
+**Pin:** `draft_angle_setter_success_return`.
+
+### CF-87 — draft role parameters without an angle
+§24.6 settles the draft role order `Angle1`, `Angle2`
+(`DcDraftFeature::make`), but whether the two role parameters exist for a draft
+created **without any angle** (§11.2: `add` without an angle does not fail) was
+not read. The model allocates both role parameters for every draft; a
+differential run needs to confirm the allocation for the angle-less draft.
+**Needs:** oracle parameter reads for a draft created without an angle.
+**Pin:** `draft_role_params_without_angle`.
+
+### CF-88 — draft add without an angle: compute report
+§11.2 settles that `add` without any angle does not fail and that both request
+angles start at 0.0 (`alongAngle`/`againstAngle`), but what the compute then
+reports for the angle-less draft is a harness item. The model settles the
+request side (one side) and the unset angles; the compute report is out of
+scope at this layer.
+**Needs:** oracle compute report for a draft created without an angle.
+**Pin:** `draft_add_without_angle`.
+
+### CF-89 — draft face planarity unmodelled
+§11.1 accepts a BRepFace as the pull plane **only when planar**, but planarity
+is a kernel property this layer cannot read: the model accepts any face at the
+type check. Whether the real path rejects a non-planar face with code 3 (or
+how) is unsettled.
+**Needs:** differential confirmation of `createInput` with a non-planar face.
+**Pin:** `draft_face_planarity_unmodelled`.

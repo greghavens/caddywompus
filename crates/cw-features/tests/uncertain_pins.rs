@@ -2375,3 +2375,114 @@ fn circular_pattern_empty_entity_collection() {
     let err = CircularPatternFeatures::create_input(Vec::new(), axis).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
+
+/// CF-86: §11.2 declares `setSingleAngle`/`setTwoAngles` with a `-> bool`
+/// return, but the success value was not read — the model returns `true` on
+/// success.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn draft_angle_setter_success_return() {
+    use cw_features::draft::{DraftFeature, DraftFeatures, DraftPlane};
+    use cw_features::{Component, ValueInput, add_draft};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let mut input = DraftFeatures::create_input(
+        vec![FaceId::new(0)],
+        DraftPlane::BRepFace(FaceId::new(1)),
+        true,
+    );
+    // The model returns true on a successful setSingleAngle.
+    assert!(
+        input
+            .set_single_angle(false, Some(ValueInput::Real(5.0)))
+            .unwrap()
+    );
+    // The model returns true on a successful setTwoAngles.
+    assert!(
+        input
+            .set_two_angles(Some(ValueInput::Real(3.0)), Some(ValueInput::Real(7.0)))
+            .unwrap()
+    );
+    let id = add_draft(&mut comp, &input).unwrap();
+    comp.roll_to(id).unwrap();
+    // The feature-side setters follow the same `-> bool` shape.
+    assert!(
+        DraftFeature::set_single_angle(&mut comp, id, false, Some(ValueInput::Real(5.0))).unwrap()
+    );
+}
+
+/// CF-87: §24.6 settles the draft role order `Angle1`, `Angle2`, but whether
+/// the two role parameters exist for a draft created **without any angle** was
+/// not read — the model allocates both for every draft.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn draft_role_params_without_angle() {
+    use cw_features::draft::{DraftFeatures, DraftPlane};
+    use cw_features::{Component, add_draft};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    // An input with no angle set at all (§11.2: add does not fail).
+    let input = DraftFeatures::create_input(
+        vec![FaceId::new(0)],
+        DraftPlane::BRepFace(FaceId::new(1)),
+        true,
+    );
+    let id = add_draft(&mut comp, &input).unwrap();
+    let feature = DraftFeatures::new(&comp).item(0).unwrap();
+    // The model allocates both role parameters (Angle1, Angle2) for every
+    // draft, including the angle-less one.
+    assert_eq!(feature.feature().unwrap().parameters().len(), 2);
+    assert_eq!(id, feature.id());
+}
+
+/// CF-88: §11.2 settles that `add` without any angle does not fail and that
+/// both request angles start at 0.0, but what the compute reports for the
+/// angle-less draft is a harness item — the model settles the request side
+/// (one side) and the unset angles only.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn draft_add_without_angle() {
+    use cw_features::draft::{DraftFeatures, DraftPlane, DraftRequestSides};
+    use cw_features::{Component, add_draft};
+    use cw_topology::FaceId;
+
+    let mut comp = Component::new();
+    let input = DraftFeatures::create_input(
+        vec![FaceId::new(0)],
+        DraftPlane::BRepFace(FaceId::new(1)),
+        true,
+    );
+    let id = add_draft(&mut comp, &input).unwrap();
+    let feature = DraftFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.id(), id);
+    // The request side is one side (no two-angles flag, not symmetric).
+    assert_eq!(feature.request_sides(), Some(DraftRequestSides::OneSide));
+    // The draftDefinition is an Angle extent (single angle, not symmetric).
+    use cw_features::ExtentKindData;
+    match feature.draft_definition().unwrap().kind() {
+        ExtentKindData::Angle { symmetric, .. } => assert!(!symmetric),
+        other => panic!("expected Angle, got {other:?}"),
+    }
+}
+
+/// CF-89: §11.1 accepts a BRepFace as the pull plane only when planar, but
+/// planarity is a kernel property this layer cannot read — the model accepts
+/// any face at the type check.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn draft_face_planarity_unmodelled() {
+    use cw_features::draft::{DraftFeatures, DraftPlane};
+    use cw_topology::FaceId;
+
+    // Any face passes the plane type check at this layer; planarity is not
+    // modelled.
+    let input = DraftFeatures::create_input(
+        vec![FaceId::new(0)],
+        DraftPlane::BRepFace(FaceId::new(1)),
+        true,
+    );
+    assert_eq!(input.input_faces(), &[FaceId::new(0)][..]);
+    assert_eq!(input.plane(), Some(DraftPlane::BRepFace(FaceId::new(1))));
+}

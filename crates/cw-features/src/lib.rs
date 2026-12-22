@@ -48,6 +48,7 @@ pub mod collections;
 pub mod combine;
 pub mod component;
 pub mod compute;
+pub mod draft;
 pub mod error;
 pub mod extent;
 pub mod extrude;
@@ -89,6 +90,11 @@ pub use combine::{
     CombineFeature, CombineFeatureInput, CombineFeatures, CombineState, add_combine,
 };
 pub use component::{Component, ComponentId, TimelineNode};
+pub use draft::{
+    DraftFeature, DraftFeatureInput, DraftFeatureTypes, DraftFeatures, DraftPartingCurve,
+    DraftPlane, DraftRequestSides, DraftState, FixedPlaneAngleModes, MovingPartingLineDirections,
+    PartingLineTypes, add_draft,
+};
 pub use error::{
     CallScope, FeatureError, FeatureErrorCode, LastErrorRecord, call_member, clear_last_error,
     get_last_error, log_error, log_error_at, record_feature_error,
