@@ -46,8 +46,8 @@ pub enum PointArg {
 /// A handle to a SketchPoint in another (or the same) sketch. The handle's identity is the
 /// owning sketch plus the point's entity id; the position is the point's sketch-space location
 /// captured when the handle was taken and is never authoritative — resolution reads the point's
-/// live geometry at use time, as Fusion does (checked 2026-12-21: a handle reads the point's
-/// current coordinates).
+/// live geometry at use time, as Fusion does (a handle reads the point's current
+/// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SketchPointHandle {
     /// The sketch owning the point.
@@ -387,7 +387,7 @@ impl Sketch {
         self.entities.remove(index);
         self.constraints.retain(|c| !c.entities().contains(&id));
         // Dimensions dimensioning the deleted entity go with it (§10; the dangling-
-        // reference invariant extends to the dimensions store — item 66).
+        // reference invariant extends to the dimensions store).
         self.dimensions.retain(|d| !d.kind.references(id));
         for entity in &mut self.entities {
             if let SketchEntity::Curve(c) = entity {
@@ -558,8 +558,7 @@ impl Sketch {
 
     /// The computed regions of the sketch (§14): closed loops of non-construction
     /// geometry, nested into profiles with void loops. The collection is a snapshot
-    /// (recomputed on each call); enumeration order is the engine's (§22.4/§22.5,
-    /// item 67).
+    /// (recomputed on each call); enumeration order is the engine's (§22.4/§22.5).
     #[must_use]
     pub fn profiles(&self) -> crate::profiles::Profiles<'_> {
         crate::profiles::Profiles::from_sketch(self)
@@ -880,7 +879,7 @@ impl Sketch {
     /// |start − centre|), takes its closest point to the given end — the radial projection
     /// along the centre→end ray — and shares the caller's SketchPoint only when the computed
     /// point equals the given one within the tolerance; otherwise the passed point is not
-    /// shared and a fresh point is created at the projected position (checked 2026-12-21).
+    /// shared and a fresh point is created at the projected position.
     /// The crate models exactly that. The point refs are stored in geometric order
     /// `[centre, stored start, stored end]` along the arc's own CCW traversal, so a
     /// clockwise input's refs follow the swap (§8.3); the fresh points are created in input
