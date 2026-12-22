@@ -726,7 +726,8 @@ impl Drawing {
 
     /// The placed geometry (paper mm) of every sketch and symbol instance on a sheet.
     /// The sheet's sketch geometry by layer: each sketch on a layer named like the sketch,
-    /// then the placed sketch symbols on the current layer (`0`).
+    /// then the placed sketch symbols, each symbol on its own layer
+    /// ([`sketch_symbol_layer`]).
     pub(crate) fn sheet_sketch_geometry(
         &self,
         sheet: SheetId,
@@ -743,19 +744,28 @@ impl Drawing {
                     .collect(),
             ));
         }
-        let mut placed = Vec::new();
+        // Placed sketch symbols: each symbol's instances on the layer named after it.
         for i in &s.content.symbol_instances {
             if let Some(def) = self.sketch_symbols.iter().find(|d| d.name == i.symbol) {
-                placed.extend(
-                    def.entities
-                        .iter()
-                        .filter_map(|e| e.geometry(unit, i.position)),
-                );
+                let layer = sketch_symbol_layer(&def.name);
+                let geometry = def
+                    .entities
+                    .iter()
+                    .filter_map(|e| e.geometry(unit, i.position));
+                match out.iter_mut().find(|(n, _)| *n == layer) {
+                    Some((_, g)) => g.extend(geometry),
+                    None => out.push((layer, geometry.collect())),
+                }
             }
         }
-        out.push((crate::render::layers::ZERO.to_string(), placed));
         Ok(out)
     }
+}
+
+/// The layer (and block) name of a sketch symbol's placed instances.
+#[must_use]
+pub fn sketch_symbol_layer(symbol: &str) -> String {
+    format!("FD_SKETCH_SYMBOL_{symbol}")
 }
 
 #[cfg(test)]
@@ -878,12 +888,13 @@ mod tests {
             d.rename_sketch_symbol("Sketch Symbol1", "Weld Mark")
                 .unwrap()
         );
-        let g: Vec<ViewGeometry> = d
-            .sheet_sketch_geometry(s)
-            .unwrap()
-            .into_iter()
-            .flat_map(|(_, g)| g)
-            .collect();
+        let layers = d.sheet_sketch_geometry(s).unwrap();
+        assert!(
+            layers
+                .iter()
+                .any(|(n, g)| n == "FD_SKETCH_SYMBOL_Weld Mark" && !g.is_empty())
+        );
+        let g: Vec<ViewGeometry> = layers.into_iter().flat_map(|(_, g)| g).collect();
         let ViewGeometry::Circle { center, radius } = g[0] else {
             panic!()
         };
