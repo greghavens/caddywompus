@@ -14,7 +14,7 @@
 //! Zstandard (method 93) at [`ZstdOptions`] (by default level 3 with a frame checksum, no
 //! content size and no dictionary). [`archive_method_for_extension`] gives zstd for `.f3d`,
 //! `.f2d` and `.f2t` files and Deflate for every other package.
-//! end record has no comment.
+//! The central directory follows the last member and the end record has no comment.
 
 use std::borrow::Cow;
 use std::io::Write;
