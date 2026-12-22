@@ -6,18 +6,47 @@
 //! **Filters** are a search text and eleven include flags, all off on a first launch; the
 //! app keeps them per user under the keys `search`, `scripts`, `addIns`, `running`,
 //! `runOnStartup`, `appStore`, `installed`, `internal`, `mine`, `linked`, `samples` and
-//! `favorites` (an absent key reads as off). A row passes when its name contains the search
-//! text ignoring case and:
+//! `favorites` (an absent key reads as off). They are read once, when the dialog's data
+//! model is first built in a session, and written only when that model is torn down at
+//! application exit; within a session the dialog keeps them in memory. A row passes when
+//! its name matches the search and:
 //!
 //! * with `favorites` off and the other ten flags all equal (all on or all off), always;
 //! * otherwise only when every active part holds: `favorites` requires a favourite; when
 //!   `scripts` and `addIns` differ only the chosen kind passes; `running` requires a running
 //!   program; `runOnStartup` requires the run-on-startup flag; when the six source flags
 //!   (`appStore`, `installed`, `internal`, `mine`, `linked`, `samples`) are not all equal
-//!   only the chosen sources pass.
+//!   a row passes only when its own source's flag is on (a row of an unknown location
+//!   always passes this part).
+//!
+//! **Search** looks at the name column only. The text is a regular expression, matched
+//! ignoring case and anywhere in the name, so plain text acts as a substring, special
+//! characters keep their regular-expression meaning, and a pattern that does not compile
+//! matches nothing.
+//!
+//! **Quick filters**: *Favorites* toggles `favorites` alone; *All Apps* empties the search
+//! and turns every flag off (show everything); the *Installed* checkbox sets `appStore` and
+//! `installed` together.
+//!
+//! **Hidden-program prompt**: after a program is created the dialog asks to clear the
+//! filters when the new program would be hidden. That check reads the `internal` and `mine`
+//! flags the other way round (an internal program is judged by `mine` and one of the
+//! user's own by `internal`), so it can misjudge.
+//!
+//! **Sorting**: the columns are Name, Run, Run on startup and Version, all sortable on
+//! their displayed values. Text compares by the system locale's collation, ignoring case
+//! and punctuation; a boolean compares false before true. The table starts sorted by Name
+//! ascending. Clicking a column's sort button makes it descending, or ascending when it was
+//! descending, and makes it the primary key; the columns sorted before stay as tie-breakers
+//! in the order they were last changed.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use fancy_regex::{Regex, RegexBuilder};
+use icu_collator::options::{AlternateHandling, CollatorOptions, Strength};
+use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences};
+use icu_locale_core::Locale;
 use serde_json::Value;
 
 use crate::enums::{
@@ -139,14 +168,44 @@ impl DialogFilters {
         *self = Self::default();
     }
 
+    /// The compiled search: a case-insensitive, unanchored regular expression; `None` when
+    /// the text does not compile (then nothing matches).
+    #[must_use]
+    pub fn search_pattern(&self) -> Option<Regex> {
+        RegexBuilder::new(&self.search)
+            .case_insensitive(true)
+            .build()
+            .ok()
+    }
+
+    /// *Favorites* quick filter: toggles `favorites` and nothing else.
+    pub fn toggle_favorites(&mut self) {
+        self.favorites = !self.favorites;
+    }
+
+    /// *All Apps* quick filter: the same as [`DialogFilters::clear`].
+    pub fn show_all(&mut self) {
+        self.clear();
+    }
+
+    /// The *Installed* checkbox: sets `appStore` and `installed` together.
+    pub fn set_installed(&mut self, on: bool) {
+        self.app_store = on;
+        self.installed = on;
+    }
+
     /// Whether a row passes the filters.
     #[must_use]
     pub fn passes(&self, row: &DialogRow) -> bool {
-        if !row
-            .name
-            .to_lowercase()
-            .contains(&self.search.to_lowercase())
-        {
+        self.passes_with(self.search_pattern().as_ref(), row)
+    }
+
+    /// Whether a row passes, with the search already compiled (see
+    /// [`DialogFilters::search_pattern`]).
+    #[must_use]
+    pub fn passes_with(&self, search: Option<&Regex>, row: &DialogRow) -> bool {
+        // A match that gives up (the engine's backtracking limit) counts as no match.
+        if !search.is_some_and(|pattern| pattern.is_match(&row.name).unwrap_or(false)) {
             return false;
         }
         let flags = self.flags();
@@ -182,7 +241,7 @@ impl DialogFilters {
                 Some(ScriptSourceLocation::UserDefined) => self.mine,
                 Some(ScriptSourceLocation::Linked) => self.linked,
                 Some(ScriptSourceLocation::Samples) => self.samples,
-                None => false,
+                None => true,
             };
             if !chosen {
                 return false;
@@ -249,19 +308,26 @@ pub fn rows(manager: &ScriptManager) -> Vec<DialogRow> {
 /// The rows that pass the filters.
 #[must_use]
 pub fn filtered_rows(manager: &ScriptManager, filters: &DialogFilters) -> Vec<DialogRow> {
+    let search = filters.search_pattern();
     rows(manager)
         .into_iter()
-        .filter(|row| filters.passes(row))
+        .filter(|row| filters.passes_with(search.as_ref(), row))
         .collect()
 }
 
 /// Whether a newly created program would be hidden by the current filters (the dialog then
-/// offers to clear them).
+/// offers to clear them). The check reads `internal` and `mine` swapped (see the module
+/// documentation).
 #[must_use]
 pub fn would_hide(manager: &ScriptManager, filters: &DialogFilters, entry: &EntryPath) -> bool {
+    let swapped = DialogFilters {
+        internal: filters.mine,
+        mine: filters.internal,
+        ..filters.clone()
+    };
     manager
         .record(entry)
-        .is_some_and(|record| !filters.passes(&DialogRow::new(record, manager.is_running(entry))))
+        .is_some_and(|record| !swapped.passes(&DialogRow::new(record, manager.is_running(entry))))
 }
 
 /// The supported-OS label of the details pane.
