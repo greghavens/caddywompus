@@ -1341,6 +1341,40 @@ mod tests {
     }
 
     #[test]
+    fn one_cell_size_serves_every_grid_of_a_step() {
+        // A 100 x 50 mm front with a 20 x 50 side and a 100 x 20 top: the front covers the
+        // largest area, so the cell is 100 / 512 mm. A 200 x 10 mm view (a smaller area)
+        // leaves it unchanged.
+        let (mut d, s) = drawing(
+            StaticModel::new("A")
+                .with_body(ModelBody::new("b", "Block", block(10.0, 5.0, 2.0)))
+                .with_body(ModelBody::new("r", "Rod", block(20.0, 1.0, 1.0))),
+        );
+        let front = base(&mut d, s, (100.0, 100.0), 1.0, ViewOrientationTypes::Front);
+        let side = base(&mut d, s, (200.0, 100.0), 1.0, ViewOrientationTypes::Right);
+        let top = base(&mut d, s, (100.0, 200.0), 1.0, ViewOrientationTypes::Top);
+        let rod = base(&mut d, s, (300.0, 250.0), 1.0, ViewOrientationTypes::Front);
+        for v in [front, side, top] {
+            d.set_view_components(v, Some(vec!["Block".into()]))
+                .unwrap();
+        }
+        d.set_view_components(rod, Some(vec!["Rod".into()]))
+            .unwrap();
+        let sizes = |views: &[ViewId]| -> Vec<(usize, usize)> {
+            d.repeat_grids(views)
+                .unwrap()
+                .into_iter()
+                .map(|g| g.unwrap().size())
+                .collect()
+        };
+        assert_eq!(sizes(&[front, side, top]), [(512, 256), (102, 256), (512, 102)]);
+        assert_eq!(
+            sizes(&[front, side, top, rod]),
+            [(512, 256), (102, 256), (512, 102), (1024, 51)]
+        );
+    }
+
+    #[test]
     fn repeat_grids_contain_and_compare_views() {
         let cylinder = TemporaryBRepManager::get()
             .create_cylinder_or_cone(
@@ -1779,19 +1813,22 @@ mod tests {
             .unwrap();
             TemporaryBRepManager::get().create_box(&b).unwrap()
         };
-        let mut model = StaticModel::new("R").with_body(ModelBody::new(
-            "p",
-            "R",
-            bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
-        ));
-        for k in 0..4 {
-            model = model.with_body(ModelBody::new(
-                format!("r{k}"),
+        let ribbed = || {
+            let mut model = StaticModel::new("R").with_body(ModelBody::new(
+                "p",
                 "R",
-                bx(0.5 + 1.4 * f64::from(k), 0.5, -0.5, 0.3, 3.0, 0.5),
+                bx(0.0, 0.0, 0.0, 6.0, 4.0, 1.0),
             ));
-        }
-        let (mut d, s) = drawing(model);
+            for k in 0..4 {
+                model = model.with_body(ModelBody::new(
+                    format!("r{k}"),
+                    "R",
+                    bx(0.5 + 1.4 * f64::from(k), 0.5, -0.5, 0.3, 3.0, 0.5),
+                ));
+            }
+            model
+        };
+        let (mut d, s) = drawing(ribbed());
         let v = base(&mut d, s, (150.0, 140.0), 1.0, ViewOrientationTypes::Front);
         let front_eye = d.view(v).unwrap().frame().z;
         let p = d.add_projections(s, v, KEEP_TOP | KEEP_RIGHT).unwrap();
@@ -1802,6 +1839,12 @@ mod tests {
         assert!((view.frame().z + front_eye).length() < 1e-12);
         // Only the projections of the second pass are on the sheet.
         assert_eq!(d.view_count(s).unwrap(), 1 + p.kept().len());
+        // The same views as a fresh run looking from behind.
+        let (mut fresh, fs) = drawing(ribbed());
+        let fv = base(&mut fresh, fs, (150.0, 140.0), 1.0, ViewOrientationTypes::Back);
+        let q = fresh.add_projections(fs, fv, KEEP_TOP | KEEP_RIGHT).unwrap();
+        assert!(!q.swapped);
+        assert_eq!(fresh.view_count(fs).unwrap(), d.view_count(s).unwrap());
     }
 
     #[test]
