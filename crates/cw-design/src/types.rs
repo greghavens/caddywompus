@@ -469,6 +469,9 @@ pub enum EntryKind {
     Construction(crate::construction::ConstructionKind),
     /// A user coordinate system feature.
     UserCoordinateSystem,
+    /// A joint origin, joint, as-built joint, rigid group, motion link, tangent
+    /// relationship or assembly constraint set.
+    Assembly(crate::assemblies::store::AssemblyKind),
 }
 
 /// An entity passed to the bulk members (`setLightBulbOn`, `setSuppressed`).
