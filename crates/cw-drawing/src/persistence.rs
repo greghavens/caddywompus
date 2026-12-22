@@ -59,6 +59,8 @@ struct DrawingFile {
     created: Option<i64>,
     #[serde(default)]
     modified: Option<i64>,
+    #[serde(default)]
+    automation: crate::preferences::AutomationPreferences,
     model: Option<ModelInfo>,
     next_id: u64,
 }
@@ -84,6 +86,7 @@ impl Drawing {
             author: self.author.clone(),
             created: self.created,
             modified: self.modified,
+            automation: self.automation.clone(),
             model: self.reference.as_ref().map(|r| ModelInfo {
                 name: r.model.name(),
                 configuration: r.configuration.clone(),
@@ -123,6 +126,7 @@ impl Drawing {
         d.author = file.author;
         d.created = file.created;
         d.modified = file.modified;
+        d.automation = file.automation;
         d.next_id = file.next_id;
         d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
         if d.sheets.is_empty() || d.sheet(d.active).is_err() {
