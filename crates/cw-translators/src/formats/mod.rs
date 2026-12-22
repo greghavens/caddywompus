@@ -4,6 +4,7 @@ pub mod exchange;
 pub mod mesh;
 pub mod obj;
 pub mod pc3;
+pub mod pdf;
 pub mod sat;
 pub mod step;
 pub mod stl;
