@@ -507,39 +507,38 @@ fn to_entity_side_flag_mapping() {
     );
 }
 
-/// CF-13: the rename request is modeled as always succeeding; the nearest failure
-/// inducements (taken name, deleted feature, empty name) resolve by replacement or fail
-/// before execution (finding 16).
+/// A rename request never fails in execution: a taken name becomes the unique name (the
+/// undo label keeps the requested text); deleted and direct features return false with no
+/// error before any other check; an empty name on a live parametric feature is code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn rename_execution_always_succeeds() {
     let mut c = Component::new();
     let f = c.add_feature(FeatureClass::Extrude);
     assert!(c.rename(f, "Whatever").unwrap());
     assert_eq!(c.name(f).unwrap(), "Whatever");
     assert_eq!(c.undo_log().len(), 1);
-    assert_eq!(c.undo_log()[0], "rename Extrude1 to Whatever");
-    // A taken name: the rename-target path replaces it with the unique name; execution
-    // does not fail.
+    assert_eq!(c.undo_log()[0], "Rename \"Extrude1\" to \"Whatever\"");
     let g = c.add_feature(FeatureClass::Hole);
     assert!(c.rename(g, "Whatever").unwrap());
-    assert_ne!(c.name(g).unwrap(), "Whatever");
-    // The pre-execution gates fail before execution: a deleted feature fails code 2, an
-    // empty name fails code 3.
+    assert_eq!(c.name(g).unwrap(), "Whatever (1)");
+    assert_eq!(c.undo_log()[1], "Rename \"Hole1\" to \"Whatever\"");
     c.delete_me(f).unwrap();
-    let err = c.rename(f, "Late").unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    clear_last_error();
+    assert!(!c.rename(f, "Late").unwrap());
+    assert!(!c.rename(f, "").unwrap());
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
     let err = c.rename(g, "").unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // A direct design: nothing happens, false, no error — no execution, no failure.
     let mut d = Component::new_direct();
     let h = d.add_feature(FeatureClass::Extrude);
+    assert!(!d.rename(h, "").unwrap());
     assert!(!d.rename(h, "Nope").unwrap());
     assert_eq!(d.name(h).unwrap(), "Extrude1");
+    assert!(d.undo_log().is_empty());
 }
 
 // ---------------------------------------------------------------------------
-// Extrude-family pins (CF-15..CF-20)
+// Extrude family
 // ---------------------------------------------------------------------------
 
 use cw_features::extrude::{
@@ -547,7 +546,7 @@ use cw_features::extrude::{
 };
 use cw_math::{Point3, Vector3};
 
-/// A unit circle profile at the origin (the U-EX5 fixture profile).
+/// A unit circle profile at the origin.
 fn circle_geometry() -> ProfileGeometry {
     ProfileGeometry {
         normal: Vector3::new(0.0, 0.0, 1.0),
