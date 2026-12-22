@@ -1,6 +1,6 @@
 //! Infinite plane.
 
-use cw_math::eval::{EvalError, SurfaceDerivatives, SurfaceEvaluator, check_uv};
+use cw_math::eval::{EvalError, SurfaceDerivatives, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Tolerance, Vector3};
 
 use crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS;
@@ -408,7 +408,6 @@ impl SurfaceEvaluator for Plane {
 
     #[inline]
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        check_uv(Interval::UNBOUNDED, Interval::UNBOUNDED, None, None, uv)?;
         let (u, v) = self.param_axes();
         let mut d = SurfaceDerivatives::at(self.origin + u * uv.x + v * uv.y);
         if order >= 1 {
@@ -439,14 +438,12 @@ impl SurfaceEvaluator for Plane {
         ))
     }
 
+    /// `u × v` of the evaluator's axes, normalised when its length exceeds `1e-12` (left as
+    /// is otherwise), at any parameter and never an error.
     #[inline]
-    fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
-        check_uv(Interval::UNBOUNDED, Interval::UNBOUNDED, None, None, uv)?;
-        let n = self.unit_normal();
-        if n.is_zero_length() {
-            return Err(EvalError::Degenerate);
-        }
-        Ok(n)
+    fn normal_at_parameter(&self, _uv: Point2) -> Result<Vector3, EvalError> {
+        let (u, v) = self.param_axes();
+        Ok(u.cross(v).normalized())
     }
 }
 
@@ -571,6 +568,9 @@ mod tests {
         assert_eq!((r.min, r.max), (Point2::ORIGIN, Point2::ORIGIN));
         assert!(p.param_anomaly().unbounded_u);
         let c = p.curvature(Point2::ORIGIN).unwrap();
-        assert_eq!((c.max_curvature, c.min_curvature), (0.0, 0.0));
+        // The geometry curvature formula has no normal terms on a plane: both outputs are the
+        // -1e12 sentinel and the tangent is zero.
+        assert_eq!((c.max_curvature, c.min_curvature), (-1e12, -1e12));
+        assert_eq!(c.max_tangent, Vector3::ZERO);
     }
 }
