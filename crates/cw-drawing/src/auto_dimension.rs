@@ -3074,9 +3074,14 @@ mod tests {
                 Zone::Yellow,
             ),
         ] {
-            let (mut d, s, v) = drawing(10.0, 6.0, 1.0);
             let mut other = Drawing::new(standard, units);
-            other.set_model_reference(d.reference.clone().unwrap().model, None);
+            let body = crate::test_support::block(10.0, 6.0, 2.0);
+            other.set_model_reference(
+                StaticModel::new("Step")
+                    .with_body(ModelBody::new("b", "c", body))
+                    .into_ref(),
+                None,
+            );
             let s2 = other.active_sheet();
             let mut input = other.create_base_view_input();
             input.placement_point = Some(DrawingPoint::create(
