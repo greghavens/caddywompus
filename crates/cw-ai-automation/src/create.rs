@@ -66,19 +66,6 @@ fn string_field(object: &Value, key: &str, default: &str) -> String {
 /// `cw-features` declares can carry values.
 fn role_expressions(feature_type: &str, object: &Value) -> Vec<String> {
     match feature_type {
-        "box" => vec![
-            string_field(object, "length", "5cm"),
-            string_field(object, "width", "5cm"),
-            string_field(object, "height", "3cm"),
-        ],
-        "cylinder" => {
-            let height = string_field(object, "height", "5cm");
-            let diameter = match object.get("radius").and_then(Value::as_str) {
-                Some(radius) => format!("2 * ({radius})"),
-                None => "6cm".to_owned(),
-            };
-            vec![height, diameter]
-        }
         "extrude" => {
             // Roles: AlongDistance, TaperAngle. The distance comes from the symmetric
             // distance or side one; the taper angle from the object level.
@@ -114,8 +101,6 @@ fn role_expressions(feature_type: &str, object: &Value) -> Vec<String> {
 /// design-layer class (the caller reports them as unavailable).
 fn feature_class(feature_type: &str) -> Option<FeatureClass> {
     match feature_type {
-        "box" => Some(FeatureClass::Box),
-        "cylinder" => Some(FeatureClass::Cylinder),
         "sphere" => Some(FeatureClass::Sphere),
         "torus" => Some(FeatureClass::Torus),
         "coil" => Some(FeatureClass::Coil),
@@ -155,8 +140,10 @@ pub fn run(
     let object = Value::Object(object);
 
     match feature_type {
-        "box" | "cylinder" | "sphere" | "torus" | "coil" | "extrude" | "revolve" | "hole"
-        | "fillet" | "chamfer" | "circularPattern" | "rectangularPattern" | "split" => {
+        "box" => crate::primitives::create_box(design, &object, tokens),
+        "cylinder" => crate::primitives::create_cylinder(design, &object, tokens),
+        "sphere" | "torus" | "coil" | "extrude" | "revolve" | "hole" | "fillet" | "chamfer"
+        | "circularPattern" | "rectangularPattern" | "split" => {
             create_feature(design, feature_type, &object, tokens)
         }
         "sketch" => create_sketch(design, &object, tokens),
@@ -336,53 +323,6 @@ mod tests {
                 .unwrap()
                 .contains("unknown featureType")
         );
-    }
-
-    #[test]
-    fn box_creation_reports_name_and_token() {
-        let mut tokens = TokenCache::new();
-        let buffers = TokenBufferStore::new();
-        let value = run(
-            &mut design(),
-            &json!({"featureType": "box", "object": {"length": "2cm"}}),
-            &mut tokens,
-            &buffers,
-        );
-        assert_eq!(value["success"], true);
-        assert!(value["featureName"].as_str().unwrap().starts_with("Box"));
-        assert!(value["entityToken"].as_u64().is_some());
-        // bodyName: the design layer reports no body names.
-        assert!(value["bodyName"].is_null());
-    }
-
-    #[test]
-    fn box_defaults_are_five_five_three() {
-        let mut tokens = TokenCache::new();
-        let buffers = TokenBufferStore::new();
-        // The default expressions land in the class roles (§4.3).
-        let expressions = role_expressions("box", &json!({}));
-        assert_eq!(expressions, vec!["5cm", "5cm", "3cm"][..]);
-        let mut design = design();
-        let value = run(
-            &mut design,
-            &json!({"featureType": "box"}),
-            &mut tokens,
-            &buffers,
-        );
-        assert_eq!(value["success"], true);
-    }
-
-    #[test]
-    fn cylinder_radius_becomes_diameter() {
-        let mut tokens = TokenCache::new();
-        let buffers = TokenBufferStore::new();
-        let value = run(
-            &mut design(),
-            &json!({"featureType": "cylinder", "object": {"radius": "3cm"}}),
-            &mut tokens,
-            &buffers,
-        );
-        assert_eq!(value["success"], true);
     }
 
     #[test]
