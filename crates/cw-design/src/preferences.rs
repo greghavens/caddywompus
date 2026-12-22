@@ -42,7 +42,8 @@ pub enum AutoLookAtSketch {
 }
 
 /// The product preferences. Every member is read-write; the defaults are this
-/// implementation's out-of-box choice (registered in `UNCERTAIN.md`).
+/// reference's out-of-box values: look-at-sketch uses the orthographic camera, 3D sketching
+/// is off and the first component is grounded to its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ProductPreferences {
@@ -88,7 +89,7 @@ impl Default for ProductPreferences {
             is_3d_sketching_allowed: false,
             is_ghosted_result_body_shown: true,
             is_dimension_edited_when_created: true,
-            auto_look_at_sketch: AutoLookAtSketch::UserCamera,
+            auto_look_at_sketch: AutoLookAtSketch::AlwaysOrthographic,
             is_auto_project_geometry: false,
             is_auto_project_edges_on_reference: false,
             is_auto_hide_sketch_on_feature_creation: true,
