@@ -511,6 +511,17 @@ pub struct EquationContext<'a> {
     pub driven: &'a dyn Fn(&str) -> bool,
 }
 
+impl core::fmt::Debug for EquationContext<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EquationContext")
+            .field("fixed", &self.fixed)
+            .field("negated", &self.negated)
+            .field("constants_as_values", &self.constants_as_values)
+            .field("parenthesize_negatives", &self.parenthesize_negatives)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Writes an internal value with 12 significant digits, at least one decimal, trailing zeros
 /// trimmed.
 fn write_equation_value(out: &mut String, v: f64, parenthesize: bool) {
