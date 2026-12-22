@@ -1,38 +1,62 @@
 //! Loop roles and loop containment on a face.
 //!
 //! A loop stores no role; [`loop_type`] computes it from the loop's boundary
-//! in the face's (u, v) parameter space. Every co-edge contributes its
-//! parameter-space curve when one is stored, otherwise samples of its edge's
-//! 3D curve mapped onto the face surface. Across a periodic direction the
-//! samples are unwrapped so the boundary is one continuous path, and a point
-//! at a surface singularity (a sphere pole, a cone apex), where one
-//! parameter is arbitrary, takes that parameter from its neighbours.
+//! polygon in the face's (u, v) parameter space.
+//!
+//! The polygon: every co-edge contributes points of its parameter-space
+//! curve when one is stored, otherwise points of its edge's 3D curve mapped
+//! onto the face surface. A co-edge starts with three intervals (five for a
+//! closed edge on a periodic surface), more when a step would be long
+//! against the surface's periods, and every co-edge but a straight line on a
+//! plane is refined until each interval's mid, quarter and three-quarter
+//! points lie within a tolerance of its chord: 0.005 of the longer side of
+//! the loop's (u, v) box, at least the fit tolerance (1e-3). Points within
+//! the resolution of each other in both u and v are merged. A polygon that
+//! crosses itself is rebuilt with the tolerance divided by 100, then with
+//! the tolerance at the resolution. Across a periodic direction each point
+//! is placed within half a period of the previous one, and a point at a
+//! surface singularity (a sphere pole, a cone apex), where one parameter is
+//! arbitrary, takes that parameter from its neighbours. On a cone or a
+//! spline the polygon starts at a co-edge starting at a singularity.
 //!
 //! The role:
 //!
+//! - A loop with exactly two vertices at surface singularities is an outer
+//!   loop.
 //! - A loop crossing a periodic seam an odd number of times separates the
 //!   face (a rim circle of a full cylinder side): [`LoopType::SeparationU`],
 //!   [`LoopType::SeparationV`] or [`LoopType::SeparationUV`] by the
-//!   direction(s) crossed. A loop of degenerate edges only, at a cone apex,
+//!   direction(s) crossed. A loop of curve-less edges at a cone apex
 //!   separates as well.
-//! - A loop meeting two different surface singularities is an outer loop.
-//! - Otherwise the sign of the loop's total turning decides, measured about
-//!   the face normal (the surface normal, flipped for a reversed face):
-//!   anticlockwise is [`LoopType::Outer`], clockwise is [`LoopType::Hole`].
-//!   A loop enclosing almost no area (below 1e-11) or turning less than half
-//!   a revolution in total is [`LoopType::Unknown`].
+//! - A point loop (curve-less edges only, or edges each run there and back)
+//!   is a hole at a regular point of a torus, separating at a torus or
+//!   spline singularity, and of unknown role otherwise.
+//! - Otherwise the winding decides, measured about the face normal (the
+//!   surface normal, flipped for a reversed face): anticlockwise is
+//!   [`LoopType::Outer`], clockwise is [`LoopType::Hole`], under half a
+//!   revolution is [`LoopType::Unknown`]. The winding is taken about a point
+//!   well inside the polygon; failing that, the polygon's total turning;
+//!   failing that, the winding about the centre of its box. A self-crossing
+//!   outer loop enclosing almost no area, or a self-crossing hole enclosing
+//!   area, is unknown.
 //!
 //! A loop is outer (`BRepLoop.isOuter`) when it is an outer loop or a
 //! separating loop.
 //!
 //! Containment ("loop A contains loop B") asks whether B lies on A's
 //! material side, which is on the left of A's direction (inside an outer
-//! loop, outside a hole). It takes the midpoint of B's first boundary
-//! segment, follows the constant-v line through it (the constant-u line when
-//! that misses A) to the nearest crossing with A and checks the side there.
-//! When both lines miss A, B counts as contained only when A is a hole. A
-//! test point on A's boundary is inconclusive: the next segment's midpoint
-//! is tried, and after 21 inconclusive points B counts as contained.
+//! loop, outside a hole); every loop contains a point loop's neighbours. It
+//! takes the midpoint of B's first boundary segment and follows the
+//! constant-v line through it (the constant-u line when that meets A
+//! nowhere) to the nearest crossing with A, then checks the side there. When
+//! both lines miss A, B counts as contained only when A is a hole. Two
+//! equally near crossings where A touches the line from both sides count as
+//! contained. A test point within twice the resolution of the crossing
+//! segment's line is inconclusive: B's polygon points two, four, six and so
+//! on are tried, and after 21 retries B counts as contained.
+
+use std::cell::Cell;
+use std::f64::consts::{PI, TAU};
 
 use cw_geom::{Curve3D, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
@@ -49,8 +73,7 @@ pub enum LoopType {
     Outer,
     /// A hole: clockwise about the face normal.
     Hole,
-    /// A loop whose role cannot be determined (it encloses no area, or does
-    /// not turn around).
+    /// A loop whose role cannot be determined (it does not wind around).
     Unknown,
     /// A loop separating the face across the periodic u direction.
     SeparationU,
@@ -77,18 +100,18 @@ impl LoopType {
     }
 }
 
-/// Below this enclosed (u, v) area a loop's role is unknown.
+/// The fit tolerance: the least chord tolerance of the polygon.
+const FIT_TOLERANCE: f64 = 1e-3;
+
+/// Below this enclosed (u, v) area a self-crossing outer loop is unknown.
 const AREA_EPS: f64 = 1e-11;
 
-/// Samples per curved co-edge when mapping it into (u, v).
-const SAMPLES_PER_COEDGE: usize = 32;
+/// Retries containment makes before giving the benefit of the doubt.
+const CONTAINMENT_RETRIES: usize = 21;
 
-/// Distance in (u, v) under which a test point lies on a loop's boundary.
-const UV_BOUNDARY_TOL: f64 = 1e-9;
-
-/// How many test points containment tries before giving the benefit of the
-/// doubt.
-const CONTAINMENT_TRIES: usize = 21;
+/// The most intervals a co-edge gets from the period rules.
+const MAX_STEP_INTERVALS: usize = 500;
+const MAX_PERIOD_INTERVALS: usize = 10_000;
 
 /// The role of a loop on its face (`Unknown` when the loop or its face
 /// dangles).
@@ -116,7 +139,7 @@ pub fn loop_contains(topo: &Topology, a: LoopId, b: LoopId) -> bool {
     }
 }
 
-/// A sample on a co-edge's boundary before unwrapping.
+/// A point on a co-edge's boundary before unwrapping.
 #[derive(Clone, Copy)]
 struct Sample {
     uv: Point2,
@@ -138,8 +161,34 @@ pub(crate) struct UvLoop {
     /// +1 when anticlockwise in (u, v) is anticlockwise about the face
     /// normal, -1 otherwise.
     sign: f64,
+    /// A point loop: no extent, every loop's neighbour lies on its material
+    /// side.
+    point_loop: bool,
+    /// The cone-apex line: its boundary has no width.
+    apex: bool,
     /// The loop's role.
     pub(crate) kind: LoopType,
+}
+
+/// The parameter range a co-edge's points are taken over and how a point is
+/// found at a parameter.
+enum Source<'a> {
+    /// The stored parameter-space curve.
+    PCurve(&'a cw_geom::Curve2D),
+    /// The edge's 3D curve, mapped onto the surface.
+    Curve(&'a Curve3D),
+    /// A curve-less edge's one point.
+    Point(Point3),
+}
+
+/// One co-edge's sampling: its source, its parameter range in co-edge
+/// direction, whether it is refined, and its parameters so far.
+struct CoedgeSampling<'a> {
+    source: Source<'a>,
+    refine: bool,
+    params: Vec<f64>,
+    /// The co-edge's start vertex lies at a singularity.
+    starts_singular: bool,
 }
 
 impl UvLoop {
@@ -149,63 +198,38 @@ impl UvLoop {
         let face = topo.face(loop_.face)?;
         let surface = &face.surface;
         let period = (surface.period_u(), surface.period_v());
-        let mut samples = Vec::new();
-        let mut only_degenerate = !loop_.coedges.is_empty();
-        let mut apex_vertex = None;
+        let face_sign = if face.reversed { -1.0 } else { 1.0 };
+        if loop_.coedges.is_empty() {
+            return None;
+        }
+        let mut degenerate_vertex = None;
+        let mut only_degenerate = true;
         for &cid in &loop_.coedges {
             let coedge = topo.coedge(cid)?;
             let edge = topo.edge(coedge.edge)?;
-            if !edge.is_degenerate() {
-                only_degenerate = false;
+            if edge.is_degenerate() {
+                degenerate_vertex = topo.vertex(edge.start).map(|v| v.point);
             } else {
-                apex_vertex = topo.vertex(edge.start).map(|v| v.point);
+                only_degenerate = false;
             }
-            coedge_samples(topo, surface, coedge, &mut samples)?;
         }
-        // A loop of degenerate edges only, at a cone apex, separates the
-        // cone face from its apex: in (u, v) it is the apex line, one full
-        // period along u, run so the face's material lies on its left.
         if only_degenerate {
-            let apex = matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_))
-                .then(|| apex_vertex.and_then(|p| singular_parameter(surface, p)))
-                .flatten()
-                .filter(|&(u_arbitrary, _)| u_arbitrary);
-            if let (Some((_, apex_v)), Some(_)) = (apex, period.0) {
-                let material = material_side_of_apex(topo, id, surface, apex_v);
-                let sign = orientation_sign(surface, &[Point2::new(0.0, apex_v + material)])
-                    * if face.reversed { -1.0 } else { 1.0 };
-                let direction = material * sign;
-                return Some(UvLoop {
-                    points: vec![Point2::new(0.0, apex_v)],
-                    period,
-                    wraps: (direction as i64, 0),
-                    sign,
-                    kind: LoopType::SeparationU,
-                });
-            }
-            return Some(UvLoop {
-                points: samples.iter().map(|s| s.uv).collect(),
-                period,
-                wraps: (0, 0),
-                sign: 1.0,
-                kind: LoopType::Unknown,
-            });
+            let p = degenerate_vertex?;
+            return Some(Self::point_loop(topo, id, surface, p, face_sign));
         }
-        let mut singular_values: Vec<(bool, f64)> = Vec::new();
-        for s in &samples {
-            if let Some(found) = s.singular
-                && !singular_values
-                    .iter()
-                    .any(|v| v.0 == found.0 && (v.1 - found.1).abs() <= 1e-12)
-            {
-                singular_values.push(found);
-            }
+        if let Some(p) = there_and_back(topo, id, surface) {
+            let mut uv = Self::point_loop(topo, id, surface, p, face_sign);
+            uv.kind = LoopType::Unknown;
+            return Some(uv);
         }
+
+        let singular_vertices = singular_vertex_count(topo, id, surface);
+        let samples = sample_loop(topo, id, surface)?;
         let resolved = resolve_singular(&samples);
         if resolved.is_empty() {
             return None;
         }
-        let points = unwrap(&resolved, period);
+        let points = unwrap(&resolved, period, surface);
         let first = points[0];
         let last = points[points.len() - 1];
         let closing = nearest_copy(first, last, period);
@@ -217,15 +241,17 @@ impl UvLoop {
                 .1
                 .map_or(0, |p| ((closing.y - first.y) / p).round() as i64),
         );
-        let sign = orientation_sign(surface, &resolved) * if face.reversed { -1.0 } else { 1.0 };
+        let sign = orientation_sign(surface, &resolved) * face_sign;
         let mut uv = UvLoop {
             points,
             period,
             wraps,
             sign,
+            point_loop: false,
+            apex: false,
             kind: LoopType::Unknown,
         };
-        uv.kind = if singular_values.len() >= 2 {
+        uv.kind = if singular_vertices == 2 {
             LoopType::Outer
         } else {
             match (wraps.0 % 2 != 0, wraps.1 % 2 != 0) {
@@ -236,6 +262,76 @@ impl UvLoop {
             }
         };
         Some(uv)
+    }
+
+    /// A loop with no extent at `p`: at a cone apex, the apex line (one full
+    /// period along u, run so the face's material lies on its left); at a
+    /// torus or spline singularity, a separating loop along the arbitrary
+    /// parameter; at a regular point of a torus, a hole; otherwise of
+    /// unknown role.
+    fn point_loop(
+        topo: &Topology,
+        id: LoopId,
+        surface: &Surface,
+        p: Point3,
+        face_sign: f64,
+    ) -> UvLoop {
+        let period = (surface.period_u(), surface.period_v());
+        let singular = singular_parameter(surface, p);
+        let cone = matches!(surface, Surface::Cone(_) | Surface::EllipticalCone(_));
+        if cone
+            && let Some((true, apex_v)) = singular
+            && period.0.is_some()
+        {
+            let material = material_side_of_apex(topo, id, surface, apex_v);
+            let sign =
+                orientation_sign(surface, &[Point2::new(0.0, apex_v + material)]) * face_sign;
+            let direction = material * sign;
+            return UvLoop {
+                points: vec![Point2::new(0.0, apex_v)],
+                period,
+                wraps: (direction as i64, 0),
+                sign,
+                point_loop: true,
+                apex: true,
+                kind: LoopType::SeparationU,
+            };
+        }
+        let uv = surface
+            .parameter_at_point(p)
+            .unwrap_or(Point2::new(0.0, 0.0));
+        let kind = match (surface, singular) {
+            (Surface::Torus(_) | Surface::Nurbs(_), Some((true, _))) => LoopType::SeparationU,
+            (Surface::Torus(_) | Surface::Nurbs(_), Some((false, _))) => LoopType::SeparationV,
+            (Surface::Torus(_), None) => LoopType::Hole,
+            _ => LoopType::Unknown,
+        };
+        UvLoop {
+            points: vec![uv],
+            period,
+            wraps: (0, 0),
+            sign: face_sign,
+            point_loop: true,
+            apex: false,
+            kind,
+        }
+    }
+
+    /// True for a point loop other than a cone's apex line.
+    pub(crate) fn is_point_loop(&self) -> bool {
+        self.point_loop && !self.apex
+    }
+
+    /// Whether the loop is not a single point and every boundary point lies
+    /// on a singular line of the surface (constant v at a value where u is
+    /// arbitrary).
+    pub(crate) fn lies_on_singular_line(&self, surface: &Surface) -> bool {
+        let lines = surface.singularities_v();
+        !self.point_loop
+            && lines
+                .as_slice()
+                .iter()
+                .any(|&v| self.points.iter().all(|p| (p.y - v).abs() <= RESOLUTION))
     }
 
     /// The loop's first boundary point.
@@ -267,78 +363,306 @@ impl UvLoop {
         })
     }
 
-    /// Outer, hole or unknown from the enclosed area and the total turning.
+    /// Outer, hole or unknown from the polygon's winding.
     fn winding_type(&self) -> LoopType {
-        let segments: Vec<(f64, f64)> = self
-            .segments()
-            .map(|(a, b)| (b.x - a.x, b.y - a.y))
-            .filter(|d| d.0 != 0.0 || d.1 != 0.0)
-            .collect();
-        if segments.len() < 2 {
-            return LoopType::Unknown;
-        }
-        let mut area = 0.0;
-        for (a, b) in self.segments() {
-            area += a.x * b.y - b.x * a.y;
-        }
-        area *= 0.5;
-        if area.abs() < AREA_EPS {
-            return LoopType::Unknown;
-        }
-        let mut turning = 0.0;
-        for i in 0..segments.len() {
-            let a = segments[i];
-            let b = segments[(i + 1) % segments.len()];
-            turning += (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1);
-        }
-        if turning.abs() < std::f64::consts::PI {
-            return LoopType::Unknown;
-        }
-        if turning * self.sign > 0.0 {
+        let crosses = self.crosses_itself();
+        let winding = self
+            .interior_point(if crosses { 10 } else { 3 })
+            .map(|p| self.winding_about(p))
+            .filter(|w| w.abs() <= 3.0 * PI && (w.abs() - TAU).abs() < PI / 100.0)
+            .or_else(|| self.turning().filter(|t| t.abs() > PI))
+            .unwrap_or_else(|| {
+                let (lo, hi) = self.bounds();
+                let centre = Point2::new(
+                    0.5 * (lo.x + hi.x) + 0.33 * FIT_TOLERANCE,
+                    0.5 * (lo.y + hi.y) - 0.17 * FIT_TOLERANCE,
+                );
+                self.winding_about(centre)
+            })
+            * self.sign;
+        let kind = if winding.abs() < PI {
+            LoopType::Unknown
+        } else if winding > 0.0 {
             LoopType::Outer
         } else {
             LoopType::Hole
+        };
+        if crosses {
+            let area = self.area() * self.sign;
+            if (kind == LoopType::Outer && area < AREA_EPS)
+                || (kind == LoopType::Hole && area > AREA_EPS)
+            {
+                return LoopType::Unknown;
+            }
         }
+        kind
+    }
+
+    /// The polygon's signed area in (u, v).
+    fn area(&self) -> f64 {
+        0.5 * self
+            .segments()
+            .map(|(a, b)| a.x * b.y - b.x * a.y)
+            .sum::<f64>()
+    }
+
+    /// The polygon's box.
+    fn bounds(&self) -> (Point2, Point2) {
+        let mut lo = self.points[0];
+        let mut hi = self.points[0];
+        for (a, _) in self.segments() {
+            lo = Point2::new(lo.x.min(a.x), lo.y.min(a.y));
+            hi = Point2::new(hi.x.max(a.x), hi.y.max(a.y));
+        }
+        (lo, hi)
+    }
+
+    /// The angle the polygon sweeps about `p`.
+    fn winding_about(&self, p: Point2) -> f64 {
+        self.segments()
+            .map(|(a, b)| {
+                let (ax, ay) = (a.x - p.x, a.y - p.y);
+                let (bx, by) = (b.x - p.x, b.y - p.y);
+                (ax * by - ay * bx).atan2(ax * bx + ay * by)
+            })
+            .sum()
+    }
+
+    /// The polygon's total turning: the signed angles between successive
+    /// segment directions, segments shorter than the resolution skipped
+    /// (half the longest segment when none is longer). `None` when a turn
+    /// straight back follows a skipped segment.
+    fn turning(&self) -> Option<f64> {
+        let dirs: Vec<(f64, f64, f64)> = self
+            .segments()
+            .map(|(a, b)| {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                (dx, dy, dx.hypot(dy))
+            })
+            .collect();
+        let longest = dirs.iter().map(|d| d.2).fold(0.0, f64::max);
+        let skip = if dirs.iter().any(|d| d.2 > RESOLUTION) {
+            RESOLUTION
+        } else {
+            0.5 * longest
+        };
+        let kept: Vec<(f64, f64, bool)> = {
+            let mut out = Vec::new();
+            let mut skipped = false;
+            for d in &dirs {
+                if d.2 < skip {
+                    skipped = true;
+                    continue;
+                }
+                out.push((d.0, d.1, skipped));
+                skipped = false;
+            }
+            out
+        };
+        if kept.len() < 2 {
+            return None;
+        }
+        let mut total = 0.0;
+        for i in 0..kept.len() {
+            let a = kept[i];
+            let b = kept[(i + 1) % kept.len()];
+            let turn = (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1);
+            if b.2 && (turn.abs() - PI).abs() < 1e-9 {
+                return None;
+            }
+            total += turn;
+        }
+        Some(total)
+    }
+
+    /// A point well inside the polygon: on `lines` constant-v lines across
+    /// its box, the midpoints between successive crossings, the one farthest
+    /// from the boundary.
+    fn interior_point(&self, lines: usize) -> Option<Point2> {
+        let (lo, hi) = self.bounds();
+        let mut best: Option<(f64, Point2)> = None;
+        for k in 1..=lines {
+            let v = lo.y + (hi.y - lo.y) * k as f64 / (lines + 1) as f64;
+            let mut xs: Vec<f64> = self
+                .segments()
+                .filter(|(a, b)| (a.y <= v && v < b.y) || (b.y <= v && v < a.y))
+                .map(|(a, b)| a.x + (v - a.y) / (b.y - a.y) * (b.x - a.x))
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            for pair in xs.windows(2) {
+                let p = Point2::new(0.5 * (pair[0] + pair[1]), v);
+                let clearance = self
+                    .segments()
+                    .map(|(a, b)| distance_to_segment(p, a, b))
+                    .fold(f64::INFINITY, f64::min);
+                if best.is_none_or(|(c, _)| clearance > c) {
+                    best = Some((clearance, p));
+                }
+            }
+        }
+        best.filter(|(c, _)| *c > 0.0).map(|(_, p)| p)
+    }
+
+    /// Whether two non-adjacent segments of the polygon cross.
+    fn crosses_itself(&self) -> bool {
+        if self.wraps != (0, 0) {
+            return false;
+        }
+        crosses_itself(&self.segments().collect::<Vec<_>>())
     }
 
     /// Whether loop `other` lies on this loop's material side.
     pub(crate) fn contains_loop(&self, other: &UvLoop) -> bool {
-        for (a, b) in other.segments().take(CONTAINMENT_TRIES) {
-            let mid = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
-            if let Some(inside) = self.side_of(mid) {
+        if self.point_loop && !self.apex {
+            return true;
+        }
+        let n = other.points.len();
+        let first = other.segments().next().map_or(other.points[0], |(a, b)| {
+            Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y))
+        });
+        let mut test = first;
+        let mut vertex = 0;
+        loop {
+            if let Some(inside) = self.side_of(test) {
+                RETRIES.with(|r| r.set(0));
                 return inside;
             }
+            let used = RETRIES.with(|r| {
+                let used = r.get() + 1;
+                r.set(used);
+                used
+            });
+            if used > CONTAINMENT_RETRIES {
+                RETRIES.with(|r| r.set(0));
+                return true;
+            }
+            vertex += 2;
+            test = other.points[vertex % n];
         }
-        true
     }
 
     /// Whether `p` lies on this loop's material side: `Some(true)` on the
     /// left of the loop's direction (about the face normal), `Some(false)`
-    /// on the right, `None` on the boundary.
+    /// on the right, `None` when `p` lies within twice the resolution of the
+    /// nearest crossing segment's line.
     pub(crate) fn side_of(&self, p: Point2) -> Option<bool> {
-        // The boundary first: an on-boundary point is inconclusive.
-        for (a, b) in self.segments() {
-            let q = self.shifted_near(p, a, b);
-            if distance_to_segment(q, a, b) <= UV_BOUNDARY_TOL {
-                return None;
-            }
+        match self.crossing(p, true).or_else(|| self.crossing(p, false)) {
+            Some(Crossing::Side(left)) => Some(left),
+            Some(Crossing::Touch) => Some(true),
+            Some(Crossing::Boundary) => None,
+            // The lines miss the loop entirely: only a hole's material
+            // extends everywhere away from it.
+            None => Some(self.kind == LoopType::Hole),
         }
-        if let Some(left) = self.side_along(p, true) {
-            return Some(left);
-        }
-        if let Some(left) = self.side_along(p, false) {
-            return Some(left);
-        }
-        // The lines miss the loop entirely: only a hole's material extends
-        // everywhere away from it.
-        Some(self.kind == LoopType::Hole)
     }
 
-    /// The side at the nearest crossing of the constant-v line (`along_u`)
-    /// or the constant-u line through `p`, or `None` when the line misses
-    /// the loop.
-    fn side_along(&self, p: Point2, along_u: bool) -> Option<bool> {
-        let mut best: Option<(f64, f64)> = None; // (|d|, side)
+    /// The nearest crossing of the constant-v line (`along_u`) or the
+    /// constant-u line through `p`, or `None` when the line meets the loop
+    /// nowhere.
+    fn crossing(&self, p: Point2, along_u: bool) -> Option<Crossing> {
+        let boundary_tol = if self.apex { 0.0 } else { 2.0 * RESOLUTION };
+        // (distance along the line, the segment, its direction across the
+        // line)
+        let mut best: Option<(f64, Point2, Point2, f64)> = None;
+        let mut touch = false;
+        for (a, b) in self.segments() {
+            let q = self.shifted_near(p, a, b);
+            let (fixed, a_fixed, b_fixed, a_free, b_free, q_free) = if along_u {
+                (q.y, a.y, b.y, a.x, b.x, q.x)
+            } else {
+                (q.x, a.x, b.x, a.y, b.y, q.y)
+            };
+            let lo = a_fixed.min(b_fixed);
+            let hi = a_fixed.max(b_fixed);
+            if fixed < lo || fixed > hi || a_fixed == b_fixed {
+                continue;
+            }
+            let t = (fixed - a_fixed) / (b_fixed - a_fixed);
+            // A crossing at a segment end is nudged by 1% of the segment:
+            // back along it at its end, forward at its start.
+            let t = if t <= 0.0 {
+                0.01
+            } else if t >= 1.0 {
+                0.99
+            } else {
+                t
+            };
+            let at = a_free + t * (b_free - a_free);
+            let d = (at - q_free).abs();
+            let across = (b_fixed - a_fixed).signum();
+            match best {
+                Some((bd, _, _, bacross)) if (d - bd).abs() <= RESOLUTION => {
+                    if across != bacross {
+                        touch = true;
+                    }
+                }
+                Some((bd, ..)) if d >= bd => {}
+                _ => {
+                    best = Some((d, a, b, across));
+                    touch = false;
+                }
+            }
+        }
+        let (_, a, b, _) = best?;
+        if touch {
+            return Some(Crossing::Touch);
+        }
+        let q = self.shifted_near(p, a, b);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let cross = dx * (q.y - a.y) - dy * (q.x - a.x);
+        let len = dx.hypot(dy);
+        if len > 0.0 && (cross / len).abs() < boundary_tol {
+            return Some(Crossing::Boundary);
+        }
+        Some(Crossing::Side(cross * self.sign > 0.0))
+    }
+
+    /// Where `p` lies against this loop by itself: `Some(true)` on its
+    /// material side, `Some(false)` off it, `None` on its boundary or when
+    /// undecidable.
+    pub(crate) fn classify_point(&self, p: Point2) -> Option<bool> {
+        self.side_of(p)
+    }
+
+    /// The two separating loops' pair test: the line across them through
+    /// the midpoint of this loop's first segment, the closest pair of
+    /// crossings, and whether each crossing lies on the other loop's left.
+    /// Returns (`other`'s crossing left of this loop, this loop's crossing
+    /// left of `other`).
+    pub(crate) fn pair_test(&self, other: &UvLoop) -> (bool, bool) {
+        let along_u = self.wraps.0 == 0;
+        let (a, b) = self
+            .segments()
+            .next()
+            .unwrap_or((self.points[0], self.points[0]));
+        let mid = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        let mine = self.crossings_on_line(mid, along_u);
+        let theirs = other.crossings_on_line(mid, along_u);
+        let mut best: Option<(f64, LineCrossing, LineCrossing)> = None;
+        for m in &mine {
+            for t in &theirs {
+                let d = m.0.distance_to(t.0);
+                if best.as_ref().is_none_or(|b| d < b.0) {
+                    best = Some((d, *m, *t));
+                }
+            }
+        }
+        let Some((_, (mp, ma, mb), (tp, ta, tb))) = best else {
+            return (true, true);
+        };
+        let left_of = |p: Point2, a: Point2, b: Point2, sign: f64| {
+            ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) * sign > 0.0
+        };
+        (
+            left_of(tp, ma, mb, self.sign),
+            left_of(mp, ta, tb, other.sign),
+        )
+    }
+
+    /// Every crossing of the line through `p` (constant v when `along_u`,
+    /// else constant u) with the loop: the crossing point and its segment.
+    fn crossings_on_line(&self, p: Point2, along_u: bool) -> Vec<LineCrossing> {
+        let mut out = Vec::new();
         for (a, b) in self.segments() {
             let q = self.shifted_near(p, a, b);
             let (fixed, a_fixed, b_fixed) = if along_u {
@@ -346,28 +670,20 @@ impl UvLoop {
             } else {
                 (q.x, a.x, b.x)
             };
-            // Half-open so a line through a shared segment end counts once.
-            let crosses =
-                (a_fixed <= fixed && fixed < b_fixed) || (b_fixed <= fixed && fixed < a_fixed);
-            if !crosses {
+            if a_fixed == b_fixed || fixed < a_fixed.min(b_fixed) || fixed > a_fixed.max(b_fixed) {
                 continue;
             }
             let t = (fixed - a_fixed) / (b_fixed - a_fixed);
-            let (dir_u, dir_v) = (b.x - a.x, b.y - a.y);
-            let (d, side) = if along_u {
-                let crossing = a.x + t * (b.x - a.x);
-                let d = crossing - q.x;
-                (d, dir_v * d)
-            } else {
-                let crossing = a.y + t * (b.y - a.y);
-                let d = crossing - q.y;
-                (d, -dir_u * d)
-            };
-            if best.is_none_or(|(bd, _)| d.abs() < bd) {
-                best = Some((d.abs(), side));
-            }
+            let at = Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+            // Bring the crossing next to the line's point across periods.
+            let shift = Point2::new(p.x - q.x, p.y - q.y);
+            out.push((
+                Point2::new(at.x + shift.x, at.y + shift.y),
+                Point2::new(a.x + shift.x, a.y + shift.y),
+                Point2::new(b.x + shift.x, b.y + shift.y),
+            ));
         }
-        best.map(|(_, side)| side * self.sign > 0.0)
+        out
     }
 
     /// `p` moved by whole periods to the copy nearest the segment `a`-`b`.
@@ -377,48 +693,350 @@ impl UvLoop {
     }
 }
 
-/// Appends a co-edge's boundary samples in co-edge direction, excluding its
-/// end point (the next co-edge's start).
-fn coedge_samples(
-    topo: &Topology,
+/// A crossing of a line with a loop: the point and the crossing segment's
+/// two ends.
+type LineCrossing = (Point2, Point2, Point2);
+
+/// The outcome at the nearest crossing.
+enum Crossing {
+    /// The test point is on the left (`true`) or the right.
+    Side(bool),
+    /// The loop touches the line from both sides there.
+    Touch,
+    /// The test point lies on the crossing segment's line.
+    Boundary,
+}
+
+thread_local! {
+    /// Containment's retry count. It is cleared when a test point decides
+    /// by side or the retries run out, so a decision by a touch or a miss
+    /// leaves it raised for the next test.
+    static RETRIES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether two non-adjacent segments cross.
+fn crosses_itself(segments: &[(Point2, Point2)]) -> bool {
+    let n = segments.len();
+    for i in 0..n {
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            if segments_cross(segments[i], segments[j]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether two segments cross at a point inside both.
+fn segments_cross((a, b): (Point2, Point2), (c, d): (Point2, Point2)) -> bool {
+    let orient =
+        |p: Point2, q: Point2, r: Point2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let (d1, d2) = (orient(c, d, a), orient(c, d, b));
+    let (d3, d4) = (orient(a, b, c), orient(a, b, d));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// The number of distinct vertices of the loop lying at a surface
+/// singularity.
+fn singular_vertex_count(topo: &Topology, id: LoopId, surface: &Surface) -> usize {
+    let mut seen = Vec::new();
+    for &cid in topo.loop_coedges(id) {
+        let Some(edge) = topo.coedge(cid).and_then(|c| topo.edge(c.edge)) else {
+            continue;
+        };
+        for v in [edge.start, edge.end] {
+            if seen.contains(&v) {
+                continue;
+            }
+            if let Some(vertex) = topo.vertex(v)
+                && singular_parameter(surface, vertex.point).is_some()
+            {
+                seen.push(v);
+            }
+        }
+    }
+    seen.len()
+}
+
+/// When every edge of the loop is run there and back within the loop, and
+/// the loop turns back at a vertex off any singularity: that vertex's point.
+fn there_and_back(topo: &Topology, id: LoopId, surface: &Surface) -> Option<Point3> {
+    let coedges = topo.loop_coedges(id);
+    let mut uses: Vec<(crate::ids::EdgeId, usize)> = Vec::new();
+    for &cid in coedges {
+        let edge = topo.coedge(cid)?.edge;
+        match uses.iter_mut().find(|(e, _)| *e == edge) {
+            Some((_, n)) => *n += 1,
+            None => uses.push((edge, 1)),
+        }
+    }
+    if uses.iter().any(|&(_, n)| n != 2) {
+        return None;
+    }
+    let n = coedges.len();
+    for i in 0..n {
+        let a = topo.coedge(coedges[i])?;
+        let b = topo.coedge(coedges[(i + 1) % n])?;
+        if a.edge == b.edge {
+            let edge = topo.edge(a.edge)?;
+            let turn = if a.forward { edge.end } else { edge.start };
+            let p = topo.vertex(turn)?.point;
+            if singular_parameter(surface, p).is_none() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// The loop's boundary points in loop order, each co-edge without its end
+/// point, refined as described in the module documentation.
+fn sample_loop(topo: &Topology, id: LoopId, surface: &Surface) -> Option<Vec<Sample>> {
+    let period = (surface.period_u(), surface.period_v());
+    let coedges = topo.loop_coedges(id);
+    let mut sampling: Vec<CoedgeSampling> = Vec::with_capacity(coedges.len());
+    for &cid in coedges {
+        sampling.push(initial_sampling(topo, surface, cid)?);
+    }
+    // On a cone or a spline the polygon starts at a co-edge starting at a
+    // singularity.
+    if matches!(
+        surface,
+        Surface::Cone(_) | Surface::EllipticalCone(_) | Surface::Nurbs(_)
+    ) && let Some(start) = sampling.iter().position(|s| s.starts_singular)
+    {
+        sampling.rotate_left(start);
+    }
+    let evaluate_all = |sampling: &[CoedgeSampling]| -> Option<Vec<Vec<Sample>>> {
+        sampling
+            .iter()
+            .map(|s| {
+                s.params
+                    .iter()
+                    .map(|&t| evaluate(surface, &s.source, t))
+                    .collect()
+            })
+            .collect()
+    };
+    // The loop's (u, v) box from the starting points.
+    let first: Vec<Sample> = evaluate_all(&sampling)?.into_iter().flatten().collect();
+    let box_points = unwrap(&resolve_singular(&first), period, surface);
+    let (mut lo, mut hi) = (box_points.first().copied()?, box_points.first().copied()?);
+    for p in &box_points {
+        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let side = (hi.x - lo.x).max(hi.y - lo.y);
+    let tolerance =
+        if coedges.len() == 1 && matches!(surface, Surface::Plane(_)) && side < FIT_TOLERANCE {
+            (0.05 * side).max(10.0 * RESOLUTION)
+        } else {
+            (0.005 * side).max(FIT_TOLERANCE)
+        };
+    let all_straight = sampling.iter().all(|s| !s.refine);
+    let mut out = None;
+    for tol in [tolerance, tolerance / 100.0, RESOLUTION] {
+        let mut samples = Vec::new();
+        for s in &sampling {
+            let params = if s.refine {
+                refine(surface, &s.source, &s.params, tol, period)
+            } else {
+                s.params.clone()
+            };
+            // Without the end point: the next co-edge's start.
+            for &t in &params[..params.len() - 1] {
+                samples.push(evaluate(surface, &s.source, t)?);
+            }
+        }
+        let samples = merge_close(samples, period);
+        let crosses = {
+            let pts = unwrap(&resolve_singular(&samples), period, surface);
+            let n = pts.len();
+            let segs: Vec<(Point2, Point2)> = (0..n).map(|i| (pts[i], pts[(i + 1) % n])).collect();
+            n > 3 && crosses_itself(&segs)
+        };
+        out = Some(samples);
+        if all_straight || !crosses {
+            break;
+        }
+    }
+    out
+}
+
+/// A co-edge's starting parameters (both ends included) and how its points
+/// are found.
+fn initial_sampling<'a>(
+    topo: &'a Topology,
     surface: &Surface,
-    coedge: &crate::entities::CoEdge,
-    out: &mut Vec<Sample>,
-) -> Option<()> {
-    if let Some(pcurve) = &coedge.pcurve {
+    cid: crate::ids::CoEdgeId,
+) -> Option<CoedgeSampling<'a>> {
+    let coedge = topo.coedge(cid)?;
+    let edge = topo.edge(coedge.edge)?;
+    let start_vertex = if coedge.forward { edge.start } else { edge.end };
+    let starts_singular = topo
+        .vertex(start_vertex)
+        .is_some_and(|v| singular_parameter(surface, v.point).is_some());
+    let periodic = surface.period_u().is_some() || surface.period_v().is_some();
+    let (source, t0, t1, straight) = if let Some(pcurve) = &coedge.pcurve {
         let range = pcurve.parameter_range();
         if !range.is_bounded() {
             return None;
         }
-        for k in 0..SAMPLES_PER_COEDGE {
-            let t = range.start + range.length() * k as f64 / SAMPLES_PER_COEDGE as f64;
-            let uv = pcurve.point_at(t).ok()?;
-            out.push(Sample { uv, singular: None });
-        }
-        return Some(());
-    }
-    let edge = topo.edge(coedge.edge)?;
-    let Some(curve) = edge.curve.as_ref() else {
-        // A degenerate edge: its single point.
-        let point = topo.vertex(edge.start)?.point;
-        out.push(sample_at(surface, point)?);
-        return Some(());
-    };
-    let (mut t0, mut t1) = edge.vertex_parameters()?;
-    if !coedge.forward {
-        std::mem::swap(&mut t0, &mut t1);
-    }
-    let count = if matches!(curve, Curve3D::Line(_)) && matches!(surface, Surface::Plane(_)) {
-        1
+        (Source::PCurve(pcurve), range.start, range.end, false)
     } else {
-        SAMPLES_PER_COEDGE
+        let Some(curve) = edge.curve.as_ref() else {
+            // A curve-less edge: its single point.
+            let p = topo.vertex(edge.start)?.point;
+            return Some(CoedgeSampling {
+                source: Source::Point(p),
+                refine: false,
+                params: vec![0.0, 0.0],
+                starts_singular,
+            });
+        };
+        let (mut t0, mut t1) = edge.vertex_parameters()?;
+        if !coedge.forward {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        let straight = matches!(curve, Curve3D::Line(_)) && matches!(surface, Surface::Plane(_));
+        (Source::Curve(curve), t0, t1, straight)
     };
-    for k in 0..count {
-        let t = t0 + (t1 - t0) * k as f64 / count as f64;
-        let point = curve.point_at(t).ok()?;
-        out.push(sample_at(surface, point)?);
+    let closed = edge.start == edge.end && !edge.is_degenerate();
+    let mut count = if closed && periodic { 5 } else { 3 };
+    if !straight {
+        // A step long against the periods is shortened.
+        let periods: f64 = [surface.period_u(), surface.period_v()]
+            .iter()
+            .flatten()
+            .map(|p| p * p)
+            .sum();
+        if periods > 0.0 {
+            let limit = periods.sqrt() / 3.0;
+            let length = (t1 - t0).abs();
+            if length / count as f64 > limit {
+                count = ((length / limit).ceil() as usize).min(MAX_STEP_INTERVALS);
+            }
+        }
+        // At least three intervals per period crossed.
+        let ends = [
+            evaluate(surface, &source, t0)?,
+            evaluate(surface, &source, t0 + 0.5 * (t1 - t0))?,
+            evaluate(surface, &source, t1)?,
+        ];
+        let path = unwrap(
+            &ends.iter().map(|s| s.uv).collect::<Vec<_>>(),
+            (surface.period_u(), surface.period_v()),
+            surface,
+        );
+        for (delta, period) in [
+            (path[2].x - path[0].x, surface.period_u()),
+            (path[2].y - path[0].y, surface.period_v()),
+        ] {
+            if let Some(p) = period {
+                let needed = ((delta.abs() * 3.0 / p) as usize + 1).min(MAX_PERIOD_INTERVALS);
+                count = count.max(needed);
+            }
+        }
     }
-    Some(())
+    let params = (0..=count)
+        .map(|k| t0 + (t1 - t0) * k as f64 / count as f64)
+        .collect();
+    Some(CoedgeSampling {
+        source,
+        refine: !straight,
+        params,
+        starts_singular,
+    })
+}
+
+/// Refines a co-edge's parameters: an interval whose mid, quarter or
+/// three-quarter point lies farther than `tol` from its chord in (u, v) is
+/// split at its middle, until the interval is too short.
+fn refine(
+    surface: &Surface,
+    source: &Source,
+    params: &[f64],
+    tol: f64,
+    period: (Option<f64>, Option<f64>),
+) -> Vec<f64> {
+    let mut out = vec![params[0]];
+    for pair in params.windows(2) {
+        split(surface, source, pair[0], pair[1], tol, period, 0, &mut out);
+    }
+    out
+}
+
+/// Splits `[ta, tb]` while its points stray from the chord; appends the
+/// parameters after `ta`, ending with `tb`.
+#[allow(clippy::too_many_arguments)]
+fn split(
+    surface: &Surface,
+    source: &Source,
+    ta: f64,
+    tb: f64,
+    tol: f64,
+    period: (Option<f64>, Option<f64>),
+    depth: usize,
+    out: &mut Vec<f64>,
+) {
+    let off = |t: f64| -> bool {
+        let (Some(a), Some(b), Some(m)) = (
+            evaluate(surface, source, ta),
+            evaluate(surface, source, tb),
+            evaluate(surface, source, t),
+        ) else {
+            return false;
+        };
+        if a.singular.is_some() || b.singular.is_some() || m.singular.is_some() {
+            return false;
+        }
+        let b_uv = nearest_copy(b.uv, a.uv, period);
+        let m_uv = nearest_copy(m.uv, a.uv, period);
+        distance_to_segment(m_uv, a.uv, b_uv) > tol
+    };
+    let tm = 0.5 * (ta + tb);
+    let short = (tb - ta).abs() <= 1e-12 * (1.0 + ta.abs().max(tb.abs()));
+    if depth < 40 && !short && (off(tm) || off(ta + 0.25 * (tb - ta)) || off(ta + 0.75 * (tb - ta)))
+    {
+        split(surface, source, ta, tm, tol, period, depth + 1, out);
+        split(surface, source, tm, tb, tol, period, depth + 1, out);
+    } else {
+        out.push(tb);
+    }
+}
+
+/// The point of `source` at `t`.
+fn evaluate(surface: &Surface, source: &Source, t: f64) -> Option<Sample> {
+    match source {
+        Source::PCurve(curve) => Some(Sample {
+            uv: curve.point_at(t).ok()?,
+            singular: None,
+        }),
+        Source::Curve(curve) => sample_at(surface, curve.point_at(t).ok()?),
+        Source::Point(p) => sample_at(surface, *p),
+    }
+}
+
+/// Drops each point closer than the resolution in both u and v to the point
+/// before it.
+fn merge_close(samples: Vec<Sample>, period: (Option<f64>, Option<f64>)) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
+    for s in samples {
+        if let Some(prev) = out.last()
+            && s.singular.is_none()
+            && prev.singular.is_none()
+        {
+            let q = nearest_copy(s.uv, prev.uv, period);
+            if (q.x - prev.uv.x).abs() < RESOLUTION && (q.y - prev.uv.y).abs() < RESOLUTION {
+                continue;
+            }
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// A 3D point mapped into (u, v), marked when it sits at a singularity.
@@ -495,13 +1113,38 @@ fn resolve_singular(samples: &[Sample]) -> Vec<Point2> {
     out
 }
 
-/// The points shifted by whole periods so each follows the previous one
-/// without jumping across a seam.
-fn unwrap(points: &[Point2], period: (Option<f64>, Option<f64>)) -> Vec<Point2> {
+/// The points shifted by whole periods so each lies within half a period of
+/// the previous one. A jump of exactly half a period (within the
+/// resolution) goes forward when the previous point's other parameter lies
+/// at or below the middle of its range, backward otherwise.
+fn unwrap(points: &[Point2], period: (Option<f64>, Option<f64>), surface: &Surface) -> Vec<Point2> {
+    let (ur, vr) = (surface.u_range(), surface.v_range());
+    let mid_u = 0.5 * (ur.start + ur.end);
+    let mid_v = 0.5 * (vr.start + vr.end);
+    let place = |value: f64, prev: f64, period: Option<f64>, forward: bool| match period {
+        Some(pe) if pe > 0.0 => {
+            let mut d = (value - prev).rem_euclid(pe);
+            if d > 0.5 * pe {
+                d -= pe;
+            }
+            if (d.abs() - 0.5 * pe).abs() <= RESOLUTION {
+                d = if forward { 0.5 * pe } else { -0.5 * pe };
+            }
+            prev + d
+        }
+        _ => value,
+    };
     let mut out: Vec<Point2> = Vec::with_capacity(points.len());
     for &p in points {
         let q = match out.last() {
-            Some(&prev) => nearest_copy(p, prev, period),
+            Some(&prev) => {
+                let forward_u = !vr.is_bounded() || prev.y <= mid_v;
+                let forward_v = !ur.is_bounded() || prev.x <= mid_u;
+                Point2::new(
+                    place(p.x, prev.x, period.0, forward_u),
+                    place(p.y, prev.y, period.1, forward_v),
+                )
+            }
             None => p,
         };
         out.push(q);
