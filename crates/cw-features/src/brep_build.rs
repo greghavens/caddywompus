@@ -7,8 +7,8 @@
 //! tolerance are merged. [`BodyBuilder::finish`] runs the structural checks
 //! of `cw-topology` on the result.
 
-use cw_geom::{Arc3D, Circle3D, Curve3D, Line3D, Surface};
-use cw_math::eval::CurveEvaluator;
+use cw_geom::{Arc3D, Curve3D, Line3D, Surface};
+
 use cw_math::{Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LumpId, ShellId, Topology, VertexId, validity};
 
@@ -63,11 +63,6 @@ impl BodyBuilder {
         self.vertices.clear();
     }
 
-    /// The position of a built vertex.
-    pub(crate) fn point(&self, v: VertexId) -> Option<Point3> {
-        self.topo.vertex(v).map(|x| x.point)
-    }
-
     /// An edge along `curve` from `a` to `b` (the curve runs from `a` to
     /// `b`; a closed curve uses one vertex at both ends).
     pub(crate) fn edge(
@@ -100,19 +95,6 @@ impl BodyBuilder {
         let curve = arc_curve(center, axis, a, b)?;
         let (va, vb) = (self.vertex(a), self.vertex(b));
         self.edge(curve, va, vb)
-    }
-
-    /// A full circle edge about `center` and `axis`; returns the edge and
-    /// its start point.
-    pub(crate) fn circle(
-        &mut self,
-        center: Point3,
-        axis: Vector3,
-        radius: f64,
-    ) -> Result<(EdgeId, Point3), FeatureError> {
-        let (curve, start) = circle_curve(center, axis, radius)?;
-        let v = self.vertex(start);
-        Ok((self.edge(curve, v, v)?, start))
     }
 
     /// A full circle edge through `start` about `center` and `axis`.
@@ -278,31 +260,6 @@ pub(crate) fn arc_curve_full(
         .map_err(|_| failed("a built circle edge failed"))
 }
 
-/// A full circle about `center` and `axis` with its start point.
-pub(crate) fn circle_curve(
-    center: Point3,
-    axis: Vector3,
-    radius: f64,
-) -> Result<(Curve3D, Point3), FeatureError> {
-    let circle = Circle3D::create_by_center(center, axis, radius)
-        .map_err(|_| failed("a built circle edge failed"))?;
-    let curve = Curve3D::Circle(circle);
-    let range = curve.parameter_range();
-    let start = curve
-        .point_at(range.start)
-        .map_err(|_| failed("a built circle does not evaluate"))?;
-    Ok((curve, start))
-}
-
-/// The start and end points of a curve.
-pub(crate) fn curve_ends(curve: &Curve3D) -> Option<(Point3, Point3)> {
-    let range = curve.parameter_range();
-    Some((
-        curve.point_at(range.start).ok()?,
-        curve.point_at(range.end).ok()?,
-    ))
-}
-
 /// Rotates `p` about the line through `origin` along unit `axis` by `angle`
 /// (right-handed).
 pub(crate) fn rotate_about(p: Point3, origin: Point3, axis: Vector3, angle: f64) -> Point3 {
@@ -316,14 +273,28 @@ pub(crate) fn rotate_about(p: Point3, origin: Point3, axis: Vector3, angle: f64)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_math::eval::CurveEvaluator;
+
+    /// The start and end points of a curve.
+    pub(crate) fn curve_ends(curve: &Curve3D) -> Option<(Point3, Point3)> {
+        let range = curve.parameter_range();
+        Some((
+            curve.point_at(range.start).ok()?,
+            curve.point_at(range.end).ok()?,
+        ))
+    }
     use cw_geom::{Cylinder, Plane};
 
     #[test]
     fn a_closed_cylinder_builds_from_two_circles() {
         let mut b = BodyBuilder::new().unwrap();
         let z = Vector3::new(0.0, 0.0, 1.0);
-        let (bottom, _) = b.circle(Point3::new(0.0, 0.0, 0.0), z, 1.0).unwrap();
-        let (top, _) = b.circle(Point3::new(0.0, 0.0, 2.0), z, 1.0).unwrap();
+        let bottom = b
+            .circle_through(Point3::new(0.0, 0.0, 0.0), z, Point3::new(1.0, 0.0, 0.0))
+            .unwrap();
+        let top = b
+            .circle_through(Point3::new(0.0, 0.0, 2.0), z, Point3::new(1.0, 0.0, 2.0))
+            .unwrap();
         let shell = b.shell(true, false).unwrap();
         let cyl = Cylinder::create(Point3::new(0.0, 0.0, 0.0), z, 1.0).unwrap();
         b.face(
