@@ -1,39 +1,30 @@
-//! `requests`: the undoable graph edit requests of `VolFieldGraph*Request` and the
-//! per-graph request log (section 10.4).
+//! `requests`: the undoable graph edit requests and the per-graph request log.
 //!
-//! The original runs every mutating graph operation through a document request — the
-//! undoable `VolFieldGraphAddNodeRequest`, `…DeleteNodeRequest` and
-//! `…ConnectRequest` classes. This crate models that flow
-//! locally: each mutator of [`crate::graph::Graph`] runs the API-layer checks, appends the
-//! request to the log and executes its own re-checks inside the request body.
+//! Every mutating graph operation is an undoable edit. Each mutator of
+//! [`crate::graph::Graph`] runs its argument checks, appends the request to the log and
+//! applies the edit.
 //! The log is the local model of the request stack: it records what ran, in order, and is
 //! the surface a real undo/redo implementation would replay. The request *logic* itself is
 //! the same code the mutators run — there is no separate document store.
 
-/// One undoable graph edit request (`VolFieldGraph*Request`).
+/// One undoable graph edit request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GraphRequest {
-    /// `VolFieldGraphAddNodeRequest`: add a node of the given type under the given name.
-    /// The request re-checks the duplicate name and the unknown type before creating the
-    /// node.
+    /// Add a node of the given type under the given name.
     AddNode {
         /// The node name.
         name: String,
         /// The registry node type.
         node_type: String,
     },
-    /// `VolFieldGraphDeleteNodeRequest`: delete the node with the given id and all of its
-    /// connections. The request re-checks that the node exists and is not a built-in
-    /// output node.
+    /// Delete the node with the given id and all of its connections (never a built-in
+    /// output node).
     DeleteNode {
         /// The node's stable id.
         node: crate::graph::NodeId,
     },
-    /// `VolFieldGraphConnectRequest`: connect two pins; the connection replacement puts
-    /// the new connector in place of the input pin's existing one (the request
-    /// sequence recorded in the registry). The request runs the AVK `add_connector` checks (section 10.6); if
-    /// AVK refuses the new connector the request fails and the removed connector comes
-    /// back (the rollback recorded in the registry).
+    /// Connect two pins: the new connector replaces the input pin's existing one; if the new
+    /// connector is refused, the earlier connector stays.
     Connect {
         /// The source (output) pin.
         source: crate::graph::PinRef,
@@ -44,7 +35,7 @@ pub enum GraphRequest {
 
 /// The per-graph request log: the graph edit requests that ran on the graph, in order.
 ///
-/// Local model of the timeline's request stack — the surface a real undo/redo would replay.
+/// The crate's model of the undo stack — the surface a real undo/redo would replay.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RequestLog {
     entries: Vec<GraphRequest>,
