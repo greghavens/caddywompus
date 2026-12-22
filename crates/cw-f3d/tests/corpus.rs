@@ -652,15 +652,12 @@ fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     if pixels.len() != size as usize * size as usize * 4 {
         return Err(format!("{} x {size} pixel count", size));
     }
-    // The encoder reproduces the image data 2707 stores from the pixels: the same row filters
-    // (smallest sum of absolute signed bytes, ties to the earlier filter) and compression.
-    // Older builds encoded their previews differently, so only the 2707 layout is compared.
-    if with_pair {
-        let ours = encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())?;
-        let ours = Png::parse(&ours).map_err(|e| e.to_string())?;
-        if ours.image_data() != parsed.image_data() {
-            return Err("re-encoded image data differs".into());
-        }
+    // The encoder reproduces the whole preview file 2707 stores from the pixels: the same
+    // chunks, row filters (smallest sum of absolute signed bytes, ties to the earlier filter),
+    // compression and IDAT split. Older builds encoded their previews differently, so only the
+    // 2707 layout is compared.
+    if with_pair && encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())? != png {
+        return Err("preview re-encoded from its pixels differs".into());
     }
     Ok(())
 }
