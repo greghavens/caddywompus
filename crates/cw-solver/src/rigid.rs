@@ -1,17 +1,31 @@
 //! The DOF-carrying body of the constraint system and its state.
 
-/// Degrees-of-freedom mode of a body.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DofMode {
-    /// All freedoms available (default).
-    Full,
-    /// Rotation freedom removed.
-    NoRotation,
-    /// Translation freedom removed.
-    NoTranslation,
-    /// Both removed (fully fixed).
-    Fixed,
+/// The DOF mode of a body: a bitmask, `0` by default. Setting it replaces the previous
+/// value (nothing accumulates). The bits steer how the solver treats the body when it
+/// decides which bodies are already determined; they never remove a solve variable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DofMode(pub u32);
+
+impl DofMode {
+    /// No bits set (the default).
+    pub const NONE: Self = Self(0);
+    /// The body takes no part in pairwise placement and never counts as determined.
+    pub const NOT_PAIR_PLACED: Self = Self(1);
+    /// The body counts as determined only when it is fixed.
+    pub const DETERMINED_ONLY_WHEN_FIXED: Self = Self(2);
+    /// The body counts as determined as soon as its translation is fixed.
+    pub const DETERMINED_WHEN_TRANSLATION_FIXED: Self = Self(4);
+
+    /// Whether every bit of `other` is set.
+    #[must_use]
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
 }
+
+/// The move preference that asks the solver to keep a body where it is (unless the body
+/// is already fixed). Every other value, `0` included, is the default behaviour.
+pub const KEEP_STILL: i32 = 1;
 
 /// The state triple of a rigid body: `dof` total, `rotation_dof` rotational, `translation_dof`
 /// translational, plus the fixed flags (`translation_fixed`, `rotation_fixed`, `fixed`) and the
@@ -56,29 +70,20 @@ impl BodyDof {
         }
     }
 
-    /// Recompute the triple from a DOF mode.
+    /// State of a free 2D body whose rotation is locked: 2 translational DOF.
     #[must_use]
-    pub fn for_mode(mode: DofMode) -> Self {
-        match mode {
-            DofMode::Full => Self::free2d(),
-            DofMode::NoRotation => Self {
-                dof: 2,
-                rotation_dof: 0,
-                ..Self::free2d()
-            },
-            DofMode::NoTranslation => Self {
-                dof: 1,
-                translation_dof: 0,
-                ..Self::free2d()
-            },
-            DofMode::Fixed => Self::grounded(),
+    pub fn rotation_locked() -> Self {
+        Self {
+            dof: 2,
+            rotation_dof: 0,
+            rotation_fixed: true,
+            ..Self::free2d()
         }
     }
 }
 
 /// A rigid body in the system: a position (x, y) and an angle, plus the constraint-system
-/// bookkeeping. 2D bodies only in this crate; the 3D creators are registered
-/// UNCERTAIN U-CRT-1 until the assembly layer needs them.
+/// bookkeeping. 2D bodies only in this crate.
 #[derive(Clone, Debug)]
 pub struct RigidBody {
     pub id: usize,
@@ -90,7 +95,10 @@ pub struct RigidBody {
     pub grounded: bool,
     pub fully_constrained: bool,
     pub dof_mode: DofMode,
-    /// Solve preference and solve order id values (preference enum UNCERTAIN, U-SOL-3).
+    /// The absolute rotation lock set by [`Self::lock_rotation`]; it is never cleared.
+    pub rotation_locked: bool,
+    /// Move preference: [`KEEP_STILL`] asks the solver not to move the body; every other
+    /// value is the default.
     pub move_preference: i32,
     pub solve_rank: i32,
     /// The body is driven from outside and not moved by the solver.
@@ -100,6 +108,9 @@ pub struct RigidBody {
     /// The pose remembered by [`Self::save_pose`], restored by
     /// [`Self::restore_saved_pose`] and dropped by [`Self::forget_saved_pose`].
     cached: Option<(f64, f64, f64)>,
+    /// The DOF mode remembered by [`Self::save_pose`], put back by
+    /// [`Self::restore_saved_dof`].
+    cached_dof: Option<DofMode>,
     /// Dependency ids (first and second).
     pub dependency_a: Option<usize>,
     pub dependency_b: Option<usize>,
@@ -116,12 +127,14 @@ impl RigidBody {
             angle,
             grounded: false,
             fully_constrained: false,
-            dof_mode: DofMode::Full,
+            dof_mode: DofMode::NONE,
+            rotation_locked: false,
             move_preference: 0,
             solve_rank: 0,
             externally_driven: false,
             scalable: false,
             cached: None,
+            cached_dof: None,
             dependency_a: None,
             dependency_b: None,
         }
@@ -137,37 +150,36 @@ impl RigidBody {
         self.fully_constrained = value;
     }
 
-    /// Sets the DOF mode.
+    /// Sets the DOF mode, replacing the previous value.
     pub fn set_dof_mode(&mut self, mode: DofMode) {
         self.dof_mode = mode;
     }
 
-    /// Removes the rotation freedom. Removing it when the translation freedom
-    /// is already removed fixes the body completely (the removals accumulate; the exact
-    /// DOF-mode encoding is UNCERTAIN U-SOL-3). Removals never give DOF back: a body that
-    /// is already `Fixed` stays `Fixed`.
+    /// Removes the rotation freedom absolutely (no reference body): the body keeps its
+    /// angle in every solve. The lock is a flag that nothing clears. Removing the
+    /// rotation relative to another body, and removing the translation, are system
+    /// operations ([`ConstraintSystem::lock_rotation`](crate::system::ConstraintSystem::lock_rotation),
+    /// [`ConstraintSystem::lock_translation`](crate::system::ConstraintSystem::lock_translation)).
     pub fn lock_rotation(&mut self) {
-        self.set_dof_mode(match self.dof_mode {
-            DofMode::NoTranslation | DofMode::Fixed => DofMode::Fixed,
-            _ => DofMode::NoRotation,
-        });
+        self.rotation_locked = true;
     }
 
-    /// Removes the translation freedom (accumulates like `lock_rotation`).
-    pub fn lock_translation(&mut self) {
-        self.set_dof_mode(match self.dof_mode {
-            DofMode::NoRotation | DofMode::Fixed => DofMode::Fixed,
-            _ => DofMode::NoTranslation,
-        });
-    }
-
-    pub fn unlock_all(&mut self) {
-        self.set_dof_mode(DofMode::Full);
-    }
-
-    /// Remembers the current pose.
+    /// Remembers the current body state: the pose and the DOF mode.
     pub fn save_pose(&mut self) {
         self.cached = Some((self.x, self.y, self.angle));
+        self.cached_dof = Some(self.dof_mode);
+    }
+
+    /// Puts back the DOF mode remembered by [`Self::save_pose`]. False when nothing was
+    /// remembered. The rotation lock flag and the lock constraints stay as they are.
+    pub fn restore_saved_dof(&mut self) -> bool {
+        match self.cached_dof {
+            Some(mode) => {
+                self.dof_mode = mode;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The pose remembered by [`Self::save_pose`], if any. The quick-solve arming compares
@@ -190,9 +202,17 @@ impl RigidBody {
         }
     }
 
-    /// Drops the cache.
+    /// Drops the remembered body state.
     pub fn forget_saved_pose(&mut self) {
         self.cached = None;
+        self.cached_dof = None;
+    }
+
+    /// Whether the move preference asks the solver to keep this body where it is. A body
+    /// that is already fixed (grounded or without DOF) is exempt.
+    #[must_use]
+    pub fn keeps_still(&self) -> bool {
+        self.move_preference == KEEP_STILL && self.state().dof > 0
     }
 
     /// Direct pose assignment (the solver does not undo it).
@@ -205,15 +225,17 @@ impl RigidBody {
     /// The DOF count the solver sees for this body.
     #[must_use]
     pub fn state(&self) -> BodyDof {
-        if self.grounded || self.dof_mode == DofMode::Fixed || self.externally_driven {
+        if self.grounded || self.externally_driven {
             BodyDof::grounded()
+        } else if self.rotation_locked {
+            BodyDof::rotation_locked()
         } else {
-            BodyDof::for_mode(self.dof_mode)
+            BodyDof::free2d()
         }
     }
 
     /// Which of the body's DOF variables participate in the solve, in order:
-    /// (tx, ty, rot) filtered by the mode. Grounded/external bodies contribute none.
+    /// (tx, ty, rot) filtered by the rotation lock. Grounded/external bodies contribute none.
     #[must_use]
     pub fn dof_vars(&self) -> Vec<DofVar> {
         let s = self.state();
@@ -269,29 +291,53 @@ mod tests {
     }
 
     #[test]
-    fn dof_mode_restricts_vars() {
+    fn rotation_lock_restricts_vars_and_is_never_cleared() {
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
+        b.save_pose();
         b.lock_rotation();
         assert_eq!(b.dof_vars().len(), 2);
-        b.lock_translation();
-        assert_eq!(b.dof_vars().len(), 0);
-        b.unlock_all();
+        assert!(b.state().rotation_fixed);
+        // Restoring the saved DOF state does not clear the rotation lock.
+        assert!(b.restore_saved_dof());
+        assert_eq!(b.dof_vars().len(), 2);
+    }
+
+    #[test]
+    fn dof_mode_is_a_bitmask_that_set_replaces() {
+        let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
+        assert_eq!(b.dof_mode, DofMode::NONE);
+        b.set_dof_mode(DofMode::NOT_PAIR_PLACED);
+        b.set_dof_mode(DofMode::DETERMINED_WHEN_TRANSLATION_FIXED);
+        assert_eq!(b.dof_mode, DofMode(4));
+        assert!(!b.dof_mode.contains(DofMode::NOT_PAIR_PLACED));
+        // The mode never removes a solve variable.
         assert_eq!(b.dof_vars().len(), 3);
     }
 
     #[test]
-    fn removals_on_a_fixed_body_stay_fixed() {
-        // Removals accumulate but never give DOF back — once Fixed, stays Fixed.
+    fn restore_saved_dof_puts_the_saved_mode_back() {
         let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
-        b.lock_rotation();
-        b.lock_translation();
-        assert_eq!(b.dof_mode, DofMode::Fixed);
-        b.lock_rotation();
-        assert_eq!(b.dof_mode, DofMode::Fixed);
-        b.lock_translation();
-        assert_eq!(b.dof_mode, DofMode::Fixed);
-        assert_eq!(b.state().dof, 0);
-        assert!(b.dof_vars().is_empty());
+        assert!(!b.restore_saved_dof());
+        b.set_dof_mode(DofMode::DETERMINED_ONLY_WHEN_FIXED);
+        b.save_pose();
+        b.set_dof_mode(DofMode(DofMode::NOT_PAIR_PLACED.0 | 4));
+        assert!(b.restore_saved_dof());
+        assert_eq!(b.dof_mode, DofMode::DETERMINED_ONLY_WHEN_FIXED);
+        b.forget_saved_pose();
+        assert!(!b.restore_saved_dof());
+    }
+
+    #[test]
+    fn keep_still_preference_spares_fixed_bodies() {
+        let mut b = RigidBody::new(0, 0.0, 0.0, 0.0);
+        assert!(!b.keeps_still());
+        b.move_preference = KEEP_STILL;
+        assert!(b.keeps_still());
+        b.move_preference = 2;
+        assert!(!b.keeps_still());
+        b.move_preference = KEEP_STILL;
+        b.set_grounded(true);
+        assert!(!b.keeps_still());
     }
 
     #[test]
