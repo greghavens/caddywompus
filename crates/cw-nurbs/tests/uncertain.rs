@@ -341,8 +341,8 @@ fn conic_conversion_layout() {
     // Confirmed: Fusion's asNurbsCurve builds a degree-2 rational quadratic with one segment
     // per started quarter turn, interior knots of multiplicity 2, end weights 1 and middle
     // weights cos(Δθ/2); a full circle (0..2π) has 9 points. Fusion's knots lie over the
-    // arc's raw angular range [start_angle, end_angle] (setToUnitArc writes the angle range;
-    // the API copies knotAt verbatim — no normalisation). This crate normalises the knots to
+    // arc's raw angular range [start_angle, end_angle] (the API's `knots` reports that angle
+    // range as built — no normalisation). This crate normalises the knots to
     // [0, 1] (CONIC_KNOTS_NORMALISED), a documented representation choice; the asserted knots
     // [0,0,0,0.5,0.5,1,1,1] are this crate's layout (Fusion: [0,0,0,π/2,π/2,π,π,π] for 0..π).
     const { assert!(policy::CONIC_KNOTS_NORMALISED) };
