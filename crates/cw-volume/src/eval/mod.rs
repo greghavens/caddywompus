@@ -1,6 +1,6 @@
-//! The avksdk node library evaluated: every node whose evaluation needs only the
+//! The node library evaluated: every node whose evaluation needs only the
 //! evaluator state, with the five SDF primitives exact and every other node's maths a
-//! documented **reference** (UNCERTAIN register item 5, pinned by `uncertain_node_maths`).
+//! documented **reference** of the crate's own (`UNCERTAIN.md` item 5, pinned by `uncertain_node_maths`).
 //!
 //! The sign convention for SDF outputs is negative inside, positive outside. The
 //! referenced-geometry nodes (`ReferencedGeometrySDF` and friends) need the geometry
@@ -618,7 +618,7 @@ pub fn multiply_scalar(a: f64, b: f64) -> f64 {
 }
 
 /// `MultiplyVector`: the component-wise product of the two vectors (item 5 reference
-/// maths; the registry gives the node no formula of its own).
+/// maths).
 #[must_use]
 pub fn multiply_vector(a: Vector3D, b: Vector3D) -> Vector3D {
     Vector3D::new(a.x * b.x, a.y * b.y, a.z * b.z)
@@ -1041,36 +1041,16 @@ mod tests {
         assert!(dist.is_nan());
     }
 
-    /// UNCERTAIN register item 5: the noise, falloff, sine-wave, coordinate-mapper,
-    /// smooth-minimum, function, operator and referenced-geometry nodes. Settled
-    /// (2026-12-21) for four families, all diverging from the crate's
-    /// reference maths: Perlin is gradient noise (normalised sin-hash gradients,
-    /// cubic fade 3t^2-2t^3, the cell and corner construction recorded in the registry, octave
-    /// weight (2·persistence)^i; defaults stride 0.5,
-    /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
-    /// persistence^d and defaults stride 1, persistence 0.5; Voronoi gathers jittered
-    /// feature points from the cell neighbourhood and returns raw n-th-closest distances
-    /// (FNumber = selection index over the cell neighbourhood; Manhattan = L1 without
-    /// sqrt, weight (2p)^i; persistence default 0.35) where the crate maps distances onto
-    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum's smoothing kind
-    /// follows the `type` property (six kinds; a non-matching string falls back to the
-    /// first kind) and implements `maximum` as a
-    /// sign flip (sign·f(sign·a, sign·b, tol); tolerance
-    /// default 0.05) where the crate ignores the kind and
-    /// clamps at `maximum`; SineWave is amplitude·sin(2π·(dot(direction, p) −
-    /// shift)/wavelength) with the direction used raw and `cosine` never consumed on
-    /// the evaluate path (a zero wavelength or zero-length direction
-    /// evaluates to nothing — the validity gate recorded in the registry) where the crate normalises, applies
-    /// +shift and switches to cos — the pin's values use unit directions and shift 0,
-    /// so they hold under both conventions. Open: the six smooth-min kinds' maths,
-    /// SphereUVW, TransformCoords, FalloffMapping and BinaryOperatorScalar (maths not
-    /// determined), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
-    /// implements the reference maths pinned by the tests above; compare each value
-    /// below against Fusion for the same inputs and properties.
+    /// `UNCERTAIN.md` item 5: the noise, falloff, sine-wave, coordinate-mapper, smooth-minimum,
+    /// function, operator and referenced-geometry nodes run the crate's own maths. The known
+    /// differences from Fusion for Perlin, Voronoi, SmoothMinimum and SineWave are listed in
+    /// `UNCERTAIN.md`; the pin's SineWave values use a unit direction and shift 0, so they hold
+    /// under both conventions. Compare each value below against Fusion for the same inputs
+    /// and properties.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_node_maths() {
-        // UNCERTAIN register item 5: the noise, falloff, sine-wave, coordinate-mapper,
+        // `UNCERTAIN.md` item 5: the noise, falloff, sine-wave, coordinate-mapper,
         // smooth-minimum, function, operator and referenced-geometry nodes have no
         // settled defaults or formulas. The crate implements the reference maths pinned
         // by the tests above; compare each value below against Fusion for the same
