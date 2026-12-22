@@ -59,6 +59,9 @@ pub enum SketchError {
     /// [`SketchErrorCode::BadApiCallError`]. The payload is the parameter's API name, or empty
     /// where the failure is not specific to one argument.
     InvalidArgument(&'static str),
+    /// A text input or text input setter rejected a value, code
+    /// [`SketchErrorCode::BadApiCallError`]. The payload is the rejected member's name.
+    InvalidInput(&'static str),
     /// A geometry precondition failed (non-perpendicular vectors, zero length, …), code
     /// [`SketchErrorCode::BadApiCallError`].
     InvalidGeometry(&'static str),
@@ -107,6 +110,7 @@ impl SketchError {
             | Self::InvalidName
             | Self::BadIndex
             | Self::InvalidArgument(_)
+            | Self::InvalidInput(_)
             | Self::InvalidGeometry(_)
             | Self::MirrorInput(_)
             | Self::EditInput(_)
@@ -251,9 +255,6 @@ impl SketchError {
                 "entities" => "entities has an unacceptable value",
                 "axis" => "axis has an unacceptable value",
                 "tolerance" => "tolerance must be at least 1e-6 cm",
-                // The §9.2 text input's height rejection (createInput/createInput2:
-                // height ≤ 0 fails code 3 — UNCERTAIN item 51).
-                "height" => "height has an unacceptable value",
                 // The §10.1 value setter's driven-dimension rejection (a driven dimension is
                 // read-only — UNCERTAIN item 62).
                 "dimensionValue" => "dimensionValue has an unacceptable value",
@@ -261,6 +262,17 @@ impl SketchError {
                 // center/start/sweep arc creator's null arguments, every failure arm of the
                 // ellipse creator).
                 _ => "an argument has an unacceptable value",
+            },
+            Self::InvalidInput(name) => match *name {
+                "formattedText" => "the text input's formattedText is not valid",
+                "height" => "the text input's height is not valid",
+                "position" => "the text input's position is not valid",
+                "expression" => "the text input's expression is not valid",
+                "angle" => "the text input's angle is not valid",
+                "text" => "the text input's text is not valid",
+                "fontName" => "the text input's font name is not valid",
+                "textStyle" => "the text input's text style is not valid",
+                _ => "a text input value is not valid",
             },
             Self::InvalidGeometry(ctx) => match *ctx {
                 "not_perpendicular" => "the vectors are not perpendicular",
@@ -307,10 +319,10 @@ impl SketchError {
                 "offset_direction_undefined" => "the offset side cannot be determined",
                 // The retired GeometricConstraints.addOffset's basePoint check.
                 "base_point_not_on_curve" => "basePoint does not lie on any of the curves",
-                // The §9.2 setAsMultiLine point rejections (null/invalid corner or
-                // diagonal, off the X-Y plane, or axis-aligned with the other point:
-                // code 3 — UNCERTAIN item 52).
-                "invalid_text_box_point" => "the text box corner or diagonal point is not usable",
+                // The setAsMultiLine point rejections, checked in this order.
+                "text_corner_position" => "the text box corner point is not usable",
+                "text_diagonal_position" => "the text box diagonal point is not usable",
+                "text_point_off_plane" => "a text box point must lie on the sketch plane",
                 "text_path_not_in_sketch" => "the text path is not a curve of this sketch",
                 // The §6.3–6.4 helper failures.
                 "project_unsupported_entity" => "this entity kind cannot be projected",
@@ -479,12 +491,9 @@ impl SketchError {
                 }
                 // The retired Sketch.offset's empty-chain check.
                 "empty_curve_chain" => "internal check failed: the ordered curve chain is empty",
-                // The §9.1 add's missing-definition check: a createInput2/createInput3 input
-                // without a setAs* definition fails code 2 (§22.2 checked this for
-                // createInput3 — UNCERTAIN item 54).
-                "missing_text_definition" => {
-                    "internal check failed: the text input has no definition"
-                }
+                // SketchTexts.add produced no text: an input from createInput2/createInput3
+                // without a setAs* definition, or a multi-line box of zero width or height.
+                "text_not_created" => "internal check failed: no text was created",
                 // The §10.2 dimension creators' argument conversions (code 2).
                 "pointOne" => {
                     "internal check failed: pointOne is not a sketch point of this sketch"
