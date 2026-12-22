@@ -247,6 +247,12 @@ impl ParamStore {
         self.table.modify(&batch)
     }
 
+    /// Re-evaluates every parameter in evaluation order (the parameter step of a
+    /// recompute). Returns the number of parameters that failed to evaluate.
+    pub fn recompute_all(&mut self) -> usize {
+        self.table.recompute_all()
+    }
+
     /// Renames a parameter; references follow.
     pub fn rename(&mut self, index: u64, name: &str) -> Result<(), ParameterError> {
         let r = self.records.get(&index).ok_or(ParameterError::NotFound)?;
