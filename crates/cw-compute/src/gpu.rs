@@ -5,7 +5,7 @@
 //! upload slices with `create_from_slice`, launch with `launch_unchecked`, read the result back
 //! with `read_one` and copy it into the caller's `dst`.
 //!
-//! Expression order inside each kernel mirrors [`crate::cpu`] (and therefore `cw-math`), so
+//! Expression order inside each kernel mirrors [`crate::cpu`], so
 //! element-wise results agree bit-for-bit with the CPU reference wherever the backend does not
 //! contract or reorder floating-point operations. Reductions (`min_distance`) break ties by
 //! smallest index on both backends.
@@ -56,15 +56,10 @@ fn k_transform_points(m: &[f64], p: &[f64], out: &mut [f64], n: usize) {
         let py = m[4] * x + m[5] * y + m[6] * z + m[7];
         let pz = m[8] * x + m[9] * y + m[10] * z + m[11];
         let w = m[12] * x + m[13] * y + m[14] * z + m[15];
-        if w == 1.0 {
-            out[3 * i] = px;
-            out[3 * i + 1] = py;
-            out[3 * i + 2] = pz;
-        } else {
-            out[3 * i] = px / w;
-            out[3 * i + 1] = py / w;
-            out[3 * i + 2] = pz / w;
-        }
+        let r = 1.0 / w;
+        out[3 * i] = px * r;
+        out[3 * i + 1] = py * r;
+        out[3 * i + 2] = pz * r;
     }
 }
 
@@ -80,15 +75,10 @@ fn k_transform_points_multi(m: &[f64], p: &[f64], out: &mut [f64], n: usize) {
         let py = m[o + 4] * x + m[o + 5] * y + m[o + 6] * z + m[o + 7];
         let pz = m[o + 8] * x + m[o + 9] * y + m[o + 10] * z + m[o + 11];
         let w = m[o + 12] * x + m[o + 13] * y + m[o + 14] * z + m[o + 15];
-        if w == 1.0 {
-            out[3 * i] = px;
-            out[3 * i + 1] = py;
-            out[3 * i + 2] = pz;
-        } else {
-            out[3 * i] = px / w;
-            out[3 * i + 1] = py / w;
-            out[3 * i + 2] = pz / w;
-        }
+        let r = 1.0 / w;
+        out[3 * i] = px * r;
+        out[3 * i + 1] = py * r;
+        out[3 * i + 2] = pz * r;
     }
 }
 
@@ -268,7 +258,7 @@ fn k_inverse3(m: &[f64], out: &mut [f64], flags: &mut [f64], n: usize) {
         let c02 = m[o + 3] * m[o + 7] - m[o + 4] * m[o + 6];
         let det = m[o] * c00 + m[o + 1] * c01 + m[o + 2] * c02;
         // Singular: |det| <= 1e-12 or non-finite. `det - det != 0` catches NaN and ±inf with
-        // plain arithmetic, matching `cw-math`'s `is_singular_determinant`.
+        // plain arithmetic, matching the CPU reference.
         let bad = (det - det) != 0.0;
         let ad = if det < 0.0 { -det } else { det };
         if bad || ad <= 1e-12 {
