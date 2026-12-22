@@ -7,12 +7,12 @@
 //!
 //! - §3.1 `MergeFacesFeatures` is a collection with no feature object:
 //!   `createInput(inputFaces, isChainSelection = false)` and
-//!   `add(input) -> bool`. The creation helper `180473550` runs the base
-//!   feature check (§1.4) and then the direct-modeling-environment probe
-//!   (`DesignUtils::isInDirectModelingEnvironment`): outside that environment
-//!   the helper does nothing and `add` (`180474bc0`) returns false with code
-//!   2 and a generic internal-validation description; inside it, an
-//!   `Na::SurfaceMergeRequest` is built and executed. The environment probe
+//!   `add(input) -> bool`. The creation helper runs the base
+//!   feature check (§1.4) and then the direct-modeling-environment probe:
+//!   outside that environment
+//!   the helper does nothing and `add` returns false with code
+//!   2 and a generic internal-validation description; inside it, a
+//!   face-merge request is built and executed. The environment probe
 //!   is modelled as "a direct design, or a base feature being edited" (the
 //!   base-feature-edit eligibility is confirmed, §22.1 line 2026; the
 //!   body-ownership probe behind it is not modelled, CF-211). Nothing is
@@ -21,7 +21,7 @@
 //! - §3.2 `OffsetFacesFeatures` has the full collection shape and an input
 //!   object (`faces`, `distance` ValueInput, `targetBaseFeature`). The
 //!   feature carries one parameter role: `rParamDistance` (§21.2
-//!   `DcOffsetFacesFeature` row — code-confirmed, not provisional), and
+//!   offset-faces row — confirmed, not provisional), and
 //!   `add` returns the feature. In a direct design the API returns null even
 //!   when the offset succeeds (§1.2 line 101); the model returns the feature
 //!   view (CF-210).
@@ -32,23 +32,23 @@
 //!   `targetFaces` (both roll-back gated, §21.1d) and a read-only
 //!   `isTangentChain`; it has **no** source-faces getter (§3.3). No parameter
 //!   roles (§21.2: the persisted fields are data references and the
-//!   `m_bTangentPropagation` flag).
+//!   tangent-propagation flag).
 //! - §3.4 `ReverseNormalFeatures.add(surfaces)` takes no input object. A null
 //!   collection fails with code 3, and any item that is not a BRepBody or is
 //!   a solid body fails `add` with code 3 ("only surface bodies are allowed")
-//!   before anything is created (§3.4 RESOLVED, `1804f3c90`). The solid-body
+//!   before anything is created (§3.4 RESOLVED). The solid-body
 //!   rejection is not modelled at this layer — bodies carry no geometry here
-//!   (CF-212). No parameter roles (§21.2 `DcFlipNormalFeature`: none of its
-//!   own).
+//!   (CF-212). No parameter roles (§21.2: the persisted reverse-normal feature has none
+//!   of its own).
 //! - §3.5 `RemoveFeatures.add(itemToRemove)` takes no input object: exactly
 //!   one solid or surface body or one component occurrence. A null item fails
 //!   with code 3, and in a direct-modeling design `add` **always** fails with
-//!   code 3 (Remove is not supported there) (§3.5 RESOLVED, `1804e8c90`).
+//!   code 3 (Remove is not supported there) (§3.5 RESOLVED).
 //!   The type filter for non-body, non-occurrence items runs below the API
-//!   layer (helper `FUN_1804e9060` — oracle test, CF-213). The feature's
+//!   layer (oracle test, CF-213). The feature's
 //!   `itemToRemove` is read-only and runs no API-layer roll-back check
 //!   (§21.1d lists no member of this class, whatever §3.5's header says).
-//!   No parameter roles (§21.2: the persisted `DcDeleteBody`/`DcDeleteInstance`
+//!   No parameter roles (§21.2: the persisted delete-body and delete-instance
 //!   fields are data references and deletion records).
 //! - §6.3 state pattern: the state readbacks return null for a direct feature;
 //!   the OffsetFaces distance role parameter resolves on both design kinds
@@ -225,7 +225,7 @@ fn in_direct_edit_environment(comp: &Component) -> bool {
 /// # Errors
 /// Code 3 for a null input (§3.1 RESOLVED); code 2 (generic
 /// internal-validation description) when the design is outside the
-/// direct-modeling environment (§3.1 `180474bc0`).
+/// direct-modeling environment (§3.1).
 pub fn add_merge_faces(
     comp: &mut Component,
     input: Option<&MergeFacesFeatureInput>,
@@ -239,13 +239,13 @@ pub fn add_merge_faces(
     }
 }
 
-/// The merge creation (§3.1): the creation helper `180473550` runs the base
+/// The merge creation (§3.1): the creation helper runs the base
 /// feature check (§1.4 — the input carries no `targetBaseFeature` property,
 /// §25, so the check is trivially satisfied and, per the CF-20 precedent, is
 /// not modelled at add) and then the environment probe. Outside the
 /// environment the helper does nothing and reports failure: `add` returns
 /// false with code 2 and a generic internal-validation description. Inside it,
-/// an `Na::SurfaceMergeRequest` is built and executed — the geometry change is
+/// a face-merge request is built and executed — the geometry change is
 /// the compute layer's (§3.1: the result exists only as modified B-Rep;
 /// nothing is stored as a parameter).
 fn create_merge_faces(
@@ -272,7 +272,7 @@ fn create_merge_faces(
 // ---------------------------------------------------------------------------
 
 /// The single parameter role of the OffsetFaces family: `rParamDistance`, the
-/// code-confirmed role of the persisted `DcOffsetFacesFeature` (§21.2 row).
+/// confirmed role of the persisted offset-faces feature (§21.2 row).
 /// Unlike the web/volumetric roles this one is settled by the map (no
 /// provisional pin); §24.6 itself has no row for the family.
 const OFFSET_FACES_ROLES: &[&str] = &["rParamDistance"];
@@ -289,7 +289,7 @@ pub struct OffsetFacesFeatureInput {
     /// normal, negative against it (semantics; compute layer).
     distance: Option<ValueInput>,
     /// `targetBaseFeature` (§3.2, §1.4): default null. Plain stored field
-    /// (the CF-20 precedent: the `checkTargetBaseFeature` in-edit check is not
+    /// (the CF-20 precedent: the target-base-feature in-edit check is not
     /// modelled at add).
     target_base_feature: Option<FeatureId>,
 }
@@ -495,7 +495,7 @@ impl<'a> OffsetFacesFeatures<'a> {
 ///
 /// # Errors
 /// The creation error, recorded in the last-error sink. §3.2 documents no
-/// `add` failure at this layer; the §1.4 `checkTargetBaseFeature` step of the
+/// `add` failure at this layer; the §1.4 target-base-feature check of the
 /// creation helper is not modelled at add (the CF-20 precedent).
 pub fn add_offset_faces(
     comp: &mut Component,
@@ -512,7 +512,7 @@ pub fn add_offset_faces(
 
 /// The feature creation (§3.2): no argument checks — the `createInput` path
 /// enforces the explicit arguments, and the input itself carries whatever the
-/// caller set. The feature is created with the code-confirmed `rParamDistance`
+/// caller set. The feature is created with the confirmed `rParamDistance`
 /// role (§21.2), and the state is stored on parametric designs only.
 fn create_offset_faces(
     comp: &mut Component,
@@ -595,7 +595,7 @@ impl<'a> OffsetFacesFeature<'a> {
     }
 
     /// `distance` (§3.2): the feature's distance `ModelParameter` (the
-    /// code-confirmed `rParamDistance` role, §21.2). Read-only (§25 property
+    /// confirmed `rParamDistance` role, §21.2). Read-only (§25 property
     /// table); editing through it needs no roll-back (§24.6). Resolves on
     /// **both design kinds** (the shared add body allocates the role).
     #[must_use]
@@ -612,7 +612,7 @@ impl<'a> OffsetFacesFeature<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // The gated setter (§21.1d): `inputFaces` `180492160`. The argument check
+    // The gated setter (§21.1d): `inputFaces`. The argument check
     // runs before the gate (§1.6 precedent).
     // -----------------------------------------------------------------------
 
@@ -759,14 +759,15 @@ impl Default for ReplaceFaceFeatureInput {
 
 /// The stored ReplaceFace state (§6.3 state pattern): the source faces, the
 /// target and the tangent-chain flag. No parameter roles (§21.2: the persisted
-/// fields are `m_boundFacesDataRefs` and `m_bTangentPropagation`).
+/// fields are the bound-faces data references and the tangent-propagation
+/// flag).
 #[derive(Clone, Debug)]
 pub struct ReplaceFaceState {
     /// The source faces as given (§3.3).
     source_faces: Vec<FaceId>,
     /// The target as given (§3.3).
     target_faces: Option<ReplaceFaceTarget>,
-    /// The persisted `m_bTangentPropagation` (§21.2): the `isTangentChain`
+    /// The persisted tangent-propagation flag (§21.2): the `isTangentChain`
     /// flag.
     is_tangent_chain: bool,
 }
@@ -915,7 +916,7 @@ impl<'a> ReplaceFaceFeatures<'a> {
 ///
 /// # Errors
 /// The creation error, recorded in the last-error sink. §3.3 documents no
-/// `add` failure at this layer; the §1.4 `checkTargetBaseFeature` step of the
+/// `add` failure at this layer; the §1.4 target-base-feature check of the
 /// creation helper is not modelled at add (the CF-20 precedent).
 pub fn add_replace_face(
     comp: &mut Component,
@@ -933,8 +934,8 @@ pub fn add_replace_face(
 /// The feature creation (§3.3): no argument checks — the `createInput` path
 /// enforces the explicit arguments, and the input itself carries whatever the
 /// caller set. The family allocates **no** role parameters (§21.2: the
-/// persisted `DcReplaceFaceFeature` fields are `m_boundFacesDataRefs` and
-/// `m_bTangentPropagation`), and the state is stored on parametric designs
+/// persisted replace-face fields are the bound-faces data references and
+/// the tangent-propagation flag), and the state is stored on parametric designs
 /// only.
 fn create_replace_face(
     comp: &mut Component,
@@ -1008,8 +1009,8 @@ impl<'a> ReplaceFaceFeature<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // The gated setters (§21.1d): `setInputEntities` `1804eb9d0`, `targetFaces`
-    // `1804ebe50`. The argument checks run before the gate (§1.6 precedent).
+    // The gated setters (§21.1d): `setInputEntities`, `targetFaces`.
+    // The argument checks run before the gate (§1.6 precedent).
     // -----------------------------------------------------------------------
 
     /// `setInputEntities(sourceFaces, isTangentChain)` (set [RB], §3.3): a
@@ -1065,7 +1066,8 @@ impl<'a> ReplaceFaceFeature<'a> {
 // ---------------------------------------------------------------------------
 
 /// The stored ReverseNormal state (§6.3 state pattern): the surface bodies.
-/// No parameter roles (§21.2 `DcFlipNormalFeature`: none of its own).
+/// No parameter roles (§21.2: the persisted reverse-normal feature has none of
+/// its own).
 #[derive(Clone, Debug)]
 pub struct ReverseNormalState {
     /// The surface bodies as given (§3.4): every face on each listed surface
@@ -1095,7 +1097,7 @@ impl ReverseNormalState {
 /// sink (§24) before they are returned. There is no input object (§3.4).
 ///
 /// # Errors
-/// Code 3 for a null collection (§3.4 RESOLVED `1804f3c90`). The per-item
+/// Code 3 for a null collection (§3.4 RESOLVED). The per-item
 /// checks — any item that is not a BRepBody or is a solid body fails `add`
 /// with code 3 ("only surface bodies are allowed") before anything is created,
 /// and nothing is silently skipped — run before creation in the original; the
@@ -1126,8 +1128,8 @@ fn create_reverse_normal(
         return Err(FeatureError::NullArgument("surfaces"));
     };
 
-    // The request executes (Ns::ParametricSurfaceReverseNormalRequest /
-    // Ns::SurfaceReverseNormalRequest — compute layer). A direct design gets
+    // The request executes (the parametric or direct reverse-normal
+    // request — compute layer). A direct design gets
     // no timeline node (§3.1). Unlike Move/Scale/OffsetFaces (§1.2 line 101),
     // the collection returns the feature on both design kinds.
     let id = if comp.is_parametric_component() {
@@ -1247,7 +1249,7 @@ impl<'a> ReverseNormalFeature<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // The gated setter (§21.1d): `surfaces` `1804f2810`. The argument check
+    // The gated setter (§21.1d): `surfaces`. The argument check
     // runs before the gate (§1.6 precedent).
     // -----------------------------------------------------------------------
 
@@ -1289,7 +1291,7 @@ pub enum RemoveItem {
 }
 
 /// The stored Remove state (§6.3 state pattern): the removed item. No
-/// parameter roles (§21.2: the persisted `DcDeleteBody`/`DcDeleteInstance`
+/// parameter roles (§21.2: the persisted delete-body and delete-instance
 /// fields are data references and deletion records).
 #[derive(Clone, Debug)]
 pub struct RemoveState {
@@ -1314,10 +1316,10 @@ impl RemoveState {
 /// (§3.5).
 ///
 /// # Errors
-/// Code 3 for a null item (§3.5 RESOLVED `1804e8c90`); code 3 always in a
+/// Code 3 for a null item (§3.5 RESOLVED); code 3 always in a
 /// direct-modeling design (Remove is not supported there, §3.5). The type
-/// filter for non-body, non-occurrence items runs below the API layer (helper
-/// `FUN_1804e9060` — oracle test, CF-213); the item type enforces the two
+/// filter for non-body, non-occurrence items runs below the API layer (oracle
+/// test, CF-213); the item type enforces the two
 /// allowed kinds here.
 pub fn add_remove(
     comp: &mut Component,
@@ -1353,7 +1355,7 @@ fn create_remove(
         ));
     }
 
-    // The request executes (`Na::SoftDeleteRequest` — compute layer). The
+    // The request executes (the soft-delete request — compute layer). The
     // direct branch above is unreachable, so the feature is always parametric.
     // The settled §3.5 timeline effect is modelled on the component: the
     // removed body or occurrence is absent from the end of this node onward
@@ -1582,7 +1584,7 @@ mod tests {
             "FeatureOffsetFaces"
         );
         assert!(FeatureClass::OffsetFaces.is_proxyable());
-        // The code-confirmed role is allocated by the add path, not by
+        // The confirmed role is allocated by the add path, not by
         // `initial_parameter_roles` (§24.6 has no row for the family).
         assert!(
             FeatureClass::OffsetFaces
@@ -1634,7 +1636,7 @@ mod tests {
             OffsetFacesFeatures::create_input(vec![face(1), face(2)], ValueInput::Real(3.0));
         let id = add_offset_faces(&mut comp, &input).unwrap();
 
-        // The feature carries the code-confirmed `rParamDistance` role
+        // The feature carries the confirmed `rParamDistance` role
         // (§21.2) and resolves on the parametric design.
         let view = OffsetFacesFeatures::new(&comp).item(0).unwrap();
         assert_eq!(view.id(), id);
