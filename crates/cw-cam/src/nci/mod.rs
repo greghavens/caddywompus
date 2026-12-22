@@ -4,7 +4,11 @@
 //! Strings are a 4-byte length then the bytes (narrow) or UTF-16LE units (wide); motion
 //! geometry is 32-bit floats, parameters, points, frames and axis values are doubles.
 
+pub mod context;
+
 use std::io;
+
+pub use context::NciContext;
 
 /// Format namespace written in the header.
 pub const NAMESPACE: &str = "http://www.cimco-software.com/namespace/nc/format/compact-nci";
@@ -122,6 +126,8 @@ impl ArcKind {
 /// A Compact NCI record.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NciRecord {
+    /// Machining context (the tag follows from its contents).
+    Context(NciContext),
     /// String parameter (narrow or wide).
     ParamStr {
         /// Name.
@@ -406,6 +412,7 @@ impl NciWriter {
     /// A string longer than [`MAX_STRING`] units.
     pub fn write(&mut self, r: &NciRecord) -> io::Result<()> {
         match r {
+            NciRecord::Context(c) => self.write_context(c),
             NciRecord::ParamStr { name, value, wide } => {
                 self.u32(if *wide { tag::PARAM_WSTR } else { tag::PARAM_STR });
                 self.narrow(name)?;
@@ -656,6 +663,8 @@ pub enum NciError {
     UnknownTag(u32),
     /// The stream ended inside a record.
     Truncated,
+    /// A field of the record with this tag holds a value the reader refuses.
+    BadValue(u32),
 }
 
 struct Cursor<'a> {
@@ -725,6 +734,10 @@ pub fn read(bytes: &[u8]) -> Result<Vec<NciRecord>, NciError> {
     let mut out = Vec::new();
     while c.p < c.b.len() {
         let t = c.u32()?;
+        if context::is_context_tag(t) {
+            out.push(NciRecord::Context(context::read_context(t, &mut c)?));
+            continue;
+        }
         let r = match t {
             tag::PARAM_STR | tag::PARAM_WSTR => {
                 let name = c.narrow()?;
