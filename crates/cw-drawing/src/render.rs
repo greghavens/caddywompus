@@ -525,6 +525,28 @@ impl Drawing {
         Ok(pic)
     }
 
+    /// The display list of a sheet without its views and images: the border, the title
+    /// block, sketches, texts, dimensions, tables and symbols. Nesting reads what these
+    /// occupy.
+    pub(crate) fn render_sheet_items(&self, sheet: SheetId) -> DrawingResult<SheetPicture> {
+        let s = self.sheet(sheet)?;
+        let mut pic = SheetPicture {
+            name: s.name.clone(),
+            width: s.paper_mm.0,
+            height: s.paper_mm.1,
+            layers: Vec::new(),
+        };
+        let painter = Painter::new(self);
+        self.render_border(sheet, &painter, &mut pic)?;
+        self.render_title_block(sheet, &painter, &mut pic)?;
+        self.render_sketches(sheet, &painter, &mut pic)?;
+        self.render_texts(sheet, &painter, &mut pic)?;
+        self.render_dimensions(sheet, &painter, &mut pic)?;
+        self.render_tables(sheet, &painter, &mut pic)?;
+        self.render_symbols(sheet, &painter, &mut pic)?;
+        Ok(pic)
+    }
+
     fn render_sketches(
         &self,
         sheet: SheetId,
