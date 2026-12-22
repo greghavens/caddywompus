@@ -100,6 +100,7 @@ pub mod meta;
 pub mod prefix;
 pub mod preview;
 pub mod properties;
+pub mod registry;
 pub mod schema;
 
 pub use blob::{BlobKind, BlobName, BlobReference};
