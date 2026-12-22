@@ -9,8 +9,17 @@ use super::axis::{Axis, Preference, ResetMode};
 use super::config::MachineConfiguration;
 use super::range::{Actuator, Range};
 
-/// Newest `general.minimumRevision` this reader accepts (UNCERTAIN.md item 22).
-pub const READER_REVISION: f64 = 99_999.0;
+/// Newest `general.minimumRevision` this reader accepts; the writer stores it too.
+pub const READER_REVISION: i64 = 45_805;
+
+/// Part types the `.mch` reader accepts.
+pub const MCH_PART_TYPES: [PartType; 5] = [
+    PartType::Linear,
+    PartType::Rotary,
+    PartType::Static,
+    PartType::Head,
+    PartType::Table,
+];
 
 /// A machine-file problem (each aborts the load).
 #[derive(Clone, Debug, PartialEq)]
@@ -147,8 +156,9 @@ impl PartType {
     }
 }
 
-/// Part control kinds accepted by the reader (UNCERTAIN.md item 23).
-pub const CONTROLS: [&str; 5] = ["driven", "secondary", "ancillary", "subordinate", "manual"];
+/// Part control kinds accepted by the reader (exact case); a linear or rotary part must name
+/// one.
+pub const CONTROLS: [&str; 6] = ["driven", "secondary", "ancillary", "link", "subordinate", "manual"];
 
 /// Coolant names a tool station may list.
 pub const COOLANTS: [&str; 8] = [
@@ -435,15 +445,23 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
         .ok_or_else(|| MachineFileError::ExpectedString(path.to_string()))?;
     let id = get_str(m, "id", path)?.unwrap_or_default();
     let path = format!("{path}[{id}]");
-    let type_name = get_str(m, "type", &path)?.unwrap_or_else(|| "static".to_string());
-    let kind = PartType::parse(&type_name).ok_or(MachineFileError::PartType(type_name))?;
+    let type_name = get_str(m, "type", &path)?
+        .ok_or_else(|| MachineFileError::ExpectedString(format!("{path}.type")))?;
+    let kind = PartType::parse(&type_name)
+        .filter(|k| MCH_PART_TYPES.contains(k))
+        .ok_or(MachineFileError::PartType(type_name))?;
     let name = get_str(m, "name", &path)?.unwrap_or_default();
-    let control = get_str(m, "control", &path)?;
-    if let Some(c) = &control {
+    // The control is read for axes only, and an axis must have one.
+    let control = if matches!(kind, PartType::Linear | PartType::Rotary) {
+        let c = get_str(m, "control", &path)?
+            .ok_or_else(|| MachineFileError::ExpectedString(format!("{path}.control")))?;
         if !CONTROLS.contains(&c.as_str()) {
-            return Err(MachineFileError::Control(c.clone()));
+            return Err(MachineFileError::Control(c));
         }
-    }
+        Some(c)
+    } else {
+        None
+    };
     let axis_of_rotation = match m.get("axis_of_rotation").and_then(Json::as_object) {
         Some(a) => Some((
             get_triple(a, "point", &path)?.unwrap_or([0.0; 3]),
@@ -679,8 +697,10 @@ impl MachineDefinition {
         let empty = Map::new();
         let general = root.get("general").and_then(Json::as_object).unwrap_or(&empty);
         if let Some(rev) = get_num(general, "minimumRevision", "general")? {
-            if rev > READER_REVISION {
-                return Err(MachineFileError::NewerVersion(rev));
+            // Read as an integer and compared unsigned: a negative revision is refused too.
+            let rev = rev.trunc() as i64;
+            if rev < 0 || rev > READER_REVISION {
+                return Err(MachineFileError::NewerVersion(rev as f64));
             }
         }
         let capabilities = match general.get("capabilities") {
@@ -803,6 +823,7 @@ impl MachineDefinition {
                 g.insert("vendor".into(), Json::String(self.vendor.clone()));
                 g.insert("model".into(), Json::String(self.model.clone()));
                 g.insert("description".into(), Json::String(self.description.clone()));
+                g.insert("minimumRevision".into(), Json::from(READER_REVISION));
             }
         }
         serde_json::to_string_pretty(&root).unwrap_or_default()
@@ -962,11 +983,11 @@ mod tests {
         "conventions": {"rotation": "right-handed"},
         "parts": [{"id": "base", "type": "static", "parts": [
           {"id": "x", "type": "linear", "name": "X", "control": "driven", "direction": [1,0,0], "min": -300, "max": 300, "parts": [
-            {"id": "y", "type": "linear", "name": "Y", "direction": [0,1,0], "min": -200, "max": 200, "parts": [
-              {"id": "a", "type": "rotary", "name": "A", "axis_of_rotation": {"point": [0,0,0], "direction": [-1,0,0]}, "min": -120, "max": 120, "parts": [
-                {"id": "c", "type": "rotary", "name": "C", "axis_of_rotation": {"point": [0,0,0], "direction": [0,0,-1]}, "parts": [
+            {"id": "y", "type": "linear", "name": "Y", "control": "driven", "direction": [0,1,0], "min": -200, "max": 200, "parts": [
+              {"id": "a", "type": "rotary", "name": "A", "control": "driven", "axis_of_rotation": {"point": [0,0,0], "direction": [-1,0,0]}, "min": -120, "max": 120, "parts": [
+                {"id": "c", "type": "rotary", "name": "C", "control": "link", "axis_of_rotation": {"point": [0,0,0], "direction": [0,0,-1]}, "parts": [
                   {"id": "table", "type": "table"}]}]}]}]},
-          {"id": "z", "type": "linear", "name": "Z", "direction": [0,0,1], "min": -400, "max": 0, "parts": [
+          {"id": "z", "type": "linear", "name": "Z", "control": "driven", "direction": [0,0,1], "min": -400, "max": 0, "parts": [
             {"id": "head", "type": "head", "spindle": {"min_speed": 0, "max_speed": 12000, "peak_torque_speed": 3000},
              "tool_station": {"coolants": ["flood", "through_tool"], "max_tool_diameter": 50, "max_tool_length": 200}}]}]}]
       }},
@@ -1041,7 +1062,15 @@ mod tests {
         assert!(matches!(with("\"min_speed\": 0", "\"min_speed\": -1"), Err(MachineFileError::Spindle(_))));
         assert!(matches!(with("\"max_tool_length\": 200", "\"max_tool_length\": -2"), Err(MachineFileError::ToolStation(_))));
         assert!(matches!(with("\"parts\": {\"a\"", "\"partz\": {\"a\""), Err(MachineFileError::Controller(_))));
-        assert!(matches!(with("45805", "200000"), Err(MachineFileError::NewerVersion(_))));
+        assert!(matches!(with("45805", "45806"), Err(MachineFileError::NewerVersion(_))));
+        assert!(matches!(with("45805", "-1"), Err(MachineFileError::NewerVersion(_))));
+        assert!(with("45805", "45805.9").is_ok());
+        assert!(matches!(with("\"type\": \"table\"", "\"type\": \"turret\""), Err(MachineFileError::PartType(_))));
+        assert!(matches!(with("\"type\": \"table\"", "\"kind\": \"table\""), Err(MachineFileError::ExpectedString(_))));
+        assert!(matches!(with("\"name\": \"Y\", \"control\": \"driven\", ", "\"name\": \"Y\", "), Err(MachineFileError::ExpectedString(_))));
+        assert!(matches!(with("\"driven\"", "\"Driven\""), Err(MachineFileError::Control(_))));
+        let d = with("45805", "45805").unwrap();
+        assert!(d.to_json_text().contains("\"minimumRevision\": 45805"));
         assert!(matches!(
             with("{\"type\": \"stock\"}, ", ""),
             Err(MachineFileError::InteractionPair(1))
