@@ -48,7 +48,7 @@ fn vertex_point(comp: &Component, vertex: VertexId) -> Option<Point3> {
 
 fn face_plane(comp: &Component, face: FaceId) -> Option<cw_geom::Plane> {
     unique(comp, |b| match b.face(face).map(|f| &f.surface) {
-        Some(Surface::Plane(p)) => Some(p.clone()),
+        Some(Surface::Plane(p)) => Some(*p),
         _ => None,
     })
 }
