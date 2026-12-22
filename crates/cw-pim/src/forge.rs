@@ -240,12 +240,12 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-        "ID": "a1", "revisionId": "r7", "type": "autodesk.product:asset-1.0.0",
+        "ID": "a1", "revisionId": "r7", "type": "cw.product:asset-1.0.0",
         "createdBy": {"userId": "u1", "date": 5, "serviceId": "s"},
         "space": {"id": "sp"}, "collectionId": "c3", "id": "ignored",
         "attributes": {"zName": "Bracket", "aKind": "part", "n": 3, "zName": "Arm"},
         "components": [
-            {"name": "props", "type": "autodesk.product:components.props-1.0.0",
+            {"name": "props", "type": "cw.product:components.props-1.0.0",
              "properties": {
                 "quantity": {"type": "Int32", "value": 4},
                 "partNumber": {"TYPE": "String", "value": "PN-1"},
@@ -284,10 +284,10 @@ mod tests {
         let a = ForgeAsset::from_json(SAMPLE.as_bytes()).unwrap();
         let text = String::from_utf8(a.to_json()).unwrap();
         assert!(text.starts_with(
-            r#"{"id":"a1","revisionId":"r7","type":"autodesk.product:asset-1.0.0","attributes":{"aKind":"part","n":"","zName":"Arm"},"components":[{"name":"deleted","#
+            r#"{"id":"a1","revisionId":"r7","type":"cw.product:asset-1.0.0","attributes":{"aKind":"part","n":"","zName":"Arm"},"components":[{"name":"deleted","#
         ), "{text}");
         assert!(text.contains(
-            r#"{"name":"props","type":"autodesk.product:components.props-1.0.0","properties":{"mass":{"type":"Float64","value":1.25},"noValue":{"type":"String"},"partNumber":{"type":"String","value":"PN-1"},"quantity":{"type":"Int32","value":4}}}"#
+            r#"{"name":"props","type":"cw.product:components.props-1.0.0","properties":{"mass":{"type":"Float64","value":1.25},"noValue":{"type":"String"},"partNumber":{"type":"String","value":"PN-1"},"quantity":{"type":"Int32","value":4}}}"#
         ), "{text}");
         assert!(!text.contains("createdBy") && !text.contains("collectionId"));
         assert_eq!(
