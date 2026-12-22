@@ -266,8 +266,9 @@ fn projective_point_transform() {
 
 #[test]
 fn evaluator_out_of_range_fails() {
-    // Confirmed: single-point and batch bodies (@0x1801_2b690 / @0x1801_2b810) throw on the
-    // first failing element — all-or-nothing; empty batch succeeds. Item 18.
+    // Confirmed: single-point and batch bodies throw on the first failing element; empty batch
+    // succeeds. The batch contract cw-math chooses: successful results are written directly
+    // into the caller's slice, so earlier writes remain observable on failure. Item 18.
     let seg = Segment3 {
         p0: Point3::ORIGIN,
         p1: Point3::new(1.0, 0.0, 0.0),
@@ -276,8 +277,12 @@ fn evaluator_out_of_range_fails() {
         seg.point_at(1.5),
         Err(EvalError::ParameterOutOfRange { .. })
     ));
+    // Sentinel outputs: element 0 succeeds and overwrites its sentinel; element 1 fails and
+    // leaves its sentinel untouched.
     let mut out = [Point3::ORIGIN; 2];
-    assert!(seg.points_at(&[0.0, 2.0], &mut out).is_err());
+    assert!(seg.points_at(&[0.5, 2.0], &mut out).is_err());
+    assert!(out[0].is_equal_to(Point3::new(0.5, 0.0, 0.0)));
+    assert!(out[1].is_equal_to(Point3::ORIGIN));
     assert!(seg.points_at(&[], &mut []).is_ok());
 }
 

@@ -183,12 +183,15 @@ Status vocabulary:
     `PARAMETER_RANGE_RELATIVE_SLACK`, `check_parameter`. **A batch fails as a whole** on the
     first failing element, and an empty batch succeeds. Where: `run_batch`, `check_batch`.
     Test: `evaluator_out_of_range_fails`.
-    CONFIRMED. Xl::CurveEvaluator3D::getPointAtParameter_raw (@0x1801_2b690) checks
-    AcGeCurve3d::isOn and throws "invalid argument parameter"; getPointsAtParameters_raw
-    (@0x1801_2b810) validates every parameter in the batch (isOn per element -> "invalid argument
-    parameters" on the first failure — all-or-nothing, since the throw discards the batch) and an
-    empty batch never validates. The 2D bodies (@0x1801_27840 / @0x1801_279c0) follow the same
-    pattern.
+    CONFIRMED. The reference single-point body checks the curve's own range test and throws; the
+    batch bodies validate every parameter in the batch (the same range test per element) and an
+    empty batch never validates. The 2D bodies follow the same pattern. Two scope notes: the
+    cited range check delegates to the curve's own on-curve test — it establishes
+    fail-not-extrapolate but does NOT establish cw-math's relative `1e-10` slack (a cw-math
+    design choice); and because the reference throw discards every provided batch method's
+    output, its batch is all-or-nothing, while cw-math's `run_batch` writes each successful
+    result directly into the caller's slice and stops at the first error — earlier writes remain
+    observable (the sentinel-output test pins this contract).
 
 19. **Tangent and curvature conventions**: unit tangent; unit curvature direction toward the
     centre; zero direction and zero curvature on straight pieces; an exactly zero first

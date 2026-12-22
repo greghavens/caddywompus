@@ -184,8 +184,12 @@ pub fn check_batch(input_len: usize, output_len: usize) -> Result<(), EvalError>
 /// for each element, stopping at the first error.
 ///
 /// Confirmed against Fusion (UNCERTAIN.md item 18): a batch fails as a whole on the first
-/// invalid element (the throw discards every provided batch method's output); every provided
-/// batch method goes through this rule.
+/// invalid element; every provided batch method goes through this rule. Scope notes: the
+/// reference range check delegates to the curve's own on-curve test — it establishes
+/// fail-not-extrapolate but not cw-math's relative `1e-10` slack (a cw-math design choice);
+/// and the reference throw discards every provided batch method's output, while this function
+/// writes each successful result directly into the caller's slice, so earlier writes remain
+/// observable on failure (the sentinel-output regression pins this contract).
 ///
 /// # Errors
 /// [`EvalError::LengthMismatch`] or the first error returned by `f`.
