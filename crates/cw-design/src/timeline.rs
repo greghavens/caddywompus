@@ -110,12 +110,6 @@ impl State {
         Some(if before { first } else { last + 1 })
     }
 
-    /// The entries an entry consumes: recorded dependencies and the owners of the
-    /// parameters its own parameters reference.
-    pub fn suppliers_of(&self, index: u64) -> BTreeSet<u64> {
-        self.suppliers_with(index, u16::MAX)
-    }
-
     /// The entries an entry consumes through edges whose bits meet `mask`: recorded
     /// dependencies with such bits, and the owners of the parameters its own parameters
     /// reference (parameter edges carry the input bit, which every selector follows).
@@ -136,11 +130,6 @@ impl State {
             }
         }
         out
-    }
-
-    /// The entries that consume an entry.
-    pub fn consumers_of(&self, index: u64) -> BTreeSet<u64> {
-        self.consumers_with(index, u16::MAX)
     }
 
     /// The entries that consume an entry through edges whose bits meet `mask`.
