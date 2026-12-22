@@ -267,7 +267,7 @@ fn format_internal_value_angle_precision_matches_fusion() {
     // hidden and keeps the angular precision; the call replaces only the
     // general-precision and trailing-zeros settings.
     // Recorded rendering: formatInternalValue(0.5, "deg") with angular precision 1 gives
-    // "28.6 deg" (recorded in the registry); a forced
+    // "28.6 deg"; a forced
     // precision 7 would give "28.6478898 deg".
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
     let mut out = String::new();
@@ -328,7 +328,7 @@ fn explicit_precision_replaces_general_precision_only() {
 fn explicit_precision_on_angles_matches_fusion() {
     // Confirmed: formatValue keeps the angular precision; in this crate the explicit precision
     // replaces only the general precision of the display settings, and an explicit
-    // precision does not reach angles. Recorded proof (recorded in the registry):
+    // precision does not reach angles. Recorded proof:
     // formatValue of pi/4 "deg" with general
     // precision 4 and angular precision 1 gives "45.0 deg", not "45.000 deg".
     let s = DisplaySettings {
@@ -415,7 +415,7 @@ fn degree_minute_second_display() {
 #[ignore = "needs differential confirmation"]
 fn degree_minute_second_layout_matches_fusion() {
     // The formatter roles are confirmed, but the exact rounding and the degree-minute-second,
-    // fractional and architectural denominators remain an open question in the decoded
+    // fractional and architectural denominators remain an open question in the
     // reference. Compare
     // formatValue of 45.504166 deg with the minutes-and-seconds preference (spacing, marks,
     // seconds precision) against Fusion.
@@ -471,7 +471,7 @@ fn foot_and_inch_displays() {
 #[ignore = "needs differential confirmation"]
 fn fractional_and_architectural_layout_matches_fusion() {
     // The formatter roles are confirmed, but the exact rounding and the fractional and
-    // architectural denominators remain an open question in the decoded reference. Compare the fractional and
+    // architectural denominators remain an open question in the reference. Compare the fractional and
     // architectural displays (denominator per precision, spacing, dash between feet and inches)
     // against Fusion's formatValue.
     let ctx = UnitContext::for_system(UnitSystem::FootPound);
@@ -509,7 +509,7 @@ fn scientific_notation() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn scientific_layout_matches_fusion() {
-    // The threshold fields are recorded in the registry, but the scientific display layout
+    // The threshold fields are confirmed, but the scientific display layout
     // was never recorded.
     // Compare thresholds (whole digits above, zero decimals below) and the mantissa/exponent
     // layout of scientific display against Fusion.
@@ -527,7 +527,7 @@ fn scientific_layout_matches_fusion() {
 #[test]
 #[ignore = "needs differential confirmation"]
 fn default_display_preferences_match_fusion() {
-    // The 0..9 precision range is confirmed (recorded in the registry), but no default values
+    // The 0..9 precision range is confirmed, but no default values
     // are recorded anywhere: the reference's defaults are an open question. Read the Unit and Value
     // Display preferences of a fresh profile and compare.
     let d = DisplaySettings::default();
