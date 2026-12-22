@@ -369,7 +369,11 @@ impl FitCondition {
             },
             curvature: self.curvature.map(|k| {
                 let k = turn(k);
-                if scale > 0.0 { k * (1.0 / (scale * scale)) } else { k }
+                if scale > 0.0 {
+                    k * (1.0 / (scale * scale))
+                } else {
+                    k
+                }
             }),
         }
     }
@@ -390,7 +394,8 @@ pub enum CurveGeometry {
     /// end points with weights 1, ρ/(1−ρ), 1 and clamped knots repeating each endpoint three
     /// times (§22.5). The three defining points are kept for the `is2D` test and reconstruction.
     Conic {
-        nurbs: NurbsCurve3,
+        /// `None` when the curve could not be built (an extreme ρ or collinear points).
+        nurbs: Option<NurbsCurve3>,
         rho: f64,
         control_points: Vec<Point3>,
     },
@@ -1183,14 +1188,16 @@ mod tests {
         // knots repeating each endpoint three times.
         let rho = 0.5;
         CurveGeometry::Conic {
-            nurbs: NurbsCurve3::create_rational(
-                &points,
-                2,
-                &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                &[1.0, rho / (1.0 - rho), 1.0],
-                false,
-            )
-            .expect("valid rational quadratic"),
+            nurbs: Some(
+                NurbsCurve3::create_rational(
+                    &points,
+                    2,
+                    &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    &[1.0, rho / (1.0 - rho), 1.0],
+                    false,
+                )
+                .expect("valid rational quadratic"),
+            ),
             rho,
             control_points: points.to_vec(),
         }
