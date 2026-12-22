@@ -741,6 +741,7 @@ impl AnimationManager {
             return Err(ApiError::bad_call("the actor has no actions"));
         }
         sb.remove_actions(&ids);
+        sb.prune_actors();
         Ok(true)
     }
 
@@ -925,6 +926,7 @@ impl AnimationManager {
         if sb.remove_actions(&[action]).is_empty() {
             return Err(ApiError::deleted("the action no longer exists"));
         }
+        sb.prune_actors();
         Ok(true)
     }
 
