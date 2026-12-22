@@ -93,7 +93,7 @@ pub enum ContactOp {
 }
 
 /// The base of default contact-set names.
-pub const BASE_NAME: &str = "Contact Set";
+pub const BASE_NAME: &str = "ContactSet";
 
 /// The fewest occurrences and bodies a set holds.
 const MIN_MEMBERS: usize = 2;
