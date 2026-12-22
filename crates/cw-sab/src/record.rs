@@ -46,7 +46,7 @@ pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
 /// current magics and `ACIS` for the legacy one.
 ///
 /// Only the current magics occur in the recovered corpus. This helper keys the word off the
-/// magic; the native kernel's selection input is recorded in the registry (UNCERTAIN item 2).
+/// magic; what the kernel keys the word off is not confirmed (UNCERTAIN item 2).
 pub const fn marker_word(magic: Magic) -> &'static [u8] {
     match magic {
         Magic::Asm(_) => b"ASM",
