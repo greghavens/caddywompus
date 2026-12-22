@@ -104,7 +104,7 @@ use crate::enums::{
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::effective_rule;
 use crate::overrides::{ThreeBendCornerOverride, TwoBendCornerOverride};
-use crate::rules::SheetMetalRule;
+use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
 use crate::value::{self, api};
 
@@ -815,7 +815,7 @@ struct CornerRecord {
 struct CornerShared {
     records: Vec<Rc<RefCell<CornerRecord>>>,
     count: u32,
-    active_rule: Option<SheetMetalRule>,
+    active_rule: RuleBinding,
 }
 
 /// §10.1/§10.3: the created corner closure feature — a handle onto the one record the
@@ -857,7 +857,7 @@ impl CornerClosureFeature {
             .edit_gate(CANNOT_BE_EDITED_MSG)?;
         let mut candidate = self.record.borrow().input.clone();
         let result = edit(&mut candidate)?;
-        let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+        let rule = effective_rule(self.shared.borrow().active_rule.rule());
         let data = build_record(&candidate, &rule)?;
         data.validate()?;
         let mut record = self.record.borrow_mut();
@@ -1178,8 +1178,11 @@ impl CornerClosureFeatures {
 
     /// Sets the rule the record build uses (the component's active rule); `None`
     /// falls back to the fail-safe rule (§4.4).
+    ///
+    /// While set, the rule is used by the component: its `isUsed` reads true and its
+    /// `deleteMe` is refused (§4.2).
     pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
-        self.shared.borrow_mut().active_rule = rule;
+        self.shared.borrow_mut().active_rule.set(rule);
     }
 
     /// `count` (§10.1).
@@ -1257,7 +1260,7 @@ impl CornerClosureFeatures {
         input: CornerClosureFeatureInput,
     ) -> Result<CornerClosureFeature, SheetMetalError> {
         api(|| {
-            let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+            let rule = effective_rule(self.shared.borrow().active_rule.rule());
             let data = build_record(&input, &rule)?;
             data.validate()?;
             let mut input = input;
