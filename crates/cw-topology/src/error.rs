@@ -64,6 +64,9 @@ impl fmt::Display for EntityKind {
 /// Why the loops of a face do not bound a valid region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FaceLoopProblem {
+    /// A loop classifies as an outer loop while one or more loops separate
+    /// the periodic face: the face cannot have both.
+    OuterWithSeparation,
     /// More than one loop classifies as an outer loop: a hole wound the
     /// same way as its outer loop is a second outer loop.
     TooManyOuterLoops,
@@ -90,6 +93,7 @@ impl FaceLoopProblem {
     #[must_use]
     pub fn description(self) -> &'static str {
         match self {
+            Self::OuterWithSeparation => "an outer loop beside separating loops",
             Self::TooManyOuterLoops => "more than one outer loop",
             Self::HoleOutsideOuter => "a hole is not inside the outer loop",
             Self::HolesNotDisjoint => "two holes overlap or nest",
