@@ -293,10 +293,11 @@ fn k_inverse3(m: &[f64], out: &mut [f64], flags: &mut [f64], n: usize, one: f64)
         let c01 = mul(m[o + 5], m[o + 6], one) - mul(m[o + 3], m[o + 8], one);
         let c02 = mul(m[o + 3], m[o + 7], one) - mul(m[o + 4], m[o + 6], one);
         let det = mul(m[o], c00, one) + mul(m[o + 1], c01, one) + mul(m[o + 2], c02, one);
-        // Singular: |det| <= 1e-12 or non-finite. `det - det != 0` catches NaN and ±inf with
-        // plain arithmetic, matching the CPU reference. The determinant is bit-identical to the
-        // CPU reference (see `mul`), so both classify every matrix alike.
-        let bad = (det - det) != 0.0;
+        // Singular: |det| <= 1e-12 or non-finite, matching the CPU reference.
+        // NaN and ±inf use the dedicated checks: GPU compilers may fold a self-comparison such
+        // as `det - det != 0` to false. The determinant is bit-identical to the CPU reference
+        // (see `mul`), so both classify every matrix alike.
+        let bad = det.is_nan() || det.is_inf();
         let ad = if det < 0.0 { -det } else { det };
         if bad || ad <= 1e-12 {
             flags[i] = 1.0;
@@ -344,7 +345,7 @@ fn k_inverse4(m: &[f64], out: &mut [f64], flags: &mut [f64], n: usize, one: f64)
             - mul(s4, c1, one)
             + mul(s5, c0, one);
         // Singular: |det| <= 1e-12 or non-finite (see `k_inverse3`).
-        let bad = (det - det) != 0.0;
+        let bad = det.is_nan() || det.is_inf();
         let ad = if det < 0.0 { -det } else { det };
         if bad || ad <= 1e-12 {
             flags[i] = 1.0;
@@ -397,7 +398,7 @@ fn k_pair_distance_squared(a: &[f64], b: &[f64], out: &mut [f64], n: usize, one:
         let dy = b[3 * i + 1] - a[3 * i + 1];
         let dz = b[3 * i + 2] - a[3 * i + 2];
         let sq = mul(dx, dx, one) + mul(dy, dy, one) + mul(dz, dz, one);
-        if i > 0 && sq != sq {
+        if i > 0 && sq.is_nan() {
             out[i] = f64::INFINITY;
         } else {
             out[i] = sq;
