@@ -257,8 +257,7 @@ pub fn perlin_noise_cell(p: Point3D, prm: &CellNoiseParams) -> f64 {
             let mut corners = [0.0; 8];
             for (idx, corner) in corners.iter_mut().enumerate() {
                 let o = [(idx >> 2) & 1, (idx >> 1) & 1, idx & 1];
-                let w: [(f64, f64); 3] =
-                    std::array::from_fn(|k| ax[k].wrap(ax[k].k + o[k] as i32));
+                let w: [(f64, f64); 3] = std::array::from_fn(|k| ax[k].wrap(ax[k].k + o[k] as i32));
                 let g = gradient([w[0].0, w[1].0, w[2].0], s);
                 *corner = (g[0] * (ax[0].f - (w[0].0 + w[0].1))
                     + g[1] * (ax[1].f - (w[1].0 + w[1].1)))
@@ -767,7 +766,13 @@ impl BinaryOp {
 
 /// `BinaryOperatorScalar`: `op(strengthA·a, strengthB·b)`.
 #[must_use]
-pub fn binary_operator_scalar(a: f64, b: f64, op: BinaryOp, strength_a: f64, strength_b: f64) -> f64 {
+pub fn binary_operator_scalar(
+    a: f64,
+    b: f64,
+    op: BinaryOp,
+    strength_a: f64,
+    strength_b: f64,
+) -> f64 {
     op.apply(strength_a * a, strength_b * b)
 }
 
@@ -1063,7 +1068,10 @@ mod tests {
         assert!(close(h[1], 0.3399223427986726, 1e-12), "{h:?}");
         assert!(close(h[2], 0.44318489055785903, 1e-12), "{h:?}");
         let h = noise_hash(0.5, 0.5, 0.5, 1.0);
-        assert!(h.iter().all(|v| close(*v, 0.3323718353785807, 1e-12)), "{h:?}");
+        assert!(
+            h.iter().all(|v| close(*v, 0.3323718353785807, 1e-12)),
+            "{h:?}"
+        );
     }
 
     #[test]
@@ -1145,9 +1153,18 @@ mod tests {
             ..d.clone()
         };
         let cases = [
-            ((0.1, 0.2, 0.3), [0.3782647256172775, 0.669619528752126, 0.6076615899815806]),
-            ((0.5, 0.5, 0.5), [0.13490008473567927, 0.8017290940888477, 0.23365380070754327]),
-            ((1.3, -0.7, 2.2), [0.7339768419363747, 0.8460951578156758, 1.0957592391234354]),
+            (
+                (0.1, 0.2, 0.3),
+                [0.3782647256172775, 0.669619528752126, 0.6076615899815806],
+            ),
+            (
+                (0.5, 0.5, 0.5),
+                [0.13490008473567927, 0.8017290940888477, 0.23365380070754327],
+            ),
+            (
+                (1.3, -0.7, 2.2),
+                [0.7339768419363747, 0.8460951578156758, 1.0957592391234354],
+            ),
         ];
         for ((x, y, z), want) in cases {
             let p = Point3D::new(x, y, z);
@@ -1189,9 +1206,22 @@ mod tests {
             ..d.clone()
         };
         let cases = [
-            ((0.1, 0.2, 0.3), [0.14199658553022587, 0.2039249191304951, 0.20737179992138408]),
-            ((0.5, 0.5, 0.5), [0.0022278334506307066, 0.35700684819891404, 0.003858720727293874]),
-            ((1.1, -0.2, 0.3), [0.22737360712891258, 0.2710361058759943, 0.33403690455803997]),
+            (
+                (0.1, 0.2, 0.3),
+                [0.14199658553022587, 0.2039249191304951, 0.20737179992138408],
+            ),
+            (
+                (0.5, 0.5, 0.5),
+                [
+                    0.0022278334506307066,
+                    0.35700684819891404,
+                    0.003858720727293874,
+                ],
+            ),
+            (
+                (1.1, -0.2, 0.3),
+                [0.22737360712891258, 0.2710361058759943, 0.33403690455803997],
+            ),
         ];
         for ((x, y, z), want) in cases {
             let p = Point3D::new(x, y, z);
@@ -1211,7 +1241,14 @@ mod tests {
     #[test]
     fn smooth_minimum_kinds() {
         use SmoothKind::*;
-        let kinds = [Root, Exponential, QuadraticPolynomial, Circular, CircularGeometrical, Sigmoid];
+        let kinds = [
+            Root,
+            Exponential,
+            QuadraticPolynomial,
+            Circular,
+            CircularGeometrical,
+            Sigmoid,
+        ];
         let min_03_05 = [
             0.25857864376269046,
             0.2678071905112637,
@@ -1247,7 +1284,10 @@ mod tests {
             let v = smooth_minimum(1.0, -1.0, k, 0.25, false);
             assert!(close(v, apart[i], 1e-12), "{k:?} apart {v}");
         }
-        assert_eq!(smooth_minimum(0.3, 0.5, Root, 0.0, false), 0.30000000000000004);
+        assert_eq!(
+            smooth_minimum(0.3, 0.5, Root, 0.0, false),
+            0.30000000000000004
+        );
         assert!(smooth_minimum(0.3, 0.5, Exponential, 0.0, false).is_nan());
         assert!(smooth_minimum(0.3, 0.3, Sigmoid, 0.0, false).is_nan());
         assert_eq!(SmoothKind::from_name("root"), Some(Root));
@@ -1257,11 +1297,23 @@ mod tests {
 
     #[test]
     fn shell_slab_values() {
-        assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 1.0, 1.0), 0.08, 1e-15));
+        assert!(close(
+            shell_sdf(0.2, 0.1, 0.05, 0.02, 1.0, 1.0),
+            0.08,
+            1e-15
+        ));
         assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 1.0, 0.0), 0.1, 1e-15));
-        assert!(close(shell_sdf(0.2, 0.1, 0.05, 0.02, 2.0, 1.0), -0.02, 1e-15));
+        assert!(close(
+            shell_sdf(0.2, 0.1, 0.05, 0.02, 2.0, 1.0),
+            -0.02,
+            1e-15
+        ));
         // Default properties: offset 0, inner 0.1, outer 0.
-        assert!(close(shell_sdf(-0.05, 0.0, 0.1, 0.0, 1.0, 1.0), -0.05, 1e-15));
+        assert!(close(
+            shell_sdf(-0.05, 0.0, 0.1, 0.0, 1.0, 1.0),
+            -0.05,
+            1e-15
+        ));
         assert_eq!(shell_sdf(0.0, 0.0, 0.1, 0.0, 1.0, 1.0), 0.0);
     }
 
@@ -1272,18 +1324,47 @@ mod tests {
     #[test]
     fn sphere_and_torus_uvw() {
         let o = Point3D::ORIGIN;
-        assert!(close_p(sphere_uvw(Point3D::new(0.0, 2.0, 0.0), 1.0, o, false), (0.5, 0.0, 1.0), 1e-15));
+        assert!(close_p(
+            sphere_uvw(Point3D::new(0.0, 2.0, 0.0), 1.0, o, false),
+            (0.5, 0.0, 1.0),
+            1e-15
+        ));
         let v = sphere_uvw(Point3D::new(1.0, 1.0, 1.0), 1.0, o, false);
-        assert!(close_p(v, (0.25, 0.1959132760153037, 0.7320508075688772), 1e-15), "{v:?}");
+        assert!(
+            close_p(v, (0.25, 0.1959132760153037, 0.7320508075688772), 1e-15),
+            "{v:?}"
+        );
         let v = sphere_uvw(Point3D::new(0.5, 0.25, 2.0), 1.0, o, true);
-        assert!(close_p(v, (4.33e-17, 0.7071067811865476, 0.7071067811865475), 1e-15), "{v:?}");
-        let v = sphere_uvw(Point3D::new(0.5, 0.25, 3.0), 1.0, Point3D::new(1.0, 1.0, 1.0), true);
-        assert!(close_p(v, (1.0, 2.414213562373095, 2.414213562373095), 1e-15), "{v:?}");
+        assert!(
+            close_p(v, (4.33e-17, 0.7071067811865476, 0.7071067811865475), 1e-15),
+            "{v:?}"
+        );
+        let v = sphere_uvw(
+            Point3D::new(0.5, 0.25, 3.0),
+            1.0,
+            Point3D::new(1.0, 1.0, 1.0),
+            true,
+        );
+        assert!(
+            close_p(v, (1.0, 2.414213562373095, 2.414213562373095), 1e-15),
+            "{v:?}"
+        );
         assert!(sphere_uvw(o, 1.0, o, false).y.is_nan());
         let v = torus_uvw(Point3D::new(0.0, 0.5, 0.1), o, 0.4, 0.1);
-        assert!(close_p(v, (0.5, 0.25000000000000006, 0.0414213562373095), 1e-15), "{v:?}");
-        assert!(close_p(torus_uvw(Point3D::new(0.4, 0.0, 0.0), o, 0.4, 0.1), (0.0, 0.0, -0.1), 1e-15));
-        assert!(close_p(torus_uvw(Point3D::new(-1.0, 0.0, 0.0), o, 0.4, 0.1), (1.0, 0.0, 0.5), 1e-15));
+        assert!(
+            close_p(v, (0.5, 0.25000000000000006, 0.0414213562373095), 1e-15),
+            "{v:?}"
+        );
+        assert!(close_p(
+            torus_uvw(Point3D::new(0.4, 0.0, 0.0), o, 0.4, 0.1),
+            (0.0, 0.0, -0.1),
+            1e-15
+        ));
+        assert!(close_p(
+            torus_uvw(Point3D::new(-1.0, 0.0, 0.0), o, 0.4, 0.1),
+            (1.0, 0.0, 0.5),
+            1e-15
+        ));
     }
 
     #[test]
@@ -1293,15 +1374,27 @@ mod tests {
         let cases = [
             ((0.3, 0.0, 0.5), (0.5, 0.0, 0.2)),
             ((0.0, 0.2, 0.5), (0.5, 1.5707963267948966, 0.1)),
-            ((0.1, 0.1, 1.5), (1.5, 0.7853981633974483, 0.4196152422706632)),
+            (
+                (0.1, 0.1, 1.5),
+                (1.5, 0.7853981633974483, 0.4196152422706632),
+            ),
             ((0.2, 0.0, -0.5), (-0.5, 0.0, 0.43851648071345045)),
         ];
         for ((x, y, z), want) in cases {
             let v = cylinder_uvw(Point3D::new(x, y, z), s, e, 0.1, 0.1);
             assert!(close_p(v, want, 1e-12), "({x},{y},{z}): {v:?}");
         }
-        let v = cylinder_uvw(Point3D::new(1.0, 0.5, 0.25), s, Point3D::new(2.0, 0.0, 0.0), 0.1, 0.1);
-        assert!(close_p(v, (1.0, 0.4636476090008061, 0.4590169943749475), 1e-12), "{v:?}");
+        let v = cylinder_uvw(
+            Point3D::new(1.0, 0.5, 0.25),
+            s,
+            Point3D::new(2.0, 0.0, 0.0),
+            0.1,
+            0.1,
+        );
+        assert!(
+            close_p(v, (1.0, 0.4636476090008061, 0.4590169943749475), 1e-12),
+            "{v:?}"
+        );
         let v = cylinder_uvw(
             Point3D::new(0.5, 1.0, 1.0),
             Point3D::new(1.0, 1.0, 1.0),
@@ -1318,21 +1411,53 @@ mod tests {
     #[test]
     fn transform_coords_degrees_and_order() {
         let one = Vector3D::new(1.0, 1.0, 1.0);
-        let z90 = transform_coords(Point3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, Vector3D::new(0.0, 0.0, 90.0), one, false);
+        let z90 = transform_coords(
+            Point3D::new(1.0, 0.0, 0.0),
+            Vector3D::ZERO,
+            Vector3D::new(0.0, 0.0, 90.0),
+            one,
+            false,
+        );
         assert!(close_p(z90, (0.0, 1.0, 0.0), 1e-15), "{z90:?}");
-        let x90 = transform_coords(Point3D::new(0.0, 1.0, 0.0), Vector3D::ZERO, Vector3D::new(90.0, 0.0, 0.0), one, false);
+        let x90 = transform_coords(
+            Point3D::new(0.0, 1.0, 0.0),
+            Vector3D::ZERO,
+            Vector3D::new(90.0, 0.0, 0.0),
+            one,
+            false,
+        );
         assert!(close_p(x90, (0.0, 0.0, 1.0), 1e-15), "{x90:?}");
         // Z first, then X: +X → +Y → +Z.
-        let zx = transform_coords(Point3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, Vector3D::new(90.0, 0.0, 90.0), one, false);
+        let zx = transform_coords(
+            Point3D::new(1.0, 0.0, 0.0),
+            Vector3D::ZERO,
+            Vector3D::new(90.0, 0.0, 90.0),
+            one,
+            false,
+        );
         assert!(close_p(zx, (0.0, 0.0, 1.0), 1e-15), "{zx:?}");
         let t = Vector3D::new(10.0, 20.0, 30.0);
         let r = Vector3D::new(30.0, 45.0, 60.0);
         let s = Vector3D::new(2.0, 3.0, 4.0);
         let p = Point3D::new(1.0, 2.0, 3.0);
         let fwd = transform_coords(p, t, r, s, false);
-        assert!(close_p(fwd, (15.51815354125035, 18.371871607739923, 42.28410271177764), 1e-12), "{fwd:?}");
+        assert!(
+            close_p(
+                fwd,
+                (15.51815354125035, 18.371871607739923, 42.28410271177764),
+                1e-12
+            ),
+            "{fwd:?}"
+        );
         let inv = transform_coords(p, t, r, s, true);
-        assert!(close_p(inv, (-11.644138049937808, -5.946812370187745, -4.133513940946614), 1e-12), "{inv:?}");
+        assert!(
+            close_p(
+                inv,
+                (-11.644138049937808, -5.946812370187745, -4.133513940946614),
+                1e-12
+            ),
+            "{inv:?}"
+        );
         let shifted = transform_coords(p, Vector3D::new(1.0, 0.0, 0.0), Vector3D::ZERO, one, true);
         assert!(close_p(shifted, (0.0, 2.0, 3.0), 1e-15));
     }
@@ -1340,7 +1465,9 @@ mod tests {
     #[test]
     fn transform_coords_nan_matrices() {
         let z = Vector3D::ZERO;
-        let m = |t: Vector3D, r: Vector3D, s: Vector3D, inv: bool| matrix_has_nan(&transform_coords_matrix(t, r, s, inv));
+        let m = |t: Vector3D, r: Vector3D, s: Vector3D, inv: bool| {
+            matrix_has_nan(&transform_coords_matrix(t, r, s, inv))
+        };
         let one = Vector3D::new(1.0, 1.0, 1.0);
         assert!(!m(z, z, one, true));
         assert!(m(z, z, Vector3D::new(0.0, 1.0, 1.0), true));
@@ -1382,28 +1509,56 @@ mod tests {
             (BinaryOp::Maximum, 6.0),
         ];
         for (op, want) in ops {
-            assert_eq!(binary_operator_scalar(2.0, 3.0, op, 0.5, 2.0), want, "{op:?}");
+            assert_eq!(
+                binary_operator_scalar(2.0, 3.0, op, 0.5, 2.0),
+                want,
+                "{op:?}"
+            );
         }
         assert_eq!(
-            binary_operator_vector(Vector3D::new(2.0, 1.0, 0.0), Vector3D::new(3.0, 1.0, 0.0), BinaryOp::Add, 0.5, 2.0),
+            binary_operator_vector(
+                Vector3D::new(2.0, 1.0, 0.0),
+                Vector3D::new(3.0, 1.0, 0.0),
+                BinaryOp::Add,
+                0.5,
+                2.0
+            ),
             Vector3D::new(7.0, 2.5, 0.0)
         );
         assert_eq!(
-            binary_operator_color(Color::new(2.0, 2.0, 2.0, 2.0), Color::new(3.0, 3.0, 3.0, 3.0), BinaryOp::Maximum, 0.5, 2.0),
+            binary_operator_color(
+                Color::new(2.0, 2.0, 2.0, 2.0),
+                Color::new(3.0, 3.0, 3.0, 3.0),
+                BinaryOp::Maximum,
+                0.5,
+                2.0
+            ),
             Color::new(6.0, 6.0, 6.0, 6.0)
         );
         // A tie or a NaN gives a′.
-        assert_eq!(binary_operator_scalar(1.0, 1.0, BinaryOp::Minimum, 1.0, 1.0), 1.0);
+        assert_eq!(
+            binary_operator_scalar(1.0, 1.0, BinaryOp::Minimum, 1.0, 1.0),
+            1.0
+        );
         assert!(binary_operator_scalar(f64::NAN, 1.0, BinaryOp::Minimum, 1.0, 1.0).is_nan());
         assert_eq!(BinaryOp::from_name("min"), None);
         assert_eq!(BinaryOp::from_name("Add"), None);
-        assert_eq!(multiply_vector(Vector3D::new(1.0, 2.0, 3.0), 2.0), Vector3D::new(2.0, 4.0, 6.0));
-        assert_eq!(multiply_color(Color::new(0.5, 1.0, 0.25, 1.0), 2.0), Color::new(1.0, 2.0, 0.5, 2.0));
+        assert_eq!(
+            multiply_vector(Vector3D::new(1.0, 2.0, 3.0), 2.0),
+            Vector3D::new(2.0, 4.0, 6.0)
+        );
+        assert_eq!(
+            multiply_color(Color::new(0.5, 1.0, 0.25, 1.0), 2.0),
+            Color::new(1.0, 2.0, 0.5, 2.0)
+        );
     }
 
     #[test]
     fn combine_split_and_constants_round_trip() {
-        assert_eq!(split_vector_to_scalars(combine_scalars_to_vector(1.0, 2.0, 3.0)), (1.0, 2.0, 3.0));
+        assert_eq!(
+            split_vector_to_scalars(combine_scalars_to_vector(1.0, 2.0, 3.0)),
+            (1.0, 2.0, 3.0)
+        );
         let c = combine_scalars_to_color(0.25, 0.5, 0.75, 1.0);
         assert_eq!(split_color_to_scalars(c), (0.25, 0.5, 0.75, 1.0));
         assert_eq!(constant_scalar(7.0), 7.0);
@@ -1417,14 +1572,56 @@ mod tests {
             (Quadric, [1.0, 1.0, 0.87890625, 0.5625, 0.0], 0.5625),
             (Linear, [1.0, 1.0, 0.75, 0.5, 0.0], 0.5),
             (Cosine, [1.0, 1.0, 0.853553390593274, 0.5, 0.0], 0.5),
-            (Gaussian, [1.0, 1.0, 0.731615628946642, 0.28650479686019, 0.006737946999085], 0.28650479686019),
-            (Bump, [1.0, 1.0, 0.935506985031618, 0.716531310573789, 0.0], 0.716531310573789),
-            (Logistic, [1.0, 0.999999999986112, 0.999996273360716, 0.5, 1.3888e-11], 0.5),
+            (
+                Gaussian,
+                [
+                    1.0,
+                    1.0,
+                    0.731615628946642,
+                    0.28650479686019,
+                    0.006737946999085,
+                ],
+                0.28650479686019,
+            ),
+            (
+                Bump,
+                [1.0, 1.0, 0.935506985031618, 0.716531310573789, 0.0],
+                0.716531310573789,
+            ),
+            (
+                Logistic,
+                [1.0, 0.999999999986112, 0.999996273360716, 0.5, 1.3888e-11],
+                0.5,
+            ),
             (Polynomial3, [1.0, 1.0, 0.84375, 0.5, 0.0], 0.5),
             (Step, [1.0, 1.0, 1.0, 1.0, 0.0], 1.0),
-            (Inverse, [1.0, 1.0, 0.074074074074074, 0.038461538461538, 0.019607843137255], 0.038461538461538),
-            (InverseSquare, [1.0, 1.0, 0.038461538461538, 0.00990099009901, 0.002493765586035], 0.00990099009901),
-            (Arc, [1.0, 1.0, 0.968245836551854, 0.866025403784439, 0.0], 0.866025403784439),
+            (
+                Inverse,
+                [
+                    1.0,
+                    1.0,
+                    0.074074074074074,
+                    0.038461538461538,
+                    0.019607843137255,
+                ],
+                0.038461538461538,
+            ),
+            (
+                InverseSquare,
+                [
+                    1.0,
+                    1.0,
+                    0.038461538461538,
+                    0.00990099009901,
+                    0.002493765586035,
+                ],
+                0.00990099009901,
+            ),
+            (
+                Arc,
+                [1.0, 1.0, 0.968245836551854, 0.866025403784439, 0.0],
+                0.866025403784439,
+            ),
             (Identity, [0.0, 0.0, 0.25, 0.5, 1.0], 0.5),
         ];
         for (shape, outs, hollow) in table {
@@ -1439,27 +1636,57 @@ mod tests {
         assert_eq!(falloff_mapping(0.3, 0.1, 0.0, 0.8, 0.2, false, One), 0.8);
         let v = falloff_mapping(0.7, 0.5, 0.5, 0.8, 0.2, false, Quadric);
         assert!(close(v, 0.62336, 1e-12), "{v}");
-        assert_eq!(falloff_mapping(0.3, 0.5, 0.5, 0.8, 0.2, false, Quadric), 0.8);
+        assert_eq!(
+            falloff_mapping(0.3, 0.5, 0.5, 0.8, 0.2, false, Quadric),
+            0.8
+        );
         let v = falloff_mapping(0.3, 0.5, 0.5, 0.8, 0.2, true, Quadric);
         assert!(close(v, 0.62336, 1e-12), "{v}");
         assert_eq!(falloff_mapping(0.3, 0.0, 0.5, 1.0, 0.0, false, Linear), 1.0);
         assert_eq!(FalloffShape::from_name("Quadric"), None);
-        assert_eq!(FalloffShape::from_name("inverse square"), Some(InverseSquare));
+        assert_eq!(
+            FalloffShape::from_name("inverse square"),
+            Some(InverseSquare)
+        );
     }
 
     #[test]
     fn sine_wave_values() {
         let x = Vector3D::new(1.0, 0.0, 0.0);
         let p = Point3D::new(0.3, 0.0, 0.0);
-        assert!(close(sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, false), 0.9510565162951536, 1e-15));
-        assert!(close(sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, true), -0.30901699437494773, 1e-15));
+        assert!(close(
+            sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, false),
+            0.9510565162951536,
+            1e-15
+        ));
+        assert!(close(
+            sine_wave_vector_scalar(p, x, 1.0, 1.0, 0.0, true),
+            -0.30901699437494773,
+            1e-15
+        ));
         let q = Point3D::new(0.1, 0.2, 0.3);
         let y2 = Vector3D::new(0.0, 2.0, 0.0);
-        assert!(close(sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, false), 2.309698831278217, 1e-12));
-        assert!(close(sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, true), 0.9567085809127247, 1e-12));
+        assert!(close(
+            sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, false),
+            2.309698831278217,
+            1e-12
+        ));
+        assert!(close(
+            sine_wave_vector_scalar(q, y2, 2.5, 0.8, 0.05, true),
+            0.9567085809127247,
+            1e-12
+        ));
         let d = Vector3D::new(1.0, 1.0, 1.0);
-        assert!(close(sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, false), 0.6990873665253899, 1e-12));
-        assert!(close(sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, true), 0.715036260594241, 1e-12));
+        assert!(close(
+            sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, false),
+            0.6990873665253899,
+            1e-12
+        ));
+        assert!(close(
+            sine_wave_vector_scalar(q, d, 1.0, 2.0, 0.1, true),
+            0.715036260594241,
+            1e-12
+        ));
     }
 
     #[test]
@@ -1468,8 +1695,14 @@ mod tests {
         let tgt = Matrix4::from_translation(Vector3D::new(0.0, 2.0, 0.0));
         let o = Point3D::ORIGIN;
         assert_eq!(referenced_point(o, None, None), o);
-        assert_eq!(referenced_point(o, Some(&src), None), Point3D::new(1.0, 0.0, 0.0));
-        assert_eq!(referenced_point(o, Some(&src), Some(&tgt)), Point3D::new(1.0, -2.0, 0.0));
+        assert_eq!(
+            referenced_point(o, Some(&src), None),
+            Point3D::new(1.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            referenced_point(o, Some(&src), Some(&tgt)),
+            Point3D::new(1.0, -2.0, 0.0)
+        );
         assert_eq!(apply_distance_type(-1.0, 0), Some(-1.0));
         assert_eq!(apply_distance_type(-1.0, 1), Some(1.0));
         assert_eq!(apply_distance_type(-1.0, 2), Some(0.0));
