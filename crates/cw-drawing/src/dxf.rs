@@ -99,6 +99,29 @@ pub fn nearest_line_weight(width_mm: f64) -> i32 {
         .unwrap_or(0)
 }
 
+/// The fixed line type and line weight (hundredths of a millimetre, -3 for the default) of
+/// a drawing layer before any setting styles it. Every layer is colour 7.
+#[must_use]
+pub fn default_layer_style(name: &str) -> (&'static str, i32) {
+    match name {
+        "Bend Center" => ("CENTER2", 25),
+        "Bend Extents" | "Visible" => ("Continuous", 50),
+        "Hidden" => ("HIDDEN2", 35),
+        "Hidden Narrow" => ("HIDDEN2", 25),
+        "Reference" | "Tweak Trail" => ("PHANTOM2", 25),
+        "Visible Narrow" => ("Continuous", 35),
+        "Overlay" => ("ACAD_ISO04W100", 50),
+        "View Labels" | "Hatching" => ("Continuous", 25),
+        "Smart Centers" => ("CENTER2", -3),
+        "Crop Outlines" => ("ZIGZAG", -3),
+        // Exact spellings only: the templates' BORDER, TITLEBLOCK and Titleblock keep the
+        // default weight.
+        "Border" => ("Continuous", 25),
+        "TitleBlock" => ("Continuous", 35),
+        _ => ("Continuous", -3),
+    }
+}
+
 /// Layer names may not hold `<>/\":;?*|=,` characters: they become underscores.
 fn layer_name(name: &str) -> String {
     name.chars()
@@ -231,6 +254,15 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
                 stroke.line_type.engine_name(),
                 dash_pattern_mm(stroke.line_type),
             ));
+        }
+    }
+    // Line types the layer defaults name, for layers that carry no stroke.
+    for l in &pic.layers {
+        if let Some(t) = LineTypes::from_engine_name(default_layer_style(&layer_name(&l.name)).0)
+            && t != LineTypes::Continuous
+            && line_types.insert(t.engine_name())
+        {
+            patterns.push((t.engine_name(), dash_pattern_mm(t)));
         }
     }
     let mut entities = Writer::new(0, k);
@@ -394,12 +426,41 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         .collect();
     let t = table(&mut w, "LAYER", names.len(), false);
     for name in &names {
+        // A layer a setting styles takes the stroke drawn on it; others keep their fixed
+        // defaults.
+        let stroke = pic
+            .layers
+            .iter()
+            .find(|l| &layer_name(&l.name) == name)
+            .and_then(|l| {
+                l.primitives.iter().find_map(|p| match p {
+                    Primitive::Shape { stroke, .. } => Some(stroke),
+                    _ => None,
+                })
+            });
         record(&mut w, "LAYER", &t, "AcDbLayerTableRecord");
         w.pair(2, name);
         w.pair(70, 0);
-        w.pair(62, 7);
-        w.pair(6, "Continuous");
-        w.pair(370, -3);
+        match stroke {
+            Some(s) => {
+                w.pair(62, 7);
+                w.pair(420, true_color(s.color));
+                w.pair(6, s.line_type.engine_name());
+                w.pair(370, nearest_line_weight(s.width));
+            }
+            None => {
+                let (line_type, weight) = default_layer_style(name);
+                // A line type the writer has no pattern for is drawn continuous.
+                let line_type = if line_types.contains(line_type) {
+                    line_type
+                } else {
+                    "Continuous"
+                };
+                w.pair(62, 7);
+                w.pair(6, line_type);
+                w.pair(370, weight);
+            }
+        }
     }
     w.pair(0, "ENDTAB");
 
@@ -961,6 +1022,22 @@ mod tests {
         // Two pixels across 20 mm: 10 mm per pixel.
         assert!(text.contains(" 11\n10.0\n"));
         assert_eq!(text.lines().count() % 2, 0);
+    }
+
+    #[test]
+    fn layer_table_takes_drawn_strokes_or_fixed_defaults() {
+        let mut p = pic();
+        p.layers.push(Layer {
+            name: "Hidden Narrow".into(),
+            primitives: Vec::new(),
+        });
+        let text = write_dxf(&p, &DxfOptions::default());
+        // The drawn hidden stroke styles the Visible layer of this picture.
+        assert!(text.contains("  2\nVisible\n 70\n0\n 62\n7\n420\n0\n  6\nHIDDEN2\n370\n35\n"));
+        assert!(text.contains("  2\nHidden Narrow\n 70\n0\n 62\n7\n  6\nHIDDEN2\n370\n25\n"));
+        assert_eq!(default_layer_style("Visible"), ("Continuous", 50));
+        assert_eq!(default_layer_style("BORDER"), ("Continuous", -3));
+        assert_eq!(default_layer_style("Border"), ("Continuous", 25));
     }
 
     #[test]
