@@ -1521,7 +1521,7 @@ fn monomial_integral(
 /// direct `Curve3D` form (registered absence, item 70: FittedSpline).
 fn curve_to_curve3d(geometry: &CurveGeometry) -> Option<Curve3D> {
     match geometry {
-        CurveGeometry::Line(line) => cw_geom::Line3D::create(line.start(), line.end())
+        CurveGeometry::Line(line) => cw_geom::Line3D::create_proper(line.start(), line.end())
             .ok()
             .map(Curve3D::Line),
         CurveGeometry::Arc(arc) => Some(Curve3D::Arc(*arc)),
@@ -2022,7 +2022,7 @@ mod tests {
     fn push_circle(s: &mut Sketch, center: Point3, radius: f64) -> EntityId {
         s.push_curve(
             CurveKind::Circle,
-            CurveGeometry::Circle(Circle3D::create_by_center(center, Z, radius).expect("circle")),
+            CurveGeometry::Circle(Circle3D::create_proper(center, Z, radius).expect("circle")),
             vec![],
         )
     }
@@ -2031,7 +2031,7 @@ mod tests {
         s.push_curve(
             CurveKind::Ellipse,
             CurveGeometry::Ellipse(
-                Ellipse3D::create(center, Z, Vector3::X, major, minor).expect("ellipse"),
+                Ellipse3D::create_proper(center, Z, Vector3::X, major, minor).expect("ellipse"),
             ),
             vec![],
         )
