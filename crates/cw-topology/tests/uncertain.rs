@@ -6,6 +6,7 @@ mod common;
 
 use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
 use cw_geom::{Circle3D, Curve3D};
+use cw_math::Point3;
 use cw_topology::{
     CoEdge, CoEdgeId, Edge, EdgeId, LoopId, Topology, TopologyError, TopologyParts, Vertex,
     VertexId, repair, traversal, validity,
@@ -137,53 +138,67 @@ fn degenerate_edge_curve_is_unchecked() {
 /// Construction-spec test 56 notes nested/touching loop ambiguity. This crate
 /// treats a loop touching the outer loop (a vertex or segment on its boundary)
 /// as not inside; compare with Fusion's treatment of touching inner loops.
+/// Both fixtures are otherwise-contained: every inner-loop point lies inside
+/// the square or on its boundary, so a rejection can only come from the
+/// boundary contact itself — fixture 1 touches at a single vertex on an outer
+/// segment, fixture 2 shares a whole segment with an outer edge.
 #[test]
-#[ignore = "UNCERTAIN: touching loops (construction-spec test 56) — kernel boundary is outside; pin stands"]
+#[ignore = "UNCERTAIN: touching loops (construction-spec test 56) — strict side test is one containment branch; boundary-contact verdict open; pin stands"]
 fn touching_loops_are_rejected() {
-    let mut topo = Topology::new();
-    let body = topo.add_body();
-    let lump = topo.add_lump(body).unwrap();
-    let shell = topo.add_shell(lump, false).unwrap();
-    let face = topo.add_face(common::unit_z_plane(), shell).unwrap();
-    let outer = topo.add_loop(face).unwrap();
-    let inner = topo.add_loop(face).unwrap();
-    // outer square (0,0)-(4,0)-(4,4)-(0,4), counter-clockwise
+    // outer square (0,0)-(4,0)-(4,4)-(0,4), counter-clockwise, on the z plane
     let o = [
         p3(0.0, 0.0, 0.0),
         p3(4.0, 0.0, 0.0),
         p3(4.0, 4.0, 0.0),
         p3(0.0, 4.0, 0.0),
     ];
-    let mut ov = Vec::new();
-    for pt in o {
-        ov.push(topo.add_vertex(pt));
-    }
-    for i in 0..4 {
-        let e = topo
-            .add_edge(line(o[i], o[(i + 1) % 4]), ov[i], ov[(i + 1) % 4])
-            .unwrap();
-        topo.add_coedge(e, outer, true).unwrap();
-    }
-    // inner triangle whose segment (4,1)-(4,0) lies on the outer edge x = 4
-    let t = [p3(4.0, 0.0, 0.0), p3(5.0, 0.0, 0.0), p3(4.0, 1.0, 0.0)];
-    let mut tv = Vec::new();
-    for pt in t {
-        tv.push(topo.add_vertex(pt));
-    }
-    for i in 0..3 {
-        let e = topo
-            .add_edge(line(t[i], t[(i + 1) % 3]), tv[i], tv[(i + 1) % 3])
-            .unwrap();
-        topo.add_coedge(e, inner, true).unwrap();
-    }
-    let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::InnerLoopOutsideOuter {
-            inner: inner.index(),
-            outer: outer.index(),
-        }),
-        "{problems:?}"
-    );
+    let build = |inner_pts: [Point3; 3]| {
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).unwrap();
+        let shell = topo.add_shell(lump, false).unwrap();
+        let face = topo.add_face(common::unit_z_plane(), shell).unwrap();
+        let outer = topo.add_loop(face).unwrap();
+        let inner = topo.add_loop(face).unwrap();
+        let mut ov = Vec::new();
+        for pt in o {
+            ov.push(topo.add_vertex(pt));
+        }
+        for i in 0..4 {
+            let e = topo
+                .add_edge(line(o[i], o[(i + 1) % 4]), ov[i], ov[(i + 1) % 4])
+                .unwrap();
+            topo.add_coedge(e, outer, true).unwrap();
+        }
+        let mut tv = Vec::new();
+        for pt in inner_pts {
+            tv.push(topo.add_vertex(pt));
+        }
+        for i in 0..3 {
+            let e = topo
+                .add_edge(
+                    line(inner_pts[i], inner_pts[(i + 1) % 3]),
+                    tv[i],
+                    tv[(i + 1) % 3],
+                )
+                .unwrap();
+            topo.add_coedge(e, inner, true).unwrap();
+        }
+        let problems = validity::check(&topo);
+        assert!(
+            problems.contains(&TopologyError::InnerLoopOutsideOuter {
+                inner: inner.index(),
+                outer: outer.index(),
+            }),
+            "{problems:?}"
+        );
+    };
+    // fixture 1 — vertex contact: (2,0) lies on the outer bottom edge; the
+    // other two vertices and both remaining segments are strictly inside
+    build([p3(2.0, 0.0, 0.0), p3(3.0, 1.0, 0.0), p3(1.0, 1.0, 0.0)]);
+    // fixture 2 — shared-segment contact: the segment (1,0)-(3,0) lies along
+    // the outer bottom edge; the rest of the loop is strictly inside
+    build([p3(1.0, 0.0, 0.0), p3(3.0, 0.0, 0.0), p3(2.0, 1.0, 0.0)]);
 }
 
 /// Loop containment (inner inside outer) needs p-curves on non-planar faces
