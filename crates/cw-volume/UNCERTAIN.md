@@ -215,14 +215,12 @@ the volumetric feature map (section 12) where an item exists there.
     lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
     voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
     must give `Outcome::ok` with a non-null payload. Type 3 has no filter — every channel node
-    must give `Outcome::ok` alone. Any other model type breaks (the early exit
-    recorded in the registry); an
-    empty channel-node list returns the initial true. There is no presence test anywhere: a
+    must give `Outcome::ok` alone. Any other model type stops at the first channel node; an
+    empty channel-node list returns true. There is no presence test anywhere: a
     required channel with no channel node is never checked, so types 1/2 can return true where
     the crate reports `ChannelNotPresent`, and extra channel nodes are skipped by both.
-    The per-channel field-reference resolver runs on the
-    descriptor (recorded in the registry): not found → outcome 6, out-of-range entry →
-    code 9. The crate's type-3 walk structurally matches the reference type-3 branch; the
+    Resolving a channel's field reference gives outcome 6 when it is not found and code 9 for
+    an out-of-range entry. The crate's type-3 walk matches the original's type-3 behaviour; the
     pin is un-ignored with the settled `MissingRequiredInput` assertion kept as an active
     regression.
 15. **Plane SDF formula.** `PlaneSDF` defaults (origin (0,0,0), normal (0,0,1)) are settled but
