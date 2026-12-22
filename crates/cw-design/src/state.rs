@@ -325,9 +325,6 @@ pub(crate) struct State {
     pub op_digest: u64,
     /// The number of operations applied.
     pub op_count: u64,
-    /// The plane and curves of each sketch entry that has them, by entry index; a sketch
-    /// without a record lies on the XY plane with no curves.
-    pub sketch_geometry: BTreeMap<u64, crate::geometry::SketchGeometry>,
     /// The geometric inputs of feature entries, by entry index.
     pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
     /// A process-wide unique number that changes with every applied operation.
@@ -516,7 +513,6 @@ impl State {
             root_name: UNSAVED_ROOT_NAME.to_owned(),
             op_digest: 0,
             op_count: 0,
-            sketch_geometry: BTreeMap::new(),
             feature_geometry: BTreeMap::new(),
             revision: next_revision(),
             browser_groups: BTreeMap::new(),
@@ -948,43 +944,6 @@ impl State {
                     },
                     &mut events,
                 )?;
-            }
-            Op::AddSketchOnPlane { name, plane } => {
-                let name = match name {
-                    Some(n) => n.clone(),
-                    None => {
-                        self.names.sketch += 1;
-                        format!("Sketch{}", self.names.sketch)
-                    }
-                };
-                let index = self.insert_at_marker(
-                    EntryData::Sketch {
-                        name,
-                        light_bulb: true,
-                    },
-                    &mut events,
-                )?;
-                self.sketch_geometry.insert(
-                    index,
-                    crate::geometry::SketchGeometry {
-                        plane: *plane,
-                        curves: Vec::new(),
-                    },
-                );
-            }
-            Op::AddSketchCurve { sketch, curve } => {
-                if !matches!(
-                    self.entry(*sketch).map(|e| &e.data),
-                    Some(EntryData::Sketch { .. })
-                ) {
-                    return Err(DesignError::bad_call("the entry is not a sketch"));
-                }
-                self.sketch_geometry
-                    .entry(*sketch)
-                    .or_default()
-                    .curves
-                    .push(*curve);
-                self.edited.insert(Node::Entry(*sketch));
             }
             Op::AttachGeometry(geometry) => {
                 let index = self
