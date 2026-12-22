@@ -646,13 +646,16 @@ struct Running<H> {
     label: String,
 }
 
+/// A `commandStarting` hook: given the command id, returns true to cancel the start.
+pub type StartingHook = Box<dyn FnMut(&str) -> bool>;
+
 /// Runs commands one at a time.
 pub struct CommandManager<H> {
     running: Option<Running<H>>,
     /// The global notifications, oldest first (drained by the application).
     notices: Vec<CommandNotice>,
     /// A starting hook: returning true cancels the start (`isCanceled`).
-    starting: Option<Box<dyn FnMut(&str) -> bool>>,
+    starting: Option<StartingHook>,
     /// The id of the last command that completed and is repeatable.
     last_repeatable: Option<String>,
 }
