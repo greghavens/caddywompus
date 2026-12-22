@@ -26,10 +26,12 @@
 //! **The transform.** The `transform` getter returns the accumulated
 //! transform: the occurrence transform `O` (the identity for a native body)
 //! times the baked transform `B`, oriented by the mapping axis or else by the
-//! mapping transform, with the texture origin (the centre of the cage's
-//! bounding box; for wood, the wood origin through `B`) mapped through `O` as
-//! its translation. The setter solves for the mapping transform that makes
-//! the getter return the given matrix.
+//! mapping transform. Its translation is the texture origin (the centre of
+//! the cage's bounding box; for wood, the wood origin through `B`) mapped
+//! through `O`, plus the translation the oriented product already carries,
+//! so a translated occurrence or baked transform counts twice. The setter
+//! solves for the mapping transform that makes the getter return the given
+//! matrix.
 
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
@@ -526,4 +528,206 @@ fn axis_frame(axis: Vector3) -> Matrix4 {
         (x, y, axis)
     };
     Matrix4::from_coordinate_system(Point3::ORIGIN, x, y, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cw_geom::ErrorCode;
+
+    use super::*;
+    use crate::cage::Cage;
+    use crate::design::{BodiesContext, BodiesOwner, Design};
+    use crate::symmetry::Symmetry;
+    use crate::tsm::TsmSurface;
+
+    /// One quad on [0, 2] x [0, 4] at z = 0: the texture origin is (1, 2, 0).
+    fn body() -> TsplineBody {
+        let mut cage = Cage::new();
+        let v: Vec<_> = [(0.0, 0.0), (2.0, 0.0), (2.0, 4.0), (0.0, 4.0)]
+            .iter()
+            .map(|&(x, y)| cage.add_vertex(Point3::new(x, y, 0.0)).unwrap())
+            .collect();
+        cage.add_face(&v).unwrap();
+        let context: Arc<BodiesContext> =
+            BodiesContext::new(Design::new(true), BodiesOwner::Component);
+        TsplineBody::new(
+            context,
+            "Body1",
+            TsmSurface::primitive(),
+            cage,
+            Symmetry::none(),
+        )
+    }
+
+    fn with_mapping(mode: u32) -> (TsplineBody, TextureMapControl) {
+        let mut b = body();
+        b.set_texture_mapping(Some(TextureMapping::new(mode)));
+        let control = b.texture_map_control().unwrap().unwrap();
+        (b, control)
+    }
+
+    fn code<T: std::fmt::Debug>(r: Result<T, TsplineError>) -> ErrorCode {
+        r.expect_err("error").code()
+    }
+
+    #[test]
+    fn the_control_follows_the_mapping_mode() {
+        let mut b = body();
+        assert_eq!(b.texture_map_control().unwrap(), None);
+        b.set_texture_mapping(Some(TextureMapping::new(1)));
+        let c = b.texture_map_control().unwrap().unwrap();
+        assert_eq!(c.kind(), TextureMapControlKind::Projected);
+        b.set_texture_mapping(Some(TextureMapping::new(6)));
+        let c = b.texture_map_control().unwrap().unwrap();
+        assert_eq!(c.kind(), TextureMapControlKind::ThreeD);
+        b.set_texture_mapping(Some(TextureMapping::new(9)));
+        assert_eq!(code(b.texture_map_control()), ErrorCode::BadApiCallError);
+    }
+
+    #[test]
+    fn the_projection_type_reads_and_writes_native_modes() {
+        let (mut b, c) = with_mapping(5);
+        assert_eq!(
+            c.projected_texture_map_type(&b).unwrap(),
+            ProjectedTextureMapType::Automatic
+        );
+        assert!(c.set_projected_texture_map_type(&mut b, 0).unwrap());
+        assert_eq!(b.texture_mapping().unwrap().mode, 8);
+        // Setting the current mode records nothing.
+        let before = b.last_transaction();
+        assert!(c.set_projected_texture_map_type(&mut b, 0).unwrap());
+        assert_eq!(b.last_transaction(), before);
+        assert_eq!(
+            code(c.set_projected_texture_map_type(&mut b, 5)),
+            ErrorCode::BadApiCallError
+        );
+        // The argument is checked before the mapping is resolved.
+        b.set_texture_mapping(None);
+        assert_eq!(
+            code(c.set_projected_texture_map_type(&mut b, 7)),
+            ErrorCode::BadApiCallError
+        );
+        assert_eq!(
+            code(c.projected_texture_map_type(&b)),
+            ErrorCode::BadApiCallError
+        );
+    }
+
+    #[test]
+    fn box_zeroes_the_axis_and_cylinder_takes_the_request_cap() {
+        let mut b = body();
+        let mut planar = TextureMapping::new(1);
+        planar.axis = Vector3::Z;
+        planar.transform = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0));
+        b.set_texture_mapping(Some(planar.clone()));
+        let c = b.texture_map_control().unwrap().unwrap();
+        assert!(!c.is_capped(&b).unwrap());
+        assert_eq!(
+            code(c.set_is_capped(&mut b, true)),
+            ErrorCode::BadApiCallError
+        );
+        c.set_projected_texture_map_type(&mut b, 4).unwrap();
+        let m = b.texture_mapping().unwrap();
+        assert!(m.cap);
+        assert_eq!(m.axis, Vector3::Z);
+        assert_eq!(m.transform, planar.transform);
+        assert!(c.set_is_capped(&mut b, false).unwrap());
+        assert!(!c.is_capped(&b).unwrap());
+        c.set_projected_texture_map_type(&mut b, 2).unwrap();
+        assert_eq!(b.texture_mapping().unwrap().axis, Vector3::ZERO);
+        assert!(b.undo());
+        assert_eq!(b.texture_mapping().unwrap().mode, 4);
+    }
+
+    #[test]
+    fn the_transform_setter_inverts_the_getter() {
+        let (mut b, c) = with_mapping(1);
+        // Identity mapping: the texture origin is the translation.
+        assert_eq!(
+            c.transform(&b).unwrap(),
+            Matrix4::from_translation(Vector3::new(1.0, 2.0, 0.0))
+        );
+        let target = Matrix4::rotation(0.5, Vector3::Z, Point3::new(3.0, -1.0, 2.0));
+        assert!(c.set_transform(&mut b, Some(&target)).unwrap());
+        assert!(c.transform(&b).unwrap().is_equal_to(&target));
+        assert_eq!(
+            code(c.set_transform(&mut b, None)),
+            ErrorCode::BadApiCallError
+        );
+        assert!(c.reset(&mut b).unwrap());
+        assert_eq!(b.texture_mapping().unwrap().transform, Matrix4::IDENTITY);
+    }
+
+    #[test]
+    fn an_axis_orients_the_transform() {
+        let mut b = body();
+        let mut m = TextureMapping::new(1);
+        m.axis = Vector3::X;
+        b.set_texture_mapping(Some(m));
+        let c = b.texture_map_control().unwrap().unwrap();
+        let t = c.transform(&b).unwrap();
+        let (origin, x, y, z) = t.get_as_coordinate_system();
+        // The frame (Y, Z, X) applied twice.
+        assert_eq!((x, y, z), (Vector3::Z, Vector3::X, Vector3::Y));
+        assert_eq!(origin, Point3::new(1.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn an_occurrence_moves_the_texture_origin() {
+        let (b, _) = with_mapping(1);
+        let shift = Vector3::new(10.0, 0.0, 0.0);
+        let occurrence = b
+            .design()
+            .add_occurrence(Matrix4::from_translation(shift))
+            .unwrap();
+        let c = b.texture_map_control_in(occurrence).unwrap().unwrap();
+        // The origin goes through the occurrence (11, 2, 0) and the
+        // translation of the oriented `O · B` (10, 0, 0) is added to it.
+        assert_eq!(
+            c.transform(&b).unwrap().translation(),
+            Vector3::new(21.0, 2.0, 0.0)
+        );
+        // The unoriented form carries the mapped origin alone, so the setter
+        // still inverts the getter.
+        let mut b = b;
+        let target = Matrix4::from_translation(Vector3::new(-3.0, 4.0, 1.0));
+        assert!(c.set_transform(&mut b, Some(&target)).unwrap());
+        assert!(c.transform(&b).unwrap().is_equal_to(&target));
+    }
+
+    #[test]
+    fn best_fit_orients_a_wood_mapping_to_the_display_mesh() {
+        let mut b = body();
+        let mut wood = TextureMapping::new(6);
+        wood.wood = Some(WoodMapping {
+            origin: Point3::new(5.0, 5.0, 5.0),
+            board_face_axis: Vector3::ZERO,
+        });
+        wood.transform = Matrix4::from_translation(Vector3::new(0.0, 1.0, 0.0));
+        b.set_texture_mapping(Some(wood));
+        b.set_texture_uvw_axes(Matrix4::from_coordinate_system(
+            Point3::ORIGIN,
+            Vector3::Y,
+            Vector3::Z,
+            Vector3::X,
+        ));
+        let c = b.texture_map_control().unwrap().unwrap();
+        // A wood mapping's origin comes from the wood record.
+        assert_eq!(
+            c.transform(&b).unwrap().translation(),
+            Vector3::new(5.0, 6.0, 5.0)
+        );
+        assert!(c.best_fit(&mut b).unwrap());
+        let m = b.texture_mapping().unwrap();
+        assert_eq!(m.axis, Vector3::X);
+        assert_eq!(m.transform, Matrix4::IDENTITY);
+        assert_eq!(
+            code(c.projected_texture_map_type(&b)),
+            ErrorCode::BadApiCallError
+        );
+        let other = body();
+        assert_eq!(code(c.transform(&other)), ErrorCode::BadApiCallError);
+    }
 }
