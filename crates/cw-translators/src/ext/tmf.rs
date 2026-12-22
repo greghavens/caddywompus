@@ -53,22 +53,71 @@ impl ResourceObjectType {
     }
 }
 
-/// `ResourceObjectTypeExtensionData`. Its type id and payload layout are not recorded;
-/// this crate stores the attribute value as UTF-8 under the class name (`UNCERTAIN.md`).
+impl ResourceObjectType {
+    /// The extension's stored value: 1 model, 2 solid support, 3 support, 4 other.
+    /// Surface has none (it is never written).
+    #[must_use]
+    pub const fn ext_value(self) -> Option<i32> {
+        match self {
+            Self::Model => Some(1),
+            Self::SolidSupport => Some(2),
+            Self::Support => Some(3),
+            Self::Other => Some(4),
+            Self::Surface => None,
+        }
+    }
+
+    /// The type of a stored value; 0 (unset) and unknown values give `None` (the writer
+    /// then keeps its default, model).
+    #[must_use]
+    pub const fn from_ext_value(v: i64) -> Option<Self> {
+        match v {
+            1 => Some(Self::Model),
+            2 => Some(Self::SolidSupport),
+            3 => Some(Self::Support),
+            4 => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    /// The 3MF library's object-type number (other 0, model 1, support 2, solid
+    /// support 3).
+    #[must_use]
+    pub const fn library_value(self) -> i32 {
+        match self {
+            Self::Other => 0,
+            Self::Model => 1,
+            Self::Support => 2,
+            Self::SolidSupport => 3,
+            Self::Surface => 4,
+        }
+    }
+}
+
+/// The extension type id of [`ResourceObjectTypeExtensionData`].
+pub const RESOURCE_OBJECT_TYPE_ID: &str = "F380B0CE-D46F-42C0-A166-8B0F2D6838AF";
+
+/// `ResourceObjectTypeExtensionData`: the payload is the compact JSON
+/// `{"m_resObjType":N}` with N from [`ResourceObjectType::ext_value`] (0 = unset).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ResourceObjectTypeExtensionData(pub ResourceObjectType);
+pub struct ResourceObjectTypeExtensionData(pub Option<ResourceObjectType>);
 
 impl ExtensionData for ResourceObjectTypeExtensionData {
-    const TYPE_ID: &'static str = "C3MFExtensionData::ResourceObjectTypeExtensionData";
+    const TYPE_ID: &'static str = RESOURCE_OBJECT_TYPE_ID;
 
     fn to_bytes(&self) -> Vec<u8> {
-        self.0.as_str().as_bytes().to_vec()
+        let n = self.0.and_then(ResourceObjectType::ext_value).unwrap_or(0);
+        format!("{{\"m_resObjType\":{n}}}").into_bytes()
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let s = std::str::from_utf8(bytes)
-            .map_err(|_| TranslatorError::parse("3MF object type is not text"))?;
-        ResourceObjectType::parse(s).map(Self)
+        let v: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|e| TranslatorError::parse(format!("3MF object type: {e}")))?;
+        let n = v
+            .get("m_resObjType")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| TranslatorError::parse("3MF object type: no m_resObjType"))?;
+        Ok(Self(ResourceObjectType::from_ext_value(n)))
     }
 }
 
@@ -82,15 +131,33 @@ mod tests {
             ResourceObjectType::Model,
             ResourceObjectType::Support,
             ResourceObjectType::SolidSupport,
-            ResourceObjectType::Surface,
             ResourceObjectType::Other,
         ] {
-            let e = ResourceObjectTypeExtensionData(t);
+            let e = ResourceObjectTypeExtensionData(Some(t));
             assert_eq!(
                 ResourceObjectTypeExtensionData::from_bytes(&e.to_bytes()).unwrap(),
                 e
             );
         }
+        assert_eq!(
+            ResourceObjectTypeExtensionData(Some(ResourceObjectType::Support)).to_bytes(),
+            br#"{"m_resObjType":3}"#
+        );
+        assert_eq!(
+            ResourceObjectTypeExtensionData(None).to_bytes(),
+            br#"{"m_resObjType":0}"#
+        );
+        assert_eq!(
+            ResourceObjectTypeExtensionData(Some(ResourceObjectType::Surface)).to_bytes(),
+            br#"{"m_resObjType":0}"#
+        );
+        assert_eq!(
+            ResourceObjectTypeExtensionData::from_bytes(br#"{"m_resObjType":0}"#)
+                .unwrap()
+                .0,
+            None
+        );
+        assert_eq!(ResourceObjectType::SolidSupport.library_value(), 3);
         assert_eq!(
             ResourceObjectType::parse("").unwrap(),
             ResourceObjectType::Model
