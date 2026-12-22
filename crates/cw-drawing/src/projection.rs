@@ -105,8 +105,15 @@ impl ViewFrame {
         let s = if third_angle { 1.0 } else { -1.0 };
         let (fx, fy) = (f64::from(sx) * s, f64::from(sy) * s);
         if sx != 0 && sy != 0 {
-            let eye = self.z + self.x * fx + self.y * fy;
-            return Self::from_eye(eye, self.y);
+            // The camera orbits 45 degrees about the parent's up axis and then by
+            // DIAGONAL_VIEW_ELEVATION about its own right axis; the up vector follows.
+            let h = std::f64::consts::FRAC_PI_4 * fx;
+            let v = -DIAGONAL_VIEW_ELEVATION * fy;
+            let (sh, ch, sv, cv) = (h.sin(), h.cos(), v.sin(), v.cos());
+            let z = self.x * (sh * cv) + self.y * (-sv) + self.z * (ch * cv);
+            let y = self.x * (sh * sv) + self.y * cv + self.z * (ch * sv);
+            let x = y.cross(z);
+            return Some(Self { x, y, z });
         }
         if sx != 0 {
             // Quarter turn about the screen up axis.
@@ -315,6 +322,10 @@ pub struct ProjectedCurve {
     /// The source.
     pub origin: CurveOrigin,
 }
+
+/// The elevation (radians) of a projected view placed on a diagonal of its parent: close to,
+/// but not exactly, the true isometric angle.
+pub const DIAGONAL_VIEW_ELEVATION: f64 = 0.613_657_765_001_090_4;
 
 /// Fraction of its parameter length trimmed from each end of every visible piece of an open
 /// tangent edge shown shortened: half of one tenth, where the tenth is the double nearest
@@ -1798,9 +1809,31 @@ mod tests {
         let top = ViewFrame::for_orientation(ViewOrientationTypes::Top).unwrap();
         assert!((third_top.z - top.z).length() < 1e-12);
         assert!((third_top.y - top.y).length() < 1e-12);
-        let iso = f.projected(1, 1, true).unwrap();
-        let expected = ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap();
-        assert!((iso.z - expected.z).length() < 1e-12);
+        // Diagonals: 45 degrees round, DIAGONAL_VIEW_ELEVATION up or down; first angle looks
+        // from the opposite corner.
+        let close = |a: Vector3, b: (f64, f64, f64)| {
+            assert!((a - Vector3::new(b.0, b.1, b.2)).length() < 1e-6, "{a:?}");
+        };
+        let ur = f.projected(1, 1, true).unwrap();
+        close(ur.z, (0.578_093, 0.575_862, 0.578_093));
+        close(ur.y, (-0.407_196, 0.817_547, -0.407_196));
+        assert!((ur.x.cross(ur.y).dot(ur.z) - 1.0).abs() < 1e-12);
+        close(
+            f.projected(-1, 1, true).unwrap().z,
+            (-0.578_093, 0.575_862, 0.578_093),
+        );
+        let ll = f.projected(-1, -1, true).unwrap();
+        close(ll.z, (-0.578_093, -0.575_862, 0.578_093));
+        close(ll.y, (-0.407_196, 0.817_547, 0.407_196));
+        close(
+            f.projected(1, -1, true).unwrap().z,
+            (0.578_093, -0.575_862, 0.578_093),
+        );
+        let first_ur = f.projected(1, 1, false).unwrap();
+        assert!((first_ur.z - ll.z).length() < 1e-12 && (first_ur.y - ll.y).length() < 1e-12);
+        // Not quite the isometric orientation.
+        let iso = ViewFrame::for_orientation(ViewOrientationTypes::IsoTopRight).unwrap();
+        assert!((ur.z - iso.z).length() > 1e-3);
         assert!(f.projected(0, 0, true).is_none());
     }
 
