@@ -1273,20 +1273,18 @@ impl Sketch {
         Ok(())
     }
 
-    /// `Sketch::copy(sketchEntities, transform, targetSketch)` — §6.5. Duplicates the
-    /// entities with the transform applied, into this sketch (`targetSketch` = null) or
-    /// into `targetSketch`; the entities must all belong to this sketch. Validation
-    /// (§6.5): an empty collection or a non-similarity transform fails with code 3;
-    /// every entry must be a usable sketch entity of this sketch (null or foreign fails).
-    /// The copies keep the originals' flags (UNCERTAIN item 43). Constraints whose
-    /// entities are all copied are remapped onto the copies — every geometric-constraint
-    /// kind the crate carries is similarity-invariant, so Fusion's copied-when-they-
-    /// remain-valid-under-the-transform rule drops nothing here; its worked example is a
-    /// horizontal dimension under a rotation, and dimensions are §10 (not represented
-    /// yet). Constraints touching entities outside the copied set stay with the originals.
-    /// Point references remap to copied points; a reference to a point that was not copied
-    /// is dropped (no dangling references). The returned ids are the copies', in input
-    /// order.
+    /// `Sketch::copy(sketchEntities, transform, targetSketch)`: duplicates the entities with
+    /// the transform applied, into this sketch (`targetSketch` = null) or into
+    /// `targetSketch`; the entities must all belong to this sketch. An empty collection or a
+    /// transform that is not rigid-plus-uniform-scale fails with code 3, and so does a null
+    /// or foreign entry.
+    ///
+    /// The copies keep the originals' flags. The constraints and dimensions whose entities
+    /// are all copied are copied with them, except that a transform that does more than
+    /// translate (a rotation, mirror or scale) drops the horizontal and vertical constraints
+    /// and the horizontal and vertical linear dimensions. A copied dimension measures the
+    /// copied geometry. Point references remap to copied points; a reference to a point that
+    /// was not copied is dropped. The returned ids are the copies', in input order.
     pub fn copy_entities(
         &mut self,
         entities: &[SketchEntityArg],
@@ -1328,14 +1326,26 @@ impl Sketch {
                 ids.push(self.alloc());
             }
         }
-        // Constraints between copied entities: remapped onto the copies (item 43), when they
-        // stay valid under the transform (§6.5): a horizontal or vertical constraint is
-        // dropped when the transform turns the sketch axes.
-        let keeps_axes = {
-            let x = transform.transform_vector(Vector3::X);
-            x.cross(Vector3::X).length() <= 1e-12 * x.length()
-        };
+        // Constraints and dimensions between copied entities follow the copies; anything
+        // tied to the sketch axes survives only a pure translation.
+        let keeps_axes = is_pure_translation(transform);
         let remap = remap_pairs(&sources, &ids);
+        let scale = transform.transform_vector(Vector3::X).length();
+        let dimensions: Vec<(crate::dimensions::DimensionKind, Point3, bool, f64)> = self
+            .dimensions
+            .iter()
+            .filter_map(|d| {
+                let kind = d.kind.remapped(|e| remap_of(&remap, e))?;
+                (keeps_axes || !kind.is_axis_bound()).then(|| {
+                    (
+                        kind,
+                        transform.transform_point(d.text_position),
+                        d.is_driving,
+                        d.value * scale,
+                    )
+                })
+            })
+            .collect();
         let mut added: Vec<GeometricConstraint> = Vec::new();
         for c in &self.constraints {
             let refs = c.entities();
@@ -1369,6 +1379,13 @@ impl Sketch {
             dest.entities.push(copy);
         }
         dest.constraints.extend(added);
+        for (kind, text, is_driving, scaled) in dimensions {
+            let value = dest
+                .measure_dimension(&crate::edit_plan::EditPlan::default(), &kind, text)
+                .unwrap_or(scaled);
+            dest.commit_dimension(kind, value, text, is_driving)
+                .expect("a copied dimension dimensions new entities only");
+        }
         Ok(out)
     }
 
@@ -1913,6 +1930,12 @@ pub(crate) fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<P
 /// all cells finite), and the three columns of its linear part must have equal squared
 /// lengths within `UNIFORM_SCALE_RELATIVE_TOLERANCE` × l0 (l0 = the first column's squared
 /// length, finite and positive) and be mutually orthogonal within the same tolerance.
+/// True when the linear part of `m` is the identity: the transform only translates.
+pub(crate) fn is_pure_translation(m: &Matrix4) -> bool {
+    let a = &m.m;
+    (0..3).all(|i| (0..3).all(|j| (a[i][j] - if i == j { 1.0 } else { 0.0 }).abs() <= 1e-12))
+}
+
 fn is_similarity(m: &Matrix4) -> bool {
     let r = m.m[3];
     if r != [0.0, 0.0, 0.0, 1.0] || !m.m.iter().flatten().all(|x| x.is_finite()) {

@@ -359,6 +359,81 @@ fn duplicate_class(kind: &DimensionKind) -> Option<u8> {
 }
 
 /// The dimensioned geometries of a kind, in argument order.
+impl DimensionKind {
+    /// The kind with every dimensioned entity replaced through `f`; `None` when `f` has no
+    /// replacement for one of them, or for the offset-curves kind, which dimensions an
+    /// offset constraint rather than entities.
+    pub(crate) fn remapped(&self, f: impl Fn(EntityId) -> Option<EntityId>) -> Option<Self> {
+        Some(match self {
+            Self::Linear {
+                entity_one,
+                entity_two,
+                orientation,
+            } => Self::Linear {
+                entity_one: f(*entity_one)?,
+                entity_two: f(*entity_two)?,
+                orientation: *orientation,
+            },
+            Self::Offset { line, entity_two } => Self::Offset {
+                line: f(*line)?,
+                entity_two: f(*entity_two)?,
+            },
+            Self::Angular {
+                line_one,
+                line_two,
+                supplementary,
+            } => Self::Angular {
+                line_one: f(*line_one)?,
+                line_two: f(*line_two)?,
+                supplementary: *supplementary,
+            },
+            Self::Diameter { entity } => Self::Diameter {
+                entity: f(*entity)?,
+            },
+            Self::Radial { entity } => Self::Radial {
+                entity: f(*entity)?,
+            },
+            Self::EllipseMajorRadius { ellipse } => Self::EllipseMajorRadius {
+                ellipse: f(*ellipse)?,
+            },
+            Self::EllipseMinorRadius { ellipse } => Self::EllipseMinorRadius {
+                ellipse: f(*ellipse)?,
+            },
+            Self::ConcentricCircle {
+                circle_one,
+                circle_two,
+            } => Self::ConcentricCircle {
+                circle_one: f(*circle_one)?,
+                circle_two: f(*circle_two)?,
+            },
+            Self::OffsetCurves { .. } => return None,
+            Self::TangentDistance {
+                entity_one,
+                entity_two,
+            } => Self::TangentDistance {
+                entity_one: f(*entity_one)?,
+                entity_two: f(*entity_two)?,
+            },
+            Self::LinearDiameter { line, entity_two } => Self::LinearDiameter {
+                line: f(*line)?,
+                entity_two: f(*entity_two)?,
+            },
+        })
+    }
+
+    /// True for a horizontal or vertical linear dimension, which only holds while the
+    /// sketch axes keep their directions.
+    pub(crate) fn is_axis_bound(&self) -> bool {
+        matches!(
+            self,
+            Self::Linear {
+                orientation: DimensionOrientations::Horizontal | DimensionOrientations::Vertical,
+                ..
+            }
+        )
+    }
+}
+
 fn geometries(kind: &DimensionKind) -> Vec<EntityId> {
     match kind {
         DimensionKind::Linear {
