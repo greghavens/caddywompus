@@ -233,7 +233,12 @@ fn gender_bit(is_internal: bool) -> u8 {
 /// The entry of a designation for a gender. A straight thread's class must match
 /// a class of that gender exactly (case-sensitive); there is no fallback. A
 /// tapered thread ignores the class and takes the gender's entry.
-fn resolve_entry(designation: usize, is_internal: bool, class: &str, is_tapered: bool) -> Option<usize> {
+fn resolve_entry(
+    designation: usize,
+    is_internal: bool,
+    class: &str,
+    is_tapered: bool,
+) -> Option<usize> {
     let bit = gender_bit(is_internal);
     entries_of_designation(designation)
         .filter(|&ei| entry_gender(ei) == bit)
@@ -376,7 +381,13 @@ impl ThreadInfo {
             cosmetic_straight_readback: false,
             owner: None,
         };
-        info.lookup(is_tapered, is_internal, thread_type, thread_designation, thread_class)?;
+        info.lookup(
+            is_tapered,
+            is_internal,
+            thread_type,
+            thread_designation,
+            thread_class,
+        )?;
         Ok(info)
     }
 
@@ -395,11 +406,12 @@ impl ThreadInfo {
         let family = resolve_family(thread_type, is_tapered).ok_or_else(|| {
             FeatureError::RequestFailedRuntime(format!("thread family not found: {thread_type}"))
         })?;
-        let (size, designation) = find_designation(family, thread_designation).ok_or_else(|| {
-            FeatureError::RequestFailedRuntime(format!(
-                "thread designation not found: {thread_designation}"
-            ))
-        })?;
+        let (size, designation) =
+            find_designation(family, thread_designation).ok_or_else(|| {
+                FeatureError::RequestFailedRuntime(format!(
+                    "thread designation not found: {thread_designation}"
+                ))
+            })?;
         self.thread_type = Some(thread_type.to_string());
         self.thread_designation = Some(thread_designation.to_string());
         self.thread_class = Some(thread_class.to_string());
@@ -644,47 +656,70 @@ impl ThreadInfo {
         self.owner = Some(owner);
     }
 
-    /// Re-resolves the info against the tables with new key strings. The
-    /// resolved numbers follow the new keys; an unresolvable key leaves the
-    /// info unresolved (the re-resolution rule is CF-33).
+    /// Re-resolves the info against the tables with a full new key set
+    /// (§14.1 `redefine`, the `create` argument set).
+    ///
+    /// A standalone info runs the `create` lookup on itself, then sets the
+    /// handedness, and returns `Ok(true)`. An unknown family or designation
+    /// fails with code 3 and changes nothing; a designation whose class does not
+    /// match fails with code 3 after the keys, the gender and the designation
+    /// (so the pitch) have been overwritten, while the diameters keep their old
+    /// values.
+    ///
+    /// A feature-owned info first runs the roll-back gate on the owning
+    /// feature — the hole, for a hole-owned thread. It then redefines a copy of
+    /// the feature's info: a lookup failure is code 3 and leaves the feature
+    /// untouched. On success the feature takes the copy in one undoable edit
+    /// labelled "Redefine thread".
+    #[allow(clippy::too_many_arguments)]
     pub fn redefine(
         &mut self,
         component: &mut Component,
+        is_tapered: bool,
+        is_internal: bool,
         thread_type: &str,
         thread_designation: &str,
         thread_class: &str,
+        is_right_handed: bool,
     ) -> Result<bool, FeatureError> {
-        if let Some(owner) = self.owner {
-            // The owner path runs the rollback gate FIRST (the clearance.rs
-            // pattern): the owning thread must be rolled back before its info
-            // changes, and the recompute is marked after the write.
-            ThreadFeature::check_editable(component, owner)?;
-            let rebuilt = Self::create(
-                self.is_tapered(),
-                self.is_internal,
+        let Some(owner) = self.owner else {
+            self.lookup(
+                is_tapered,
+                is_internal,
                 thread_type,
                 thread_designation,
                 thread_class,
-                self.is_right_handed,
             )?;
-            if let Some(state) = component.thread_state_mut(owner) {
-                state.thread_info = rebuilt;
-                state.thread_info.set_owner(owner);
-            }
-            ThreadFeature::mark_recompute(component, owner);
-            Ok(true)
-        } else {
-            let rebuilt = Self::create(
-                self.is_tapered(),
-                self.is_internal,
-                thread_type,
-                thread_designation,
-                thread_class,
-                self.is_right_handed,
-            )?;
-            *self = rebuilt;
-            Ok(false)
+            self.is_right_handed = is_right_handed;
+            self.cosmetic_straight_readback = false;
+            return Ok(true);
+        };
+        let gate = component
+            .thread_state(owner)
+            .and_then(|state| state.hole)
+            .unwrap_or(owner);
+        ThreadFeature::check_editable(component, gate)?;
+        let mut copy = component
+            .thread_state(owner)
+            .map_or_else(|| self.clone(), |state| state.thread_info.clone());
+        copy.lookup(
+            is_tapered,
+            is_internal,
+            thread_type,
+            thread_designation,
+            thread_class,
+        )?;
+        copy.is_right_handed = is_right_handed;
+        copy.cosmetic_straight_readback = false;
+        copy.set_owner(owner);
+        if let Some(state) = component.thread_state_mut(owner) {
+            state.thread_info = copy.clone();
+            state.is_right_handed = is_right_handed;
         }
+        component.record_undo_label("Redefine thread");
+        ThreadFeature::mark_recompute(component, owner);
+        *self = copy;
+        Ok(true)
     }
 }
 
@@ -840,12 +875,11 @@ impl ThreadDataQuery {
         let family = resolve_family(thread_type, self.is_tapered).ok_or_else(|| {
             FeatureError::RequestFailedRuntime(format!("thread family not found: {thread_type}"))
         })?;
-        let (_, designation) = find_designation(family, thread_designation)
-            .ok_or_else(|| {
-                FeatureError::RequestFailedRuntime(format!(
-                    "thread designation not found: {thread_designation}"
-                ))
-            })?;
+        let (_, designation) = find_designation(family, thread_designation).ok_or_else(|| {
+            FeatureError::RequestFailedRuntime(format!(
+                "thread designation not found: {thread_designation}"
+            ))
+        })?;
         let bit = gender_bit(is_internal);
         Ok(entries_of_designation(designation)
             .filter(|&ei| entry_gender(ei) == bit)

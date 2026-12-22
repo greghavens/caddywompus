@@ -1462,40 +1462,78 @@ fn hole_compute_heads_need_landed_dimensions() {
     assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 }
 
-// Thread pins (CF-28..CF-38)
+// Thread tests
 
 use cw_features::thread::{
     ThreadDataQuery, ThreadFace, ThreadFeatureInput, ThreadInfo, tapped_thread, tapped_thread_info,
 };
+use cw_features::thread_add::add_thread;
 
-/// CF-28: the face representation is a three-fact placeholder
-/// (cylindrical, outside sense, axial length); the settled uniformity checks
-/// consume those facts, while the sense-vs-gender and length-bound checks are
-/// not modelled.
+fn m6_internal() -> ThreadInfo {
+    ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap()
+}
+
+/// Thread input construction checks no face geometry; the add checks each
+/// face's shape, its sense against the thread gender, and the partial bounds.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn thread_face_is_a_topology_placeholder() {
+fn thread_face_checks_run_at_add() {
     let face = ThreadFace::new(true, false, 2.5);
     assert!(face.is_cylindrical());
     assert!(!face.outside_sense());
     assert!((face.axial_length_cm() - 2.5).abs() < f64::EPSILON);
 
-    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true).unwrap();
-    // A non-cylindrical face fails with code 3.
-    let flat = ThreadFace::new(false, false, 2.5);
-    let err = ThreadFeatureInput::new(vec![flat], info.clone()).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    // A mixed hole/cylinder collection fails with code 3.
     let inside = ThreadFace::new(true, false, 2.5);
     let outside = ThreadFace::new(true, true, 2.5);
-    let err = ThreadFeatureInput::new(vec![inside, outside], info).unwrap_err();
+    let flat = ThreadFace::new(false, false, 2.5);
+    let mut comp = Component::new();
+
+    // A flat face is accepted by the input and refused by the add.
+    let input = ThreadFeatureInput::new(vec![flat], m6_internal()).unwrap();
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // Internal thread on [inside, outside]: the outside face disagrees.
+    let input =
+        ThreadFeatureInput::new(vec![inside.clone(), outside.clone()], m6_internal()).unwrap();
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // Internal thread on [outside, outside]: same failure.
+    let input = ThreadFeatureInput::new(vec![outside.clone(), outside], m6_internal()).unwrap();
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // Internal thread on [inside, inside]: succeeds.
+    let input =
+        ThreadFeatureInput::new(vec![inside.clone(), inside.clone()], m6_internal()).unwrap();
+    assert!(add_thread(&mut comp, &input).is_ok());
+
+    // A face with no usable axial length: code 2.
+    let input =
+        ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 0.0)], m6_internal()).unwrap();
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+
+    // A partial thread whose offset passes the face end: code 3.
+    let mut input = ThreadFeatureInput::new(vec![inside.clone()], m6_internal()).unwrap();
+    input.set_is_full_length(false);
+    input.set_thread_offset(ValueInput::Real(2.5 + 1e-5));
+    input.set_thread_length(ValueInput::Real(1.0));
+    let err = add_thread(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    // A partial thread whose length passes the face end: code 3.
+    let mut input = ThreadFeatureInput::new(vec![inside], m6_internal()).unwrap();
+    input.set_is_full_length(false);
+    input.set_thread_offset(ValueInput::Real(0.0));
+    input.set_thread_length(ValueInput::Real(2.6));
+    let err = add_thread(&mut comp, &input).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-29: the header "returns null" divergence — an unresolvable key fails
-/// with code 3 instead of yielding a null object.
+/// An unresolvable family, designation or class fails with code 3; the
+/// designation match is case-sensitive.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn thread_info_lookup_fails_with_code3() {
     let err = ThreadInfo::create(false, true, "No Such Family", "6.0", "6H", true).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
@@ -1509,12 +1547,19 @@ fn thread_info_lookup_fails_with_code3() {
     )
     .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "m6x1", "6H", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "zz", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // The family name matches regardless of case.
+    assert!(ThreadInfo::create(false, true, "iso metric profile", "M6x1", "6H", true).is_ok());
 }
 
-/// CF-30: the fixture-backed model echoes the designation into the class for
-/// tapered recommendations (the spec text would fail an empty class with code 2).
+/// A tapered recommendation reports the designation as the class; the
+/// tapered tables hold internal threads only.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn recommend_tapered_echoes_designation_as_class() {
     let query = ThreadDataQuery::create(true);
     let (designation, class) = query
@@ -1522,51 +1567,158 @@ fn recommend_tapered_echoes_designation_as_class() {
         .expect("tapered recommendation succeeds");
     assert!(!designation.is_empty());
     assert_eq!(designation, class);
+    let err = query.recommend_thread_data(1.0, false, "NPT").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-31: a null class becomes the empty string at the boundary (the model
-/// cannot pass null at all); the empty class then resolves via the fallback.
+/// An empty class on a straight thread matches no class and fails with code 3;
+/// a tapered thread ignores the class.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn null_class_becomes_the_empty_string() {
-    let info = ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "", true).unwrap();
-    // The resolved entry's class reads back, not the empty input.
+fn empty_class_fails_for_straight_threads() {
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let info =
+        ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "6H", true).unwrap();
     assert_eq!(info.thread_class(), "6H");
     assert!((info.major_diameter() - 1.0198).abs() < 1e-9);
+    let npt = ThreadDataQuery::create(true)
+        .recommend_thread_data(1.0, true, "NPT")
+        .unwrap()
+        .0;
+    assert!(ThreadInfo::create(true, true, "NPT", &npt, "", true).is_ok());
 }
 
-/// CF-32: a size-name input defaults to the coarse-series designation — the
-/// largest effective pitch among the non-obsolete designations of that size.
+/// A size name is not a designation: there is no size-name fallback.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn size_name_defaults_to_coarse_designation() {
-    let m10 = ThreadInfo::create(false, true, "ISO Metric profile", "10.0", "6H", true).unwrap();
-    assert_eq!(m10.thread_designation(), "M10x1.5");
-    let m6 = ThreadInfo::create(false, true, "ISO Metric profile", "6.0", "6H", true).unwrap();
-    assert_eq!(m6.thread_designation(), "M6x1");
+fn size_name_is_not_a_designation() {
+    let err =
+        ThreadInfo::create(false, true, "ISO Metric profile", "10.0", "6H", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = ThreadInfo::create(false, true, "ISO Metric profile", "6.0", "6H", true).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-33: redefine replaces the resolution on success (the standalone form
-/// returns false); an unresolvable key fails with code 3 leaving the previous
-/// resolution intact.
+/// A standalone redefine resolves in place and returns true; an unknown
+/// designation changes nothing; an unmatched class has already overwritten
+/// the keys while the diameters keep their old values.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn redefine_failure_keeps_previous_resolution() {
+fn standalone_thread_redefine() {
     let mut info =
         ThreadInfo::create(false, true, "ISO Metric profile", "M10x1.5", "6H", true).unwrap();
     let mut comp = Component::new();
     assert!(
-        !info
-            .redefine(&mut comp, "ISO Metric profile", "M6x1", "6H")
-            .unwrap()
+        info.redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "M6x1",
+            "6H",
+            true
+        )
+        .unwrap()
     );
     // M6x1 internal 6H: major 6.147 mm → 0.6147 cm.
     assert!((info.major_diameter() - 0.6147).abs() < 1e-9);
     let err = info
-        .redefine(&mut comp, "ISO Metric profile", "No Such Designation", "6H")
+        .redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "No Such Designation",
+            "6H",
+            true,
+        )
         .unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(info.thread_designation(), "M6x1");
     assert!((info.major_diameter() - 0.6147).abs() < 1e-9);
+    let err = info
+        .redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "M10x1.5",
+            "zz",
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(info.thread_designation(), "M10x1.5");
+    assert!((info.major_diameter() - 0.6147).abs() < 1e-9);
+    assert!(comp.undo_log().is_empty());
+}
+
+/// A feature-owned redefine leaves the feature untouched on a lookup failure
+/// and records one undo entry on success.
+#[test]
+fn owned_thread_redefine() {
+    let mut comp = Component::new();
+    let input =
+        ThreadFeatureInput::new(vec![ThreadFace::new(true, false, 2.5)], m6_internal()).unwrap();
+    let id = add_thread(&mut comp, &input).unwrap();
+    // Not rolled back: the gate refuses with code 3 before any lookup.
+    let mut probe = cw_features::thread::ThreadFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .thread_info();
+    let err = probe
+        .redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "M10x1.5",
+            "6H",
+            true,
+        )
+        .unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    comp.roll_to(id).unwrap();
+    let mut info = cw_features::thread::ThreadFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .thread_info();
+    let before = comp.undo_log().len();
+    let err = info
+        .redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "M6x1",
+            "zz",
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(comp.undo_log().len(), before);
+    let stored = cw_features::thread::ThreadFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .thread_info();
+    assert_eq!(stored.thread_class(), "6H");
+    assert!(
+        info.redefine(
+            &mut comp,
+            false,
+            true,
+            "ISO Metric profile",
+            "M10x1.5",
+            "6H",
+            true
+        )
+        .unwrap()
+    );
+    assert_eq!(comp.undo_log().len(), before + 1);
+    let stored = cw_features::thread::ThreadFeatures::new(&comp)
+        .item(0)
+        .unwrap()
+        .thread_info();
+    assert_eq!(stored.thread_designation(), "M10x1.5");
 }
 
 /// CF-34: a designation duplicated across two sizes of one family resolves to
