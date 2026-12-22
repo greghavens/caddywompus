@@ -7,29 +7,29 @@ use cw_units::{ComplexUnit, Prefix, SimpleUnit, UnitFactor};
 pub enum Function {
     /// Cosine of an angle.
     Cos,
-    /// Inverse cosine; returns an angle.
+    /// Inverse cosine of the raw internal value; the result is in radians.
     Acos,
-    /// Hyperbolic cosine of an angle.
+    /// Hyperbolic cosine; its argument is read like an angle.
     Cosh,
-    /// Inverse hyperbolic cosine; returns an angle.
+    /// Inverse hyperbolic cosine of the raw internal value; the result is in radians.
     Acosh,
     /// Sine of an angle.
     Sin,
-    /// Inverse sine; returns an angle.
+    /// Inverse sine of the raw internal value; the result is in radians.
     Asin,
-    /// Hyperbolic sine of an angle.
+    /// Hyperbolic sine; its argument is read like an angle.
     Sinh,
-    /// Inverse hyperbolic sine; returns an angle.
+    /// Inverse hyperbolic sine of the raw internal value; the result is in radians.
     Asinh,
     /// Tangent of an angle.
     Tan,
-    /// Inverse tangent; returns an angle.
+    /// Inverse tangent of the raw internal value; the result is in radians.
     Atan,
-    /// Hyperbolic tangent of an angle.
+    /// Hyperbolic tangent; its argument is read like an angle.
     Tanh,
-    /// Inverse hyperbolic tangent; returns an angle.
+    /// Inverse hyperbolic tangent of the raw internal value; the result is in radians.
     Atanh,
-    /// Square root; halves unit exponents.
+    /// Square root; the unit must be a perfect square.
     Sqrt,
     /// Exponential of a unitless value.
     Exp,
@@ -47,17 +47,17 @@ pub enum Function {
     Round,
     /// Absolute value.
     Abs,
-    /// -1, 0 or 1 in the value's unit.
+    /// 1 for a value above zero, else 0; unitless.
     Sign,
-    /// Largest of one or more values of equivalent units.
+    /// The larger of two values of equivalent units (the first on a tie).
     Max,
-    /// Smallest of one or more values of equivalent units.
+    /// The smaller of two values of equivalent units (the first on a tie).
     Min,
     /// `if(condition; a; b)`.
     If,
     /// Boolean negation.
     Not,
-    /// A uniform random number in `[0, 1)`.
+    /// A random number in `[0, 1]`, both ends included.
     Random,
 }
 
@@ -139,16 +139,14 @@ impl Function {
         match self {
             Function::Pow => (2, Some(2)),
             Function::If => (3, Some(3)),
-            Function::Max | Function::Min => (crate::policy::MIN_VARIADIC_ARGS, None),
-            Function::Random => (
-                crate::policy::RANDOM_ARITY,
-                Some(crate::policy::RANDOM_ARITY),
-            ),
+            Function::Max | Function::Min => (2, Some(2)),
+            Function::Random => (0, Some(0)),
             _ => (1, Some(1)),
         }
     }
 
-    /// Whether the function takes an angle and returns a unitless value.
+    /// Whether the function reads its argument as an angle (a unitless argument in the
+    /// trigonometric argument unit) and returns a unitless value.
     #[must_use]
     pub const fn is_trig(self) -> bool {
         matches!(
@@ -162,7 +160,7 @@ impl Function {
         )
     }
 
-    /// Whether the function takes a unitless value and returns an angle.
+    /// Whether the function acts on its argument's raw internal value and returns radians.
     #[must_use]
     pub const fn is_inverse_trig(self) -> bool {
         matches!(
@@ -264,5 +262,6 @@ impl Constant {
     }
 }
 
-/// Words that are part of the language and cannot be parameter names.
-pub const KEYWORDS: [&str; 4] = ["and", "or", "true", "false"];
+/// Words that are operators of the language and cannot be parameter names (`true` and `false`
+/// can: a parameter of that name hides the boolean).
+pub const KEYWORDS: [&str; 2] = ["and", "or"];
