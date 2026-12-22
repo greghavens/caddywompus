@@ -234,7 +234,7 @@ impl Constant {
     #[must_use]
     pub const fn value(self) -> f64 {
         match self {
-            // Exactly 3.141592653589793 and 2.718281828459045, as in Fusion.
+            // Exactly 3.141592653589793 and 2.718281828459045.
             Constant::Pi => core::f64::consts::PI,
             Constant::E => core::f64::consts::E,
             Constant::Gravity => 980.665,
