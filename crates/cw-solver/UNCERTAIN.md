@@ -47,6 +47,14 @@ whole system. Both entry points clear and record their transition sequence
 
 ## U-SOL-2 — Convergence internals and status analysis
 
+**Checked 2026-12-21 — iteration cap (stands):** the cap of 100 is not
+attributable to the constraint Newton loop. The `< 100` iteration loops found
+in the solver library (18011f6d0, 1801200f0) look like specialized solvers; a
+third candidate loop (1802206f0) is a double-argument math helper, not
+confirmed as the main constraint Newton loop. The cap stays a crate convention.
+**Checked 2026-12-21 — status analysis / dependency ordering (stands):** no
+new evidence this wave for the full `bodyConstrainedStatusAnalysis` variant or
+the parametric dependency ordering.
 **Unknown:** the solver library's Newton iteration cap and disturbance handling;
 the full variant of `bodyConstrainedStatusAnalysis` (rank-wise per body);
 parametric dependency ordering (not observable without a per-body solve order).
@@ -110,6 +118,17 @@ classes.
 
 ## U-SOL-4 — Assembly-side min-movement rule
 
+**Checked 2026-12-21 — replay shape (stands):** both replays are verified —
+`replay_VCSSystem_minMovementSolve` (180339c70) reads the constraint handles,
+excluded bodies, the additional-option slot, the redundancy-check flag, the
+disturbance tolerance and the restore flag (default on), and calls the virtual
+slot at +0x890 with a reserved zero between the redundancy and tolerance
+arguments; `replay_VCSSystem_minMovementSolveForEqualCons` (180339dc0) reads
+two constraint-handle groups and calls the slot at +0x8b8 with restore on. The
+read order matches the record shape the crate journals. What the slot calls do
+internally — which constraint set the redundancy check covers, what the option
+slot selects, whether the equal variant forces restore internally — is not
+visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
 constraint set the redundancy check covers for `minMovementSolveForEqualCons`,
 whether the equal variant forces restore internally, the internal effect of the

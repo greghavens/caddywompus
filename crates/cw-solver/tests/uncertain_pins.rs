@@ -149,7 +149,10 @@ fn pin_multi_cons_set_effect_unverified() {
 
 /// U-SOL-2: the convergence report is observable (iterations within the cap,
 /// residual within the linear tolerance); a system that cannot converge reports
-/// the iteration cap.
+/// the iteration cap. Checked 2026-12-21: the cap of 100 is not attributable to
+/// the constraint Newton loop — the `< 100` loops found (18011f6d0, 1801200f0,
+/// 1802206f0) are specialized solvers or a math helper — so it stays a crate
+/// convention.
 #[test]
 #[ignore = "U-SOL-2: convergence internals unverified"]
 fn pin_convergence_report_shape() {
@@ -168,7 +171,9 @@ fn pin_convergence_report_shape() {
 
 /// U-SOL-2: both status-analysis variants use the same count proxy when no
 /// constraints are excluded; the light variant's exclusion set drops touching
-/// constraints from the count.
+/// constraints from the count. Checked 2026-12-21: no new evidence for the full
+/// `bodyConstrainedStatusAnalysis` variant this wave — the count proxy stays a
+/// crate convention.
 #[test]
 #[ignore = "U-SOL-2: light status analysis proxy unverified"]
 fn pin_light_status_analysis_is_count_proxy() {
@@ -319,7 +324,10 @@ fn pin_error_code_mapping() {
 
 /// U-SOL-4: the min-movement slot returns true without checking solve status,
 /// restores the pre-solve poses on failure, and the equal-constraint variant
-/// delegates with restore on.
+/// delegates with restore on. Checked 2026-12-21: the replay shapes are
+/// verified (180339c70 reads the six inputs and calls the +0x890 slot with a
+/// reserved zero; 180339dc0 calls +0x8b8 with restore on); the internal
+/// semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]
 fn pin_min_movement_replay_shape() {
