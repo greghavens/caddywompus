@@ -218,7 +218,7 @@ fn normal_curvature(surface: &Surface, point: Point3, normal: Vector3, direction
 /// at a vertex are set aside and walked once the current branch ends, and
 /// every co-edge is visited once; co-edges the walk cannot reach follow in
 /// stored order. The visited edges, without repeats, then give the result:
-/// each edge's co-edges of this wire in ring order.
+/// every co-edge of each edge in ring order, this wire's or not.
 #[must_use]
 pub fn wire_coedges(topo: &Topology, wire: WireId) -> Vec<CoEdgeId> {
     let Some(part) = topo.wire(wire) else {
@@ -303,7 +303,7 @@ pub fn wire_coedges(topo: &Topology, wire: WireId) -> Vec<CoEdgeId> {
     let mut result = Vec::with_capacity(members.len());
     for edge in order {
         for id in coedge_ring(topo, edge) {
-            if members.contains(&id) && !result.contains(&id) {
+            if !result.contains(&id) {
                 result.push(id);
             }
         }
@@ -311,35 +311,20 @@ pub fn wire_coedges(topo: &Topology, wire: WireId) -> Vec<CoEdgeId> {
     result
 }
 
-/// The faces next to `face` across its edges, in traversal order, deduplicated
-/// and excluding the face itself. Every co-edge of the face's loops contributes
-/// all the edge's other co-edges, so a non-manifold edge (more than two uses)
-/// contributes every face using it, not just the first partner; the same set of
-/// faces is reachable from every seed. A neighbour whose co-edge, loop or face
-/// dangles is skipped.
+/// The faces next to `face` across its edges: for each of the face's edges
+/// in turn ([`Topology::face_edges`]), the edge's faces other than `face`
+/// ([`Topology::edge_faces`]). A face sharing several edges with `face` is
+/// listed once per shared edge.
 #[must_use]
 pub fn adjacent_faces(topo: &Topology, face: FaceId) -> Vec<FaceId> {
     let mut result = Vec::new();
-    let Some(part) = topo.face(face) else {
+    if topo.face(face).is_none() {
         return result;
-    };
-    for &loop_id in &part.loops {
-        for &coedge in topo.loop_coedges(loop_id) {
-            let Some(edge) = topo.coedge(coedge).map(|c| c.edge) else {
-                continue;
-            };
-            for &other in topo.edge_coedges(edge) {
-                if let Some(neighbor) = topo
-                    .coedge(other)
-                    .and_then(|c| c.in_loop())
-                    .and_then(|l| topo.loop_(l))
-                    .map(|l| l.face)
-                    .filter(|&n| topo.face(n).is_some())
-                    && neighbor != face
-                    && !result.contains(&neighbor)
-                {
-                    result.push(neighbor);
-                }
+    }
+    for edge in topo.face_edges(face) {
+        for neighbor in topo.edge_faces(edge) {
+            if neighbor != face && topo.face(neighbor).is_some() {
+                result.push(neighbor);
             }
         }
     }
