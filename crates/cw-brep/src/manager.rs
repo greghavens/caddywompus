@@ -26,9 +26,7 @@ use crate::kernel;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TemporaryBRepManager;
 
-/// The one manager object (§8): the reference client stub asks the class factory for
-/// the server object of this class type and narrows it, so every `get()` is the same
-/// object.
+/// The one manager object (§8): every `get()` is the same object.
 static MANAGER: TemporaryBRepManager = TemporaryBRepManager;
 
 impl TemporaryBRepManager {
@@ -45,7 +43,7 @@ impl TemporaryBRepManager {
     /// - loop: a body with a wire with one edge per loop edge;
     /// - edge: a body with a wire with that one edge.
     ///
-    /// The input is never changed (`copyBody` first).
+    /// The input is never changed (it is copied first).
     ///
     /// # Errors
     /// A validation failure for `bRepEntity` when the entity does not resolve (a dangling
@@ -154,11 +152,11 @@ impl TemporaryBRepManager {
     }
 
     /// `booleanOperation(targetBody, toolBody, booleanType)` (§8): the boolean of
-    /// two temporary bodies. The tool is copied (`copyBody`) and the copy is
-    /// moved by the tool's assembly-context transform; Difference calls
-    /// `subtract(target, toolCopy)`, Intersection calls `intersect(toolCopy,
-    /// target)` — the operand order the implementation swaps to — and Union
-    /// calls `Union(target, toolCopy)`. The target is modified in place and the
+    /// two temporary bodies. The tool is copied and the copy is
+    /// moved by the tool's assembly-context transform; Difference subtracts the
+    /// tool copy from the target, Intersection takes the operands as (tool copy,
+    /// target) — the operand order the implementation swaps to — and Union
+    /// unites the target with the tool copy. The target is modified in place and the
     /// tool is not changed. The extent follows the new topology's vertices
     /// (the crate's sampling rule, the same rule `transform` applies).
     ///
@@ -217,7 +215,7 @@ impl TemporaryBRepManager {
     }
 
     /// `createBox(box)` (§8): the temporary solid box from the oriented box
-    /// (`createBlock` then transform, done here in one construction).
+    /// (block then transform, done here in one construction).
     /// The faces are added in the recorded order (+height, −height, −width, −length,
     /// +width, +length). With the other two dimensions 1, a zero length or width
     /// raises 3; zero height returns the collapsed zero-volume body (a planar sheet —
