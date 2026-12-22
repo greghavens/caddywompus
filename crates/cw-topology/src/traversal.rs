@@ -1,4 +1,3 @@
-/// The faces next to `face` across its edges, in traversal order, deduplicated
 //! Traversal: cyclic neighbours in a loop, edge partners, the co-edge ring
 //! around an edge, wire walks, face adjacency and flood fill.
 //!
