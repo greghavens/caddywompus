@@ -392,10 +392,12 @@ fn off_geometry_projection() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "divergence: Fusion keeps periodicity on plain inserts, no-ops periodic removals; crate drops uniformly (local policy)"]
 fn editing_a_periodic_curve_drops_periodicity() {
-    // Fusion: on a periodic NurbsCurve3D (wrapped cubic), insert a knot, elevate the degree,
-    // extract a part and split; read back isPeriodic / isClosed and the evaluated shape.
+    // Differential result (2026-12-21): degree elevation and no-op edits match Fusion; but
+    // Fusion's insertKnot keeps periodicity through a plain interior insert (it only unwraps
+    // when multiplicity would reach wrapField + 1) and its removeKnot is a NO-OP on a periodic
+    // curve. The crate drops periodicity on any effective edit — a local simplification.
     let base = [
         p3(1.0, 0.0, 0.0),
         p3(0.0, 1.0, 0.5),

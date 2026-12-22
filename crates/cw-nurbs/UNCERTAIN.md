@@ -109,6 +109,22 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    direction give a non-periodic (closed) result** with the same range and shape. An edit
    that changes nothing (no knot inserted or removed) keeps the curve periodic. Test:
    `editing_a_periodic_curve_drops_periodicity`.
+   **Checked (2026-12-21, decompiled):** periodicity in the kernel is a stored flag (a
+   `PeriodicFormat` bit read back by `getPeriodicity`), not a property of the knot layout.
+   One periodicity setter drives it: making a curve periodic first closes it and validates
+   that the control points repeat with the wrap period (any mismatching pair refuses the
+   change), then stores a wrap/count field and sets the flag; making it non-periodic is a
+   structural unwrap back to the clamped form, not a bare flag clear. The edit ops differ.
+   `insertKnot` keeps periodicity unless the insertion would push the knot's multiplicity to
+   `wrapField + 1` — it then unwraps and clamps the count to fit — and it first wraps a
+   parameter past the last knot back to the first knot. The knot-removal ops are guarded on
+   the periodic flag and are a NO-OP on a periodic curve. Degree elevation, hard trim,
+   regenerate-with-kinks and interval changes always drop periodicity when the flag is set.
+   The crate's uniform "any effective edit drops periodicity" matches Fusion on degree
+   elevation and on no-op edits (which keep the curve) but is a local simplification for
+   insertion/refinement (Fusion keeps periodicity through a plain interior insert) and for
+   removal (Fusion removes nothing from a periodic curve). The pin asserts the crate's
+   uniform drop, so it stays ignored.
 
 ## Closure and properties
 
