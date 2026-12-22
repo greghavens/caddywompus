@@ -593,12 +593,10 @@ mod tests {
     /// the BoundarySDF output node. Settled in the crate: evaluation fails with code 3
     /// (no synthesis from the boundary body, which would need the geometry crates).
     /// Settled (2026-12-21; UNCERTAIN.md item 16): Fusion does wire a
-    /// geometry reference into the channel — `setBoundaryBodyDesc` (BaseModelDesc /
-    /// VolumetricModelDesc) stores the boundary body as a `GeomRefDesc` wired to the
-    /// channel (the wiring sequence recorded
-    /// in the registry); the body is also
-    /// fed as an AvkRef by `updateBoundaryBodyAvkRef`. Open: the three callers of
-    /// the wiring helper are model-update helpers whose exact trigger is untraced, and the
+    /// geometry reference into the channel — setting the boundary body stores it as a
+    /// geometry reference and wires that reference to the channel; the body is also fed
+    /// to the model as a reference (object path + transform). Open: which model updates
+    /// re-run that wiring is not determined, and the
     /// body's own SDF is computed in the geometry kernel. Compare against Fusion with a
     /// boundary body and an unconnected BoundarySDF output node: evaluate the level set
     /// and check whether the body's SDF fills the channel.
