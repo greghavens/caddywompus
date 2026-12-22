@@ -35,7 +35,7 @@ pub enum TextCommand {
     WaitUntilRunning,
     /// `Scripts.WaitUntilStopped <path> [seconds]`.
     WaitUntilStopped,
-    /// `APIDebug.EventHandlers [<owner>]`.
+    /// `APIDebug.EventHandlers` (an argument is accepted and ignored).
     EventHandlers,
     /// `APIDebug.ReleaseEventHandlers <owner>`.
     ReleaseEventHandlers,
@@ -266,24 +266,7 @@ impl<'a> TextCommands<'a> {
                 };
                 self.wait(&entry, want_running, seconds)
             }
-            TextCommand::EventHandlers => {
-                let owner = arguments.first().map(String::as_str);
-                let listing = self.manager.hub().handler_listing(owner);
-                if listing.is_empty() {
-                    return Ok("None".to_owned());
-                }
-                let lines: Vec<String> = listing
-                    .iter()
-                    .map(|entry| {
-                        format!("{} {}", entry.event, entry.owner.as_deref().unwrap_or("-"))
-                    })
-                    .collect();
-                Ok(format!(
-                    "{} EventHandlers:\n\n{}",
-                    listing.len(),
-                    lines.join("\n")
-                ))
-            }
+            TextCommand::EventHandlers => Ok(event_handler_report(self.manager)),
             TextCommand::ReleaseEventHandlers => {
                 let owner = arguments
                     .first()
@@ -311,6 +294,32 @@ impl<'a> TextCommands<'a> {
             std::thread::sleep(self.poll_interval);
         }
     }
+}
+
+/// The output of `APIDebug.EventHandlers`. Any argument is ignored: every connected handler
+/// is listed. With none the output is `None`; otherwise a header `<count> EventHandlers:`,
+/// a blank line, then per event object with handlers: its name on a line, one line per
+/// handler holding a tab and the owning program's key (`null` when no program was active
+/// when it was added), and a blank line.
+#[must_use]
+pub fn event_handler_report(manager: &ScriptManager) -> String {
+    let groups = manager.hub().handler_groups();
+    let total: usize = groups.iter().map(|(_, owners)| owners.len()).sum();
+    if total == 0 {
+        return "None".to_owned();
+    }
+    let mut report = format!("{total} EventHandlers:\n\n");
+    for (event, owners) in groups {
+        report.push_str(&event);
+        report.push('\n');
+        for owner in owners {
+            report.push('\t');
+            report.push_str(owner.as_deref().unwrap_or("null"));
+            report.push('\n');
+        }
+        report.push('\n');
+    }
+    report
 }
 
 /// The test-data folder relative command paths resolve against.
@@ -501,19 +510,36 @@ mod tests {
         let mut fixture = Fixture::new();
         let event = fixture.manager.custom_events().register("tick").unwrap();
         let handler: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Noop);
+        let anonymous: Rc<dyn EventHandler<CustomEventArgs>> = Rc::new(Noop);
+        let other = fixture.manager.custom_events().register("tock").unwrap();
+        let unused = fixture.manager.custom_events().register("idle").unwrap();
         fixture
             .manager
             .hub()
             .active_scripts()
             .with("/p/A/A.py", "run", || event.add(&handler));
+        event.add(&anonymous);
+        fixture
+            .manager
+            .hub()
+            .active_scripts()
+            .with("/p/B/B.py", "run", || other.add(&handler));
         let mut commands = TextCommands::new(&mut fixture.manager);
         let listing = commands.execute("APIDebug.EventHandlers").unwrap();
-        assert!(listing.starts_with("1 EventHandlers:\n\n"));
-        assert!(listing.contains("tick") && listing.contains("/p/A/A.py"));
+        assert_eq!(
+            listing,
+            "3 EventHandlers:\n\ntick\n\t/p/A/A.py\n\tnull\n\ntock\n\t/p/B/B.py\n\n"
+        );
+        // The argument does not filter.
         assert_eq!(
             commands.execute("APIDebug.EventHandlers /p/B/B.py"),
-            Ok("None".to_owned())
+            Ok(listing)
         );
+        drop(unused);
+        drop(anonymous);
+        commands
+            .execute("APIDebug.ReleaseEventHandlers /p/B/B.py")
+            .unwrap();
         assert!(commands.execute("APIDebug.ReleaseEventHandlers").is_err());
         assert_eq!(
             commands.execute("APIDebug.ReleaseEventHandlers /p/A/A.py"),
