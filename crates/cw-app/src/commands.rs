@@ -187,7 +187,9 @@ impl<H> Default for CommandDefinitions<H> {
 
 impl<H> std::fmt::Debug for CommandDefinitions<H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.defs.iter().map(|d| &d.id)).finish()
+        f.debug_list()
+            .entries(self.defs.iter().map(|d| &d.id))
+            .finish()
     }
 }
 
@@ -214,10 +216,14 @@ impl<H> CommandDefinitions<H> {
 
     fn check_new(&self, id: &str, folder: &str) -> AppResult<()> {
         if !is_valid_id(id) {
-            return Err(AppError::bad_call("the id has characters that are not allowed"));
+            return Err(AppError::bad_call(
+                "the id has characters that are not allowed",
+            ));
         }
         if self.contains(id) {
-            return Err(AppError::bad_call("a command definition with this id exists"));
+            return Err(AppError::bad_call(
+                "a command definition with this id exists",
+            ));
         }
         check_folder(folder)
     }
@@ -227,7 +233,13 @@ impl<H> CommandDefinitions<H> {
         self.defs.len() - 1
     }
 
-    fn base(id: &str, name: &str, tooltip: &str, folder: &str, control: ControlKind) -> CommandDefinition<H> {
+    fn base(
+        id: &str,
+        name: &str,
+        tooltip: &str,
+        folder: &str,
+        control: ControlKind,
+    ) -> CommandDefinition<H> {
         CommandDefinition {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -258,7 +270,13 @@ impl<H> CommandDefinitions<H> {
     ) -> AppResult<usize> {
         api(|| {
             self.check_new(id, resource_folder)?;
-            Ok(self.push(Self::base(id, name, tooltip, resource_folder, ControlKind::Button)))
+            Ok(self.push(Self::base(
+                id,
+                name,
+                tooltip,
+                resource_folder,
+                ControlKind::Button,
+            )))
         })
     }
 
@@ -275,7 +293,13 @@ impl<H> CommandDefinitions<H> {
     ) -> AppResult<usize> {
         api(|| {
             self.check_new(id, "")?;
-            Ok(self.push(Self::base(id, name, tooltip, "", ControlKind::CheckBox { is_checked })))
+            Ok(self.push(Self::base(
+                id,
+                name,
+                tooltip,
+                "",
+                ControlKind::CheckBox { is_checked },
+            )))
         })
     }
 
@@ -568,7 +592,9 @@ impl Command {
     pub fn set_help_file(&mut self, file: &str) -> AppResult<bool> {
         api(|| {
             if self.began {
-                return Err(AppError::bad_call("the help file is set while the command is created"));
+                return Err(AppError::bad_call(
+                    "the help file is set while the command is created",
+                ));
             }
             if !file.is_empty() && !Path::new(file).is_file() {
                 return Err(AppError::bad_call("the help file cannot be found"));
@@ -591,7 +617,9 @@ impl Command {
             }
             let p = Path::new(png);
             if !p.is_file() || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-                return Err(AppError::bad_call("the cursor must be an existing PNG file"));
+                return Err(AppError::bad_call(
+                    "the cursor must be an existing PNG file",
+                ));
             }
             self.cursor = Some((png.to_owned(), x.max(0), y.max(0)));
             Ok(true)
@@ -727,16 +755,29 @@ impl<H: CommandHost> CommandManager<H> {
     /// # Errors
     /// Code 4 for an unknown definition; code 3 for a sub-command definition or a call from
     /// inside one of the running command's events.
-    pub fn start(&mut self, defs: &mut CommandDefinitions<H>, id: &str, host: &mut H) -> AppResult<bool> {
+    pub fn start(
+        &mut self,
+        defs: &mut CommandDefinitions<H>,
+        id: &str,
+        host: &mut H,
+    ) -> AppResult<bool> {
         api(|| {
             let def = defs
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the definition no longer exists"))?;
             if def.is_sub_command {
-                return Err(AppError::bad_call("a sub-command definition cannot be executed"));
+                return Err(AppError::bad_call(
+                    "a sub-command definition cannot be executed",
+                ));
             }
-            if self.running.as_ref().is_some_and(|r| r.command.dispatching > 0) {
-                return Err(AppError::bad_call("a command cannot start inside a command event"));
+            if self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.command.dispatching > 0)
+            {
+                return Err(AppError::bad_call(
+                    "a command cannot start inside a command event",
+                ));
             }
             self.notices.push(CommandNotice::Starting(id.to_owned()));
             if let Some(hook) = self.starting.as_mut()
@@ -766,9 +807,16 @@ impl<H: CommandHost> CommandManager<H> {
                 previewed: false,
                 label,
             });
-            let no_inputs = self.running.as_ref().is_some_and(|r| r.command.inputs.count() == 0);
+            let no_inputs = self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.command.inputs.count() == 0);
             if no_inputs {
-                if self.running.as_ref().is_some_and(|r| r.command.is_auto_execute) {
+                if self
+                    .running
+                    .as_ref()
+                    .is_some_and(|r| r.command.is_auto_execute)
+                {
                     self.finish(host, true, TerminationReason::Completed);
                 } else {
                     self.with(host, |b, c, h| b.activate(c, h));
@@ -782,7 +830,11 @@ impl<H: CommandHost> CommandManager<H> {
     }
 
     /// Calls a hook of the running command's behaviour with the dispatch counter raised.
-    fn with(&mut self, host: &mut H, f: impl FnOnce(&mut dyn CommandBehavior<H>, &mut Command, &mut H)) {
+    fn with(
+        &mut self,
+        host: &mut H,
+        f: impl FnOnce(&mut dyn CommandBehavior<H>, &mut Command, &mut H),
+    ) {
         let Some(r) = self.running.as_mut() else {
             return;
         };
@@ -1055,16 +1107,23 @@ mod tests {
     #[test]
     fn definition_registry_rules() {
         let mut defs: CommandDefinitions<Host> = CommandDefinitions::new();
-        assert_eq!(defs.add_button_definition("a b-c_1", "A", "", "").unwrap(), 0);
+        assert_eq!(
+            defs.add_button_definition("a b-c_1", "A", "", "").unwrap(),
+            0
+        );
         assert!(defs.add_button_definition("a b-c_1", "A", "", "").is_err());
         assert_eq!(last_error().0, 3);
         assert!(defs.add_button_definition("a.b", "A", "", "").is_err());
-        assert!(defs.add_button_definition("x", "A", "", "no/such/folder").is_err());
+        assert!(
+            defs.add_button_definition("x", "A", "", "no/such/folder")
+                .is_err()
+        );
         defs.add_button_definition("", "Empty", "", "").unwrap();
         defs.add_check_box_definition("chk", "C", "", true).unwrap();
         defs.add_list_definition("lst", "L", ListControlDisplayType::RadioButton, "")
             .unwrap();
-        defs.add_native("SelectCommand", "Select", "", None).unwrap();
+        defs.add_native("SelectCommand", "Select", "", None)
+            .unwrap();
         assert_eq!(defs.count(), 5);
         assert!(defs.item(5).is_err());
         assert!(defs.item_by_id("").is_err());
@@ -1079,7 +1138,10 @@ mod tests {
             ["a b-c_1", "", "lst", "SelectCommand"]
         );
         assert!(ListControlDisplayType::from_value(3).is_err());
-        assert_eq!(ListControlDisplayType::from_value(1).unwrap(), ListControlDisplayType::RadioButton);
+        assert_eq!(
+            ListControlDisplayType::from_value(1).unwrap(),
+            ListControlDisplayType::RadioButton
+        );
     }
 
     #[test]
@@ -1108,7 +1170,10 @@ mod tests {
         let mut host = Host::default();
         let mut m = CommandManager::new();
         assert!(m.start(&mut defs, "cmd", &mut host).unwrap());
-        assert_eq!(t.borrow().log, ["created", "validate", "execute", "destroy 1"]);
+        assert_eq!(
+            t.borrow().log,
+            ["created", "validate", "execute", "destroy 1"]
+        );
         assert_eq!(host.edits, ["a", "b"]);
         assert_eq!(host.steps, [("Cmd".to_owned(), 2)]);
         assert_eq!(m.active_command(), SELECT_COMMAND_ID);
@@ -1144,14 +1209,14 @@ mod tests {
         let mut host = Host::default();
         let mut m = CommandManager::new();
         m.start(&mut defs, "cmd", &mut host).unwrap();
-        assert_eq!(t.borrow().log, ["created", "validate", "preview", "activate"]);
+        assert_eq!(
+            t.borrow().log,
+            ["created", "validate", "preview", "activate"]
+        );
         assert!(m.do_execute_preview(&mut host));
         assert_eq!(host.edits, ["preview"]);
         assert!(m.do_execute(true, &mut host).unwrap());
-        assert_eq!(
-            t.borrow().log[6..],
-            ["deactivate", "validate", "destroy 1"]
-        );
+        assert_eq!(t.borrow().log[6..], ["deactivate", "validate", "destroy 1"]);
         assert_eq!(host.edits, ["preview"]);
         assert_eq!(host.steps, [("Cmd".to_owned(), 1)]);
         assert_eq!(m.active_command(), SELECT_COMMAND_ID);
@@ -1210,7 +1275,11 @@ mod tests {
         let mut m = CommandManager::new();
         m.start(&mut defs, "cmd", &mut host).unwrap();
         let input = m.command().unwrap().inputs.item(0).unwrap();
-        m.command_mut().unwrap().inputs.set_value(input, 2.0).unwrap();
+        m.command_mut()
+            .unwrap()
+            .inputs
+            .set_value(input, 2.0)
+            .unwrap();
         m.input_changed(input, &mut host);
         assert_eq!(host.edits, ["preview"]);
         assert!(t.borrow().log.contains(&"changed".to_owned()));
@@ -1248,7 +1317,8 @@ mod tests {
             make_input: true,
             ..Trace::default()
         });
-        defs.add_button_definition("other", "Other", "", "").unwrap();
+        defs.add_button_definition("other", "Other", "", "")
+            .unwrap();
         // The other command stays running: it has no inputs and does not auto-execute.
         defs.set_behavior("other", Rc::new(RefCell::new(Trace::default())))
             .unwrap();
@@ -1267,10 +1337,14 @@ mod tests {
     #[test]
     fn check_box_definition_toggles_when_run() {
         let mut defs: CommandDefinitions<Host> = CommandDefinitions::new();
-        defs.add_check_box_definition("chk", "C", "", false).unwrap();
+        defs.add_check_box_definition("chk", "C", "", false)
+            .unwrap();
         let mut m = CommandManager::new();
         m.start(&mut defs, "chk", &mut Host::default()).unwrap();
-        assert_eq!(defs.get("chk").unwrap().control, ControlKind::CheckBox { is_checked: true });
+        assert_eq!(
+            defs.get("chk").unwrap().control,
+            ControlKind::CheckBox { is_checked: true }
+        );
     }
 
     #[test]
