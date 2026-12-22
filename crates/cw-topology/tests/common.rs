@@ -296,3 +296,57 @@ pub fn parts_from(
             .collect(),
     }
 }
+
+/// Planar faces fanned around the edge (0,0,0)→(1,0,0): one face per entry,
+/// in insertion order, each the unit square between the x axis and the
+/// direction (0, cos a, sin a) for its angle `a`. The face uses the shared
+/// edge forward or opposed as given; its plane normal is chosen so its loop
+/// runs anticlockwise about it, so every face's direction into its face at
+/// the edge is (0, cos a, sin a). The shell is open and every face
+/// single-sided. Returns the topology, the shared edge and the shared
+/// edge's co-edges in insertion order.
+pub fn half_plane_fan(faces: &[(f64, bool)]) -> (Topology, EdgeId, Vec<CoEdgeId>) {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let a = p3(0.0, 0.0, 0.0);
+    let b = p3(1.0, 0.0, 0.0);
+    let va = topo.add_vertex(a);
+    let vb = topo.add_vertex(b);
+    let shared = topo.add_edge(line(a, b), va, vb).unwrap();
+    let mut uses = Vec::new();
+    for &(angle, forward) in faces {
+        let d = v3(0.0, angle.cos(), angle.sin());
+        let (c, e) = (b + d, a + d);
+        let vc = topo.add_vertex(c);
+        let ve = topo.add_vertex(e);
+        let bc = topo.add_edge(line(b, c), vb, vc).unwrap();
+        let ce = topo.add_edge(line(c, e), vc, ve).unwrap();
+        let ea = topo.add_edge(line(e, a), ve, va).unwrap();
+        // forward: a→b→c→e, anticlockwise about x × d; opposed: the same
+        // square run b→a→e→c, anticlockwise about d × x
+        let normal = if forward {
+            v3(1.0, 0.0, 0.0).cross(d)
+        } else {
+            d.cross(v3(1.0, 0.0, 0.0))
+        };
+        let face = topo
+            .add_face(Surface::Plane(Plane::create(a, normal).unwrap()), shell)
+            .unwrap();
+        topo.set_face_double_sided(face, false).unwrap();
+        let loop_id = topo.add_loop(face).unwrap();
+        if forward {
+            uses.push(topo.add_coedge(shared, loop_id, true).unwrap());
+            topo.add_coedge(bc, loop_id, true).unwrap();
+            topo.add_coedge(ce, loop_id, true).unwrap();
+            topo.add_coedge(ea, loop_id, true).unwrap();
+        } else {
+            uses.push(topo.add_coedge(shared, loop_id, false).unwrap());
+            topo.add_coedge(ea, loop_id, false).unwrap();
+            topo.add_coedge(ce, loop_id, false).unwrap();
+            topo.add_coedge(bc, loop_id, false).unwrap();
+        }
+    }
+    (topo, shared, uses)
+}
