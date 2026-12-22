@@ -550,7 +550,7 @@ pub fn build_cylinder_or_cone(
         )
         .or_internal("the shell exists")?;
     let bottom_loop = topo.add_loop(bottom).or_internal("the face exists")?;
-    // The cap co-edge runs backwards along the shared circle: two faces of a
+    // The cap co-edge follows the circle (the side runs it opposed): two faces of a
     // closed shell cross an edge in opposite directions.
     topo.add_coedge(edge_bottom, bottom_loop, true)
         .or_internal("the edge and loop exist")?;
@@ -705,8 +705,8 @@ pub fn build_elliptical_cylinder_or_cone(
     };
 
     // The faces in the circular primitive's recorded order: side, bottom, top. The
-    // side loops run each end edge forward; the disk loops run it opposed, as the two
-    // faces of a closed shell crossing a shared edge require.
+    // side loops run each end edge opposed and the disk loops run it forward, so every
+    // face has its material on the left and the two faces cross a shared edge in turn.
     let side = topo
         .add_face(side_surface, shell)
         .or_internal("the shell exists")?;
