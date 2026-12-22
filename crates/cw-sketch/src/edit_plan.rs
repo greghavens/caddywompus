@@ -135,6 +135,7 @@ impl Sketch {
         plan: &mut EditPlan,
         carried: Option<&Matrix4>,
     ) -> Result<(), SketchError> {
+        self.propagate_coincident(plan)?;
         let mut replacements = Vec::new();
         for entity in self.iter() {
             let SketchEntity::Curve(c) = entity else {
