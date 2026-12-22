@@ -2,9 +2,15 @@
 //! solve family (`solve`, `solve_body`, `quick_solve`, `solve_by_dependencies`,
 //! `least_motion_solve`, drag variants, `explode`, `rigid_clusters`, freedom report).
 //!
-//! The numeric solver is a damped Gauss-Newton iteration over the DOF variables with a
-//! numerically differentiated Jacobian (central differences) of the constraint equations.
-//! One solve makes up to two attempts of at most [`STEP_LIMIT`] steps each: the first
+//! The numeric solver is a damped Gauss-Newton iteration. Each moving body contributes the
+//! unknowns `p0, p1, tx, ty` (its rotation as `norm·(cos θ, −sin θ)` and its translation;
+//! a rotation-locked body only the translation) and a normalisation row `|(p0, p1)| − 1`;
+//! the variable radii the constraints read follow the bodies. The columns go body by body
+//! in breadth-first order over the constraint graph, the Jacobian holds the exact
+//! derivatives of the constraint equations, and each step is the minimum-norm solution of
+//! the independent rows (dependent rows are dropped, see `linsolve`). The residual norm
+//! sums one error per constraint (the length of its residual rows) and the normalisation
+//! residuals. One solve makes up to two attempts of at most [`STEP_LIMIT`] steps each: the first
 //! against the residual-norm threshold `1e-12` with step halving, the second against
 //! `1e-9` with a parabolic line search. An attempt is accepted only when every constraint
 //! passes the strict met test (`|residual| < tolerance`); otherwise every body goes back to
@@ -3903,6 +3909,205 @@ mod tests {
     use super::*;
     use crate::constraints::{BodyPair, Local};
     use crate::rigid::RigidBody;
+
+    fn pp(a: usize, b: usize, value: f64) -> Constraint2D {
+        Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(a),
+                body_b: Some(b),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn layout_visits_bodies_breadth_first_over_the_constraint_graph() {
+        // Body 0 grounded; constraints 1-3 then 3-2: body 1 opens the group, body 3 joins
+        // through the first constraint, body 2 through the second.
+        let mut s = ConstraintSystem::new();
+        let mut g = RigidBody::new(0, 0.0, 0.0, 0.0);
+        g.set_grounded(true);
+        s.add_body(g);
+        for i in 1..4 {
+            s.add_body(RigidBody::new(i, i as f64, 0.0, 0.0));
+        }
+        s.bodies[2].lock_rotation();
+        let cons = vec![pp(1, 3, 1.0), pp(3, 2, 1.0), pp(0, 0, 0.0)];
+        let l = s.solve_layout(&cons, None, &[]);
+        use Unknown::{P0, P1, X, Y};
+        assert_eq!(
+            l.unknowns,
+            vec![
+                P0(1),
+                P1(1),
+                X(1),
+                Y(1),
+                P0(3),
+                P1(3),
+                X(3),
+                Y(3),
+                X(2),
+                Y(2)
+            ]
+        );
+        // The rotation-locked body has no normalisation row; the constraint between
+        // grounded geometry comes last.
+        assert_eq!(
+            l.rows,
+            vec![
+                RowItem::Norm(1),
+                RowItem::Con(0),
+                RowItem::Norm(3),
+                RowItem::Con(1),
+                RowItem::Con(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_variable_radius_is_solved_as_an_unknown() {
+        // Two grounded circles 3 apart, radius 1 fixed and radius 1 variable: external
+        // tangency moves only the variable radius, to 2.
+        let mut s = ConstraintSystem::new();
+        for (i, x) in [(0, 0.0), (1, 3.0)] {
+            let mut b = RigidBody::new(i, x, 0.0, 0.0);
+            b.set_grounded(true);
+            s.add_body(b);
+        }
+        s.set_radius(0, 1.0).unwrap();
+        s.set_radius(1, 1.0).unwrap();
+        s.set_radius_variable(1, true).unwrap();
+        s.add_constraint(Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            internal: false,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        assert!((s.radius(1).unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(s.radius(0), Some(1.0));
+    }
+
+    #[test]
+    fn a_failed_solve_rolls_the_variable_radius_back() {
+        let mut s = ConstraintSystem::new();
+        for (i, x) in [(0, 0.0), (1, 3.0), (2, 10.0)] {
+            let mut b = RigidBody::new(i, x, 0.0, 0.0);
+            b.set_grounded(true);
+            s.add_body(b);
+        }
+        s.set_radius(0, 1.0).unwrap();
+        s.set_radius(1, 1.0).unwrap();
+        s.set_radius_variable(1, true).unwrap();
+        s.add_constraint(Constraint2D::TangentCircles {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            internal: false,
+        })
+        .unwrap();
+        // Two grounded points 10 apart can never be 1 apart: the solve fails.
+        s.add_constraint(pp(0, 2, 1.0)).unwrap();
+        assert!(matches!(s.solve(), Err(SolverError::Inconsistent { .. })));
+        assert_eq!(s.radius(1), Some(1.0));
+    }
+
+    #[test]
+    fn a_solved_rotation_keeps_a_unit_length() {
+        // Turning body 1 a quarter turn about its origin against a grounded body.
+        let mut s = ConstraintSystem::new();
+        let mut g = RigidBody::new(0, 0.0, 0.0, 0.0);
+        g.set_grounded(true);
+        s.add_body(g);
+        s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
+        s.add_constraint(Constraint2D::DirectionAngle {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            dir1: Local::dir(1.0, 0.0),
+            dir2: Local::dir(1.0, 0.0),
+            value: std::f64::consts::FRAC_PI_2,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let b = s.body(1).unwrap();
+        assert!((b.angle.abs() - std::f64::consts::FRAC_PI_2).abs() < 1e-4);
+        assert!((b.norm - 1.0).abs() < 1e-9, "norm {}", b.norm);
+    }
+
+    #[test]
+    fn the_jacobian_holds_exact_derivatives() {
+        // Point-line distance and an angle on bodies turned and scaled off unit length:
+        // the dual-number columns match central differences of the equation values.
+        let mut s = ConstraintSystem::new();
+        s.add_body(RigidBody::new(0, 0.3, -0.2, 0.4));
+        s.add_body(RigidBody::new(1, 2.0, 1.0, -0.7));
+        s.bodies[1].norm = 1.2;
+        let cons = vec![
+            Constraint2D::PointLineDistance {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                },
+                point: Local::pt(0.5, 0.25),
+                point_body: 0,
+                line1: Local::pt(0.0, 0.0),
+                line1_body: 1,
+                line2: Local::pt(1.0, 2.0),
+                line2_body: 1,
+                value: 0.5,
+            },
+            Constraint2D::DirectionAngle {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                },
+                dir1: Local::dir(1.0, 0.0),
+                dir2: Local::dir(0.0, 1.0),
+                value: 1.0,
+            },
+        ];
+        let st = s.state();
+        let us = [
+            Unknown::P0(0),
+            Unknown::P1(1),
+            Unknown::X(1),
+            Unknown::Y(0),
+            Unknown::Angle(1),
+        ];
+        let jac = equation_jacobian(&cons, &st, &us);
+        let values = |st: &State| {
+            let mut out = Vec::new();
+            for c in &cons {
+                let off = out.len();
+                c.equations(off, st.ctx(), &mut out);
+            }
+            out
+        };
+        let h = 1e-6;
+        for (j, &u) in us.iter().enumerate() {
+            let (mut plus, mut minus) = (st.clone(), st.clone());
+            plus.write(u, st.read(u) + h);
+            minus.write(u, st.read(u) - h);
+            let (vp, vm) = (values(&plus), values(&minus));
+            for r in 0..2 {
+                let fd = (vp[r] - vm[r]) / (2.0 * h);
+                assert!(
+                    (jac[r * us.len() + j] - fd).abs() < 1e-7,
+                    "row {r} unknown {u:?}: {} vs {fd}",
+                    jac[r * us.len() + j]
+                );
+            }
+        }
+    }
 
     fn two_bodies() -> ConstraintSystem {
         let mut s = ConstraintSystem::new();
