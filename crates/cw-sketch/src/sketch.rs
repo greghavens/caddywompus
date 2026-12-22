@@ -1262,16 +1262,21 @@ impl Sketch {
     // §6.5 editing methods (move/copy/scale + the bulk state setters)
     // ------------------------------------------------------------------
 
-    /// `Sketch::move(sketchEntities, transform)` — §6.5. Applies a rigid-plus-uniform-scale
+    /// `Sketch::move(sketchEntities, transform)`: applies a rigid-plus-uniform-scale
     /// transform to the entities in place; the supported way to move and rotate text.
-    /// Validation (§6.5): an empty collection or a transform that is not
-    /// rigid-plus-uniform-scale (non-uniform scale or shear) fails with code 3; the
-    /// unusable entries (null, foreign, an id that does not resolve) are filtered — the
-    /// call fails only when nothing usable remains. In Fusion the solver still enforces the
-    /// existing constraints, so a move a constraint forbids fails or is limited (U-24:
-    /// partial motion with a fixed line measured); this crate records the geometry edit
-    /// without solving — the record-without-moving divergence of the constraint creators
-    /// (the solver is absent from the crate's scope).
+    ///
+    /// A transform that only translates drags the selection: the entities tied to it by
+    /// coincident, midpoint and concentric constraints follow, and geometry held by a fixed
+    /// point or curve moves only as far as that allows (a dragged line with a held end
+    /// stretches from it; another curve with a held point stays). Any other transform first
+    /// removes the horizontal and vertical constraints and the horizontal and vertical linear
+    /// dimensions on the moved geometry, then transforms it.
+    ///
+    /// Every remaining constraint and driving dimension on the changed geometry must still
+    /// hold; otherwise the call fails with code 3 (`InvalidGeometry("constraint_conflict")`)
+    /// and nothing changes. A transform that is not rigid-plus-uniform-scale fails with code
+    /// 3; unusable entries (null, foreign, an id that does not resolve) are skipped and the
+    /// call fails when nothing is left (`EditInput("nothing_left")`).
     pub fn move_entities(
         &mut self,
         entities: &[SketchEntityArg],
@@ -1296,9 +1301,51 @@ impl Sketch {
             return Err(SketchError::EditInput("nothing_left"));
         }
         // Plan everything before any mutation: the moved curves' defining points travel
-        // with them and the curves sharing those points stay attached; a degenerate result
-        // or an attachment that cannot follow fails the whole call atomically.
-        let plan = self.plan_transform(&edits, transform)?;
+        // with them and the curves sharing those points stay attached; a degenerate result,
+        // an attachment that cannot follow or a broken constraint fails the whole call.
+        let translation = is_pure_translation(transform);
+        let plan = if translation {
+            self.plan_drag(&edits, transform)?
+        } else {
+            self.plan_transform(&edits, transform)?
+        };
+        let (dropped_constraints, dropped_dimensions) = if translation {
+            (Vec::new(), Vec::new())
+        } else {
+            // The moved geometry: the selection and the points of its curves.
+            let mut touched = edits.clone();
+            for id in &edits {
+                if let Some(SketchEntity::Curve(c)) = self.entity_by_id(*id) {
+                    touched.extend(c.point_refs.iter().copied());
+                }
+            }
+            let constraints: Vec<usize> = self
+                .constraints
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    matches!(
+                        c,
+                        GeometricConstraint::Horizontal { line } | GeometricConstraint::Vertical { line }
+                            if touched.contains(line)
+                    )
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let dimensions: Vec<crate::dimensions::DimensionId> = self
+                .dimensions
+                .iter()
+                .filter(|d| d.kind.is_axis_bound() && touched.iter().any(|e| d.kind.references(*e)))
+                .map(|d| d.id())
+                .collect();
+            (constraints, dimensions)
+        };
+        self.verify_plan_without(&plan, None, None, &dropped_constraints, &dropped_dimensions)?;
+        for i in dropped_constraints.into_iter().rev() {
+            self.constraints.remove(i);
+        }
+        self.dimensions
+            .retain(|d| !dropped_dimensions.contains(&d.id()));
         self.commit_plan(plan);
         Ok(())
     }
@@ -4896,35 +4943,6 @@ mod tests {
         assert_eq!(s.find_connected_curves(bt), vec![bt]);
     }
 
-    #[ignore = "needs differential confirmation"]
-    #[test]
-    fn move_partial_motion_under_constraints_unconfirmed() {
-        // U-24 (item 45): §22.3 measured a successful partial motion with a fixed line —
-        // Fusion's solver lets the free geometry move as far as the constraints allow. The
-        // crate carries attached curves along with a move and refuses the whole move when
-        // a fixed curve would have to follow, changing nothing.
-        let mut s = sketch();
-        let ab = s
-            .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
-            .expect("AB");
-        let b = point_refs_of(&s, ab)[1];
-        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
-        let bc = s
-            .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
-            .expect("BC");
-        if let Some(i) = s.entity_index(bc)
-            && let SketchEntity::Curve(c) = &mut s.entities[i]
-        {
-            c.is_fixed = true;
-        }
-        let err = s
-            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
-            .unwrap_err();
-        assert_eq!(err, SketchError::EditInput("blocked_by_fixed"));
-        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
-        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
-    }
-
     #[test]
     fn a_moved_text_takes_the_transform_in_front_of_its_placement() {
         // Legacy text at the identity, moved by M = R·T (translate (2, 3), then a quarter
@@ -5257,30 +5275,123 @@ mod tests {
     }
 
     /// A move that would drag a fixed curve sharing the point is refused atomically.
-    #[test]
-    fn a_move_blocked_by_a_fixed_attached_curve_changes_nothing() {
-        let mut s = sketch();
+    /// AB from (0, 0) to (2, 0) and BC from AB's end B to (2, 2).
+    fn ab_bc(s: &mut Sketch) -> (EntityId, EntityId, EntityId) {
         let ab = s
             .add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(2.0, 0.0)))
             .expect("AB");
-        let b = point_refs_of(&s, ab)[1];
-        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(&s, b)));
+        let b = point_refs_of(s, ab)[1];
+        let b_handle = PointArg::Handle(SketchPointHandle::new(s.id(), b, point_at(s, b)));
         let bc = s
             .add_line_by_two_points(Some(b_handle), Some(raw(2.0, 2.0)))
             .expect("BC");
+        (ab, bc, b)
+    }
+
+    fn fix_curve(s: &mut Sketch, id: EntityId) {
         for e in &mut s.entities {
             if let SketchEntity::Curve(c) = e
-                && c.id == bc
+                && c.id == id
             {
                 c.is_fixed = true;
             }
         }
-        let err = s
-            .move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
-            .expect_err("blocked");
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_drag_moves_only_as_far_as_fixed_geometry_allows() {
+        // AB fixed: dragging BC by (1, 0) moves its free end; B stays.
+        let mut s = sketch();
+        let (ab, bc, b) = ab_bc(&mut s);
+        fix_curve(&mut s, ab);
+        s.move_entities(&[SketchEntityArg::Entity(bc)], &translation_by(1.0, 0.0))
+            .expect("drag");
         assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(curve_line(&s, bc).start(), Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(curve_line(&s, bc).end(), Point3::new(3.0, 2.0, 0.0));
+        assert_eq!(curve_line(&s, ab).end(), Point3::new(2.0, 0.0, 0.0));
+        // BC fixed: dragging AB down stretches it from B.
+        let mut s = sketch();
+        let (ab, bc, b) = ab_bc(&mut s);
+        fix_curve(&mut s, bc);
+        s.move_entities(&[SketchEntityArg::Entity(ab)], &translation_by(0.0, -1.0))
+            .expect("drag");
+        assert_eq!(curve_line(&s, ab).start(), Point3::new(0.0, -1.0, 0.0));
+        assert_eq!(point_at(&s, b), Point3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn geometry_tied_by_constraints_follows_a_drag() {
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        let p = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        s.add_coincident(Some(p), Some(line)).expect("coincident");
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
+            .expect("drag");
+        assert_eq!(point_at(&s, p), Point3::new(1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_drag_that_would_break_a_constraint_fails_untouched() {
+        // A horizontal line with a fixed start cannot be dragged upwards: the stretched line
+        // would no longer be horizontal.
+        let mut s = sketch();
+        let line = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        s.add_horizontal(Some(line)).expect("horizontal");
+        let a = point_refs_of(&s, line)[0];
+        if let Some(i) = s.entity_index(a)
+            && let SketchEntity::Point(p) = &mut s.entities[i]
+        {
+            p.set_is_fixed(true);
+        }
+        let err = s
+            .move_entities(&[SketchEntityArg::Entity(line)], &translation_by(0.0, 1.0))
+            .unwrap_err();
+        assert_eq!(err, SketchError::InvalidGeometry("constraint_conflict"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(curve_line(&s, line).end(), Point3::new(2.0, 0.0, 0.0));
+        // Along the line it can stretch.
+        s.move_entities(&[SketchEntityArg::Entity(line)], &translation_by(1.0, 0.0))
+            .expect("drag");
+        assert_eq!(curve_line(&s, line).end(), Point3::new(3.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_rotation_removes_the_axis_relations_of_the_moved_geometry() {
+        let mut s = sketch();
+        let (ab, bc, _) = ab_bc(&mut s);
+        s.add_vertical(Some(bc)).expect("vertical");
+        s.add_horizontal(Some(ab)).expect("horizontal");
+        let refs = point_refs_of(&s, bc);
+        s.add_distance_dimension(
+            refs[0],
+            refs[1],
+            crate::dimensions::DimensionOrientations::Vertical,
+            Point3::new(3.0, 1.0, 0.0),
+            true,
+        )
+        .expect("vertical dimension");
+        let turn = Matrix4::rotation(
+            std::f64::consts::FRAC_PI_2,
+            Vector3::Z,
+            Point3::new(2.0, 0.0, 0.0),
+        );
+        s.move_entities(&[SketchEntityArg::Entity(bc)], &turn)
+            .expect("rotate");
+        assert!(
+            !s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Vertical { .. }))
+        );
+        assert!(s.dimensions().is_empty());
+        // AB's own horizontal constraint stays.
+        assert!(
+            s.constraints()
+                .iter()
+                .any(|c| matches!(c, GeometricConstraint::Horizontal { line } if *line == ab))
+        );
+        let end = curve_line(&s, bc).end();
+        assert!(end.distance_to(Point3::new(0.0, 0.0, 0.0)) < 1e-12);
     }
 
     /// A conic whose rho is inside (0, 1) but whose NURBS weight the kernel refuses is

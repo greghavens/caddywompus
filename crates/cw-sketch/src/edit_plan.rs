@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use cw_math::{Matrix4, Point3};
 
+use crate::constraints::GeometricConstraint;
 use crate::entity::{CurveGeometry, EntityId, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, all_finite, transform_entity};
@@ -117,6 +118,109 @@ impl Sketch {
                         }
                         if let Some(SketchEntity::Point(p)) = self.entity_by_id(*r) {
                             plan.move_point(self, *r, m.transform_point(p.point))?;
+                        }
+                    }
+                }
+                SketchEntity::Text(_) => plan.set(transform_entity(entity, m)?),
+            }
+        }
+        self.reattach(&mut plan, Some(m))?;
+        Ok(plan)
+    }
+
+    /// Plan a drag of `ids` by the translation `m`. The selection first takes in the
+    /// unselected entities tied to it by coincident, midpoint and concentric constraints, so
+    /// they follow. A point that is fixed or belongs to a fixed curve holds still: a selected
+    /// line with one end held stretches from that end, any other selected curve with a held
+    /// point (and a fixed curve) stays where it is. The curves sharing a moved point are
+    /// reattached (module rules).
+    pub(crate) fn plan_drag(&self, ids: &[EntityId], m: &Matrix4) -> Result<EditPlan, SketchError> {
+        let mut held: Vec<EntityId> = Vec::new();
+        for e in self.iter() {
+            match e {
+                SketchEntity::Point(p) if p.is_fixed => held.push(p.id),
+                SketchEntity::Curve(c) if c.is_fixed => held.extend(c.point_refs.iter().copied()),
+                _ => {}
+            }
+        }
+        let movable = |id: EntityId| match self.entity_by_id(id) {
+            Some(SketchEntity::Point(_)) => !held.contains(&id),
+            Some(SketchEntity::Curve(c)) => !c.is_fixed,
+            _ => false,
+        };
+        let mut selection: Vec<EntityId> = ids.to_vec();
+        loop {
+            let before = selection.len();
+            for c in &self.constraints {
+                let pair = match c {
+                    GeometricConstraint::Coincident { first, second }
+                    | GeometricConstraint::Concentric { first, second } => (*first, *second),
+                    GeometricConstraint::MidPoint { line, point } => (*line, *point),
+                    _ => continue,
+                };
+                for (a, b) in [pair, (pair.1, pair.0)] {
+                    if selection.contains(&a) && !selection.contains(&b) && movable(b) {
+                        selection.push(b);
+                    }
+                }
+            }
+            if selection.len() == before {
+                break;
+            }
+        }
+        let mut plan = EditPlan::default();
+        for id in &selection {
+            let Some(entity) = self.entity_by_id(*id) else {
+                continue;
+            };
+            if plan.planned(*id).is_some() {
+                continue;
+            }
+            match entity {
+                SketchEntity::Point(p) => {
+                    if !held.contains(id) {
+                        plan.move_point(self, *id, m.transform_point(p.point))?;
+                    }
+                }
+                SketchEntity::Curve(c) => {
+                    if c.is_fixed {
+                        continue;
+                    }
+                    let any_held = c.point_refs.iter().any(|r| held.contains(r));
+                    if !any_held {
+                        plan.set(transform_entity(entity, m)?);
+                        for r in &c.point_refs {
+                            if !plan.moves_point(*r)
+                                && let Some(SketchEntity::Point(p)) = self.entity_by_id(*r)
+                            {
+                                plan.move_point(self, *r, m.transform_point(p.point))?;
+                            }
+                        }
+                        continue;
+                    }
+                    let CurveGeometry::Line(line) = &c.curve else {
+                        continue;
+                    };
+                    let end_held = |i: usize| c.point_refs.get(i).is_some_and(|r| held.contains(r));
+                    let start = if end_held(0) {
+                        line.start()
+                    } else {
+                        m.transform_point(line.start())
+                    };
+                    let end = if end_held(1) {
+                        line.end()
+                    } else {
+                        m.transform_point(line.end())
+                    };
+                    if !all_finite(start) || !all_finite(end) {
+                        return Err(SketchError::EditInput("degenerate_transform"));
+                    }
+                    let mut stretched = c.clone();
+                    stretched.curve = CurveGeometry::Line(SketchLine::new(start, end));
+                    plan.set(SketchEntity::Curve(stretched));
+                    for (i, r) in c.point_refs.iter().enumerate().take(2) {
+                        if !end_held(i) && !plan.moves_point(*r) {
+                            plan.move_point(self, *r, if i == 0 { start } else { end })?;
                         }
                     }
                 }

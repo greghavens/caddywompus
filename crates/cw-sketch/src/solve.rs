@@ -567,8 +567,28 @@ impl Sketch {
         extra: Option<&GeometricConstraint>,
         value_override: Option<(DimensionId, f64)>,
     ) -> Result<(), SketchError> {
+        self.verify_plan_without(plan, extra, value_override, &[], &[])
+    }
+
+    /// [`Sketch::verify_plan`] for an edit that also removes the constraints at
+    /// `dropped_constraints` (indices) and the dimensions `dropped_dimensions`, which are not
+    /// checked.
+    pub(crate) fn verify_plan_without(
+        &self,
+        plan: &EditPlan,
+        extra: Option<&GeometricConstraint>,
+        value_override: Option<(DimensionId, f64)>,
+        dropped_constraints: &[usize],
+        dropped_dimensions: &[DimensionId],
+    ) -> Result<(), SketchError> {
         let touched: Vec<EntityId> = plan.ids().collect();
-        for c in self.constraints.iter().chain(extra) {
+        let kept = self
+            .constraints
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !dropped_constraints.contains(i))
+            .map(|(_, c)| c);
+        for c in kept.chain(extra) {
             if c.entities().iter().any(|e| touched.contains(e))
                 && self.constraint_holds(plan, c) == Some(false)
             {
@@ -576,7 +596,10 @@ impl Sketch {
             }
         }
         for d in &self.dimensions {
-            if !d.is_driving() || !touched.iter().any(|e| d.kind().references(*e)) {
+            if !d.is_driving()
+                || dropped_dimensions.contains(&d.id())
+                || !touched.iter().any(|e| d.kind().references(*e))
+            {
                 continue;
             }
             let wanted = match value_override {
