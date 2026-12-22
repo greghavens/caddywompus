@@ -13,6 +13,7 @@ use crate::conventions::{
 use crate::curve3d::{Arc3D, Circle3D, Curve3D, Ellipse3D, InfiniteLine3D};
 use crate::error::GeomError;
 use crate::intersect::hits::{PointHits, SurfaceHits, SurfaceIntersection};
+use crate::intersect::kernel_cone::{self, KCone, KEllipse, KPlane};
 use crate::intersect::line::{LineRef, conic_of, line_surface};
 use crate::intersect::solve::{Cand, Cands, accept};
 use crate::intersect::tracer;
@@ -20,6 +21,33 @@ use crate::surface::ruled::RuledCore;
 use crate::surface::{Plane, Sphere, Surface, Torus};
 
 const TOL: f64 = INTERSECTION_TOLERANCE;
+
+/// The plane as the kernel receives it: the origin and the normal getter's value, normalised
+/// again by the kernel.
+fn kernel_plane(plane: &Plane) -> KPlane {
+    let n = plane.normal();
+    KPlane {
+        root: plane.origin(),
+        normal: kernel_cone::unit(n.x, n.y, n.z),
+    }
+}
+
+/// The cone as the kernel receives it: its base ellipse (origin, normal `X × Y` normalised by
+/// the kernel, major axis `a·X`, ratio `b/a`) and the sine and cosine of the half-angle.
+fn kernel_cone(core: &RuledCore) -> KCone {
+    let f = &core.frame;
+    let n = f.x.cross(f.y);
+    KCone {
+        base: KEllipse {
+            centre: f.origin,
+            normal: kernel_cone::unit(n.x, n.y, n.z),
+            major: f.x * core.a,
+            ratio: core.b / core.a,
+        },
+        sin: core.sin_h,
+        cos: core.cos_h,
+    }
+}
 
 /// Resolution of the angular and normal tests of the analytic sections.
 const RESNOR: f64 = 1e-10;
@@ -355,7 +383,6 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
     let k = core.ka;
     let (sigma, tau) = (k.signum(), k.abs());
     let apex = Vector3::new(0.0, 0.0, -core.a / k);
-    let apex_world = f.world_point(apex);
     let gen_at = |u: f64| -> Vector3 {
         let (s, c) = u.sin_cos();
         Vector3::new(tau * c, tau * s, sigma)
@@ -369,13 +396,14 @@ fn plane_cone(plane: &Plane, n: Vector3, core: &RuledCore) -> Result<SurfaceHits
     let rel = CONE_RELATIVE_TOLERANCE * r.max(gamma.abs());
 
     // 2. Through the apex.
-    let e = sh * n.dot(apex_world - p0);
-    if e.abs() <= RESNOR.max(sh.abs() * TOL) {
-        if r <= rel || gamma.abs() > r + rel {
-            // Touching only at the apex: a point contact is never returned.
-            return Ok(out);
+    let kplane = kernel_plane(plane);
+    let kcone = kernel_cone(core);
+    if kernel_cone::through_apex(&kplane, &kcone, TOL) {
+        for (origin, dir) in kernel_cone::apex_section(&kplane, &kcone, TOL) {
+            let line = InfiniteLine3D::create(origin, dir)?;
+            out.push(SurfaceIntersection::Curve(Curve3D::InfiniteLine(line)));
         }
-        return Err(GeomError::NullCollectionItem);
+        return Ok(out);
     }
 
     // 3. Closed section.
@@ -854,10 +882,14 @@ mod tests {
         assert!(xy(-3.0).intersect_with_surface(&k).unwrap().is_empty());
         // Through the apex and perpendicular to the axis: a point contact, so nothing.
         assert!(xy(-1.0).intersect_with_surface(&k).unwrap().is_empty());
-        // A plane containing the axis meets the cone in two half-line generators, which have
-        // no curve type.
+        // A plane containing the axis meets the cone in its two generators, as infinite lines.
         let meridian = Plane::create(Point3::ORIGIN, Vector3::Y).unwrap();
-        assert!(meridian.intersect_with_surface(&k).is_err());
+        let h = meridian.intersect_with_surface(&k).unwrap();
+        assert_eq!(h.len(), 2);
+        assert!(
+            h.iter()
+                .all(|x| matches!(x, SurfaceIntersection::Curve(Curve3D::InfiniteLine(_))))
+        );
         // Slightly tilted plane: ellipse on the cone.
         let tilted = Plane::create(p(0.0, 0.0, 1.0), Vector3::new(0.3, 0.0, 1.0)).unwrap();
         let h = tilted.intersect_with_surface(&k).unwrap();
