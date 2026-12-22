@@ -53,6 +53,7 @@ pub mod combine;
 pub mod component;
 pub mod compute;
 pub mod copy_paste;
+pub(crate) mod csg;
 pub mod custom_feature;
 pub mod delete_face;
 pub mod derive;
