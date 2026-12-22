@@ -79,8 +79,6 @@ impl Spline {
         r
     }
 
-
-
     /// The same spline with every homogeneous control point multiplied by `s > 0` (the
     /// geometry is unchanged).
     pub fn reweighted(mut self, s: f64) -> Spline {
@@ -577,7 +575,8 @@ impl Spline {
             if c >= 0 {
                 let c = c as usize;
                 self.knots.drain(..=c.min(self.knots.len() - 1));
-                self.cps.drain(..=c.min(self.cps.len().saturating_sub(1)).min(self.cps.len()));
+                self.cps
+                    .drain(..=c.min(self.cps.len().saturating_sub(1)).min(self.cps.len()));
             }
         } else {
             self.knots.truncate((j + 1).max(0) as usize);
@@ -624,4 +623,3 @@ pub(crate) fn binomial(n: usize, k: usize) -> f64 {
     }
     r.round()
 }
-
