@@ -49,9 +49,227 @@ key_type!(
     ParamKey
 );
 key_type!(
-    /// An occurrence of a child component in the root component.
+    /// A native occurrence: an occurrence in the context of the component that holds it
+    /// (for a top-level occurrence, the root component).
     OccurrenceKey
 );
+key_type!(
+    /// A component of the design, the root component included.
+    ComponentKey
+);
+key_type!(
+    /// A browser group: a body, sketch or construction group of a component.
+    GroupKey
+);
+
+/// A B-Rep body: the `ordinal`-th body (from 0) produced by a timeline entry or by a
+/// feature of a direct design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BodyKey {
+    pub(crate) design: u64,
+    pub(crate) source: u64,
+    pub(crate) ordinal: u32,
+}
+
+impl BodyKey {
+    /// The index of the entry or direct feature that produced the body.
+    #[must_use]
+    pub const fn source(self) -> u64 {
+        self.source
+    }
+
+    /// The body's position among the bodies its source produced.
+    #[must_use]
+    pub const fn ordinal(self) -> u32 {
+        self.ordinal
+    }
+}
+
+/// An occurrence seen through an occurrence path (design-structure.md §2.3, §8.1).
+///
+/// A path of one occurrence is the native occurrence, in the context of the component
+/// that holds it. A longer path is a proxy: the last occurrence seen through the
+/// occurrences before it, whose first occurrence is held by the context component. The
+/// proxy's `assemblyContext` is the path without its last occurrence, and its
+/// `nativeObject` is the last occurrence alone.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OccurrencePath {
+    pub(crate) design: u64,
+    pub(crate) path: Vec<u64>,
+}
+
+impl OccurrencePath {
+    /// The occurrence indices along the path, outermost first.
+    #[must_use]
+    pub fn indices(&self) -> &[u64] {
+        &self.path
+    }
+
+    /// The number of occurrences on the path.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.path.len()
+    }
+
+    /// Whether the path is a proxy (longer than one occurrence).
+    #[must_use]
+    pub fn is_proxy(&self) -> bool {
+        self.path.len() > 1
+    }
+
+    /// The last occurrence as a native occurrence.
+    #[must_use]
+    pub fn leaf(&self) -> OccurrenceKey {
+        OccurrenceKey {
+            design: self.design,
+            index: self.path.last().copied().unwrap_or(0),
+        }
+    }
+
+    /// `nativeObject`: the native occurrence of a proxy, `None` for a native occurrence.
+    #[must_use]
+    pub fn native_object(&self) -> Option<Self> {
+        self.is_proxy().then(|| Self::from(self.leaf()))
+    }
+
+    /// `assemblyContext`: the occurrence a proxy is seen through, `None` for a native
+    /// occurrence.
+    #[must_use]
+    pub fn assembly_context(&self) -> Option<Self> {
+        self.is_proxy().then(|| Self {
+            design: self.design,
+            path: self.path[..self.path.len() - 1].to_vec(),
+        })
+    }
+
+    /// The path extended by one occurrence.
+    #[must_use]
+    pub(crate) fn child(&self, index: u64) -> Self {
+        let mut path = self.path.clone();
+        path.push(index);
+        Self {
+            design: self.design,
+            path,
+        }
+    }
+}
+
+impl From<OccurrenceKey> for OccurrencePath {
+    fn from(key: OccurrenceKey) -> Self {
+        Self {
+            design: key.design,
+            path: vec![key.index],
+        }
+    }
+}
+
+impl From<&OccurrencePath> for OccurrencePath {
+    fn from(path: &OccurrencePath) -> Self {
+        path.clone()
+    }
+}
+
+/// A colour (`core::Color`): red, green, blue and opacity, 0–255 each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Color {
+    /// Red.
+    pub red: u8,
+    /// Green.
+    pub green: u8,
+    /// Blue.
+    pub blue: u8,
+    /// Opacity (255 is opaque).
+    pub opacity: u8,
+}
+
+impl Color {
+    /// An opaque colour.
+    #[must_use]
+    pub const fn rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            opacity: 255,
+        }
+    }
+}
+
+/// A browser folder of a component with its own light bulb (design-structure.md §7.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ComponentFolder {
+    /// The origin folder.
+    Origin,
+    /// The construction folder.
+    Construction,
+    /// The sketches folder.
+    Sketches,
+    /// The joints folder.
+    Joints,
+    /// The joint origins folder.
+    JointOrigins,
+    /// The bodies folder (solid, surface and mesh bodies).
+    Bodies,
+    /// The canvases folder.
+    Canvases,
+    /// The decals folder.
+    Decals,
+}
+
+impl ComponentFolder {
+    /// Every folder, in the API's member order.
+    pub const ALL: [Self; 8] = [
+        Self::Origin,
+        Self::Construction,
+        Self::Sketches,
+        Self::Joints,
+        Self::JointOrigins,
+        Self::Bodies,
+        Self::Canvases,
+        Self::Decals,
+    ];
+
+    /// The dense index of the folder.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The three families of browser groups (design-structure.md §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroupFamily {
+    /// Body groups: B-Rep and mesh bodies.
+    Body,
+    /// Sketch groups: sketches.
+    Sketch,
+    /// Construction groups: construction planes, axes and points.
+    Construction,
+}
+
+impl GroupFamily {
+    /// Every family.
+    pub const ALL: [Self; 3] = [Self::Body, Self::Sketch, Self::Construction];
+
+    /// The dense index of the family.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Something a browser group can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GroupItem {
+    /// A B-Rep body (body groups).
+    Body(BodyKey),
+    /// A sketch, by its timeline entry (sketch groups).
+    Sketch(EntryKey),
+    /// A construction plane, axis or point, by its timeline entry (construction groups).
+    Construction(EntryKey),
+    /// A nested group of the same family.
+    Group(GroupKey),
+}
 
 /// `Design.designType` (`DesignTypes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -258,6 +476,10 @@ pub enum Entity {
     Occurrence(OccurrenceKey),
     /// A parameter.
     Parameter(ParamKey),
+    /// A B-Rep body.
+    Body(BodyKey),
+    /// A browser group.
+    BrowserGroup(GroupKey),
 }
 
 /// The design-wide object-visibility filters (`ObjectVisibility`).

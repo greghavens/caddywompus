@@ -32,6 +32,7 @@ pub use error::{DesignError, DesignResult, ErrorCode, last_error};
 pub use events::{DesignEvent, SubscriptionId};
 pub use recompute::{ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
 pub use types::{
-    DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
-    ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
+    BodyKey, Color, ComponentFolder, ComponentKey, DesignIntent, DesignType, Entity, EntryKey,
+    EntryKind, GroupFamily, GroupItem, GroupKey, HealthState, OccurrenceKey, OccurrencePath,
+    ParamKey, ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
 };

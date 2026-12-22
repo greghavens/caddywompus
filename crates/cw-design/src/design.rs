@@ -1724,7 +1724,9 @@ impl Design {
                     _ => Err(DesignError::bad_call("the entity has no light bulb")),
                 }
             }
-            Entity::Parameter(_) => Err(DesignError::bad_call("the entity has no light bulb")),
+            Entity::Parameter(_) | Entity::Body(_) | Entity::BrowserGroup(_) => {
+                Err(DesignError::bad_call("the entity has no light bulb"))
+            }
         }
     }
 
@@ -1783,6 +1785,9 @@ impl Design {
                     }
                     Entity::Parameter(_) => {
                         return Err(DesignError::bad_call("a parameter cannot be suppressed"));
+                    }
+                    Entity::Body(_) | Entity::BrowserGroup(_) => {
+                        return Err(DesignError::bad_call("the entity cannot be suppressed"));
                     }
                 };
                 for t in entries {
