@@ -5,7 +5,7 @@ use std::io;
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format};
 use crate::header::Header;
-use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
+use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag, written_len};
 
 /// Appends tokens to a byte buffer in a given format.
 ///
@@ -132,27 +132,31 @@ impl Writer {
         self.out.extend_from_slice(&b);
     }
 
+    /// Writes a string token as the kernel's writer does: no limit on the length, which it
+    /// takes as its low 32 bits ([`written_len`]), so a string of 2^31 bytes or more is cut
+    /// short, or fails when that value is negative ([`StrForm::written_count`]).
     #[inline]
     fn str(&mut self, s: Str<'_>) -> Result<()> {
         let len = s.bytes.len();
         if matches!(s.form, StrForm::Text { .. }) {
             return Err(self.error(ErrorKind::Misplaced("a string read from a text block")));
         }
-        if len > s.form.max_len() {
+        let Some(count) = s.form.written_count(len) else {
             return Err(self.error(ErrorKind::StringTooLong {
                 tag: s.form.tag(),
                 len,
             }));
-        }
+        };
         self.out.push(s.form.tag());
-        // The length fits the form, checked above.
+        // The length prefix holds the low bits of the length.
         match s.form {
             StrForm::Short => self.out.push(len as u8),
             StrForm::Medium => self.u16(len as u16),
-            // At most `MAX_WIDE_LEN`, which fits every width.
-            StrForm::Long | StrForm::Text { .. } => self.int(len as i64)?,
+            StrForm::Long | StrForm::Text { .. } => {
+                self.int(i64::from(written_len(len)))?;
+            }
         }
-        self.out.extend_from_slice(s.bytes);
+        self.out.extend_from_slice(&s.bytes[..count]);
         Ok(())
     }
 
@@ -231,9 +235,9 @@ impl Writer {
                 self.u16(v.cast_unsigned());
                 Ok(())
             }
-            Token::Unknown(t) if (tag::BYTE..=tag::INT64).contains(&t) => Err(
-                self.error(ErrorKind::Misplaced("an unknown token with a token tag")),
-            ),
+            Token::Unknown(t) if (tag::BYTE..=tag::INT64).contains(&t) => {
+                Err(self.error(ErrorKind::Misplaced("an unknown token with a token tag")))
+            }
             Token::Unknown(t) => {
                 self.out.push(t);
                 Ok(())
