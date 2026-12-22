@@ -189,6 +189,9 @@ impl DefinitionClass {
 
 /// The inputs a definition reports, in the shape of the input setting that makes it.
 /// Value inputs read back as the expression of the parameter that carries them now.
+// Value types that mirror the API definitions; references carry their geometry inline,
+// so boxing variants is not worth the ergonomic cost.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefinitionSetting {
     /// A plane definition.
