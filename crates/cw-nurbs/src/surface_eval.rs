@@ -614,7 +614,7 @@ impl NurbsSurface {
     /// when the batch is large, fully valid and cw-compute succeeded — the whole batch is
     /// computed before any output is written — otherwise `None`, meaning the serial loop
     /// must run. Any failure (an invalid pair or a compute error) falls through to the
-    /// serial loop, which reproduces the historical per-element behaviour exactly.
+    /// serial loop, which validates every pair before writing.
     fn routed_compute<T>(
         &self,
         uvs: &[Point2],
@@ -632,11 +632,10 @@ impl NurbsSurface {
         None
     }
 
-    /// The serial loop shared by the surface batch entry points: validates every pair, maps
-    /// it and evaluates it at hinted spans (the hints carry over between elements), in input
-    /// order, writing `pick` per element. This is the historical per-element behaviour: the
-    /// loop stops at the first failing pair, leaving that element and everything after it
-    /// untouched.
+    /// The serial loop shared by the surface batch entry points: validates every pair first
+    /// (a failing pair fails the batch before anything is written), then maps each pair and
+    /// evaluates it at hinted spans (the hints carry over between elements), in input order,
+    /// writing `pick` per element.
     fn serial_batch(
         &self,
         uvs: &[Point2],
@@ -645,9 +644,11 @@ impl NurbsSurface {
     ) -> Result<(), EvalError> {
         let (ur, vr) = (NurbsSurface::u_range(self), NurbsSurface::v_range(self));
         let (pu, pv) = (NurbsSurface::period_u(self), NurbsSurface::period_v(self));
+        for &uv in uvs {
+            check_uv(ur, vr, pu, pv, uv)?;
+        }
         let (mut hu, mut hv) = (self.degree_u(), self.degree_v());
         for (i, &uv) in uvs.iter().enumerate() {
-            check_uv(ur, vr, pu, pv, uv)?;
             let (u, v) = self.map_uv(uv.x, uv.y);
             hu = find_span_hinted(
                 self.degree_u(),
@@ -680,15 +681,10 @@ impl SurfaceEvaluator for NurbsSurface {
         NurbsSurface::v_range(self)
     }
 
+    /// Point and partials at `uv` without validation: a periodic direction wraps, a
+    /// non-periodic one is clamped into its range.
     #[inline]
     fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        check_uv(
-            NurbsSurface::u_range(self),
-            NurbsSurface::v_range(self),
-            NurbsSurface::period_u(self),
-            NurbsSurface::period_v(self),
-            uv,
-        )?;
         let (u, v) = self.map_uv(uv.x, uv.y);
         Ok(Self::to_derivatives(self.eval_mapped(u, v, order)))
     }
@@ -741,7 +737,7 @@ impl SurfaceEvaluator for NurbsSurface {
         // Large, fully valid batches route through cw-compute; validating every pair first
         // lets the routed path compute the whole batch before writing anything. Any failure —
         // an invalid pair or a compute error — falls through to the serial loop, which
-        // reproduces the historical partial-write behaviour exactly.
+        // validates every pair before it writes anything.
         if let Some(points) = self.routed_compute(uvs, |s, uvs| s.compute_points(uvs)) {
             for (o, p) in out.iter_mut().zip(points) {
                 *o = p;
