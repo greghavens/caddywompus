@@ -112,7 +112,7 @@ fn build_edit_roll_save_reload_export_import() {
     let reloaded = doc.design();
     assert_eq!(reloaded.marker_position().unwrap(), 2);
     let w = param(reloaded, "width");
-    assert_eq!(reloaded.parameter_expression(w).unwrap(), "40");
+    assert_eq!(reloaded.parameter_expression(w).unwrap(), "40 mm");
     assert_eq!(reloaded.parameter_comment(w).unwrap(), "base width");
 
     // A second version, then the first version is still readable.
@@ -176,7 +176,7 @@ fn undo_and_redo_walk_the_history_and_survive_a_reload() {
     let _b = feature(&mut design, FeatureClass::Hole, &["5", "3", "118 deg"]);
     let d1 = param(&design, "d1");
     design.set_parameter_expression(d1, "12").unwrap();
-    assert_eq!(design.parameter_expression(d1).unwrap(), "12");
+    assert_eq!(design.parameter_expression(d1).unwrap(), "12 mm");
 
     assert!(design.undo().unwrap());
     let d1 = param(&design, "d1");
