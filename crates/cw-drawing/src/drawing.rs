@@ -122,15 +122,24 @@ pub fn standard_paper_mm(size: SheetSizes, orientation: SheetOrientationTypes) -
     }
 }
 
-/// The border zone counts of a standard paper: one zone per 50 mm (rounded to an even count,
-/// at least 2) along each side.
+/// The border zone counts (horizontal, vertical) of a standard size in an orientation.
+/// Custom sizes carry their own counts (2 x 2 here).
 #[must_use]
-pub fn standard_zones(paper_mm: (f64, f64)) -> (i32, i32) {
-    let count = |mm: f64| {
-        let n = (mm / 50.0).round() as i32;
-        (n + n % 2).max(2)
+pub fn standard_zones(size: SheetSizes, orientation: SheetOrientationTypes) -> (i32, i32) {
+    let landscape = match size {
+        SheetSizes::A4Iso | SheetSizes::AAsme | SheetSizes::BAsme | SheetSizes::Custom => (2, 2),
+        SheetSizes::A3Iso => (8, 6),
+        SheetSizes::A2Iso => (12, 8),
+        SheetSizes::A1Iso => (16, 12),
+        SheetSizes::A0Iso => (24, 16),
+        SheetSizes::CAsme => (4, 4),
+        SheetSizes::DAsme => (8, 4),
+        SheetSizes::EAsme => (8, 8),
     };
-    (count(paper_mm.0), count(paper_mm.1))
+    match orientation {
+        SheetOrientationTypes::Landscape => landscape,
+        SheetOrientationTypes::Portrait => (landscape.1, landscape.0),
+    }
 }
 
 /// A value object holding a custom sheet size (§5.3). Width and height are in the unit of the
@@ -333,7 +342,7 @@ impl Drawing {
             _ => {
                 let o = size.effective_orientation(orientation);
                 let p = standard_paper_mm(size, o);
-                (p, standard_zones(p), size, o)
+                (p, standard_zones(size, o), size, o)
             }
         };
         let id = SheetId(d.next());
@@ -535,8 +544,9 @@ impl Drawing {
             .ok_or_else(DrawingError::deleted)
     }
 
+    /// `Sheet<n>` with the smallest unused `n >= 1`.
     fn default_sheet_name(&self) -> String {
-        let mut n = self.sheets.len() + 1;
+        let mut n = 1;
         loop {
             let name = format!("Sheet{n}");
             if self.find_sheet_by_name(&name).is_none() {
@@ -598,8 +608,34 @@ impl Drawing {
         Ok(true)
     }
 
+    /// The default name of a copy of `source`: `<source> Copy`, or `<source> Copy (<n>)`
+    /// once that is taken, `n` being one more than the highest number already used (at least
+    /// 2). Names compare without letter case.
+    fn copy_name(&self, source: &str) -> String {
+        let base = format!("{source} Copy");
+        let prefix = format!("{base} (").to_lowercase();
+        let highest = self
+            .sheets
+            .iter()
+            .filter_map(|s| {
+                let lower = s.name.to_lowercase();
+                lower
+                    .strip_prefix(&prefix)?
+                    .strip_suffix(')')?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .max();
+        if highest.is_none() && self.find_sheet_by_name(&base).is_none() {
+            return base;
+        }
+        let n = highest.map_or(2, |h| (h + 1).max(2));
+        format!("{base} ({n})")
+    }
+
     /// Duplicates a sheet with its content, inserted before or after it. Empty `name` gives
-    /// the default copy name. The active sheet does not change.
+    /// the default copy name ([`copy_name`](Self::copy_name)). The copy becomes the active
+    /// sheet.
     pub fn copy_sheet(&mut self, id: SheetId, name: &str, before: bool) -> DrawingResult<SheetId> {
         let index = self.sheet_index(id)?;
         if !name.is_empty() && self.find_sheet_by_name(name).is_some() {
@@ -609,14 +645,7 @@ impl Drawing {
         }
         let source = self.sheets[index].clone();
         let copy_name = if name.is_empty() {
-            let mut n = 2;
-            loop {
-                let candidate = format!("{} ({n})", source.name);
-                if self.find_sheet_by_name(&candidate).is_none() {
-                    break candidate;
-                }
-                n += 1;
-            }
+            self.copy_name(&source.name)
         } else {
             name.to_string()
         };
@@ -629,21 +658,34 @@ impl Drawing {
         self.renumber_content(&mut copy);
         let at = if before { index } else { index + 1 };
         self.sheets.insert(at, copy);
+        self.active = new_id;
         Ok(new_id)
     }
 
-    /// Removes a sheet (not undoable). The last remaining sheet cannot be removed (`false`).
-    /// Removing the active sheet activates its successor (or its predecessor when it was
-    /// last).
+    /// Removes a sheet (not undoable) and returns true. Removing the last sheet leaves a
+    /// fresh blank default sheet `Sheet1` in its place, so a drawing always has a sheet.
+    /// When the active sheet is removed the first remaining sheet becomes active.
     pub fn delete_sheet(&mut self, id: SheetId) -> DrawingResult<bool> {
         let index = self.sheet_index(id)?;
-        if self.sheets.len() == 1 {
-            return Ok(false);
-        }
         self.sheets.remove(index);
+        if self.sheets.is_empty() {
+            let standard = self.standard();
+            let size = SheetSizes::default_for(standard);
+            let orientation = SheetOrientationTypes::Landscape;
+            let fresh = SheetId(self.next());
+            self.sheets.push(Sheet {
+                id: fresh,
+                name: "Sheet1".to_string(),
+                size,
+                orientation,
+                paper_mm: standard_paper_mm(size, orientation),
+                zones: standard_zones(size, orientation),
+                title_block: crate::title_block::default_title_block_name(standard).to_string(),
+                content: crate::content::SheetContent::default(),
+            });
+        }
         if self.active == id {
-            let next = index.min(self.sheets.len() - 1);
-            self.active = self.sheets[next].id;
+            self.active = self.sheets[0].id;
         }
         Ok(true)
     }
@@ -688,7 +730,7 @@ impl Drawing {
         s.size = size;
         s.orientation = orientation;
         s.paper_mm = paper;
-        s.zones = standard_zones(paper);
+        s.zones = standard_zones(size, orientation);
         self.active = id;
         Ok(())
     }
@@ -821,6 +863,23 @@ mod tests {
         assert_eq!((s.width_mm(), s.height_mm()), (420.0, 297.0));
         assert_eq!(s.zones(), (8, 6));
         assert_eq!(s.title_block_name(), "ISO_TITLEBLOCK");
+        for (size, o, zones) in [
+            (SheetSizes::A4Iso, SheetOrientationTypes::Portrait, (2, 2)),
+            (SheetSizes::A3Iso, SheetOrientationTypes::Portrait, (6, 8)),
+            (SheetSizes::A2Iso, SheetOrientationTypes::Landscape, (12, 8)),
+            (SheetSizes::A1Iso, SheetOrientationTypes::Portrait, (12, 16)),
+            (
+                SheetSizes::A0Iso,
+                SheetOrientationTypes::Landscape,
+                (24, 16),
+            ),
+            (SheetSizes::BAsme, SheetOrientationTypes::Landscape, (2, 2)),
+            (SheetSizes::CAsme, SheetOrientationTypes::Portrait, (4, 4)),
+            (SheetSizes::DAsme, SheetOrientationTypes::Portrait, (4, 8)),
+            (SheetSizes::EAsme, SheetOrientationTypes::Landscape, (8, 8)),
+        ] {
+            assert_eq!(standard_zones(size, o), zones, "{size:?}");
+        }
         let asme = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
         let s = asme.sheet(asme.active_sheet()).unwrap();
         assert_eq!(s.sheet_size(), SheetSizes::BAsme);
@@ -834,6 +893,13 @@ mod tests {
         let first = d.active_sheet();
         let second = d.add_sheet(&SheetInput::default()).unwrap();
         assert_eq!(d.sheet(second).unwrap().name(), "Sheet2");
+        // Default names take the first free number.
+        d.set_sheet_name(first, "Front").unwrap();
+        let third = d.add_sheet(&SheetInput::default()).unwrap();
+        assert_eq!(d.sheet(third).unwrap().name(), "Sheet1");
+        assert!(d.delete_sheet(third).unwrap());
+        d.set_sheet_name(first, "Sheet1").unwrap();
+        d.activate_sheet(second).unwrap();
         assert_eq!(d.active_sheet(), second);
         d.activate_sheet(first).unwrap();
         let named = d
@@ -869,13 +935,28 @@ mod tests {
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let a = d.active_sheet();
         let c = d.copy_sheet(a, "", true).unwrap();
-        assert_eq!(d.sheet(c).unwrap().name(), "Sheet1 (2)");
+        assert_eq!(d.sheet(c).unwrap().name(), "Sheet1 Copy");
         assert_eq!(d.sheet_ids(), vec![c, a]);
-        assert_eq!(d.active_sheet(), a);
-        assert!(d.copy_sheet(a, "sheet1 (2)", false).is_err());
-        assert!(d.delete_sheet(a).unwrap());
+        // The copy becomes active.
         assert_eq!(d.active_sheet(), c);
-        assert!(!d.delete_sheet(c).unwrap());
+        assert!(d.copy_sheet(a, "sheet1 copy", false).is_err());
+        let c2 = d.copy_sheet(a, "", false).unwrap();
+        assert_eq!(d.sheet(c2).unwrap().name(), "Sheet1 Copy (2)");
+        d.set_sheet_name(c2, "SHEET1 COPY (7)").unwrap();
+        let c3 = d.copy_sheet(a, "", false).unwrap();
+        assert_eq!(d.sheet(c3).unwrap().name(), "Sheet1 Copy (8)");
+        // Deleting the active sheet activates the first remaining one.
+        d.activate_sheet(c3).unwrap();
+        assert!(d.delete_sheet(c3).unwrap());
+        assert_eq!(d.active_sheet(), c);
+        for id in d.sheet_ids() {
+            assert!(d.delete_sheet(id).unwrap());
+        }
+        // Deleting the last sheet leaves a fresh blank Sheet1.
+        assert_eq!(d.sheet_count(), 1);
+        let fresh = d.active_sheet();
+        assert_eq!(d.sheet(fresh).unwrap().name(), "Sheet1");
+        assert!(d.sheet(fresh).unwrap().content().views().is_empty());
         assert_eq!(
             d.sheet(a).unwrap_err().code(),
             cw_geom::ErrorCode::UnderlyingObjectDeletedError
