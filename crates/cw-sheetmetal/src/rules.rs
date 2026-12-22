@@ -25,6 +25,7 @@ use crate::enums::{
     two_bend_placement_from_internal, two_bend_placement_to_internal,
 };
 use crate::error::{SheetMetalError, fmt6};
+use crate::timeline::Timeline;
 use crate::value::api;
 
 /// The library has no rule at that index.
@@ -1333,6 +1334,30 @@ impl RuleBinding {
     /// The bound rule.
     pub(crate) const fn rule(&self) -> Option<&SheetMetalRule> {
         self.rule.as_ref()
+    }
+
+    /// The rule the features validate against: the bound rule, or the fail-safe rule.
+    pub(crate) fn effective(&self) -> SheetMetalRule {
+        self.rule.clone().unwrap_or_else(SheetMetalRule::fail_safe)
+    }
+
+    /// Brings the effective rule into the design of `timeline`: its hidden `Thickness`
+    /// parameter takes a number the first time, and `Thickness` in an expression reads the
+    /// rule's thickness. Returns that thickness in cm.
+    ///
+    /// # Errors
+    /// The rule's thickness does not evaluate (code 2).
+    pub(crate) fn enter_design(&self, timeline: &Timeline) -> Result<f64, SheetMetalError> {
+        let rule = self.effective();
+        let thickness = rule.thickness();
+        let value = thickness.value()?;
+        // The fail-safe rule stands for the design's default rule: one key for all of it.
+        let key = self
+            .rule
+            .as_ref()
+            .map_or(0, |rule| Rc::as_ptr(&rule.data) as usize);
+        timeline.use_rule(key, &thickness.expression(), value);
+        Ok(value)
     }
 
     /// Binds `rule` in place of the current one.
