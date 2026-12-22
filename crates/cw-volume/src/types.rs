@@ -393,7 +393,10 @@ mod tests {
             VolFieldModelType::from_u8(3),
             Some(VolFieldModelType::TexturedLattice)
         );
-        assert_eq!(VolFieldModelType::from_u8(0), Some(VolFieldModelType::Empty));
+        assert_eq!(
+            VolFieldModelType::from_u8(0),
+            Some(VolFieldModelType::Empty)
+        );
         assert_eq!(VolFieldModelType::from_u8(4), None);
     }
 
