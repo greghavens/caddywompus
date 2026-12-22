@@ -411,6 +411,8 @@ pub enum Op {
     /// Bodies without history added to a component of a direct design, each with its
     /// solid (the interference bodies `createBodies` makes).
     AddSolidBodies(u64, Vec<crate::properties::solid::BodySolid>),
+    /// A sketch-geometry operation.
+    Sketch(crate::sketch_geometry::SketchOp),
 }
 
 /// Serializes an `f32` as its bit pattern.
