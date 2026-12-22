@@ -11,12 +11,13 @@
 //! matches the stored name bytes gives the name, whatever the flags say. Otherwise a set UTF-8
 //! flag means UTF-8; otherwise the host system byte of "version made by" picks the code page:
 //! UTF-8 for hosts 3 (Unix), 7 and 20, the OEM code page for hosts 0 (MS-DOS) and 11, and the
-//! ANSI code page for every other host (10 and 19 included). Fusion takes the OEM and ANSI
-//! pages from the system locale; this crate uses those of an English-language system, code
-//! page 437 and Windows-1252.
+//! ANSI code page for every other host (10 and 19 included). The OEM and ANSI pages are the
+//! system locale's: [`decode_name_with`] takes them as [`CodePages`]; [`decode_name`] uses
+//! those of an English-language system, code page 437 and Windows-1252.
 
 use std::borrow::Cow;
 
+use crate::codepages::CodePages;
 use crate::format::{FLAG_UTF8, u16_at, u32_at};
 
 /// Header id of the Info-ZIP Unicode Path extra field.
@@ -73,71 +74,39 @@ fn unicode_path(extra: &[u8], raw: &[u8]) -> Option<Cow<'static, str>> {
 }
 
 /// Decode the stored name bytes `raw` of an entry with central extra field `extra`, flags
-/// `flags` and host system `host`, as Fusion's reader does (see the module docs). Byte
-/// sequences that are not valid UTF-8 where UTF-8 is expected become U+FFFD.
+/// `flags` and host system `host` on a system whose ANSI page is Windows-1252 and whose OEM
+/// page is 437 (see [`decode_name_with`]).
 #[must_use]
 pub fn decode_name<'a>(raw: &'a [u8], extra: &[u8], flags: u16, host: u8) -> Cow<'a, str> {
+    decode_name_with(raw, extra, flags, host, CodePages::default())
+}
+
+/// Decode the stored name bytes `raw` of an entry with central extra field `extra`, flags
+/// `flags` and host system `host`, as Fusion's reader does on a system with code pages `pages`
+/// (see the module docs). Byte sequences that are not valid UTF-8 where UTF-8 is expected
+/// become U+FFFD.
+#[must_use]
+pub fn decode_name_with<'a>(
+    raw: &'a [u8],
+    extra: &[u8],
+    flags: u16,
+    host: u8,
+    pages: CodePages,
+) -> Cow<'a, str> {
     if let Some(name) = unicode_path(extra, raw) {
         return name;
     }
+    // Every supported page maps ASCII to itself.
     if flags & FLAG_UTF8 != 0 || UTF8_HOSTS.contains(&host) || raw.is_ascii() {
         return String::from_utf8_lossy(raw);
     }
-    let table = if OEM_HOSTS.contains(&host) {
-        &CP437_HIGH
+    let page = if OEM_HOSTS.contains(&host) {
+        pages.oem
     } else {
-        &CP1252_HIGH
+        pages.ansi
     };
-    Cow::Owned(
-        raw.iter()
-            .map(|&b| {
-                if b < 0x80 {
-                    char::from(b)
-                } else {
-                    table[usize::from(b - 0x80)]
-                }
-            })
-            .collect(),
-    )
+    Cow::Owned(page.decode(raw).into_owned())
 }
-
-/// Code page 437, bytes 0x80 to 0xFF.
-const CP437_HIGH: [char; 128] = [
-    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', //
-    'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', //
-    'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', //
-    '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', //
-    '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', //
-    '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀', //
-    'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', //
-    '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
-];
-
-/// Windows-1252, bytes 0x80 to 0xFF. The five bytes the code page leaves undefined map to the
-/// C1 control of the same value, as Windows does.
-const CP1252_HIGH: [char; 128] = {
-    let mut table = ['\0'; 128];
-    let mut i = 0;
-    while i < 128 {
-        // 0xA0 to 0xFF equal Latin-1; 0x80 to 0x9F are overwritten below.
-        table[i] = match char::from_u32(0x80 + i as u32) {
-            Some(c) => c,
-            None => '\0',
-        };
-        i += 1;
-    }
-    let c1 = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '•', '–', '—', '˜',
-        '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
-    ];
-    let mut j = 0;
-    while j < 32 {
-        table[j] = c1[j];
-        j += 1;
-    }
-    table
-};
 
 #[cfg(test)]
 mod tests {
