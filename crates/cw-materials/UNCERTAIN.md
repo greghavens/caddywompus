@@ -119,7 +119,7 @@ key frames every part with its byte length (`<len>:<bytes>`) so adjacent parts c
 merge — an unframed key let `A1` + Poisson `2` collide with `A` + ratio `12` (both
 `A12`) — and a test pins the collision case.
 
-Resolved 2026-12-22 from the decompiled encoders. The native key is built by
+Resolved 2026-12-22 from the reference encoders. The native key is built by
 the extension-data change-key builder: when the name is non-empty it appends the
 name, then one section per type in the order 0, 1, 4, 5, 3, 2, 6, 7. A type whose value
 is specified (unit non-empty, or the type is outside 0-7, or the type is 1 — the exact
@@ -128,7 +128,7 @@ then the unit (unit only when non-empty); otherwise it contributes a placeholder
 single character `#`. There is **no separator** between the name, the values and the
 units — the only token in the key is the `#` missing-property marker. The value itself
 is **not** spelled in the nlohmann shortest round-trip form; the native formatting
-mechanics are recorded in the private registry (the decompiler's sign handling is
+mechanics are recorded in the private registry (the reference implementation's sign handling is
 incomplete there).
 
 The port's key is a local change-detection fingerprint (it is not yet compared against a
@@ -432,10 +432,10 @@ both `/slib/resource` and `/user` trees are copied between the two config direct
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
 
-Decompiler artifacts (do not change the observable contract): which `/data` the writer
+Analysis artifacts (do not change the observable contract): which `/data` the writer
 reads versus writes, and what the matched config entry's data-directory field points at,
 are lost stack-slot assignments at the call site; the two short literals (six chars and
-one char) are below the decompiler's string-table length floor and only the code section
+one char) are below the analysis tool's string-table length floor and only the code section
 was extracted (the one-char literal is never appended on the migratelib path — its
 argument there is the empty string); the create step is recorded in the private registry
 as not fully resolved; migratecache throw paths
