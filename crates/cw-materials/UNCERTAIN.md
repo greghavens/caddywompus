@@ -157,7 +157,21 @@ bare "to"). Every other log message is this port's own wording; the original's f
 is a T-MIG-1 capture (a captured log under Wine). The templates are verbatim; the embedded
 paths render natively (the original, running on Windows, rendered backslash separators), and
 only the worker adapter renders the Windows form.
-Pin: `only_two_verbatim_log_lines_are_known`.
+
+Static verification 2026-12-22 against the golden PE (`.rdata` VMA 0x140043000 ↔ file
+offset 0x42000): both strings are byte-exact — `Faild : GetMaterialLibraryHistory()` at
+VMA 0x140044e18 (35 chars + NUL, typo included), `Favorites Library: Copy from  ` at VMA
+0x140044eb0 (30 chars including the two trailing spaces) with the bare `to` at VMA
+0x140044ed0. Supplementary verbatim templates were also found in the terminate executor
+(`FUN_14000db10`) region: `setWorkingDirectory : ` (@0x140044ca8), `Error : return false
+from process.waitForFinished(...) ` (@0x140044cc0, trailing space), ` exit code : `
+(@0x140044cf8, leading space), and the wide `Stand Output : ` (@0x140044d08) /
+`Stand Error : ` (@0x140044d28) — the "Stand" typos verbatim; plus the logging setup
+(`FUN_14000d330`) format `[%TimeStamp%]: %Message%` (@0x140044be9) and the log file name
+`MaterialLibraryMigrator.log` (@0x140044c08). Those are executor/logging-setup strings,
+not §9.5 event lines, so the pin's scope — the two verbatim §9.5 templates — stands; the
+full wording of the remaining §9.5 messages stays a T-MIG-1 capture.
+Pin: `only_two_verbatim_log_lines_are_known` (kept).
 
 ## U-MIG-6 — export chain: gate, filter file location and failure semantics (§9.6) — RESOLVED
 
