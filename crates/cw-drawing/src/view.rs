@@ -1232,14 +1232,16 @@ impl Drawing {
         self.insert_view(sheet, view, "auxiliary view creation")
     }
 
-    /// Adds the flat pattern of a sheet-metal design as a view (automatic creation).
+    /// Adds the flat pattern of a sheet-metal design (or, with `component`, of one
+    /// sheet-metal component of it) as a view (automatic creation), drawn with a sheet
+    /// kind's view preferences.
     pub(crate) fn add_flat_pattern_view(
         &mut self,
         sheet: SheetId,
         center_mm: Point2,
         scale: f64,
-        style: DrawingViewStyleTypes,
-        tangent: TangentEdgeDisplayTypes,
+        prefs: &crate::preferences::DrawingViewPreferences,
+        component: Option<String>,
     ) -> DrawingResult<ViewId> {
         let frame =
             ViewFrame::for_orientation(ViewOrientationTypes::Top).ok_or_else(rejected_value)?;
@@ -1253,37 +1255,92 @@ impl Drawing {
             center: center_mm,
             scale,
             effective_scale: scale,
-            style,
-            tangent,
+            style: prefs.style(),
+            tangent: prefs.tangent_edges_type(),
             interference: false,
             thread: false,
-            center_marks: CenterMarkOptions::with_flag(true),
-            center_lines: CenterLineOptions::default(),
+            center_marks: prefs.center_mark_options,
+            center_lines: prefs.center_line_options,
             lens: PerspectiveLensLengthTypes::Lens90mm,
             curves: Vec::new(),
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            components: None,
+            components: component.map(|c| vec![c]),
             source: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
     }
 
+    /// The root of a view's chain (the view itself when it has no parent).
+    pub(crate) fn root_of<'a>(&'a self, view: &'a View) -> &'a View {
+        let mut root = view;
+        let mut guard = 0;
+        while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
+            root = parent;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        root
+    }
+
+    /// The flat pattern a view's chain shows: that of the root's single component when the
+    /// root is limited to one, otherwise the design's. `None` when the chain's root is not a
+    /// flat-pattern view or there is no such flat pattern.
+    pub(crate) fn view_flat_pattern(&self, view: &View) -> Option<crate::model::ModelFlatPattern> {
+        let root = self.root_of(view);
+        if root.kind != ViewTypes::FlatPattern {
+            return None;
+        }
+        let r = self.reference.as_ref()?;
+        match root.components.as_deref() {
+            Some([one]) => r.model.component_flat_pattern(one),
+            _ => r.model.flat_pattern(),
+        }
+    }
+
+    /// The kind of design a root view of a kind shows when limited to some components (all
+    /// of them with `None`): a flat-pattern view shows a flat pattern; one component is a
+    /// folded model when it is sheet metal and otherwise a component; several are a
+    /// sub-assembly; the whole design is the folded model of a sheet-metal design, the main
+    /// assembly of a design with components, and otherwise a component.
+    pub(crate) fn design_kind_of(
+        &self,
+        kind: ViewTypes,
+        components: Option<&[String]>,
+    ) -> crate::auto_dimension::AutoDimensionModelType {
+        use crate::auto_dimension::AutoDimensionModelType as K;
+        if kind == ViewTypes::FlatPattern {
+            return K::FlatPattern;
+        }
+        let Some(r) = &self.reference else {
+            return K::Component;
+        };
+        match components {
+            Some([one]) if r.model.component_flat_pattern(one).is_some() => K::FoldedModel,
+            Some(list) if list.len() > 1 => K::SubAssembly,
+            Some(_) => K::Component,
+            None if r.model.flat_pattern().is_some() => K::FoldedModel,
+            None if !r.model.components(r.configuration.as_deref()).is_empty() => {
+                K::MainAssembly
+            }
+            None => K::Component,
+        }
+    }
+
     fn insert_view(&mut self, sheet: SheetId, mut view: View, op: &str) -> DrawingResult<ViewId> {
         if self.reference.is_none() {
             check_status(EngineStatus::DocumentRejected, op)?;
         }
-        if view.kind == ViewTypes::FlatPattern {
-            let has_flat = self
-                .reference
-                .as_ref()
-                .is_some_and(|r| r.model.flat_pattern().is_some());
-            if !has_flat {
-                check_status(EngineStatus::InvalidInput, op)?;
-            }
+        if view.kind == ViewTypes::FlatPattern && self.view_flat_pattern(&view).is_none() {
+            check_status(EngineStatus::InvalidInput, op)?;
+        }
+        if view.parent.is_none() {
+            view.source = Some(self.design_kind_of(view.kind, view.components.as_deref()));
         }
         view.id = ViewId(self.next());
         // Auxiliary views take the next letter not used by another auxiliary view; other
