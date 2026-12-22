@@ -1,10 +1,8 @@
 //! 2D and 3D points.
 //!
-//! Point equality follows the reference distance-based boundary recorded for 3D points,
-//! decided by cw-math as an inclusive squared-distance comparison: two points are equal when
-//! `|p − q|² <= tol²` (equal-point tolerance `1e-10` cm under the global tolerance). This
-//! is a distance test, not a per-component test; the 2D predicate is cw-math's contract of
-//! the same shape.
+//! Point equality is an inclusive squared-distance comparison: two points are equal when
+//! `(dx² + dy²) + dz² <= tol²` (equal-point tolerance `1e-10` cm under the global tolerance).
+//! This is a distance test, not a per-component test, and it is the same in 2D (without `dz`).
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
@@ -107,11 +105,10 @@ macro_rules! point_common {
                 self.is_equal_to_with(other, Tolerance::GLOBAL)
             }
 
-            /// Equality with an explicit tolerance in cm, under the equal-by-tolerance
-            /// boundary recorded for 3D points (cw-math's contract for 2D). cw-math decides
-            /// it as an inclusive squared-distance comparison,
-            /// `|p − q|² <= tolerance²` — no square root, and the edge cases follow from
-            /// that comparison: a negative tolerance behaves like its absolute value; a
+            /// Equality with an explicit tolerance in cm, used exactly as given: an inclusive
+            /// squared-distance comparison `|p − q|² <= tolerance²` with no square root. The
+            /// edge cases follow from that comparison: a NaN tolerance never compares equal;
+            /// a negative tolerance behaves like its absolute value; a
             /// tiny nonzero displacement whose square underflows to zero gives a computed
             /// square of zero and passes for any non-NaN tolerance (a square is never
             /// negative); and a nonzero tolerance whose own square underflows to zero leaves
@@ -330,6 +327,7 @@ mod tests {
         assert!(!p.is_equal_to_by_tolerance(q, 0.49));
         assert!(p.is_equal_to_by_tolerance(p, 0.0));
         assert!(!p.is_equal_to_by_tolerance(Point2::new(1.0, 1.0 + f64::EPSILON), 0.0));
+        assert!(!p.is_equal_to_by_tolerance(p, f64::NAN));
     }
 
     #[test]
