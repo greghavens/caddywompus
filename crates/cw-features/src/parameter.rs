@@ -98,6 +98,12 @@ impl ModelParameter {
         self.role
     }
 
+    /// Gives the parameter another role (an edit that reuses a parameter record
+    /// for a different value, such as a chamfer set changing kind).
+    pub(crate) const fn set_role(&mut self, role: &'static str) {
+        self.role = role;
+    }
+
     /// The parameter expression text.
     #[must_use]
     pub fn expression(&self) -> &str {
