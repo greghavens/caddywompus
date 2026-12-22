@@ -2993,11 +2993,9 @@ mod tests {
     }
 
     #[test]
-    fn outline_generic_view_of_a_box_gives_an_empty_body() {
-        // The crate's choice for a view that makes no face edge-on (item 11):
-        // no silhouette curves, so the outline is an empty body. Fusion's
-        // kernel would outline the hexagonal projection of the same view; the
-        // recorded case is the axis-aligned view, which this reproduces.
+    fn outline_generic_view_of_a_box_is_the_hexagonal_projection() {
+        // A view along the cube diagonal turns three faces toward the view and
+        // three away: the six edges between them are the outline, a hexagon.
         let mgr = TemporaryBRepManager::get();
         let obb = OrientedBoundingBox3D::create(
             Point3::new(0.5, 0.5, 0.5),
@@ -3015,8 +3013,16 @@ mod tests {
             .create_projected_body_outline(&box_body, &plane, 0.0)
             .expect("the outline builds");
         assert!(!approximation);
-        assert!(outline.faces().is_empty());
-        assert!(outline.edges().is_empty());
+        assert_eq!(outline.faces().len(), 1);
+        assert_eq!(outline.edges().len(), 6);
+        assert_eq!(outline.vertices().len(), 6);
+        // The two corners on the diagonal project to the centre; the other six
+        // project to the hexagon's corners, each √(2/3) from it.
+        let centre = Point3::new(0.0, 0.0, 0.0);
+        for vertex in outline.vertices() {
+            let p = outline.vertex(vertex).expect("the vertex resolves").point;
+            assert!((p.distance_to(centre) - (2.0f64 / 3.0).sqrt()).abs() < 1e-9);
+        }
     }
 
     /// The §8 entry conditions of `createRuledSurface`: a section without
