@@ -951,6 +951,10 @@ impl State {
                         j.locked = false;
                     }
                     j.motion = r.motion.clone();
+                    // A default name follows the joint type and keeps its number.
+                    if !j.named {
+                        j.name = format!("{} {}", j.motion.joint_type().word(), j.number);
+                    }
                 }
                 if j.as_built {
                     j.frames = None;
@@ -1178,6 +1182,8 @@ impl State {
             JointRecord {
                 component: a.component,
                 name,
+                number: n,
+                named: false,
                 as_built: a.as_built,
                 one: a.one.clone(),
                 two: a.two.clone(),
