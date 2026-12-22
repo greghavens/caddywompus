@@ -938,19 +938,20 @@ mod tests {
     }
 
     fn push_circle(s: &mut Sketch, center: Point3, radius: f64) -> EntityId {
-        let circle = Circle3D::create_by_center(center, Vector3::Z, radius).expect("circle");
+        let circle = Circle3D::create_proper(center, Vector3::Z, radius).expect("circle");
         s.push_curve(CurveKind::Circle, CurveGeometry::Circle(circle), vec![])
     }
 
     fn push_ellipse(s: &mut Sketch, major: f64, minor: f64) -> EntityId {
-        let ellipse =
-            Ellipse3D::create(ORIGIN, Vector3::Z, Vector3::X, major, minor).expect("ellipse");
+        let ellipse = Ellipse3D::create_proper(ORIGIN, Vector3::Z, Vector3::X, major, minor)
+            .expect("ellipse");
         s.push_curve(CurveKind::Ellipse, CurveGeometry::Ellipse(ellipse), vec![])
     }
 
     fn push_elliptical_arc(s: &mut Sketch, major: f64, minor: f64) -> EntityId {
-        let arc = EllipticalArc3D::create(ORIGIN, Vector3::Z, Vector3::X, major, minor, 0.0, 2.0)
-            .expect("arc");
+        let arc =
+            EllipticalArc3D::create_proper(ORIGIN, Vector3::Z, Vector3::X, major, minor, 0.0, 2.0)
+                .expect("arc");
         s.push_curve(
             CurveKind::EllipticalArc,
             CurveGeometry::EllipticalArc(arc),
@@ -1150,7 +1151,7 @@ mod tests {
         assert_eq!(d.circle_two(), Some(c2));
         // An arc is accepted; a line is not.
         let arc = {
-            let a = cw_geom::Arc3D::create_by_center(
+            let a = cw_geom::Arc3D::create_proper(
                 ORIGIN,
                 Vector3::Z,
                 Vector3::X,
