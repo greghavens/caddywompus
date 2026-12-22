@@ -223,6 +223,24 @@ fn flip(w: f64) -> Matrix4 {
     ])
 }
 
+/// The root-frame box of a part in mm: each extreme point scaled to mm, turned by the
+/// occurrence's rotation and moved by its translation in mm.
+fn root_box_mm(m: &Matrix4, points: &[Point3]) -> ([f64; 3], [f64; 3]) {
+    let c = m.as_array();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        let (x, y, z) = (p.x * 10.0, p.y * 10.0, p.z * 10.0);
+        for r in 0..3 {
+            let row = &c[r * 4..r * 4 + 4];
+            let q = ((row[0] * x + row[1] * y) + row[2] * z) + row[3] * 10.0;
+            lo[r] = lo[r].min(q);
+            hi[r] = hi[r].max(q);
+        }
+    }
+    (lo, hi)
+}
+
 /// The axis-aligned minimum and maximum corners of a block.
 fn block_extent(block: &BoundingBlock) -> (Point3, Point3) {
     let corners = block.corners();
@@ -712,7 +730,7 @@ impl ArrangeFeature {
                 format!(
                     "{:?}{:?}{:?}{:?}",
                     host.original_transform(&c.occurrence),
-                    host.part_box(&c.occurrence),
+                    host.part_extreme_points(&c.occurrence),
                     host.part_layout(&c.part, true),
                     host.part_layout(&c.part, false),
                 )
@@ -840,7 +858,7 @@ impl ArrangeFeature {
         // An item without a valid body is an error status that stops the whole solve.
         let mut missing = false;
         for c in &components {
-            if host.part_box(&c.occurrence).is_none() {
+            if host.part_extreme_points(&c.occurrence).is_none() {
                 self.messages.push(ArrangeMessage::about(
                     keys::BODY_MISSING_3D,
                     Severity::Error,
@@ -855,12 +873,11 @@ impl ArrangeFeature {
         let mut parts = Vec::new();
         let mut invalid = Vec::new();
         for (item, c) in components.iter().enumerate() {
-            let (lo, hi) = block_extent(&host.part_box(&c.occurrence).expect("checked"));
-            let part = BoxPart {
-                item,
-                min: [lo.x * 10.0, lo.y * 10.0, lo.z * 10.0],
-                max: [hi.x * 10.0, hi.y * 10.0, hi.z * 10.0],
-            };
+            let points = host
+                .part_extreme_points(&c.occurrence)
+                .expect("checked");
+            let (min, max) = root_box_mm(&host.original_transform(&c.occurrence), &points);
+            let part = BoxPart { item, min, max };
             if engine.accepts(&part) {
                 parts.push(part);
             } else {

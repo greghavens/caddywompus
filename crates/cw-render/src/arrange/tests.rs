@@ -158,8 +158,10 @@ impl ArrangeHost for TestHost {
         let up = if face_up { 1.0 } else { -1.0 };
         Some((Vector3::new(0.0, 0.0, up), Vector3::new(1.0, 0.0, 0.0)))
     }
-    fn part_box(&self, path: &OccurrencePath) -> Option<BoundingBlock> {
-        self.assembly.bounding_block(path)
+    fn part_extreme_points(&self, path: &OccurrencePath) -> Option<Vec<Point3>> {
+        let b = self.assembly.bounding_block(path)?;
+        let (lo, hi) = (b.corners()[0], b.corners()[7]);
+        Some(vec![lo, hi])
     }
     fn part_volume(&self, path: &OccurrencePath) -> f64 {
         self.volumes
@@ -267,7 +269,7 @@ fn add(
         names,
         &ctx(),
         &NoVariables,
-        &mut GreedyBoxPacker,
+        &mut VoxelBoxPacker,
         &mut ShelfSheetPacker,
     )
 }
@@ -1165,7 +1167,7 @@ fn rollback_gating_editing_and_recompute() {
         &mut host,
         &ctx(),
         &NoVariables,
-        &mut GreedyBoxPacker,
+        &mut VoxelBoxPacker,
         &mut ShelfSheetPacker,
     );
     assert!(!f.is_recompute_pending());
@@ -1236,7 +1238,7 @@ fn arrange_setters_accept_what_compute_checks() {
         &mut host,
         &ctx(),
         &NoVariables,
-        &mut GreedyBoxPacker,
+        &mut VoxelBoxPacker,
         &mut ShelfSheetPacker,
     );
     let errors: Vec<_> = f.messages().iter().map(|m| (m.key, m.severity)).collect();

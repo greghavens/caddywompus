@@ -129,6 +129,185 @@ fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+fn mid(a: P3, b: P3) -> P3 {
+    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+}
+
+fn length2(a: P3, b: P3) -> f64 {
+    let d = sub(a, b);
+    (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2]
+}
+
+/// The twelve triangles of a box in emission order, as corner numbers `(v0, v1, v2)`.
+const BOX_TRIANGLES: [[usize; 3]; 12] = [
+    [1, 0, 3],
+    [3, 0, 2],
+    [4, 5, 6],
+    [6, 5, 7],
+    [0, 4, 2],
+    [2, 4, 6],
+    [5, 1, 3],
+    [7, 5, 3],
+    [3, 2, 7],
+    [7, 2, 6],
+    [1, 4, 0],
+    [5, 4, 1],
+];
+
+fn box_triangles(c: &[P3; 8]) -> [[P3; 3]; 12] {
+    BOX_TRIANGLES.map(|[a, b, d]| [c[a], c[b], c[d]])
+}
+
+/// Whether a triangle's box overlaps the widened grid box (inclusive).
+fn in_grid(t: &[P3; 3], lo: P3, hi: P3) -> bool {
+    (0..3).all(|a| {
+        let mn = t[0][a].min(t[1][a]).min(t[2][a]);
+        let mx = t[0][a].max(t[1][a]).max(t[2][a]);
+        mn <= hi[a] && mx >= lo[a]
+    })
+}
+
+/// Splits a triangle until no edge is longer than 0.95 cells; every long edge is split at
+/// its midpoint at once. Pieces outside the widened grid box are dropped.
+fn subdivide(tri: &[P3; 3], v: f64, lo: P3, hi: P3) -> Vec<[P3; 3]> {
+    let limit = v * 0.95 * v * 0.95;
+    let mut out = Vec::new();
+    if !in_grid(tri, lo, hi) {
+        return out;
+    }
+    let mut stack = vec![*tri];
+    while let Some([v0, v1, v2]) = stack.pop() {
+        let l01 = length2(v0, v1) > limit;
+        let l12 = length2(v1, v2) > limit;
+        let l20 = length2(v2, v0) > limit;
+        let pieces: Vec<[P3; 3]> = match (l01, l12, l20) {
+            (false, false, false) => {
+                out.push([v0, v1, v2]);
+                continue;
+            }
+            (true, false, false) => {
+                let m01 = mid(v0, v1);
+                vec![[v0, m01, v2], [v1, v2, m01]]
+            }
+            (false, true, false) => {
+                let m12 = mid(v1, v2);
+                vec![[v0, m12, v2], [v1, m12, v0]]
+            }
+            (false, false, true) => {
+                let m20 = mid(v2, v0);
+                vec![[v0, v1, m20], [v1, v2, m20]]
+            }
+            (true, true, false) => {
+                let (m01, m12) = (mid(v0, v1), mid(v1, v2));
+                vec![[v1, m12, m01], [v0, m01, m12], [v0, m12, v2]]
+            }
+            (true, false, true) => {
+                let (m01, m20) = (mid(v0, v1), mid(v2, v0));
+                vec![[v0, m01, m20], [m01, v1, m20], [m20, v1, v2]]
+            }
+            (false, true, true) => {
+                let (m12, m20) = (mid(v1, v2), mid(v2, v0));
+                vec![[v2, m20, m12], [v0, m12, m20], [v0, v1, m12]]
+            }
+            (true, true, true) => {
+                let (m01, m12, m20) = (mid(v0, v1), mid(v1, v2), mid(v2, v0));
+                vec![[v0, m01, m20], [v1, m12, m01], [v2, m20, m12], [m01, m12, m20]]
+            }
+        };
+        stack.extend(pieces.into_iter().filter(|t| in_grid(t, lo, hi)));
+    }
+    out
+}
+
+/// The separating-axis triangle–box overlap test; touching counts as overlap.
+#[allow(clippy::similar_names)]
+fn triangle_box_overlap(tri: &[P3; 3], c: P3, h: P3) -> bool {
+    let a = sub(tri[0], c);
+    let b = sub(tri[1], c);
+    let d = sub(tri[2], c);
+    let e0 = sub(b, a);
+    let e1 = sub(d, b);
+    let e2 = sub(a, d);
+    let sep = |p: f64, q: f64, rad: f64| p.min(q) > rad || p.max(q) < -rad;
+    let (x, y, z) = (0, 1, 2);
+    // Edge E0.
+    if sep(
+        e0[z] * a[y] - e0[y] * a[z],
+        e0[z] * d[y] - e0[y] * d[z],
+        e0[z].abs() * h[y] + e0[y].abs() * h[z],
+    ) || sep(
+        a[z] * e0[x] - a[x] * e0[z],
+        e0[x] * d[z] - d[x] * e0[z],
+        e0[z].abs() * h[x] + e0[x].abs() * h[z],
+    ) || sep(
+        b[x] * e0[y] - e0[x] * b[y],
+        d[x] * e0[y] - e0[x] * d[y],
+        e0[x].abs() * h[y] + e0[y].abs() * h[x],
+    ) {
+        return false;
+    }
+    // Edge E1.
+    if sep(
+        a[y] * e1[z] - a[z] * e1[y],
+        d[y] * e1[z] - e1[y] * d[z],
+        e1[z].abs() * h[y] + e1[y].abs() * h[z],
+    ) || sep(
+        a[z] * e1[x] - a[x] * e1[z],
+        e1[x] * d[z] - d[x] * e1[z],
+        e1[z].abs() * h[x] + e1[x].abs() * h[z],
+    ) || sep(
+        a[x] * e1[y] - e1[x] * a[y],
+        b[x] * e1[y] - e1[x] * b[y],
+        e1[x].abs() * h[y] + e1[y].abs() * h[x],
+    ) {
+        return false;
+    }
+    // Edge E2.
+    if sep(
+        a[y] * e2[z] - a[z] * e2[y],
+        b[y] * e2[z] - b[z] * e2[y],
+        e2[z].abs() * h[y] + e2[y].abs() * h[z],
+    ) || sep(
+        a[z] * e2[x] - a[x] * e2[z],
+        b[z] * e2[x] - b[x] * e2[z],
+        e2[z].abs() * h[x] + e2[x].abs() * h[z],
+    ) || sep(
+        b[x] * e2[y] - b[y] * e2[x],
+        d[x] * e2[y] - e2[x] * d[y],
+        e2[x].abs() * h[y] + e2[y].abs() * h[x],
+    ) {
+        return false;
+    }
+    // The box axes.
+    for k in 0..3 {
+        let mn = a[k].min(b[k]).min(d[k]);
+        let mx = a[k].max(b[k]).max(d[k]);
+        if mn > h[k] || mx < -h[k] {
+            return false;
+        }
+    }
+    // The triangle plane.
+    let n = [
+        e0[y] * e1[z] - e0[z] * e1[y],
+        e1[x] * e0[z] - e0[x] * e1[z],
+        e0[x] * e1[y] - e1[x] * e0[y],
+    ];
+    let mut vmin = [0.0; 3];
+    let mut vmax = [0.0; 3];
+    for k in 0..3 {
+        if n[k] > 0.0 {
+            vmin[k] = -h[k];
+            vmax[k] = h[k];
+        } else {
+            vmin[k] = h[k];
+            vmax[k] = -h[k];
+        }
+    }
+    let below = ((vmin[0] - a[0]) * n[0] + n[1] * (vmin[1] - a[1])) + n[2] * (vmin[2] - a[2]);
+    let above = ((vmax[0] - a[0]) * n[0] + n[1] * (vmax[1] - a[1])) + n[2] * (vmax[2] - a[2]);
+    below <= 0.0 && above >= 0.0
+}
+
 fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -188,9 +367,16 @@ fn voxelize(m: P3, mx: P3, region_extent: P3, n: i64, v: f64) -> PartGrid {
 /// Marks the cells a triangle touches: the cells of the vertices of its subdivided
 /// triangles, and every cell within one cell of them that the original triangle touches.
 fn mark_triangle(cells: &mut Cells, origin: P3, v: f64, eps: f64, tri: &[P3; 3]) {
-    let normal = cross(sub(tri[1], tri[0]), sub(tri[2], tri[1]));
-    let normal_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
-    for piece in subdivide(tri, v) {
+    let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[1]));
+    let normal_len = ((n[1] * n[1] + n[0] * n[0]) + n[2] * n[2]).sqrt();
+    let mut grid_lo = [0.0; 3];
+    let mut grid_hi = [0.0; 3];
+    for a in 0..3 {
+        let hi = origin[a] + (cells.dims[a] as f64) * v;
+        grid_lo[a] = origin[a].min(hi) - eps;
+        grid_hi[a] = origin[a].max(hi) + eps;
+    }
+    for piece in subdivide(tri, v, grid_lo, grid_hi) {
         let idx: Vec<[i64; 3]> = piece
             .iter()
             .map(|p| {
