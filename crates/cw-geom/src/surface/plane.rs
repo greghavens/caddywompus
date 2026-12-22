@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(p.u_direction(), Vector3::Y);
         assert_eq!(p.v_direction(), Vector3::Z);
         let p = Plane::create(Point3::ORIGIN, Vector3::new(0.01, 0.0, 1.0)).unwrap();
-        // |x| < 1/64 and y = 0: (z, 0, −x) = (1, 0, −0.01), normalised.
+        // Least-parallel axis Y gives u = unit(Y × n) = unit((z, 0, −x)) = unit((1, 0, −0.01)).
         let u = p.u_direction();
         let k = 1.0 / (1.0f64 + 1e-4).sqrt();
         assert!((u.x - k).abs() < 1e-15 && (u.z + 0.01 * k).abs() < 1e-15);

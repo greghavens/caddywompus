@@ -571,8 +571,7 @@ mod tests {
 
     #[test]
     fn circle_parameter_origin() {
-        // Normal +Z: |x| and |y| are below 1/64, so the perpendicular is
-        // (z, 0, −x) = (1, 0, 0).
+        // Normal +Z: the perpendicular is (z, 0, −x) = (1, 0, 0).
         let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 2.0).unwrap();
         assert_eq!(c.reference_vector(), Vector3::X);
         assert_eq!(c.point_at(0.0).unwrap(), Point3::new(2.0, 0.0, 0.0));
