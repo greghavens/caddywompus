@@ -1182,8 +1182,10 @@ impl Shell {
             {
                 return p.entity.clone().map(|e| Selection::new(e, None));
             }
-            crate::modeling::pick_face(&meshes, &camera, rect, px)
-                .or_else(|| prim.and_then(|p| p.entity.clone()).map(|e| Selection::new(e, None)))
+            crate::modeling::pick_face(&meshes, &camera, rect, px).or_else(|| {
+                prim.and_then(|p| p.entity.clone())
+                    .map(|e| Selection::new(e, None))
+            })
         };
         // Selection.
         let selecting = nav_mode.is_none() && !picking_center && !sketching;
