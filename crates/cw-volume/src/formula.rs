@@ -914,12 +914,9 @@ mod tests {
     /// library. Operator table: `^` prec 0, `*`/`/`/`%` prec 1, `+`/`-` prec 2 —
     /// binary minus sits at `+` precedence, left-associative (matches). Every operator
     /// including `^` is LEFT-associative on the original (`2^3^2` = 64) — divergence
-    /// from the crate's right-associative parse (512), which the assertion pins; the
-    /// grouping pass recorded in the registry. The tokenizer
-    /// skips whitespace silently (matches). A trailing operator
-    /// is dropped without error on the original (recorded in the
-    /// registry) — divergence from the
-    /// crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
+    /// from the crate's right-associative parse (512), which the assertion pins. The
+    /// tokenizer skips whitespace silently (matches). A trailing operator is dropped
+    /// without error on the original — divergence from the crate's parse-time `Err`. `rnd` is seeded from the system random device at runtime
     /// (non-reproducible); the `FunctionBinaryVectorScalar` scalar variable is `t`
     /// (signature string "f(xyz, t)" — the crate registers the same literal; the node's
     /// evaluator binds x/y/z/t).
