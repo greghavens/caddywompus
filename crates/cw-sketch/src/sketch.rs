@@ -1844,9 +1844,9 @@ fn reflection_matrix(axis_point: Point3, n: Vector3) -> Matrix4 {
 
 /// The rational quadratic NURBS of a conic segment (§8.7, §22.5): control points are the
 /// start, apex and end points, weights are `1, ρ/(1−ρ), 1`, degree 2, and the clamped knot
-/// vector repeats each endpoint three times (`[0,0,0,1,1,1]`). This is the single-segment
-/// rational Bézier form; the mirrored conic is rebuilt with the same rho and knots so the
-/// geometry is preserved.
+/// vector repeats each end three times over `[0, L]`. `L` is the length of the polyline
+/// through the shoulder point `M = (1−ρ)·m + ρ·apex`, `m` the midpoint of start and end:
+/// `L = |start − M| + |M − end|`.
 ///
 /// Fails when the parts cannot make a usable curve: a ρ inside (0, 1) can still give a
 /// middle weight that is not a normal positive number (ρ = 1e-310 makes it about 1e-310),
@@ -1860,16 +1860,13 @@ pub(crate) fn conic_nurbs(
     rho: f64,
 ) -> Result<NurbsCurve3, cw_geom::NurbsError> {
     let w_mid = rho / (1.0 - rho);
-    if !(w_mid.is_normal() && w_mid > 0.0) {
-        return Err(cw_geom::NurbsError::InvalidArgument("weights"));
-    }
-    if ![start, apex, end].into_iter().all(all_finite) {
-        return Err(cw_geom::NurbsError::InvalidArgument("controlPoints"));
-    }
+    let mid = start + (end - start) * 0.5;
+    let shoulder = mid + (apex - mid) * rho;
+    let length = start.distance_to(shoulder) + shoulder.distance_to(end);
     NurbsCurve3::create_rational(
         &[start, apex, end],
         2,
-        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[0.0, 0.0, 0.0, length, length, length],
         &[1.0, w_mid, 1.0],
         false,
     )
@@ -4253,7 +4250,8 @@ mod tests {
         assert_eq!(control_points[1], Point3::new(2.0, 2.0, 0.0));
         assert!(control_points[2].is_equal_to(Point3::new(3.0, 0.75, 0.0)));
         // A different conic: its middle passes (1.75, 1.1875), off the old curve.
-        let mid = nurbs.eval_mapped(0.5, 0)[0];
+        let half = *nurbs.knots().last().unwrap() * 0.5;
+        let mid = nurbs.eval_mapped(half, 0)[0];
         assert!(Point3::new(mid[0], mid[1], mid[2]).is_equal_to(Point3::new(1.75, 1.1875, 0.0)));
         // The old end point was used by nothing else and is gone.
         assert!(s.entity_by_id(end_point).is_none());
@@ -4654,10 +4652,16 @@ mod tests {
                     ]
                 );
                 // The rational quadratic form is preserved: ρ = 0.5 gives the weight
-                // ρ/(1−ρ) = 1 and the clamped knots repeat each endpoint three times.
+                // ρ/(1−ρ) = 1 and the clamped knots repeat each end three times over
+                // [0, L]: the shoulder is (−2.5, 2), so L = √3.25 + √7.25.
                 assert_eq!(nurbs.degree(), 2);
-                assert_eq!(nurbs.weights(), Some(vec![1.0, 1.0, 1.0]));
-                assert_eq!(nurbs.knots(), &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+                assert_eq!(nurbs.weights(), Some([1.0, 1.0, 1.0].as_slice()));
+                let l = 3.25_f64.sqrt() + 7.25_f64.sqrt();
+                let knots = nurbs.knots();
+                assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
+                for k in &knots[3..] {
+                    assert!((k - l).abs() < 1e-12);
+                }
             }
             other => panic!("expected a conic, got {other:?}"),
         }
