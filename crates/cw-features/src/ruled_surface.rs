@@ -2410,23 +2410,6 @@ mod tests {
         assert!((zmax - 1.0).abs() < 1e-12);
     }
 
-    /// A closed 4 × 4 sketch square in the XY plane (counter-clockwise about +Z).
-    fn square_profile(comp: &mut Component) -> ProfileId {
-        comp.add_profile(ProfileGeometry {
-            normal: Vector3::new(0.0, 0.0, 1.0),
-            origin: p(0.0, 0.0, 0.0),
-            shape: ProfileShape::Polygon {
-                points: vec![
-                    p(-2.0, -2.0, 0.0),
-                    p(2.0, -2.0, 0.0),
-                    p(2.0, 2.0, 0.0),
-                    p(-2.0, 2.0, 0.0),
-                ],
-                closed: true,
-            },
-        })
-    }
-
     /// The boundary of the square patch as an edge profile, in loop order.
     fn patch_chain(comp: &mut Component) -> RuledSurfaceProfile {
         let (body, _) = square_patch(comp);
