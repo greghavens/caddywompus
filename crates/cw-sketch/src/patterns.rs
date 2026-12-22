@@ -355,10 +355,12 @@ impl RectangularPatternConstraintInput {
 /// values and the effective counts — a divergence noted in the report.
 #[derive(Clone, Debug)]
 pub struct RectangularPatternConstraint {
-    entities: Vec<SketchEntity>,
+    /// The patterned source entities' ids (live references into the owning sketch).
+    entities: Vec<EntityId>,
     /// The instance copies only (not the originals, §12.2), in the row-major grid-scan
     /// order skipping the (0, 0) cell, with suppressed instances omitted (§22.6:
-    /// `createdEntities` omits exactly the suppressed entry without reordering).
+    /// `createdEntities` omits exactly the suppressed entry without reordering). Deleting
+    /// a copy removes its id here.
     created_entities: Vec<EntityId>,
     direction_one: Option<SketchLine>,
     direction_two: Option<SketchLine>,
