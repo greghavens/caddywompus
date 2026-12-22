@@ -12,3 +12,4 @@
 //! Open questions are registered in `UNCERTAIN.md` with ignored pins
 //! (`#[ignore = "needs differential confirmation"]`).
 pub mod error;
+pub mod enums;
