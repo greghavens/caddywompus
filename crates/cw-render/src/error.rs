@@ -2,10 +2,11 @@
 //!
 //! A member that fails returns an [`ApiError`]: a generic error code and a message. The codes
 //! are the ones the whole API uses — **2** for broken internal state, **3** for a caller
-//! mistake, **4** when the model object behind an API object was deleted, **5** for members
-//! that exist but are not implemented for the object they were reached through. The code is
-//! the observable contract; the message wording is ours (the original's literals are a
-//! capture item, `UNCERTAIN.md` U-RND-MSG).
+//! mistake, **4** when the model object behind an API object was deleted, **5** when an
+//! operation fails (this crate also uses it for members that exist but do not apply to the
+//! object they were reached through). The code is the observable contract: callers read it
+//! through `getLastError` (code and message) or a scripting exception whose text is the code,
+//! `" : "` and the message. No caller depends on the wording, so every message is our own.
 //!
 //! [`call`] is the API boundary: it opens a call scope in the shared last-error sink of
 //! `cw-features` (an outermost call clears the previous error) and records a failure there,
@@ -151,10 +152,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_message_wording_is_ours() {
-        // U-RND-MSG: the last-error message is the diagnostic as written here, word for word;
-        // the original wording would replace these strings once captured.
+    fn the_sink_keeps_the_code_and_passes_the_message_through() {
         let failed: ApiResult<()> = call(|| Err(ApiError::deleted("the light was deleted")));
         assert_eq!(failed.unwrap_err().code_value(), 4);
         assert_eq!(get_last_error().message(), "the light was deleted");
