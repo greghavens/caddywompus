@@ -6,10 +6,11 @@ mod common;
 
 use common::{build_box, line, p3, parts_from, unit_circle, unit_z_plane, v3};
 use cw_geom::{Arc3D, Circle3D, Curve3D, InfiniteLine3D, NurbsCurve3};
+use cw_math::Point3;
 use cw_math::eval::CurveEvaluator;
 use cw_topology::{
     BodyId, CoEdge, CoEdgeId, EdgeId, EntityKind, Face, FaceId, Loop, LoopId, ShellId, Topology,
-    TopologyError, TopologyParts, VertexId, repair, validity,
+    TopologyError, TopologyParts, VertexId, WireOwner, repair, validity,
 };
 
 #[test]
@@ -59,6 +60,8 @@ fn dangling_references_are_reported() {
     // both the referring entity and the bad reference — the shell one even
     // though the shell arena is empty — and the co-edge's dangling edge
     // reference, which sits outside the hierarchy, is named the same way.
+    // The co-edge's broken structure is found by more than one check but
+    // names the same entity with the same kind, so it is reported once.
     let parts = TopologyParts {
         coedges: vec![CoEdge::in_loop_of(EdgeId::new(9), LoopId::new(0), true)],
         loops: vec![Loop {
@@ -70,7 +73,7 @@ fn dangling_references_are_reported() {
             shell: ShellId::new(9),
             loops: vec![LoopId::new(0)],
             reversed: false,
-            double_sided: true,
+            sides: cw_topology::FaceSides::Sheet,
         }],
         ..TopologyParts::default()
     };
@@ -80,7 +83,7 @@ fn dangling_references_are_reported() {
         .iter()
         .filter(|p| matches!(p, TopologyError::BrokenCoedgeStructure { .. }))
         .collect();
-    assert_eq!(coedge_problems.len(), 3, "{problems:?}");
+    assert_eq!(coedge_problems.len(), 1, "{problems:?}");
     assert!(
         coedge_problems
             .iter()
@@ -121,10 +124,11 @@ fn dangling_references_are_reported() {
 }
 
 #[test]
-fn cross_shell_edge_does_not_close_either_shell() {
+fn cross_shell_partner_closes_both_shells() {
     // Two closed-marked shells using the same edge in opposite directions:
-    // each shell must be rejected by its own incidence, and the body must
-    // not be solid.
+    // every curved edge has a partner, so neither shell is a sheet. Where
+    // the partner lives does not matter: both shells are closed and the
+    // body is solid.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -146,30 +150,23 @@ fn cross_shell_edge_does_not_close_either_shell() {
 
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::ClosedShellWithBoundary {
-            index: shell_a.index()
-        }),
+        !problems
+            .iter()
+            .any(|p| matches!(p, TopologyError::ClosedShellWithBoundary { .. })),
         "{problems:?}"
     );
-    assert!(
-        problems.contains(&TopologyError::ClosedShellWithBoundary {
-            index: shell_b.index()
-        }),
-        "{problems:?}"
-    );
-    assert!(
-        !topo.is_solid(body).unwrap(),
-        "a body whose shells are only closed by each other's co-edges is not solid"
-    );
+    assert!(validity::shell_is_closed(&topo, shell_a.index() as usize));
+    assert!(validity::shell_is_closed(&topo, shell_b.index() as usize));
+    assert!(topo.is_solid(body).unwrap());
 }
 
 #[test]
 fn open_curve_with_one_vertex_does_not_close_a_shell() {
     // A line with one shared vertex on a plane, one use in one loop, shell
     // marked closed: the edge has a curve, so it is no degenerate edge — its
-    // far end disagrees with the vertex (outcome code 37), and its single
-    // use is a boundary that keeps the shell open. is_solid must not
-    // certify the body.
+    // far end lies 1 cm from the vertex, which the vertex's tolerance cannot
+    // cover, and its single use is a boundary that keeps the shell open.
+    // is_solid must not certify the body.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -183,8 +180,12 @@ fn open_curve_with_one_vertex_does_not_close_a_shell() {
     topo.add_coedge(edge, loop_id, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::EdgeGeometryMismatch {
-            index: edge.index()
+        problems.contains(&TopologyError::VertexToleranceTooSmall { vertex: v.index() }),
+        "{problems:?}"
+    );
+    assert!(
+        problems.contains(&TopologyError::ClosedShellWithBoundary {
+            index: shell.index()
         }),
         "{problems:?}"
     );
@@ -222,18 +223,17 @@ fn dangling_coedges_do_not_reach_an_empty_closure_tally() {
 }
 
 #[test]
-fn borrowed_faces_do_not_close_a_shell() {
-    // Review audit: reciprocal shell ownership lacked direct coverage. The
-    // closure walk counts a face only when it reciprocally belongs to the
-    // shell: shell 0 lists the face, but the face names shell 1, so the
-    // borrowed face contributes nothing to shell 0's tally and shell 0 does
-    // not close, while the owner shell does. (The hierarchy check reports
-    // the mismatched listing separately.)
+fn shell_closure_follows_the_listed_faces() {
+    // A shell's closure is judged on the faces it lists: shell 0 lists a
+    // face that names shell 1 as its own. Every use of the face's edge is
+    // partnered, so both shells are closed; the mismatched listing is the
+    // hierarchy check's to report. When the face is a sheet face, every
+    // shell listing it is a sheet.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
     let borrower = topo.add_shell(lump, true).unwrap();
-    let owner = topo.add_shell(lump, false).unwrap();
+    let owner = topo.add_shell(lump, true).unwrap();
 
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
@@ -250,71 +250,89 @@ fn borrowed_faces_do_not_close_a_shell() {
         .faces
         .push(face);
 
+    assert!(validity::shell_is_closed(&topo, borrower.index() as usize));
+    assert!(validity::shell_is_closed(&topo, owner.index() as usize));
+    let problems = validity::check(&topo);
     assert!(
-        !validity::shell_is_closed(&topo, borrower.index() as usize),
-        "a shell must not tally another shell's face towards its closure"
+        problems
+            .iter()
+            .any(|p| matches!(p, TopologyError::HierarchyMismatch { .. })),
+        "{problems:?}"
     );
-    assert!(
-        validity::shell_is_closed(&topo, owner.index() as usize),
-        "the owner shell's own faces must still close it"
-    );
+
+    topo.set_face_sides(face, cw_topology::FaceSides::Sheet)
+        .unwrap();
+    assert!(!validity::shell_is_closed(&topo, borrower.index() as usize));
+    assert!(!validity::shell_is_closed(&topo, owner.index() as usize));
 }
 
 #[test]
-fn empty_closed_shell_is_rejected() {
-    // An empty closed-marked shell bounds no volume.
+fn empty_shell_is_rejected() {
+    // A shell with neither a face nor a wire is an error whether or not it
+    // is marked closed. It leaves no boundary, so it counts as closed, but a
+    // body without a face is not solid.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
-    let shell = topo.add_shell(lump, true).unwrap();
+    let closed = topo.add_shell(lump, true).unwrap();
+    let open = topo.add_shell(lump, false).unwrap();
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::ClosedShellWithBoundary {
-            index: shell.index()
-        }),
-        "{problems:?}"
+    assert_eq!(
+        problems,
+        vec![
+            TopologyError::EmptyShell {
+                index: closed.index()
+            },
+            TopologyError::EmptyShell {
+                index: open.index()
+            },
+        ]
     );
+    assert!(validity::shell_is_closed(&topo, closed.index() as usize));
     assert!(!topo.is_solid(body).unwrap());
 }
 
+/// Adds a triangular face on the z = 0 plane to `shell`, its loop running
+/// through `points` (anticlockwise seen from +z, so it is an outer loop).
+fn add_triangle(topo: &mut Topology, shell: cw_topology::ShellId, points: [Point3; 3]) {
+    let vs: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+    let face = topo.add_face(unit_z_plane(), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let e = topo
+            .add_edge(line(points[i], points[j]), vs[i], vs[j])
+            .unwrap();
+        topo.add_coedge(e, loop_id, true).unwrap();
+    }
+}
+
 #[test]
-fn disconnected_closed_shell_is_rejected() {
-    // Two components, each closed by its own doubled edge, sharing no edge:
-    // the shell is closed but not one connected sheet.
+fn disconnected_shell_is_rejected() {
+    // Two triangles in one open shell sharing neither an edge nor a vertex:
+    // the shell is not one connected set, whether or not it is closed.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
-    let shell = topo.add_shell(lump, true).unwrap();
-
-    let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
-    let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    let e1 = topo
-        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
-        .unwrap();
-    let e2 = topo
-        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
-        .unwrap();
-
-    let face1 = topo.add_face(unit_z_plane(), shell).unwrap();
-    let loop1 = topo.add_loop(face1).unwrap();
-    topo.add_coedge(e1, loop1, true).unwrap();
-    topo.add_coedge(e1, loop1, false).unwrap();
-    let face2 = topo.add_face(unit_z_plane(), shell).unwrap();
-    let loop2 = topo.add_loop(face2).unwrap();
-    topo.add_coedge(e2, loop2, true).unwrap();
-    topo.add_coedge(e2, loop2, false).unwrap();
-
+    let shell = topo.add_shell(lump, false).unwrap();
+    add_triangle(
+        &mut topo,
+        shell,
+        [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)],
+    );
+    add_triangle(
+        &mut topo,
+        shell,
+        [p3(5.0, 0.0, 0.0), p3(6.0, 0.0, 0.0), p3(5.0, 1.0, 0.0)],
+    );
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::ShellNotConnected {
+    assert_eq!(
+        problems,
+        vec![TopologyError::ShellNotConnected {
             index: shell.index()
-        }),
-        "{problems:?}"
+        }]
     );
-    assert!(
-        !topo.is_solid(body).unwrap(),
-        "a disconnected shell is not a solid boundary"
-    );
+    assert!(!validity::shell_is_connected(&topo, shell.index() as usize));
 }
 
 #[test]
@@ -430,13 +448,21 @@ fn broken_loop_chaining_is_rejected() {
         .unwrap();
     topo.add_coedge(e0, loop_id, true).unwrap();
     topo.add_coedge(e1, loop_id, true).unwrap();
-    // the second co-edge starts where the first did not end
+    // the second co-edge starts where the first did not end, and the first
+    // where the second did not: each co-edge is reported for the gap after
+    // it, after the face's loop rules have failed on the loop (two open
+    // segments enclose nothing, so the plane face has no outer boundary)
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::BrokenCoedgeStructure {
-            index: loop_id.index()
-        }]
+        vec![
+            TopologyError::FaceLoopError {
+                face: face.index(),
+                problem: cw_topology::FaceLoopProblem::NoOuterBoundary,
+            },
+            TopologyError::BrokenCoedgeStructure { index: 0 },
+            TopologyError::BrokenCoedgeStructure { index: 1 },
+        ]
     );
 }
 
@@ -526,15 +552,11 @@ fn face_without_loops_is_outcome_code_33() {
             index: face.index()
         }]
     );
-    assert!(
-        problems[0]
-            .spec_identifier()
-            .is_some_and(|id| id.contains("33"))
-    );
+    assert_eq!(problems[0].spec_identifier(), Some("face-without-loops"));
 }
 
 #[test]
-fn repeated_edge_on_a_face_is_outcome_code_41() {
+fn edge_repeated_across_loops_is_two_outer_loops() {
     // one face with two loops sharing a single edge
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -548,58 +570,49 @@ fn repeated_edge_on_a_face_is_outcome_code_41() {
     topo.add_coedge(e, outer, true).unwrap();
     topo.add_coedge(e, inner, true).unwrap();
     let problems = validity::check(&topo);
-    // the two loops are the same anticlockwise circle: besides the repeat,
-    // both are outer loops and they share the circle's vertex
+    // the two loops are the same anticlockwise circle: both are outer
+    // loops, which fails the face once (the shared vertex names the same
+    // face and the same kind, so it is not repeated)
     assert_eq!(
         problems,
-        vec![
-            TopologyError::RepeatedEdgeOnFace {
-                face: face.index(),
-                edge: e.index()
-            },
-            TopologyError::FaceLoopError {
-                face: face.index(),
-                problem: cw_topology::FaceLoopProblem::TooManyOuterLoops,
-            },
-            TopologyError::FaceLoopError {
-                face: face.index(),
-                problem: cw_topology::FaceLoopProblem::SharedVertex,
-            },
-        ]
+        vec![TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::TooManyOuterLoops,
+        }]
     );
-    assert!(
-        problems[0]
-            .spec_identifier()
-            .is_some_and(|id| id.contains("41"))
-    );
+    let _ = e;
 }
 
 #[test]
-fn loop_without_edges_is_outcome_code_43() {
+fn loop_without_edges_is_reported() {
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
     let shell = topo.add_shell(lump, false).unwrap();
     let face = topo.add_face(unit_z_plane(), shell).unwrap();
     let loop_id = topo.add_loop(face).unwrap();
+    // the face's loop rules fail on the empty loop first; the loop itself is
+    // reported after the faces
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::LoopWithoutEdges {
-            index: loop_id.index()
-        }]
-    );
-    assert!(
-        problems[0]
-            .spec_identifier()
-            .is_some_and(|id| id.contains("43"))
+        vec![
+            TopologyError::FaceLoopError {
+                face: face.index(),
+                problem: cw_topology::FaceLoopProblem::BrokenLoop,
+            },
+            TopologyError::LoopWithoutEdges {
+                index: loop_id.index()
+            },
+        ]
     );
 }
 
 #[test]
-fn broken_vertex_fan_is_detected() {
+fn faces_meeting_at_a_vertex_are_valid_but_not_manifold() {
     // Two triangular faces meeting only at vertex v: they share no edge, so
-    // the co-edges around v form two disconnected fans.
+    // the co-edge ends at v form two groups. The checker accepts it (the
+    // shell is connected through the vertex); the topology is not manifold.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -643,10 +656,9 @@ fn broken_vertex_fan_is_detected() {
     topo.add_coedge(e_dv, loop_b, true).unwrap();
 
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::BrokenVertexFan { index: v.index() }),
-        "{problems:?}"
-    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(!validity::vertex_fan_is_manifold(&topo, v.index() as usize));
+    assert!(!topo.is_manifold());
     // the other corners are ordinary boundary vertices
     for other in [a, b, c, d] {
         assert!(
@@ -662,12 +674,8 @@ fn box_corner_is_manifold() {
     // every box corner is a single fan, so no vertex is reported non-manifold
     let topo = build_box().topo;
     let problems = validity::check(&topo);
-    assert!(
-        !problems
-            .iter()
-            .any(|p| matches!(p, TopologyError::BrokenVertexFan { .. })),
-        "{problems:?}"
-    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(topo.is_manifold());
     for index in 0..topo.parts().vertices.len() {
         assert!(
             validity::vertex_fan_is_manifold(&topo, index),
@@ -677,9 +685,11 @@ fn box_corner_is_manifold() {
 }
 
 #[test]
-fn bowtie_loop_is_self_intersecting() {
-    // A planar face whose outer loop crosses itself: the segments
-    // (2,0)-(0,2) and (2,2)-(0,0) intersect at (1,1).
+fn bowtie_loop_bounds_no_region() {
+    // A planar face whose only loop crosses itself: the segments
+    // (2,0)-(0,2) and (2,2)-(0,0) intersect at (1,1). It turns through no
+    // net angle, so it is unclassifiable, and a planar face of
+    // unclassifiable loops has no outer boundary.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -709,8 +719,9 @@ fn bowtie_loop_is_self_intersecting() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::SelfIntersectingLoop {
-            index: loop_id.index()
+        vec![TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::NoOuterBoundary,
         }]
     );
 }
@@ -765,7 +776,7 @@ fn circular_hole_inside_square_is_problem_free() {
 fn overlapping_holes_are_reported() {
     // Two circular holes of one planar face whose discs overlap: holes must
     // be disjoint. Both are strictly inside the outer square and wound
-    // opposite to it, so the only problem is the hole-hole intersection.
+    // opposite to it, so the only problem is the face's loop rule.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -813,80 +824,18 @@ fn overlapping_holes_are_reported() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![
-            TopologyError::FaceLoopError {
-                face: face.index(),
-                problem: cw_topology::FaceLoopProblem::HolesNotDisjoint,
-            },
-            TopologyError::HolesIntersecting {
-                first: hole_a.index(),
-                second: hole_b.index(),
-            }
-        ]
+        vec![TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::HolesNotDisjoint,
+        }]
     );
 }
 
 #[test]
-fn tessellation_refines_to_catch_a_near_tangent_hole() {
-    // A unit circular hole in a square of half-width 0.997 whose outward
-    // normals sit halfway between the directions of a fixed 32-sample
-    // tessellation (the seam is at angle 0, so samples run at multiples of
-    // 11.25 deg and the normals at 5.625 deg + k*90 deg). Every fixed-
-    // resolution sample projects to at most cos(pi/32) ~= 0.99518 and stays
-    // inside, while the true circle reaches 1.0 and crosses all four sides.
-    // The error-bounded tessellation must refine near the ambiguous
-    // separations and report the hole outside the outer loop.
-    let half = 0.997;
-    let mut topo = Topology::new();
-    let body = topo.add_body();
-    let lump = topo.add_lump(body).unwrap();
-    let shell = topo.add_shell(lump, false).unwrap();
-    let face = topo.add_face(unit_z_plane(), shell).unwrap();
-    let outer = topo.add_loop(face).unwrap();
-    let hole = topo.add_loop(face).unwrap();
-    // The square: corners at the intersections of adjacent half-planes with
-    // normals 5.625 deg + k*90 deg, i.e. at radius half*sqrt(2) and angle
-    // 50.625 deg + k*90 deg, counter-clockwise seen from +z.
-    let corner_r = half * std::f64::consts::SQRT_2;
-    let mut corners = Vec::new();
-    let mut verts = Vec::new();
-    for k in 0..4u32 {
-        let ang = (50.625 + 90.0 * f64::from(k)).to_radians();
-        let corner = p3(corner_r * ang.cos(), corner_r * ang.sin(), 0.0);
-        let v = topo.add_vertex(corner);
-        corners.push(corner);
-        verts.push(v);
-    }
-    for i in 0..4usize {
-        let j = (i + 1) % 4;
-        let e = topo
-            .add_edge(line(corners[i], corners[j]), verts[i], verts[j])
-            .unwrap();
-        topo.add_coedge(e, outer, true).unwrap();
-    }
-    // The hole: one backward co-edge on a unit circle with its seam at
-    // (1, 0, 0), wound clockwise.
-    let hv = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    let circle = Curve3D::Circle(
-        Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0).unwrap(),
-    );
-    let he = topo.add_edge(circle, hv, hv).unwrap();
-    topo.add_coedge(he, hole, false).unwrap();
-    let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::InnerLoopOutsideOuter {
-            inner: hole.index(),
-            outer: outer.index(),
-        }),
-        "the near-tangent hole crosses the square: {problems:?}"
-    );
-}
-
-#[test]
-fn inner_simplicity_is_checked_without_an_outer_area() {
-    // A face whose outer loop projects to zero area (two co-edges on one
-    // degenerate edge: the loop is a single point) must not skip the
-    // inner loops' simplicity check — a bowtie hole is still a bowtie.
+fn point_and_bowtie_loops_bound_no_region() {
+    // A face whose first loop is a single point (two co-edges on one
+    // degenerate edge) and whose second is a bowtie: both are
+    // unclassifiable, so the planar face has no outer boundary.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -920,19 +869,21 @@ fn inner_simplicity_is_checked_without_an_outer_area() {
     topo.add_coedge(e2, inner, true).unwrap();
     topo.add_coedge(e3, inner, true).unwrap();
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::SelfIntersectingLoop {
-            index: inner.index()
-        }),
-        "inner simplicity must not depend on the outer projection: {problems:?}"
+    assert_eq!(
+        problems[0],
+        TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::NoOuterBoundary,
+        },
+        "{problems:?}"
     );
+    let _ = (outer, inner);
 }
 
 #[test]
 fn hole_overlap_is_checked_without_an_outer_area() {
-    // The same zero-area outer projection must not skip the hole-hole pass:
-    // two overlapping circular holes are reported even when the outer loop
-    // is degenerate.
+    // Beside a point loop (unclassifiable), two overlapping circular holes
+    // still fail the pairwise hole rule.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -956,56 +907,86 @@ fn hole_overlap_is_checked_without_an_outer_area() {
         topo.add_coedge(e, loop_id, false).unwrap();
     }
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::HolesIntersecting {
-            first: hole_a.index(),
-            second: hole_b.index(),
-        }),
-        "hole-hole overlap must not depend on the outer projection: {problems:?}"
+    assert_eq!(
+        problems[0],
+        TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::HolesNotDisjoint,
+        },
+        "{problems:?}"
     );
+    let _ = (outer, hole_a, hole_b);
 }
 
 #[test]
-fn infinite_line_edge_is_rejected() {
-    // an infinite line is unbounded curve geometry: valid edge curves are
-    // arc, circle, ellipse, elliptical arc, line and NURBS (the body
-    // definition rejects InfiniteLine3D), so the edge fails agreement
+fn infinite_line_edge_is_bounded_by_its_vertices() {
+    // an edge on an infinite line runs between its vertices: the range is
+    // the vertices' parameters on the line, reversed when the end vertex
+    // comes first, and the edge is valid
     let mut topo = Topology::new();
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    let infinite = Curve3D::InfiniteLine(
-        InfiniteLine3D::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)).unwrap(),
-    );
-    let e = topo.add_edge(infinite, v0, v1).unwrap();
+    let infinite = || {
+        Curve3D::InfiniteLine(
+            InfiniteLine3D::create(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0)).unwrap(),
+        )
+    };
+    let forward = topo.add_edge(infinite(), v0, v1).unwrap();
+    let backward = topo.add_edge(infinite(), v1, v0).unwrap();
+    let edge = topo.edge(forward).unwrap();
+    assert_eq!(edge.vertex_parameters(), Some((0.0, 1.0)));
+    assert!(!edge.reversed);
+    let edge = topo.edge(backward).unwrap();
+    assert_eq!(edge.vertex_parameters(), Some((1.0, 0.0)));
+    assert!(edge.reversed);
     let problems = validity::check(&topo);
-    assert_eq!(
-        problems,
-        vec![TopologyError::EdgeGeometryMismatch { index: e.index() }]
-    );
-    assert!(
-        problems[0]
-            .spec_identifier()
-            .is_some_and(|id| id.contains("37"))
-    );
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// Puts `edge` in a wire of a new body, so the checker reaches it.
+fn in_wire(topo: &mut Topology, edge: EdgeId) {
+    let body = topo.add_body();
+    let wire = topo.add_wire(WireOwner::Body(body)).unwrap();
+    topo.add_wire_coedge(edge, wire, true).unwrap();
 }
 
 #[test]
 fn edge_endpoints_must_match_vertices() {
-    // the curve runs from (0,0,0) to (2,0,0): the high end disagrees with v1,
-    // so the edge fails the curve-versus-vertex agreement check (outcome 37)
+    // the curve runs from (0,0,0) to (2,0,0): its high end lies 1 cm from
+    // v1, beyond what the vertex's tolerance covers, so v1 is reported
     let mut topo = Topology::new();
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
     let e = topo
         .add_edge(line(p3(0.0, 0.0, 0.0), p3(2.0, 0.0, 0.0)), v0, v1)
         .unwrap();
+    in_wire(&mut topo, e);
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::EdgeGeometryMismatch { index: e.index() }]
+        vec![TopologyError::VertexToleranceTooSmall { vertex: v1.index() }]
     );
 }
 
+#[test]
+fn vertex_tolerance_is_inclusive_with_slack() {
+    // a vertex 1e-6 off its curve's end is within tolerance; 1.5e-6 is not
+    for (offset, reported) in [(1e-6, false), (1.5e-6, true)] {
+        let mut topo = Topology::new();
+        let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
+        let v1 = topo.add_vertex(p3(1.0, offset, 0.0));
+        let e = topo
+            .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
+            .unwrap();
+        in_wire(&mut topo, e);
+        let problems = validity::check(&topo);
+        assert_eq!(
+            problems.contains(&TopologyError::VertexToleranceTooSmall { vertex: v1.index() }),
+            reported,
+            "offset {offset}: {problems:?}"
+        );
+    }
+}
 #[test]
 fn closed_circle_edge_is_accepted() {
     // a full circle carries the same vertex at both ends: a closed edge, not
@@ -1017,47 +998,47 @@ fn closed_circle_edge_is_accepted() {
     assert!(
         !problems
             .iter()
-            .any(|p| matches!(p, TopologyError::EdgeGeometryMismatch { .. })),
+            .any(|p| matches!(p, TopologyError::UnsupportedEdgeCurve { .. })),
         "closed circle edge must be accepted: {problems:?}"
     );
 }
 
 #[test]
 fn non_finite_vertex_fails_endpoint_agreement() {
-    // a finite line with a NaN vertex: NaN > tol_sq is false, so the old
-    // distance comparison passed vacuously. The agreement check must reject
-    // non-finite data instead of failing open.
+    // a finite line with a NaN vertex: the gap between the vertex and the
+    // curve's end is not a number, which no tolerance covers
     let mut topo = Topology::new();
     let v0 = topo.add_vertex(p3(f64::NAN, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
     let e = topo
         .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
         .unwrap();
+    in_wire(&mut topo, e);
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
+        problems.contains(&TopologyError::VertexToleranceTooSmall { vertex: v0.index() }),
         "{problems:?}"
     );
 }
-
 #[test]
 fn closed_curve_with_distinct_end_ids_is_rejected() {
-    // a closed curve carries ONE shared vertex at both ends: two distinct
-    // ids at the same correct point satisfy the distance checks but do not
-    // establish closure, so the edge fails outcome code 37.
+    // a closed curve whose ends are two distinct vertices at one point: the
+    // two vertices are duplicates of each other
     let mut topo = Topology::new();
     let v0 = topo.add_vertex(p3(1.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0)); // coincident, distinct id
-    let e = topo.add_edge(unit_circle(), v0, v1).unwrap();
+    topo.add_edge(unit_circle(), v0, v1).unwrap();
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
-        "{problems:?}"
+    assert_eq!(
+        problems,
+        vec![TopologyError::DuplicateVertices {
+            first: v0.index(),
+            second: v1.index()
+        }]
     );
 }
-
-/// A uniform periodic cubic NURBS curve: five control points and five knots,
-/// the last point repeating the first, make it closed with period 4 —
+/// A uniform periodic cubic NURBS curve: the wrapped encoding (the last
+/// three control points repeat the first three) makes it closed —
 /// `is_closed` holds by period, and the range ends evaluate to one point.
 fn periodic_nurbs_curve() -> NurbsCurve3 {
     let base = [
@@ -1066,32 +1047,31 @@ fn periodic_nurbs_curve() -> NurbsCurve3 {
         p3(-1.0, 0.0, 0.0),
         p3(0.0, -1.0, -0.5),
     ];
-    let pts: Vec<_> = (0..5).map(|i| base[i % 4]).collect();
-    let knots: Vec<f64> = (0..5).map(f64::from).collect();
+    let pts: Vec<_> = (0..7).map(|i| base[i % 4]).collect();
+    let knots: Vec<f64> = (0..11).map(f64::from).collect();
     NurbsCurve3::create_non_rational(&pts, 3, &knots, true).unwrap()
 }
 
 #[test]
 fn closed_nurbs_curve_with_distinct_end_ids_is_rejected() {
-    // Review audit: closed NURBS geometry lacked direct coverage. The
-    // shared-vertex closure rule is not circle-specific: a periodic NURBS
-    // curve is closed geometry too, and two distinct ids at the same
-    // evaluated point satisfy the distance checks but do not establish
-    // closure, so the edge fails outcome code 37.
+    // the same rule for a closed NURBS curve: two distinct vertices at its
+    // one end point are duplicates
     let curve = periodic_nurbs_curve();
     assert!(curve.is_closed());
     let mut topo = Topology::new();
     let start = curve.point_at(curve.parameter_range().start).unwrap();
     let v0 = topo.add_vertex(start);
     let v1 = topo.add_vertex(start); // coincident, distinct id
-    let e = topo.add_edge(Curve3D::Nurbs(curve), v0, v1).unwrap();
+    topo.add_edge(Curve3D::Nurbs(curve), v0, v1).unwrap();
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
-        "{problems:?}"
+    assert_eq!(
+        problems,
+        vec![TopologyError::DuplicateVertices {
+            first: v0.index(),
+            second: v1.index()
+        }]
     );
 }
-
 #[test]
 fn closed_nurbs_curve_with_shared_vertex_is_accepted() {
     // The same closed NURBS curve with one shared vertex at both ends:
@@ -1111,8 +1091,7 @@ fn closed_nurbs_curve_with_shared_vertex_is_accepted() {
 #[test]
 fn open_edge_claiming_closure_is_rejected() {
     // start == end with an open curve: the edge has a curve, so it is not
-    // degenerate, and the curve's far end disagrees with the shared vertex
-    // (outcome code 37).
+    // degenerate, and the curve's far end lies 1 cm from the shared vertex.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -1127,7 +1106,7 @@ fn open_edge_claiming_closure_is_rejected() {
     assert!(!topo.edge(e).unwrap().is_degenerate());
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::EdgeGeometryMismatch { index: e.index() }),
+        problems.contains(&TopologyError::VertexToleranceTooSmall { vertex: w0.index() }),
         "open edge with coincident vertices must be rejected: {problems:?}"
     );
 }
@@ -1137,7 +1116,7 @@ fn repeated_hierarchy_ids_do_not_amplify_face_reports() {
     // review finding 15: traversal and validation must not amplify malformed
     // hierarchy. A duplicated lump under the body (set through parts_mut) is
     // a hierarchy problem, but the face-level checks run over the entity
-    // arena, so the shared-edge repetition of the face is reported exactly
+    // visit each entity once, so the face's loop error is reported exactly
     // once — never once per path through the hierarchy.
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -1157,7 +1136,7 @@ fn repeated_hierarchy_ids_do_not_amplify_face_reports() {
     let problems = validity::check(&topo);
     let repeated = problems
         .iter()
-        .filter(|p| matches!(p, TopologyError::RepeatedEdgeOnFace { .. }))
+        .filter(|p| matches!(p, TopologyError::FaceLoopError { .. }))
         .count();
     assert_eq!(
         repeated, 1,
