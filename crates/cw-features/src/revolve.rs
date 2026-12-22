@@ -1262,7 +1262,7 @@ fn revolution_surface(
         knots_u.push(t);
     }
     knots_u.extend([1.0; 3]);
-    let props = cw_nurbs::NurbsSurfaceProperties::NONE;
+    let props = cw_nurbs::NurbsSurfaceProperties::RATIONAL;
     cw_nurbs::NurbsSurface::create(
         2,
         curve.degree,
