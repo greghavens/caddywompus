@@ -342,6 +342,8 @@ pub(crate) struct State {
     pub analyses: crate::analyses::AnalysisStore,
     /// The contact sets and contact-analysis flags.
     pub contacts: crate::assemblies::contact::ContactStore,
+    /// The configuration tables.
+    pub configs: crate::configurations::table::ConfigStore,
     /// The joint origins, joints, rigid groups, motion links, tangent relationships and
     /// assembly constraint sets.
     pub assemblies: crate::assemblies::store::AssemblyStore,
@@ -511,6 +513,7 @@ impl State {
             construction: crate::construction::record::ConstructionStore::default(),
             analyses: crate::analyses::AnalysisStore::default(),
             contacts: crate::assemblies::contact::ContactStore::default(),
+            configs: crate::configurations::table::ConfigStore::default(),
             assemblies: crate::assemblies::store::AssemblyStore::default(),
             direct_solids: BTreeMap::new(),
         }
@@ -1221,6 +1224,7 @@ impl State {
             Op::Construction(c) => self.apply_construction(c, &mut events)?,
             Op::Analysis(a) => self.apply_analysis(a)?,
             Op::Contact(c) => self.apply_contact(c)?,
+            Op::Config(c) => self.apply_config(c, &mut events)?,
             Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
             Op::AddSolidBodies(component, solids) => {
                 if !self.components.contains_key(component) {
@@ -1255,6 +1259,9 @@ impl State {
                 self.edited.remove(&Node::Param(*index));
                 events.push(DesignEvent::ParameterDeleted { name });
             }
+        }
+        if !matches!(op, Op::Config(_)) {
+            self.config_echo();
         }
         let marker_after = self.marker_position();
         if marker_before != marker_after {
