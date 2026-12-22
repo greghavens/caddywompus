@@ -52,8 +52,9 @@ pub const BUILTIN_ENVIRONMENTS: [(&str, &str, f64); 4] = [
     ("WarmLight", "Warm Light", -9.0),
 ];
 
-/// File extensions accepted for custom environments (`UNCERTAIN.md` U-REN-6).
-pub const CUSTOM_ENVIRONMENT_EXTENSIONS: [&str; 2] = ["hdr", "exr"];
+/// Path suffixes accepted for custom environments: the text from the path's last `.` must
+/// equal one of these exactly (case-sensitive).
+pub const CUSTOM_ENVIRONMENT_EXTENSIONS: [&str; 2] = [".hdr", ".exr"];
 
 impl RenderEnvironment {
     /// A library environment.
@@ -73,8 +74,9 @@ impl RenderEnvironment {
     /// `None` when not loadable.
     #[must_use]
     pub fn load_custom(path: &Path) -> Option<Self> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !CUSTOM_ENVIRONMENT_EXTENSIONS.contains(&ext.as_str()) || !path.is_file() {
+        let text = path.to_str()?;
+        let ext = &text[text.rfind('.')?..];
+        if !CUSTOM_ENVIRONMENT_EXTENSIONS.contains(&ext) || !path.is_file() {
             return None;
         }
         let name = path.file_stem()?.to_string_lossy().into_owned();

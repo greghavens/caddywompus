@@ -214,16 +214,29 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_environments() {
-        // U-REN-5: the offline library. U-REN-6: custom environments are .hdr or .exr.
+    fn environment_library_and_custom_suffixes() {
+        // The offline library holds these four. A custom environment is accepted only when
+        // the text from the path's last '.' is exactly ".hdr" or ".exr" and the file exists.
         let lib = RenderEnvironments::builtin();
         let ids: Vec<_> = (0..lib.count() as i32)
             .map(|i| lib.item(i).unwrap().id.clone())
             .collect();
         assert_eq!(ids, ["GridLight", "Plaza", "Snowfield", "WarmLight"]);
-        assert_eq!(scene::CUSTOM_ENVIRONMENT_EXTENSIONS, ["hdr", "exr"]);
-        assert!(RenderEnvironment::load_custom(std::path::Path::new("sky.png")).is_none());
+        let dir = std::env::temp_dir().join(format!("cw-render-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["sky.hdr", "sky.exr", "sky.HDR", "sky.png", ".hdr"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let loads = |n: &str| RenderEnvironment::load_custom(&dir.join(n)).is_some();
+        assert!(loads("sky.hdr"));
+        assert!(loads("sky.exr"));
+        assert!(!loads("sky.HDR"));
+        assert!(!loads("sky.png"));
+        assert!(loads(".hdr"));
+        assert!(!loads("missing.hdr"));
+        let env = RenderEnvironment::load_custom(&dir.join("sky.hdr")).unwrap();
+        assert!(env.is_custom);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
