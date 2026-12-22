@@ -15,6 +15,9 @@
 //! an already connected destination input (11) or an already present connector (8); outcomes
 //! 6/9/10/11/8 are reported as code 3 carrying the request's status text.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use crate::error::VolumeError;
 use crate::eval::{self, FalloffShape, SmoothKind};
 use crate::formula;
@@ -31,11 +34,26 @@ use crate::types::{
 /// The stable identity of a node within its graph.
 pub type NodeId = u64;
 
-/// A pin handle: the graph type it belongs to, the owning node, its direction and its
-/// zero-based index within that direction. This is what the API passes between
+/// The identity of a volumetric model. Every node and pin carries the identity of the model
+/// it was created in, so an object of another model is told apart from one of this model
+/// even when the node ids coincide.
+pub type ModelId = u64;
+
+/// The source of fresh model identities.
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A model identity not used by any other model.
+pub(crate) fn fresh_model_id() -> ModelId {
+    NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A pin handle: the model and graph type it belongs to, the owning node, its direction and
+/// its zero-based index within that direction. This is what the API passes between
 /// `connect`/`disconnect` and what [`GraphConnector`] stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PinRef {
+    /// The model the pin was created in.
+    pub model: ModelId,
     /// The graph type of the owning graph.
     pub graph: GraphTypes,
     /// The owning node.
@@ -59,6 +77,7 @@ pub struct GraphConnector {
 /// A pin of a graph node (`GraphNodePin`).
 #[derive(Clone, Debug)]
 pub struct GraphNodePin {
+    model: ModelId,
     node: NodeId,
     name: &'static str,
     value_type: PinValueType,
@@ -71,12 +90,14 @@ pub struct GraphNodePin {
 impl GraphNodePin {
     /// Builds a pin from its registry declaration (used at node creation).
     fn from_decl(
+        model: ModelId,
         node: NodeId,
         decl: &crate::registry::PinDecl,
         is_input: bool,
         index: usize,
     ) -> Self {
         Self {
+            model,
             node,
             name: decl.name,
             value_type: decl.value_type,
@@ -145,6 +166,7 @@ impl GraphNodePin {
     #[must_use]
     pub fn pin_ref(&self, graph: GraphTypes) -> PinRef {
         PinRef {
+            model: self.model,
             graph,
             node: self.node,
             is_input: self.is_input,
@@ -156,6 +178,8 @@ impl GraphNodePin {
 /// A node of the graph (`GraphNode`).
 #[derive(Clone, Debug)]
 pub struct GraphNode {
+    model: ModelId,
+    alive: Arc<AtomicBool>,
     id: NodeId,
     node_type: String,
     uuid: [u8; 16],
@@ -170,6 +194,7 @@ impl GraphNode {
     /// Builds a node from its registry description (or a channel description for the
     /// built-in output nodes) of the graph type given.
     fn new(
+        model: ModelId,
         id: NodeId,
         name: &str,
         desc: &crate::registry::NodeDescription,
@@ -180,13 +205,13 @@ impl GraphNode {
             .inputs
             .iter()
             .enumerate()
-            .map(|(i, d)| GraphNodePin::from_decl(id, d, true, i))
+            .map(|(i, d)| GraphNodePin::from_decl(model, id, d, true, i))
             .collect();
         let outputs = desc
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, d)| GraphNodePin::from_decl(id, d, false, i))
+            .map(|(i, d)| GraphNodePin::from_decl(model, id, d, false, i))
             .collect();
         // The declared properties plus the hidden `name` property every node but the channel
         // nodes carries, listed in ascending byte order of the property names.
@@ -212,6 +237,8 @@ impl GraphNode {
             properties.push(item);
         }
         Self {
+            model,
+            alive: Arc::new(AtomicBool::new(true)),
             id,
             node_type: desc.name.to_owned(),
             uuid: desc.uuid,
@@ -234,6 +261,24 @@ impl GraphNode {
     #[must_use]
     pub fn id(&self) -> NodeId {
         self.id
+    }
+
+    /// The model the node was created in.
+    #[must_use]
+    pub fn model_id(&self) -> ModelId {
+        self.model
+    }
+
+    /// Whether the node still exists in its graph: false once the node is deleted or its
+    /// model deleted. A copy of a node object shares this state.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// Marks the node as no longer existing.
+    fn kill(&self) {
+        self.alive.store(false, Ordering::Relaxed);
     }
 
     /// `name` (get): the node's hidden `name` property; empty for a channel node, which has
@@ -441,6 +486,7 @@ fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
 /// An evaluated node graph (`Graph`): the primary or cell graph of a volumetric model.
 #[derive(Clone, Debug)]
 pub struct Graph {
+    model: ModelId,
     graph_type: GraphTypes,
     nodes: Vec<GraphNode>,
     connectors: Vec<GraphConnector>,
@@ -454,7 +500,13 @@ impl Graph {
     /// deleted.
     #[must_use]
     pub fn new(graph_type: GraphTypes) -> Self {
+        Self::for_model(fresh_model_id(), graph_type)
+    }
+
+    /// Builds one of the graphs of the model `model`.
+    pub(crate) fn for_model(model: ModelId, graph_type: GraphTypes) -> Self {
         let mut graph = Self {
+            model,
             graph_type,
             nodes: Vec::new(),
             connectors: Vec::new(),
@@ -480,7 +532,7 @@ impl Graph {
             let desc = registry
                 .get(channel_node_type_for(output_type))
                 .expect("the channel node types are in the registry");
-            let node = GraphNode::new(graph.next_id, "", desc, Some(output_type), graph_type);
+            let node = GraphNode::new(model, graph.next_id, "", desc, Some(output_type), graph_type);
             graph.next_id += 1;
             graph.nodes.push(node);
         }
@@ -491,6 +543,30 @@ impl Graph {
     #[must_use]
     pub fn graph_type(&self) -> GraphTypes {
         self.graph_type
+    }
+
+    /// The model the graph belongs to.
+    #[must_use]
+    pub fn model_id(&self) -> ModelId {
+        self.model
+    }
+
+    /// Marks every node of the graph as no longer existing (the model was deleted).
+    pub(crate) fn kill_all(&self) {
+        for node in &self.nodes {
+            node.kill();
+        }
+    }
+
+    /// A handle to one of this graph's pins.
+    pub(crate) fn pin_handle(&self, node: NodeId, is_input: bool, index: usize) -> PinRef {
+        PinRef {
+            model: self.model,
+            graph: self.graph_type,
+            node,
+            is_input,
+            index,
+        }
     }
 
     /// `GraphNodes.count` (built-in output nodes included).
@@ -638,7 +714,7 @@ impl Graph {
         let desc = registry
             .get(node_type)
             .ok_or_else(|| VolumeError::UnknownNodeType(node_type.to_owned()))?;
-        let node = GraphNode::new(self.next_id, name, desc, None, self.graph_type);
+        let node = GraphNode::new(self.model, self.next_id, name, desc, None, self.graph_type);
         self.next_id += 1;
         self.nodes.push(node.clone());
         Ok(node)
@@ -654,41 +730,54 @@ impl Graph {
             return Err(VolumeError::StaleNode);
         }
         self.log.push(GraphRequest::DeleteNode { node: id });
-        self.connectors
-            .retain(|c| c.source.node != id && c.target.node != id);
-        self.nodes.retain(|n| n.id != id);
+        self.remove_node_internal(id);
         Ok(())
     }
 
     /// Removes a node and every connector attached to it, as part of a model update (no
     /// edit preconditions, no request). True when the node existed.
     pub(crate) fn remove_node_internal(&mut self, id: NodeId) -> bool {
-        let before = self.nodes.len();
+        let Some(pos) = self.nodes.iter().position(|n| n.id == id) else {
+            return false;
+        };
         self.connectors
             .retain(|c| c.source.node != id && c.target.node != id);
-        self.nodes.retain(|n| n.id != id);
-        self.nodes.len() != before
+        self.nodes.remove(pos).kill();
+        true
     }
 
-    /// `GraphNodePin.connect(otherPin)`. Rejection conditions (each → code 3): failed edit
-    /// preconditions; the argument pin null or not a pin of this implementation (a handle
-    /// that does not resolve here); both pins the same direction (argument order does not
-    /// matter); the pins belong to different graph types; a connector refused by
-    /// [`Self::add_connector`]. A connection to an input pin that is already connected
-    /// replaces its existing connector; if the new connector is refused, the earlier
-    /// connector stays.
-    pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
-        ctx.check()?;
-        let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
-            return Err(VolumeError::NotAVolumePin);
-        };
-        if pa.is_input == pb.is_input {
+    /// The checks `connect` and `disconnect` share, in order after the edit preconditions:
+    /// both pins of the same direction (code 3); pins of another model than this graph's, or
+    /// of another graph type (code 3); the output-side node, then the input-side node, no
+    /// longer in the graph (code 2). Returns the (source, target) pair.
+    fn connector_pins(&self, a: PinRef, b: PinRef) -> Result<(PinRef, PinRef), VolumeError> {
+        if a.is_input == b.is_input {
             return Err(VolumeError::SamePinDirection);
         }
-        if a.graph != b.graph {
+        if a.model != self.model
+            || b.model != self.model
+            || a.graph != self.graph_type
+            || b.graph != self.graph_type
+        {
             return Err(VolumeError::DifferentGraphs);
         }
-        let (source, target) = if pa.is_input { (b, a) } else { (a, b) };
+        let (source, target) = if a.is_input { (b, a) } else { (a, b) };
+        for pin in [source, target] {
+            if self.node_by_id(pin.node).is_none() {
+                return Err(VolumeError::StaleNode);
+            }
+        }
+        Ok((source, target))
+    }
+
+    /// `GraphNodePin.connect(otherPin)`: the edit preconditions (code 3), the shared pin
+    /// checks of [`Self::connector_pins`], then an undoable connect request; a connector it
+    /// refuses (see [`Self::check_new_connector`]) is code 3. A connection to an input pin
+    /// that is already connected replaces its existing connector; if the new connector is
+    /// refused, the earlier connector stays.
+    pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
+        ctx.check()?;
+        let (source, target) = self.connector_pins(a, b)?;
         self.log.push(GraphRequest::Connect { source, target });
         // The request replaces the input pin's existing connector.
         let removed = match self.connectors.iter().position(|c| c.target == target) {
@@ -705,9 +794,9 @@ impl Graph {
         Ok(())
     }
 
-    /// `GraphNodePin.disconnect(otherPin)`: succeeds only if a connector currently joins
-    /// the two pins (one input, one output, either argument order); otherwise `false`
-    /// (code 3). Subject to the same edit preconditions and pin checks as [`Self::connect`].
+    /// `GraphNodePin.disconnect(otherPin)`: the same checks as [`Self::connect`]; then it
+    /// succeeds only if a connector currently joins the two pins (either argument order),
+    /// otherwise code 3.
     pub fn disconnect(
         &mut self,
         a: PinRef,
@@ -715,16 +804,7 @@ impl Graph {
         ctx: &EditContext,
     ) -> Result<(), VolumeError> {
         ctx.check()?;
-        let (Some(pa), Some(pb)) = (self.resolve_pin(a), self.resolve_pin(b)) else {
-            return Err(VolumeError::NotAVolumePin);
-        };
-        if pa.is_input == pb.is_input {
-            return Err(VolumeError::SamePinDirection);
-        }
-        if a.graph != b.graph {
-            return Err(VolumeError::DifferentGraphs);
-        }
-        let (source, target) = if pa.is_input { (b, a) } else { (a, b) };
+        let (source, target) = self.connector_pins(a, b)?;
         match self
             .connectors
             .iter()
@@ -1171,17 +1251,24 @@ mod tests {
         assert_eq!(err, VolumeError::SamePinDirection);
         let err = graph.connect(a_in, b_in, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::SamePinDirection);
-        // Different graph types: code 3. The handle must still resolve here (node ids are
-        // per-graph counters, so the cell graph's first node id exists in the primary
-        // graph too) — a handle that does not resolve at all is NotAVolumePin instead.
+        // Another graph, or another model whose node ids coincide with this graph's: code 3.
         let cell_graph = cell();
         let foreign = inp(cell_graph.nodes()[0].id(), &cell_graph);
         let err = graph.connect(a_out, foreign, &ctx).unwrap_err();
         assert_eq!(err, VolumeError::DifferentGraphs);
-        // A handle that does not resolve in this graph is not a pin of this implementation.
-        let bad = PinRef { index: 99, ..a_out };
+        let other_model = primary();
+        let same_ids = PinRef {
+            model: other_model.model_id(),
+            ..b_in
+        };
+        let before = graph.connectors().len();
+        let err = graph.connect(a_out, same_ids, &ctx).unwrap_err();
+        assert_eq!(err, VolumeError::DifferentGraphs);
+        assert_eq!(graph.connectors().len(), before);
+        // A pin index the node does not have is refused by the request: code 3.
+        let bad = PinRef { index: 99, ..b_in };
         let err = graph.connect(a_out, bad, &ctx).unwrap_err();
-        assert_eq!(err, VolumeError::NotAVolumePin);
+        assert_eq!(err, VolumeError::PinIndexOutOfRange);
         // Preconditions gate everything.
         let err = graph
             .connect(a_out, b_in, &EditContext::blocked())
