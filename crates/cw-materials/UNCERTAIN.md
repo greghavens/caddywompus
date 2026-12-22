@@ -130,8 +130,8 @@ name, then calls a per-type helper for each type in the order 0, 1, 4, 5, 3, 2, 
 That helper walks the property map and, for a type whose value is specified (unit
 non-empty, or the type is outside 0-7, or the type is 1 — the exact rule the port's
 `is_value_specified` implements and a test pins), appends the value then the unit (unit
-only when non-empty); otherwise it appends a placeholder, the single character `#` (an
-atf_api static, initialised to `"#"`). Every append overload concatenates through the
+only when non-empty); otherwise it appends a placeholder, the single character `#`.
+Every append overload concatenates through the
 string type's append operator, so there is **no separator** between the name, the values
 and the units — the only token in the key is the `#` missing-property marker. The value
 itself is spelled by a printf-style formatter into a bounded buffer (350 bytes) —
@@ -323,28 +323,18 @@ is a T-MIG-1 capture (a captured log under Wine). The templates are verbatim; th
 paths render natively (the original, running on Windows, rendered backslash separators), and
 only the worker adapter renders the Windows form.
 
-Static verification 2026-12-22 against the golden PE (`.rdata` VMA 0x140043000 ↔ file
-offset 0x42000): both strings are byte-exact — `Faild : GetMaterialLibraryHistory()` at
-VMA 0x140044e18 (35 chars + NUL, typo included), `Favorites Library: Copy from  ` at VMA
-0x140044eb0 (30 chars including the two trailing spaces) with the bare `to` at VMA
-0x140044ed0. Supplementary verbatim templates were also found in the terminate executor
-region: `setWorkingDirectory : ` (@0x140044ca8), `Error : return false
-from process.waitForFinished(...) ` (@0x140044cc0, trailing space), ` exit code : `
-(@0x140044cf8, leading space), and the wide `Stand Output : ` (@0x140044d08) /
-`Stand Error : ` (@0x140044d28) — the "Stand" typos verbatim; plus the logging setup
-format `[%TimeStamp%]: %Message%` (@0x140044be9) and the log file name
-`MaterialLibraryMigrator.log` (@0x140044c08). Those are executor/logging-setup strings,
-not §9.5 event lines, so the pin's scope — the two verbatim §9.5 templates — stands; the
+Static verification 2026-12-22 against the golden PE: both §9.5 strings are byte-exact at
+their recorded addresses. The full template inventory — the executor/logging-setup
+strings (all of them executor/logging-setup, not §9.5 event lines) plus one further
+§9.5-sink template written to the same sink as the Faild line — with every VMA and the
+golden-PE `.rdata` VMA ↔ file offset correspondence is held in the private registry. The
+extra templates do not change the pin's scope — the two verbatim §9.5 templates — and the
 full wording of the remaining §9.5 messages stays a T-MIG-1 capture.
 
-Independent static pass 2026-12-22 (this lane): one further verbatim template is a §9.5-sink
-line, not an executor/logging-setup string — `"The Source Library Path : "` (VMA
-0x140044e60, 26 chars = 0x1a, NUL-verified against the golden PE) is written with the SAME
-primitive, stream offset (+8)
-and producer as the Faild line, inside the SAME function: the same log sink. It runs in the
-`migratelib` branch, followed by wide-string work rendering the interpolated value; the
-emission condition and the exact interpolated value stay a T-MIG-1 capture. The port has
-no matching step; the pin's scope — two templates reproduced verbatim — is unchanged.
+The further §9.5-sink template runs in the `migratelib` branch, followed by wide-string
+work rendering the interpolated value; the emission condition and the exact interpolated
+value stay a T-MIG-1 capture (registry holds the wording, address and call path). The port
+has no matching step; the pin's scope — two templates reproduced verbatim — is unchanged.
 Pin: `only_two_verbatim_log_lines_are_known` (kept).
 
 ## U-MIG-6 — export chain: gate, filter file location and failure semantics (§9.6) — RESOLVED

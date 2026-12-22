@@ -1,9 +1,9 @@
 //! Physical-material extension data (spec section 7.3): the ATF record that carries a
 //! body's physical material through STEP translation
-//! (`ATF::MaterialExtensionData::PhysicalMaterialExtensionData2`).
+//! (the ATF physical-material extension record).
 //!
-//! The record holds a material name and a map from `MaterialPropertyTypeEnum` (int) to
-//! `PhysicalMaterialProperty { double value; UTF16 unit; }`. Its content type id is
+//! The record holds a material name and a map from type int to a property — a number
+//! and a unit string. Its content type id is
 //! `66A95D96-E267-4B3C-940D-EFC0B536759F`. Serialization is the default serialization of
 //! an ordered map by nlohmann json 3.9.1: an array of `[key, {value, unit}]` pairs in
 //! ascending key order:
@@ -20,7 +20,7 @@
 //! identically.
 //!
 //! The unit-conversion table ([`from_internal`]) is the producer's conversion from Fusion
-//! internal units (section 7.3, `Na::fillPhysicalMaterialExtensionData`). The multiplications
+//! internal units (section 7.3). The multiplications
 //! are performed in double precision in the order written (`x * 0.1 * 1000.0`, not
 //! `x * 100`), which matters for bit-exact output: for `x = 5.0 / 7.0` the two forms differ
 //! by one ulp. The section 7.2 getter-factor layer (the `NsTypes10` structural-aspect getters
@@ -31,10 +31,10 @@ use std::collections::BTreeMap;
 
 use crate::error::{MaterialsError, Result};
 
-/// Content type id of the physical-material extension data (`SetTypeId`).
+/// Content type id of the physical-material extension data.
 pub const CONTENT_TYPE_ID: &str = "66A95D96-E267-4B3C-940D-EFC0B536759F";
 
-/// `MaterialPropertyTypeEnum` values, as set by the producer (section 7.3).
+/// Property type values, as set by the producer (section 7.3).
 pub mod prop {
     /// Density (type 0).
     pub const DENSITY: i32 = 0;
@@ -61,8 +61,7 @@ pub mod prop {
 /// Section 7.2: the property names the `NsTypes10` structural getters read (after the
 /// `structural_` prefix) and the factor each getter multiplies the stored number by
 /// before the value reaches the section 7.3 export conversions. Density starts with a
-/// zero result if either the instance or its structural connection is absent; the native
-/// cache uses −1 as the uninitialized sentinel.
+/// zero result if either the instance or its structural connection is absent.
 pub mod structural {
     /// `structural_Density` (getter factor 1e-6).
     pub const DENSITY: &str = "Density";
@@ -109,7 +108,7 @@ pub struct PhysicalMaterialProperty {
 /// The physical-material extension-data record.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PhysicalMaterialExtensionData {
-    /// Material name (the physical material's UI name; UTF-16 in the native record).
+    /// Material name (the physical material's UI name).
     pub name: String,
     /// Property map, keyed by [`prop`] type. An ordered map: serialization emits keys in
     /// ascending order, and insertion never replaces an existing key.
@@ -142,12 +141,12 @@ impl PhysicalMaterialExtensionData {
 
     /// The property the map holds for `ty`, copied out; `None` when the type is absent
     /// (the caller's output slot is left unchanged in that case, matching the native
-    /// `MaterialProperty(type, out)` accessor).
+    /// accessor's output-slot semantics).
     pub fn material_property(&self, ty: i32) -> Option<(f64, String)> {
         self.properties.get(&ty).map(|p| (p.value, p.unit.clone()))
     }
 
-    /// The native `IsValueSpecifiedEnum` result for `ty`: 1 when the map holds the type and
+    /// The value-specified result for `ty`: 1 when the map holds the type and
     /// its unit string is non-empty, or the type is outside 0–7 (test `(type & ~7) != 0`),
     /// or the type is 1; otherwise 0.
     pub fn is_value_specified(&self, ty: i32) -> bool {
@@ -167,7 +166,7 @@ impl PhysicalMaterialExtensionData {
     /// with a ratio of `12` (both spelled `A12` unframed). The framing and the number
     /// spelling are local conventions; the native key is now recorded (UNCERTAIN.md
     /// U-AL-3): bare concatenation with no separator, a `#` marker for each unspecified
-    /// property, and printf-style number spelling (`SafeString::sprintf_sf`), not the
+    /// property, and printf-style number spelling, not the
     /// nlohmann shortest form. This port's framing, Rust `f64` Display spelling and
     /// omission of unspecified properties are the local choices for an internal
     /// fingerprint.

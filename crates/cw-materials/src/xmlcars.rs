@@ -9,9 +9,9 @@
 //! simulation fatigue), UTF-8 with BOM (local records), UTF-8 (material dump). [`decode_input`]
 //! normalises all of them to UTF-8 before [`crate::xmlmini::parse_document`].
 //!
-//! Name lookup in the native code compares wide code units and then length, preserving case
-//! and spaces; the Rust maps here are exact-match and keep document order, which is the
-//! observable part of that ordering for these files.
+//! Name lookup in the native code is case- and space-exact; the Rust maps here are
+//! exact-match and keep document order, which is the observable part of that ordering for
+//! these files.
 
 use crate::error::{MaterialsError, Result};
 use crate::xmlmini::{self, Node};
@@ -379,14 +379,14 @@ fn attr_or(node: &Node, key: &str) -> String {
     node.attr(key).unwrap_or_default().to_string()
 }
 
-/// The `GetVisualMaterialIDFromName` precedence (§8): the XML map is checked first; only a
-/// miss populates the visual library and searches its map. An explicit empty id is still a
-/// hit. A total miss yields the empty string, like the native getter.
+/// The visual name-to-id lookup precedence (§8): the XML map is checked first; only a
+/// miss falls through to the library map. An explicit empty id is still a hit. A total
+/// miss yields the empty string, like the native getter.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VisualNameLookup {
     /// The `VisualMaterials.xml` map (checked first).
     pub xml: NameIdMap,
-    /// The visual-library map (checked second; populated on demand natively).
+    /// The visual-library map (checked second).
     pub library: NameIdMap,
 }
 
@@ -402,9 +402,8 @@ impl VisualNameLookup {
     }
 }
 
-/// The `GetPhysicalMaterialIDFromName` precedence (§8): the library map is checked first
-/// (it is populated on the UI thread natively), then the XML map. A total miss yields the
-/// empty string.
+/// The physical name-to-id lookup precedence (§8): the library map is checked first,
+/// then the XML map. A total miss yields the empty string.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PhysicalNameLookup {
     /// The physical-library map (checked first).
