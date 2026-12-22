@@ -86,6 +86,9 @@ pub struct SheetImage {
     /// Image y-axis on the sheet (full height, mm).
     #[serde(with = "crate::serde_util::v2")]
     pub(crate) v: Vector2,
+    /// The file name (no folder) the image was inserted from.
+    #[serde(default)]
+    pub(crate) file_name: String,
 }
 
 /// The pixel size of an encoded PNG or JPEG image.
@@ -148,6 +151,10 @@ impl Drawing {
             origin,
             u: dir * (w * unit),
             v: dir.perp() * (h * unit),
+            file_name: std::path::Path::new(&input.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
         self.sheet_mut(sheet)?.content.images.push(image);
         Ok(true)
@@ -168,6 +175,7 @@ impl Drawing {
                 origin: i.origin,
                 u: i.u,
                 v: i.v,
+                name: i.file_name.clone(),
             })
             .collect();
         if !out.is_empty() {
