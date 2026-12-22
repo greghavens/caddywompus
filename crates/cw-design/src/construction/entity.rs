@@ -211,6 +211,9 @@ pub struct FaceRef {
     pub axial_extent: Option<[f64; 2]>,
     /// The ids of the face's edges.
     pub edge_ids: Vec<u32>,
+    /// The edge curves bounding the face, in any order, when the owning layer reports
+    /// them (empty otherwise); area properties of a planar face are measured from them.
+    pub boundary: Vec<CurveGeometry>,
     /// The occurrence path the face is seen through (empty for a native face).
     pub context: Vec<u64>,
 }
