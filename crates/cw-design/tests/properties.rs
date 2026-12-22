@@ -89,7 +89,21 @@ fn interference_reports_overlapping_pairs_and_touching_ones_on_request() {
             context: None
         }
     );
-    assert!(r[0].is_create_body);
+    // Results start without the create-body flag.
+    assert!(!r[0].is_create_body);
+    // Fewer than two entities are refused.
+    let one = vec![InterferenceEntity::Body {
+        body: bodies[0],
+        context: None,
+    }];
+    assert_eq!(
+        d.create_interference_input(one).unwrap_err().code().value(),
+        3
+    );
+    assert_eq!(
+        d.create_interference_input(Vec::new()).unwrap_err().code().value(),
+        3
+    );
     input.set_are_coincident_faces_included(true);
     let r = d.analyze_interference(&input).unwrap();
     assert_eq!(r.len(), 2);
