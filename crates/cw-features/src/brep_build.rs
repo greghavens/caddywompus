@@ -7,8 +7,8 @@
 //! tolerance are merged. [`BodyBuilder::finish`] runs the structural checks
 //! of `cw-topology` on the result.
 
-use cw_geom::{Arc3D, Curve3D, Line3D, Surface};
-
+use cw_geom::{Arc3D, Circle3D, Curve3D, Line3D, Surface};
+use cw_math::eval::CurveEvaluator;
 use cw_math::{Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, LumpId, ShellId, Topology, VertexId, validity};
 
@@ -95,6 +95,19 @@ impl BodyBuilder {
         let curve = arc_curve(center, axis, a, b)?;
         let (va, vb) = (self.vertex(a), self.vertex(b));
         self.edge(curve, va, vb)
+    }
+
+    /// A full circle edge about `center` and `axis`; returns the edge and
+    /// its start point.
+    pub(crate) fn circle(
+        &mut self,
+        center: Point3,
+        axis: Vector3,
+        radius: f64,
+    ) -> Result<(EdgeId, Point3), FeatureError> {
+        let (curve, start) = circle_curve(center, axis, radius)?;
+        let v = self.vertex(start);
+        Ok((self.edge(curve, v, v)?, start))
     }
 
     /// A full circle edge through `start` about `center` and `axis`.
@@ -258,6 +271,22 @@ pub(crate) fn arc_curve_full(
     Arc3D::create_by_center(center, axis, reference, radius, 0.0, std::f64::consts::TAU)
         .map(Curve3D::Arc)
         .map_err(|_| failed("a built circle edge failed"))
+}
+
+/// A full circle about `center` and `axis` with its start point.
+pub(crate) fn circle_curve(
+    center: Point3,
+    axis: Vector3,
+    radius: f64,
+) -> Result<(Curve3D, Point3), FeatureError> {
+    let circle = Circle3D::create_by_center(center, axis, radius)
+        .map_err(|_| failed("a built circle edge failed"))?;
+    let curve = Curve3D::Circle(circle);
+    let range = curve.parameter_range();
+    let start = curve
+        .point_at(range.start)
+        .map_err(|_| failed("a built circle does not evaluate"))?;
+    Ok((curve, start))
 }
 
 /// Rotates `p` about the line through `origin` along unit `axis` by `angle`
