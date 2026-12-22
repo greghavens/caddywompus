@@ -6,9 +6,8 @@
 //! dimension detection (Hull0/1/2/3), the planar-hull projection through the
 //! 2-D divide-and-conquer hull (`ConvexHull2`) and incremental
 //! visible-triangle insertion. Provenance established against the public
-//! upstream source (2026-12-22); the native-binary-specific mechanics
-//! (single-threaded invocation, asserts, sort stability, map iteration,
-//! diagnostics) are recorded in the registry (A1, A3-A16).
+//! upstream source (2026-12-22); the native-binary-specific mechanics are
+//! recorded in the registry (A1, A3-A16).
 //! Predicates: the public kernel blends float interval arithmetic
 //! (`SWInterval`) with an exact rational (`BSNumber`) fallback when the
 //! interval is indeterminate (registry A15); this port's 3-D side tests use exact
@@ -326,7 +325,7 @@ fn hull3(points: &[[f32; 3]], sorted: &[u32], hull: &[u32], start: usize, mesh: 
             }
         }
         if seed == NO_ADJ {
-            // The native nonempty assert and the release-build skip of the
+            // The native assert and release-build handling of the
             // removal/insertion step are recorded at registry A7 — the port
             // degrades gracefully.
             h0 = h1;
@@ -686,8 +685,8 @@ impl Mesh {
     }
 
     /// Insert `<v0,v1,v2>`; false when the triangle already exists or the
-    /// mesh would become non-manifold (native: null return + a named
-    /// diagnostic — registry A11; hull inputs never trigger it).
+    /// mesh would become non-manifold (native behaviour recorded at
+    /// registry A11; hull inputs never trigger it).
     fn insert(&mut self, v0: u32, v1: u32, v2: u32) -> bool {
         let key = tri_key(&[v0, v1, v2]);
         if self.tri_at.contains_key(&key) {

@@ -29,11 +29,11 @@
 //!
 //! Composition (settled 2026-12-21; registry C4/C6): a component child
 //! composes as `accumulated * child-local`, and the unit scale is composed
-//! onto each mesh leaf's transform with the scale on the left — so
+//! onto each mesh leaf's transform in the native composition order — so
 //! build-item translations are scaled with the unit. Scaling the composed
 //! coordinates here is the equivalent. Repeated instances of one resource
-//! each contribute their own body; a cyclic component reference has no
-//! native counterpart (registry C5), so the depth guard below is a deliberate
+//! each contribute their own body; a cyclic component reference's native
+//! handling is recorded at registry C5, so the depth guard below is a deliberate
 //! robustness divergence. The settled native walk internals are recorded in
 //! the registry (C1-C6).
 
@@ -47,8 +47,7 @@ use crate::mesh_data::{PolygonFace, PolygonMesh};
 
 /// The settled unit table (§7.1 step 8): millimetres per file unit. The
 /// native table holds single-precision constants widened to double when used
-/// (confirmed from the decompiled unit-scale builder, 2026-12-21; this table
-/// is bit-identical to it — registry C2).
+/// (this table is bit-identical to the native builder's — registry C2).
 ///
 /// **Quirk**: the micrometre entry is 0.1 mm, not the correct 0.001 mm — that
 /// is the native value — so micrometre files come in 100 times too large [N].
@@ -354,8 +353,8 @@ fn compose(parent: &cw_math::Matrix4, local: &cw_math::Matrix4) -> cw_math::Matr
 /// expanded through the recursive helper carrying the accumulated transform
 /// (the settled per-item routine — registry C5); at each mesh leaf the same
 /// unit scale is applied. The `depth` guard breaks cyclic component references
-/// — a deliberate divergence: the settled counterpart has no cycle guard
-/// (registry C5).
+/// — a deliberate divergence: the settled counterpart's cycle handling is
+/// recorded at registry C5.
 fn emit_leaves(
     object: &ObjectResource,
     accumulated: &cw_math::Matrix4,

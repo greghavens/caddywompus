@@ -34,8 +34,8 @@
 //!
 //! Not modelled (documented only): `nativeObject()`,
 //! `createForAssemblyContext(occurrence)`, the private placeholder slots
-//! of `MeshFeature` (count: registry D10), and `Feature.bodies`/`faces`
-//! returning null on `MeshFeature`. `MeshConvertFeature` derives from
+//! (registry D10), and `Feature.bodies`/`faces` returning null on
+//! `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
 
 // `MeshTimeline` intentionally holds `RefCell`/`Cell` state (single-threaded
@@ -476,11 +476,10 @@ impl MeshSelection {
 pub struct PlaneCutPlane;
 
 /// The local entitlement inputs of the §8.4 Convert method gate. The native
-/// local entitlement cache holds flag pairs A and B (read as "known and
-/// restricted" [I]; the storage layout and the native
-/// offsets land in registry
-/// D1) and the feature-pack switch for the organic mesh pack (the native
-/// feature-pack identifier lands in registry D1). The cache is filled from
+/// local entitlement cache holds the settled flag pairs (read as "known and
+/// restricted" [I]; the storage layout and the native offsets land in
+/// registry D1) and the feature-pack switch for the organic mesh pack (the
+/// native feature-pack identifier lands in registry D1). The cache is filled from
 /// Autodesk's servers (out of scope); the host keeps these local inputs so
 /// tests can drive both branches. Defaults: the restriction flags are "not
 /// restricted" and the organic feature pack is not enabled.
@@ -659,7 +658,7 @@ impl MeshCombineFeatureInput {
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
 /// `nativeObject()`, `createForAssemblyContext(occurrence)`, the private
-/// placeholder slots (count: registry D10) and `Feature.bodies`/`faces`
+/// placeholder slots (registry D10) and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
@@ -1104,8 +1103,8 @@ impl MeshCombineFaceGroupsFeatures {
 
 /// The `MeshConvertFeatureInput` (§8.4). Derives the §8.1 item 9 defaults
 /// **except** the settled ones: accuracy defaults to `Medium` (=1). The
-/// entitlement-gate flag is set on API-created inputs (constructor
-/// settled [N]), so the method setter's checks 2a/2b run for every input; the
+/// entitlement-gate flag is set on API-created inputs (registry D1), so the
+/// method setter's checks 2a/2b run for every input; the
 /// local entitlement state lives in [`ConvertEntitlements`] (registry D1;
 /// defaults: not restricted, organic pack not enabled).
 ///

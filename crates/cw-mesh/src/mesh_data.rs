@@ -517,8 +517,8 @@ impl PolygonMesh {
     /// The settled validation: a null `otherMesh` is an error (code 3); the other
     /// mesh must be a mesh-body `PolygonMesh` (a mesh of another implementation
     /// class is an error, code 2). The comparison itself runs in the native
-    /// mesh-comparison library (not decompiled; the library attribution
-    /// lands in registry D11): a known gap, recorded as such.
+    /// mesh-comparison library (the library attribution lands in registry
+    /// D11): a known gap, recorded as such.
     ///
     /// # Errors
     /// Code 3 for a null `other`; code 2 for the unreproduced comparison kernel
@@ -786,7 +786,7 @@ impl TriangleMeshCalculator {
     ///
     /// The native path requires at least one face to mesh (internal error
     /// otherwise) and runs the native triangle mesher (registry D8;
-    /// decompiled but not reproduced in this lane) with the settled
+    /// not reproduced in this lane) with the settled
     /// configuration values. This lane has no faceter
     /// and no parent `MeshManager` (§9.1 is scene-geometry integration), so the
     /// call fails with the internal error the native path reports for "no face

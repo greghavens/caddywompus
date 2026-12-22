@@ -3,7 +3,7 @@
 //! Each test asserts the behavior cw-mesh currently implements. Open questions
 //! stay `#[ignore = "needs differential confirmation"]` and double as an
 //! executable statement of what must be compared against Fusion (under Wine)
-//! when the register rows are resolved; questions settled from decompiled
+//! when the register rows are resolved; questions settled from native
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
 //! 2026-12-22: items 5, 6, 8, 9, 10, 11, 12 and 13). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
@@ -47,8 +47,9 @@ fn scratch_dir(tag: &str) -> PathBuf {
 // split in two — code 3 for an unsupported
 // extension or bad filename parameter, code 2 for content/validation/execute
 // failures. The native throw-site texts are internal strings, not
-// user-facing file-naming texts, and the binding surfaces carry no
-// import-failure texts, so the crate's own texts are what is observed. The
+// user-facing file-naming texts, and the binding-surface inventory is
+// recorded in the registry (B1), so the crate's own texts are what is
+// observed. The
 // exact native user-facing text mapping stays a Wine getLastError differential
 // target, so the pin stands ignored.
 // ---------------------------------------------------------------------------
@@ -72,7 +73,7 @@ fn import_failure_error_texts_are_crate_own() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 2: format detection is extension-only (register 22) — active
-// regression since 2026-12-21: confirmed from the decompiled import path
+// regression since 2026-12-21: confirmed from the native import path
 // (dispatch on the extension alone; no content sniffing for
 // OBJ or 3MF; the STL text/binary test is the only content check — registry
 // B1-B2).
@@ -251,7 +252,7 @@ fn tmf_micron_unit_is_100x_too_large() {
     // The native unit table maps micron to x0.1 mm, so 1000 um becomes
     // 10 cm instead of 0.1 cm: the quirk is reproduced here [N]. Active
     // regression since 2026-12-21: the table is confirmed from the
-    // decompiled unit-scale builder — every non-exact entry is an
+    // native unit-scale builder — every non-exact entry is an
     // f32-widened constant and the crate's table is bit-identical
     // (registry C2/C6).
     let dir = scratch_dir("tmf_micron");
@@ -270,7 +271,7 @@ fn tmf_micron_unit_is_100x_too_large() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 5: OBJ groups in file order (register 83) — active regression
-// since 2026-12-22: confirmed from the decompiled OBJ producer parse+emit
+// since 2026-12-22: confirmed from the native OBJ producer parse+emit
 // body (registry C10; one body per o/g group in file order; malformed input
 // is lenient — bad faces skipped, no geometry is code 2). The unnamed-group
 // default name is a recorded divergence: the crate keeps "MeshBody".
@@ -331,7 +332,7 @@ fn obj_out_of_range_normal_index_skips_face() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted (register 77)
-// — active regression since 2026-12-22: confirmed from the decompiled chain
+// — active regression since 2026-12-22: confirmed from the native chain
 // (the converter does no multiple-of-3 or finiteness check; the triangle
 // count is floor(indexCount/3), so a trailing partial triple is never read;
 // coordinates pass through verbatim, non-finite included).
@@ -374,7 +375,7 @@ fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 7: calculator default tolerance unset; calculate is a gap
-// (register 44). Settled 2026-12-22 from the decompiled bodies
+// (register 44). Settled 2026-12-22 from the native bodies
 // (registry D7): the native default is indeterminate, and the crate's `None`
 // ("never set") is the faithful encoding; `calculate` fails with code 2 on
 // the no-face path, matching the native contract. The faceting kernel is
@@ -398,7 +399,7 @@ fn calculator_default_tolerance_is_unset() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 8: PolygonMesh normals per node (register 46) — settled
-// 2026-12-22 from the decompiled chain (registry D5). The native `nodeCount`
+// 2026-12-22 from the native chain (registry D5). The native `nodeCount`
 // getter and the normal count read from the same counter, so the
 // normal array length always equals `nodeCount`; storage holds exactly one
 // normal per vertex (the normal-data getter emits one normal per live
@@ -424,11 +425,12 @@ fn polygon_mesh_normals_are_per_node() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 9: ungrouped temp ids stored as given (register 47) — settled
-// 2026-12-22 from the native mesh-comparison library (not decompiled;
-// registry D11). Face-group ids are 1-based with 0 for "no group"
+// 2026-12-22 from the native mesh-comparison library (registry
+// D11). Face-group ids are 1-based with 0 for "no group"
 // (the native assignment/clear paths land in registry D11).
-// The per-triangle record area starts zeroed, so ungrouped triangles
-// read 0. Internal group-id validity scans (registry D10a) accept only
+// The per-triangle record zeroing is recorded in registry D11, so
+// ungrouped triangles read 0. Internal group-id validity scans
+// (registry D10a) accept only
 // 1 <= id <= 0x7ffffffe; the per-triangle
 // getter passes values through verbatim, and the setter stores whatever it
 // is given (0, negative values included).
@@ -451,8 +453,8 @@ fn ungrouped_temp_ids_stored_as_given() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 10: wall thickness direction and no-hit value (register 48) —
-// settled 2026-12-22 from the decompiled chain (registry D10a records the
-// ray-ring layout). The thickness kernel is local to the decompiled mesh
+// settled 2026-12-22 from the native chain (registry D10a records the
+// ray-ring layout). The thickness kernel is local to the native mesh
 // bodies: rays fan around the flipped (inward) vertex normal in a fixed
 // cone, origins inset along the normal as a self-hit guard, values are
 // unsigned min ray-hit distances propagated to hit faces' vertices (the
@@ -557,7 +559,7 @@ fn convex_hull_contract() {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 12: TextureImage is a placeholder (register 50) — settled
-// 2026-12-22 from the decompiled surfaces. TextureImage is a declared but
+// 2026-12-22 from the native surfaces. TextureImage is a declared but
 // unreachable interface stub (stub exports only —
 // registry cw-mesh pin table row 12) whose sole data member is the
 // getter-only `transform` (a Matrix2D-class object); no factory, collection
