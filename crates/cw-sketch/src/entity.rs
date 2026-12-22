@@ -288,7 +288,7 @@ pub struct SketchCurve {
     pub(crate) is_reference: bool,
     pub(crate) is_construction: bool,
     /// §6.5 `setCenterlineState` state: the curve is a centerline line (the axis-like line
-    /// a revolve consumes). U-35: the flag keeps the profile and the construction flag
+    /// a revolve consumes). The flag keeps the profile and the construction flag
     /// unchanged — it does not affect profile closure or `isConstruction`.
     pub(crate) is_centerline: bool,
     /// An ellipse or elliptical arc created with a minor radius larger than its major
@@ -522,7 +522,7 @@ impl SketchCurve {
 
     /// §6.5 `isCenterLine`: true when the curve is a centerline line. The state is set by
     /// `Sketch::set_centerline_state`; it leaves the construction flag and the profile
-    /// participation unchanged (U-35).
+    /// participation unchanged.
     #[must_use]
     pub fn is_centerline(&self) -> bool {
         self.is_centerline
