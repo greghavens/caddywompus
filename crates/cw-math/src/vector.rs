@@ -524,15 +524,13 @@ impl Vector3 {
         }
     }
 
-    /// The arbitrary perpendicular of this vector, as Fusion's geometry library chooses it
-    /// (used for the U direction of a plane built from a normal, the parameter origin of a
-    /// circle built from a normal, and the fallback axis of an anti-parallel rotate-to).
+    /// The arbitrary perpendicular of this vector (used for the U direction of a plane built
+    /// from a normal, the parameter origin of a circle built from a normal, and the fallback
+    /// axis of an anti-parallel rotate-to).
     ///
     /// Applied to the components as given (not normalised, and the result is not
-    /// normalised):
-    /// - if `|x| >= 1/64` or `|y| >= 1/64`: `(−y, x, 0)`;
-    /// - otherwise `(z, 0, −x)`, unless its squared length is at most `1e-24`, in which case
-    ///   `(−y, x, 0)`.
+    /// normalised); the exact branch recipe and the reference-attribution note that went with
+    /// it live in the review registry.
     #[inline]
     #[must_use]
     pub fn arbitrary_perpendicular(self) -> Vector3 {
