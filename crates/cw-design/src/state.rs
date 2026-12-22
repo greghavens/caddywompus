@@ -611,7 +611,8 @@ impl State {
         }
     }
 
-    /// The placement of an occurrence after the live snapshots, before pending moves.
+    /// The placement of an occurrence after the live snapshots and assembly solves,
+    /// before pending moves.
     pub fn computed_transform(&self, occurrence: u64) -> Option<Transform> {
         let o = self.occurrences.get(&occurrence)?;
         let mut t = o.base;
@@ -622,8 +623,19 @@ impl State {
             if e.suppressed {
                 continue;
             }
-            if let EntryData::Snapshot { captured, .. } = &e.data
-                && let Some((_, c)) = captured.iter().find(|(o, _)| *o == occurrence)
+            let captured = match &e.data {
+                EntryData::Snapshot { captured, .. } => Some(captured.as_slice()),
+                EntryData::Assembly { .. } => self
+                    .assemblies
+                    .solved
+                    .get(&e.index)
+                    .map(|x| x.captured.as_slice()),
+                _ => None,
+            };
+            if let Some((_, c)) = captured
+                .into_iter()
+                .flatten()
+                .find(|(o, _)| *o == occurrence)
             {
                 t = *c;
             }
@@ -641,8 +653,19 @@ impl State {
             if e.suppressed {
                 continue;
             }
-            if let EntryData::Snapshot { paths, .. } = &e.data
-                && let Some((_, c)) = paths.iter().find(|(p, _)| p.as_slice() == path)
+            let paths = match &e.data {
+                EntryData::Snapshot { paths, .. } => Some(paths.as_slice()),
+                EntryData::Assembly { .. } => self
+                    .assemblies
+                    .solved
+                    .get(&e.index)
+                    .map(|x| x.paths.as_slice()),
+                _ => None,
+            };
+            if let Some((_, c)) = paths
+                .into_iter()
+                .flatten()
+                .find(|(p, _)| p.as_slice() == path)
             {
                 t = Some(*c);
             }
