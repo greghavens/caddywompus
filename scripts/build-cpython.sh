@@ -57,8 +57,9 @@ tar -xJf "$work/Python-$VERSION.tar.xz" -C "$work"
 tar -xzf "$work/tcl$TCLTK_VERSION-src.tar.gz" -C "$work"
 tar -xzf "$work/tk$TCLTK_VERSION-src.tar.gz" -C "$work"
 
-# make turns $$ into $; the quotes keep the recipe shell from expanding $ORIGIN.
-origin_rpath="-Wl,-rpath,'\$\$ORIGIN/../lib'"
+# make turns $$ into $; the quotes keep the recipe shell from expanding $ORIGIN. The first
+# entry serves bin/ and lib/, the second the extension modules in lib/python3.x/lib-dynload.
+origin_rpath="-Wl,-rpath,'\$\$ORIGIN/../lib' -Wl,-rpath,'\$\$ORIGIN/../../../lib'"
 
 cppflags=""
 ldflags="$origin_rpath"
@@ -95,7 +96,10 @@ done
   CPPFLAGS="$cppflags" LDFLAGS="$ldflags" PKG_CONFIG_PATH="$pkgconfig" \
     ./configure --prefix="$prefix" --enable-shared --with-ensurepip=no \
     "${openssl[@]}" > "$work/configure.log" 2>&1
-  make -j"$(nproc)" > "$work/make.log" 2>&1
+  # The build imports each extension module from its build folder, where the run paths do
+  # not reach the prefix: point the loader at the Tcl/Tk just built.
+  LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    make -j"$(nproc)" > "$work/make.log" 2>&1
   make install > "$work/install.log" 2>&1
 )
 
