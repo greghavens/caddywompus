@@ -512,6 +512,9 @@ pub struct View {
     pub(crate) axis_lines: Vec<(Point2, Point2)>,
     /// Break windows: (start, end) along the view's longer paper axis (paper mm).
     pub(crate) breaks: Vec<(f64, f64)>,
+    /// Gap (paper mm) left between the two halves of each break.
+    #[serde(default)]
+    pub(crate) break_gap: f64,
     pub(crate) label: String,
 }
 
@@ -568,6 +571,45 @@ impl View {
     #[must_use]
     pub fn breaks(&self) -> &[(f64, f64)] {
         &self.breaks
+    }
+
+    /// The gap (paper mm) drawn between the two halves of each break.
+    #[must_use]
+    pub fn break_gap(&self) -> f64 {
+        self.break_gap
+    }
+
+    /// True when breaks run along the paper X axis (the view is at least as wide as tall).
+    #[must_use]
+    pub fn breaks_horizontal(&self) -> bool {
+        self.extent_mm()
+            .is_none_or(|(lo, hi)| hi.x - lo.x >= hi.y - lo.y)
+    }
+
+    /// Where an unbroken paper point of the view is drawn once its breaks are applied: the
+    /// part beyond each window moves back so that only the gap remains, a point inside a
+    /// window is squeezed into the gap.
+    #[must_use]
+    pub fn break_map(&self, p: Point2) -> Point2 {
+        if self.breaks.is_empty() {
+            return p;
+        }
+        let horizontal = self.breaks_horizontal();
+        let c = if horizontal { p.x } else { p.y };
+        let mut shift = 0.0;
+        for (a, b) in &self.breaks {
+            let removed = (b - a - self.break_gap).max(0.0);
+            if c >= *b {
+                shift += removed;
+            } else if c > *a {
+                shift += (c - a) * removed / (b - a);
+            }
+        }
+        if horizontal {
+            Point2::new(p.x - shift, p.y)
+        } else {
+            Point2::new(p.x, p.y - shift)
+        }
     }
 
     /// The view label text.
@@ -951,6 +993,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            break_gap: 0.0,
             label: String::new(),
         };
         self.insert_view(sheet, view, "base view creation")
@@ -988,6 +1031,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            break_gap: 0.0,
             label: String::new(),
         };
         self.insert_view(sheet, view, "perspective view creation")
@@ -1062,6 +1106,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            break_gap: 0.0,
             label: String::new(),
         };
         self.insert_view(sheet, view, "projected view creation")
@@ -1131,6 +1176,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            break_gap: 0.0,
             label: String::new(),
         };
         self.insert_view(sheet, view, "auxiliary view creation")
@@ -1168,6 +1214,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            break_gap: 0.0,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
