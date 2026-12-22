@@ -316,7 +316,7 @@ impl VolumetricModelFeature {
     /// Computes the feature (at `add` and at each recompute of the feature):
     ///
     /// 1. the boundary body is set on the model (the volume bounds, see
-    ///    [`VolFieldModel::set_boundary_body`]) and the level-set terms become lattice on,
+    ///    `VolFieldModel::set_boundary_body`) and the level-set terms become lattice on,
     ///    texture off;
     /// 2. when the boundary SDF channel has no input, a `ReferencedGeometrySDF` named
     ///    `BoundaryBody` is added with `geometry` the boundary body and `thin band limit` a
