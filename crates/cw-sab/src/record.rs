@@ -34,11 +34,12 @@ pub const BEGIN_HISTORY_MARKER: [&[u8]; 5] = [b"Begin", b"of", b"ASM", b"History
 pub const END_HISTORY_MARKER: [&[u8]; 5] = [b"End", b"of", b"ASM", b"History", b"Section"];
 
 /// Whether records inside the history section are numbered from 0 in an index space of their
-/// own, with the records after the section continuing the numbering of those before it.
+/// own, with the records after the section continuing the numbering of those before it — the
+/// crate's interpretation of the recovered samples (UNCERTAIN item 5).
 ///
 /// In the recovered samples, pointers in records outside the section stay below the number of
-/// records outside it, and the records after the section are referenced by indexes that
-/// continue the count from before the section.
+/// records outside it, and the largest pointer value in each member with history — wherever
+/// it occurs — is exactly that number minus one.
 pub const HISTORY_HAS_OWN_INDEX_SPACE: bool = true;
 
 /// The word that names the product in the markers of a stream with `magic`: `ASM` for the

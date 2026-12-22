@@ -26,13 +26,12 @@ against Fusion.
    `LEGACY_FORMAT` (the native endian override is recorded in the registry). The kernel's
    marker getters use the `ACIS` word (`End-of-ACIS-data`, `Begin-of-ACIS-History-Data`,
    `End-of-ACIS-History-Section`) or the `ASM` word (@1801133e0/@180113410/@180113440; the
-   selection rule — the version comparison and the getter selection — and which side of the
-   branch the legacy magic falls on are in the registry). `marker_word` returns the `ACIS`
-   word for the legacy magic. The test is active.
-3. **Units value of history bodies.** Bodies without history store 10.0 (millimetres per
-   centimetre). Bodies with history store 20.0 or 30.0 under the rule `Header::fusion` uses
-   for new headers: 20.0 for kernel version `ASM 227.2.x`, 30.0 otherwise. Reading and
-   rewriting keep whatever value is stored.
+   selection rule and which side of the branch the legacy magic falls on are in the registry).
+   `marker_word` returns the `ACIS` word for the legacy magic. The test is active.
+3. **Units value of history bodies.** For new headers the crate's writer stores 10.0
+   (millimetres per centimetre) for bodies without history, and 20.0 or 30.0 for bodies with
+   history under the rule `Header::fusion` uses: 20.0 for kernel version `ASM 227.2.x`, 30.0
+   otherwise. Reading and rewriting keep whatever value is stored.
    Isolated in `header::history_units`; test `history_units_value`.
    RESOLVED WITH DIVERGENCE: two registry-backed relationships govern the stored value: the
    kernel's minor version × 10.0 for history bodies (.smbh) (@180069140, @1805c7670; not
@@ -47,15 +46,14 @@ against Fusion.
    uses the 1-byte-length form. For new strings the writer picks the smallest form that fits
    (2-byte length up to 65,535 bytes, 4-byte above). Strings that were read keep their form.
    Isolated in `StrForm::for_len`; test `string_form_for_long_strings`.
-   RESOLVED WITH DIVERGENCE: the native writer emits tag 7 (1-byte length) and tag 8
-   (2-byte length) for shorter strings and tag 9 with a stream-width length for longer ones
-   (@1804be060); the reader's accepted-tag dispatch and rejection rule
-   (@1804bd140/@1804bd2e0), and the 0x12 classification (@1804bdce0) — the writer's exact
-   cutoffs, the reader's accepted-tag set and the 0x12 classification are in the registry.
-   The crate diverges three ways: its long form is tag 0x12 + u32 length (byte-identical to
-   the kernel's literal-string encoding on 4-byte-width streams, but a different tag from
-   the kernel's tag-9 string form); its thresholds are ≤255/≤65,535 rather than the native
-   cutoffs, so the disagreement ranges fall in different forms; and its reader returns
+   RESOLVED WITH DIVERGENCE: the native writer emits tag 7 (1-byte length), tag 8 (2-byte
+   length) and tag 9 (stream-width length) (@1804be060); the reader's accepted-tag dispatch
+   and rejection rule (@1804bd140/@1804bd2e0), and the 0x12 classification (@1804bdce0) —
+   the writer's input-to-tag mapping and exact cutoffs, the reader's accepted-tag set and
+   the 0x12 classification are in the registry.
+   The crate diverges three ways: its long form is tag 0x12 + u32 length, a different tag
+   from the kernel's tag-9 string form; its thresholds are ≤255/≤65,535 rather than the
+   native cutoffs, so the disagreement ranges fall in different forms; and its reader returns
    `UnknownTag(9)` for the native tag-9 form. Pin stays ignored with the settled divergence
    recorded.
 5. **Index space of history records.** Records between the history markers are numbered from 0
@@ -65,12 +63,12 @@ against Fusion.
    space.
    Isolated in `record::HISTORY_HAS_OWN_INDEX_SPACE`; test `history_index_space`.
    RESOLVED: a full token walk of the recovered corpus (3 archives, 10 members, 5 with history)
-   supports both halves of this reading and answers the open question. In each recovered
+   supports both halves of this reading. In each recovered
    `.smbh` member the largest pointer
    value — wherever it occurs — is exactly `N_pre + N_post - 1` (N_pre/N_post = record counts
    before/after the history section); the five measured maxima are 6362, 6159, 6333, 7542 and
-   13792: the measured pointer space reaches the entity records, contiguous across the
-   history section — the crate's interpretation: history records consume no entity index
+   13792. The crate's interpretation of the measurement: the pointer space reaches the entity
+   records, contiguous across the history section — history records consume no entity index
    and the records after the section continue the numbering of those before it. Pointers
    inside history records reach `N_pre + N_post - 1`, far above the handful of history
    records, so the largest of them name the entity space; smaller values are ambiguous — the
@@ -78,8 +76,7 @@ against Fusion.
    recovered `.smb` member the
    space is single with max pointer `N - 1`, and every negative pointer in the recovered
    corpus is exactly `-1` (null). The kernel's restore-side record handling (@180114610,
-   @1801122b0; the record array, the index remapping, the counter behavior at the marker and
-   the fix-up timing are in the registry) is internal detail; the byte-level contract is the
+   @1801122b0) is internal detail; the byte-level contract is the
    pointer space above. cw matches: entity records (before and after the section) share
    `next_entity`, history records count separately in `next_history`, and the pointer check
    accepts -1 or an index below `next_entity`. The test is active.
@@ -88,8 +85,7 @@ against Fusion.
    stores its own save-file-format version there instead: the value is the writing kernel's
    packed save version % 100 (@1804c06f0) in the flags field, the fourth header int
    (@1804bd9e0), and the reader's use of the revision (@1801159f0; @180113cd0) — the
-   write-site sequencing, flags construction, comparison routing, validation behavior and
-   call sites are in the registry.
+   write-site sequencing, flags construction and call sites are in the registry.
    All 10
    recovered members (kernel 229.10) carry revision 1, contradicting the constant. Isolated in
    `header::FUSION_FORMAT_REVISION`; test `writer_revision_contract`.

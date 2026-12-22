@@ -25,8 +25,8 @@ pub const FUSION_VERSION: i64 = 22700;
 /// its own save-file-format version there instead; UNCERTAIN item 6).
 pub const FUSION_FORMAT_REVISION: i64 = 2;
 
-/// Millimetres per model unit in the header of a body without history: Fusion's model unit is
-/// the centimetre.
+/// Millimetres per model unit this crate's writer stores in the header of a body without
+/// history: Fusion's model unit is the centimetre.
 pub const FUSION_UNITS: f64 = 10.0;
 
 /// The absolute resolution observed in the recovered headers; this crate's writer stores it
