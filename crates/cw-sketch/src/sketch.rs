@@ -240,6 +240,9 @@ pub struct Sketch {
     next_id: EntityId,
     /// The next dimension id (the dimensions' own counter, independent of [`Self::next_id`]).
     pub(crate) next_dimension_id: crate::dimensions::DimensionId,
+    /// The design parameters and units that value expressions (pattern quantities and
+    /// distances, offset distances) are evaluated against.
+    pub(crate) parameters: cw_expr::ParameterTable,
 }
 
 impl Clone for Sketch {
@@ -258,6 +261,7 @@ impl Clone for Sketch {
             dimensions: self.dimensions.clone(),
             next_id: self.next_id,
             next_dimension_id: self.next_dimension_id,
+            parameters: self.parameters.clone(),
         }
     }
 }
@@ -277,6 +281,7 @@ impl Sketch {
             dimensions: Vec::new(),
             next_id: 0,
             next_dimension_id: 0,
+            parameters: cw_expr::ParameterTable::new(cw_units::UnitContext::default()),
         };
         // The origin point is always projected: invisible, reference, fixed.
         let origin = SketchPoint {
@@ -290,6 +295,19 @@ impl Sketch {
         };
         s.entities.push(SketchEntity::Point(origin));
         s
+    }
+
+    /// The parameters and units value expressions are evaluated against (an empty table in
+    /// centimetres for a new sketch).
+    #[must_use]
+    pub fn parameters(&self) -> &cw_expr::ParameterTable {
+        &self.parameters
+    }
+
+    /// Replace the parameters and units value expressions are evaluated against: the owning
+    /// design's user parameters and default units.
+    pub fn set_parameters(&mut self, parameters: cw_expr::ParameterTable) {
+        self.parameters = parameters;
     }
 
     pub(crate) fn alloc(&mut self) -> EntityId {
