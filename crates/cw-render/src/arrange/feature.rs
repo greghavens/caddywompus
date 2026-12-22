@@ -200,6 +200,18 @@ fn flip() -> Matrix4 {
     ])
 }
 
+/// The axis-aligned minimum and maximum corners of a block.
+fn block_extent(block: &BoundingBlock) -> (Point3, Point3) {
+    let corners = block.corners();
+    let min = corners.iter().fold(corners[0], |a, c| {
+        Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z))
+    });
+    let max = corners.iter().fold(corners[0], |a, c| {
+        Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z))
+    });
+    (min, max)
+}
+
 /// The bounds of a `length × width` footprint turned by `angle` about its minimum corner:
 /// `(min x, min y, extent x, extent y)`.
 fn turned_bounds(length: f64, width: f64, angle: f64) -> (f64, f64, f64, f64) {
@@ -670,13 +682,11 @@ impl ArrangeFeature {
                     ));
                 }
                 Some(b) => {
+                    let (lo, hi) = block_extent(&b);
                     let part = BoxPart {
                         item,
-                        min: [b.base.x * 10.0, b.base.y * 10.0, b.base.z * 10.0],
-                        max: {
-                            let top = b.edges.iter().fold(b.base, |p, e| p + *e);
-                            [top.x * 10.0, top.y * 10.0, top.z * 10.0]
-                        },
+                        min: [lo.x * 10.0, lo.y * 10.0, lo.z * 10.0],
+                        max: [hi.x * 10.0, hi.y * 10.0, hi.z * 10.0],
                     };
                     if engine.accepts(&part) {
                         parts.push(part);
@@ -755,13 +765,7 @@ impl ArrangeFeature {
         }));
         let block = BoundingBlock::axis_aligned(Point3::new(0.0, 0.0, 0.0), Point3::new(l, w, h))
             .transformed(&envelope);
-        let corners = block.corners();
-        let min = corners.iter().fold(corners[0], |a, c| {
-            Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z))
-        });
-        let max = corners.iter().fold(corners[0], |a, c| {
-            Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z))
-        });
+        let (min, max) = block_extent(&block);
         self.results.push(ArrangeResultEnvelope {
             name: envelope_name(1),
             kind: ArrangeResultKind::Box3D {
