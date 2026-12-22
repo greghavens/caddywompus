@@ -125,6 +125,15 @@ pub trait HoleModel {
     fn normal_at(&self, face: FaceRef, point: Point3) -> Vector3;
     /// Design thread features attached to the face (their names).
     fn thread_features(&self, face: FaceRef) -> Vec<String>;
+    /// Kernel thread data stored on the face (used by signatures and grouping).
+    fn thread_data(&self, _face: FaceRef) -> Option<String> {
+        None
+    }
+    /// The display colour of the face as `0xFF000000 + B·65536 + G·256 + R`, when the face
+    /// carries one.
+    fn colour(&self, _face: FaceRef) -> Option<u32> {
+        None
+    }
 }
 
 type V = [f64; 3];
