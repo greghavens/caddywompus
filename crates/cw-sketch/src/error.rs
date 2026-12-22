@@ -172,8 +172,7 @@ impl SketchError {
                 "curveTwo" => "required argument curveTwo was not supplied",
                 "entityOne" => "required argument entityOne was not supplied",
                 "entityTwo" => "required argument entityTwo was not supplied",
-                // The §12 pattern members' null arguments (§12.1 setters; code 3, §12.1,
-                // §22.3, §22.4 — UNCERTAIN item 26).
+                // The §12 pattern members' null arguments (§12.1 setters; code 3).
                 "directionOneEntity" => "required argument directionOneEntity was not supplied",
                 "directionTwoEntity" => "required argument directionTwoEntity was not supplied",
                 "quantityOne" => "required argument quantityOne was not supplied",
@@ -243,7 +242,7 @@ impl SketchError {
                 // The fixed-spline NURBS check.
                 "nurbsCurve" => "nurbsCurve is missing or is not a valid NURBS curve",
                 // The §12 pattern setters' value rejections (§12.1: quantity below 1,
-                // wrong-length suppression mask; §22.4, §22.6 — UNCERTAIN item 26).
+                // wrong-length suppression mask).
                 "quantityOne" => "quantityOne has an unacceptable value",
                 "quantityTwo" => "quantityTwo has an unacceptable value",
                 "distanceOne" => "distanceOne has an unacceptable value",
@@ -265,7 +264,7 @@ impl SketchError {
                 "spun_entities" => "no usable entities were given",
                 "spun_tolerance" => "the tolerance may not be less than 0.000001.",
                 // The §10.1 value setter's driven-dimension rejection (a driven dimension is
-                // read-only — UNCERTAIN item 62).
+                // read-only).
                 "dimensionValue" => "dimensionValue has an unacceptable value",
                 // The empty name: a rejection that names no single argument (the
                 // center/start/sweep arc creator's null arguments, every failure arm of the
