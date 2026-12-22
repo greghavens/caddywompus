@@ -575,6 +575,7 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> Result<SketchEntity, Sk
             is_fixed: false,
             is_reference: false,
             is_visible: true,
+            format: t.format.clone(),
         })),
     }
 }
