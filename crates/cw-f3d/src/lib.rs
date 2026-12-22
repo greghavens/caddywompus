@@ -97,6 +97,7 @@ pub mod document;
 pub mod error;
 pub mod manifest;
 pub mod meta;
+pub mod prefix;
 pub mod preview;
 pub mod properties;
 pub mod schema;
