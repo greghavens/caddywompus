@@ -227,11 +227,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn pin_lights() {
-        // U-RND-REN-LIGHTNAME: creation-index names, uniquified with " (n)"; renaming to a
-        // taken name is refused. U-REN-13: a web distribution without a profile is stored.
-        // U-REN-20: temperatures are not range-checked.
+    fn light_names_distribution_and_temperature() {
+        // Names are "Light" + the collection's never-reused creation counter; a clash gets
+        // " (n)" from 1; renaming to a sibling's name is refused. A web distribution needs no
+        // profile, and the temperature is stored without a range check.
         let mut l = Lights::new(true);
         let a = l.add_point_light(cw_math::Point3::ORIGIN).unwrap();
         let b = l
