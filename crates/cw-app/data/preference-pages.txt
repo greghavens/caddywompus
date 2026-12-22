@@ -63,3 +63,205 @@ int DefaultCameraProjection 2 1 3 Camera Projection
 bool PerspWithOrthoFaces 0 Perspective with Ortho Faces
 bool DepthFieldEnabled 0 Depth of Field Enabled
 double LensRadius 0 0 2 0.1 Lens Radius
+
+# Drawing: the defaults of drawings created from scratch.
+page General/Drawing
+choice FusionDocAnnotationFormat IFD Standard
+item IFD Inherit From Design
+item ANSI ASME
+item ISO ISO
+choice FusionDocDrawingUnits IFD Units
+item IFD Inherit From Design
+item in in
+item mm mm
+unless FusionDocAnnotationFormat IFD
+choice FusionDocDefaultSheetSize B_Landscape Sheet Size
+itemif FusionDocAnnotationFormat=ISO A0_Landscape A0 (1189mm x 841mm)
+itemif FusionDocAnnotationFormat=ISO A1_Landscape A1 (841mm x 594mm)
+itemif FusionDocAnnotationFormat=ISO A2_Landscape A2 (594mm x 420mm)
+itemif FusionDocAnnotationFormat=ISO A3_Landscape A3 (420mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Portrait A4 (210mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Landscape A4 (297mm x 210mm)
+itemif FusionDocAnnotationFormat=ANSI A_Portrait A (8.5in x 11in)
+itemif FusionDocAnnotationFormat=ANSI A_Landscape A (11in x 8.5in)
+itemif FusionDocAnnotationFormat=ANSI B_Landscape B (17in x 11in)
+itemif FusionDocAnnotationFormat=ANSI C_Landscape C (22in x 17in)
+itemif FusionDocAnnotationFormat=ANSI D_Landscape D (34in x 22in)
+itemif FusionDocAnnotationFormat=ANSI E_Landscape E (44in x 34in)
+when FusionDocAnnotationFormat IFD
+label FusionDocDefaultSheetSizeIFDOnly Based_on_Standard Sheet Size
+choice FusionDocDefaultDelimiter Decimal Delimiter
+item Decimal Decimal
+item Comma Comma
+choice EdgeMajoritySymbolType FullList Edge
+item Full_List FullList
+item Simplified_List SimplifiedList
+choice SurfTextMajoritySymbolType FullList Surface texture
+item Full_List FullList
+item Simplified_List SimplifiedList
+bool FusionDocOverrideFormatDefaults 0 Override or Restore Format Defaults Below
+> bool FusionDocIncludeMesh 1 Include Mesh Bodies
+> bool FusionDocIncludeSurface 1 Include Surface Bodies
+> choice FusionDocViewProjectionDir 3rd_Angle Projection Angle
+item 1st_Angle First Angle
+item 3rd_Angle Third Angle
+> choice FusionDocTextHeightGroup Medium Text Height Group
+item Small Small
+item Medium Medium
+item Large Large
+item Custom Custom
+unless FusionDocTextHeightGroup Custom
+> label FusionDocSmallTextHeight 0.1in Small Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocMediumTextHeight 0.12in Medium Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocLargeTextHeight 0.24in Large Text Height
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomSmallTextHeight 0.1in Small Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomMediumTextHeight 0.12in Medium Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomLargeTextHeight 0.24in Large Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+> choice FusionDocFont Arial Font
+item Arial Arial
+> choice FusionDocLinearUnitFormat Decimal Dimension Format
+item Decimal Decimal
+item Fractional Fractional
+item Engineering Engineering
+item Architectural Architectural
+> choice FusionDocLinearDimensionPrecision 2 Linear Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> choice FusionDocAngularDimensionPrecision 2 Angular Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> bool FusionDocUnitDisplay 0 Display Dimension Units
+> bool FusionDocTrailingZero 0 Display Trailing Zeros
+> bool FusionDocLeadingZero 0 Display Leading Zeros
+> choice FusionDocLineWidthGroup Medium Line Width Group
+item VeryThin Very Thin
+item Thin Thin
+item Medium Medium
+item Thick Thick
+item VeryThick Very Thick
+item Custom Custom
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThinLineWidth 0.25mm Thin Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocMediumLineWidth 0.35mm Medium Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThickLineWidth 0.50mm Thick Line Width
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThin 0.25 Thin Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthMedium 0.35 Medium Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThick 0.50 Thick Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+bool FusionDocDisplayLineWidth 0 Display Line Widths
