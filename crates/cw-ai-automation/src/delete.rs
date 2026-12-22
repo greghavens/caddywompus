@@ -3,9 +3,8 @@
 //!
 //! Names are case-sensitive and may be timeline features, sketches or user parameters;
 //! names not found go to `notFound` and the operation continues. Deletion order:
-//! timeline items from the latest to the earliest, then the objects without a timeline
-//! object (user parameters). Each deletion is attempted separately; partial success is
-//! possible. Scope: the root component of the active design (§6).
+//! timeline features from the latest to the earliest, then sketches and user
+//! parameters. Each deletion is attempted separately; partial success is possible. Scope: the root component of the active design (§6).
 
 use serde_json::{Value, json};
 
@@ -79,9 +78,8 @@ pub const DELETE_FEATURE_TYPES: [&str; 57] = [
 /// The feature class a type maps to for `deleteAll` (§6). `None` covers `sketch` and
 /// `userParameter` (handled as their own kinds) and the types with no cw-features
 /// class (`shell`, `scale`, `rib`, `boss`, `silhouetteSplit`, `ruledSurface`,
-/// `constructionPlane`, `constructionAxis`, `constructionPoint` — pins: such features
-/// cannot exist in a design created through the design layer, so `deleteAll` finds
-/// nothing for them).
+/// `constructionPlane`, `constructionAxis`, `constructionPoint`): the design layer
+/// cannot hold such objects, so `deleteAll` finds nothing for them).
 #[must_use]
 pub fn delete_class(feature_type: &str) -> Option<FeatureClass> {
     match feature_type {
@@ -135,12 +133,32 @@ pub fn delete_class(feature_type: &str) -> Option<FeatureClass> {
     }
 }
 
-/// A resolved deletion target: a timeline entry or a user parameter (§6).
+/// A resolved deletion target (§6). Timeline features carry their timeline index;
+/// sketches, user parameters and construction geometry carry -1.
 enum Target {
-    /// A timeline entry (feature or sketch), with its item index for the ordering.
-    Timeline { key: EntryKey, index: i64 },
-    /// A user parameter, in request order.
+    /// A timeline feature.
+    Feature { key: EntryKey, index: i64 },
+    /// A sketch.
+    Sketch(EntryKey),
+    /// A user parameter.
     Parameter(ParamKey),
+}
+
+impl Target {
+    /// The ordering key: the timeline index of a feature, -1 for everything else.
+    fn index(&self) -> i64 {
+        match self {
+            Target::Feature { index, .. } => *index,
+            Target::Sketch(_) | Target::Parameter(_) => -1,
+        }
+    }
+}
+
+/// Puts the targets in deletion order (§6): descending ordering key, so timeline
+/// features run latest to earliest and the -1 targets follow, in the order the
+/// original's unstable sort leaves equal keys.
+fn order(targets: &mut Vec<Target>) {
+    crate::stl_sort::sort(targets, |a, b| a.index() > b.index());
 }
 
 /// Runs one Delete call (§6).
@@ -156,8 +174,8 @@ pub fn run(design: &mut Design, args: &Value) -> Value {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if delete_all {
-        // Mode 2 (§6): deleteAll true with featureType; the schema marks featureNames
-        // required but mode 2 does not send it (U-18: the handler accepts it).
+        // Mode 2 (§6): deleteAll true with featureType; featureNames is required only
+        // when deleteAll is not true.
         let Some(feature_type) = args.get("featureType").and_then(Value::as_str) else {
             return failure_object("missing required property featureType");
         };
@@ -171,69 +189,41 @@ pub fn run(design: &mut Design, args: &Value) -> Value {
     delete_by_name(design, names)
 }
 
-/// Mode 1 (§6): resolve the names (case-sensitive), order timeline targets latest to
-/// earliest, then delete each separately.
+/// Mode 1 (§6): each name (case-sensitive) is tried as a sketch, then a user parameter,
+/// then a timeline feature; the first match is the target.
 fn delete_by_name(design: &mut Design, names: &[Value]) -> Value {
     let mut targets: Vec<Target> = Vec::new();
     let mut not_found: Vec<Value> = Vec::new();
-    let mut errors: Vec<Value> = Vec::new();
     for name in names {
         let Some(name) = name.as_str() else {
             not_found.push(name.clone());
             continue;
         };
-        // A timeline feature or sketch, by name (case-sensitive).
-        let mut found: Option<(EntryKey, i64)> = None;
-        for key in design.entries() {
-            if design.entry_name(key).ok().as_deref() == Some(name) {
-                let index = design.entry_item_index(key).unwrap_or(0);
-                found = Some((key, index));
-                break;
-            }
-        }
-        if let Some((key, index)) = found {
-            targets.push(Target::Timeline { key, index });
+        let entries = design.entries();
+        let named = |key: &EntryKey| design.entry_name(*key).ok().as_deref() == Some(name);
+        if let Some(key) = entries
+            .iter()
+            .find(|k| design.entry_kind(**k) == Some(EntryKind::Sketch) && named(k))
+        {
+            targets.push(Target::Sketch(*key));
             continue;
         }
-        // A user parameter (§6: names may be timeline features, sketches or user
-        // parameters).
-        match design.user_parameter_by_name(Some(name)) {
-            Ok(Some(key)) => targets.push(Target::Parameter(key)),
-            _ => not_found.push(json!(name)),
+        if let Ok(Some(key)) = design.user_parameter_by_name(Some(name)) {
+            targets.push(Target::Parameter(key));
+            continue;
         }
+        if let Some(key) = entries
+            .iter()
+            .find(|k| matches!(design.entry_kind(**k), Some(EntryKind::Feature(_))) && named(k))
+        {
+            let index = design.entry_item_index(*key).unwrap_or(0);
+            targets.push(Target::Feature { key: *key, index });
+            continue;
+        }
+        not_found.push(json!(name));
     }
-    // Order: timeline items latest to earliest; the parameters keep their request order
-    // and follow (§6; the sketch/parameter relative order is U-42, pinned: parameters
-    // after every timeline item).
-    targets.sort_by(|a, b| match (a, b) {
-        (Target::Timeline { index: ia, .. }, Target::Timeline { index: ib, .. }) => ib.cmp(ia),
-        (Target::Timeline { .. }, Target::Parameter(_)) => std::cmp::Ordering::Less,
-        (Target::Parameter(_), Target::Timeline { .. }) => std::cmp::Ordering::Greater,
-        (Target::Parameter(_), Target::Parameter(_)) => std::cmp::Ordering::Equal,
-    });
     let matched = !targets.is_empty();
-    let mut deleted = 0;
-    for target in targets {
-        match target {
-            Target::Timeline { key, .. } => {
-                let word = entry_word(design, key);
-                let name = design.entry_name(key).unwrap_or_default();
-                if matches!(design.delete_object(key), Ok(true)) {
-                    deleted += 1;
-                } else {
-                    errors.push(delete_error(word, &name));
-                }
-            }
-            Target::Parameter(key) => {
-                let name = design.parameter_name(key).unwrap_or_default();
-                if matches!(design.delete_parameter(key), Ok(true)) {
-                    deleted += 1;
-                } else {
-                    errors.push(delete_error("userParameter", &name));
-                }
-            }
-        }
-    }
+    let (deleted, errors) = execute(design, targets, None);
     let mut value = result(deleted, errors);
     // `notFound` is always present when nothing matched, otherwise only when non-empty.
     if !matched || !not_found.is_empty() {
@@ -242,12 +232,39 @@ fn delete_by_name(design: &mut Design, names: &[Value]) -> Value {
     value
 }
 
-/// The type word of a timeline entry, for the per-item error text.
-fn entry_word(design: &Design, key: EntryKey) -> &'static str {
-    match design.entry_kind(key) {
-        Some(EntryKind::Sketch) => "sketch",
-        _ => "feature",
+/// Deletes the ordered targets one by one; each failure is one plain-text error.
+/// `word` overrides the type word of the error text (the requested `featureType`).
+fn execute(design: &mut Design, mut targets: Vec<Target>, word: Option<&str>) -> (usize, Vec<Value>) {
+    order(&mut targets);
+    let mut deleted = 0;
+    let mut errors: Vec<Value> = Vec::new();
+    for target in targets {
+        let (ok, default_word, name) = match target {
+            Target::Feature { key, .. } | Target::Sketch(key) => {
+                let name = design.entry_name(key).unwrap_or_default();
+                let default_word = if matches!(target, Target::Sketch(_)) {
+                    "sketch"
+                } else {
+                    "feature"
+                };
+                (matches!(design.delete_object(key), Ok(true)), default_word, name)
+            }
+            Target::Parameter(key) => {
+                let name = design.parameter_name(key).unwrap_or_default();
+                (
+                    matches!(design.delete_parameter(key), Ok(true)),
+                    "userParameter",
+                    name,
+                )
+            }
+        };
+        if ok {
+            deleted += 1;
+        } else {
+            errors.push(delete_error(word.unwrap_or(default_word), &name));
+        }
     }
+    (deleted, errors)
 }
 
 /// One per-item error: plain text naming the type and the item.
@@ -255,56 +272,34 @@ fn delete_error(word: &str, name: &str) -> Value {
     json!(format!("Could not delete {word} '{name}'"))
 }
 
-/// Mode 2 (§6): every entry of one type, timeline latest to earliest, then the user
-/// parameters.
+/// Mode 2 (§6): every object of one type in the root component, in collection order,
+/// then put in deletion order.
 fn delete_by_type(design: &mut Design, feature_type: &str) -> Value {
-    let mut timeline: Vec<(EntryKey, i64)> = Vec::new();
-    let mut parameters: Vec<ParamKey> = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
     match feature_type {
         "sketch" => {
             for key in design.entries() {
-                if matches!(design.entry_kind(key), Some(EntryKind::Sketch)) {
-                    let index = design.entry_item_index(key).unwrap_or(0);
-                    timeline.push((key, index));
+                if design.entry_kind(key) == Some(EntryKind::Sketch) {
+                    targets.push(Target::Sketch(key));
                 }
             }
         }
         "userParameter" => {
-            // Every user parameter of the design (§6 scope: root component).
-            parameters.extend(design.user_parameters());
+            targets.extend(design.user_parameters().into_iter().map(Target::Parameter));
         }
         _ => {
+            // Types with no feature class in the design layer find nothing.
             if let Some(class) = delete_class(feature_type) {
                 for key in design.entries() {
                     if design.entry_kind(key) == Some(EntryKind::Feature(class)) {
                         let index = design.entry_item_index(key).unwrap_or(0);
-                        timeline.push((key, index));
+                        targets.push(Target::Feature { key, index });
                     }
                 }
             }
-            // A type with no cw-features class finds nothing (pin above).
         }
     }
-    // Timeline latest to earliest (§6).
-    timeline.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let mut deleted = 0;
-    let mut errors: Vec<Value> = Vec::new();
-    for (key, _) in timeline {
-        let name = design.entry_name(key).unwrap_or_default();
-        if matches!(design.delete_object(key), Ok(true)) {
-            deleted += 1;
-        } else {
-            errors.push(delete_error(feature_type, &name));
-        }
-    }
-    for key in parameters {
-        let name = design.parameter_name(key).unwrap_or_default();
-        if matches!(design.delete_parameter(key), Ok(true)) {
-            deleted += 1;
-        } else {
-            errors.push(delete_error(feature_type, &name));
-        }
-    }
+    let (deleted, errors) = execute(design, targets, Some(feature_type));
     let mut value = result(deleted, errors);
     value["featureType"] = json!(feature_type);
     value
@@ -472,7 +467,7 @@ mod tests {
     #[test]
     fn delete_all_of_a_class_with_no_design_class_finds_nothing() {
         // shell, scale, rib, boss, silhouetteSplit, ruledSurface and the construction
-        // types have no cw-features class (pin): deleteAll finds nothing.
+        // types have no cw-features class: deleteAll finds nothing.
         let mut design = design();
         design.add_feature(FeatureClass::Box, &[]).unwrap();
         let value = run(
