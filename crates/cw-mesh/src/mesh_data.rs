@@ -197,28 +197,32 @@ impl TriangleMesh {
     /// skipped here for safety.
     #[must_use]
     pub fn compacted(&self) -> TriangleMesh {
+        let valid = |index: i32| usize::try_from(index).ok().filter(|&i| i < self.nodes.len());
+        // Mark the referenced nodes, then number them in node order so the
+        // kept nodes stay in their original relative order.
         let mut map = vec![i32::MIN; self.nodes.len()];
-        let mut out = TriangleMesh::new();
         for &index in &self.node_indices {
-            if index < 0 {
-                continue;
+            if let Some(i) = valid(index) {
+                map[i] = 0;
             }
-            let i = index as usize;
-            if i >= map.len() {
-                continue;
-            }
-            if map[i] == i32::MIN {
-                map[i] = out.nodes.len() as i32;
-                out.nodes.push(self.nodes[i]);
-                out.texture_coordinates.push(self.texture_coordinates[i]);
-                if i < self.normals.len() {
-                    out.normals.push(self.normals[i]);
-                } else {
-                    out.normals.push([0.0, 0.0, 0.0]);
-                }
-            }
-            out.node_indices.push(map[i]);
         }
+        let mut out = TriangleMesh::new();
+        for (i, slot) in map.iter_mut().enumerate() {
+            if *slot == i32::MIN {
+                continue;
+            }
+            *slot = out.nodes.len() as i32;
+            out.nodes.push(self.nodes[i]);
+            out.texture_coordinates
+                .push(self.texture_coordinates.get(i).copied().unwrap_or([0.0, 0.0]));
+            out.normals
+                .push(self.normals.get(i).copied().unwrap_or([0.0, 0.0, 0.0]));
+        }
+        out.node_indices = self
+            .node_indices
+            .iter()
+            .filter_map(|&index| valid(index).map(|i| map[i]))
+            .collect();
         out.surface_tolerance = self.surface_tolerance;
         out
     }
@@ -300,6 +304,19 @@ impl PolygonFace {
     pub fn sides(&self) -> usize {
         self.indices().len()
     }
+
+    /// Reverses the winding: the first node stays, the others run backwards.
+    fn reverse(&mut self) {
+        match self {
+            Self::Triangle(t) => t[1..].reverse(),
+            Self::Quad(q) => q[1..].reverse(),
+            Self::Ngon(n) => {
+                if n.len() > 1 {
+                    n[1..].reverse();
+                }
+            }
+        }
+    }
 }
 
 /// The original imported mesh of a body (§9.5 `PolygonMesh`, from
@@ -313,10 +330,13 @@ impl PolygonFace {
 /// so a node that needs two normals (sharp edge) must appear twice in the
 /// node array as distinct vertices; the normal array is never longer than
 /// the node array (UNCERTAIN-46, resolved 2026-12-22).
+///
+/// The normals are derived from the stored geometry whenever they are read
+/// (see [`normal_vectors_as_float`](Self::normal_vectors_as_float)), so they
+/// always follow the current node positions and face winding.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolygonMesh {
     nodes: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
     faces: Vec<PolygonFace>,
     /// Face-group `tempId` for each triangle, aligned with
     /// `triangleNodeIndices` (§9.5 `triangleFaceGroupTempIds`): one entry per
@@ -369,16 +389,68 @@ impl PolygonMesh {
     /// The per-node normals widened to `double` (§9.5 `normalVectorsAsDouble`).
     #[must_use]
     pub fn normal_vectors_as_double(&self) -> Vec<[f64; 3]> {
-        self.normals
+        self.normal_vectors_as_float()
             .iter()
             .map(|n| [f64::from(n[0]), f64::from(n[1]), f64::from(n[2])])
             .collect()
     }
 
-    /// The per-node normals as stored (§9.5 `normalVectorsAsFloat`).
+    /// The per-node normals (§9.5 `normalVectorsAsFloat`): exactly one per
+    /// node, derived from the stored geometry. Each face contributes its
+    /// area-weighted normal (the Newell vector of its corners, which follows
+    /// the winding) to every node it uses; each node's sum is normalised and
+    /// narrowed to `f32`. A node no face uses, or whose contributions cancel,
+    /// gets the zero vector. Faces with an out-of-range index are skipped.
     #[must_use]
-    pub fn normal_vectors_as_float(&self) -> &[[f32; 3]] {
-        &self.normals
+    pub fn normal_vectors_as_float(&self) -> Vec<[f32; 3]> {
+        let mut sums = vec![[0.0_f64; 3]; self.nodes.len()];
+        let node = |i: i32| -> Option<[f64; 3]> {
+            let n = self.nodes.get(usize::try_from(i).ok()?)?;
+            Some([f64::from(n[0]), f64::from(n[1]), f64::from(n[2])])
+        };
+        for face in &self.faces {
+            let indices = face.indices();
+            let Some(corners) = indices.iter().map(|&i| node(i)).collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let mut area = [0.0_f64; 3];
+            for (k, p) in corners.iter().enumerate() {
+                let q = corners[(k + 1) % corners.len()];
+                area[0] += p[1] * q[2] - p[2] * q[1];
+                area[1] += p[2] * q[0] - p[0] * q[2];
+                area[2] += p[0] * q[1] - p[1] * q[0];
+            }
+            for &i in indices {
+                let sum = &mut sums[i as usize];
+                for axis in 0..3 {
+                    sum[axis] += 0.5 * area[axis];
+                }
+            }
+        }
+        sums.iter()
+            .map(|v| {
+                let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if length > 0.0 && length.is_finite() {
+                    [
+                        (v[0] / length) as f32,
+                        (v[1] / length) as f32,
+                        (v[2] / length) as f32,
+                    ]
+                } else {
+                    [0.0, 0.0, 0.0]
+                }
+            })
+            .collect()
+    }
+
+    /// The per-node normals as vectors (§9.5 `normalVectors`, `Vector3D[k]`).
+    #[must_use]
+    pub fn normal_vectors(&self) -> Vec<cw_math::Vector3> {
+        self.normal_vectors_as_double()
+            .iter()
+            .map(|n| cw_math::Vector3::new(n[0], n[1], n[2]))
+            .collect()
     }
 
     /// The triangle count (§9.5 `triangleCount`).
@@ -502,6 +574,64 @@ impl PolygonMesh {
     pub fn add_face(&mut self, face: PolygonFace) -> &Self {
         self.faces.push(face);
         self
+    }
+
+    /// The faces in storage order.
+    #[must_use]
+    pub fn faces(&self) -> &[PolygonFace] {
+        &self.faces
+    }
+
+    /// Reverses the winding of every face, which also flips every derived
+    /// normal. Each face keeps its first node and runs through the others in
+    /// the opposite order (`[a, b, c]` becomes `[a, c, b]`).
+    pub fn reverse_all_faces(&mut self) -> &Self {
+        for face in &mut self.faces {
+            face.reverse();
+        }
+        self
+    }
+
+    /// Reverses the winding of the triangles whose face-group temp id
+    /// ([`triangle_face_group_temp_ids`](Self::triangle_face_group_temp_ids),
+    /// aligned with the triangles in storage order) is one of `temp_ids`, as
+    /// [`reverse_all_faces`](Self::reverse_all_faces) does for every face.
+    /// Quads, n-gons and triangles without a recorded temp id are left alone.
+    pub fn reverse_triangles_in_groups(&mut self, temp_ids: &[i32]) -> &Self {
+        let mut ordinal = 0;
+        for face in &mut self.faces {
+            if let PolygonFace::Triangle(_) = face {
+                if self
+                    .triangle_face_group_temp_ids
+                    .get(ordinal)
+                    .is_some_and(|id| temp_ids.contains(id))
+                {
+                    face.reverse();
+                }
+                ordinal += 1;
+            }
+        }
+        self
+    }
+
+    /// The display form of this mesh (§9.3 `TriangleMesh`): the same nodes in
+    /// the same order with their derived normals, the triangles as stored,
+    /// and each quad or n-gon split into a fan of triangles around its first
+    /// node, in face order.
+    #[must_use]
+    pub fn to_triangle_mesh(&self) -> TriangleMesh {
+        let mut out = TriangleMesh::new();
+        for &node in &self.nodes {
+            out.add_node(node);
+        }
+        out.normals = self.normal_vectors_as_float();
+        for face in &self.faces {
+            let indices = face.indices();
+            for k in 1..indices.len().saturating_sub(1) {
+                out.add_triangle(indices[0], indices[k], indices[k + 1]);
+            }
+        }
+        out
     }
 
     /// The signed-distance comparison against another mesh (§9.5
