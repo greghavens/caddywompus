@@ -79,6 +79,10 @@ pub(crate) struct JointOriginRecord {
 pub(crate) struct JointRecord {
     pub component: u64,
     pub name: String,
+    /// The creation number of the default name.
+    pub number: u64,
+    /// Whether the name was set explicitly; otherwise it follows the joint type.
+    pub named: bool,
     pub as_built: bool,
     /// The sides of a joint; an as-built joint keeps its optional geometry on side one.
     pub one: Option<SideSpec>,
@@ -215,6 +219,7 @@ impl AssemblyStore {
             r.name = n;
         } else if let Some(r) = self.joints.get_mut(&index) {
             r.name = n;
+            r.named = true;
         } else if let Some(r) = self.rigid_groups.get_mut(&index) {
             r.name = n;
         } else if let Some(r) = self.links.get_mut(&index) {
