@@ -78,6 +78,9 @@ pub struct Design {
         std::cell::RefCell<std::collections::BTreeMap<u64, crate::types::Color>>,
     /// `isFirstComponentGroundToParent` of the product preferences in effect.
     pub(crate) first_ground_to_parent: bool,
+    /// Whether the design was loaded from a file holding a configuration table (that
+    /// makes it a configured design for good).
+    pub(crate) config_loaded: bool,
 }
 
 impl Design {
@@ -161,6 +164,7 @@ impl Design {
             lazy_colors: std::cell::RefCell::default(),
             first_ground_to_parent: crate::preferences::ProductPreferences::default()
                 .is_first_component_ground_to_parent,
+            config_loaded: false,
         };
         design.set_root_id(crate::document::random_guid());
         design
@@ -187,6 +191,7 @@ impl Design {
         d.computer = computer;
         d.journal = journal;
         d.rebuild()?;
+        d.config_loaded = d.state.configs.top().is_some();
         Ok(d)
     }
 
@@ -1936,7 +1941,7 @@ impl Design {
 
     // =================================================================== parameters
 
-    fn params(&self) -> &ParamStore {
+    pub(crate) fn params(&self) -> &ParamStore {
         &self.state.params
     }
 
