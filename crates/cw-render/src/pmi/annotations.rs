@@ -788,19 +788,8 @@ impl PmiAnnotations {
     /// # Errors
     /// Code 3 when the input is not complete.
     pub fn add_hole_thread_note(&mut self, input: &HoleThreadNoteInput) -> ApiResult<PmiId> {
-        let data = input.into_note_data()?;
-        self.hole_note_counter += 1;
-        let name = format!("HoleThreadNote {}", self.hole_note_counter);
-        let refs = input.data.faces().to_vec();
-        self.insert(
-            PmiAnnotation::created(
-                name,
-                PmiType::HoleNote,
-                PmiKind::HoleThreadNote(Box::new(data)),
-                refs,
-            ),
-            None,
-        )
+        let note = self.prepare_hole_thread_note(input)?;
+        Ok(self.commit_note(note))
     }
 
     /// `PMILeaderLineNotes.add(input)`: the note is named `LeaderLineNote <n>`.
@@ -808,27 +797,56 @@ impl PmiAnnotations {
     /// # Errors
     /// Code 3 when the input has no geometry.
     pub fn add_leader_line_note(&mut self, input: &LeaderNoteData) -> ApiResult<PmiId> {
+        let note = self.prepare_leader_line_note(input)?;
+        Ok(self.commit_note(note))
+    }
+
+    /// Validates a hole/thread note input and builds the note under the name it would get,
+    /// without changing the collection.
+    fn prepare_hole_thread_note(&self, input: &HoleThreadNoteInput) -> ApiResult<PmiAnnotation> {
+        let data = input.into_note_data()?;
+        Ok(PmiAnnotation::created(
+            format!("HoleThreadNote {}", self.hole_note_counter + 1),
+            PmiType::HoleNote,
+            PmiKind::HoleThreadNote(Box::new(data)),
+            input.data.faces().to_vec(),
+        ))
+    }
+
+    /// Validates a leader line note input and builds the note under the name it would get,
+    /// without changing the collection.
+    fn prepare_leader_line_note(&self, input: &LeaderNoteData) -> ApiResult<PmiAnnotation> {
         if input.geometries().is_empty() {
             return Err(ApiError::bad_call("the note has no geometry"));
         }
-        self.leader_note_counter += 1;
-        let name = format!("LeaderLineNote {}", self.leader_note_counter);
-        let refs = input.geometries().to_vec();
-        self.insert(
-            PmiAnnotation::created(
-                name,
-                PmiType::Note,
-                PmiKind::LeaderLineNote(Box::new(input.clone())),
-                refs,
-            ),
-            None,
-        )
+        Ok(PmiAnnotation::created(
+            format!("LeaderLineNote {}", self.leader_note_counter + 1),
+            PmiType::Note,
+            PmiKind::LeaderLineNote(Box::new(input.clone())),
+            input.geometries().to_vec(),
+        ))
+    }
+
+    /// Adds a prepared top-level note: advances its name counter and allocates its id.
+    /// Cannot fail.
+    fn commit_note(&mut self, mut note: PmiAnnotation) -> PmiId {
+        match note.kind {
+            PmiKind::HoleThreadNote(_) => self.hole_note_counter += 1,
+            _ => self.leader_note_counter += 1,
+        }
+        self.next += 1;
+        let id = PmiId(self.next);
+        note.id = id;
+        note.parent = None;
+        self.items.push(note);
+        id
     }
 
     /// `convertImportedToFusionPMI()`: an imported dimension on a valid hole or an imported
     /// hole-note folder becomes a hole/thread note; an imported note with a valid reference
-    /// becomes a leader line note pointing at the reference's first entity. On success the
-    /// original is removed and the new note (with imported geometry) added.
+    /// becomes a leader line note pointing at the reference's first entity. Every check runs
+    /// before anything changes; on success the original is removed and the new note (with
+    /// imported geometry) added in one step.
     ///
     /// # Errors
     /// Code 3 for created PMI, for a member of a hole-note folder, or when the imported
@@ -858,7 +876,7 @@ impl PmiAnnotations {
             ));
         }
         let cannot = || ApiError::bad_call("this annotation cannot be converted");
-        let new_id = match imp {
+        let note = match imp {
             ImportedPmi::Generic => {
                 return Err(ApiError::not_implemented(
                     "not available for this annotation",
@@ -879,7 +897,7 @@ impl PmiAnnotations {
                 let mut input =
                     HoleThreadNoteInput::new(host, settings, hole_faces).map_err(|_| cannot())?;
                 input.data.layout.mark_converted();
-                self.add_hole_thread_note(&input)?
+                self.prepare_hole_thread_note(&input)?
             }
             ImportedPmi::Note {
                 reference: Some(r), ..
@@ -891,11 +909,13 @@ impl PmiAnnotations {
                     .ok_or_else(cannot)?;
                 let mut input = LeaderNoteData::new(host, &target).map_err(|_| cannot())?;
                 input.layout.mark_converted();
-                self.add_leader_line_note(&input)?
+                self.prepare_leader_line_note(&input)?
             }
             _ => return Err(cannot()),
         };
+        // Every check has passed and nothing has changed yet: replace the original in one
+        // step that cannot fail.
         self.remove_tree(id);
-        Ok(new_id)
+        Ok(self.commit_note(note))
     }
 }
