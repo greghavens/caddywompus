@@ -137,7 +137,7 @@ fn face_mesh(topo: &Topology, face: FaceId, reversed: bool) -> Option<Mesh> {
                 };
                 let (h0, _) = ring(&loops[0])?;
                 let (h1, _) = ring(&loops[1])?;
-                let r = axis.any_perpendicular().try_normalized()?;
+                let r = axis.arbitrary_perpendicular().try_normalized()?;
                 let s = axis.cross(r);
                 let at = |k: usize, h: f64| {
                     let a = std::f64::consts::TAU * k as f64 / CIRCLE_SEGMENTS as f64;
