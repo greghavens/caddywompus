@@ -521,7 +521,7 @@ impl Graph {
             Some(pos) => Some(self.connectors.remove(pos)),
             None => None,
         };
-        if let Err(err) = self.avk_add_connector(source, target) {
+        if let Err(err) = self.check_new_connector(source, target) {
             if let Some(connector) = removed {
                 self.connectors.push(connector);
             }
@@ -568,7 +568,7 @@ impl Graph {
     /// self-join or closed cycle → outcome 24; pin index out of range → outcome 9; value types
     /// differ — there is no implicit conversion → outcome 10; destination input already
     /// connected → outcome 11; connector already present → outcome 8.
-    fn avk_add_connector(&self, source: PinRef, target: PinRef) -> Result<(), VolumeError> {
+    fn check_new_connector(&self, source: PinRef, target: PinRef) -> Result<(), VolumeError> {
         // Outcome 6: both nodes present.
         if self.node_by_id(source.node).is_none() || self.node_by_id(target.node).is_none() {
             return Err(VolumeError::NodeNotPresent);
