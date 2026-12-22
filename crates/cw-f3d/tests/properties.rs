@@ -44,11 +44,11 @@ prop_compose! {
         asset_names in proptest::collection::vec(wide(), 0..4),
         reserved in any::<u32>(),
         original_file_name in proptest::option::of(wide()),
-        format_words in proptest::option::of((any::<u32>(), any::<u32>())),
+        build_version in proptest::option::of(any::<u64>()),
         trailing_name in proptest::option::of(wide()),
     ) -> Manifest {
         // The writer always stores its own container version and type fields, so those are
-        // fixed. The 2707 grammar always stores the two words and the trailing name; the old grammar
+        // fixed. The 2707 grammar always stores the build version and the trailing name; the old grammar
         // stores neither, which is what the reader produces for it.
         let is_2707 = format_constant == cw_f3d::manifest::FORMAT_CONSTANT_2707;
         Manifest {
@@ -61,8 +61,8 @@ prop_compose! {
             version_id: strings[4].clone(),
             build_stamp,
             format_constant,
-            format_words: if is_2707 {
-                Some(format_words.map_or([0, 0], |(a, b)| [a, b]))
+            build_version: if is_2707 {
+                Some(build_version.unwrap_or(0))
             } else {
                 None
             },
