@@ -24,7 +24,7 @@ use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
 use crate::params::{ParamOwner, ParamStore, is_text, request_error};
 use crate::recompute::{
-    DEP_GEOMETRY, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
+    DEP_INPUT, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
 };
 use crate::state::{EntryData, State};
 use crate::types::{
@@ -781,12 +781,12 @@ impl Design {
         })
     }
 
-    /// Records that `consumer` consumes `supplier` (default bits [`DEP_GEOMETRY`]).
+    /// Records that `consumer` consumes `supplier` (default bits [`DEP_INPUT`]).
     ///
     /// # Errors
     /// As [`Design::add_dependency_with_bits`].
     pub fn add_dependency(&mut self, supplier: EntryKey, consumer: EntryKey) -> DesignResult<()> {
-        self.add_dependency_with_bits(supplier, consumer, DEP_GEOMETRY)
+        self.add_dependency_with_bits(supplier, consumer, DEP_INPUT)
     }
 
     /// Records that `consumer` consumes `supplier` with these dependency bits. The
