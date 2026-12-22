@@ -28,7 +28,7 @@
 use cw_geom::{Arc3D, Circle3D};
 use cw_math::{Point3, Tolerance, Vector3};
 
-use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchLine};
+use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::patterns::ValueInput;
 use crate::sketch::Sketch;
@@ -429,23 +429,42 @@ fn chain_side(curves: &[SketchCurve], direction_point: Point3) -> Option<f64> {
 }
 
 impl Sketch {
-    /// The §13.3 input checks, in the spec's order: the curves array (null/empty → code 3),
-    /// the offset (unevaluable or non-finite → code 3), then the dimension point (not on
-    /// any input curve → code 3). Returns the evaluated distance.
-    fn validate_offset_input(input: &OffsetConstraintInput) -> Result<f64, SketchError> {
+    /// Resolve the input curves against this sketch: each entry names a curve by id and the
+    /// offset is computed from that curve's current geometry. An entry that names no curve
+    /// of this sketch (deleted, a point, or from another sketch) fails code 3 (§13.3: a
+    /// non-curve entry or a curve from another sketch).
+    fn live_offset_curves(&self, curves: &[SketchCurve]) -> Result<Vec<SketchCurve>, SketchError> {
+        curves
+            .iter()
+            .map(|c| match self.entity_by_id(c.id()) {
+                Some(SketchEntity::Curve(live)) => Ok(live.clone()),
+                _ => Err(SketchError::InvalidArgument("curves")),
+            })
+            .collect()
+    }
+
+    /// The §13.3 input checks, in the spec's order: the curves array (null/empty → code 3;
+    /// an entry that is not a curve of this sketch → code 3), the offset (unevaluable or
+    /// non-finite → code 3), then the dimension point (not on any input curve → code 3).
+    /// Returns the live curves and the evaluated distance.
+    fn validate_offset_input(
+        &self,
+        input: &OffsetConstraintInput,
+    ) -> Result<(Vec<SketchCurve>, f64), SketchError> {
         if input.curves().is_empty() {
             return Err(SketchError::InvalidParameter("curves"));
         }
+        let curves = self.live_offset_curves(input.curves())?;
         let distance = match input.offset().as_real() {
             Some(v) if v.is_finite() => v,
             _ => return Err(SketchError::InvalidArgument("offset")),
         };
         if let Some(point) = input.dimension_point()
-            && !point_on_any_curve(point, input.curves())
+            && !point_on_any_curve(point, &curves)
         {
             return Err(SketchError::InvalidArgument("dimensionPoint"));
         }
-        Ok(distance)
+        Ok((curves, distance))
     }
 
     /// Plan one side's child geometries: every curve is planned before any mutation, so a
