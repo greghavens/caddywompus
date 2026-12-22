@@ -1048,406 +1048,589 @@ impl Schematic {
     /// `Nets.addByPath(points, netName, netClass, mergePolicy, bendStyle)` on sheet
     /// `sheet` (§9.1).
     ///
-    /// At least two points, consecutive points different, all within range; legs whose
-    /// ends differ in both X and Y get the bend style's corner. Every path point on a
-    /// pin, a port tip or an existing net wire connects to it (inside a wire it splits
-    /// the wire); a leg merely crossing a wire does not connect. A pin marked
-    /// not-connected, or a pin of direction NC, refuses the whole call.
+    /// Checks, first failure wins: the sheet exists; a non-empty name passes
+    /// [`validate_net_name`]; a given class number names a class with a name; at
+    /// least two points; every point within ±640 000 000 (all checked before any
+    /// repeat); no point equal to the one before. Legs whose ends differ in both X and
+    /// Y, other than exact 45° legs, get the bend style's corner; corners are path
+    /// vertices and report failures under the index of the following point.
+    ///
+    /// The given name is stored upper case. The path is worked through vertex by
+    /// vertex: at the first vertex the contact is taken; for each later vertex the
+    /// routed piece's wires are split at the leg start, the leg's wire is created
+    /// (layer 91, 6 mil, straight, continuous, from the earlier point), the piece is
+    /// split at the leg end, the contact there is taken and merged, the piece is split
+    /// there again and a junction dot is added if needed. Finally every vertex gets a
+    /// dot check that may also remove a dot. Only vertices connect, one contact each:
+    /// the first pin found there (its net when connected, else the bare pin, which is
+    /// refused when marked not-connected or of direction NC), else a net wire, else a
+    /// port tip. Any failure undoes the whole call.
     pub fn add_by_path(
         &mut self,
         sheet: SheetId,
         points: &[EcadPoint2D],
         net_name: &str,
-        net_class: Option<usize>,
+        net_class: Option<i32>,
         policy: NetMergePolicies,
         bend: BendStyles,
     ) -> Result<NetRouteResult, EcadError> {
         if self.sheet(sheet).is_none() {
-            return Err(EcadError::caller(
-                "the collection is not of a sheet of this schematic",
+            return Err(sheet_not_found());
+        }
+        let (given, class) = self.check_route_name_and_class(net_name, net_class)?;
+        if points.len() < 2 {
+            return Err(EcadError::caller_kind(
+                "value.too_few_items",
+                "points needs at least two points",
             ));
         }
-        if points.len() < 2 {
-            return Err(EcadError::caller("a path needs at least two points"));
-        }
         for (i, p) in points.iter().enumerate() {
-            check_point(*p)
-                .map_err(|_| EcadError::caller(format!("points[{i}] is out of range")))?;
+            if check_point(*p).is_err() {
+                return Err(EcadError::caller_kind(
+                    "coord.out_of_range",
+                    format!("points[{i}] is outside the ±640000000 range"),
+                ));
+            }
         }
         for (i, w) in points.windows(2).enumerate() {
             if w[0] == w[1] {
-                return Err(EcadError::caller(format!(
-                    "points[{}] repeats the previous point",
-                    i + 1
-                )));
+                return Err(EcadError::caller_kind(
+                    "net.point_twice",
+                    format!("points[{}] repeats the previous point", i + 1),
+                ));
             }
         }
-        let path = expand_path(points, bend);
-        let legs: Vec<(EcadPoint2D, EcadPoint2D)> = path.windows(2).map(|w| (w[0], w[1])).collect();
-        self.route_legs(sheet, &legs, net_name, net_class, policy)
+        let path = expand_path_indexed(points, bend);
+        self.route_paths(sheet, &[path], given, class, policy)
     }
 
-    /// Routes a set of legs as one net (the engine of `addByPath` and `addByPins`).
-    pub(crate) fn route_legs(
+    /// The name and class checks shared by `addByPath` and `addByPins`: the given
+    /// name upper-cased (`None` when empty) and the class number.
+    fn check_route_name_and_class(
+        &self,
+        net_name: &str,
+        net_class: Option<i32>,
+    ) -> Result<(Option<String>, Option<usize>), EcadError> {
+        let given = if net_name.is_empty() {
+            None
+        } else {
+            validate_net_name(net_name)?;
+            Some(net_name.to_ascii_uppercase())
+        };
+        let class = match net_class {
+            None => None,
+            Some(c) => {
+                let known = usize::try_from(c).ok().filter(|n| {
+                    self.classes
+                        .item_by_number(*n)
+                        .is_some_and(|k| !k.name().is_empty())
+                });
+                if known.is_none() {
+                    return Err(EcadError::caller_kind(
+                        "net.unknown_class",
+                        format!("net_class_number {c} names no net class"),
+                    ));
+                }
+                known
+            }
+        };
+        Ok((given, class))
+    }
+
+    /// Routes vertex paths as one net (the engine of `addByPath` and `addByPins`);
+    /// each vertex carries the point index its failures report. All or nothing.
+    fn route_paths(
         &mut self,
         sheet: SheetId,
-        legs: &[(EcadPoint2D, EcadPoint2D)],
-        net_name: &str,
-        net_class: Option<usize>,
+        paths: &[Vec<(EcadPoint2D, usize)>],
+        given: Option<String>,
+        given_class: Option<usize>,
         policy: NetMergePolicies,
     ) -> Result<NetRouteResult, EcadError> {
-        let mut vertices: Vec<EcadPoint2D> = Vec::new();
-        for (a, b) in legs {
-            push_unique(&mut vertices, *a);
-            push_unique(&mut vertices, *b);
+        let before = self.clone();
+        let outcome = self.route_paths_in_place(&before, sheet, paths, given, given_class, policy);
+        if outcome.is_err() {
+            *self = before;
         }
-        let contacts = self.collect_contacts(sheet, &vertices)?;
-        let touched_nets = self.contact_nets(&contacts);
-        let (name, keep) = self.resolve_name(&touched_nets, &contacts.pins, net_name, policy)?;
-        let class = self.resolve_class(&touched_nets, keep, net_class, policy)?;
-
-        // Everything is valid: apply.
-        let mut result = NetRouteResult {
-            net: NetId(0),
-            created_net: false,
-            wires: Vec::new(),
-            junctions: Vec::new(),
-            split_wires: Vec::new(),
-            merged_net_names: Vec::new(),
-        };
-        let survivor = match keep.or_else(|| touched_nets.first().copied()) {
-            Some(n) => n,
-            None => {
-                let net = Net {
-                    id: NetId::fresh(),
-                    name: name.clone(),
-                    class,
-                };
-                let id = net.id;
-                self.nets.push(net);
-                result.created_net = true;
-                id
-            }
-        };
-        for n in touched_nets.iter().copied().filter(|n| *n != survivor) {
-            if let Some(net) = self.net(n) {
-                result.merged_net_names.push(net.name.clone());
-            }
-            for seg in &mut self.segments {
-                if seg.owner == SegmentOwner::Net(n) {
-                    seg.owner = SegmentOwner::Net(survivor);
-                }
-            }
-            self.nets.retain(|x| x.id != n);
-        }
-        if let Some(net) = find_mut(&mut self.nets, survivor) {
-            net.name = name;
-            net.class = class;
-        }
-        result.net = survivor;
-
-        // One host segment on this sheet: the touched segments merge into it.
-        let host = match contacts.segments.first() {
-            Some(s) => *s,
-            None => {
-                let seg = Segment::new(SegmentOwner::Net(survivor), sheet);
-                let id = seg.id;
-                self.segments.push(seg);
-                id
-            }
-        };
-        for s in contacts.segments.iter().skip(1) {
-            self.absorb_segment(host, *s);
-        }
-
-        // Split wires at path points lying inside them.
-        let mut split_points: Vec<EcadPoint2D> = Vec::new();
-        for (w, p) in &contacts.splits {
-            if let Some(piece) = self.split_wire(*w, *p) {
-                push_unique(&mut result.split_wires, *w);
-                push_unique(&mut split_points, *p);
-                if let Some(seg) = find_mut(&mut self.segments, host) {
-                    seg.wires.push(piece);
-                }
-            }
-        }
-
-        // The new wires, one per leg.
-        for (a, b) in legs {
-            let wire = Wire::new(*a, *b);
-            result.wires.push(wire.id);
-            self.wires.push(wire);
-        }
-        if let Some(seg) = find_mut(&mut self.segments, host) {
-            seg.wires.extend(result.wires.iter().copied());
-            for p in &contacts.pins {
-                push_unique(&mut seg.pins, *p);
-            }
-            for p in &contacts.ports {
-                push_unique(&mut seg.ports, *p);
-            }
-        }
-
-        // Dots where three or more ends meet.
-        for v in vertices.iter().chain(split_points.iter()) {
-            if let Some(j) = self.add_auto_junction(host, *v) {
-                result.junctions.push(j);
-            }
-        }
-        Ok(result)
+        outcome
     }
 
-    /// Pins, ports, wire ends and wire interiors at the given points of a sheet.
-    fn collect_contacts(
+    fn route_paths_in_place(
+        &mut self,
+        before: &Schematic,
+        sheet: SheetId,
+        paths: &[Vec<(EcadPoint2D, usize)>],
+        given: Option<String>,
+        given_class: Option<usize>,
+        policy: NetMergePolicies,
+    ) -> Result<NetRouteResult, EcadError> {
+        let mut r = Router {
+            sheet,
+            policy,
+            given,
+            plan: NamePlan::default(),
+            net: None,
+            host: None,
+            fresh: false,
+            survivor_level: LEVEL_NONE,
+        };
+        if let Some(g) = &r.given {
+            r.plan.name = Some(g.clone());
+            r.plan.level = LEVEL_GIVEN;
+        }
+        for path in paths {
+            let Some(&(first, first_at)) = path.first() else {
+                continue;
+            };
+            let c = self.contact_at(sheet, first, r.host, first_at)?;
+            self.take_contact(&mut r, c, first_at)?;
+            for w in path.windows(2) {
+                let ((a, _), (b, at)) = (w[0], w[1]);
+                let host = self.ensure_host(&mut r);
+                self.split_host_at(host, a);
+                let wire = Wire::new(a, b, NET_WIRE_LAYER);
+                if let Some(seg) = find_mut(&mut self.segments, host) {
+                    seg.wires.push(wire.id);
+                }
+                self.wires.push(wire);
+                self.split_host_at(host, b);
+                let c = self.contact_at(sheet, b, Some(host), at)?;
+                self.take_contact(&mut r, c, at)?;
+                let host = self.ensure_host(&mut r);
+                self.split_host_at(host, b);
+                self.check_dot(&r, b, false);
+            }
+        }
+        let Some(mut net) = r.net else {
+            return Err(EcadError::caller_kind(
+                "net.no_route",
+                "the request holds no wire to draw",
+            ));
+        };
+        if let Some(g) = given_class
+            && policy == NetMergePolicies::FailOnConflictNetMergePolicy
+            && (r.plan.class_conflict || r.plan.class.is_some_and(|c| c != g))
+        {
+            return Err(EcadError::caller_kind(
+                "net.merge_class_conflict",
+                format!("net class {g} differs from the class of the connected net"),
+            ));
+        }
+        let name = match r.plan.name.clone() {
+            Some(n) => n,
+            None => self.next_generated_net_name(),
+        };
+        // A net elsewhere already carrying the final name takes the result in.
+        if let Some(other) = self
+            .nets
+            .iter()
+            .find(|n| n.id != net && n.name == name)
+            .map(|n| n.id)
+        {
+            self.merge_net_into(net, other);
+            net = other;
+        }
+        let class = given_class
+            .or_else(|| before.nets.iter().find(|n| n.name == name).map(|n| n.class))
+            .or(r.plan.first_class)
+            .unwrap_or(0);
+        if let Some(n) = find_mut(&mut self.nets, net) {
+            n.name.clone_from(&name);
+            n.class = class;
+        }
+        r.net = Some(net);
+        for path in paths {
+            for (v, _) in path {
+                self.check_dot(&r, *v, true);
+            }
+        }
+        Ok(self.route_result(before, sheet, net, &name, paths))
+    }
+
+    /// The contact at path vertex `v`, leaving out segment `exclude` (the piece
+    /// built so far). A bare pin is refused when marked not-connected or of
+    /// direction NC; `at` is the point index reported.
+    fn contact_at(
         &self,
         sheet: SheetId,
-        points: &[EcadPoint2D],
-    ) -> Result<Contacts, EcadError> {
-        let mut c = Contacts::default();
-        for &v in points {
-            for pin in &self.pins {
-                if self.pin_sheet(pin.id) != Some(sheet) || self.pin_position(pin.id) != Some(v) {
-                    continue;
-                }
-                if self.pin_is_unconnect_marked(pin.id) {
-                    return Err(EcadError::caller(format!(
-                        "pin {} is marked as not connected",
-                        pin.spec.name
-                    )));
-                }
-                if pin.spec.direction == PinDirections::NCPinDirection {
-                    return Err(EcadError::caller(format!(
-                        "pin {} is a no-connection pin",
-                        pin.spec.name
-                    )));
-                }
-                push_unique(&mut c.pins, pin.id);
-                if let Some(seg) = self.segment_of_pin(pin.id) {
-                    push_unique(&mut c.segments, seg.id);
-                }
+        v: EcadPoint2D,
+        exclude: Option<SegmentId>,
+        at: usize,
+    ) -> Result<Contact, EcadError> {
+        let no_connect = self.no_connect_net();
+        let net_contact = |seg: &Segment, net: NetId| {
+            if Some(seg.id) == exclude {
+                Contact::Nothing
+            } else {
+                Contact::Net(net, seg.id)
             }
-            for pi in &self.port_instances {
-                if self.port_instance_sheet(pi.id) != Some(sheet)
-                    || self.port_instance_position(pi.id) != Some(v)
-                {
-                    continue;
-                }
-                push_unique(&mut c.ports, pi.id);
-                if let Some(seg) = self.segments.iter().find(|s| s.ports.contains(&pi.id)) {
-                    push_unique(&mut c.segments, seg.id);
-                }
+        };
+        if let Some(pin) = self
+            .pins
+            .iter()
+            .find(|p| self.pin_sheet(p.id) == Some(sheet) && self.pin_position(p.id) == Some(v))
+        {
+            if let Some(seg) = self.segment_of_pin(pin.id)
+                && let Some(net) = seg.net()
+                && Some(net) != no_connect
+            {
+                return Ok(net_contact(seg, net));
             }
-            for seg in self.segments.iter().filter(|s| s.sheet == sheet) {
-                let Some(net) = seg.net() else { continue };
-                if self.net(net).is_some_and(Net::is_no_connect) {
-                    continue;
-                }
-                for w in seg.wires.iter().filter_map(|w| self.wire(*w)) {
-                    if w.touches_end(v) {
-                        push_unique(&mut c.segments, seg.id);
-                    } else if w.interior(v) {
-                        push_unique(&mut c.segments, seg.id);
-                        c.splits.push((w.id, v));
-                    }
-                }
+            if self.pin_is_unconnect_marked(pin.id) {
+                return Err(EcadError::caller_kind(
+                    "net.pin_has_mark",
+                    format!(
+                        "points[{at}] lands on pin {} marked as not connected",
+                        pin.spec.name
+                    ),
+                ));
+            }
+            if pin.spec.direction == PinDirections::NCPinDirection {
+                return Err(EcadError::caller_kind(
+                    "net.nc_pin",
+                    format!(
+                        "points[{at}] lands on pin {}, which takes no connection",
+                        pin.spec.name
+                    ),
+                ));
+            }
+            return Ok(Contact::Pin(pin.id));
+        }
+        for seg in self
+            .segments
+            .iter()
+            .filter(|s| s.sheet == sheet && Some(s.id) != exclude)
+        {
+            let Some(net) = seg.net() else { continue };
+            if Some(net) == no_connect {
+                continue;
+            }
+            if seg
+                .wires
+                .iter()
+                .filter_map(|w| self.wire(*w))
+                .any(|w| w.layer == NET_WIRE_LAYER && (w.touches_end(v) || w.interior(v)))
+            {
+                return Ok(Contact::Net(net, seg.id));
             }
         }
-        Ok(c)
-    }
-
-    fn contact_nets(&self, c: &Contacts) -> Vec<NetId> {
-        let mut nets = Vec::new();
-        for s in &c.segments {
-            if let Some(n) = self.segment(*s).and_then(Segment::net) {
-                push_unique(&mut nets, n);
+        if let Some(pi) = self.port_instances.iter().find(|pi| {
+            self.port_instance_sheet(pi.id) == Some(sheet)
+                && self.port_instance_position(pi.id) == Some(v)
+        }) {
+            if let Some(seg) = self.segments.iter().find(|s| s.ports.contains(&pi.id))
+                && let Some(net) = seg.net()
+            {
+                return Ok(net_contact(seg, net));
             }
+            return Ok(Contact::Port(pi.id));
         }
-        nets
+        Ok(Contact::Nothing)
     }
 
-    /// The merge level of an existing net's name.
-    fn name_level(&self, net: &Net) -> NameLevel {
-        if is_generated_net_name(&net.name) {
-            NameLevel::Generated
-        } else if self.is_bus_member_name(&net.name) {
-            NameLevel::BusMember
+    /// The name level of net `net` reached through its segment `seg` (§9.1): a bus
+    /// touching the segment's wire ends gives the bus level when the name is one of
+    /// its members (and rules out the supply level); a supply pin in the segment
+    /// gives the supply level; otherwise generated or named.
+    fn net_contact_level(&self, net: &Net, seg: SegmentId) -> u8 {
+        let by_name = if is_generated_net_name(&net.name) {
+            LEVEL_GENERATED
         } else {
-            NameLevel::User
+            LEVEL_NAMED
+        };
+        let Some(s) = self.segment(seg) else {
+            return by_name;
+        };
+        let ends: Vec<EcadPoint2D> = s
+            .wires
+            .iter()
+            .filter_map(|w| self.wire(*w))
+            .flat_map(|w| [w.start, w.end])
+            .collect();
+        let touching: Vec<&Bus> = self
+            .busses
+            .iter()
+            .filter(|b| {
+                self.segments
+                    .iter()
+                    .filter(|bs| bs.sheet == s.sheet && bs.owner == SegmentOwner::Bus(b.id))
+                    .flat_map(|bs| bs.wires.iter().filter_map(|w| self.wire(*w)))
+                    .any(|w| ends.iter().any(|p| w.touches_end(*p) || w.interior(*p)))
+            })
+            .collect();
+        if !touching.is_empty() {
+            let member = touching.iter().any(|b| {
+                BusSpec::parse(&b.name).is_ok_and(|spec| spec.nets().contains(&net.name))
+            });
+            return if member { LEVEL_BUS } else { by_name };
         }
+        let supply = s.pins.iter().any(|p| {
+            self.pin(*p)
+                .is_some_and(|p| p.spec.direction == PinDirections::SupPinDirection)
+        });
+        if supply { LEVEL_SUPPLY } else { by_name }
     }
 
-    /// True when a bus of the schematic carries `name` as one of its nets.
-    fn is_bus_member_name(&self, name: &str) -> bool {
-        self.busses.iter().any(|b| {
-            BusSpec::parse(&b.name)
-                .is_ok_and(|s| s.nets().iter().any(|n| n.eq_ignore_ascii_case(name)))
-        })
+    /// Takes the contact of one vertex in: folds its name and class into the plan,
+    /// settles conflicts, then joins its net, pin or port to the routed piece.
+    fn take_contact(&mut self, r: &mut Router, c: Contact, at: usize) -> Result<(), EcadError> {
+        match c {
+            Contact::Nothing => {}
+            Contact::Pin(pin) => {
+                let supply = self
+                    .pin(pin)
+                    .filter(|p| p.spec.direction == PinDirections::SupPinDirection)
+                    .map(|p| pin_display_name(&p.spec.name).to_owned());
+                let (level, name) = match supply {
+                    Some(n) => (LEVEL_SUPPLY, n),
+                    None => (LEVEL_NONE, String::new()),
+                };
+                let found = r.plan.fold(r.given.as_deref(), level, &name, None, at)?;
+                settle(&found, r.policy, r.given.as_deref(), at)?;
+                let host = self.ensure_host(r);
+                if let Some(seg) = find_mut(&mut self.segments, host) {
+                    push_unique(&mut seg.pins, pin);
+                }
+            }
+            Contact::Port(port) => {
+                let host = self.ensure_host(r);
+                if let Some(seg) = find_mut(&mut self.segments, host) {
+                    push_unique(&mut seg.ports, port);
+                }
+            }
+            Contact::Net(net, seg) => {
+                let Some(n) = self.net(net) else {
+                    return Ok(());
+                };
+                let level = self.net_contact_level(n, seg);
+                let (name, class) = (n.name.clone(), n.class);
+                let found = r
+                    .plan
+                    .fold(r.given.as_deref(), level, &name, Some(class), at)?;
+                settle(&found, r.policy, r.given.as_deref(), at)?;
+                self.join_contact_net(r, net, seg, level);
+            }
+        }
+        Ok(())
     }
 
-    /// The names supply pins give their net: the display name of every supply pin
-    /// among `pins` and the pins of `nets`.
-    fn supply_names(&self, pins: &[PinId], nets: &[NetId]) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let all = pins
+    /// Joins net `net` (segment `seg`) to the routed piece. The first net touched
+    /// survives when a name was given; otherwise a later net survives only with a
+    /// strictly higher level.
+    fn join_contact_net(&mut self, r: &mut Router, net: NetId, seg: SegmentId, level: u8) {
+        let (Some(cur), Some(host)) = (r.net, r.host) else {
+            r.net = Some(net);
+            r.host = Some(seg);
+            r.fresh = false;
+            r.survivor_level = level;
+            return;
+        };
+        if net != cur {
+            let keep_cur = !r.fresh && (r.given.is_some() || level <= r.survivor_level);
+            if keep_cur {
+                self.merge_net_into(net, cur);
+            } else {
+                self.merge_net_into(cur, net);
+                r.net = Some(net);
+                r.fresh = false;
+                r.survivor_level = level;
+            }
+        }
+        self.absorb_segment(host, seg);
+    }
+
+    /// The routed piece, created with a new nameless net when nothing exists yet.
+    fn ensure_host(&mut self, r: &mut Router) -> SegmentId {
+        if let Some(h) = r.host {
+            return h;
+        }
+        let net = Net {
+            id: NetId::fresh(),
+            name: String::new(),
+            class: 0,
+        };
+        let id = net.id;
+        self.nets.push(net);
+        let seg = Segment::new(SegmentOwner::Net(id), r.sheet);
+        let sid = seg.id;
+        self.segments.push(seg);
+        r.net = Some(id);
+        r.host = Some(sid);
+        r.fresh = true;
+        sid
+    }
+
+    /// Moves every segment of net `from` to net `into` and removes `from`.
+    fn merge_net_into(&mut self, from: NetId, into: NetId) {
+        if from == into {
+            return;
+        }
+        for seg in &mut self.segments {
+            if seg.owner == SegmentOwner::Net(from) {
+                seg.owner = SegmentOwner::Net(into);
+            }
+        }
+        self.nets.retain(|n| n.id != from);
+    }
+
+    /// Splits every wire of segment `host` that `p` lies strictly inside.
+    fn split_host_at(&mut self, host: SegmentId, p: EcadPoint2D) {
+        let Some(seg) = self.segment(host) else {
+            return;
+        };
+        let inside: Vec<WireId> = seg
+            .wires
             .iter()
             .copied()
-            .chain(nets.iter().flat_map(|n| self.net_pins(*n)));
-        for p in all {
-            if let Some(pin) = self.pin(p)
-                && pin.spec.direction == PinDirections::SupPinDirection
+            .filter(|w| self.wire(*w).is_some_and(|w| w.interior(p)))
+            .collect();
+        for w in inside {
+            if let Some(piece) = self.split_wire(w, p)
+                && let Some(s) = find_mut(&mut self.segments, host)
             {
-                let name = pin_display_name(&pin.spec.name).to_owned();
-                if !out.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
-                    out.push(name);
-                }
+                s.wires.push(piece);
             }
         }
-        out
     }
 
-    /// The resulting name and the existing net (if any) that keeps its identity.
-    fn resolve_name(
-        &self,
-        touched: &[NetId],
-        pins: &[PinId],
-        net_name: &str,
-        policy: NetMergePolicies,
-    ) -> Result<(String, Option<NetId>), EcadError> {
-        if !net_name.is_empty() {
-            validate_net_name(net_name)?;
-            if is_generated_net_name(net_name) {
-                return Err(EcadError::caller(format!(
-                    "net names starting with {GENERATED_NET_PREFIX} are reserved"
-                )));
-            }
-            if net_name == NO_CONNECT_NET_NAME {
-                return Err(EcadError::caller("the no-connect net name is reserved"));
-            }
-        }
-        let nets: Vec<&Net> = touched.iter().filter_map(|n| self.net(*n)).collect();
-        // A net elsewhere already carrying the given name joins the result.
-        let named_elsewhere = (!net_name.is_empty())
-            .then(|| self.net_by_name(net_name))
-            .flatten()
-            .filter(|n| !touched.contains(&n.id));
-        let mut candidates: Vec<(String, NameLevel)> = Vec::new();
-        for n in &nets {
-            let level = self.name_level(n);
-            if level != NameLevel::Generated
-                && !candidates
-                    .iter()
-                    .any(|(c, _)| c.eq_ignore_ascii_case(&n.name))
-            {
-                candidates.push((n.name.clone(), level));
-            }
-        }
-        for s in self.supply_names(pins, touched) {
-            match candidates
-                .iter_mut()
-                .find(|(c, _)| c.eq_ignore_ascii_case(&s))
-            {
-                Some(slot) => slot.1 = slot.1.max(NameLevel::Supply),
-                None => candidates.push((s, NameLevel::Supply)),
-            }
-        }
-        if let Some(n) = named_elsewhere {
-            let level = self.name_level(n).max(NameLevel::Given);
-            candidates.push((n.name.clone(), level));
-        } else if !net_name.is_empty()
-            && !candidates
-                .iter()
-                .any(|(c, _)| c.eq_ignore_ascii_case(net_name))
-        {
-            candidates.push((net_name.to_owned(), NameLevel::Given));
-        }
-
-        let bus_member = candidates.iter().any(|(_, l)| *l == NameLevel::BusMember);
-        if bus_member && candidates.len() > 1 {
-            return Err(EcadError::caller(
-                "a net carrying a bus member name cannot join a differently named net",
-            ));
-        }
-        let winner: Option<String> = match candidates.len() {
-            0 => None,
-            1 => Some(candidates[0].0.clone()),
-            _ => {
-                if policy == NetMergePolicies::FailOnConflictNetMergePolicy {
-                    let names: Vec<&str> = candidates.iter().map(|(n, _)| n.as_str()).collect();
-                    return Err(EcadError::caller(format!(
-                        "the path would unite nets named {}",
-                        names.join(", ")
-                    )));
-                }
-                if !net_name.is_empty() {
-                    Some(named_elsewhere.map_or_else(|| net_name.to_owned(), |n| n.name.clone()))
-                } else {
-                    let top = candidates
-                        .iter()
-                        .map(|(_, l)| *l)
-                        .max()
-                        .unwrap_or(NameLevel::User);
-                    let at_top: Vec<&(String, NameLevel)> =
-                        candidates.iter().filter(|(_, l)| *l == top).collect();
-                    if at_top.len() > 1 {
-                        return Err(EcadError::caller(
-                            "the nets' names have the same priority; give the net a name",
-                        ));
-                    }
-                    Some(at_top[0].0.clone())
-                }
-            }
-        };
-        let name = match winner {
-            Some(n) => n,
-            None => match nets.first() {
-                Some(n) => n.name.clone(),
-                None => self.next_generated_net_name(),
-            },
-        };
-        // The net keeping its identity: the touched net carrying the winning name,
-        // else any net of that name (the same name is the same net).
-        let keep = nets
+    /// Wire ends, pins and ports of net `net` on `sheet` meeting at `p`, counted up
+    /// to 3.
+    fn connections_at(&self, net: NetId, sheet: SheetId, p: EcadPoint2D) -> usize {
+        let mut n = 0;
+        for s in self
+            .segments
             .iter()
-            .find(|n| n.name.eq_ignore_ascii_case(&name))
-            .map(|n| n.id)
-            .or_else(|| self.net_by_name(&name).map(|n| n.id));
-        Ok((name, keep))
+            .filter(|s| s.sheet == sheet && s.owner == SegmentOwner::Net(net))
+        {
+            for w in s.wires.iter().filter_map(|w| self.wire(*w)) {
+                n += usize::from(w.start == p) + usize::from(w.end == p);
+            }
+            n += s
+                .pins
+                .iter()
+                .filter(|x| self.pin_position(**x) == Some(p))
+                .count();
+            n += s
+                .ports
+                .iter()
+                .filter(|x| self.port_instance_position(**x) == Some(p))
+                .count();
+            if n >= 3 {
+                return 3;
+            }
+        }
+        n
     }
 
-    fn resolve_class(
+    /// The junction dot check at `p` (auto-junction preference on): a dot is added
+    /// where three or more connections of the routed net meet; with `remove`, a dot
+    /// of the net there with two or fewer goes.
+    fn check_dot(&mut self, r: &Router, p: EcadPoint2D, remove: bool) {
+        if !self.auto_junction {
+            return;
+        }
+        let (Some(net), Some(host)) = (r.net, r.host) else {
+            return;
+        };
+        let count = self.connections_at(net, r.sheet, p);
+        let existing = self
+            .junctions
+            .iter()
+            .find(|j| {
+                j.position == p
+                    && self
+                        .segment(j.segment)
+                        .is_some_and(|s| s.sheet == r.sheet && s.owner == SegmentOwner::Net(net))
+            })
+            .map(|j| (j.id, j.segment));
+        match existing {
+            None if count >= 3 => {
+                self.insert_junction(host, p);
+            }
+            Some((j, seg)) if remove && count <= 2 => {
+                self.junctions.retain(|x| x.id != j);
+                if let Some(s) = find_mut(&mut self.segments, seg) {
+                    s.junctions.retain(|x| *x != j);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The result lists of a routing call (§9.1).
+    fn route_result(
         &self,
-        touched: &[NetId],
-        keep: Option<NetId>,
-        net_class: Option<usize>,
-        policy: NetMergePolicies,
-    ) -> Result<usize, EcadError> {
-        let mut classes: Vec<usize> = Vec::new();
-        for n in touched.iter().chain(keep.iter()) {
-            if let Some(net) = self.net(*n) {
-                push_unique(&mut classes, net.class);
+        before: &Schematic,
+        sheet: SheetId,
+        net: NetId,
+        name: &str,
+        paths: &[Vec<(EcadPoint2D, usize)>],
+    ) -> NetRouteResult {
+        let legs: Vec<(EcadPoint2D, EcadPoint2D)> = paths
+            .iter()
+            .flat_map(|p| p.windows(2).map(|w| (w[0].0, w[1].0)))
+            .collect();
+        let on_path = |q: EcadPoint2D| legs.iter().any(|(a, b)| on_leg(q, *a, *b));
+        let along = |w: &Wire| {
+            legs.iter()
+                .any(|(a, b)| on_leg(w.start, *a, *b) && on_leg(w.end, *a, *b))
+        };
+        let segs: Vec<&Segment> = self
+            .segments
+            .iter()
+            .filter(|s| s.sheet == sheet && s.owner == SegmentOwner::Net(net))
+            .collect();
+        let mut wires = Vec::new();
+        let mut split_wires = Vec::new();
+        for w in &self.wires {
+            if !segs.iter().any(|s| s.wires.contains(&w.id)) {
+                continue;
+            }
+            match find(&before.wires, w.id) {
+                Some(old) => {
+                    if old.start != w.start || old.end != w.end {
+                        split_wires.push(w.id);
+                    }
+                }
+                None if along(w) => wires.push(w.id),
+                None => split_wires.push(w.id),
             }
         }
-        if policy == NetMergePolicies::FailOnConflictNetMergePolicy && classes.len() > 1 {
-            return Err(EcadError::caller(
-                "the path would unite nets of different net classes",
-            ));
+        let junctions = self
+            .junctions
+            .iter()
+            .filter(|j| segs.iter().any(|s| s.id == j.segment) && on_path(j.position))
+            .map(|j| j.id)
+            .collect();
+        let mut merged_net_names: Vec<String> = before
+            .nets
+            .iter()
+            .filter(|b| !self.nets.iter().any(|n| n.name == b.name))
+            .map(|b| b.name.clone())
+            .collect();
+        merged_net_names.sort();
+        merged_net_names.dedup();
+        NetRouteResult {
+            net,
+            created_net: !before.nets.iter().any(|n| n.name == name),
+            wires,
+            junctions,
+            split_wires,
+            merged_net_names,
         }
-        if let Some(c) = net_class {
-            if self.classes.item_by_number(c).is_none() {
-                return Err(EcadError::caller(format!("there is no net class {c}")));
-            }
-            return Ok(c);
-        }
-        let from = keep.or_else(|| touched.first().copied());
-        Ok(from.and_then(|n| self.net(n)).map_or(0, |n| n.class))
     }
 
-    /// The lowest free generated name `N$<n>`.
+    /// The lowest positive `k` no net name `N$k` uses.
     fn next_generated_net_name(&self) -> String {
-        (1u64..)
-            .map(|n| format!("{GENERATED_NET_PREFIX}{n}"))
-            .find(|c| !self.nets.iter().any(|n| n.name.eq_ignore_ascii_case(c)))
-            .unwrap_or_default()
+        let used: Vec<u64> = self
+            .nets
+            .iter()
+            .filter_map(|n| n.name.strip_prefix(GENERATED_NET_PREFIX))
+            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            .filter_map(|d| d.parse().ok())
+            .collect();
+        let k = (1u64..).find(|k| !used.contains(k)).unwrap_or(1);
+        format!("{GENERATED_NET_PREFIX}{k}")
     }
 
     /// Moves everything of segment `from` into `into` and removes `from`.
