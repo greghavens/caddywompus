@@ -37,7 +37,7 @@ use crate::constraints::GeometricConstraint;
 use crate::dimensions::SketchDimension;
 use crate::entity::{SketchEntity, SketchPoint};
 use crate::error::SketchError;
-use crate::sketch::Sketch;
+use crate::sketch::{Sketch, SketchPointHandle};
 
 /// The entity-limit preference `NumberOfEntitiesAllowedToRunCommand` (§17.3 admission):
 /// the default limit L, so a run with C sketch curves and P sketch points is refused
@@ -78,7 +78,7 @@ pub struct AutoConstrainInput<'a> {
     /// §17.2's `parentSketch`: the input's creator sketch (read-only).
     parent: &'a Sketch,
     /// §17.2's `datumPoint`: null = the engine chooses a datum.
-    datum_point: Option<SketchPoint>,
+    datum_point: Option<SketchPointHandle>,
     /// §17.2's `dimensionStrategy` (hidden; may be ignored).
     dimension_strategy: u32,
     /// §17.2's `interLoopDimensionStrategy` (hidden; only for sketches with multiple
@@ -117,30 +117,37 @@ impl<'a> AutoConstrainInput<'a> {
         self.parent
     }
 
-    /// `datumPoint` (§17.2, get): null = the engine chooses a datum.
+    /// `datumPoint` (§17.2, get): null = the engine chooses a datum. The value is the
+    /// handle that was set; [`Self::datum_point_geometry`] resolves it to the live point.
     #[must_use]
-    pub fn datum_point(&self) -> Option<&SketchPoint> {
-        self.datum_point.as_ref()
+    pub fn datum_point(&self) -> Option<SketchPointHandle> {
+        self.datum_point
+    }
+
+    /// The datum point's current geometry in the parent sketch, or `None` when no datum is
+    /// set or the handle no longer resolves to a SketchPoint of the parent sketch.
+    #[must_use]
+    pub fn datum_point_geometry(&self) -> Option<&'a SketchPoint> {
+        self.datum_point.and_then(|h| resolve_datum(self.parent, h))
     }
 
     /// `datumPoint` setter (§17.2): null is accepted (clears it); a non-null value must
     /// be a SketchPoint of the input's parent sketch, else code 3. A rejected value
     /// leaves the input unchanged.
     ///
-    /// The membership check resolves the value's entity id in the parent sketch: a bare
-    /// [`SketchPoint`] value carries no owner (Fusion's argument is an owned reference),
-    /// so a foreign value whose id collides with a local entity is not distinguishable —
-    /// the id-resolved point is accepted as the local one.
+    /// The value is an owner-bearing handle: the handle's sketch must be the parent sketch
+    /// and its id must resolve there to a SketchPoint, so a point of another sketch whose
+    /// id happens to match a local point is refused.
     ///
     /// # Errors
     /// Code 3 (`AutoConstrainInput("datumPoint")`, item 80) when the value is not a
     /// SketchPoint of the parent sketch.
-    pub fn set_datum_point(&mut self, point: Option<SketchPoint>) -> Result<(), SketchError> {
-        if let Some(point) = &point
-            && !matches!(
-                self.parent.entity_by_id(point.id()),
-                Some(SketchEntity::Point(_))
-            )
+    pub fn set_datum_point(
+        &mut self,
+        point: Option<SketchPointHandle>,
+    ) -> Result<(), SketchError> {
+        if let Some(handle) = point
+            && resolve_datum(self.parent, handle).is_none()
         {
             return Err(SketchError::AutoConstrainInput("datumPoint"));
         }
@@ -306,11 +313,8 @@ impl<'a> AutoConstrainInput<'a> {
         if points + curves > DEFAULT_ENTITIES_ALLOWED {
             return Err(SketchError::AutoConstrainInput("entity_limit"));
         }
-        if let Some(point) = &self.datum_point
-            && !matches!(
-                self.parent.entity_by_id(point.id()),
-                Some(SketchEntity::Point(_))
-            )
+        if let Some(handle) = self.datum_point
+            && resolve_datum(self.parent, handle).is_none()
         {
             return Err(SketchError::AutoConstrainInput("datum_point"));
         }
@@ -322,6 +326,18 @@ impl<'a> AutoConstrainInput<'a> {
             return Err(SketchError::AutoConstrainInput("strategy_requires_option2"));
         }
         Ok(())
+    }
+}
+
+/// The live SketchPoint a datum handle names: the handle must belong to `parent` and its id
+/// must resolve there to a point.
+fn resolve_datum(parent: &Sketch, handle: SketchPointHandle) -> Option<&SketchPoint> {
+    if handle.sketch() != parent.id() {
+        return None;
+    }
+    match parent.entity_by_id(handle.id()) {
+        Some(SketchEntity::Point(p)) => Some(p),
+        _ => None,
     }
 }
 
@@ -390,6 +406,7 @@ impl AutoConstrainResult {
 mod tests {
     use super::*;
     use crate::entity::{CurveGeometry, CurveKind, SketchLine};
+    use crate::error::SketchError;
     use crate::error::SketchErrorCode;
     use cw_math::Matrix4;
 
@@ -413,18 +430,22 @@ mod tests {
         assert!(!input.use_experimental_apis());
     }
 
+    /// A handle to the point `id` of `s`.
+    fn handle(s: &Sketch, id: crate::entity::EntityId) -> SketchPointHandle {
+        let position = match s.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => p.point,
+            _ => cw_math::Point3::ORIGIN,
+        };
+        SketchPointHandle::new(s.id(), id, position)
+    }
+
     /// §17.2's datumPoint setter: a SketchPoint of the parent sketch is accepted, null
     /// clears it, and anything else fails code 3 leaving the input unchanged.
     #[test]
     fn datum_point_setter() {
         let mut s = sketch();
         let point_id = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
-        let point = match s.entity_by_id(point_id).unwrap() {
-            SketchEntity::Point(p) => p.clone(),
-            _ => unreachable!(),
-        };
-        // Push the curve before the input is created (the input borrows the sketch).
-        s.push_curve(
+        let curve_id = s.push_curve(
             CurveKind::Line,
             CurveGeometry::Line(SketchLine::new(
                 cw_math::Point3::new(0.0, 0.0, 0.0),
@@ -432,39 +453,53 @@ mod tests {
             )),
             vec![],
         );
-        let curve_id = s.entity_count() - 1;
+        let point = handle(&s, point_id);
         let mut input = s.create_auto_constrain_input();
-        input.set_datum_point(Some(point.clone())).unwrap();
-        assert_eq!(input.datum_point().unwrap().id(), point_id);
+        input.set_datum_point(Some(point)).unwrap();
+        assert_eq!(input.datum_point(), Some(point));
+        assert_eq!(
+            input.datum_point_geometry().unwrap().point,
+            cw_math::Point3::new(1.0, 2.0, 0.0)
+        );
         // Null clears it.
         input.set_datum_point(None).unwrap();
         assert!(input.datum_point().is_none());
-        // A foreign sketch's point fails (its id resolves to nothing here: the foreign
-        // sketch's third entity, past the ids this sketch holds).
-        let foreign = {
-            let mut other = sketch();
-            other.add_raw_point(cw_math::Point3::new(8.0, 8.0, 0.0));
-            other.add_raw_point(cw_math::Point3::new(9.0, 9.0, 0.0));
-            let fid = other.entity_count() - 1;
-            match other.entity_by_id(fid).unwrap() {
-                SketchEntity::Point(p) => p.clone(),
-                _ => unreachable!(),
-            }
-        };
+        // A non-point entity id fails.
+        let as_point = SketchPointHandle::new(s.id(), curve_id, cw_math::Point3::ORIGIN);
         assert_eq!(
-            input.set_datum_point(Some(foreign)).unwrap_err().code(),
+            input.set_datum_point(Some(as_point)).unwrap_err().code(),
             SketchErrorCode::BadApiCallError
         );
         assert!(input.datum_point().is_none());
-        // A non-point entity id fails.
-        let as_point = SketchPoint {
-            id: curve_id,
-            ..point.clone()
-        };
-        assert!(input.set_datum_point(Some(as_point)).is_err());
+    }
+
+    /// A point of another sketch is refused even when its id names a point of the parent
+    /// sketch: the handle carries its owner, and the owner must be the parent sketch. The
+    /// validator applies the same rule.
+    #[test]
+    fn datum_point_from_another_sketch_with_a_colliding_id_is_refused() {
+        let mut s = sketch();
+        let local = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
+        let mut other = Sketch::new("Other", Matrix4::IDENTITY);
+        let foreign = other.add_raw_point(cw_math::Point3::new(8.0, 8.0, 0.0));
+        // Both sketches seed the origin first, so the two new points share an id.
+        assert_eq!(local, foreign);
+        assert_ne!(s.id(), other.id());
+        let foreign_handle = handle(&other, foreign);
+        let mut input = s.create_auto_constrain_input();
+        let err = input
+            .set_datum_point(Some(foreign_handle))
+            .expect_err("foreign point");
+        assert!(matches!(err, SketchError::AutoConstrainInput("datumPoint")));
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
         assert!(input.datum_point().is_none());
-        // Re-set the valid point for the validator tests.
-        input.set_datum_point(Some(point)).unwrap();
+        // The validator refuses the same handle (injected past the setter).
+        input.datum_point = Some(foreign_handle);
+        let err = input.validate().expect_err("foreign datum");
+        assert!(matches!(err, SketchError::AutoConstrainInput("datum_point")));
+        // The local handle with the same id passes both.
+        input.set_datum_point(Some(handle(&s, local))).unwrap();
+        assert!(input.validate().is_ok());
     }
 
     /// §17.2's four strategy setters: the option must be on (the literal reading — the
@@ -650,27 +685,26 @@ mod tests {
     }
 
     /// §17.3 gate 5's datum re-check: a datum whose point no longer resolves to a
-    /// SketchPoint of the parent sketch fails the validator. Fusion's input is
-    /// constructed before the deletion and re-checked at validation; the crate's
-    /// borrowing input cannot be mutated across the deletion, so the stale value is
-    /// injected through the field (module-internal) to reproduce that state.
+    /// SketchPoint of the parent sketch fails the validator, and the live geometry is what
+    /// the input reports. Fusion's input is constructed before the deletion and re-checked
+    /// at validation; the crate's borrowing input cannot be mutated across the deletion,
+    /// so the stale value is injected through the field (module-internal) to reproduce
+    /// that state.
     #[test]
     fn validate_datum_point() {
         let mut s = sketch();
         let point_id = s.add_raw_point(cw_math::Point3::new(1.0, 2.0, 0.0));
-        let point = match s.entity_by_id(point_id).unwrap() {
-            SketchEntity::Point(p) => p.clone(),
-            _ => unreachable!(),
-        };
+        let point = handle(&s, point_id);
         // A live datum passes the validator.
         let mut input = s.create_auto_constrain_input();
-        input.set_datum_point(Some(point.clone())).unwrap();
+        input.set_datum_point(Some(point)).unwrap();
         assert!(input.validate().is_ok());
         drop(input);
         // Delete the datum's point, then reproduce the stale-input state.
         assert!(s.delete_entity(point_id));
         let mut input = s.create_auto_constrain_input();
         input.datum_point = Some(point);
+        assert!(input.datum_point_geometry().is_none());
         assert!(input.validate().is_err());
     }
 
@@ -693,60 +727,57 @@ mod tests {
         assert!(result.moved_geometry().is_empty());
     }
 
-    /// Item 80 pin: the §17.2 setter-gate messages. §17.2 records code 3 for each
-    /// rejection; the crate words each message itself, naming the rejected member.
-    /// The option-off/Default interaction is the literal reading (the option must be on for
-    /// any value).
+    /// Items 80/81: every §17.2 setter rejection and every §17.3 validator gate is a code-3
+    /// failure that leaves the input as it was. Which member Fusion names in each failure
+    /// is not recorded, so the codes, the reported member and the unchanged state are
+    /// asserted, not the crate's wording.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn setter_gate_messages_unconfirmed() {
-        assert_eq!(
-            SketchError::AutoConstrainInput("datumPoint").message(),
-            "datumPoint has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("dimensionStrategy").message(),
-            "dimensionStrategy has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("interLoopDimensionStrategy").message(),
-            "interLoopDimensionStrategy has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("symmetricDimensionStrategy").message(),
-            "symmetricDimensionStrategy has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("linearDiameterDimensionPreference").message(),
-            "linearDiameterDimensionPreference has an unacceptable value"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("resultOption").message(),
-            "resultOption has an unacceptable value"
-        );
-    }
-
-    /// Item 81 pin: the §17.3 validator-gate messages. §17.3 records null + code 3 for
-    /// each gate; the crate words each message itself, describing the failed
-    /// condition.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn validator_gate_messages_unconfirmed() {
-        assert_eq!(
-            SketchError::AutoConstrainInput("empty_sketch").message(),
-            "sketch must contain points or at least two curves"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("entity_limit").message(),
-            "sketch has too many points and curves"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("datum_point").message(),
-            "invalid datum point"
-        );
-        assert_eq!(
-            SketchError::AutoConstrainInput("strategy_requires_option2").message(),
-            "dimension strategies require Option2"
-        );
+    fn auto_constrain_rejections_report_code_3_and_keep_the_input() {
+        let mut s = sketch();
+        let mut input = s.create_auto_constrain_input();
+        input.set_use_experimental_apis(true);
+        input.set_dimension_strategy(3).unwrap();
+        input.set_result_option(RESULT_OPTION2).unwrap();
+        let rejections = [
+            input.set_dimension_strategy(MAX_DIMENSION_STRATEGY + 1),
+            input.set_inter_loop_dimension_strategy(MAX_INTER_LOOP_DIMENSION_STRATEGY + 1),
+            input.set_symmetric_dimension_strategy(MAX_SYMMETRIC_DIMENSION_STRATEGY + 1),
+            input.set_linear_diameter_dimension_preference(
+                MAX_LINEAR_DIAMETER_DIMENSION_PREFERENCE + 1,
+            ),
+            input.set_result_option(3),
+        ];
+        let members = [
+            "dimensionStrategy",
+            "interLoopDimensionStrategy",
+            "symmetricDimensionStrategy",
+            "linearDiameterDimensionPreference",
+            "resultOption",
+        ];
+        for (result, member) in rejections.into_iter().zip(members) {
+            let err = result.expect_err("rejected");
+            assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+            assert!(matches!(err, SketchError::AutoConstrainInput(m) if m == member));
+        }
+        assert_eq!(input.dimension_strategy(), 3);
+        assert_eq!(input.inter_loop_dimension_strategy(), 0);
+        assert_eq!(input.symmetric_dimension_strategy(), 0);
+        assert_eq!(input.linear_diameter_dimension_preference(), 0);
+        assert_eq!(input.result_option(), RESULT_OPTION2);
+        // The validator gates: strategies without Option2, then an empty sketch.
+        input.set_result_option(RESULT_OPTION1).unwrap();
+        assert!(matches!(
+            input.validate().expect_err("strategy without Option2"),
+            SketchError::AutoConstrainInput("strategy_requires_option2")
+        ));
+        drop(input);
+        assert!(s.delete_entity(0));
+        let input = s.create_auto_constrain_input();
+        let err = input.validate().expect_err("empty sketch");
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert!(matches!(
+            err,
+            SketchError::AutoConstrainInput("empty_sketch")
+        ));
     }
 }
