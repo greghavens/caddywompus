@@ -105,7 +105,7 @@ use crate::error::{SheetMetalError, failure};
 use crate::flanges::effective_rule;
 use crate::overrides::{ThreeBendCornerOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
 use crate::value::{self, api};
 
 /// §10.2: the null-edge message of the input dominant-edge setter.
@@ -814,7 +814,6 @@ struct CornerRecord {
 #[derive(Debug, Default)]
 struct CornerShared {
     records: Vec<Rc<RefCell<CornerRecord>>>,
-    count: u32,
     active_rule: RuleBinding,
 }
 
@@ -1268,14 +1267,10 @@ impl CornerClosureFeatures {
             input.three_bend_override = input.three_bend_override.materialized();
             let timeline = self.timeline.insert();
             let mut shared = self.shared.borrow_mut();
-            shared.count += 1;
-            // Naming by the flange/hem convention (first plain, nth "Corner{n}")
-            // — unmeasured for corner closures (UNCERTAIN SM-36).
-            let name = if shared.count <= 1 {
-                "Corner".to_owned()
-            } else {
-                format!("Corner{}", shared.count)
-            };
+            let name = format!(
+                "Corner{}",
+                self.timeline.take_name_number(NameClass::Corner)
+            );
             let record = Rc::new(RefCell::new(CornerRecord {
                 id: CornerClosureId::new(shared.records.len() as u32),
                 name,
@@ -1613,11 +1608,11 @@ mod tests {
     }
 
     #[test]
-    fn naming_is_modeled_by_convention() {
-        // UNCERTAIN SM-36: first plain, nth "Corner{n}" (unmeasured).
+    fn names_count_up_from_one() {
+        // Corner closures are numbered on their own counter from 1.
         let mut features = CornerClosureFeatures::new();
         let first = features.add(two_bend_input()).unwrap();
-        assert_eq!(first.name(), "Corner");
+        assert_eq!(first.name(), "Corner1");
         let second = features.add(two_bend_input()).unwrap();
         assert_eq!(second.name(), "Corner2");
         assert_eq!(features.count(), 2);
