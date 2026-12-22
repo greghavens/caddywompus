@@ -14,7 +14,8 @@ use cw_geom::{
 use cw_math::Point2;
 use cw_math::eval::SurfaceEvaluator;
 use cw_topology::{
-    Edge, EdgeId, LoopType, Topology, TopologyError, TopologyParts, VertexId, loops, validity,
+    Edge, EdgeId, FaceSides, LoopType, Topology, TopologyError, TopologyParts, VertexId, loops,
+    validity,
 };
 
 /// A circle about the z axis at height `z`, radius `r`, normal `+z` (it
@@ -160,21 +161,14 @@ fn rims_must_each_contain_the_other() {
     // both rims anticlockwise: the top rim's material lies above it, away
     // from the bottom rim, so the two separating loops do not enclose one
     // region
-    let (topo, [_, top]) = cylinder_side(true, true);
+    let (topo, _) = cylinder_side(true, true);
     let problems = validity::check(&topo);
-    assert!(
-        problems.contains(&TopologyError::FaceLoopError {
+    assert_eq!(
+        problems,
+        vec![TopologyError::FaceLoopError {
             face: 0,
             problem: cw_topology::FaceLoopProblem::SeparationContainment,
-        }),
-        "{problems:?}"
-    );
-    assert!(
-        problems.contains(&TopologyError::InnerLoopOutsideOuter {
-            inner: 0,
-            outer: top.index(),
-        }),
-        "{problems:?}"
+        }]
     );
 }
 
@@ -270,11 +264,12 @@ fn capped_cylinder_is_manifold() {
 #[test]
 fn seam_off_a_plane_is_rejected_by_the_on_face_checks() {
     // the seam topology on the z = 0 plane: no periodicity rule exists, but
-    // the seam and the top rim leave the plane, and so does the top vertex
+    // the seam and the top rim leave the plane, and so does the top vertex,
+    // which its tolerance cannot cover
     let topo = cylinder_with_seam(unit_z_plane());
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::VertexNotOnFace { vertex: 1, face: 0 }),
+        problems.contains(&TopologyError::VertexToleranceTooSmall { vertex: 1 }),
         "{problems:?}"
     );
     for coedge in [0, 1, 2] {
@@ -299,7 +294,7 @@ fn seam_off_a_plane_is_rejected_by_the_on_face_checks() {
 fn seam_edge_off_the_surface_is_rejected() {
     // an opposed pair on the unit sphere whose edge is a radius-3 circle in
     // the z = 0 plane, about 2 cm off the surface: both co-edges leave the
-    // face and so does their vertex
+    // face, and their vertex lies beyond its tolerance of the surface
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -312,9 +307,8 @@ fn seam_edge_off_the_surface_is_rejected() {
     let b = topo.add_coedge(seam, loop_id, false).unwrap();
     let problems = validity::check(&topo);
     assert!(
-        problems.contains(&TopologyError::VertexNotOnFace {
+        problems.contains(&TopologyError::VertexToleranceTooSmall {
             vertex: seam_v.index(),
-            face: face.index(),
         }),
         "{problems:?}"
     );
@@ -358,10 +352,15 @@ fn coedge_within_the_resolution_of_the_surface_passes() {
 
 #[test]
 fn seam_coedges_must_be_opposed_on_a_single_sided_face() {
-    // two seam co-edges running the same way: the co-edges around the seam
-    // edge do not alternate. A double-sided face (the sheet default for an
-    // open shell) is exempt.
-    for (double_sided, expect) in [(false, true), (true, false)] {
+    // two seam co-edges running the same way: on a single-sided face the
+    // co-edges around the seam edge do not alternate; on a sheet face (the
+    // default in an open shell) both carry fixed side flags and pass, and on
+    // an embedded face likewise.
+    for (sides, expect) in [
+        (FaceSides::Single, true),
+        (FaceSides::Sheet, false),
+        (FaceSides::Embedded, false),
+    ] {
         let mut topo = Topology::new();
         let body = topo.add_body();
         let lump = topo.add_lump(body).unwrap();
@@ -372,7 +371,7 @@ fn seam_coedges_must_be_opposed_on_a_single_sided_face() {
             .add_edge(line(p3(1.0, 0.0, 0.0), p3(1.0, 0.0, 1.0)), v0, v1)
             .unwrap();
         let face = topo.add_face(unit_cylinder(), shell).unwrap();
-        topo.set_face_double_sided(face, double_sided).unwrap();
+        topo.set_face_sides(face, sides).unwrap();
         let loop_id = topo.add_loop(face).unwrap();
         topo.add_coedge(seam, loop_id, true).unwrap();
         topo.add_coedge(seam, loop_id, true).unwrap();
@@ -386,11 +385,10 @@ fn seam_coedges_must_be_opposed_on_a_single_sided_face() {
 }
 
 #[test]
-fn seam_on_doubly_periodic_surface_is_valid() {
-    // A torus is periodic in U and V. The seam here is the tube circle at
-    // u = 0 (the cut in the y = 0 half-plane at x > 0): centre (2,0,0),
-    // normal (0,1,0), radius 0.5 — a closed curve on the surface, carried
-    // twice in opposite directions in one loop.
+fn one_seam_used_both_ways_on_a_torus_doubles_back() {
+    // A torus face whose one loop runs the tube circle at u = 0 forward and
+    // straight back: the co-edge after the first uses the same edge at the
+    // same vertex, which doubles back.
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -398,14 +396,49 @@ fn seam_on_doubly_periodic_surface_is_valid() {
     let torus = Torus::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 2.0, 0.5).unwrap();
     let face = topo.add_face(Surface::Torus(torus), shell).unwrap();
     let loop_id = topo.add_loop(face).unwrap();
-    // the tube circle passes through (1.5,0,0) at parameter 0
-    let seam_v = topo.add_vertex(p3(1.5, 0.0, 0.0));
-    let seam_curve = Curve3D::Circle(
+    let v = topo.add_vertex(p3(1.5, 0.0, 0.0));
+    let tube = Curve3D::Circle(
         Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
     );
-    let seam = topo.add_edge(seam_curve, seam_v, seam_v).unwrap();
+    let seam = topo.add_edge(tube, v, v).unwrap();
     topo.add_coedge(seam, loop_id, true).unwrap();
     topo.add_coedge(seam, loop_id, false).unwrap();
+    let problems = validity::check(&topo);
+    assert!(
+        problems.contains(&TopologyError::FaceLoopError {
+            face: face.index(),
+            problem: cw_topology::FaceLoopProblem::DoublesBack,
+        }),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn two_seams_on_a_torus_are_valid() {
+    // The seam form of a doubly periodic face: the tube circle at u = 0 and
+    // the inner equator meet at one vertex, and one loop runs each forward
+    // then each back. No co-edge is followed by one on its own edge, and
+    // the four quarter turns at the vertex make one full turn.
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let torus = Torus::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 2.0, 0.5).unwrap();
+    let face = topo.add_face(Surface::Torus(torus), shell).unwrap();
+    let loop_id = topo.add_loop(face).unwrap();
+    let v = topo.add_vertex(p3(1.5, 0.0, 0.0));
+    let tube = Curve3D::Circle(
+        Circle3D::create_by_center(p3(2.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), 0.5).unwrap(),
+    );
+    let equator = Curve3D::Circle(
+        Circle3D::create_by_center(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.5).unwrap(),
+    );
+    let u_seam = topo.add_edge(tube, v, v).unwrap();
+    let v_seam = topo.add_edge(equator, v, v).unwrap();
+    topo.add_coedge(u_seam, loop_id, true).unwrap();
+    topo.add_coedge(v_seam, loop_id, true).unwrap();
+    topo.add_coedge(u_seam, loop_id, false).unwrap();
+    topo.add_coedge(v_seam, loop_id, false).unwrap();
     let problems = validity::check(&topo);
     assert!(problems.is_empty(), "{problems:?}");
 }
@@ -545,7 +578,8 @@ fn curve_less_edge_with_two_vertices_is_rejected() {
 
 #[test]
 fn degenerate_edge_vertex_must_lie_on_the_face() {
-    // a degenerate edge 1 cm above the unit sphere's north pole
+    // a degenerate edge 1 cm above the unit sphere's north pole: the vertex
+    // lies beyond its tolerance of the face's surface
     let mut topo = Topology::new();
     let body = topo.add_body();
     let lump = topo.add_lump(body).unwrap();
@@ -557,9 +591,8 @@ fn degenerate_edge_vertex_must_lie_on_the_face() {
     topo.add_coedge(edge, loop_id, true).unwrap();
     assert_eq!(
         validity::check(&topo),
-        vec![TopologyError::VertexNotOnFace {
+        vec![TopologyError::VertexToleranceTooSmall {
             vertex: above.index(),
-            face: face.index(),
         }]
     );
 }
@@ -595,7 +628,7 @@ fn degenerate_edge_uses_alternate_on_single_sided_faces() {
         let edge = topo.add_degenerate_edge(pole).unwrap();
         for forward in [true, second_forward] {
             let face = topo.add_face(unit_sphere(), shell).unwrap();
-            topo.set_face_double_sided(face, false).unwrap();
+            topo.set_face_sides(face, cw_topology::FaceSides::Single).unwrap();
             let loop_id = topo.add_loop(face).unwrap();
             topo.add_coedge(edge, loop_id, forward).unwrap();
         }
