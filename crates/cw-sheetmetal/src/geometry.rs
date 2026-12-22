@@ -1663,6 +1663,315 @@ fn minmax(a: f64, b: f64) -> (f64, f64) {
 }
 
 // ---------------------------------------------------------------------------
+// Rips
+// ---------------------------------------------------------------------------
+
+/// The face a face rip removes must be a flat or bend face of the sheet.
+const RIP_FACE_KIND_MSG: &str = "only a flat or bend face of the sheet can be ripped away";
+/// A slot cuts through a hole of the panel it crosses.
+const RIP_THROUGH_HOLE_MSG: &str = "the rip runs through a hole of the face";
+
+/// The parts of panel `panel` outside the strip of half-width `h` about the line through
+/// `p` along unit `d` (an empty list when the strip covers it).
+fn panel_outside_strip(panel: &Panel, p: P2, d: P2, h: f64) -> Result<Vec<Panel>, SheetMetalError> {
+    let tol = EPS * 10.0;
+    let normal = d.left();
+    // The side of the line a whole outline lies on (+1 left, −1 right, 0 across).
+    let side_of = |segs: &[Seg], q: P2| -> i8 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for seg in segs {
+            for k in 0..=8 {
+                let v = d.cross(seg.at(f64::from(k) / 8.0).sub(q));
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        if lo >= -tol {
+            1
+        } else if hi <= tol {
+            -1
+        } else {
+            0
+        }
+    };
+    let outer = &panel.loops[0];
+    let upper = p.add(normal.scale(h));
+    let lower = p.sub(normal.scale(h));
+    let mut kept: Vec<Vec<Seg>> = Vec::new();
+    // Left of the upper line.
+    match side_of(outer, upper) {
+        1 => kept.push(outer.clone()),
+        -1 => {}
+        _ => kept.push(split_outline(outer, upper, d)?.0),
+    }
+    // Right of the lower line.
+    match side_of(outer, lower) {
+        -1 => kept.push(outer.clone()),
+        1 => {}
+        _ => kept.push(split_outline(outer, lower, d)?.1),
+    }
+    let mut panels: Vec<Panel> = kept.into_iter().map(Panel::new).collect();
+    for hole in &panel.loops[1..] {
+        let target = if side_of(hole, upper) > 0 {
+            panels.first_mut()
+        } else if side_of(hole, lower) < 0 {
+            panels.last_mut()
+        } else {
+            return Err(SheetMetalError::Compute(RIP_THROUGH_HOLE_MSG));
+        };
+        if let Some(panel) = target {
+            panel.loops.push(hole.clone());
+        }
+    }
+    Ok(panels)
+}
+
+/// The parts a rip leaves: the body split into its connected parts, the one holding the
+/// most material keeping the body's key.
+pub(crate) type RipParts = Vec<SheetBody>;
+
+/// Removes the whole face `face` (its flat panels or its bend) through the thickness.
+pub(crate) fn rip_face(
+    mut body: SheetBody,
+    face: FaceRef,
+    new_key: impl FnMut() -> BodyKey,
+) -> Result<RipParts, SheetMetalError> {
+    let frames = body
+        .piece_frames()
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    let info = body
+        .face_info(face)
+        .ok_or(SheetMetalError::Compute(failure::RIP_MISSING_INPUTS))?;
+    let remove: Vec<usize> = match info.kind {
+        FaceKind::Reference | FaceKind::Opposite => info.pieces.clone(),
+        FaceKind::BendInner | FaceKind::BendOuter => {
+            let bends: Vec<u32> = info
+                .pieces
+                .iter()
+                .filter_map(|&i| match &body.pieces[i] {
+                    Piece::Zone(z) => Some(z.bend),
+                    Piece::Panel(_) => None,
+                })
+                .collect();
+            (0..body.pieces.len())
+                .filter(|&i| matches!(&body.pieces[i], Piece::Zone(z) if bends.contains(&z.bend)))
+                .collect()
+        }
+        FaceKind::Side => return Err(SheetMetalError::Compute(RIP_FACE_KIND_MSG)),
+    };
+    let mut kept_frames = Vec::new();
+    let mut pieces = Vec::new();
+    for (i, piece) in body.pieces.iter().enumerate() {
+        if !remove.contains(&i) {
+            pieces.push(piece.clone());
+            kept_frames.push(frames[i]);
+        }
+    }
+    if pieces.is_empty() {
+        return Err(SheetMetalError::Compute(RIP_FACE_KIND_MSG));
+    }
+    body.pieces = pieces;
+    body.invalidate();
+    Ok(body.into_components(&kept_frames, new_key))
+}
+
+/// Cuts a slot of width `gap` along the bend-tangent edge `edge`, centred on it and
+/// running the whole way across the sheet there: the flat face beside the edge and the
+/// bend beyond it each lose `gap / 2`.
+pub(crate) fn rip_along_edge(
+    mut body: SheetBody,
+    edge: EdgeRef,
+    gap: f64,
+    new_key: impl FnMut() -> BodyKey,
+) -> Result<RipParts, SheetMetalError> {
+    let not_tangent = || SheetMetalError::Compute(failure::RIP_NOT_TANGENT_CONTINUOUS);
+    let frames = body
+        .piece_frames()
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    if body.edge_kind(edge) != Some(EdgeKind::Tangent) {
+        return Err(not_tangent());
+    }
+    let (ea, eb) = body.edge_ends(edge).ok_or_else(not_tangent)?;
+    let t = body.thickness;
+    // The zone whose start or end line the edge runs along.
+    let on_line = |q: [f64; 3], a: Point3, b: Point3| {
+        let ab = b - a;
+        let aq = p3a(q) - a;
+        ab.cross(aq).length() / ab.length() < 1e-7
+    };
+    let mut found = None;
+    for (i, piece) in body.pieces.iter().enumerate() {
+        let Piece::Zone(z) = piece else { continue };
+        for (at_start, line_start) in [
+            (true, z.start),
+            (false, z.start.add(z.across.scale(z.width))),
+        ] {
+            let line_end = line_start.add(z.along.scale(z.length));
+            let hits = [0.0, t].iter().any(|&w| {
+                on_line(body.model_point(i, line_start, w), ea, eb)
+                    && on_line(body.model_point(i, line_end, w), ea, eb)
+            });
+            if hits {
+                found = Some((i, at_start, line_start, z.along));
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (zone_index, at_start, p, d) = found.ok_or_else(not_tangent)?;
+    let h = gap / 2.0;
+    // The panel beside the line keeps its placement; cut every coplanar piece the strip
+    // crosses.
+    let line_frame = frames[zone_index];
+    let line_frame = if at_start {
+        line_frame
+    } else {
+        let Piece::Zone(z) = &body.pieces[zone_index] else {
+            unreachable!()
+        };
+        line_frame.compose(&z.crossing(t))
+    };
+    let same_frame = |f: &Frame| {
+        (0..3).all(|k| {
+            (f.o[k] - line_frame.o[k]).abs() < 1e-7
+                && (f.x[k] - line_frame.x[k]).abs() < 1e-9
+                && (f.y[k] - line_frame.y[k]).abs() < 1e-9
+                && (f.z[k] - line_frame.z[k]).abs() < 1e-9
+        })
+    };
+    let mut pieces = Vec::new();
+    let mut kept_frames = Vec::new();
+    for (i, piece) in body.pieces.iter().enumerate() {
+        match piece {
+            Piece::Panel(panel) if same_frame(&frames[i]) => {
+                for part in panel_outside_strip(panel, p, d, h)? {
+                    pieces.push(Piece::Panel(part));
+                    kept_frames.push(frames[i]);
+                }
+            }
+            Piece::Zone(z) if i == zone_index => {
+                if h >= z.width - EPS * 10.0 {
+                    continue;
+                }
+                let keep = (z.width - h) / z.width;
+                if at_start {
+                    // The removed part's crossing carries the frame to the new start.
+                    let cut = Zone {
+                        width: h,
+                        angle: z.angle * (h / z.width),
+                        ..*z
+                    };
+                    pieces.push(Piece::Zone(Zone {
+                        start: z.start.add(z.across.scale(h)),
+                        width: z.width - h,
+                        angle: z.angle * keep,
+                        ..*z
+                    }));
+                    kept_frames.push(frames[i].compose(&cut.crossing(t)));
+                } else {
+                    pieces.push(Piece::Zone(Zone {
+                        width: z.width - h,
+                        angle: z.angle * keep,
+                        ..*z
+                    }));
+                    kept_frames.push(frames[i]);
+                }
+            }
+            _ => {
+                pieces.push(piece.clone());
+                kept_frames.push(frames[i]);
+            }
+        }
+    }
+    body.pieces = pieces;
+    body.invalidate();
+    Ok(body.into_components(&kept_frames, new_key))
+}
+
+/// Cuts a slot of width `gap` along the line through the model points `a` and `b`,
+/// through the flat face of the sheet that holds both and on to that face's boundary.
+pub(crate) fn rip_between_points(
+    mut body: SheetBody,
+    a: Point3,
+    b: Point3,
+    gap: f64,
+    new_key: impl FnMut() -> BodyKey,
+) -> Result<RipParts, SheetMetalError> {
+    let frames = body
+        .piece_frames()
+        .map_err(|e| SheetMetalError::Compute(e.0))?;
+    let t = body.thickness;
+    // The flat face whose plane and outline hold both points (a point on the boundary
+    // counts).
+    let holds = |panel: &Panel, f: &Frame, w: f64, q: Point3| -> Option<P2> {
+        let l = f.inverse().apply([q.x, q.y, q.z]);
+        if (l[2] - w).abs() > 1e-7 {
+            return None;
+        }
+        let r = P2::new(l[0], l[1]);
+        let on_boundary = panel
+            .loops
+            .iter()
+            .flatten()
+            .any(|seg| seg.nearest(r).sub(r).len() < 1e-7);
+        (on_boundary || panel.contains(r)).then_some(r)
+    };
+    let mut found = None;
+    for face in body.faces() {
+        let Some(info) = body.face_info(face) else {
+            continue;
+        };
+        let w = match info.kind {
+            FaceKind::Reference => 0.0,
+            FaceKind::Opposite => t,
+            _ => continue,
+        };
+        let pieces = info.pieces.clone();
+        let mut pa = None;
+        let mut pb = None;
+        for &i in &pieces {
+            let Piece::Panel(panel) = &body.pieces[i] else {
+                continue;
+            };
+            pa = pa.or_else(|| holds(panel, &frames[i], w, a));
+            pb = pb.or_else(|| holds(panel, &frames[i], w, b));
+        }
+        if let (Some(pa), Some(pb)) = (pa, pb) {
+            found = Some((pieces, pa, pb));
+            break;
+        }
+    }
+    let (face_pieces, p, q) = found.ok_or(SheetMetalError::Compute(
+        failure::RIP_BETWEEN_POINTS_NO_SHARED_FACE,
+    ))?;
+    if q.sub(p).len() <= EPS * 10.0 {
+        return Err(SheetMetalError::Compute(failure::RIP_UNABLE_TO_CREATE_PATH));
+    }
+    let d = q.sub(p).unit();
+    let mut pieces = Vec::new();
+    let mut kept_frames = Vec::new();
+    for (i, piece) in body.pieces.iter().enumerate() {
+        match piece {
+            Piece::Panel(panel) if face_pieces.contains(&i) => {
+                for part in panel_outside_strip(panel, p, d, gap / 2.0)? {
+                    pieces.push(Piece::Panel(part));
+                    kept_frames.push(frames[i]);
+                }
+            }
+            _ => {
+                pieces.push(piece.clone());
+                kept_frames.push(frames[i]);
+            }
+        }
+    }
+    body.pieces = pieces;
+    body.invalidate();
+    Ok(body.into_components(&kept_frames, new_key))
+}
+
+// ---------------------------------------------------------------------------
 // Unfold and refold
 // ---------------------------------------------------------------------------
 
