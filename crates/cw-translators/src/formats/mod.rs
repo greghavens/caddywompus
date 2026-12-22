@@ -2,5 +2,6 @@
 
 pub mod mesh;
 pub mod obj;
+pub mod sat;
 pub mod stl;
 pub mod tmf;
