@@ -4,19 +4,19 @@
 // Combine features (A-L §10) — the model layer of the API surface: the combine
 // input factory and members (§10), the settled state a committed CombineFeature
 // stores and the feature readback surface (the §10 member tables + the §28
-// vtables).
+// member listing).
 //
 // Modelled exactly from the ground truth:
 //
 // - §10 (collection): `item`, `count`, `createInput(targetBody, toolBodies)`,
 //   `add(input)`, `itemByName`. `createInput`: a null target body fails with
 //   code 3, then a null tool collection with code 3; the input is built by the
-//   constructor (18039be20: operation 0 = Join, both flags false) and filled
+//   constructor (operation 0 = Join, both flags false) and filled
 //   through its own setters (a setter failure inside `createInput` reports
 //   code 2 — unreachable on the raw path: the setters only fail on null, and
 //   the nulls are checked first). `add`: a null input fails with code 3
 //   (structural here: the typed reference); the request is built and executed
-//   by FUN_18039c340 (undo label for creating a combine); a direct design gets
+//   by the creation helper (undo label for creating a combine); a direct design gets
 //   a direct combine request and a parametric design a parametric one; the
 //   request copies target body, tool bodies, operation, keep-tools and
 //   new-component flags; any failure inside, including a failed execution, is
@@ -50,7 +50,7 @@
 //   gates the operation getter too. `isNewComponent` and the `isKeepToolBodies`
 //   getter carry no gate mark and read through.
 // - §24.6/§24.2: no Combine parameter roles exist (§24.6 lists no Combine
-//   roles; the §24.2 `DcCombineFeature` layout carries only `booleanOperation`
+//   roles; the §24.2 persisted combine layout carries only `booleanOperation`
 //   and `toolBodiesDateRefs`) — the feature allocates no ModelParameters.
 // - §10 records no targetBaseFeature check at `add` (the l.138 helper is not
 //   cited for Combine, unlike the pipe and split lanes): the flag is copied
@@ -94,7 +94,7 @@ use cw_topology::BodyId;
 /// The combine feature input (§10): the factory is
 /// [`CombineFeatures::create_input`]; [`add_combine`] commits it.
 ///
-/// Defaults (all settled, §10): operation Join (the constructor 18039be20
+/// Defaults (all settled, §10): operation Join (the constructor
 /// sets operation 0 and both flags false); targetBody/toolBodies from
 /// createInput (the typed default target is the zero-init `BodyId(0)` — the
 /// API's null target fails `createInput` with code 3, `create_input_raw`);
@@ -112,7 +112,7 @@ pub struct CombineFeatureInput {
 impl Default for CombineFeatureInput {
     fn default() -> Self {
         Self {
-            // The constructor zero-inits the fields (§10, 18039be20):
+            // The constructor zero-inits the fields (§10):
             // operation 0 = Join, both flags false. The target body comes from
             // createInput; BodyId(0) is the zero-init value (the pipe CF-62
             // precedent).
@@ -241,7 +241,7 @@ impl CombineFeatureInput {
 
 /// The committed state a parametric CombineFeature stores (§10): the target
 /// body, the tool bodies, the operation and the two flags. No ModelParameters
-/// (§24.6 lists no Combine roles; §24.2's `DcCombineFeature` layout carries
+/// (§24.6 lists no Combine roles; §24.2's persisted combine layout carries
 /// none).
 #[derive(Clone, Debug)]
 pub struct CombineState {
