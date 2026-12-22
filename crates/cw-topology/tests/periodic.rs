@@ -8,7 +8,9 @@
 mod common;
 
 use common::{line, p3, unit_cylinder, unit_sphere, unit_z_plane, v3};
-use cw_geom::{Circle3D, Cone, Curve3D, NurbsSurface, NurbsSurfaceProperties, Plane, Surface, Torus};
+use cw_geom::{
+    Circle3D, Cone, Curve3D, NurbsSurface, NurbsSurfaceProperties, Plane, Surface, Torus,
+};
 use cw_math::Point2;
 use cw_math::eval::SurfaceEvaluator;
 use cw_topology::{
@@ -535,7 +537,11 @@ fn full_sphere_and_torus_faces_need_no_loops() {
     // other surface without loops is outcome code 33
     let torus =
         Surface::Torus(Torus::create(p3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 2.0, 0.5).unwrap());
-    for (surface, valid) in [(unit_sphere(), true), (torus, true), (unit_z_plane(), false)] {
+    for (surface, valid) in [
+        (unit_sphere(), true),
+        (torus, true),
+        (unit_z_plane(), false),
+    ] {
         let mut topo = Topology::new();
         let body = topo.add_body();
         let lump = topo.add_lump(body).unwrap();

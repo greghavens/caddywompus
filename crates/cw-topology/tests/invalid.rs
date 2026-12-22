@@ -420,13 +420,13 @@ fn broken_loop_chaining_is_rejected() {
     let loop_id = topo.add_loop(face).unwrap();
     let v0 = topo.add_vertex(p3(0.0, 0.0, 0.0));
     let v1 = topo.add_vertex(p3(1.0, 0.0, 0.0));
-    let v2 = topo.add_vertex(p3(5.0, 5.0, 5.0));
-    let v3 = topo.add_vertex(p3(6.0, 5.0, 5.0));
+    let v2 = topo.add_vertex(p3(5.0, 5.0, 0.0));
+    let v3 = topo.add_vertex(p3(6.0, 5.0, 0.0));
     let e0 = topo
         .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v0, v1)
         .unwrap();
     let e1 = topo
-        .add_edge(line(p3(5.0, 5.0, 5.0), p3(6.0, 5.0, 5.0)), v2, v3)
+        .add_edge(line(p3(5.0, 5.0, 0.0), p3(6.0, 5.0, 0.0)), v2, v3)
         .unwrap();
     topo.add_coedge(e0, loop_id, true).unwrap();
     topo.add_coedge(e1, loop_id, true).unwrap();
@@ -548,12 +548,24 @@ fn repeated_edge_on_a_face_is_outcome_code_41() {
     topo.add_coedge(e, outer, true).unwrap();
     topo.add_coedge(e, inner, true).unwrap();
     let problems = validity::check(&topo);
+    // the two loops are the same anticlockwise circle: besides the repeat,
+    // both are outer loops and they share the circle's vertex
     assert_eq!(
         problems,
-        vec![TopologyError::RepeatedEdgeOnFace {
-            face: face.index(),
-            edge: e.index()
-        }]
+        vec![
+            TopologyError::RepeatedEdgeOnFace {
+                face: face.index(),
+                edge: e.index()
+            },
+            TopologyError::FaceLoopError {
+                face: face.index(),
+                problem: cw_topology::FaceLoopProblem::TooManyOuterLoops,
+            },
+            TopologyError::FaceLoopError {
+                face: face.index(),
+                problem: cw_topology::FaceLoopProblem::SharedVertex,
+            },
+        ]
     );
     assert!(
         problems[0]
@@ -801,10 +813,16 @@ fn overlapping_holes_are_reported() {
     let problems = validity::check(&topo);
     assert_eq!(
         problems,
-        vec![TopologyError::HolesIntersecting {
-            first: hole_a.index(),
-            second: hole_b.index(),
-        }]
+        vec![
+            TopologyError::FaceLoopError {
+                face: face.index(),
+                problem: cw_topology::FaceLoopProblem::HolesNotDisjoint,
+            },
+            TopologyError::HolesIntersecting {
+                first: hole_a.index(),
+                second: hole_b.index(),
+            }
+        ]
     );
 }
 
@@ -867,7 +885,7 @@ fn tessellation_refines_to_catch_a_near_tangent_hole() {
 #[test]
 fn inner_simplicity_is_checked_without_an_outer_area() {
     // A face whose outer loop projects to zero area (two co-edges on one
-    // collapsed stand-in edge: the loop is a single point) must not skip the
+    // degenerate edge: the loop is a single point) must not skip the
     // inner loops' simplicity check — a bowtie hole is still a bowtie.
     let mut topo = Topology::new();
     let body = topo.add_body();
@@ -877,9 +895,7 @@ fn inner_simplicity_is_checked_without_an_outer_area() {
     let outer = topo.add_loop(face).unwrap();
     let inner = topo.add_loop(face).unwrap();
     let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
-    let de = topo
-        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
-        .unwrap();
+    let de = topo.add_degenerate_edge(v).unwrap();
     topo.add_coedge(de, outer, true).unwrap();
     topo.add_coedge(de, outer, false).unwrap();
     // The inner loop: the bowtie from the self-intersection fixture.
@@ -926,9 +942,7 @@ fn hole_overlap_is_checked_without_an_outer_area() {
     let hole_a = topo.add_loop(face).unwrap();
     let hole_b = topo.add_loop(face).unwrap();
     let v = topo.add_vertex(p3(0.0, 0.0, 0.0));
-    let de = topo
-        .add_edge(line(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)), v, v)
-        .unwrap();
+    let de = topo.add_degenerate_edge(v).unwrap();
     topo.add_coedge(de, outer, true).unwrap();
     topo.add_coedge(de, outer, false).unwrap();
     // Two unit circles centred at (+-0.75, 0): their discs overlap.
@@ -1083,7 +1097,7 @@ fn closed_nurbs_curve_with_shared_vertex_is_accepted() {
     // The same closed NURBS curve with one shared vertex at both ends:
     // closure by id, the evaluated range ends agree with the vertex, and
     // the edge passes the agreement check — a closed spline edge, not a
-    // collapsed pole (outcome code 37 skips only degenerate stand-ins).
+    // degenerate edge (outcome code 37 skips only edges without a curve).
     let curve = periodic_nurbs_curve();
     assert!(curve.is_closed());
     let mut topo = Topology::new();
@@ -1199,8 +1213,10 @@ fn semicircle_and_diameter_loop_is_simple() {
         "semicircle closed by its diameter must be simple: {problems:?}"
     );
 
-    // The same loop reversed: diameter backward, then arc backward.
+    // The same loop reversed: diameter backward, then arc backward. The
+    // face is reversed with it, so the loop stays the face's outer loop.
     repair::reverse_loop(&mut topo, loop_id);
+    topo.set_face_reversed(face, true).unwrap();
     let problems = validity::check(&topo);
     assert!(
         problems.is_empty(),

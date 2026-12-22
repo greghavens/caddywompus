@@ -15,7 +15,8 @@ use cw_geom::Curve3D;
 use cw_math::{Interval, Point3};
 
 use crate::entities::{
-    Body, CoEdge, CoEdgeOwner, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex, Wire, WireOwner,
+    Body, CoEdge, CoEdgeOwner, Edge, Face, Loop, Lump, Shell, TopologyParts, Vertex, Wire,
+    WireOwner,
 };
 use crate::error::{EntityKind, TopologyError};
 use crate::ids::{BodyId, CoEdgeId, EdgeId, FaceId, LoopId, LumpId, ShellId, VertexId, WireId};

@@ -295,7 +295,9 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             wires: Vec::new(),
         }],
         edges: vec![Edge {
-            curve: Some(Curve3D::Line(Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap())),
+            curve: Some(Curve3D::Line(
+                Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap(),
+            )),
             start: VertexId::new(0),
             end: VertexId::new(0),
             reversed: false,

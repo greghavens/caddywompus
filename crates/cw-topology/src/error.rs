@@ -390,7 +390,10 @@ impl fmt::Display for TopologyError {
                 write!(f, "edge {edge} repeated on face {face}")
             }
             Self::EdgeWithoutGeometry { index } => {
-                write!(f, "edge {index} has no curve but two different end vertices")
+                write!(
+                    f,
+                    "edge {index} has no curve but two different end vertices"
+                )
             }
             Self::VertexNotOnFace { vertex, face } => {
                 write!(f, "vertex {vertex} is not on the surface of face {face}")

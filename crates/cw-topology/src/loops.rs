@@ -210,8 +210,12 @@ impl UvLoop {
         let last = points[points.len() - 1];
         let closing = nearest_copy(first, last, period);
         let wraps = (
-            period.0.map_or(0, |p| ((closing.x - first.x) / p).round() as i64),
-            period.1.map_or(0, |p| ((closing.y - first.y) / p).round() as i64),
+            period
+                .0
+                .map_or(0, |p| ((closing.x - first.x) / p).round() as i64),
+            period
+                .1
+                .map_or(0, |p| ((closing.y - first.y) / p).round() as i64),
         );
         let sign = orientation_sign(surface, &resolved) * if face.reversed { -1.0 } else { 1.0 };
         let mut uv = UvLoop {
@@ -343,7 +347,8 @@ impl UvLoop {
                 (q.x, a.x, b.x)
             };
             // Half-open so a line through a shared segment end counts once.
-            let crosses = (a_fixed <= fixed && fixed < b_fixed) || (b_fixed <= fixed && fixed < a_fixed);
+            let crosses =
+                (a_fixed <= fixed && fixed < b_fixed) || (b_fixed <= fixed && fixed < a_fixed);
             if !crosses {
                 continue;
             }
@@ -510,7 +515,10 @@ fn nearest_copy(p: Point2, target: Point2, period: (Option<f64>, Option<f64>)) -
         Some(pe) if pe > 0.0 => value + pe * ((toward - value) / pe).round(),
         _ => value,
     };
-    Point2::new(shift(p.x, target.x, period.0), shift(p.y, target.y, period.1))
+    Point2::new(
+        shift(p.x, target.x, period.0),
+        shift(p.y, target.y, period.1),
+    )
 }
 
 /// +1 when anticlockwise in (u, v) is anticlockwise about the surface

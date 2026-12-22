@@ -856,7 +856,13 @@ fn check_loops(topo: &Topology) -> Vec<TopologyError> {
             }
         }
         if let Some(face) = topo.face(loop_.face) {
-            check_loop_on_face(topo, loop_.face.index(), face, &loop_.coedges, &mut problems);
+            check_loop_on_face(
+                topo,
+                loop_.face.index(),
+                face,
+                &loop_.coedges,
+                &mut problems,
+            );
         }
     }
     problems
@@ -916,7 +922,11 @@ fn check_loop_on_face(
                 break;
             };
             let d = face.surface.distance_to(p);
-            worst = if d.is_nan() { f64::INFINITY } else { worst.max(d) };
+            worst = if d.is_nan() {
+                f64::INFINITY
+            } else {
+                worst.max(d)
+            };
         }
         if worst > RESOLUTION {
             problems.push(TopologyError::CoEdgeOffFace {
