@@ -77,12 +77,24 @@ pub struct DegenerateCircle {
     pub center: Point3,
     /// Radius (0 when all three points coincide).
     pub radius: f64,
-    /// Unit reference direction: from the first point along the diameter.
+    /// First axis `M`: the diameter direction, from the first point.
     pub reference: Vector3,
-    /// Unit normal.
+    /// Second axis `M × n`, not normalised.
+    pub second: Vector3,
+    /// Normal as the arc reports it: `M × (M × n)`, not normalised.
     pub normal: Vector3,
-    /// True when all three points coincide.
-    pub all_coincident: bool,
+}
+
+/// `v` scaled by the reciprocal of its length when that length (summed as `y² + x² + z²`)
+/// exceeds `limit`; NaN lengths leave `v` unchanged.
+fn scaled_above(v: Vector3, limit: f64) -> Vector3 {
+    let l = (v.y * v.y + v.x * v.x + v.z * v.z).sqrt();
+    if limit < l {
+        let k = 1.0 / l;
+        Vector3::new(k * v.x, k * v.y, k * v.z)
+    } else {
+        v
+    }
 }
 
 /// The rule for coincident or collinear points given to the four three-point factories
@@ -91,18 +103,18 @@ pub struct DegenerateCircle {
 ///
 /// With `a = p2 − p1`, `c = p3 − p1`, `n = a × c`:
 /// - `|n| > 1e-12`: regular.
-/// - else if `|a| ≤ 1e-10` or `|c| ≤ 1e-10`: degenerate with `n = +Z` and `d = c` as is;
-/// - else, when the cross product of the unit directions of `a` and `c` reaches `1e-12`, the
-///   triple is regular after all; below it the points are collinear, `d` is the unit
-///   direction of `c`, and `n = +Z` when the unit `a` has `|z| ≤ 1e-12`, otherwise the unit
-///   arbitrary perpendicular of the unit `a`.
+/// - else if `|a| ≤ 1e-10` or `|c| ≤ 1e-10`: degenerate with `n = +Z`, `a` and `c` as they are;
+/// - else `a` and `c` are scaled to unit length; when their cross product reaches `1e-12`
+///   the triple is regular after all; below it (or NaN) the points are collinear, and
+///   `n = +Z` when `|a_z| ≤ 1e-12`, otherwise the arbitrary perpendicular of `a`, scaled to
+///   unit length.
 ///
-/// The diameter then starts at `p1`: along `d` when `|d| > 1e-12` (radius `|d|/2`, so distinct
-/// collinear points always give radius 0.5), else from `p1` to `p2` when `|a| > 1e-12`, else
-/// all three coincide (centre `p1`, radius 0, reference `+X`, normal `+Z`). The reference `M` is
-/// the unit diameter direction and the normal is the unit `(M·n)M − n` (so `−Z` for planar
-/// input); in the corner where that vector vanishes (`d` along the Z axis with `n = +Z`) the
-/// unit arbitrary perpendicular of `M` stands in.
+/// The diameter then starts at `p1`: along `c` unless `|c| ≤ 1e-12` (radius `|c|/2`, so
+/// distinct collinear points always give radius 0.5; a NaN length takes this branch too),
+/// else along `a` when `|a| > 1e-12`, else all three coincide (centre `p1`, radius 0, axes
+/// `+X` and `+Y`). The first axis `M` is the diameter direction scaled to unit length, the
+/// centre is `M·r + p1`, the second axis `M × n` is kept as computed and the normal is
+/// `M × (M × n)` (so `−Z` for planar input); the angles run from 0 to π.
 #[must_use]
 pub fn degenerate_three_point_circle(
     p1: Point3,
@@ -110,51 +122,80 @@ pub fn degenerate_three_point_circle(
     p3: Point3,
 ) -> Option<DegenerateCircle> {
     let tol = THREE_POINT_VECTOR_TOLERANCE;
-    let a = p2 - p1;
-    let c = p3 - p1;
-    if a.cross(c).length() > tol {
+    let point_tol = THREE_POINT_POINT_TOLERANCE;
+    let mut a = p2 - p1;
+    let mut c = p3 - p1;
+    let cross = Vector3::new(
+        c.z * a.y - c.y * a.z,
+        c.x * a.z - c.z * a.x,
+        c.y * a.x - c.x * a.y,
+    );
+    if tol < (cross.x * cross.x + cross.y * cross.y + cross.z * cross.z).sqrt() {
         return None;
     }
-    let (n, d) =
-        if a.length() <= THREE_POINT_POINT_TOLERANCE || c.length() <= THREE_POINT_POINT_TOLERANCE {
-            (Vector3::Z, c)
-        } else {
-            let (ua, uc) = (unit_scaled3(a), unit_scaled3(c));
-            if ua.cross(uc).length() >= tol {
-                return None;
-            }
-            let n = if ua.z.abs() <= tol {
-                Vector3::Z
-            } else {
-                unit_scaled3(ua.arbitrary_perpendicular())
-            };
-            (n, uc)
-        };
-    let (center, radius, m) = if d.length() > tol {
-        (p1 + d * 0.5, 0.5 * d.length(), unit_scaled3(d))
-    } else if a.length() > tol {
-        (p1.midpoint(p2), 0.5 * a.length(), unit_scaled3(a))
+    let la = (a.y * a.y + a.x * a.x + a.z * a.z).sqrt();
+    let lc = (c.y * c.y + c.x * c.x + c.z * c.z).sqrt();
+    let mut n = Vector3::Z;
+    if point_tol < la && point_tol < lc {
+        if tol < la {
+            let k = 1.0 / la;
+            a = Vector3::new(k * a.x, k * a.y, k * a.z);
+        }
+        if tol < lc {
+            let k = 1.0 / lc;
+            c = Vector3::new(k * c.x, k * c.y, k * c.z);
+        }
+        let u = Vector3::new(
+            c.z * a.y - a.z * c.y,
+            a.z * c.x - c.z * a.x,
+            a.x * c.y - a.y * c.x,
+        );
+        if tol <= (u.x * u.x + u.y * u.y + u.z * u.z).sqrt() {
+            return None;
+        }
+        let dz = a.x * 0.0 + a.y * 0.0 + a.z;
+        if !(dz.abs() < tol || dz.abs() == tol) {
+            n = scaled_above(scaled_above(a.arbitrary_perpendicular(), 1e-12), tol);
+        }
+    }
+    let ld = (c.y * c.y + c.x * c.x + c.z * c.z).sqrt();
+    let (diameter, length) = if ld <= tol {
+        let l = (a.x * a.x + a.y * a.y + a.z * a.z).sqrt();
+        if l <= tol || l.is_nan() {
+            return Some(DegenerateCircle {
+                center: p1,
+                radius: 0.0,
+                reference: Vector3::X,
+                second: Vector3::Y,
+                normal: Vector3::Z,
+            });
+        }
+        (a, l)
     } else {
-        return Some(DegenerateCircle {
-            center: p1,
-            radius: 0.0,
-            reference: Vector3::X,
-            normal: Vector3::Z,
-            all_coincident: true,
-        });
+        (c, ld)
     };
-    let raw = m * m.dot(n) - n;
-    let normal = if raw.length() > tol {
-        unit_scaled3(raw)
-    } else {
-        unit_scaled3(m.arbitrary_perpendicular())
-    };
+    let radius = length * 0.5;
+    let m = scaled_above(diameter, tol);
+    let second = Vector3::new(
+        m.y * n.z - m.z * n.y,
+        m.z * n.x - m.x * n.z,
+        m.x * n.y - m.y * n.x,
+    );
+    let normal = Vector3::new(
+        m.y * second.z - m.z * second.y,
+        m.z * second.x - m.x * second.z,
+        m.x * second.y - m.y * second.x,
+    );
     Some(DegenerateCircle {
-        center,
+        center: Point3::new(
+            m.x * radius + p1.x,
+            m.y * radius + p1.y,
+            m.z * radius + p1.z,
+        ),
         radius,
         reference: m,
+        second,
         normal,
-        all_coincident: false,
     })
 }
 
@@ -459,8 +500,15 @@ mod tests {
         let d = degenerate_three_point_circle(x(0.0), x(3.0), x(0.0)).unwrap();
         assert_eq!((d.center, d.radius), (x(1.5), 1.5));
         let d = degenerate_three_point_circle(x(0.0), x(0.0), x(0.0)).unwrap();
-        assert!(d.all_coincident);
         assert_eq!((d.radius, d.normal), (0.0, Vector3::Z));
+        assert_eq!((d.reference, d.second), (Vector3::X, Vector3::Y));
+        // A diameter along the normal +Z leaves the second axis and the normal zero.
+        let d = degenerate_three_point_circle(x(0.0), x(0.0), Point3::new(0.0, 0.0, 1.0)).unwrap();
+        assert_eq!((d.center, d.radius), (Point3::new(0.0, 0.0, 0.5), 0.5));
+        assert_eq!(
+            (d.reference, d.second, d.normal),
+            (Vector3::Z, Vector3::ZERO, Vector3::ZERO)
+        );
         assert_eq!(normalize_angle(-0.5 * PI), 1.5 * PI);
         assert_eq!(normalize_angle(TAU), 0.0);
         assert_eq!(conic_nurbs_segments(2.0), 2);
