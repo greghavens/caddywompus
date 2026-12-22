@@ -281,13 +281,18 @@ item Fusion_Appearance_Library Fusion Appearance Library
 > text VisualMaterialIDID Prism-256 Material Name
 double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
 
-# Simulation. The study type lists hold the study types the Simulation workspace registers;
-# without it only Prompt is offered.
+# Simulation. The study types offered are those the product lists with its development
+# studies off and its retired studies left out; the Generative Design study type is hidden.
 page General/Simulation
 choice SimDefaultSimStudyType PromptSimStudyType Default Simulation Study Type
 item PromptSimStudyType Prompt
-choice SimDefaultGenStudyType PromptGenStudyType Default Generative Design Study Type
-item PromptGenStudyType Prompt
+item SimCaseLSS Static Stress
+item SimCaseModalFrequencies Modal Frequencies
+item SimCaseThermalSteady Thermal
+item SimCaseThermalStress Thermal Stress
+item SimCaseStructuralBuckling Structural Buckling
+item SimCaseFluidDynamics Electronics Cooling
+item InjectionMoldingCase Injection Molding Simulation
 choice SimDefaultLoadSymbolStyle SimLoadScreenSize Load Glyph Graphics
 item SimLoadScreenSize Screen Size
 item SimLoadModelSize Model Size
