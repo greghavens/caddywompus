@@ -140,3 +140,36 @@ pub mod face_id {
         Ok(FaceId::new(u32::deserialize(d)?))
     }
 }
+
+/// Shared bytes (`Arc<Vec<u8>>`) as a lower-case hexadecimal string.
+pub mod arc_bytes {
+    use super::*;
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+
+    /// Writes the bytes as hex.
+    pub fn serialize<S: Serializer>(b: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(b.len() * 2);
+        for x in b.iter() {
+            let _ = write!(out, "{x:02x}");
+        }
+        out.serialize(s)
+    }
+
+    /// Reads hex bytes.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.len() % 2 != 0 {
+            return Err(serde::de::Error::custom("odd hex length"));
+        }
+        (0..text.len())
+            .step_by(2)
+            .map(|i| {
+                text.get(i..i + 2)
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    .ok_or_else(|| serde::de::Error::custom("bad hex digit"))
+            })
+            .collect::<Result<Vec<u8>, _>>()
+            .map(Arc::new)
+    }
+}
