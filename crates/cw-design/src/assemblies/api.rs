@@ -1493,6 +1493,24 @@ impl Design {
         api(|| Ok(self.joint(k)?.light_bulb))
     }
 
+    /// `Joint.isVisible`: the owning component is visible in the joint's occurrence
+    /// context, its Joints folder light bulb is on and the joint's own light bulb is on.
+    /// The design-level object visibility settings play no part.
+    ///
+    /// # Errors
+    /// Code 4 for a deleted joint.
+    pub fn joint_is_visible(&self, k: &AssemblyKey) -> DesignResult<bool> {
+        api(|| {
+            let j = self.joint(k)?;
+            let folder = self
+                .state
+                .components
+                .get(&j.component)
+                .is_some_and(|c| c.folder_bulb(crate::types::ComponentFolder::Joints));
+            Ok(j.light_bulb && folder && self.state.path_visible(&k.context))
+        })
+    }
+
     /// `isLightBulbOn` setter of a joint.
     ///
     /// # Errors
