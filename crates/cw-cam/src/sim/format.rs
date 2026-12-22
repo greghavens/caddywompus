@@ -264,12 +264,12 @@ pub fn strtod_prefix(s: &str) -> (f64, usize) {
     if body.starts_with("inf") {
         return (signed(f64::INFINITY), lead + sign_len + 3);
     }
-    if body.starts_with("nan") {
+    if let Some(after) = body.strip_prefix("nan") {
         let mut n = 3;
         // An optional "(chars)" of letters, digits and underscores.
-        if body[3..].starts_with('(')
-            && let Some(close) = body[4..].find(')')
-            && body[4..4 + close]
+        if let Some(inner) = after.strip_prefix('(')
+            && let Some(close) = inner.find(')')
+            && inner[..close]
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_')
         {
