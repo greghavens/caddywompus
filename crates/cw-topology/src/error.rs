@@ -271,10 +271,10 @@ impl fmt::Display for TopologyError {
                 write!(f, "missing {kind} {index}")
             }
             Self::InconsistentCoedges { index } => {
-                write!(f, "inconsistent co-edges at entity {index}")
+                write!(f, "co-edge structure broken at entity {index}")
             }
             Self::InconsistentOrientation { index } => {
-                write!(f, "inconsistent orientation at entity {index}")
+                write!(f, "faces misoriented at entity {index}")
             }
             Self::NonManifoldEdge { index } => {
                 write!(f, "non-manifold edge {index}")
