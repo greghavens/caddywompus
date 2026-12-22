@@ -668,7 +668,7 @@ impl<H> Default for CommandManager<H> {
     }
 }
 
-impl<H> std::fmt::Debug for CommandManager<H> {
+impl<H: CommandHost> std::fmt::Debug for CommandManager<H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommandManager")
             .field("active", &self.active_command())
