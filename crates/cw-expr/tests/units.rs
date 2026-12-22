@@ -32,17 +32,26 @@ fn documented_examples() {
 }
 
 #[test]
-fn bare_sibling_takes_operand_unit() {
-    // `1 cm + 1` is 2 cm even when mm are expected.
-    assert_eq!(ev("1 cm + 1", "mm").unwrap(), 2.0);
-    assert_eq!(ev("1 + 1 in", "mm").unwrap(), 5.08);
-    close(ev("1 in - 1", "mm").unwrap(), 0.0);
-    // The remainder is taken in internal units.
-    close(ev("7 in % 2", "mm").unwrap(), 2.54);
+fn bare_sibling_keeps_its_own_default_unit() {
+    // A bare number next to a length keeps its own default unit (the expected mm) when that
+    // is a length: `1 cm + 1` is 1.1 cm when mm are expected, 2 cm when cm are.
+    close(ev("1 cm + 1", "mm").unwrap(), 1.1);
+    close(ev("1 cm + 1", "cm").unwrap(), 2.0);
+    close(ev("1 + 1 in", "mm").unwrap(), 2.64);
+    close(ev("1 in - 1", "mm").unwrap(), 2.44);
+    // An expected unit of another kind: the document's unit for the dimension.
+    close(ev("1 cm + 1", "internalUnits").unwrap(), 1.1);
+    // Modulo adopts nothing.
+    assert_eq!(kind("7 in % 2", "mm"), ErrorKind::UnitsDontEval);
+    // Comparisons read the bare side in its own default unit when that fits, else in the
+    // other side's exact unit.
     assert_eq!(ev("if(1 in > 0.5; 1; 2)", "mm").unwrap(), 0.1);
-    // The comparison reads 2 in inches: 1 in > 2 in is false.
-    assert_eq!(ev("if(1 in > 2; 1; 2)", "mm").unwrap(), 0.2);
-    close(ev("max(1; 2 mm; 0.1 in)", "mm").unwrap(), 0.254);
+    assert_eq!(ev("if(1 in > 30; 1; 2)", "mm").unwrap(), 0.2);
+    assert_eq!(
+        compile_any("1 s > 2").evaluate(&cw_expr::NoVariables).unwrap(),
+        0.0
+    );
+    close(ev("max(1; 0.1 in)", "mm").unwrap(), 0.254);
 }
 
 #[test]
@@ -68,7 +77,10 @@ fn unit_products_and_quotients() {
     close(ev("3 kg * 2 m / s^2", "N").unwrap(), 600.0);
     close(ev("1 N", "internalUnits").unwrap(), 100.0);
     close(ev("1 mm^3", "internalUnits").unwrap(), 0.001);
-    close(ev("1 mm^-1", "1/cm").unwrap(), 10.0);
+    close(ev("1 / 1 mm", "1/cm").unwrap(), 10.0);
+    // A unit power is a whole number from 1.
+    let e = ev("1 mm^-1", "1/cm").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 4));
 }
 
 #[test]
@@ -95,23 +107,26 @@ fn micro_has_no_short_prefix() {
 }
 
 #[test]
-fn side_by_side_quantities_add() {
-    close(ev("1 ft 2 in", "in").unwrap(), 35.56);
-    close(ev("1 ft 2\"", "in").unwrap(), 35.56);
-    close(ev("-1 ft 2 in", "in").unwrap(), -35.56);
-    close(ev("1 ft 2 in * 2", "in").unwrap(), 71.12);
-    close(ev("10 deg 30 deg", "deg").unwrap(), 40f64.to_radians());
+fn feet_and_inches() {
+    // Quantities side by side are not added; the feet-inch form is one number.
+    assert_eq!(kind("1 ft 2 in", "in"), ErrorKind::NoResult);
+    close(ev("1' 2\"", "in").unwrap(), 35.56);
+    close(ev("1'-2 1/2\"", "in").unwrap(), 36.83);
+    close(ev("-1' 2\"", "in").unwrap(), -35.56);
+    close(ev("1' 2\" * 2", "in").unwrap(), 71.12);
+    // Degrees, minutes and seconds.
+    close(ev("30° 15'", "deg").unwrap(), 30.25f64.to_radians());
+    close(ev("30deg 15' 36\"", "deg").unwrap(), 30.26f64.to_radians());
+    assert_eq!(kind("10 deg 30 deg", "deg"), ErrorKind::NoResult);
 }
 
 #[test]
-fn percent_and_modulo() {
+fn percent_sign_is_modulo() {
     assert_eq!(ev("7 % 3", "").unwrap(), 1.0);
     assert_eq!(ev("-7 % 3", "").unwrap(), -1.0);
     assert_eq!(ev("7.5 % 2", "").unwrap(), 1.5);
-    close(ev("50%", "%").unwrap(), 0.5);
-    close(ev("50% + 10", "%").unwrap(), 0.6);
-    // Percent is its own dimension.
-    assert_eq!(kind("50%", ""), ErrorKind::UnitMismatch);
+    let e = ev("50%", "").unwrap_err();
+    assert_eq!((e.kind, e.position), (ErrorKind::FailedToParse, 3));
 }
 
 #[test]
@@ -130,18 +145,23 @@ fn negative_literal_with_offset_unit() {
 #[test]
 fn units_dont_eval() {
     assert_eq!(kind("1 mm + 1 kg", "mm"), ErrorKind::UnitsDontEval);
-    assert_eq!(kind("1 mm > 1 s", ""), ErrorKind::UnitsDontEval);
+    // Comparisons do not check dimensions; the result's unit is the quotient of the sides.
+    assert_eq!(kind("1 mm > 1 s", ""), ErrorKind::UnitMismatch);
     assert_eq!(kind("max(1 mm; 1 s)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("if(1 > 0; 1 mm; 1 s)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("2 ^ (1 mm)", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("(1 mm) ^ 0.5", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("sqrt(1 mm)", "mm"), ErrorKind::UnitsDontEval);
     assert_eq!(kind("sin(1 mm)", ""), ErrorKind::UnitsDontEval);
-    assert_eq!(kind("asin(1 deg)", "deg"), ErrorKind::UnitsDontEval);
+    // Inverse functions take the raw internal value.
+    close(ev("asin(1 deg)", "deg").unwrap(), (1f64.to_radians()).asin());
     assert_eq!(kind("exp(1 mm)", ""), ErrorKind::UnitsDontEval);
     assert_eq!(kind("'a' * 2", ""), ErrorKind::UnitsDontEval);
-    assert_eq!(kind("1 mm and 1", ""), ErrorKind::UnitsDontEval);
-    assert_eq!(kind("if(1 mm; 1; 2)", ""), ErrorKind::UnitsDontEval);
+    // Logic does not check dimensions either: the bare 1 takes mm, and a length is a
+    // condition (non-zero is true).
+    assert_eq!(ev("1 mm and 1", "").unwrap(), 1.0);
+    assert_eq!(ev("if(1 mm; 1; 2)", "").unwrap(), 1.0);
+    assert_eq!(kind("'a' and true", ""), ErrorKind::UnitsDontEval);
     // More distinct factors than a unit can hold.
     let factors = [
         "m",
@@ -166,7 +186,11 @@ fn units_dont_eval() {
         "A",
     ];
     assert!(factors.len() > cw_units::MAX_FACTORS);
+    // A literal's unit with more factors than a unit holds fails where it overflows; so does
+    // a product of quantities.
     let product = format!("1 {}", factors.join("*"));
+    assert_eq!(kind(&product, ""), ErrorKind::FailedToParse);
+    let product = format!("1 {}", factors.join(" * 1 "));
     assert_eq!(kind(&product, ""), ErrorKind::UnitsDontEval);
 }
 
@@ -231,7 +255,8 @@ fn booleans() {
     assert_eq!(ev("true", "").unwrap(), 1.0);
     assert_eq!(ev("false", "").unwrap(), 0.0);
     assert_eq!(compile_any("1 > 0").result_type(), ResultType::Boolean);
-    assert_eq!(ev("true + 1", "").unwrap(), 2.0);
+    assert_eq!(kind("true + 1", ""), ErrorKind::UnitsDontEval);
+    assert_eq!(ev("true * 2", "").unwrap(), 2.0);
     assert_eq!(ev("not(1 > 2)", "").unwrap(), 1.0);
     assert_eq!(ev("true == false", "").unwrap(), 0.0);
 }
