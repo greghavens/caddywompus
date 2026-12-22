@@ -2094,6 +2094,9 @@ fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Feature
     // §3.5: a participant body an active Remove has removed is absent
     // (code 3).
     comp.check_body_inputs(&input.participant_bodies)?;
+    // §3.5: a creation occurrence an active Remove has removed is absent
+    // (code 3).
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
     // The request executes: the §24.6 role parameters are allocated with the
     // "0" placeholders; the loft settles no initial expressions for them at
     // this layer (the map settles the roles, not the values).
@@ -2764,6 +2767,27 @@ mod tests {
         let id = LoftFeatures::add(&mut comp, &two_profile_input()).unwrap();
         comp.roll_to(id).unwrap();
         let err = LoftFeature::set_participant_bodies(&mut comp, id, vec![gone]).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        assert!(LoftFeatures::add(&mut comp, &input).is_ok());
+    }
+
+    /// §3.5: a creation occurrence an active Remove has removed is absent
+    /// from the end of the Remove onward, so add refuses it (code 3); rolled
+    /// back before the Remove it is a context again.
+    #[test]
+    fn a_creation_occurrence_a_remove_has_removed_is_refused() {
+        let mut comp = Component::new();
+        let occurrence = comp.allocate_occurrence();
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let mut input = two_profile_input();
+        input.creation_occurrence = Some(occurrence);
+        let err = LoftFeatures::add(&mut comp, &input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
         comp.roll_to(remove).unwrap();
