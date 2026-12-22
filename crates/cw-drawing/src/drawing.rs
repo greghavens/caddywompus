@@ -278,6 +278,8 @@ pub struct Drawing {
     pub(crate) next_id: u64,
     /// Design name, configuration and revision recorded in an opened file.
     pub(crate) stored_model: Option<(String, Option<String>, u64)>,
+    /// Sketch symbol definitions.
+    pub(crate) sketch_symbols: Vec<crate::sketch::SketchSymbol>,
 }
 
 impl Drawing {
@@ -316,6 +318,7 @@ impl Drawing {
             export_restricted: false,
             next_id: 1,
             stored_model: None,
+            sketch_symbols: Vec::new(),
         };
         let (paper, zones, size, orientation) = match custom_mm {
             Some((w, h, zh, zv)) if size == SheetSizes::Custom => (
