@@ -50,8 +50,7 @@ pub struct SimulationOptions {
     max_memory_load: f32,
     /// Memory limit while loading stock (−1: none).
     pub max_memory_usage_during_stock_load: i64,
-    /// Thread limit (0: no limit).
-    pub thread_count_limit: i32,
+    thread_count_limit: i32,
     /// Reflection texture mode.
     pub reflection_texture_mode: i32,
     /// Incremental chunk detection mode.
@@ -110,9 +109,11 @@ impl SimulationOptions {
         self.max_move_angle
     }
 
-    /// Sets the largest rotation of one step; values at or below 1e-6 (and NaN) are refused.
+    /// Sets the largest rotation of one step. The value is compared in single precision:
+    /// at or below 1e-6, and NaN, are refused; infinity is accepted.
     pub fn set_max_move_angle(&mut self, value: f64) -> bool {
-        if value > 1e-6 {
+        #[allow(clippy::cast_possible_truncation)]
+        if value as f32 > 1e-6_f32 {
             self.max_move_angle = value;
             true
         } else {
@@ -126,11 +127,28 @@ impl SimulationOptions {
         self.max_move_length
     }
 
-    /// Sets the longest translation of one step; values at or below 1e-6 (and NaN) are
-    /// refused.
+    /// Sets the longest translation of one step. The value is compared in single precision:
+    /// at or below 1e-6, and NaN, are refused; infinity is accepted.
     pub fn set_max_move_length(&mut self, value: f64) -> bool {
-        if value > 1e-6 {
+        #[allow(clippy::cast_possible_truncation)]
+        if value as f32 > 1e-6_f32 {
             self.max_move_length = value;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Thread limit (0: no limit).
+    #[must_use]
+    pub fn thread_count_limit(&self) -> i32 {
+        self.thread_count_limit
+    }
+
+    /// Sets the thread limit; negative values are refused.
+    pub fn set_thread_count_limit(&mut self, value: i32) -> bool {
+        if value >= 0 {
+            self.thread_count_limit = value;
             true
         } else {
             false
@@ -610,6 +628,15 @@ mod tests {
         assert!(!o.set_max_move_angle(1e-6));
         assert!(!o.set_max_move_angle(f64::NAN));
         assert!(o.set_max_move_angle(1.0000001e-6));
+        // Compared in single precision: just above 1e-6 in double rounds to 1e-6.
+        assert!(!o.set_max_move_angle(1.000_000_000_01e-6));
+        assert!(!o.set_max_move_length(1.000_000_000_01e-6));
+        assert!(o.set_max_move_length(f64::INFINITY));
+        assert!(!o.set_max_move_length(f64::NAN));
+        assert_eq!(o.thread_count_limit(), 0);
+        assert!(!o.set_thread_count_limit(-1));
+        assert!(o.set_thread_count_limit(8));
+        assert_eq!(o.thread_count_limit(), 8);
         assert!(!o.set_max_move_length(0.0));
         assert!(o.set_max_move_length(2.5));
         assert_eq!(o.max_move_length(), 2.5);
