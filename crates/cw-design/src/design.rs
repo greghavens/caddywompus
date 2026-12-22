@@ -2122,13 +2122,14 @@ impl Design {
         })
     }
 
-    /// `Parameter.expression` setter: bare numbers take the design's default unit of the
-    /// parameter's unit type; dependents recompute.
+    /// `Parameter.expression` setter; dependents recompute. The text is only parsed here: text
+    /// that parses but does not evaluate (a division by zero, a value outside a function's
+    /// domain) is accepted, and the parameter keeps its last good value until it evaluates.
     ///
     /// # Errors
-    /// Code 3 for every failure: an expression that does not parse, has the wrong unit,
-    /// refers back to the parameter, or evaluates to a non-finite number, and a stale
-    /// parameter. Nothing changes on failure.
+    /// Code 3 for an expression that does not parse, has the wrong unit, names an unknown
+    /// parameter or refers back to the parameter, and for a stale parameter. Nothing changes
+    /// on failure.
     pub fn set_parameter_expression(
         &mut self,
         key: ParamKey,
