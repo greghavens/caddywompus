@@ -482,6 +482,7 @@ impl Drawing {
         self.render_sketches(sheet, &painter, &mut pic)?;
         self.render_texts(sheet, &painter, &mut pic)?;
         self.render_dimensions(sheet, &painter, &mut pic)?;
+        self.render_tables(sheet, &painter, &mut pic)?;
         Ok(pic)
     }
 
