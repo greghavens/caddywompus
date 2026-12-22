@@ -151,7 +151,8 @@ impl Port {
     /// buses, `A,B` and `D[0..1]` are).
     #[must_use]
     pub fn is_bus(&self) -> bool {
-        BusSpec::parse(&self.name).is_ok_and(|s| s.is_multi_net())
+        port_name_is_bus_spec(&self.name)
+            && BusSpec::parse(&self.name).is_ok_and(|s| s.is_multi_net())
     }
 }
 
