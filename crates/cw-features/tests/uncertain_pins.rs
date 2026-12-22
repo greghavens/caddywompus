@@ -880,25 +880,45 @@ fn hole_redefine_undo_label() {
     comp.add_feature(FeatureClass::Extrude);
     // Not rolled back: code 3, nothing logged.
     assert_eq!(
-        redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#4"))
-            .unwrap_err()
-            .code(),
+        redefine(
+            &mut comp,
+            hole,
+            Some("ANSI Unified Screw Threads"),
+            Some("#4")
+        )
+        .unwrap_err()
+        .code(),
         FeatureErrorCode::BadApiCallError
     );
     assert!(comp.undo_log().is_empty());
     comp.roll_to(hole).unwrap();
     assert_eq!(
-        redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#999"))
+        redefine(
+            &mut comp,
+            hole,
+            Some("ANSI Unified Screw Threads"),
+            Some("#999")
+        )
+        .unwrap_err()
+        .code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    assert_eq!(
+        redefine(&mut comp, hole, None, Some("#4"))
             .unwrap_err()
             .code(),
         FeatureErrorCode::BadApiCallError
     );
-    assert_eq!(
-        redefine(&mut comp, hole, None, Some("#4")).unwrap_err().code(),
-        FeatureErrorCode::BadApiCallError
-    );
     assert!(comp.undo_log().is_empty());
-    assert!(redefine(&mut comp, hole, Some("ANSI Unified Screw Threads"), Some("#4")).unwrap());
+    assert!(
+        redefine(
+            &mut comp,
+            hole,
+            Some("ANSI Unified Screw Threads"),
+            Some("#4")
+        )
+        .unwrap()
+    );
     assert_eq!(comp.undo_log(), ["Make clearance hole"]);
 }
 

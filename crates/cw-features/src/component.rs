@@ -190,6 +190,9 @@ pub struct Component {
     /// registered without geometry keeps the handle-only model of the other
     /// families.
     body_geometries: HashMap<BodyId, cw_brep::BRepBody>,
+    /// The geometry of construction planes the geometry layer registered: the
+    /// to-entity extents terminate on them.
+    plane_geometries: HashMap<crate::extent::PlaneId, cw_geom::Plane>,
     /// The stored states of the sketch-driven families (M-Z §9.1-§9.5),
     /// indexed by [`FeatureId`]; `None` for other features, deleted ones and
     /// direct features (§6.3 state pattern).
@@ -433,6 +436,7 @@ impl Component {
             design_id: DesignId(NEXT_DESIGN_ID.fetch_add(1, Ordering::Relaxed)),
             bodies: HashSet::new(),
             body_geometries: HashMap::new(),
+            plane_geometries: HashMap::new(),
             sketch_driven_states: Vec::new(),
             mesh_bodies: HashSet::new(),
             volumetric_models: HashSet::new(),
@@ -2667,6 +2671,37 @@ impl Component {
     pub fn register_body_geometry(&mut self, body: BodyId, geometry: cw_brep::BRepBody) {
         self.bodies.insert(body);
         self.body_geometries.insert(body, geometry);
+    }
+
+    /// Registers the geometry of a construction plane (the geometry layer's
+    /// plane-creation event): to-entity extents that name the plane terminate
+    /// on it.
+    pub fn register_plane_geometry(
+        &mut self,
+        plane: crate::extent::PlaneId,
+        geometry: cw_geom::Plane,
+    ) {
+        self.plane_geometries.insert(plane, geometry);
+    }
+
+    /// The geometry of a registered construction plane.
+    #[must_use]
+    pub fn plane_geometry(&self, plane: crate::extent::PlaneId) -> Option<&cw_geom::Plane> {
+        self.plane_geometries.get(&plane)
+    }
+
+    /// The bodies with geometry that resolve in the current timeline state, in
+    /// handle order (the candidates of a body search).
+    #[must_use]
+    pub fn resolved_body_geometries(&self) -> Vec<(BodyId, &cw_brep::BRepBody)> {
+        let mut out: Vec<(BodyId, &cw_brep::BRepBody)> = self
+            .body_geometries
+            .iter()
+            .filter(|(id, _)| self.resolve_body(**id).is_some())
+            .map(|(id, g)| (*id, g))
+            .collect();
+        out.sort_by_key(|(id, _)| id.index());
+        out
     }
 
     /// The geometry of a registered body that resolves in the current
