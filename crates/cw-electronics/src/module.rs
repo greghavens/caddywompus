@@ -19,8 +19,9 @@
 use crate::bus::{BusMember, BusSpec};
 use crate::enums::{PortBorderSides, PortDirections};
 use crate::error::EcadError;
-use crate::ids::{PinId, 
-    BusId, ModuleId, ModuleInstanceId, NetId, PartId, PortId, PortInstanceId, SheetId, VariantDefId,
+use crate::ids::{
+    BusId, ModuleId, ModuleInstanceId, NetId, PartId, PinId, PortId, PortInstanceId, SheetId,
+    VariantDefId,
 };
 use crate::names::{module_name_ok, store_upper, strip_module_suffix};
 use crate::net::SegmentOwner;
@@ -1500,7 +1501,9 @@ impl Schematic {
             let (path, net) = nodes[i].clone();
             for seg in self.net_segments(net) {
                 for pi in &seg.ports {
-                    let Some(pi) = self.port_instance(*pi) else { continue };
+                    let Some(pi) = self.port_instance(*pi) else {
+                        continue;
+                    };
                     let (Some(port), Some(mi)) =
                         (self.port(pi.port), self.module_instance(pi.module_instance))
                     else {
@@ -1524,11 +1527,13 @@ impl Schematic {
         }
         let mut out: Vec<BoardSignal> = Vec::new();
         let mut slot: Vec<Option<usize>> = vec![None; nodes.len()];
-        for i in 0..nodes.len() {
+        for (i, (path, net)) in nodes.iter().enumerate() {
             let r = root(&mut parent, i);
-            let (path, net) = &nodes[i];
-            let pins: Vec<(PinId, Vec<ModuleInstanceId>)> =
-                self.net_pins(*net).into_iter().map(|p| (p, path.clone())).collect();
+            let pins: Vec<(PinId, Vec<ModuleInstanceId>)> = self
+                .net_pins(*net)
+                .into_iter()
+                .map(|p| (p, path.clone()))
+                .collect();
             if let Some(k) = slot[r] {
                 out[k].pins.extend(pins);
                 continue;
@@ -1539,7 +1544,11 @@ impl Schematic {
                 name = hierarchical_part_name(mi, &name);
             }
             slot[r] = Some(out.len());
-            out.push(BoardSignal { name, class: n.net_class(), pins });
+            out.push(BoardSignal {
+                name,
+                class: n.net_class(),
+                pins,
+            });
         }
         out
     }
@@ -2031,7 +2040,11 @@ mod tests {
         .unwrap();
         let sigs = sch.board_signals();
         let names: Vec<&str> = sigs.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["SIG", "AMP1:LOCAL"], "IN joins SIG through the port");
+        assert_eq!(
+            names,
+            ["SIG", "AMP1:LOCAL"],
+            "IN joins SIG through the port"
+        );
         assert_eq!(sigs[0].pins.len(), 1);
         assert_eq!(sigs[0].pins[0].1, [a]);
         assert_eq!(sigs[1].pins.len(), 1);
