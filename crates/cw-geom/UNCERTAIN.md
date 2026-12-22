@@ -39,9 +39,10 @@ needed and remove the `#[ignore]`.
 7. **A torus with a minor radius above its major radius (spindle torus) is accepted.** Where:
    `TORUS_ALLOWS_SPINDLE`. Test: `spindle_torus_is_accepted`.
 8. **Non-finite inputs (NaN, infinity) are rejected** with the message of the offending
-   argument: the pin covers centres, origins, plane normals, line directions, radii, minor
-   radii and arc sweeps of the factories it calls. The cone half-angle is the exception:
-   the cone constructor and `set_half_angle` accept any half-angle including NaN (item 6),
+   argument: the pin covers circle centres and radii, the sphere origin, plane origins and
+   normals, a segment's end point, an infinite line's direction, an arc's start angle, a
+   cylinder's radius and a torus's minor radius. The cone half-angle is the exception: the
+   cone constructor and `set_half_angle` accept any half-angle including NaN (item 6),
    leaving the cone unevaluable. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
