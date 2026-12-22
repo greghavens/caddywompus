@@ -361,7 +361,7 @@ pub struct ApiPreferences {
     default_script_language: i32,
     default_add_in_language: i32,
     default_path: String,
-    debugging_port: i64,
+    debugging_port: i32,
     developer_tools_enabled: bool,
 }
 
@@ -374,7 +374,7 @@ impl ApiPreferences {
             default_script_language: ProgrammingLanguage::PromptForLanguage.value(),
             default_add_in_language: ProgrammingLanguage::PromptForLanguage.value(),
             default_path: default_path.into(),
-            debugging_port: i64::from(crate::manager::DEFAULT_DEBUG_PORT),
+            debugging_port: crate::manager::DEFAULT_DEBUG_PORT,
             developer_tools_enabled: false,
         }
     }
@@ -385,7 +385,7 @@ impl ApiPreferences {
         default_script_language: i32,
         default_add_in_language: i32,
         default_path: impl Into<String>,
-        debugging_port: i64,
+        debugging_port: i32,
         developer_tools_enabled: bool,
     ) -> Self {
         Self {
@@ -466,7 +466,7 @@ impl ApiPreferences {
 
     /// `debuggingPort`.
     #[must_use]
-    pub const fn debugging_port(&self) -> i64 {
+    pub const fn debugging_port(&self) -> i32 {
         self.debugging_port
     }
 
@@ -474,7 +474,7 @@ impl ApiPreferences {
     /// manager's launch configurations follow the new value.
     pub fn set_debugging_port(
         &mut self,
-        value: i64,
+        value: i32,
         manager: &mut ScriptManager,
     ) -> AddinResult<()> {
         api(|| {
@@ -484,7 +484,7 @@ impl ApiPreferences {
                 ));
             }
             self.debugging_port = value;
-            manager.set_debug_port(i32::try_from(value).unwrap_or(i32::MAX));
+            manager.set_debug_port(value);
             Ok(())
         })
     }
