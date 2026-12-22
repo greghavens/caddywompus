@@ -1548,6 +1548,45 @@ impl Document {
         }
         Ok(db)
     }
+
+    /// Writes the document to `path`, DXF when the name ends in `.dxf` (any case),
+    /// otherwise DWG, both as the 2018 release: the target checks of [`prepare_target`],
+    /// then the database, then the file, which must exist and not be empty. A failed
+    /// write removes what it left behind.
+    ///
+    /// # Errors
+    /// The [`WriteError`] of the step that failed.
+    pub fn write(&self, path: &str) -> std::result::Result<(), WriteError> {
+        use super::cad::CadVersion;
+        prepare_target(path)?;
+        let target = std::path::Path::new(path);
+        let fail = |e: WriteError| {
+            let _ = std::fs::remove_file(target);
+            Err(e)
+        };
+        let db = match self.to_database() {
+            Ok(db) => db,
+            Err(e) => return fail(e),
+        };
+        let dxf = target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+        let bytes = if dxf {
+            super::dxf::write_dxf(&db, CadVersion::R2018).into_bytes()
+        } else {
+            match super::dwg::write_dwg(&db, CadVersion::R2018) {
+                Ok(b) => b,
+                Err(_) => return fail(WriteError::TranslationFailed),
+            }
+        };
+        if std::fs::write(target, &bytes).is_err() {
+            return fail(WriteError::TranslationFailed);
+        }
+        match std::fs::metadata(target) {
+            Ok(m) if m.is_file() && m.len() > 0 => Ok(()),
+            _ => fail(WriteError::OutputMissing),
+        }
+    }
 }
 
 /// The database form of a single curve (see [`Document::to_database`]).
@@ -2269,5 +2308,34 @@ mod tests {
             Some("Export2D.DestinationFolderMissing")
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn documents_are_written_as_dxf_or_dwg() {
+        let root = std::env::temp_dir().join(format!("cw_export2d_write_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = |a: Point3, b: Point3| Curve3D::Line(cw_geom::Line3D::create(a, b).unwrap());
+        let mut d = Document::default();
+        d.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap());
+        d.add_curves(&[line(p(0.0, 0.0), p(1.0, 0.0))], 0).unwrap();
+        let dxf = root.join("a.DXF").to_string_lossy().into_owned();
+        d.write(&dxf).unwrap();
+        let text = std::fs::read_to_string(&dxf).unwrap();
+        assert!(text.contains("AC1032"));
+        let dwg = root.join("a.dwg").to_string_lossy().into_owned();
+        d.write(&dwg).unwrap();
+        assert_eq!(&std::fs::read(&dwg).unwrap()[..6], b"AC1032");
+        // A missing folder, and a document that cannot be written leaves no file.
+        let missing = root.join("no/a.dxf").to_string_lossy().into_owned();
+        assert_eq!(d.write(&missing), Err(WriteError::FolderNotFound));
+        d.entities[0].entity = Entity::Chain {
+            vertices: Vec::new(),
+            closed: false,
+        };
+        assert_eq!(d.write(&dxf), Err(WriteError::GeometryDropped));
+        assert!(!std::path::Path::new(&dxf).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
