@@ -458,6 +458,13 @@ pub struct HoleFeatureInput {
     extent: Option<ExtentDefinition>,
     /// The tip angle (radians), real by default (§6.2: 118°).
     tip_angle: ValueInput,
+    /// The stored depth: the distance extent's value, or the 1.0 cm seed a
+    /// through-all or face-target extent leaves when none is stored.
+    depth: Option<ValueInput>,
+    /// The counterbore diameter and depth `createCounterboreInput` stores.
+    counterbore: Option<(ValueInput, ValueInput)>,
+    /// The countersink diameter and angle `createCountersinkInput` stores.
+    countersink: Option<(ValueInput, ValueInput)>,
     /// `isDefaultDirection`: true from the constructor (U-HO6).
     is_default_direction: bool,
     /// `isModeled`: false from the constructor (§6.2).
@@ -500,6 +507,9 @@ impl HoleFeatureInput {
             diameter: None,
             extent: None,
             tip_angle: ValueInput::Real(HOLE_DEFAULT_TIP_ANGLE),
+            depth: None,
+            counterbore: None,
+            countersink: None,
             is_default_direction: true,
             is_modeled: false,
             is_full_length: false,
@@ -524,30 +534,43 @@ impl HoleFeatureInput {
         Ok(input)
     }
 
-    /// `createCounterboreInput(holeDiameter, ...)`: a counterbored-hole input
-    /// (§6.1). The counterbore parameters (`CBDepth`/`CBDiameter`) are on-demand
-    /// roles allocated when the type converts (§6.3, U-GEN4/B); the input only
-    /// carries the hole diameter here.
+    /// `createCounterboreInput(holeDiameter, counterboreDiameter, counterboreDepth)`
+    /// (§6.1): the arguments are checked for null in that order (code 3) and all three
+    /// are stored; `add` creates the counterbore parameters from them.
     pub fn create_counterbore_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        counterbore_diameter: Option<ValueInput>,
+        counterbore_depth: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<Self, FeatureError> {
+        let diameter = diameter.ok_or(FeatureError::NullArgument("holeDiameter"))?;
+        let cb_diameter =
+            counterbore_diameter.ok_or(FeatureError::NullArgument("counterboreDiameter"))?;
+        let cb_depth = counterbore_depth.ok_or(FeatureError::NullArgument("counterboreDepth"))?;
         let mut input = Self::new(design_parametric);
         input.hole_type = HoleTypes::CounterboreHoleType;
         input.set_diameter(diameter)?;
+        input.counterbore = Some((cb_diameter, cb_depth));
         Ok(input)
     }
 
-    /// `createCountersinkInput(holeDiameter, ...)`: a countersunk-hole input
-    /// (§6.1). The countersink parameters (`CSDiameter`/`CSAngle`) are on-demand
-    /// roles; the angle real is in **radians** (§6.1, U-HO7).
+    /// `createCountersinkInput(holeDiameter, countersinkDiameter, countersinkAngle)`
+    /// (§6.1): the arguments are checked for null in that order (code 3) and all three
+    /// are stored; `add` creates the countersink parameters from them.
     pub fn create_countersink_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        countersink_diameter: Option<ValueInput>,
+        countersink_angle: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<Self, FeatureError> {
+        let diameter = diameter.ok_or(FeatureError::NullArgument("holeDiameter"))?;
+        let cs_diameter =
+            countersink_diameter.ok_or(FeatureError::NullArgument("countersinkDiameter"))?;
+        let cs_angle = countersink_angle.ok_or(FeatureError::NullArgument("countersinkAngle"))?;
         let mut input = Self::new(design_parametric);
         input.hole_type = HoleTypes::CountersinkHoleType;
         input.set_diameter(diameter)?;
+        input.countersink = Some((cs_diameter, cs_angle));
         Ok(input)
     }
 
@@ -714,43 +737,70 @@ impl HoleFeatureInput {
     }
 
     /// `setDistanceExtent(distance)` (§6.2): the depth. A real is in cm. Builds
-    /// a `DistanceExtentDefinition` (§6.3).
+    /// a `DistanceExtentDefinition` (§6.3) and stores the depth.
     pub fn set_distance_extent(&mut self, distance: ValueInput) -> Result<(), FeatureError> {
         self.extent = Some(
-            ExtentDefinition::create_distance(Some(distance))
+            ExtentDefinition::create_distance(Some(distance.clone()))
                 .map_err(|_| FeatureError::InvalidArgument("distance extent"))?,
         );
+        self.depth = Some(distance);
         Ok(())
     }
 
     /// `setAllExtent(direction)` (§6.2): only Positive (0) and Negative (1) are
-    /// accepted; Symmetric (2) and every other value fail with code 3. Builds the
-    /// hole through-all `AllExtentDefinition` (§4.2). The `HoleDepth` parameter
-    /// carries a 1.0 cm placeholder for a through hole (§6.2), written at creation.
+    /// accepted; Symmetric (2) and every other value fail with code 3. The
+    /// direction is kept as `isDefaultDirection` (Positive true, Negative false);
+    /// the through-all extent clears any face target and seeds a 1.0 cm depth when
+    /// none is stored.
     pub fn set_all_extent(&mut self, direction: ExtentDirection) -> Result<(), FeatureError> {
         match direction {
             ExtentDirection::Positive | ExtentDirection::Negative => {}
-            _ => return Err(FeatureError::NullArgument("setAllExtent")),
+            _ => return Err(FeatureError::InvalidArgument("direction")),
         }
         self.extent = Some(ExtentDefinition::create_all(direction));
+        self.is_default_direction = direction == ExtentDirection::Positive;
+        self.depth.get_or_insert(ValueInput::Real(1.0));
         Ok(())
     }
 
-    /// `setOneSideToExtent(toEntity, matchShape)` (§6.2): the face-target path.
-    /// Builds an `OneSideToExtentDefinition` (§6.3: the kind a successful
-    /// face-target edit reads back). The typed entity identity and the optional
-    /// `directionHint` are the compute seam of the hole cut (UNCERTAIN.md,
-    /// CF-25); the definition carries the entity class and the match-shape flag.
+    /// `setOneSideToExtent(toEntity, matchShape, directionHint)` (§6.2): the
+    /// face-target path. A null entity is code 3. The definition keeps the entity
+    /// itself, the optional direction hint and `matchShape`; the call clears the
+    /// through-all extent, resets `isDefaultDirection` to true and seeds a 1.0 cm
+    /// depth when none is stored.
     pub fn set_one_side_to_extent(
         &mut self,
-        entity: GeometryIdentity,
+        entity: Option<GeometryIdentity>,
         match_shape: bool,
+        direction_hint: Option<crate::extent::Vector3D>,
     ) -> Result<(), FeatureError> {
-        self.extent = Some(ExtentDefinition::create_one_side_to(
-            Some(entity.class()),
+        let entity = entity.ok_or(FeatureError::NullArgument("toEntity"))?;
+        self.extent = Some(ExtentDefinition::create_one_side_to_identity(
+            entity,
             match_shape,
+            direction_hint,
         ));
+        self.is_default_direction = true;
+        self.depth.get_or_insert(ValueInput::Real(1.0));
         Ok(())
+    }
+
+    /// The stored depth (the distance, or the 1.0 cm seed).
+    #[must_use]
+    pub const fn depth(&self) -> Option<&ValueInput> {
+        self.depth.as_ref()
+    }
+
+    /// The counterbore diameter and depth the factory stored.
+    #[must_use]
+    pub const fn counterbore(&self) -> Option<&(ValueInput, ValueInput)> {
+        self.counterbore.as_ref()
+    }
+
+    /// The countersink diameter and angle the factory stored.
+    #[must_use]
+    pub const fn countersink(&self) -> Option<&(ValueInput, ValueInput)> {
+        self.countersink.as_ref()
     }
 
     /// The stored extent definition.
@@ -1096,22 +1146,37 @@ impl<'a> HoleFeatures<'a> {
         HoleFeatureInput::create_simple_input(diameter, design_parametric)
     }
 
-    /// Creates a counterbore-hole input (§6.1 `createCounterboreInput`). The
-    /// counterbore parameters are on-demand roles (§6.3, U-GEN4/B).
+    /// Creates a counterbore-hole input (§6.1 `createCounterboreInput`): the hole
+    /// diameter, the counterbore diameter and the counterbore depth.
     pub fn create_counterbore_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        counterbore_diameter: Option<ValueInput>,
+        counterbore_depth: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<HoleFeatureInput, FeatureError> {
-        HoleFeatureInput::create_counterbore_input(diameter, design_parametric)
+        HoleFeatureInput::create_counterbore_input(
+            diameter,
+            counterbore_diameter,
+            counterbore_depth,
+            design_parametric,
+        )
     }
 
-    /// Creates a countersink-hole input (§6.1 `createCountersinkInput`). The
-    /// countersink angle real is in radians (§6.1, U-HO7).
+    /// Creates a countersink-hole input (§6.1 `createCountersinkInput`): the hole
+    /// diameter, the countersink diameter and the countersink angle (a real angle is
+    /// in radians, U-HO7).
     pub fn create_countersink_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        countersink_diameter: Option<ValueInput>,
+        countersink_angle: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<HoleFeatureInput, FeatureError> {
-        HoleFeatureInput::create_countersink_input(diameter, design_parametric)
+        HoleFeatureInput::create_countersink_input(
+            diameter,
+            countersink_diameter,
+            countersink_angle,
+            design_parametric,
+        )
     }
 
     /// `add(input)`: creates the hole (§6.1). The creation routine lives in
