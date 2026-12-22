@@ -112,7 +112,7 @@ pub enum GraphTypes {
 /// The type of a volumetric model (`NaVF::VolFieldModel::getModelType`).
 ///
 /// The feature map settles the lattice (type 1) and textured (type 2) models, and the
-/// decompiled `canEvaluateGraph` branch checks `TexturedLattice` (type 3, whose
+/// reference `canEvaluateGraph` branch checks `TexturedLattice` (type 3, whose
 /// required-channel presence test is UNCERTAIN-14). Other stored values are not described
 /// by the feature map; [`VolFieldModelType::from_u8`] refuses them. The lattice model is
 /// the crate's Rust-level default; the original's default is not settled.
