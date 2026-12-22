@@ -92,28 +92,17 @@ macro_rules! polyline_common {
             }
 
             /// The polyline as a degree-1 non-rational NURBS curve (Fusion's
-            /// `asNurbsCurve`): the control points are the vertices, a vertex repeating the
-            /// one before it left out (it adds no length), and the knots are the polyline's
-            /// own chord-length knots with the first and last doubled, so the NURBS curve has
-            /// the polyline's shape and parameterisation.
+            /// `asNurbsCurve`), built as the curve interpolating every vertex at its
+            /// chord-length parameter: see [`polyline_nurbs`](crate::polyline_common::polyline_nurbs).
+            /// Without repeated vertices the control points are the vertices; with them the
+            /// interpolation system is singular and the control points carry what its
+            /// solution gives (NaN or infinite coordinates).
             ///
             /// # Errors
-            /// As [`NurbsCurve::create_non_rational`](cw_nurbs::NurbsCurve::create_non_rational)
-            /// when fewer than two distinct vertices remain.
+            /// None in practice: the control point and knot counts always agree.
             pub fn as_nurbs_curve(&self) -> Result<$NURBS, GeomError> {
-                let mut points = Vec::with_capacity(self.points.len());
-                let mut knots = Vec::with_capacity(self.knots.len() + 2);
-                for (i, (&p, &k)) in self.points.iter().zip(&self.knots).enumerate() {
-                    if i > 0 && k == self.knots[i - 1] {
-                        continue;
-                    }
-                    points.push(p);
-                    knots.push(k);
-                }
-                let first = knots.first().copied().unwrap_or(0.0);
-                let last = knots.last().copied().unwrap_or(0.0);
-                knots.insert(0, first);
-                knots.push(last);
+                let (points, knots) =
+                    crate::polyline_common::polyline_nurbs(&self.points, &self.knots);
                 Ok(cw_nurbs::NurbsCurve::create_non_rational(
                     &points, 1, &knots, false,
                 )?)
@@ -263,6 +252,165 @@ pub(crate) fn polyline_knots<P: cw_nurbs::ControlPoint>(points: &[P]) -> Vec<f64
         knots.push(knots[knots.len() - 1] + delta.iter().map(|c| c * c).sum::<f64>().sqrt());
     }
     knots
+}
+
+/// The degree-1 interpolating NURBS form of a polyline: control points and knots.
+///
+/// The knots are the clamped averages of the vertex parameters, which for degree 1 are
+/// `[t_0, t_0, t_1, …, t_{n−2}, t_{n−1}, t_{n−1}]`. The control points solve the `n × n`
+/// interpolation system whose first and last rows are unit rows and whose row `i` holds
+/// the two basis values at `t_i` in the columns of the knot span found for `t_i`; a span
+/// column past the last one runs into the start of the next row (the last row's unit
+/// entry is written afterwards). The system is factored
+/// once and solved per coordinate (see [`Lu`]).
+pub(crate) fn polyline_nurbs<P: cw_nurbs::ControlPoint>(
+    points: &[P],
+    params: &[f64],
+) -> (Vec<P>, Vec<f64>) {
+    // A polyline has at least two vertices.
+    let n = points.len();
+    let mut knots = Vec::with_capacity(n + 2);
+    knots.push(params[0]);
+    knots.push(params[0]);
+    for &t in &params[1..n.saturating_sub(1)] {
+        knots.push(t);
+    }
+    knots.push(params[n - 1]);
+    knots.push(params[n - 1]);
+    let mut a = vec![0.0; n * n];
+    a[0] = 1.0;
+    for (i, &t) in params.iter().enumerate().take(n.saturating_sub(1)).skip(1) {
+        let s = knot_span(&knots, 2, t);
+        let (k0, k1) = (knots[s], knots[s + 1]);
+        let u = (t - k0) / (k1 - k0);
+        let basis = [1.0 - u, u];
+        for (j, b) in basis.into_iter().enumerate() {
+            // The span column, possibly one before the row (span 0, reached for a NaN
+            // parameter) or one past it (the last span).
+            let at = (n * i + s + j) as i64 - 1;
+            a[at as usize] = b;
+        }
+    }
+    a[n * n - 1] = 1.0;
+    let lu = Lu::decompose(a, n);
+    let mut columns = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+    for (c, column) in columns.iter_mut().enumerate() {
+        for (value, p) in column.iter_mut().zip(points) {
+            *value = p.xyz()[c];
+        }
+        lu.solve(column);
+    }
+    let control = (0..n)
+        .map(|i| P::from_xyz([columns[0][i], columns[1][i], columns[2][i]]))
+        .collect();
+    (control, knots)
+}
+
+/// The knot span of `t` for a curve of the given order: a binary search over spans
+/// `order − 1 ..= m − order` for `knots[s] <= t < knots[s + 1]` that stops where its bounds
+/// meet when no span holds `t`, clamped to `0 ..= m − 2`.
+fn knot_span(knots: &[f64], order: usize, t: f64) -> usize {
+    let m = knots.len() as i64;
+    let mut lo = order as i64 - 1;
+    let mut hi = m - order as i64;
+    let mut mid = (lo + hi) / 2;
+    while lo < hi {
+        let k = knots[mid as usize];
+        if k <= t {
+            if t < knots[mid as usize + 1] {
+                break;
+            }
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+        mid = (lo + hi) / 2;
+    }
+    mid.max(0).min(m - 2) as usize
+}
+
+/// A square system factored by Crout's method with partial pivoting: the lower factor
+/// keeps the diagonal, the upper factor has a unit diagonal. There is no guard against a
+/// zero pivot. A row whose largest magnitude (scanned from 1e-12) is at most 1e-12 stops
+/// the factoring before it starts, leaving the matrix as given and every pivot at row 0.
+pub(crate) struct Lu {
+    a: Vec<f64>,
+    n: usize,
+    perm: Vec<usize>,
+}
+
+impl Lu {
+    pub(crate) fn decompose(mut a: Vec<f64>, n: usize) -> Self {
+        let mut perm = vec![0; n];
+        for r in 0..n {
+            let mut big = 1e-12_f64;
+            for c in 0..n {
+                let v = a[r * n + c].abs();
+                big = if v <= big { big } else { v };
+            }
+            if big <= 1e-12 {
+                return Self { a, n, perm };
+            }
+        }
+        for j in 0..n {
+            let mut big = 0.0_f64;
+            let mut p = j;
+            for i in 0..n {
+                let mut sum = a[i * n + j];
+                for k in 0..i.min(j) {
+                    sum -= a[k * n + j] * a[i * n + k];
+                }
+                if i < j {
+                    a[i * n + j] = sum / a[i * n + i];
+                } else {
+                    a[i * n + j] = sum;
+                    if big < sum.abs() {
+                        big = sum.abs();
+                        p = i;
+                    }
+                }
+            }
+            perm[j] = p;
+            if p != j {
+                for c in 0..n {
+                    a.swap(p * n + c, j * n + c);
+                }
+            }
+        }
+        Self { a, n, perm }
+    }
+
+    /// Solves in place: forward substitution from the first non-zero right-hand entry,
+    /// dividing by the lower diagonal, then back substitution on the unit upper factor.
+    pub(crate) fn solve(&self, b: &mut [f64]) {
+        let (a, n) = (&self.a, self.n);
+        let mut first: Option<usize> = None;
+        for i in 0..n {
+            let ip = self.perm[i];
+            let mut sum = b[ip];
+            b[ip] = b[i];
+            match first {
+                None => {
+                    if sum != 0.0 {
+                        first = Some(i);
+                    }
+                }
+                Some(s) => {
+                    for k in s..i {
+                        sum -= a[i * n + k] * b[k];
+                    }
+                }
+            }
+            b[i] = sum / a[i * n + i];
+        }
+        for i in (0..n.saturating_sub(1)).rev() {
+            let mut sum = b[i];
+            for k in i + 1..n {
+                sum -= a[i * n + k] * b[k];
+            }
+            b[i] = sum;
+        }
+    }
 }
 
 pub(crate) use polyline_common;
