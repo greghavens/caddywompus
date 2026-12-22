@@ -128,7 +128,7 @@ pub enum FeatureKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResultBody {
     ProbePath(ProbePath),
-    Feature { code: RecordCode, kind: FeatureKind },
+    Feature { code: RecordCode, kind: Box<FeatureKind> },
 }
 
 /// A toolpath result: the toolpath number, its pattern instance and the result itself.
@@ -751,7 +751,7 @@ mod tests {
             actual,
             diameter_tolerance,
             true_position_tolerance,
-        } = kind
+        } = &**kind
         else {
             panic!("circle expected")
         };
