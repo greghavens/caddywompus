@@ -1561,9 +1561,9 @@ mod tests {
     }
 
     #[test]
+    fn item_by_name_and_default_name() {
         // The display name is "SurfacePatch" with the per-class running
         // number appended.
-        // per-class running number appends to "Patch".
         let mut comp = Component::new();
         let input =
             PatchFeatures::create_input(curve(), FeatureOperations::NewBodyFeatureOperation)
