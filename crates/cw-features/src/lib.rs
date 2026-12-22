@@ -88,6 +88,7 @@ pub mod rib;
 pub mod rollback;
 pub mod ruled_surface;
 pub mod scale;
+pub mod shell;
 pub mod sketch_driven;
 pub mod sphere_torus;
 pub mod split;
