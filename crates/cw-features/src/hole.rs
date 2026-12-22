@@ -432,7 +432,7 @@ impl HolePositionDefinition {
 // HoleFeatureInput (§6.2)
 // ---------------------------------------------------------------------------
 
-/// The settled tip-angle default (§6.2): `Na::kHoleDefaultTipAngle` = 118°.
+/// The settled tip-angle default (§6.2): 118°.
 pub const HOLE_DEFAULT_TIP_ANGLE: f64 = 118.0 * std::f64::consts::PI / 180.0;
 
 /// `HoleFeatureInput` (§6.2): the creation input for a hole. The tap setters are
