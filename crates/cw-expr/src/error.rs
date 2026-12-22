@@ -7,7 +7,9 @@ use core::fmt;
 pub enum ErrorKind {
     /// The text is empty or blank.
     ExpressionIsEmpty,
-    /// The input ended inside a construct (an open parenthesis, function call or quote).
+    /// The input ended inside a construct. The parser of the current expression versions
+    /// reports every dead end as [`ErrorKind::FailedToParse`] at a token instead, so this kind
+    /// is kept for callers that classify results but is not produced by this crate.
     AbruptTermination,
     /// A syntax error at a character index.
     FailedToParse,
@@ -24,17 +26,28 @@ pub enum ErrorKind {
     CyclicDependentVariable,
     /// A parameter references itself directly.
     SameVariableUsed,
-    /// An operator without an operand.
+    /// A syntax error at a character index where the text ends right after an operator-like
+    /// token (`2 (`; in legacy expressions also `1 +`).
     IncompleteExpression,
     /// A parameter driven by a configuration table is referenced where that is not allowed.
     ConfiguredVariableUsed,
-    /// The result is not a finite number (division by zero, a function outside its domain).
+    /// A value is not a finite number (`sqrt(-1)`, `ln(0)`, `7 % 0`), intermediate values
+    /// included.
     NonFiniteResult,
+    /// The text has more than one token left after a complete expression (`1 ft 2 in`): no
+    /// result and no error position. Not a success.
+    NoResult,
+    /// A value of the wrong type met an operation at evaluation (`-true`, `1 == true`).
+    TypeMismatch,
+    /// A divisor's internal value is within 1e-8 of zero.
+    DivisionByZero,
+    /// A function argument is outside the function's domain (`asin(2)`, `acosh(0)`).
+    OutsideDomain,
 }
 
 impl ErrorKind {
     /// All kinds, in result-code order.
-    pub const ALL: [ErrorKind; 12] = [
+    pub const ALL: [ErrorKind; 16] = [
         ErrorKind::ExpressionIsEmpty,
         ErrorKind::AbruptTermination,
         ErrorKind::FailedToParse,
@@ -47,13 +60,28 @@ impl ErrorKind {
         ErrorKind::IncompleteExpression,
         ErrorKind::ConfiguredVariableUsed,
         ErrorKind::NonFiniteResult,
+        ErrorKind::NoResult,
+        ErrorKind::TypeMismatch,
+        ErrorKind::DivisionByZero,
+        ErrorKind::OutsideDomain,
     ];
 
-    /// The numeric result value: 0 is success, then the kinds in declaration order from 1. The
-    /// values are not confirmed (see `UNCERTAIN.md`).
+    /// The numeric result value: 0 is success, then the kinds in declaration order from 1.
+    /// The numbering is this crate's own: the reference exposes no status number to scripts,
+    /// only success or the expression error class ([`ExprError::api_code`]).
     #[must_use]
     pub const fn code(self) -> u32 {
         crate::policy::result_code(self)
+    }
+
+    /// Whether errors of this kind carry a character position (only syntax errors do; every
+    /// other kind reports position 0).
+    #[must_use]
+    pub const fn is_positional(self) -> bool {
+        matches!(
+            self,
+            ErrorKind::FailedToParse | ErrorKind::IncompleteExpression
+        )
     }
 
     /// A short English description.
@@ -69,20 +97,25 @@ impl ErrorKind {
             ErrorKind::InvalidVariable => "unknown parameter or unit",
             ErrorKind::CyclicDependentVariable => "cyclic parameter reference",
             ErrorKind::SameVariableUsed => "a parameter cannot reference itself",
-            ErrorKind::IncompleteExpression => "an operator is missing an operand",
+            ErrorKind::IncompleteExpression => "the expression ends after an incomplete part",
             ErrorKind::ConfiguredVariableUsed => "a configured parameter cannot be referenced here",
-            ErrorKind::NonFiniteResult => "the result is not a finite number",
+            ErrorKind::NonFiniteResult => "a value is not a finite number",
+            ErrorKind::NoResult => "the expression has unread parts and gives no result",
+            ErrorKind::TypeMismatch => "a value of the wrong type is used",
+            ErrorKind::DivisionByZero => "division by zero",
+            ErrorKind::OutsideDomain => "a function argument is outside its domain",
         }
     }
 }
 
-/// A failed parse or evaluation: the first failure found, with the character index where it
-/// was found and, for name errors, the name.
+/// A failed parse or evaluation: the first failure found, with, for syntax errors, the index
+/// (in UTF-16 code units) where it was found and, for name errors, the name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExprError {
     /// What went wrong.
     pub kind: ErrorKind,
-    /// Character (Unicode scalar) index in the expression text; 0 when not positional.
+    /// Index in UTF-16 code units in the expression text for [`ErrorKind::FailedToParse`] and
+    /// [`ErrorKind::IncompleteExpression`]; 0 for every other kind.
     pub position: usize,
     /// The parameter name involved, for name errors.
     pub name: Option<Box<str>>,
@@ -99,22 +132,22 @@ impl ExprError {
         }
     }
 
-    /// An error at a character index.
+    /// An error at an index (kept only for the positional kinds).
     #[must_use]
     pub const fn at(kind: ErrorKind, position: usize) -> Self {
         Self {
             kind,
-            position,
+            position: if kind.is_positional() { position } else { 0 },
             name: None,
         }
     }
 
-    /// An error naming a parameter.
+    /// An error naming a parameter (name errors carry no position).
     #[must_use]
-    pub fn named(kind: ErrorKind, position: usize, name: &str) -> Self {
+    pub fn named(kind: ErrorKind, name: &str) -> Self {
         Self {
             kind,
-            position,
+            position: 0,
             name: Some(name.into()),
         }
     }
@@ -133,7 +166,10 @@ impl fmt::Display for ExprError {
         if let Some(n) = &self.name {
             write!(f, " ({n})")?;
         }
-        write!(f, " at character {}", self.position)
+        if self.kind.is_positional() {
+            write!(f, " at index {}", self.position)?;
+        }
+        Ok(())
     }
 }
 
