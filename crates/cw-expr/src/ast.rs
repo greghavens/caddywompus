@@ -20,7 +20,7 @@ pub enum BinOp {
     Div,
     /// `%` (modulo).
     Mod,
-    /// `^` (left-associative, as in Fusion; recorded at registry r2 item 1).
+    /// `^` (right-associative from format version 6, left-associative in the legacy parser).
     Pow,
     /// `>`.
     Gt,
