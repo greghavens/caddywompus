@@ -169,7 +169,8 @@ fn plane_cylinder(plane: &Plane, n: Vector3, surface: &Surface, core: &RuledCore
         // origin meets the cross-section. The parallelism is tolerance-classified, so the
         // axis need not be exactly perpendicular to the plane normal: the returned lines
         // run along the axis and can leave the plane, their distance from it growing along
-        // the line.
+        // the line unless the axis runs exactly parallel to the cut, a constant offset
+        // instead.
         let nl = Vector3::new(n.dot(f.x), n.dot(f.y), 0.0);
         let h = n.dot(f.origin - o);
         let nn = nl.length_squared();
@@ -401,6 +402,11 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
         push_circle(&mut out, center, n, (big - w).abs());
         return Ok(out);
     }
+    // Axis-containing plane, tolerance-classified (the axis perpendicular to the normal and
+    // the centre within the tolerance of the plane): two circles of the minor radius, centred
+    // at the torus centre ± the major radius along the cut. The containment holds only within
+    // the tolerance, so the circles can lie in the plane through the torus centre parallel to
+    // this plane, their offset within the tolerance.
     if n.is_perpendicular_to_with(f.z, Tolerance::GLOBAL) && n.dot(f.origin - o).abs() <= TOL {
         let w = n.cross(f.z).normalized();
         push_circle(&mut out, f.origin + w * big, n, r);
@@ -476,13 +482,16 @@ impl Plane {
     ///   are traced as closed cubic NURBS curves.
     /// - NURBS surface: traced as cubic NURBS curves, as for a torus.
     ///
-    /// The closed-form circles and ellipses lie in this plane and use its normal; the
-    /// tolerance-classified lines (the cylinder's axis-parallel branch and the cone's
-    /// through-apex branch) can leave the plane — the parallelism or through-apex condition
-    /// holds only within the tolerance — their distance from the plane growing along the
-    /// line; the traced branches (oblique torus and NURBS-surface sections) are accepted
-    /// under the sampled fit tolerance (UNCERTAIN item 39) rather than lying in the plane
-    /// exactly.
+    /// The closed-form circles and ellipses lie in this plane and use its normal, except the
+    /// tolerance-classified torus circles (the axis-containing and Villarceau branches): their
+    /// classification holds only within tolerance, and the circles then lie in the plane
+    /// through the torus centre parallel to this plane, the offset within the classification
+    /// tolerance; the tolerance-classified lines (the cylinder's axis-parallel branch and the
+    /// cone's through-apex branch) can leave the plane — the parallelism or through-apex
+    /// condition holds only within the tolerance — their distance from the plane growing along
+    /// the line unless the line runs exactly parallel to the cut, a constant offset instead;
+    /// the traced branches (oblique torus and NURBS-surface sections) are accepted under the
+    /// sampled fit tolerance (UNCERTAIN item 39) rather than lying in the plane exactly.
     ///
     /// # Errors
     /// As listed.

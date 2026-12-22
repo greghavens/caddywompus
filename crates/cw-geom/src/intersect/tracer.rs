@@ -128,8 +128,9 @@ fn bisect_edge(
 ///
 /// The projection solves the two-equation system: the plane constraint `F = 0`, and the
 /// closest-point condition that `S − target` is perpendicular to the section tangent
-/// `Fv·du − Fu·dv`. Newton starts at `uv`, so the result is the section point nearest the
-/// start within its basin — callers pass a start inside the parameter region they mean.
+/// `Fv·du − Fu·dv`. Newton starts at `uv`, the iteration's initial iterate: the result is
+/// the section point the iteration reaches from that start — callers pass a start inside
+/// the parameter region they mean.
 fn project_onto_section<E: SurfaceEvaluator>(
     surface: &E,
     origin: Point3,
@@ -708,11 +709,14 @@ pub(crate) fn trace_section<E: SurfaceEvaluator>(
     // Refine: for every span whose fitted midpoint measures further than the refinement
     // target from the section under `measure` (the projection distance onto the section
     // where it converges, the larger of the plane and surface distances otherwise), insert
-    // the section point nearest the span's fitted midpoint — the evaluated point the error
-    // was measured at — and re-fit. The projection is seeded at the span's parameter
-    // midpoint, inside the span's parameter region (unwrapped across periodic seams), so it
-    // converges to the section point of this span and cannot jump to another part of the
-    // loop the way projecting the spatial curve midpoint can from a seed outside it.
+    // the section point the projection of the span's fitted midpoint — the evaluated point
+    // the error was measured at — reaches, and re-fit; when that projection fails, the
+    // surface point at the seed `S(mid)` projected from the same seed is the fallback (the
+    // call site below spells both paths out). The projection is seeded at the span's
+    // parameter midpoint (unwrapped across periodic seams), the iteration's initial point
+    // inside the span's parameter region: seeding there targets this span rather than
+    // another part of the loop the way projecting the spatial curve midpoint can from a
+    // seed outside it.
     let period_u = surface.period_u();
     let period_v = surface.period_v();
     for _round in 0..MAX_REFINE_ROUNDS {

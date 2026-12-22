@@ -133,7 +133,8 @@ fn arc_angles_round_trip() {
 /// Item 6.
 #[test]
 fn cone_half_angle_range() {
-    // cw-geom performs no half-angle validation: every value is accepted (registry).
+    // cw-geom performs no half-angle validation: every value is accepted — `Cone::create`
+    // returns `Ok` for each (recorded readbacks: registry; UNCERTAIN item 6).
     for h in [0.0, FRAC_PI_2, -FRAC_PI_2, 2.0, -1.5, f64::NAN] {
         assert!(cone_half_angle_is_valid(h));
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, h).is_ok());

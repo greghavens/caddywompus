@@ -26,7 +26,8 @@ use crate::util::{check_affine4, finite_p3, finite3, normalized_guarded3, unit_s
 /// skipped at or below the equal-vector tolerance. cw-geom returns
 /// `normal = unit(u × v)`, `uDirection = unit(u)`, `vDirection = unit(normal × u)`; each
 /// returned vector is unit-length above the tolerance and the input vector unchanged at or
-/// below it. The concrete readbacks of these returned vectors are recorded in the registry.
+/// below it. A concrete readback of the unchanged branch: a plane built from 1e-8-scale
+/// direction vectors reads its normal back as the raw cross product, unchanged (registry).
 ///
 /// Evaluator: `S(s, t) = origin + s·U + t·V` with the unit directions (see
 /// [`PLANE_EVALUATOR_USES_UNIT_DIRECTIONS`](crate::conventions::PLANE_EVALUATOR_USES_UNIT_DIRECTIONS)),

@@ -139,8 +139,11 @@ pub fn circle_reference_direction(normal: Vector3) -> Vector3 {
 }
 
 /// Reference direction (parameter 0) of a `Circle3D` built from three points. Current choice:
-/// the arbitrary perpendicular of the normal, as for a circle built from a centre and normal
-/// (so the first point is not at parameter 0 in general).
+/// the arbitrary perpendicular of the normal (so the first point is not at parameter 0 in
+/// general). The input form differs from the centre-and-normal constructor's: this caller
+/// supplies the computed unit normal — the unit direction of `(p2 − p1) × (p3 − p1)` — so
+/// normalisation precedes the rule and the raw cross product never reaches it; the
+/// centre-and-normal constructor supplies the raw components as given.
 #[inline]
 #[must_use]
 pub fn three_point_circle3d_reference(normal: Vector3) -> Vector3 {
@@ -221,14 +224,17 @@ pub const SPHERE_AXIS: Vector3 = Vector3::Z;
 pub const PLANE_EVALUATOR_USES_UNIT_DIRECTIONS: bool = true;
 
 /// Representation of a fully unbounded parameter range. Fusion's `parametricRange` is a null
-/// box for a fully unbounded surface (confirmed for the plane), but `BoundingBox2` cannot
-/// represent null, and cw-math's `fusion_parametric_range` encodes a direction with no finite
-/// end as `[0, 0]`. Current choice: report the degenerate `[0, 0]` box, with the unbounded
-/// flags of `param_anomaly` carrying the information that the range is unbounded.
+/// box for a fully unbounded surface (call-path evidence: registry r5; confirmed for the
+/// plane), but `BoundingBox2` cannot represent null, and cw-math's `fusion_parametric_range`
+/// encodes a direction with no finite end as `[0, 0]`. Current choice: report the degenerate
+/// `[0, 0]` box, with the unbounded flags of `param_anomaly` carrying the information that
+/// the range is unbounded.
 pub const UNBOUNDED_PARAMETRIC_RANGE_IS_ZERO_BOX: bool = true;
 
 /// True when `half_angle` is a valid cone half-angle. cw-geom performs no half-angle
-/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN (registry).
+/// validation: any value is accepted, including `0`, angles beyond `π/2` and NaN. The
+/// concrete acceptance is the factory readback: `Cone::create` returns `Ok` for each such
+/// value (recorded factory readbacks: registry; UNCERTAIN item 6).
 /// A zero half-angle is the cylinder of the same radii (a cylinder is a zero-half-angle cone),
 /// so `0` must be accepted.
 /// Current choice: accept all values; the stored angle is normalised by [`cone_half_angle_reflect`].
@@ -412,7 +418,8 @@ mod tests {
         assert_eq!(ellipse_radii_are_valid(0.0, 0.0), Err(true));
         assert!(cone_half_angle_is_valid(0.3));
         assert!(cone_half_angle_is_valid(-0.3));
-        // cw-geom performs no half-angle validation: every value is accepted (registry).
+        // cw-geom performs no half-angle validation: the predicate accepts every value; the
+        // concrete acceptance is the recorded factory readback (registry; UNCERTAIN item 6).
         assert!(cone_half_angle_is_valid(0.0));
         assert!(cone_half_angle_is_valid(FRAC_PI_2));
         assert!(cone_half_angle_is_valid(f64::NAN));
