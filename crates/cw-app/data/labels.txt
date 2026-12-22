@@ -1,1 +1,1182 @@
 # The English text shown for each UI id: id<TAB>label, or id<TAB>label | menu: <menu text>.
+A360RenderCommand	Render
+AAChatCommand	Assistant
+AANewChatCommand	Assistant
+AboutBoxCommand	About
+ActivateEnvironmentCommand	Workspace
+ActiveDocumentAction	Save as Copy
+AdditiveResultsStop	Finish Results
+AdditiveResultsTab	Results
+AdditiveTab	Additive
+ADEAutoArrangeDimensionCmd	Auto Arrange Dimension
+AdvancedDirectSelectionIronParam	Selection Bar
+AdvanceToLatestCmd	Advance to Latest
+AIVisualizationCommand	AI Visualization
+AIVisualizationPanel	AI Visualization
+AlertCommand	Alert
+AlignCmd	Align
+AlignConstraintCmd	Align Constraint
+AngleConstraintCmd	Angle Constraint
+Annotate3DPanel	Create
+AnnotateLogFileCommand	Annotate Log File
+APIHelpCommand	Fusion API
+APIPreferencesCommand	API and MCP Preferences
+AppearanceCommand	Appearance
+ArcCenterTwoPoint	Center Point Arc
+ArcTangent	Tangent Arc
+ArcThreePoint	3-Point Arc
+ArrangeCommand	Arrange
+AsBuiltConstraintCmd	As-Built Joint
+AsBuiltPositionsCmd	Revert Position
+ASMDebugChecksCommand	ASM Debug Checks
+ASMDebugOptionsCommand	ASM Debug Options
+AssembleModifyPanel	Modify
+AssemblePanel	ASSEMBLE
+AssembleUtilityPanel	Utility
+AssemblyInfoCommand	Assembly Info
+AssemblyMateCommand	Create Relationships
+AssemblyModifyPanel	Modify
+AssemblyTab	ASSEMBLY
+AssignPanel	Assign
+AutomatedModelingCommand	Automated Modeling
+AutomatePanel	Automate
+AutomatePanelSketch	AUTOMATE
+AutomationPanel	Automation
+AutomationScriptsAddinsPanel	Add-ins
+AutomationTab	AUTOMATION
+AutoOrientCmd	Auto Orient
+BaseFeatureCreationCommand	Create Base Feature
+BasefeatureSolidTab	BASE FEATURE SOLID
+BaseFeatureStop	Finish Base Feature
+BasefeatureSurfaceTab	BASE FEATURE SURFACE
+BasicAccessCommand	Basic Access
+BillOfMaterialsPanel	Tables
+BlendG1CurveSketchCmd	Blend Curve
+BlockPanel	Finish Title Block
+BlogCommand	Blog
+BomPanel	BOM
+BorderTab	BORDER
+BreakSketchCmd	Break
+BringAllToFrontCommand	Bring All to Front
+BrowserMenuCommand	Browser
+CAM2DPanel	2D
+CAM3DPanel	3D
+CAMActionPanel	Actions
+CAMAdditiveActionPanel	Actions
+CAMAdditiveEditPanel	Modify
+CAMAdditiveJobPanel	Setup
+CAMAdditiveManagePanel	Manage
+CAMAdditiveModifyPanel	Modify
+CAMAdditivePositioningPanel	Position
+CAMAdditiveProcessSimActionPanel	Actions
+CAMAdditiveProcessSimFinishPanel	Finish Results
+CAMAdditiveProcessSimPanel	Process Simulation
+CAMAdditiveProcessSimResultsPanel	Edit
+CAMAutomatePanel	Automate
+CAMCMMPanel	CMM Inspection
+CAMDEDPanel	Multi-Axis
+CAMDrillingPanel	Drilling
+CAMEditPanel	Modify
+CAMFabricationEditPanel	Modify
+CAMInProcessStockPanel	Actions
+CAMInspectPanel	Inspect
+CAMJobPanel	Setup
+CAMLiveAlignmentFinishPanel	Exit Alignment
+CAMLiveAlignmentPostPanel	Post
+CAMLiveAlignmentResultsPanel	Get Results
+CAMManagePanel	Manage
+CAMManualInspectionPanel	Manual
+CAMMoveComponentsCommand	Move Components
+CAMMultiAxisPanel	Multi-Axis
+CAMPartAlignmentEditPanel	Edit Alignment
+CAMPartAlignmentFinishPanel	Exit Alignment
+CAMPartAlignmentInspectPanel	Inspect Surface
+CAMPartAlignmentPostAndExitPanel	Post with Alignment
+CAMPartAlignmentPostPanel	Post for Alignment
+CAMPartAlignmentResultsPanel	Get Results
+CAMPartHandlingPanel	Part Handling
+CAMProbingActionPanel	Actions
+CAMProbingPanel	Probing
+CAMScaleComponentsCommand	Scale Components
+CAMScriptsAddinsPanel	Add-ins
+CAMSinterBoxCmd	Sinterbox
+CAMSupportsPanel	Supports
+CAMTemplatePanel	Templates
+CAMTurningEditPanel	Modify
+CAMTurningPanel	Turning
+CAMWLPCPanel	Cutting
+ChamferSketchDistanceAngle	Distance and Angle Chamfer
+ChamferSketchDistanceDistance	Two Distance Chamfer
+ChamferSketchEqualDistance	Equal Distance Chamfer
+ChangeParameterCommand	Change Parameters
+ChatCommand	Assistant
+CircleCenterRadius	Center Diameter Circle
+CircleElipse	Ellipse
+CircleTanTanRadius	2-Tangent Circle
+CircleThreePoint	3-Point Circle
+CircleThreeTangent	3-Tangent Circle
+CircleTwoPoint	2-Point Circle
+CircularSketchPatternCommand	Circular Pattern
+ClearUserCacheCommand	Clear Cache Data
+CloudServiceStatusCommand	Cloud service maintenance.
+CollaborationMockDebugCmd	Collaboration Mock Debug
+CommandShortcutsManagerCommand	Command Shortcuts
+CommandsMenuCommand	Commands
+CommunityCommand	Community
+ConfigurePanel	Configure
+ConicCurveCmd	Conic Curve
+ConstraintCoincident	Coincident
+ConstraintCollinear	Collinear
+ConstraintConcentric	Concentric
+ConstraintEqual	Equal
+ConstraintFix	Fix/UnFix
+ConstraintHorizontalVertical	Horizontal/Vertical
+ConstraintMidPoint	MidPoint
+ConstraintParallel	Parallel
+ConstraintPerpendicular	Perpendicular
+ConstraintSmooth	Curvature
+ConstraintsPanel	Constraints
+ConstraintSymmetry	Symmetry
+ConstraintTangent	Tangent
+ConstructionAxisFromTwoPlanesCommand	Axis Through Two Planes
+ConstructionAxisNormalToFaceCommand	Axis Perpendicular To Face
+ConstructionAxisThroughCylinderCommand	Axis Through Cylinder/Cone/Torus
+ConstructionAxisThroughEdgeCommand	Axis Through Edge
+ConstructionAxisThroughTwoPointsCommand	Axis Through Two Points
+ConstructionMidPlaneCommand	Midplane
+ConstructionPanel	Construct
+ConstructionPlaneAlongPathCommand	Plane Along Path
+ConstructionPlaneAtAngleCommand	Plane at Angle
+ConstructionPlaneFromThreePointsCommand	Plane Through Three Points
+ConstructionPlaneFromTwoEdgesCommand	Plane Through Two Edges
+ConstructionPlaneOffsetFromPlaneCommand	Offset Plane
+ConstructionPlanePerpendicularToPlaneCommand	Perpendicular Plane
+ConstructionPointAlongPathCommand	Point Along Path
+ConstructionPointAtEdgeAndPlaneCommand	Point At Edge And Plane
+ConstructionPointFromCircleOrSphereCommand	Point At Center Of Circle/Sphere/Torus
+ConstructionPointFromPointCommand	Point At Vertex
+ConstructionPointFromThreePlanesCommand	Point Through Three Planes
+ConstructionPointThroughTwoEdgesCommand	Point Through Two Edges
+ConstructionTangentPlaneCommand	Tangent Plane
+ContactPanel	Contact
+ContactSetCmd	New Contact Set
+ConvertToSheetMetalCmd	Convert to Sheet Metal
+CoordinateSystemCommand	User Coordinate System (UCS)
+CopyCommand	Copy
+CreatePanel	Create
+CreateSetupCmd	New Setup
+CreateSetupGroupCmd	New Setup Group
+CreateVersionCommand	Create Version
+CurrentlyOpenDocumentsCommand	My Active Docs
+CutCommand	Cut
+CycleTabsBackwardCommand	Show Previous Tab
+CycleTabsForwardCommand	Show Next Tab
+DashboardModeCloseCommand	Hide Data Panel
+DashboardModeOpenCommand	Show Data Panel
+DashboardModeSwitchCommand	Show Data Panel
+DataBrowserCommand	Launch Data Browser
+DataModelDiagnosticsCommand	Data Model Diagnostics
+DebugTab	DEBUG
+DefineGridCmd	Grid Settings
+DeleteCommand	Delete
+DemoControls2Command	Demo Controls
+DemoControlsCommand	Demo Controls
+DesignAdviceCmd	Design Advice
+DesignConfigurationToolbarCmd	End Configuration Mode
+DiagnosticsCommand	Diagnostics
+DiagnosticsPanel	Diagnostics
+DielectricPriorityControlCmd	Dielectric Priority Control
+DimensionNoteCommand	Dimension
+DimensionsPanel	Dimensions
+DisableAllContactCmd	Disable Contact
+DMConvertToSheetMetalCmd	Convert to Sheet Metal
+DoraRedoCommand	Redo
+DoraUndoCommand	Undo
+DrawCVMSpline3D	Control Point Spline
+DrawCVMSpline5D	Control Point Spline
+DrawingAutomationPreferenceCmd	Automation Preferences
+DrawingPanel	Create
+DrawingRedoCommand	Redo
+DrawingReloadDocumentCommand	Get Latest
+DrawingShowChangeAwarenessQATCommand	User Change Awareness
+DrawingShowChangeAwarenessToolbarCmd	Change Summary
+DrawingsPropertyRefreshCmd	Refresh Properties
+DrawingUndoCommand	Undo
+DrawPoint	Point
+DrawPolyline	Line
+DrawSpline	Fit Point Spline
+DropdownHandleTestCommand	Dropdown Handle Test
+DumpEntityCommand	Dump Entity Info
+ECADCopperViewCmd	Copper View
+ECADDrillTableCmd	Drills Table
+ECADDrillViewCmd	Drills View
+ECADLayerStackDiagramCmd	Layer Stack View
+ECADNewDrawingDocumentCommand	From Design
+ECADNewDrawingFromPCB3dCommand	From Design
+EditComponentColorsCmd	Edit Component Colors
+EditFaceCommand	Edit Face
+EditSnapshotTab	POSITION
+EIPAssociativeToggleCmd	Associative
+EIPNonAssociativeToggleCmd	Non-associative
+EIPVisibilityControlCmd	Visibility Control
+ElectronicsBomCmd	Bill of Materials
+ElectronicsCreatePanel	Create
+ElectronicsTab	ELECTRONICS
+ElectronicsTablesPanel	Tables
+EmbossCmd	Emboss
+EnableAllContactCmd	Enable All Contact
+EnableContactSetsCmd	Enable Contact Sets
+EnclosureCommand	Fluid Volume
+EndEditInPlaceCmd	Finish Edit In Place
+EntityFinderCommand	Entity Finder
+EntityTrackingDebugCommand	Entity Tracking Debug
+ExchangeAppStoreCommand	Design and Make Marketplace
+ExitApplicationCommand	Exit Application
+ExpiredUserBannerAction	Renew
+ExportCommand	Export...
+ExportFlatPatternCmd	Export Flat Pattern
+ExportFusionDrawingDocumentCommand	Export DWG
+ExportFusionDrawingTemplateCommand	Output Drawing Template
+ExtendSketchCmd	Extend
+Extrude	Extrude
+FabricationManagePanel	Manage
+FabricationTab	Fabrication
+FacegroupsToggleCmd	Display Mesh Face Groups
+FDWGGcCoincidentCommand	Coincident
+FDWGGcCollinearCommand	Collinear
+FDWGGcConcentricCommand	Concentric
+FDWGGcEqualCommand	Equal
+FDWGGcFixCommand	Fix
+FDWGGcHorizontalVerticalCommand	Horizontal/Vertical
+FDWGGcParallelCommand	Parallel
+FDWGGcPerpendicularCommand	Perpendicular
+FDWGGcSymmetricCommand	Symmetric
+FDWGGcTangentCommand	Tangent
+FDWGSketchSmartConstarintDimCommand	Sketch Dimension
+FeaturePacksCommand	Extensions
+FeedbackCommand	Get Support
+FilePanel	File
+FileSubMenuCommand	File
+FilletSketchCmd	Fillet
+FillPlatformCmd	Fill Build Volume
+FinishSnapshotEditPanel	Finish Position
+FitCurvesToSectionCommand	Fit Curves to Mesh Section
+FlatPatternSolidTab	FLAT PATTERN SOLID
+FlatPatternSurfaceTab	FLAT PATTERN SURFACE
+FormTab	FORM
+ForumCommand	Forum
+FusionAccessibilityAnalysisCommand	Accessibility Analysis
+FusionAddBackgroundCanvasCommand	Background Canvas
+FusionAddCanvasCommand	Canvas
+FusionAddEditDecalCommand	Decal
+FusionAdvancedDirectSelectionCmd	Selection Bar
+FusionAssemblyStatisticsCommand	Assembly Statistics
+FusionAssignPlasticRuleCommand	Assign Plastic Rule
+FusionBossCommand	Boss
+FusionBrokenViewCommand	Break View
+FusionCenterOfMassCommand	Center of Mass
+FusionChamferCommand	Chamfer
+FusionCombineCommand	Combine
+FusionComponentConnectionAnalysisCommand	Component Connection Analysis
+FusionComputeAllCommand	Compute All
+FusionComputeUnresolvedCommand	Compute Unresolved
+FusionConfigurationRulesCmd	Create Configuration Rules
+FusionCreateNewComponentCommand	New Component
+FusionCurvatureCombAnalysisCommand	Curvature Comb Analysis
+FusionCurvatureMapAnalysisCommand	Curvature Map Analysis
+FusionDeleteCommand	Delete
+FusionDocAutomationSettingsCmd	Change Automation Settings
+FusionDocMinMaxDimensionCmd	Curve Min Max Dimension
+FusionDocRevCloudCommand	Revision Cloud
+FusionDocRotateCmd	Rotate
+FusionDocShowHistoryForDrawingToolbarCommand	History
+FusionDocTab	DRAWING
+FusionDocUpdateCommand	Get Latest
+FusionDOFAnalysisCommand	DOF Analysis
+FusionDraftAnalysisCommand	Draft Analysis
+FusionDraftCommand	Draft
+FusionDragCompControlsCmd	Component Drag
+FusionDrawingAlignBalloonCommand	Align Balloons
+FusionDrawingAlignedDimensionCmd	Aligned Dimension
+FusionDrawingAngularDimensionCmd	Angular Dimension
+FusionDrawingArcCommand	3-Point Arc
+FusionDrawingArcDimensionCmd	Arc Length Dimension
+FusionDrawingArrowCommand	Leader
+FusionDrawingAttDefCommand	Attribute
+FusionDrawingAutoDimensionCommand	Auto Dimension
+FusionDrawingBalloonCommand	Balloon
+FusionDrawingBaselineDimensionCmd	Baseline Dimension
+FusionDrawingBendIDCommand	Bend Identifier
+FusionDrawingBendNoteLeaderCommand	Bend Note
+FusionDrawingBendTableCommand	Bend Table
+FusionDrawingBlockCloseCommand	Finish Title Block
+FusionDrawingBlockEditorImageInsertCommand	Image
+FusionDrawingBorderCloseCommand	Finish Border
+FusionDrawingBreakoutSectionViewCommand	Breakout Section View
+FusionDrawingCenterlineCommand	Center Line
+FusionDrawingCentermarkCommand	Center Mark
+FusionDrawingCenterPatternCommand	Center Mark Pattern
+FusionDrawingChainDimensionCmd	Chain Dimension
+FusionDrawingCircleCommand	Center Radius Circle
+FusionDrawingConfigTableCommand	Configuration Table
+FusionDrawingCopyCommand	Copy
+FusionDrawingCreatePartsListCommand	Parts List
+FusionDrawingCreateSketchSymbolCmd	Create Sketch Symbol
+FusionDrawingCropViewCommand	Crop View
+FusionDrawingDatumIdCmd	Datum Identifier
+FusionDrawingDebugCommand	Drawing Debug
+FusionDrawingDiameterDimensionCmd	Diameter Dimension
+FusionDrawingDimensionArrangeCmd	Arrange Dimensions
+FusionDrawingDimensionBreakCmd	Dimension Break
+FusionDrawingEdgeExtensionCmd	Edge Extension
+FusionDrawingEdgeSymbolCmd	Edge Symbol
+FusionDrawingEllipseCommand	Ellipse
+FusionDrawingEmptyTableCommand	Custom Table
+FusionDrawingEraseCmd	Delete
+FusionDrawingExportDXFCommand	Export Sheet as DXF
+FusionDrawingExportPartsListCommand	Export CSV
+FusionDrawingExportPDFCommand	Export PDF
+FusionDrawingExtendCommand	Extend
+FusionDrawingFeatureControlFrameCmd	Feature Control Frame
+FusionDrawingFeatureToggleCommand	Feature Toggle...
+FusionDrawingFitCmd	Fit
+FusionDrawingFlipDimArrowCmd	Flip Arrows
+FusionDrawingHoleTableCommand	Hole Table
+FusionDrawingHoleThreadNoteLeaderCommand	Hole and Thread Note
+FusionDrawingImageInsertCommand	Insert Image
+FusionDrawingInsertSketchSymbolCmd	Insert Sketch Symbol
+FusionDrawingJoggedRadiusDimensionCmd	Jogged Radial Dimension
+FusionDrawingLabelDefCommand	Label
+FusionDrawingLeaderCommand	Leader Note
+FusionDrawingLinearDimensionCmd	Linear Dimension
+FusionDrawingLineCommand	Line
+FusionDrawingManageSketchSymbolCmd	Manage Sketch Symbols
+FusionDrawingMatchDimensionCmd	Match Dimension
+FusionDrawingMeasureCommand	Measure
+FusionDrawingMoveCmd	Move
+FusionDrawingMTextCommand	Text
+FusionDrawingNewTableCommand	Table
+FusionDrawingNewTableTemplateCommand	Table Placeholder
+FusionDrawingNoteCommand	Note
+FusionDrawingOffsetCommand	Offset
+FusionDrawingOrdinateDimensionCmd	Ordinate Dimension
+FusionDrawingPanCmd	Pan
+FusionDrawingPartsListTableCommand	Parts List
+FusionDrawingPrintCommand	Print...
+FusionDrawingRadialDimensionCmd	Radius Dimension
+FusionDrawingRectangleCommand	2-Point Rectangle
+FusionDrawingRedoCommand	Redo
+FusionDrawingRenumberCommand	Renumber
+FusionDrawingReplaceDimensionWithConfigAspectCmd	Replace with Configured Aspect
+FusionDrawingRevisionTableCommand	Revision History
+FusionDrawingRevMarkerCommand	Revision Marker
+FusionDrawingSingleDimensionCmd	Dimension
+FusionDrawingSketchCloseCommand	Finish Sketch
+FusionDrawingSketchSymbolCloseCommand	Finish Sketch Symbol
+FusionDrawingSurfaceTextureCmd	Surface Texture
+FusionDrawingTaperSlopeSymbolCmd	Taper and Slope
+FusionDrawingTemplateImageInsertCommand	Insert Image
+FusionDrawingTidyUpCommand	Tidy Up
+FusionDrawingTrimCommand	Trim
+FusionDrawingUndoCommand	Undo
+FusionDrawingViewAuxiliaryCommand	Auxiliary View
+FusionDrawingViewBaseCommand	Base View
+FusionDrawingViewBaseTemplateCommand	Base View Placeholder
+FusionDrawingViewDetailCommand	Detail View
+FusionDrawingViewPerspectiveCommand	Perspective View
+FusionDrawingViewProjectCommand	Projected View
+FusionDrawingViewProjectTemplateCommand	Projected View Placeholder
+FusionDrawingViewSectionCommand	Section View
+FusionDrawingViewSimpleSectionCommand	Simple Section View
+FusionDrawingViewSketchCloseCommand	Finish Sketch
+FusionDrawingViewSketchCommand	Create Sketch
+FusionDrawingWeldSymbolCmd	Welding
+FusionDrawingZoomCmd	Zoom Window
+FusionDuplicateWithJointsCommand	Duplicate With Joints
+FusionEditComponentConnectionAnalysisCommand	Edit Component Connection Analysis
+FusionEndDConfigBlockFromObjectModeCmd	End Block From Object Mode
+FusionEnvironmentMapAnalysisCommand	Environment Map Analysis
+FusionExtendCommand	Extend
+FusionFastenersCommand	Insert Fastener
+FusionFastenerStackAnalysisCommand	Fastener Stack Analysis
+FusionFilletEdgesCommand	Fillet
+FusionFindFeaturesCommand	Find Features
+FusionHalfSectionViewCommand	Section Analysis
+FusionHoleCommand	Hole
+FusionImportCommandFromToolbar	Insert Component
+FusionImportFromLocalDiskCommand	Insert Local
+FusionIsoCurveAnalysisCommand	Isocurve Analysis
+FusionJoinByBendCommand	Join by Bend
+FusionJointInconsistencyResolverCommand	Joint Inconsistency Resolver
+FusionLipCommand	Lip
+FusionManagePlasticRuleCommand	Manage Plastic Rules
+FusionManageThreadsLibraryCommand	Manage Threads Library
+FusionMinimumRadiusAnalysisCommand	Minimum Radius Analysis
+FusionMotionRelationshipCommand	Motion Link
+FusionMotionStudyCommand	Motion Study
+FusionMoveCommand	Move/Copy
+FusionMoveJointsCommand	Drive Joints
+FusionOffsetFacesCommand	Offset Face
+FusionPartingLineSplitCmd	Silhouette Split
+FusionPatternGeometricCommand	Geometric Pattern
+FusionPressPullCommand	Press Pull
+FusionRemoveFacesCommand	Remove Faces
+FusionRemoveFeaturesCommand	Remove Features
+FusionReplaceFaceCommand	Replace Face
+FusionRestCommand	Rest
+FusionRibCommand	Rib
+FusionSelectBodiesBySizeCommand	Select By Size
+FusionSelectSeedAndBoundaryFacesCommand	Seed And Boundary
+FusionSheetMetalChamferCommand	Sheet Metal Chamfer
+FusionSheetMetalCornerCommand	Corner Closure
+FusionSheetMetalCosmeticBendCmd	Cosmetic Bend
+FusionSheetMetalExitFlatPatternCmd	Finish Flat Pattern
+FusionSheetMetalFilletCommand	Sheet Metal Fillet
+FusionSheetMetalFlangeCommand	Flange (Base/Edge/Contour)
+FusionSheetMetalFlatPatternCmd	Create Flat Pattern
+FusionSheetMetalHemFlangeCommand	Hem
+FusionSheetMetalJogCommand	Jog
+FusionSheetMetalLoftCommand	Lofted Flange
+FusionSheetmetalRefoldCommand	Refold
+FusionSheetMetalRipCommand	Rip
+FusionSheetMetalRulesCommand	Sheet Metal Rules
+FusionSheetMetalRulesLibraryCommand	Sheet Metal Rules Library
+FusionSheetmetalUnfoldCommand	Unfold
+FusionShellBodyCommand	Shell
+FusionShowDesignConfigPanelCmd	Display Configuration Table
+FusionShowSelectionPanelCmd	Mesh Palette
+FusionSnapFitCommand	Snap Fit
+FusionSplitBodyCommand	Split Body
+FusionSplitFaceCommand	Split Face
+FusionStartDesignConfigModeCmd	Configure
+FusionSurfaceMergeCommand	Merge
+FusionSurfaceOffsetCommand	Offset
+FusionSurfacePatchCommand	Patch
+FusionSurfaceReverseNormalCommand	Reverse Normal
+FusionSurfaceRuledCommand	Ruled
+FusionSurfaceStitchCommand	Stitch
+FusionSurfaceThickenCommand	Thicken
+FusionSurfaceTrimCommand	Trim
+FusionSurfaceUnStitchCommand	Unstitch
+FusionSurfaceUntrimCommand	Untrim
+FusionSurfaceValidateCommand	Validate
+FusionThreadCommand	Thread
+FusionViewColorCyclingToggleCmd	Display Component Colors
+FusionWebCommand	Web
+FusionZebraAnalysisCommand	Zebra Analysis
+GatherDiagnosticsDataCommand	Diagnostic Log Files
+GeneralNoteCommand	General Note
+GeometricToleranceNoteCommand	Geometric Tolerance
+GeometryPanel	Geometry
+GetLatestElectronCmd	Get All Latest
+GetLatestPcbCmd	Get Latest PCB
+GetLatestSchCmd	Get Latest Schematic
+GlobalNavBarToggleCommand	Hide Global Nav Bar
+GoToMyAccountCommand	Account
+GoToMyProfileCommand	My Profile
+GraphicsDiagnosticsCommand	Graphics Diagnostic
+GraphViewCmd	Navigator
+GroundPlaneOffsetCommand	Ground Plane Offset
+HealthStatusCommand	0 E - 0 W
+HelpCommand	Self-Paced Learning
+HelpGroupCommand	Help
+HideActivityFeedCommand	Hide Comments
+HideBrowserCommand	Hide Browser
+HideCommandPaletteCommand	Hide Command Palette
+HideCommandToolbarCommand	Hide Command Toolbar
+HideDebugDialogCommand	Hide Debug Dialog
+HideElectronDescriptionCommand	Hide Electron Design Description
+HideNavigationToolbarCommand	Hide Navigation Bar
+HidePerformanceOverlayCommand	Hide Performance Overlay
+HideTextCommandsCommand	Hide Text Commands
+HideViewCubeCommand	Hide ViewCube
+HoleThreadNoteCommand	Hole and Thread
+HubSwitchMenuItemCommand	Switch Hubs
+ImportDxfFileCommand	Insert DXF
+ImportResults	Import Inspection Results
+InCanvasRenderCommand	In-canvas Render
+InCanvasRenderPanel	In-canvas Render
+InCanvasRenderSettingsCommand	In-canvas Render Settings
+Include3DGeometry	Include 3D Geometry
+InsertAssemblePanel	INSERT
+InsertLinkedParameterCommand	Insert parameters
+InsertMcMasterCarrComponentCommand	Insert McMaster-Carr Component
+InsertPanel	Insert
+InspectAssemblyCommand	Inspect Assembly Command
+InspectMeshPanel	Inspect
+InspectPanel	Inspect
+InterferenceCheckCommand	Interference
+IntersectCmd	Intersect
+IntersectionCurve	Intersection Curve
+IronAdditiveExportColor3MF	Export Color 3MF
+IronAdditiveExportCompensated	Export Compensated
+IronAdditiveExportCompensatedSTL	Export Compensated STL
+IronAdditiveExportWarpedSTL	Export Warped STL
+IronAdditiveImportGCode	New Setup from G-Code
+IronAdditiveMeshView	View Mesh
+IronAdditiveOpenResultsFolder	Open Results Folder
+IronAdditiveProcessSimMinMaxProbe	Toggle Min/Max Probes
+IronAdditiveProcessSimPreCheck	PreCheck
+IronAdditiveProcessSimSolve	Solve
+IronAdditiveProcessSimToggleEdges	Toggle Element Edges
+IronAdditiveResultsView	View Results
+IronAdditiveShow3DPackingDensity	Platform Statistics
+IronAdditiveShowPrintStatistics	Print Statistics
+IronAdditiveSimulation	Simulate Additive Toolpath
+IronAdditiveSliceStatistics	Slice Analysis
+IronAssignBuildStrategy	Assign Body Presets
+IronAutomatedCAM	Automated CAM
+IronAutomaticIPSGeneration	Automatic In-Process Stock Generation
+IronClearIPSCache	Clear In-Process Stock Cache
+IronConvertAutomaticSupportSelection	Convert Automatic Support
+IronCreateInspectionPlan	Create Inspection Plan
+IronCreateInspections	Create Manual Inspection
+IronExportDefaults	Export Defaults
+IronFolder	New Folder
+IronGenerateToolpath	Generate
+IronGPU_IPSTest	Generate Setup based GPU IPS
+IronHoleManager	Hole Manager
+IronHoleRecognition	Hole Recognition
+IronImportAllCAMXRefsCmd	Insert Manufacturing Data
+IronImportDefaults	Import Defaults
+IronInspectionReport	Inspection Report
+IronMachineHoles	Hole Machining
+IronMachineLibrary	Machine Library
+IronMachineSimulation	Simulate with Machine
+IronMachineTransparency	Transparent
+IronMachineVisibility	Machine visibility
+IronMachiningTime	Machining Time
+IronManualSupportSelection	Manual Support
+IronMinimizeBoundingBox	Minimize Build Height
+IronNcProgram	Create NC Program
+IronPattern	New Pattern
+IronPlaceOnPlatform	Place on Platform
+IronPostLibrary	Post Library
+IronPostProcess	Post Process
+IronPrintSettingLibrary	Print Setting Library
+IronRecordManualMeasure	Record Manual Inspection
+IronResetDefaults	Reset Defaults
+IronSetupSheetConfigurations	Setup Sheet Configurations
+IronSetupSheetSwitchboard	Setup Sheet
+IronShowHideAllToolpathMoves	Toolpaths
+IronShowHideTool	Tool visibility
+IronShowHideToolpathAxes	Tool axes
+IronShowHideToolpathMoves	Toolpath visibility
+IronShowHideToolpathMovesConnection	Connection moves
+IronShowHideToolpathMovesCutting	Cutting moves
+IronShowHideToolpathMovesLeads	Leads
+IronShowHideToolpathMovesLinks	Links
+IronShowHideToolpathPoints	Points
+IronShowHideTurningProfile	Turning profile visibility
+IronShowMachine	Show machine
+IronSimulation	Simulate
+IronSolidHolder	Solid Holder
+IronStockMaterialLibrary	Stock Materials Library
+IronStrategy_adaptive	3D Adaptive Roughing
+IronStrategy_adaptive2d	2D Adaptive Roughing
+IronStrategy_additive_3mf_exportstrategy	3MF Scene Export
+IronStrategy_additive_arrange_strategy	Arrange
+IronStrategy_additive_exportstrategy	Create Machine Build File
+IronStrategy_additive_formlabs_exportstrategy	Create Machine Build File
+IronStrategy_additive_interference_analysis	Interference Analysis
+IronStrategy_additive_optimize_orientation	Automatic Orientation
+IronStrategy_AdditiveProcessSimulation	Study
+IronStrategy_additive_subnest_strategy	Sub-Nest Group
+IronStrategy_areabar_additive_fff_support	Solid Bar Support
+IronStrategy_areabar_additive_support	Bar Support
+IronStrategy_areapolyline_additive_support	Polyline Support
+IronStrategy_areavolume_additive_fff_support	Solid Volume Support
+IronStrategy_areavolume_additive_support	Volume Support
+IronStrategy_baseplate_additive_support	Base Plate Support
+IronStrategy_blend	Blend
+IronStrategy_bore	Bore
+IronStrategy_chamfer	3D Chamfer
+IronStrategy_chamfer2d	2D Chamfer
+IronStrategy_circular	Circular
+IronStrategy_clustercontourpolyline_additive_support	Cluster Contour with Polyline Support
+IronStrategy_cmm_inspection_setup	CMM Inspection Setup
+IronStrategy_contour2d	2D Contour
+IronStrategy_contour_new	3D Contour
+IronStrategy_create_form_mill	Form Mill
+IronStrategy_datum	Align CAD to Part
+IronStrategy_debug_cad_objects	Debug Cad Object Parameters
+IronStrategy_delete_additive_supports	Delete Supports
+IronStrategy_downoriented_additive_support	Down Oriented Point Bar Support
+IronStrategy_drill	Drill
+IronStrategy_edgebar_additive_support	Edge with Bar Support
+IronStrategy_edgepolyline_additive_support	Edge with Polyline Support
+IronStrategy_engrave	Engrave
+IronStrategy_face	Face
+IronStrategy_feature_construction	Feature Construction
+IronStrategy_featureRecognition	Feature Recognition
+IronStrategy_flat	Flat
+IronStrategy_flow	Flow (Old)
+IronStrategy_flow2	Flow
+IronStrategy_horizontal_new	Horizontal
+IronStrategy_inclined_walls	Wall
+IronStrategy_inspectSurface	Inspect Surface
+IronStrategy_jet2d	2D Profile
+IronStrategy_lateral_additive_support	Lateral Support
+IronStrategy_lattice_additive_support	Lattice Support
+IronStrategy_manual	Manual NC
+IronStrategy_model_area_clearance	Model Area Clearance
+IronStrategy_moduleworks_4axis_finishing	Rotary Contour
+IronStrategy_moduleworks_4axis_roughing	Rotary Offset Roughing (Pocket)
+IronStrategy_moduleworks_automatic_deburring	Deburr
+IronStrategy_moduleworks_geodesic	Geodesic
+IronStrategy_moduleworks_multiaxis_finishing	Multi-Axis Finishing
+IronStrategy_moduleworks_multiaxis_roughing	Multi-Axis Roughing
+IronStrategy_moduleworks_swarf	Advanced Swarf
+IronStrategy_moduleworks_three_plus_two	3+2 Roughing
+IronStrategy_morph	Morph
+IronStrategy_morphed_spiral	Morphed Spiral
+IronStrategy_multiAxisContour	Multi-Axis Contour
+IronStrategy_parallel_new	Parallel
+IronStrategy_path3d	Trace
+IronStrategy_pencil_new	Pencil
+IronStrategy_pocket2d	2D Offset Roughing (Pocket)
+IronStrategy_pocket_new	3D Offset Roughing (Pocket)
+IronStrategy_probe	Probe WCS
+IronStrategy_probe_geometry	Probe Geometry
+IronStrategy_project	Project
+IronStrategy_radial_new	Radial
+IronStrategy_ramp	Ramp
+IronStrategy_rest_finishing	Corner
+IronStrategy_rib	Rib
+IronStrategy_rotary_finishing	Rotary Parallel
+IronStrategy_scallop_new	Scallop
+IronStrategy_setter_additive_support	Setter Support
+IronStrategy_skeletonpolyline_additive_support	Medial Axis with Polyline Support
+IronStrategy_slot	Slot
+IronStrategy_SolidHolderMilling	Milling Tool Holder
+IronStrategy_spiral_new	Spiral
+IronStrategy_steep_and_shallow	Steep and Shallow
+IronStrategy_surroundvolumepolyline_additive_support	Surround Volume by Polyline Support
+IronStrategy_swarf5d	Swarf
+IronStrategy_thread	Thread
+IronStrategy_tool_orientation	Tool Orientation
+IronStrategy_turningAdaptiveRoughing	Turning Adaptive Roughing
+IronStrategy_turningChamfer	Turning Chamfer
+IronStrategy_turningFace	Turning Face
+IronStrategy_turningGroove	Turning Single Groove
+IronStrategy_turningGrooveFinishing	Turning Groove Finishing
+IronStrategy_turningGrooveRoughing	Turning Groove Roughing
+IronStrategy_turningPart	Turning Part
+IronStrategy_turningProfileFinishing	Turning Profile Finishing
+IronStrategy_turningProfileGroove	Turning Groove
+IronStrategy_turningProfileRoughing	Turning Profile Roughing
+IronStrategy_turningRoughing	Turning Profile
+IronStrategy_turningSecondarySpindleGrab	Subspindle Grab
+IronStrategy_turningSecondarySpindlePull	Bar Pull
+IronStrategy_turningSecondarySpindleReturn	Subspindle Return
+IronStrategy_turningThread	Turning Thread
+IronStrategy_turningToolCall	Tool Call
+IronStrategy_turningTrace	Turning Trace
+IronSyncActiveSetup	Synchronize active setup
+IronTaskManager	Task Manager
+IronTemplateLibrary	Template Library
+IronToolBlock	Tool Block
+IronToolLibrary	Tool Library
+IronToolpathEditDelete	Delete Passes
+IronToolpathEditFeedrate	Feedrate
+IronToolpathEditLeadsLinks	Leads and Links
+IronToolpathEditMoveStartPoints	Move Entry Positions
+IronToolpathEditToolChange	Replace Tool
+IronToolpathTrim	Trim
+IronTurningToolHolder	Turning Tool Holder
+IronViewOrientation	View Orientation
+IronViewOrientationBack	Tool Back
+IronViewOrientationBottom	Tool Bottom
+IronViewOrientationFront	Tool Front
+IronViewOrientationIso	Tool Isometric
+IronViewOrientationLeft	Tool Left
+IronViewOrientationRight	Tool Right
+IronViewOrientationTop	Tool Top
+IronViewStock	Stock visibility
+JointAsBuiltCmd	As-Built Joint
+JointAssembleCmdNew	Joint
+JointConstraintCmd	Joint
+JointOrigin	Joint Origin
+LayerStackTableCmd	Layer Stack Table
+LbrPackage3DTab	3D Package
+LeaderLineNoteCommand	Leader Note
+LearningAndHelpCommand	Learning and Documentation
+LearningAndTutorialsCommand	Product Documentation
+LearningPaletteCommand	Quick Setup
+LightCommand	Light
+LinearArrangeCmd	Duplicate
+LiveAlignmentTab	Live Part Alignment
+LivePartAlignment	Live Connection
+LiveProbing	Live Connection
+LOCID=Browser	Browser
+LOCID=Edit	Edit
+LOCID=File	File
+LOCID=Help	Help
+LOCID=Selection	Selection
+LOCID=View	View
+LOCID=Window	Window
+LOCID=Workspace	Workspace
+LookAtCommand	Look At
+MachineBuilder_Cancel	Cancel
+MachineBuilderFinishPanel	Finish
+MachineBuilderInspectPanel	Inspect
+MachineBuilder_MachineEdit	Edit Machine Definition
+MachineBuilder_MachinePreviewMovements	Preview Machine Movements
+MachineBuilder_ModelSelection	Set Up Machine Model
+MachineBuilder_MoveComponents	Move Components
+MachineBuilder_OrientateMachine	Orient Machine Model
+MachineBuilderPanel	Machine Builder
+MachineBuilder_Stop	Finish
+MachineBuilderTab	Machine Builder
+MakePanel	Make
+ManageExtRefreshCmd	Refresh
+ManagePanel	Process Management
+ManageTab	MANAGE
+ManufacturingSourcesPanel	Sources
+MaterialCommand	Manage Materials
+MaterializedBomCmd	Bill of Materials
+MaterializedBomHybridCmd	Bill of Materials
+MbdTab	Model-Based Definition
+MeasureCommand	Measure
+MeasureSurface	Manual Inspect Surface
+MemoryProfilerCommand	Memory Profiler
+MeshSelectPanel	Select
+MidplaneConstraintCmd	Center Constraint
+MillingTab	Milling
+MinimizeCommand	Minimize
+MirrorCommand	Mirror
+MirrorComponentsCmd	Mirror
+MirrorSketchCommand	Mirror
+MissingXRefMockDebugCmd	Missing XRef Mock Debug
+ModelingToggleCmdDef	Modeling Tools
+ModelingTogglePanel	MODELING TOOLS
+ModifyPanel	Modify
+ModifyScale	Scale
+MotionPanel	Motion
+MSFWmdComponentLibraryCmd	Component Sources
+MSFWmdCreateAggregationAssetWorkingModelCmd	Create Manufacturing Model
+MTextCmd	Text
+MultiViewCmd	Multiple Views
+MyCloudCommand	My Cloud
+NewAssemblyFromPartCommand	Add To Assembly
+NewDocumentCommand	New Design
+NewDrawingMenuCommand	New Drawing
+NewElectronDesignDocumentCommand	New Electronics Design
+NewElectronIntegratedDesignDocumentCommand	New Integrated Electronics Design
+NewElectronLbrDocumentCommand	New Electronics Library
+NewFusionDrawingDocumentCommand	From Design
+NewFusionDrawingTemplateCommand	New Drawing Template
+NewSingleDocumentCommand	New Single Document
+NotificationCenterCommand	Notification Center
+NotifyAutoSaveFilesCommand	Open Recovered Documents (%1%)
+NTestExcMetaCommand	Show NTest
+Offset	Offset
+OpenCommand	Open...
+OpenDocumentCommand	Open...
+OrbitCommand	Orbit
+OutputPanel	Export
+Package3DAlign	Align Package
+Package3DPanel	Package
+Package3DStop	Finish
+Package3DTab	Package
+PackagePanel	Package
+PanCommand	Pan
+ParaMeshInsertAlignCommand	Insert Mesh
+ParametricGraphCmd	Grapher
+PartAlignment_EditAlignment	Edit Alignment
+PartAlignment_ImportResults	Import Inspection Results
+PartAlignment_IronNcProgram	Post for Alignment
+PartAlignment_IronPartAlignmentInfo	Show Part Alignment Information
+PartAlignment_IronShowResults	Show Results
+PartAlignment_IronStrategy_inspectSurface	Inspect Surface
+PartAlignmentPostLive	Post For Live Alignment
+PartAlignmentPostStop	Post with Alignment
+PartAlignmentStart_Delayed	Part Alignment
+PartAlignmentStart_Live	Live Part Alignment
+PartAlignmentStop_Delayed	Exit Part Alignment
+PartAlignmentStop_Live	Exit Live Part Alignment
+PartAlignmentTab	Part Alignment
+PartAssemblePanel	ASSEMBLE
+PasteCommand	Paste
+PatternCircular	Circular Pattern
+PatternOnPath	Pattern on Path
+PatternRectangular	Rectangular Pattern
+PCB3DBoardOutlineEditCommand	Edit Board Outline Sketch
+PCB3DConfigCmd	3D PCB Settings
+PCB3DConfigPanel	PCB
+PCB3DCreatePanel	Create
+PCB3DFlipComponentCmd	Flip Component
+PCB3DModifyPanel	Modify
+PCB3DMoveComponentsCmd	Move Component
+PCB3DOutputsPanel	Outputs
+PCB3DSketchCreatePanel	CREATE
+PCB3DSwitchPanel	Switch
+PCB3DTab	3D PCB
+PCBBasefeatureSolidTab	BASE FEATURE SOLID
+PCBBoardSketchEditCmd	Edit EAGLE Profile
+PCBCreateCmd	Create Unlinked PCB
+PCBCreatePanel	Create
+PCBDefineBoardCmd	PCB Profile
+PCBDeriveCmd	Derive PCB
+PCBEditBoardCmd	Define Board
+PCBExternalComponentCreationCmd	Create Linked PCB
+PCBFlipComponentCmd	Flip Component
+PCBHoleCmd	PCBHole
+PCBImprintCmd	Copy EAGLE Profile
+PCBLinkToBrdCmd	Link to 2D PCB
+PCBModifyPanel	Modify
+PCBMoveComponentsCmd	Move PCB Components
+PCBSketchCreationCmd	Create PCB Sketch
+PCBSketchTab	SKETCH
+PCBStatusCmd	PCB Status
+PCBStop	Finish PCB
+PCBTab	PCB
+PerfFeedbackRecorderCmd	Report Performance Issue
+PerformanceFeedbackCommand	perfFeedback
+PhysicalMaterialCommand	Physical Material
+PIMAssignItemNumberCmd	Assign Item Number
+PIMECOReleaseCmd	Release with Change Order
+PIMGoToChangeOrderCmd	Change Orders
+PIMGoToDashboardCmd	Dashboard
+PIMGoToItemDetailsCmd	Details
+PIMQuickReleaseCmd	Quick Release
+PlasticPartsAssemblePanel	ASSEMBLE
+PlasticPartsCreatePanel	Create
+PlasticPartsInspectPanel	Inspect
+PlasticPartsSetupPanel	Setup
+PlasticTab	PLASTIC
+PLM360DeepRefreshDocumentCommand	Get Latest Updates
+PLM360OpenDetailsCommand	View Details on Web
+PLM360SaveAsCommand	Save As
+PLM360SaveAsLatestOnQATCommand	Save As Latest
+PLM360SaveCommand	Save
+PreferencesCommand	Preferences
+PreReleaseFeedbackCommand	Give Feedback
+PrimitiveBox	Box
+PrimitiveCoil	Coil
+PrimitiveCylinder	Cylinder
+PrimitivePipe	Pipe
+PrimitiveSphere	Sphere
+PrimitiveTorus	Torus
+ProbingTab	Inspection
+ProfileMenuButtonsCommand	Profile Menu Buttons
+ProjectNewCmd	Project
+ProjectToSurface	Project To Surface
+PublisherNewDrawingDocumentCommand	From Animation
+PullDeriveCommand	Insert Derive
+PushDeriveCommand	Derive
+QontextLogoutCommand	Sign Out
+QuickSketchAutoConstraintCommand	Quick Sketch Auto Constraint
+QuickStartCommand	Quick Start
+ReadOnlyPermissionAction	Go to Fusion Team
+RectangularSketchPatternCommand	Rectangular Pattern
+RedoCommand	Redo
+RedoDropDown	Redo Multiple
+ReferenceObjectsCmd	Reference Objects
+RefreshDocumentCommand	Refresh
+RefreshPanel	Refresh
+RelationshipPanel	Relationships
+ReleaseNotesCommand	Release Notes
+ReleasePanel	Release
+RemoveExcessParts	Remove Components
+RenderingEnvCmd	Scene Settings
+RenderOverridesPanel	OPTICAL OVERRIDES
+RenderPanel	Render
+RenderSetupPanel	Setup
+RenderTab	RENDER
+ReplaceWithPrimitivesCommand	Replace with Primitives
+ReportProblemCmd	Report a Problem
+RequestTrialCommand	Upgrade to a Fusion subscription
+ResetToDefaultLayoutCommand	Reset to Default Layout
+ReturnLibraryPanel	Finish
+ReturnPanel	Return
+ReturnToEnvironmentCommand	Return to Previous Workspace
+ReturnToExternalAppCmdDefACAD	Return to AutoCAD
+ReturnToExternalAppCmdDefINV	Return to Inventor
+ReturnToExternalAppCmdDefMoldflow	Return to Moldflow
+Revolve	Revolve
+RigidGroupCmd	Rigid Group
+RunTestsCommand	Run Build Acceptance Tests
+SanityCheckCommand	Sanity check bodies
+SaveAsImageCommand	Capture Image...
+SaveComputedStateCommand	Save Computed State
+SaveDocumentAsCommand	Save As...
+SaveDocumentCommand	Save Local
+SaveMigratedDocumentsCmd	Save Migrated Documents
+ScanSurface	Scan Surface
+ScriptsManagerCommand	Scripts and Add-Ins...
+SearchCommand	Search
+SelectBodyPriorityCommand	Select Body Priority
+SelectByBoundaryCommand	Select By Boundary
+SelectByInvertCommand	Invert Selection
+SelectByNameCommand	Select By Name
+selectChain	Chain Selection
+SelectCommand	Select
+SelectComponentPriorityCommand	Select Component Priority
+SelectEdgePriorityCommand	Select Edge Priority
+SelectFacePriorityCommand	Select Face Priority
+selectFreeForm	Freeform Selection
+SelectionFilterCommand	Selection Filters
+SelectionMenuCommand	Selection
+SelectionPriorityCommands	Selection Priority
+SelectionTools	Selection Tools
+selectPaint	Paint Selection
+SelectPanel	Select
+selectWindow	Window Selection
+ServiceUtilityCommand	Service Utility
+SetSnapValueCmd	Set Increments
+ShapeArcSlotCenterTwoPoint	Center Point Arc Slot
+ShapeArcSlotThreePoint	Three Point Arc Slot
+ShapePolygonCircumscribed	Circumscribed Polygon
+ShapePolygonEdge	Edge Polygon
+ShapePolygonInscribed	Inscribed Polygon
+ShapeRectangleCenter	Center Rectangle
+ShapeRectangleThreePoint	3-Point Rectangle
+ShapeRectangleTwoPoint	2-Point Rectangle
+ShapeSlotCenterPoint	Center Point Slot
+ShapeSlotCenterToCenter	Center to Center Slot
+ShapeSlotOverall	Overall Slot
+ShareFeedbackCommand	Share Feedback
+SheetmetalCosmeticBendPanel	Modify
+SheetMetalCreatePanel	Create
+SheetmetalFlatPatternExitPanel	Finish Flat Pattern
+SheetmetalFlatPatternExportPanel	Export
+SheetMetalFoldCmd	Fold
+SheetMetalModifyPanel	Modify
+SheetmetalRefoldPanel	Refold
+SheetMetalTab	SHEET METAL
+ShowActivityFeedCommand	Show Comments
+ShowBrowserCommand	Show Browser
+ShowChangeAwarenessQATCmd	User Change Awareness
+ShowChangeAwarenessToolbarCmd	Change Summary
+ShowCommandPaletteCommand	Show Command Palette
+ShowCommandToolbarCommand	Show Command Toolbar
+ShowDebugDialogCommand	Show Debug Dialog
+ShowElectronDescriptionCommand	Show Electron Design Description
+ShowFusionHomeCmd	Show Home
+ShowHistoryToolbarCmd	History
+ShowNavigationToolbarCommand	Show Navigation Bar
+ShowPerformanceOverlayCommand	Show Performance Overlay
+ShowTextCommandsCommand	Show Text Commands
+ShowViewCubeCommand	Show ViewCube
+ShowWorkspaceFullScreenCommand	Enter Full Screen
+ShowWorkspaceNormalCommand	Exit Full Screen
+SimilarPartsCommand	Find Similar Components
+SimpleSharingPublicLinkCommand	Share File Link
+SimulationDisplayPanel	Display
+SimulationFinishPanel	Exit Simulation
+SimulationHideTool	Hide Tool
+SimulationInfoPanel	Information
+SimulationInspectPanel	Inspect
+SimulationIssues	Issues
+SimulationModePanel	Mode
+SimulationNCCode	NC Code
+SimulationShowHideMachine	Machine
+SimulationShowHideStock	Stock
+SimulationShowHideToolpath	Toolpaths
+SimulationShowToolFlute	Flute
+SimulationShowToolHolder	Holder
+SimulationShowToolShaft	Shaft
+SimulationStockToModel	Stock to Model
+SimulationStop	Exit Simulation
+SimulationTab	Simulation
+SimulationToolPanel	Tool
+SingleViewCmd	Single View
+SketchAutoConstrainAndFinish	Finish with AutoConstrain
+SketchAutoConstrainCmd	Auto Constrain
+SketchAutoConstraintAndDimCmd	AutoConstrain
+SketchAutoConstraintAndDimFromDatumCmd	AutoConstrain from datum
+SketchConstraintsPanel	CONSTRAINTS
+SketchCreate	Create Sketch
+SketchCreatePanel	CREATE
+SketchDimension	Sketch Dimension
+SketchImportSVG	Insert SVG
+SketchInfoCommand	Sketch Info
+SketchIsoparametricCurve	Isoparametric Curve
+SketchMidpointLine	Midpoint Line
+SketchModifyPanel	MODIFY
+SketchPolygonConstraintCmd	Polygon
+SketchScaleCmd	Sketch Scale
+SketchStop	Finish Sketch
+SketchSymbolTab	SKETCH SYMBOL
+SketchTab	SKETCH
+SnapshotCmd	Capture Position
+SnapshotEditAccept	Finish Position
+SnapshotEditCancel	Cancel Position
+SnapshotPanel	Position
+SnapshotSolidModifyPanel	Modify
+SoftDeleteCommand	Remove
+SolidCreatePanel	Create
+SolidLoft	Loft
+SolidModifyPanel	Modify
+SolidScriptsAddinsPanel	Add-ins
+SolidScriptsAddinsPanelDrawing	Add-ins
+SolidTab	SOLID
+SovereignBannerState	Data location • local
+SplitSupportCmd	Split Supports
+SplitViewCameraCommand	Camera
+SplitViewResetCmd	Reset Views
+SplitViewVisualStyleCommand	Visual Style
+SplitViewWindowSyncCommand	Viewports
+SpunProfileCmd	Spun Profile
+StockModelCommand	Bounding Solid
+StopBaseFeaturePanel	Finish Base Feature
+StopBlockEditPanel	Finish Title Block
+StopBorderEditPanel	Finish Border
+StopPackagePanel	Finish
+StopPCBPanel	Finish PCB
+StopSketchEditPanel	Finish Sketch
+StopSketchPanel	Finish Sketch
+StopSketchSymbolEditPanel	Finish Sketch Symbol
+StopTSplineBaseFeaturePanel	Finish Form
+StopViewSketchEditPanel	Finish Sketch
+StreetTeamCommand	Connect with an Expert
+SubmitAnIdeaCommand	Insider Program
+SubscribeNowCommand	Subscribe Now
+SubscriptionCommand	Subscription
+SupportAndDiagnosticsCommand	Support and Diagnostics
+SurfaceCreatePanel	Create
+SurfaceExtrude	Extrude
+SurfaceLoft	Loft
+SurfaceModifyPanel	Modify
+SurfaceRevolve	Revolve
+SurfaceSculpt	Boundary Fill
+SurfaceSweep	Sweep
+SurfaceTab	SURFACE
+SurfPrimitiveBox	Box
+SurfPrimitiveCoil	Coil
+SurfPrimitiveCylinder	Cylinder
+SurfPrimitivePipe	Pipe
+SurfPrimitiveSphere	Sphere
+SurfPrimitiveTorus	Torus
+Sweep	Sweep
+SwitchDesignDocCmd	Electronics Design
+SwitchPcbDocCmd	2D PCB
+SwitchSchDocCmd	Schematic
+SymbolsPanel	Symbols
+TangentConstraintCmd	Tangent Constraint
+TaskManagementCreateTaskCmd	New Task
+TaskManagementOpenTasksCmd	Open on the Web
+TaskManagementPanel	Task Management
+TaskManagementRelatedTasksCmd	Related Tasks
+TestOptionGroupCommand	Layout Option
+TestQmlCommandDialogCommand	Test QML Command Dialog
+TestTabBarCommand	Test TabBar
+TestTableCommand	Test Table UI
+TestToolkitCommand	Test Toolkit
+TextPanel	Text
+TextureMappingCommand	Texture Map Controls
+ThreeDprintCmdDef	3D Print
+TimelineBuilderCommand	Generate Timeline
+TitleBlockTab	TITLE BLOCK
+ToggleIncrementalMoveCmd	Incremental Move
+ToggleSimulationEngine	Simulate Faster (GPU)
+ToolsInspectPanel	Inspect
+ToolsPanel	Tools
+ToolsTab	UTILITIES
+TrimSketchCmd	Trim
+TryToBuyCommand	Trial ends in 6 days
+TSpline2BRepCommand	Convert
+TSplineAppendFaceCommand	Face
+TSplineBaseFeatureCreationCommand	Create Form
+TSplineBaseFeatureStop	Finish Form
+TSplineBevelEdgeCommand	Bevel Edge
+TSplineBridgeSubDCmd	Bridge
+TSplineCapSettingCommand	Enable Better Performance
+TSplineClearSymmetryCommand	Clear Symmetry
+TSplineCreasedEdgeCommand	Crease
+TSplineCylindrifyCmd	Cylindrify
+TSplineDiagnosticCommand	T-Spline Diagnostics
+TSplineDumpEntityCommand	T-Spline Entity Info
+TSplineEditByCurveCmd	Edit By Curve
+TSplineEditCommand	Edit Form
+TSplineEraseAndFillCmd	Erase And Fill
+TSplineExtrudeCommand	Extrude
+TSplineFillHoleCmd	Fill Hole
+TSplineFlattenSubDCmd	Flatten
+TSplineFreezeCmd	Freeze
+TSplineImportCommand	Insert T-Spline
+TSplineInsertEdgeCommand	Insert Edge
+TSplineInsertPointCommand	Insert Point
+TSplineInternalCircularSymmetryCmd	Circular - Internal
+TSplineInternalMirrorSymmetryCmd	Mirror - Internal
+TSplineInterpolateSubDCmd	Interpolate
+TSplineIsolateSymmetryCmd	Isolate Symmetry
+TSplineLoft	Loft
+TSplineMakeUniformCmd	Make Uniform
+TSplineMatchCmd	Match
+TSplineMergeEdgeCmd	Merge Edge
+TSplineModifyPanel	Modify
+TSplinePrimitiveBoxCommand	Box
+TSplinePrimitiveCylinderCommand	Cylinder
+TSplinePrimitivePanel	Create
+TSplinePrimitivePipe	Pipe
+TSplinePrimitivePlaneCommand	Plane
+TSplinePrimitiveQuadBallCommand	Quadball
+TSplinePrimitiveSphereCommand	Sphere
+TSplinePrimitiveTorusCommand	Torus
+TSplinePullSubDCmd	Pull
+TSplineReflectionCircularSymmetryCmd	Circular - Duplicate
+TSplineReflectionMirrorSymmetryCmd	Mirror - Duplicate
+TSplineRepairBodyCmd	Repair Body
+TSplineRevolveCommand	Revolve
+TSplineSaveAsTSMCommand	Save *.tsm file
+TSplineSlideEdgeCommand	Slide Edge
+TSplineSmoothCmd	Smooth
+TSplineStraightenCmd	Straighten
+TSplineSubsetCmd	Subdivide
+TSplineSweepCommand	Sweep
+TSplineSymmetryPanel	Symmetry
+TSplineThickenCommand	Thicken
+TSplineToggleTessModeCmd	Display Mode
+TSplineUnCreaseEdgeCmd	UnCrease
+TSplineUnFreezeCmd	UnFreeze
+TSplineUnWeldCommand	UnWeld Edges
+TSplineUtilitiesPanel	Utilities
+TSplineWeldCommand	Weld Vertices
+TurningTab	Turning
+TutorialsCommand	Tutorials
+UIDemo	UI Demo
+UndoCommand	Undo
+UndoDropDown	Undo Multiple
+UpdateDerivedSchCmd	Get Latest Derived Schematic
+UpdateNowCommand	Check for Updates
+UploadCommand	Upload...
+UserDisplayNameCommand	no user logged in
+UserHubsCommand	Switch Team | menu: Switch Hubs
+UserProfileCommand	User Profile
+UtilitiesTab	Utilities
+UtilityPanel	Utility
+VideosCommand	Essential Videos
+ViewCameraCommand	Camera
+ViewDisplayCommand	Display Settings
+ViewEffectCommand	Effects
+ViewEnvCommand	Environment
+ViewGraphicsPresetCommand	Graphics Preset
+ViewLayoutGridCommand	Grid and Snaps
+ViewSelectionEffectCommand	Selection Effect
+ViewSketchTab	SKETCH
+ViewsPanel	Create
+ViewVisualStyleCommand	Visual Style
+ViewWidgetCommand	View
+VisibilityOverrideCommand	Object Visibility
+VolFieldAddLatticeCommand	Add Lattice
+VolFieldCreateLatticeCommand	Volumetric Lattice
+VolFieldModelToMeshCommand	Convert Volumetric Model to Mesh
+VolFieldRemoveModelCommand	Remove
+VolFieldSolidityAlongPathCommand	Solidity Along Path
+VolFieldSolidityOffsetCommand	Solidity Offset
+VolFieldTextureCommand	Volumetric Texture
+VolFieldVolumetricModelCommand	Volumetric Model
+WalkthroughCommand	Take a Tour
+WhatsNewCommand	What's New
+ZoomCommand	Zoom
+ZoomFitCommandGroup	Zoom Window
+ZoomWindowCommand	Zoom Window
+FusionSolidEnvironment	Design
+GenerativeEnvironment	Generative Design
+FusionRenderEnvironment	Render
+Publisher3DEnvironment	Animation
+SimulationEnvironment	Simulation
+CAMEnvironment	Manufacture
+FusionDocumentationEnvironment	Drawing
