@@ -306,7 +306,11 @@ impl Arc3D {
         if !finite_p3(center) {
             return invalid("argument center is invalid");
         }
-        let (n, r) = check_axes(normal, reference_vector, "argument normal is invalid for the arc axes")?;
+        let (n, r) = check_axes(
+            normal,
+            reference_vector,
+            "argument normal is invalid for the arc axes",
+        )?;
         if !curve_radius_is_valid(radius) {
             return invalid("argument radius is invalid");
         }
@@ -394,7 +398,11 @@ impl Arc3D {
         normal: Vector3,
         reference_vector: Vector3,
     ) -> Result<(), GeomError> {
-        let (n, r) = check_axes(normal, reference_vector, "argument normal is invalid for the arc axes")?;
+        let (n, r) = check_axes(
+            normal,
+            reference_vector,
+            "argument normal is invalid for the arc axes",
+        )?;
         self.normal = n;
         self.reference = r;
         Ok(())
