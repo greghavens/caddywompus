@@ -81,12 +81,12 @@ impl Hold {
                 (q - a).cross(d).length() <= HOLD_TOL
             }
             Hold::OnCircle(q, c, r) => (q.distance_to(m.transform_point(c)) - r).abs() <= HOLD_TOL,
-            Hold::Locked => m
-                .m
-                .iter()
-                .flatten()
-                .zip(Matrix4::IDENTITY.m.iter().flatten())
-                .all(|(a, b)| (a - b).abs() <= HOLD_TOL),
+            Hold::Locked => {
+                m.m.iter()
+                    .flatten()
+                    .zip(Matrix4::IDENTITY.m.iter().flatten())
+                    .all(|(a, b)| (a - b).abs() <= HOLD_TOL)
+            }
         }
     }
 }
@@ -218,7 +218,12 @@ impl Sketch {
     }
 
     /// Plan the point `id` at `to`, whatever its flags (the caller decides what is held).
-    fn place_point(&self, plan: &mut EditPlan, id: EntityId, to: Point3) -> Result<(), SketchError> {
+    fn place_point(
+        &self,
+        plan: &mut EditPlan,
+        id: EntityId,
+        to: Point3,
+    ) -> Result<(), SketchError> {
         let Some(SketchEntity::Point(p)) = self.entity_by_id(id) else {
             return Ok(());
         };
@@ -268,7 +273,9 @@ impl Sketch {
         }
         let mut now = base.clone();
         for r in &original.point_refs {
-            let (Some(SketchEntity::Point(p)), Some(q)) = (self.entity_by_id(*r), self.point_now(plan, *r)) else {
+            let (Some(SketchEntity::Point(p)), Some(q)) =
+                (self.entity_by_id(*r), self.point_now(plan, *r))
+            else {
                 continue;
             };
             if let Some((i, _)) = old
@@ -341,13 +348,13 @@ impl Sketch {
                 degree: *degree,
                 fit_points: now,
             },
-            CurveGeometry::ControlPointSpline {
-                degree, knots, ..
-            } => CurveGeometry::ControlPointSpline {
-                degree: *degree,
-                control_points: now,
-                knots: knots.clone(),
-            },
+            CurveGeometry::ControlPointSpline { degree, knots, .. } => {
+                CurveGeometry::ControlPointSpline {
+                    degree: *degree,
+                    control_points: now,
+                    knots: knots.clone(),
+                }
+            }
             CurveGeometry::Conic { rho, .. } => CurveGeometry::Conic {
                 nurbs: crate::sketch::conic_nurbs(now[0], now[1], now[2], *rho)
                     .map_err(|_| SketchError::EditInput("degenerate_transform"))?,
@@ -745,16 +752,11 @@ impl Sketch {
             }
             if c.kind == CurveKind::Line {
                 self.refit(&mut plan, c.id)?;
-            } else if c
-                .point_refs
-                .iter()
-                .filter(|r| moved.contains(r))
-                .any(|r| {
-                    self.point_now(&plan, *r).is_some_and(|q| {
-                        nearest_on_carrier(&c.curve, q).is_none_or(|n| n.distance_to(q) > REF_TOL)
-                    })
+            } else if c.point_refs.iter().filter(|r| moved.contains(r)).any(|r| {
+                self.point_now(&plan, *r).is_some_and(|q| {
+                    nearest_on_carrier(&c.curve, q).is_none_or(|n| n.distance_to(q) > REF_TOL)
                 })
-            {
+            }) {
                 return Ok(None);
             } else {
                 self.refit(&mut plan, c.id)?;
