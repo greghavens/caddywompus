@@ -3,3 +3,4 @@
 
 pub mod filters;
 pub mod recognition;
+pub mod signature;
