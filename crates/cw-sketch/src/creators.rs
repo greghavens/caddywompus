@@ -1277,11 +1277,9 @@ impl Sketch {
         if !is_finite(rho_value) || rho_value <= 0.0 || rho_value >= 1.0 {
             return Err(SketchError::InvalidArgument("rhoValue"));
         }
-        // A rho inside (0, 1) can still give a weight the kernel refuses (rho = 1e-310 makes
-        // the middle weight about 1e-310): that is reported as a bad rhoValue before any
-        // point is created.
-        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value)
-            .map_err(|_| SketchError::InvalidArgument("rhoValue"))?;
+        // A rho inside (0, 1) the kernel refuses (beyond 1e-11 of either end) and collinear
+        // points still create the conic: its curve is simply not built.
+        let nurbs = crate::sketch::conic_nurbs(start_point, apex_point, end_point, rho_value);
         let geometry = CurveGeometry::Conic {
             nurbs,
             rho: rho_value,
@@ -1800,7 +1798,10 @@ struct BlendJoint {
 
 /// The joint of an open curve nearer `hint`. Closed curves, curves whose ends meet and ends
 /// without a tangent fail (code 3, `blend_failed`).
-fn blend_joint(curve: &crate::entity::SketchCurve, hint: Point3) -> Result<BlendJoint, SketchError> {
+fn blend_joint(
+    curve: &crate::entity::SketchCurve,
+    hint: Point3,
+) -> Result<BlendJoint, SketchError> {
     let failed = SketchError::InvalidGeometry("blend_failed");
     if matches!(
         curve.curve,
@@ -1846,8 +1847,16 @@ fn blend_conditions(
     let points = [first.point, second.point];
     // The first curve's direction, turned round when the joint is its start; the second
     // curve's, turned round when the joint is its end.
-    let out_of_first = if first.at_start { -first.direction } else { first.direction };
-    let into_second = if second.at_start { second.direction } else { -second.direction };
+    let out_of_first = if first.at_start {
+        -first.direction
+    } else {
+        first.direction
+    };
+    let into_second = if second.at_start {
+        second.direction
+    } else {
+        -second.direction
+    };
     let straight = fitted_curve(&points)?;
     let t0 = handle_tangent(&points, &straight, 0)?.length();
     let start = |length: f64| FitCondition {
@@ -2275,12 +2284,23 @@ mod tests {
             panic!("fitted spline")
         };
         let close = |v: Vector3, x: f64, y: f64| (v.x - x).abs() < 1e-5 && (v.y - y).abs() < 1e-5;
-        assert!(close(conditions[0].tangent, 1.669_637, 0.0), "{:?}", conditions[0]);
-        assert!(close(conditions[1].tangent, 1.493_369, 0.746_684), "{:?}", conditions[1]);
+        assert!(
+            close(conditions[0].tangent, 1.669_637, 0.0),
+            "{:?}",
+            conditions[0]
+        );
+        assert!(
+            close(conditions[1].tangent, 1.493_369, 0.746_684),
+            "{:?}",
+            conditions[1]
+        );
         let curve = crate::spline_fit::fitted_spline_curve(c.geometry()).expect("curve");
         let at = |t: f64| {
             let d = curve.eval_mapped(t, 1);
-            (Point3::new(d[0][0], d[0][1], d[0][2]), Vector3::new(d[1][0], d[1][1], d[1][2]))
+            (
+                Point3::new(d[0][0], d[0][1], d[0][2]),
+                Vector3::new(d[1][0], d[1][1], d[1][2]),
+            )
         };
         assert!(close(at(0.0).1, 8.753_308, 0.0));
         assert!(close(at(1.0).1, 7.003_683, 3.501_841));
@@ -2289,7 +2309,11 @@ mod tests {
             (0.5, 4.206_873, 1.585_948),
             (0.75, 2.660_926, 2.209_108),
         ] {
-            assert!(at(t).0.distance_to(Point3::new(x, y, 0.0)) < 1e-5, "t {t}: {:?}", at(t).0);
+            assert!(
+                at(t).0.distance_to(Point3::new(x, y, 0.0)) < 1e-5,
+                "t {t}: {:?}",
+                at(t).0
+            );
         }
     }
 
@@ -2342,8 +2366,11 @@ mod tests {
             let Some(SketchEntity::Curve(c)) = s.entity_by_id(id) else {
                 panic!("conic")
             };
-            let CurveGeometry::Conic { nurbs, .. } = c.geometry() else {
-                panic!("conic")
+            let CurveGeometry::Conic {
+                nurbs: Some(nurbs), ..
+            } = c.geometry()
+            else {
+                panic!("built conic")
             };
             assert_eq!(nurbs.degree(), 2);
             let w = rho / (1.0 - rho);
@@ -2352,7 +2379,10 @@ mod tests {
             assert_eq!(knots.len(), 6);
             assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
             for k in &knots[3..] {
-                assert!((k - length).abs() < 1e-12, "rho {rho}: knot {k}, want {length}");
+                assert!(
+                    (k - length).abs() < 1e-12,
+                    "rho {rho}: knot {k}, want {length}"
+                );
             }
         }
     }
