@@ -224,8 +224,8 @@ impl<'a> CylinderFeatures<'a> {
     }
 }
 
-/// `CoilFeatures` (§21.2): read-only (`item`, `itemByName`, `count` only — the shipped
-/// `XLayerCoilFeatures.cpp` implements exactly these three).
+/// `CoilFeatures` (§21.2): read-only (`item`, `itemByName`, `count` only — the reference
+/// implements exactly these three).
 #[derive(Clone, Copy, Debug)]
 pub struct CoilFeatures<'a> {
     comp: &'a Component,
