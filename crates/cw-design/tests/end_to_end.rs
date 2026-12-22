@@ -122,9 +122,29 @@ fn build_edit_roll_save_reload_export_import() {
     doc.design_mut().set_parameter_value(p, 5.0).expect("value");
     assert!(doc.is_dirty());
     assert_eq!(doc.save("second").expect("save"), 2);
+    // Saving an unchanged document writes no version and fires no event.
+    let saved = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = saved.clone();
+    doc.design_mut().subscribe(move |e| {
+        if matches!(e, cw_design::DesignEvent::DocumentSaved { .. }) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    assert!(!doc.is_dirty());
+    assert_eq!(doc.save("unchanged").expect("save"), 2);
+    assert_eq!(saved.get(), 0);
     assert_eq!(
         doc.versions().unwrap(),
         vec![(1, "first".to_owned()), (2, "second".to_owned())]
+    );
+    // A never-saved document cannot be saved in place.
+    assert_eq!(
+        Document::new(Design::new_parametric())
+            .save("none")
+            .expect_err("never saved")
+            .code()
+            .value(),
+        3
     );
     let second = Snapshot::of(doc.design());
     drop(doc);
