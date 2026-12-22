@@ -260,7 +260,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
             i
         });
         let last_span = (r1 < END_WEIGHT_RATIO).then(|| {
-            let mult = k.iter().rev().take_while(|&&x| (x - last).abs() < KNOT_TOLERANCE).count();
+            let mult = k
+                .iter()
+                .rev()
+                .take_while(|&&x| (x - last).abs() < KNOT_TOLERANCE)
+                .count();
             k.len() - mult - 1
         });
         (first, last_span, r1)
@@ -357,7 +361,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
             let mid = (hi + lo) * 0.5;
             if minw == 0.0 {
                 let total = self.length_with(lo, hi, 0.1);
-                minw = if width > tol { (total * tol) / width } else { tol };
+                minw = if width > tol {
+                    (total * tol) / width
+                } else {
+                    tol
+                };
             }
             if minw > width {
                 return t;
