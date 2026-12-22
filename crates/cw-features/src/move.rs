@@ -37,16 +37,16 @@
 //!   rollTo); the model resolves the parameters on the feature view (the API
 //!   places them on the definition objects — §4.2 "parameters appear in the
 //!   model parameter table").
-//! - §4.2 creation path (RESOLVED round 3; helper `180487fd0`,
-//!   `Na::MoveComponentObjectsRequest`): `add` fails with code 3 when
+//! - §4.2 creation path (RESOLVED round 3): `add` fails with code 3 when
 //!   `inputEntities` is empty; in a direct design the helper first sorts the
-//!   input into faces and features and, if there are any, runs an
-//!   `Na::TweakFacesRequest` (compute layer — not modelled here), then runs the
+//!   input into faces and features and, if there are any, runs a
+//!   face-tweak step (compute layer — not modelled here), then runs the
 //!   move itself. The persisted `moveMethodType`: translate (XYZ and along
 //!   entity) 0, rotate 1, point to point 2, free move 5 (also the request's
 //!   initial value), point to position 6; values 3 and 4 are the align modes
-//!   the API never sets. Every API-created move is stored as `DcMoveFeature`
-//!   (the API layer imports neither `setAsMoveFace` nor `setAsMoveBody`).
+//!   the API never sets. Every API-created move is stored as a plain move
+//!   feature (the API layer never marks it as a move-face or move-body
+//!   variant).
 //! - §4.2 persistence: the move type, entity references, parameters and the
 //!   `isDesignSpace` flag are all stored with the feature. §24.6 is silent on
 //!   the move families, so the model allocates the parameters with provisional
@@ -69,10 +69,10 @@ use crate::parameter::ModelParameter;
 use crate::sweep::ConstructionAxisId;
 
 // ---------------------------------------------------------------------------
-// The move type (§4.2, DcMoveMatrix `moveMethodType`)
+// The move type (§4.2, the persisted `moveMethodType`)
 // ---------------------------------------------------------------------------
 
-/// The persisted move method type (§4.2, `DcMoveMatrix::moveMethodType`):
+/// The persisted move method type (§4.2, `moveMethodType`):
 /// translate 0 (XYZ and along entity — the definition variant tells them
 /// apart, the persisted `moveDirectionType`), rotate 1, point to point 2,
 /// free move 5 (also the request's initial value), point to position 6.
@@ -342,7 +342,7 @@ pub enum MoveFeatureDefinition {
 }
 
 impl MoveFeatureDefinition {
-    /// The persisted move type (§4.2, `DcMoveMatrix::moveMethodType`): both
+    /// The persisted move type (§4.2, `moveMethodType`): both
     /// translate variants persist 0 (the persisted `moveDirectionType` tells
     /// them apart; the model keeps the distinction in the variant).
     #[must_use]
@@ -667,7 +667,7 @@ pub fn add_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Featur
 /// the move type are validated, the feature is created with the role
 /// parameters of its move type, and the state is stored on parametric designs
 /// only. In a direct design the real helper first sorts the input into faces
-/// and features and runs an `Na::TweakFacesRequest` before the move (compute
+/// and features and runs a face-tweak step before the move (compute
 /// layer — not modelled at this layer, `UNCERTAIN.md`).
 fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<FeatureId, FeatureError> {
     // §4.2: `add` fails with code 3 when `inputEntities` is empty.
@@ -722,8 +722,8 @@ fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Feature
 // ---------------------------------------------------------------------------
 
 /// The `MoveFeatures` collection (§4.2): `item`, `count`, `itemByName`,
-/// `createInput` (RETIRED), `createInput2` and `add` (vtable order: 25 item;
-/// 26 count; 27 createInput; 28 add; 29 itemByName; 30 createInput2).
+/// `createInput` (RETIRED), `createInput2` and `add` (listed in the order item,
+/// count, createInput, add, itemByName, createInput2).
 #[derive(Clone, Copy, Debug)]
 pub struct MoveFeatures<'a> {
     comp: &'a Component,
