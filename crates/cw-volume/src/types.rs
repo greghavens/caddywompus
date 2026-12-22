@@ -110,12 +110,17 @@ pub enum GraphTypes {
 
 /// The type of a volumetric model (`VolFieldModel::getModelType`).
 ///
-/// The lattice (type 1), textured (type 2) and textured lattice (type 3) models;
-/// [`VolFieldModelType::from_u8`] refuses any other value. The lattice model is the
-/// `Default`.
+/// The type is derived from the primary graph on every call: the lattice model (type 1) has
+/// its lattice density channel fed, the textured model (type 2) its texture density channel,
+/// the textured lattice model (type 3) both, and type 0 neither (a deleted density channel
+/// counts as unfed). [`VolFieldModelType::from_u8`] refuses any other value. The lattice
+/// model is the `Default`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum VolFieldModelType {
+    /// Neither density channel is fed (type 0): `canEvaluateGraph` is false for any graph
+    /// that has a channel node.
+    Empty = 0,
     /// A lattice model (type 1).
     #[default]
     Lattice = 1,
@@ -126,10 +131,11 @@ pub enum VolFieldModelType {
 }
 
 impl VolFieldModelType {
-    /// Maps a stored type value; any value other than 1, 2 and 3 is not described.
+    /// Maps a stored type value; any value other than 0, 1, 2 and 3 is not described.
     #[must_use]
     pub fn from_u8(v: u8) -> Option<Self> {
         match v {
+            0 => Some(Self::Empty),
             1 => Some(Self::Lattice),
             2 => Some(Self::Textured),
             3 => Some(Self::TexturedLattice),
@@ -387,7 +393,7 @@ mod tests {
             VolFieldModelType::from_u8(3),
             Some(VolFieldModelType::TexturedLattice)
         );
-        assert_eq!(VolFieldModelType::from_u8(0), None);
+        assert_eq!(VolFieldModelType::from_u8(0), Some(VolFieldModelType::Empty));
         assert_eq!(VolFieldModelType::from_u8(4), None);
     }
 
