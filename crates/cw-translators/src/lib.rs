@@ -8,6 +8,7 @@
 //! - [`neutron`]: the bridge between the object model and a design (§4);
 //! - [`ext`]: the extension data the formats carry (§5);
 //! - [`formats`]: the format readers and writers (§6 onwards);
+//! - [`requests`]: the per-format save options and the open, import and export flows;
 //! - [`tess`]: the B-Rep faceter the mesh writers use;
 //! - [`error`], [`units`]: the error model and the unit tables;
 //! - [`clock`]: local time for the header time stamps.
@@ -21,6 +22,7 @@ pub mod ext;
 pub mod formats;
 pub mod neutron;
 pub mod options;
+pub mod requests;
 pub mod tess;
 pub mod units;
 
