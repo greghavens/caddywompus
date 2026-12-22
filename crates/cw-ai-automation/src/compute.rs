@@ -404,7 +404,7 @@ pub struct ComputeServer {
     pub compute_min_for_editing: bool,
     /// `Compute.enableShowComputedFeature`, default off, not persisted.
     pub show_computed_feature: bool,
-        /// The application-wide multi-thread option the parallel gate also requires.
+    /// The application-wide multi-thread option the parallel gate also requires.
     pub application_multi_thread: bool,
 }
 
@@ -552,7 +552,9 @@ impl ComputeServer {
                 ),
             },
             CMD_COMPUTE_MINIMUM => match design.compute_minimum() {
-                Ok(()) => self.after_compute(design, CommandOutput::ok("Compute minimum finished.")),
+                Ok(()) => {
+                    self.after_compute(design, CommandOutput::ok("Compute minimum finished."))
+                }
                 Err(error) => CommandOutput::failed(error.message()),
             },
             CMD_COMPUTE_TIME => self.compute_time(design, parameters),
@@ -612,7 +614,9 @@ impl ComputeServer {
         } else {
             match design.compute_time_in_theory(cpus) {
                 Some(times) => times,
-                None => return CommandOutput::failed("The active design has no parametric history."),
+                None => {
+                    return CommandOutput::failed("The active design has no parametric history.");
+                }
             }
         };
         let mut line = String::new();
@@ -706,10 +710,9 @@ fn check_no_edited_nodes(design: &Design) -> CommandOutput {
     for node in nodes {
         let (id, name) = match node {
             EditedNode::Entry(key) => (key.index(), design.entry_name(key).unwrap_or_default()),
-            EditedNode::Parameter(key) => (
-                key.index(),
-                design.parameter_name(key).unwrap_or_default(),
-            ),
+            EditedNode::Parameter(key) => {
+                (key.index(), design.parameter_name(key).unwrap_or_default())
+            }
         };
         output.lines.push(format!("  {id} {name}"));
     }
@@ -722,26 +725,26 @@ fn general_number(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
         return format!("{value}");
     }
-    let exponent = value.abs().log10().floor() as i32;
-    let trim = |text: String| {
+    let trim = |text: &str| {
         if text.contains('.') {
             text.trim_end_matches('0').trim_end_matches('.').to_owned()
         } else {
-            text
+            text.to_owned()
         }
     };
-    if !(-5..6).contains(&exponent) {
-        let mantissa = value / 10f64.powi(exponent);
-        let mut text = trim(format!("{mantissa:.5}"));
-        if text == "10" || text == "-10" {
-            return general_number(value * 1.000_000_1);
-        }
+    // The exponent after rounding to six significant digits decides the style: below
+    // -4 or from 6 up the value prints in scientific form, otherwise in fixed form.
+    let scientific = format!("{value:.5e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if !(-4..6).contains(&exponent) {
         let sign = if exponent < 0 { '-' } else { '+' };
+        let mut text = trim(mantissa);
         let _ = write!(text, "e{sign}{:02}", exponent.abs());
         return text;
     }
     let decimals = usize::try_from(5 - exponent).unwrap_or(0);
-    trim(format!("{value:.decimals$}"))
+    trim(&format!("{value:.decimals$}"))
 }
 
 /// `Fusion.DumpFeaturesByComputeTime` (§12.3): the root component's features with the
@@ -1008,7 +1011,11 @@ mod tests {
         let out = server.run(CMD_CHECK_NO_EDITED_NODES, &[], Some(&mut design));
         assert!(out.ok, "{out:?}");
         assert!(server.run(CMD_COMPUTE_MINIMUM, &[], Some(&mut design)).ok);
-        let out = server.run(CMD_DUMP_FEATURES_BY_COMPUTE_TIME, &params(&["/csv"]), Some(&mut design));
+        let out = server.run(
+            CMD_DUMP_FEATURES_BY_COMPUTE_TIME,
+            &params(&["/csv"]),
+            Some(&mut design),
+        );
         assert!(out.ok);
         assert_eq!(out.lines.len(), 1);
         let columns: Vec<&str> = out.lines[0].split(',').collect();
