@@ -38,36 +38,70 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// The evaluation span of `t` in `axis`: the span `[kᵢ, kᵢ₊₁]` with `kᵢ < t <= kᵢ₊₁`, so an
-/// interior knot and the range end are evaluated from the span below them; parameters at or
-/// before the range start use the first nonempty span, parameters past the end the last.
-pub(crate) fn surface_span(axis: &Axis, t: f64) -> usize {
+/// The side a parameter is evaluated from: `+1` (the span above) near the range start or
+/// before the first knot, `-1` (the span below) everywhere else.
+pub(crate) fn surface_side(axis: &Axis, t: f64) -> i32 {
+    let r = axis.range();
+    let mut side = 0;
+    if t < r.start + WRAP_SLACK {
+        side = 1;
+    }
+    if t > r.end - WRAP_SLACK {
+        side = -1;
+    }
+    if side == 0 {
+        side = if t < axis.ev_knots[0] + WRAP_SLACK {
+            1
+        } else {
+            -1
+        };
+    }
+    side
+}
+
+/// The evaluation span of `t` in `axis` for `side` (see [`surface_side`]).
+///
+/// The span `[kᵢ, kᵢ₊₁)` of nonzero length with `kᵢ <= t < kᵢ₊₁` is chosen (the last one at
+/// or past the range end, the first one before the range start). Then, on side `-1`, a
+/// parameter within `1e-10` above `kᵢ` moves to the nonzero span below, and on side `+1`
+/// one within `1e-10` below `kᵢ₊₁` moves to the nonzero span above. So an interior knot and
+/// the range end are evaluated from the span below them and the range start from the
+/// first span.
+pub(crate) fn surface_span(axis: &Axis, t: f64, side: i32) -> usize {
     let k = &axis.ev_knots;
     let (p, n) = (axis.degree, axis.count);
+    let nonzero = |i: usize| k[i] < k[i + 1];
     let mut first = p;
-    while first + 1 < n && !(k[first] < k[first + 1]) {
+    while first + 1 < n && !nonzero(first) {
         first += 1;
     }
     let mut last = n - 1;
-    while last > first && !(k[last] < k[last + 1]) {
+    while last > first && !nonzero(last) {
         last -= 1;
     }
-    if !(t > k[first]) {
-        return first;
-    }
-    if t > k[last + 1] {
-        return last;
-    }
-    let (mut lo, mut hi) = (first, last);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if t <= k[mid + 1] {
-            hi = mid;
-        } else {
-            lo = mid + 1;
+    let mut i = if t >= k[last + 1] {
+        last
+    } else if t < k[first] {
+        first
+    } else {
+        (first..=last)
+            .find(|&i| nonzero(i) && k[i] <= t && t < k[i + 1])
+            .unwrap_or(last)
+    };
+    if side < 0 && t < k[i] + WRAP_SLACK && i > first {
+        let mut j = i - 1;
+        while j > first && !nonzero(j) {
+            j -= 1;
         }
+        i = j;
+    } else if side > 0 && t > k[i + 1] - WRAP_SLACK && i < last {
+        let mut j = i + 1;
+        while j < last && !nonzero(j) {
+            j += 1;
+        }
+        i = j;
     }
-    lo
+    i
 }
 
 /// `t` wrapped into a periodic direction's range: a parameter within `1e-10` of an end is
@@ -116,8 +150,12 @@ impl NurbsSurface {
         if self.empty {
             return [[[0.0; 3]; 4]; 4];
         }
+        let (side_u, side_v) = (surface_side(&self.u, u), surface_side(&self.v, v));
         let (u, v) = (wrap(&self.u, u), wrap(&self.v, v));
-        let (su, sv) = (surface_span(&self.u, u), surface_span(&self.v, v));
+        let (su, sv) = (
+            surface_span(&self.u, u, side_u),
+            surface_span(&self.v, v, side_v),
+        );
         let h = crate::eval::surface_hders(
             self.u.degree,
             self.v.degree,
@@ -305,10 +343,12 @@ impl SurfaceEvaluator for NurbsSurface {
         Singularities::NONE
     }
 
-    /// The unit normal (zero where the partial derivatives are parallel or vanish).
+    /// The unit normal (zero where the partial derivatives are parallel or vanish), negated
+    /// when a transform reversed it.
     fn normal_at_parameter(&self, uv: Point2) -> Result<Vector3, EvalError> {
         let s = self.eval_uv(uv.x, uv.y, 1);
-        Ok(v3(Self::normal_from(s[1][0], s[0][1])))
+        let n = v3(Self::normal_from(s[1][0], s[0][1]));
+        Ok(if self.normal_flip { -n } else { n })
     }
 
     /// The normal at the closest parameters, with no distance check.
