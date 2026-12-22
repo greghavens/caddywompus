@@ -685,7 +685,7 @@ impl Design {
             true,
             vec![Op::Construction(ConstructionOp::Redefine {
                 index,
-                definition: def,
+                definition: Box::new(def),
             })],
         )?;
         self.withdraw_failed_compute(index)?;
@@ -815,7 +815,7 @@ impl Design {
             true,
             vec![Op::Construction(ConstructionOp::SetFixed {
                 index,
-                definition: def,
+                definition: Box::new(def),
             })],
         )?;
         Ok(true)
