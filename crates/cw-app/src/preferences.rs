@@ -66,6 +66,54 @@ fn in_range(v: i32, lo: i32, hi: i32, what: &str) -> AppResult<()> {
     if (lo..=hi).contains(&v) { Ok(()) } else { Err(bad(what)) }
 }
 
+/// The `UserLanguages` value of the desktop's language (`LC_ALL`, `LC_MESSAGES`, `LANG`),
+/// English (3) when it has no translation.
+#[must_use]
+pub fn os_language() -> i32 {
+    let tag = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    language_of(&tag)
+}
+
+/// The `UserLanguages` value of a locale tag such as `de_DE.UTF-8`.
+#[must_use]
+pub fn language_of(tag: &str) -> i32 {
+    let tag = tag.split(['.', '@']).next().unwrap_or("").replace('-', "_");
+    let lang = tag.split('_').next().unwrap_or("").to_ascii_lowercase();
+    let region = tag.split('_').nth(1).unwrap_or("").to_ascii_uppercase();
+    match (lang.as_str(), region.as_str()) {
+        ("zh", "TW" | "HK" | "MO") => 1,
+        ("zh", _) => 0,
+        ("cs", _) => 2,
+        ("fr", _) => 4,
+        ("de", _) => 5,
+        ("hu", _) => 6,
+        ("it", _) => 7,
+        ("ja", _) => 8,
+        ("ko", _) => 9,
+        ("pl", _) => 10,
+        ("pt", "BR") => 11,
+        ("ru", _) => 12,
+        ("es", _) => 13,
+        ("tr", _) => 14,
+        _ => 3,
+    }
+}
+
+/// The caddywompus data folder: `$XDG_DATA_HOME/caddywompus`, else
+/// `$HOME/.local/share/caddywompus`.
+#[must_use]
+pub fn data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("caddywompus"))
+}
+
 /// `GeneralPreferences`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneralPreferences {
@@ -93,6 +141,15 @@ pub struct GeneralPreferences {
     versioning_interval: i32,
     /// `automaticRecoveryBackupInterval`, minutes, stored as a double.
     recovery_interval: f64,
+    /// `offlineCachePeriod`, days.
+    offline_cache_period: f64,
+    /// The stored option behind `isCreateNewShortcutsWhenUpdatingFusionEnabled` and its
+    /// inverse `isSkipCreationWhenLiveUpdate`.
+    create_new_shortcuts_when_updating: bool,
+    /// `areAutodesk360NotificationsShown`.
+    pub are_notifications_shown: bool,
+    /// `isWindowsTouchpadUsedForGestures`: touchpad scrolling navigates.
+    pub is_touchpad_used_for_gestures: bool,
     /// `isAutomaticSaveOnCloseEnabled`.
     pub is_automatic_save_on_close_enabled: bool,
     /// `isAutomaticVersioningEnabled`.
@@ -126,31 +183,35 @@ pub struct GeneralPreferences {
 impl Default for GeneralPreferences {
     fn default() -> Self {
         Self {
-            user_language: 3,
+            user_language: os_language(),
             default_modeling_orientation: Z_UP_ORIENTATION,
             default_orbit: 0,
             pan_zoom_orbit_shortcuts: 0,
             user_interface_theme: 4,
-            startup_experience: 1,
+            startup_experience: 0,
             areas_of_interest: 0,
             default_design_type: 2,
             selection_bar_hide_behavior: 0,
             view_cube_size: 0,
             versioning_interval: 60,
             recovery_interval: 5.0,
+            offline_cache_period: 15.0,
+            create_new_shortcuts_when_updating: false,
+            are_notifications_shown: true,
+            is_touchpad_used_for_gestures: false,
             is_automatic_save_on_close_enabled: false,
             is_automatic_versioning_enabled: false,
             is_show_recover_documents_on_startup: true,
             is_hang_detection_enabled: false,
             are_tooltips_shown: true,
             is_command_prompt_shown: true,
-            are_tips_and_tricks_shown: true,
+            are_tips_and_tricks_shown: false,
             are_in_command_errors_and_warnings_shown: true,
-            is_gesture_based_view_navigation_used: false,
+            is_gesture_based_view_navigation_used: true,
             is_zoom_direction_reversed: false,
             is_camera_pivot_enabled: true,
             is_default_measure_shown: true,
-            is_new_document_tab_creates_default_design: true,
+            is_new_document_tab_creates_default_design: false,
             is_spacebar_repeats_last_command_enabled: true,
         }
     }
@@ -194,7 +255,7 @@ impl GeneralPreferences {
     enum_member!(startup_experience, set_startup_experience, startup_experience,
         |v| in_range(v, 0, 1, "startupExperience"), "startupExperience");
     enum_member!(areas_of_interest, set_areas_of_interest, areas_of_interest,
-        |v| if v & !(2 | 4 | 16) == 0 { Ok(()) } else { Err(bad("areasOfInterest")) },
+        |v| if v != 0 && v & !(2 | 4 | 16) == 0 { Ok(()) } else { Err(bad("areasOfInterest")) },
         "areasOfInterest");
     enum_member!(default_design_type, set_default_design_type, default_design_type,
         |v| in_range(v, 0, 4, "defaultDesignType"), "defaultDesignType");
@@ -207,21 +268,73 @@ impl GeneralPreferences {
         versioning_interval, |v| in_range(v, 15, 120, "automateVersioningTimeInterval"),
         "automateVersioningTimeInterval");
 
-    /// `activeUserInterfaceTheme`: the theme in use, with "follow the desktop" resolved to
-    /// light gray or dark blue by the desktop's colour scheme.
+    /// `activeUserInterfaceTheme`: the stored theme, with "follow the desktop" (4) resolved
+    /// each time it is read to dark blue (2) on a dark desktop and light gray (1) otherwise.
     #[must_use]
     pub const fn active_user_interface_theme(&self, desktop_dark: bool) -> i32 {
         match self.user_interface_theme {
-            4 => {
-                if desktop_dark {
-                    2
-                } else {
-                    1
-                }
-            }
-            0 | 1 => 1,
-            _ => 2,
+            4 if desktop_dark => 2,
+            4 => 1,
+            other => other,
         }
+    }
+
+    /// `offlineCachePeriod`, days.
+    #[must_use]
+    pub const fn offline_cache_period(&self) -> f64 {
+        self.offline_cache_period
+    }
+
+    /// `offlineCachePeriod` setter.
+    ///
+    /// # Errors
+    /// Code 3 outside 7..=360 days.
+    pub fn set_offline_cache_period(&mut self, days: f64) -> AppResult<bool> {
+        api(|| {
+            if !(7.0..=360.0).contains(&days) {
+                return Err(bad("offlineCachePeriod"));
+            }
+            self.offline_cache_period = days;
+            Ok(true)
+        })
+    }
+
+    /// `graphicsDriver`: always automatic selection (2) on Linux.
+    #[must_use]
+    pub const fn graphics_driver(&self) -> i32 {
+        2
+    }
+
+    /// `graphicsDriver` setter: only automatic selection (2) is a Linux driver choice.
+    ///
+    /// # Errors
+    /// Code 3 for any other value.
+    pub fn set_graphics_driver(&mut self, value: i32) -> AppResult<bool> {
+        api(|| in_set(value, &[2], "graphicsDriver").map(|()| true))
+    }
+
+    /// `isCreateNewShortcutsWhenUpdatingFusionEnabled`.
+    #[must_use]
+    pub const fn is_create_new_shortcuts_when_updating_enabled(&self) -> bool {
+        self.create_new_shortcuts_when_updating
+    }
+
+    /// `isCreateNewShortcutsWhenUpdatingFusionEnabled` setter.
+    pub fn set_is_create_new_shortcuts_when_updating_enabled(&mut self, on: bool) -> bool {
+        self.create_new_shortcuts_when_updating = on;
+        true
+    }
+
+    /// `isSkipCreationWhenLiveUpdate`: the inverse of the same stored option.
+    #[must_use]
+    pub const fn is_skip_creation_when_live_update(&self) -> bool {
+        !self.create_new_shortcuts_when_updating
+    }
+
+    /// `isSkipCreationWhenLiveUpdate` setter.
+    pub fn set_is_skip_creation_when_live_update(&mut self, on: bool) -> bool {
+        self.create_new_shortcuts_when_updating = !on;
+        true
     }
 
     /// `automaticRecoveryBackupInterval`: the stored minutes, truncated.
@@ -551,18 +664,18 @@ impl Default for UnitAndValuePreferences {
         Self {
             general_precision: 3,
             angular_precision: 1,
-            scientific_notation_precision: 2,
-            minimum_precision_when_hiding_zeros: 0,
+            scientific_notation_precision: 3,
+            minimum_precision_when_hiding_zeros: 2,
             foot_and_inch_display_format: 0,
             degree_display_format: 0,
             material_display_unit: 0,
             is_period_decimal_point: true,
             are_abbreviations_for_unit_displayed: true,
-            are_symbols_for_unit_displayed: true,
-            is_scientific_notation_used: false,
-            use_scientific_notation_above: 15,
-            use_scientific_notation_below: 15,
-            are_trailing_zeros_hidden: false,
+            are_symbols_for_unit_displayed: false,
+            is_scientific_notation_used: true,
+            use_scientific_notation_above: 5,
+            use_scientific_notation_below: 4,
+            are_trailing_zeros_hidden: true,
         }
     }
 }
@@ -601,9 +714,9 @@ pub struct ApiPreferences {
 impl Default for ApiPreferences {
     fn default() -> Self {
         Self {
-            default_script_language: 1,
-            default_add_in_language: 1,
-            default_path: None,
+            default_script_language: 0,
+            default_add_in_language: 0,
+            default_path: data_dir().map(|d| d.join("API")),
             debugging_port: 9000,
             is_developer_tools_enabled: false,
         }
