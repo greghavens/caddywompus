@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use cw_math::{Matrix4, Point3, Vector3};
 
+use crate::body::FormFeatureHandle;
 use crate::cage::{Cage, centroid};
 use crate::enums::FormEdgeInsertionSide;
 use crate::error::TsplineError;
@@ -1148,32 +1149,53 @@ pub enum SnapKind {
 pub trait SnapTarget: std::fmt::Debug {
     /// The target kind.
     fn kind(&self) -> SnapKind;
-    /// Whether the target is visible; invisible targets are skipped.
+    /// Whether the target is visible; hidden and suppressed bodies and
+    /// invisible sketches are skipped.
     fn is_visible(&self) -> bool {
         true
     }
-    /// The closest point to `query`, with the direction the offset displaces
-    /// along: a B-Rep face normal, a zero vector for a mesh, the search
-    /// vector of a sketch curve.
+    /// For a B-Rep body: the form feature that produced it, if any. The
+    /// bodies produced by the form feature being edited are never snap
+    /// targets.
+    fn form_feature(&self) -> Option<FormFeatureHandle> {
+        None
+    }
+    /// The closest point to `query`, with the vector the offset displaces
+    /// along (not renormalised): zero for a B-Rep body, the normal of the
+    /// nearest triangle (mapped into world space) for a mesh body, the
+    /// sketch plane normal (mapped into world space) for a sketch curve.
     fn closest_point(&self, query: Point3) -> Option<(Point3, Vector3)>;
-    /// For a B-Rep target: the normal, evaluated at `query`, of a face whose
-    /// closest point to `query` is `point` within the global tolerance.
+    /// For a B-Rep target: the normal, evaluated at `query`, of the first
+    /// face in body order whose closest point to `query` is `point` within
+    /// the global tolerance.
     fn face_normal_through(&self, _point: Point3, _query: Point3) -> Option<Vector3> {
         None
     }
 }
 
 /// Snaps one position (§6.3): the closest candidate over the visible
-/// targets in kind order wins, a later candidate only when strictly closer;
-/// with |offset| > 1e-6 the result is displaced along the winner's vector,
-/// which a still-recorded B-Rep candidate replaces with the normal of its
-/// face through the winning point. A position with no candidate keeps its
-/// value.
-pub(crate) fn snap(targets: &[&dyn SnapTarget], query: Point3, offset: f64) -> Point3 {
-    let mut ordered: Vec<&dyn SnapTarget> =
-        targets.iter().copied().filter(|t| t.is_visible()).collect();
+/// targets in kind order (B-Rep bodies, mesh bodies, sketch curves, each in
+/// the given order) wins, a later candidate only when strictly closer; there
+/// is no distance limit. Targets produced by `edited_feature` are skipped. A
+/// winning B-Rep body is recorded; a later mesh winner clears the record, a
+/// sketch winner does not. With |offset| > 1e-6 the result is the winner
+/// displaced by `offset` along its vector, which the recorded B-Rep body's
+/// face normal through the winning point replaces when there is one. A
+/// position with no candidate keeps its value.
+pub(crate) fn snap(
+    targets: &[&dyn SnapTarget],
+    edited_feature: Option<FormFeatureHandle>,
+    query: Point3,
+    offset: f64,
+) -> Point3 {
+    let mut ordered: Vec<&dyn SnapTarget> = targets
+        .iter()
+        .copied()
+        .filter(|t| t.is_visible())
+        .filter(|t| edited_feature.is_none() || t.form_feature() != edited_feature)
+        .collect();
     ordered.sort_by_key(|t| t.kind());
-    let mut best: Option<(f64, Point3, Vector3, SnapKind)> = None;
+    let mut best: Option<(f64, Point3, Vector3)> = None;
     let mut brep: Option<&dyn SnapTarget> = None;
     for target in ordered {
         let Some((point, vector)) = target.closest_point(query) else {
@@ -1181,7 +1203,7 @@ pub(crate) fn snap(targets: &[&dyn SnapTarget], query: Point3, offset: f64) -> P
         };
         let d = point.distance_to(query);
         if best.as_ref().is_none_or(|(b, ..)| d < *b) {
-            best = Some((d, point, vector, target.kind()));
+            best = Some((d, point, vector));
             match target.kind() {
                 SnapKind::BRep => brep = Some(target),
                 SnapKind::Mesh => brep = None,
@@ -1189,7 +1211,7 @@ pub(crate) fn snap(targets: &[&dyn SnapTarget], query: Point3, offset: f64) -> P
             }
         }
     }
-    let Some((_, point, mut vector, kind)) = best else {
+    let Some((_, point, mut vector)) = best else {
         return query;
     };
     if offset.abs() > 1e-6 {
@@ -1197,9 +1219,6 @@ pub(crate) fn snap(targets: &[&dyn SnapTarget], query: Point3, offset: f64) -> P
             && let Some(normal) = target.face_normal_through(point, query)
         {
             vector = normal;
-        }
-        if kind == SnapKind::Mesh {
-            vector = Vector3::ZERO;
         }
         return point + vector * offset;
     }
@@ -1531,14 +1550,33 @@ mod tests {
     struct PlaneTarget {
         z: f64,
         kind: SnapKind,
+        feature: Option<FormFeatureHandle>,
+    }
+
+    fn plane(z: f64, kind: SnapKind) -> PlaneTarget {
+        PlaneTarget {
+            z,
+            kind,
+            feature: None,
+        }
     }
 
     impl SnapTarget for PlaneTarget {
         fn kind(&self) -> SnapKind {
             self.kind
         }
+        fn form_feature(&self) -> Option<FormFeatureHandle> {
+            self.feature
+        }
         fn closest_point(&self, q: Point3) -> Option<(Point3, Vector3)> {
-            Some((Point3::new(q.x, q.y, self.z), Vector3::Z))
+            // B-Rep hits carry no vector; a mesh hit carries its triangle
+            // normal and a sketch hit its plane normal (both +Z here, scaled
+            // to show they are not renormalised).
+            let vector = match self.kind {
+                SnapKind::BRep => Vector3::ZERO,
+                SnapKind::Mesh | SnapKind::Sketch => Vector3::new(0.0, 0.0, 2.0),
+            };
+            Some((Point3::new(q.x, q.y, self.z), vector))
         }
         fn face_normal_through(&self, _p: Point3, _q: Point3) -> Option<Vector3> {
             Some(Vector3::Z)
@@ -1547,26 +1585,39 @@ mod tests {
 
     #[test]
     fn snapping_prefers_the_strictly_closer_and_earlier_kind() {
-        let brep = PlaneTarget {
-            z: 1.0,
-            kind: SnapKind::BRep,
-        };
-        let mesh = PlaneTarget {
-            z: -1.0,
-            kind: SnapKind::Mesh,
-        };
+        let brep = plane(1.0, SnapKind::BRep);
+        let mesh = plane(-1.0, SnapKind::Mesh);
         // An exact tie: the B-Rep candidate comes first and wins.
-        let p = snap(&[&mesh, &brep], Point3::ORIGIN, 0.0);
+        let p = snap(&[&mesh, &brep], None, Point3::ORIGIN, 0.0);
         assert_eq!(p, Point3::new(0.0, 0.0, 1.0));
-        // A mesh hit is never displaced by the offset.
-        let close_mesh = PlaneTarget {
-            z: -0.5,
-            kind: SnapKind::Mesh,
-        };
-        let p = snap(&[&brep, &close_mesh], Point3::ORIGIN, 0.25);
-        assert_eq!(p, Point3::new(0.0, 0.0, -0.5));
-        // A B-Rep hit is displaced along the face normal.
-        let p = snap(&[&brep], Point3::ORIGIN, 0.25);
+        // A mesh hit is displaced along its (not renormalised) triangle
+        // normal, and clears the recorded B-Rep body.
+        let close_mesh = plane(-0.5, SnapKind::Mesh);
+        let p = snap(&[&brep, &close_mesh], None, Point3::ORIGIN, 0.25);
+        assert_eq!(p, Point3::new(0.0, 0.0, 0.0));
+        // A B-Rep hit is displaced along the face normal through it.
+        let p = snap(&[&brep], None, Point3::ORIGIN, 0.25);
         assert_eq!(p, Point3::new(0.0, 0.0, 1.25));
+        // A sketch winner keeps the recorded B-Rep body: its face normal
+        // replaces the sketch vector.
+        let close_sketch = plane(0.5, SnapKind::Sketch);
+        let p = snap(&[&brep, &close_sketch], None, Point3::ORIGIN, 0.25);
+        assert_eq!(p, Point3::new(0.0, 0.0, 0.75));
+        // Alone, a sketch hit moves along its plane normal.
+        let p = snap(&[&close_sketch], None, Point3::ORIGIN, 0.25);
+        assert_eq!(p, Point3::new(0.0, 0.0, 1.0));
+        // An offset of at most 1e-6 displaces nothing.
+        let p = snap(&[&close_sketch], None, Point3::ORIGIN, 1e-6);
+        assert_eq!(p, Point3::new(0.0, 0.0, 0.5));
+        // The bodies of the edited form feature are never targets.
+        let feature = FormFeatureHandle::new(7);
+        let own = PlaneTarget {
+            feature: Some(feature),
+            ..plane(0.1, SnapKind::BRep)
+        };
+        let p = snap(&[&own, &brep], Some(feature), Point3::ORIGIN, 0.0);
+        assert_eq!(p, Point3::new(0.0, 0.0, 1.0));
+        let p = snap(&[&own, &brep], None, Point3::ORIGIN, 0.0);
+        assert_eq!(p, Point3::new(0.0, 0.0, 0.1));
     }
 }
