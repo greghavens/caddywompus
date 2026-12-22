@@ -177,7 +177,8 @@ pub enum MirrorLineArg {
     /// normal to the plane projects to a point and is unreducible); the crate takes the
     /// projected line (a point and a direction in sketch space) and adds a fresh axis line to
     /// the sketch — the side effect every call has for non-SketchLine sources; the axis line
-    /// is not returned.
+    /// is not returned. An axis normal to the plane leaves its projected point in the sketch
+    /// before the call fails.
     Projected {
         /// A point on the projected line, sketch space.
         point: Point3,
@@ -1020,14 +1021,22 @@ impl Sketch {
     /// The return is the direct mirrors, one per input in input order, then every other
     /// entity the call created, in creation order. A symmetry constraint about the mirror
     /// line is added for every mirrored point other than a centre and every mirrored curve
-    /// other than a line, oldest source first. For a non-SketchLine mirrorLine every call
+    /// other than a line, oldest source first; a pair with geometry off the sketch plane gets
+    /// none (symmetry is not supported there). For a non-SketchLine mirrorLine every call
     /// adds a fresh axis line to the sketch; the constraints use it and it is not returned.
+    ///
+    /// The projection of a non-SketchLine mirrorLine is its own step, kept whatever happens
+    /// next: an axis normal to the sketch plane leaves its projected point behind (check 7
+    /// then fails), and a mirror that fails after the axis line exists keeps that line.
+    /// Otherwise a failure leaves the sketch untouched: every mirror is built before the
+    /// mirror step changes anything.
     pub fn mirror(
         &mut self,
         entities: &[MirrorInput],
         mirror_line: Option<MirrorLineArg>,
     ) -> Result<Vec<EntityId>, SketchError> {
-        // --- Check order (§6.6); every failure leaves the sketch untouched. ---
+        // --- Check order (§6.6); only the projection of a non-SketchLine axis is kept on a
+        // failure. ---
         if entities.is_empty() {
             return Err(SketchError::MirrorInput("empty_input"));
         }
@@ -1108,6 +1117,9 @@ impl Sketch {
                 }
                 let projected = Vector3::new(direction.x, direction.y, 0.0);
                 if projected.is_zero_length() {
+                    // The projection runs (and is kept) before its result is checked: an
+                    // axis normal to the plane leaves its projected point in the sketch.
+                    self.add_raw_point(Point3::new(point.x, point.y, 0.0));
                     return Err(SketchError::MirrorInput("unreducible_mirror_line"));
                 }
                 (point, projected.normalized())
@@ -1124,16 +1136,8 @@ impl Sketch {
             return Err(SketchError::MirrorInput("mirror_line_in_entities"));
         }
 
-        // Build every mirror before any mutation: a reflection the geometry kernel refuses
-        // (a conic whose rebuilt NURBS is invalid, a frame that overflows) fails the call
-        // with the sketch untouched.
-        let mut mirrors = Vec::with_capacity(sources.len());
-        for src in &sources {
-            mirrors.push(mirror_entity(src, axis_point, axis_dir)?);
-        }
-
-        // --- All checks passed: mutate. ---
-        // A non-SketchLine source adds a fresh axis line to the sketch on every call. It is
+        // A non-SketchLine source adds a fresh axis line to the sketch on every call. The
+        // projection is its own step, kept even when the mirror then fails; the line is
         // created before the call's other entities and is never returned.
         let axis_line = match mirror_line {
             MirrorLineArg::Projected { point, direction } => self.push_curve(
@@ -1144,6 +1148,14 @@ impl Sketch {
             MirrorLineArg::Line(id) => id,
             _ => unreachable!("rejected above"),
         };
+
+        // The mirror step is atomic: every mirror is built before it changes anything, and a
+        // reflection that cannot be stored (one that overflows) fails it with code 3, leaving
+        // only the axis line.
+        let mut mirrors = Vec::with_capacity(sources.len());
+        for src in &sources {
+            mirrors.push(mirror_entity(src, axis_point, axis_dir)?);
+        }
         let first_new = self.next_id;
         let n = axis_dir.cross(Vector3::Z).normalized();
         let reflect = |p: Point3| -> Point3 {
@@ -1243,8 +1255,14 @@ impl Sketch {
             }
             *slot = Some(id);
         }
-        // One symmetry constraint per pair, oldest source first.
+        // One symmetry constraint per pair, oldest source first. Symmetry is not supported off
+        // the sketch plane: a pair with geometry off it gets none, and the call still succeeds.
         pairs.sort_by_key(|(s, _)| self.entity_index(*s).unwrap_or(usize::MAX));
+        pairs.retain(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|id| self.entity_by_id(**id).is_some_and(SketchEntity::is2d))
+        });
         for (first, second) in pairs {
             self.constraints.push(GeometricConstraint::Symmetry {
                 first,
@@ -3403,8 +3421,99 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, SketchError::MirrorInput("unreducible_mirror_line"));
-        // The sketch is untouched: no axis line, no mirror, no auxiliary points.
-        assert_eq!(s.entity_count(), before);
+        // The projection is kept: its point stays at the axis's foot on the plane. No axis
+        // line, no mirror.
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::ORIGIN),
+            other => panic!("not the projected point: {other:?}"),
+        }
+        // An axis whose foot is off the origin projects to its own foot.
+        let before = s.entity_count();
+        s.mirror(
+            &[MirrorInput::Entity(a)],
+            Some(MirrorLineArg::Projected {
+                point: Point3::new(2.0, 3.0, 5.0),
+                direction: Vector3::Z * -2.0,
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::new(2.0, 3.0, 0.0)),
+            other => panic!("not the projected point: {other:?}"),
+        }
+    }
+
+    /// A mirror that fails after its projected axis line exists keeps that line (the
+    /// projection is its own step) and nothing else of the call.
+    #[test]
+    fn a_late_mirror_failure_keeps_only_the_projected_axis_line() {
+        let mut s = sketch();
+        let a = cw_geom::Arc3D::create_by_center(
+            Point3::new(1.5e308, 0.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            1.0,
+        )
+        .unwrap();
+        let arc = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(a), Vec::new());
+        let before = s.entity_count();
+        let constraints = s.constraints().len();
+        let err = s
+            .mirror(
+                &[MirrorInput::Entity(arc)],
+                Some(MirrorLineArg::Projected {
+                    point: Point3::new(-1.5e308, 0.0, 0.0),
+                    direction: Vector3::Y,
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err, SketchError::MirrorInput("degenerate_mirror"));
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        assert_eq!(s.entity_count(), before + 1);
+        match s.entities.last() {
+            Some(SketchEntity::Curve(c)) => {
+                assert_eq!(c.kind, CurveKind::Line);
+                assert!(c.point_refs.is_empty());
+            }
+            other => panic!("not the axis line: {other:?}"),
+        }
+        assert_eq!(s.constraints().len(), constraints);
+    }
+
+    /// Symmetry is not supported off the sketch plane: an off-plane point is mirrored but
+    /// gets no symmetry constraint, and the call succeeds.
+    #[test]
+    fn off_plane_mirrors_get_no_symmetry() {
+        let mut s = sketch();
+        let axis = s
+            .add_line_by_two_points(Some(raw(0.0, -1.0)), Some(raw(0.0, 1.0)))
+            .unwrap();
+        let low = s.add_raw_point(Point3::new(1.0, 0.0, 0.0));
+        let high = s.add_raw_point(Point3::new(2.0, 0.0, 1.0));
+        let out = s
+            .mirror(
+                &[MirrorInput::Entity(low), MirrorInput::Entity(high)],
+                Some(MirrorLineArg::Line(axis)),
+            )
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        match s.entity_by_id(out[1]) {
+            Some(SketchEntity::Point(p)) => assert_eq!(p.point, Point3::new(-2.0, 0.0, 1.0)),
+            other => panic!("not a point: {other:?}"),
+        }
+        let symmetric: Vec<(EntityId, EntityId)> = s
+            .constraints()
+            .iter()
+            .filter_map(|c| match c {
+                GeometricConstraint::Symmetry { first, second, .. } => Some((*first, *second)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(symmetric, vec![(low, out[0])]);
     }
 
     #[test]
