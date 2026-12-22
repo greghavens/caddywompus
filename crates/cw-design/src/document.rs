@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cw_c3d::Container;
 use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
@@ -432,7 +432,23 @@ impl Document {
         })
     }
 
-    /// Saves the design into a new file, which the document then uses.
+    /// Whether Save As keeps the configuration rules: one choice for the whole process,
+    /// off until set.
+    #[must_use]
+    pub fn include_config_rules() -> bool {
+        INCLUDE_CONFIG_RULES.load(Ordering::Relaxed)
+    }
+
+    /// Sets the Save As choice of keeping the configuration rules (it stays for the
+    /// process).
+    pub fn set_include_config_rules(include: bool) {
+        INCLUDE_CONFIG_RULES.store(include, Ordering::Relaxed);
+    }
+
+    /// Saves the design into a new file, which the document then uses. Unless
+    /// [`Document::include_config_rules`] is on, the configuration rules and their
+    /// statuses are dropped from the saved file and from the open design (the table
+    /// stays).
     ///
     /// # Errors
     /// Code 3 when the file exists or cannot be created.
@@ -440,6 +456,9 @@ impl Document {
         api(|| {
             let container =
                 Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
+            if !Self::include_config_rules() {
+                self.design.drop_config_rules()?;
+            }
             self.container = Some(container);
             self.path = Some(path.to_path_buf());
             self.design.set_root_name_from(path);
@@ -522,6 +541,9 @@ fn design_segment() -> Segment {
         segment_type: DESIGN_SEGMENT_TYPE.into(),
     }
 }
+
+/// The process-wide Save As choice of keeping configuration rules.
+static INCLUDE_CONFIG_RULES: AtomicBool = AtomicBool::new(false);
 
 /// A random GUID in the 8-4-4-4-12 layout (version 4, variant bits set).
 pub(crate) fn random_guid() -> String {
