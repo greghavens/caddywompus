@@ -242,6 +242,9 @@ impl Matrix4 {
         }
     }
 
+    // Index loops keep the elimination in the textbook order; the pivot test is negated so
+    // that a NaN magnitude takes the pivot.
+    #[allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
     fn gauss_jordan_inverse(&self) -> Matrix4 {
         let mut a = self.m;
         let mut r = Self::IDENTITY.m;
@@ -259,10 +262,10 @@ impl Matrix4 {
             }
             let d = 1.0 / a[k][k];
             for j in k + 1..4 {
-                a[k][j] = d * a[k][j];
+                a[k][j] *= d;
             }
             for j in 0..4 {
-                r[k][j] = r[k][j] * d;
+                r[k][j] *= d;
             }
             for i in 0..4 {
                 if i == k {
@@ -271,10 +274,10 @@ impl Matrix4 {
                 let f = a[i][k];
                 if f.abs() > ELIMINATION_SKIP_TOLERANCE {
                     for j in k + 1..4 {
-                        a[i][j] = a[i][j] - a[k][j] * f;
+                        a[i][j] -= a[k][j] * f;
                     }
                     for j in 0..4 {
-                        r[i][j] = r[i][j] - f * r[k][j];
+                        r[i][j] -= f * r[k][j];
                     }
                 }
             }
@@ -792,8 +795,8 @@ mod tests {
         let mut d = Matrix4::IDENTITY;
         (d.m[0][0], d.m[1][1], d.m[2][2]) = (1e-4, 1e-4, 1e-4);
         let di = d.inverse();
-        for i in 0..3 {
-            assert!((di.m[i][i] - 1e4).abs() <= 1e-8);
+        for (i, row) in di.m[..3].iter().enumerate() {
+            assert!((row[i] - 1e4).abs() <= 1e-8);
         }
         assert_eq!(di.m[3], [0.0, 0.0, 0.0, 1.0]);
     }
