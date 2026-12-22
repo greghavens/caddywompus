@@ -336,9 +336,16 @@ const SELECTION_CONTEXT_IDS: [&str; 2] = ["FusionDeleteCommand", "VisibilityTogg
 /// where the list has separators, empty groups dropped.
 #[must_use]
 pub fn context_groups(has_selection: bool) -> Vec<Vec<&'static str>> {
-    let applies = |id: &str| {
+    context_menu(&|id: &str| {
         IDLE_CONTEXT_IDS.contains(&id) || (has_selection && SELECTION_CONTEXT_IDS.contains(&id))
-    };
+    })
+}
+
+/// A right-click menu from the context list: the commands `applies` accepts, in the list's
+/// order, split where the list has separators, empty groups dropped. The canvas, the
+/// browser and the timeline all draw their menus from the one list.
+#[must_use]
+pub fn context_menu(applies: &dyn Fn(&str) -> bool) -> Vec<Vec<&'static str>> {
     let mut groups: Vec<Vec<&'static str>> = vec![Vec::new()];
     let mut seen = std::collections::BTreeSet::new();
     for line in CONTEXT_LIST.lines().filter(|l| !l.starts_with('#')) {
@@ -1386,11 +1393,14 @@ impl Shell {
             }
             let kind = node.kind.clone();
             r.context_menu(|ui| {
-                for (text, cmd) in browser_menu(&kind) {
-                    if text.is_empty() {
+                for (gi, group) in browser_menu(&kind).into_iter().enumerate() {
+                    if gi > 0 {
                         ui.separator();
-                    } else if ui.button(text).clicked() {
-                        acts.push(Act::Run(cmd.to_owned(), String::new()));
+                    }
+                    for cmd in group {
+                        if ui.button(crate::labels::menu_label(cmd)).clicked() {
+                            acts.push(Act::Run(cmd.to_owned(), String::new()));
+                        }
                     }
                 }
             });
@@ -1923,55 +1933,118 @@ impl Shell {
     }
 }
 
-/// The right-click items of a browser node: (text, command); an empty text is a separator.
-#[must_use]
-pub fn browser_menu(kind: &NodeKind) -> Vec<(&'static str, &'static str)> {
+/// The context-list commands that apply to each kind of browser node.
+fn browser_commands(kind: &NodeKind) -> &'static [&'static str] {
     match kind {
-        NodeKind::Document(_) | NodeKind::Occurrence(_) => vec![
-            ("Activate Component", "ActivateComponentCommand"),
-            ("New Component", "FusionCreateComponentCommand"),
-            ("Create Selection Set", "CreateSelectionSetCommand"),
-            ("", ""),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Isolate", "IsolateCommand"),
-            ("Find in Window", "FindInWindowCommand"),
-            ("", ""),
-            ("Properties", "PropertiesCommand"),
-            ("Rename", "RenameCommand"),
+        NodeKind::Document(_) => &[
+            "FusionActivateLocalCompCmd",
+            "FusionCreateNewComponentCommand",
+            "CreateSelectionGroupCmd",
+            "PhysicalMaterialCommand",
+            "AppearanceCommand",
+            "FusionPropertiesCommand",
+            "VisibilityToggleCmd",
+            "ShowAllComponentsCmd",
+            "ShowAllBodiesCmd",
+            "OpacityControlCmd",
+            "FindInWindow",
+            "FusionChangeDesignDocTypeCmd",
         ],
-        NodeKind::Body(_) => vec![
-            ("Move/Copy", "FusionMoveCommand"),
-            ("Physical Material", "PhysicalMaterialCommand"),
-            ("Appearance", "AppearanceCommand"),
-            (
-                "Create Components from Bodies",
-                "CreateComponentsFromBodiesCommand",
-            ),
-            ("", ""),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Selectable/Unselectable", "SelectableCommand"),
-            ("Find in Window", "FindInWindowCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
-            ("Remove", "FusionRemoveCommand"),
+        NodeKind::Occurrence(_) => &[
+            "FusionActivateLocalCompCmd",
+            "FusionMoveCommand",
+            "FusionCreateNewComponentCommand",
+            "CreateSelectionGroupCmd",
+            "PhysicalMaterialCommand",
+            "AppearanceCommand",
+            "FusionPropertiesCommand",
+            "CopyCommand",
+            "CutCommand",
+            "FusionDeleteCommand",
+            "SoftDeleteCommand",
+            "RenameBrowserCmd",
+            "VisibilityToggleCmd",
+            "ShowAllComponentsCmd",
+            "ShowAllBodiesCmd",
+            "SelectabilityToggleCmd",
+            "OpacityControlCmd",
+            "IsolateCmd",
+            "FindInWindow",
         ],
-        NodeKind::Sketch(_) => vec![
-            ("Edit Sketch", "EditSketchCommand"),
-            ("Redefine Sketch Plane", "RedefineSketchPlaneCommand"),
-            ("Show/Hide", "ShowHideCommand"),
-            ("Save as DXF", "SaveAsDXFCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
+        NodeKind::Body(_) => &[
+            "FusionMoveCommand",
+            "FusionCreateNewCompCmdFromBody",
+            "CreateSelectionGroupCmd",
+            "PhysicalMaterialCommand",
+            "AppearanceCommand",
+            "FusionPropertiesCommand",
+            "CopyCommand",
+            "CutCommand",
+            "FusionDeleteCommand",
+            "SoftDeleteCommand",
+            "RenameBrowserCmd",
+            "VisibilityToggleCmd",
+            "SelectabilityToggleCmd",
+            "OpacityControlCmd",
+            "IsolateCmd",
+            "FindInWindow",
+            "FusionFindInTimeline",
         ],
-        NodeKind::Construction(_) => vec![
-            ("Show/Hide", "ShowHideCommand"),
-            ("Look At", "LookAtCommand"),
-            ("", ""),
-            ("Delete", "FusionDeleteCommand"),
+        NodeKind::Sketch(_) => &[
+            "SketchActivate",
+            "SketchRedefineCommand",
+            "CreateSelectionGroupCmd",
+            "SketchExportToDXFCommand",
+            "FusionDeleteCommand",
+            "RenameBrowserCmd",
+            "LookAtCommand",
+            "ShowProfile",
+            "ShowDimension",
+            "VisibilityToggleCmd",
+            "FindInWindow",
+            "FusionFindInTimeline",
         ],
-        NodeKind::Units => vec![("Change Active Units", "FusionChangeActiveUnitsCommand")],
-        _ => Vec::new(),
+        NodeKind::Construction(_) => &[
+            "FusionEditFeatureCommand",
+            "CreateSelectionGroupCmd",
+            "FusionDeleteCommand",
+            "RenameBrowserCmd",
+            "LookAtCommand",
+            "VisibilityToggleCmd",
+            "FindInWindow",
+            "FusionFindInTimeline",
+        ],
+        NodeKind::Units => &["FusionChangeActiveUnitsCommand"],
+        _ => &[],
     }
+}
+
+/// The right-click menu of a browser node: groups of command ids in the context list's
+/// order.
+#[must_use]
+pub fn browser_menu(kind: &NodeKind) -> Vec<Vec<&'static str>> {
+    let ids = browser_commands(kind);
+    context_menu(&|id: &str| ids.contains(&id))
+}
+
+/// The right-click menu of a timeline item: groups of command ids in the context list's
+/// order (Suppress or Unsuppress as the item is; the group commands for groups).
+#[must_use]
+pub fn timeline_menu(is_suppressed: bool, is_group: bool) -> Vec<Vec<&'static str>> {
+    context_menu(&|id: &str| match id {
+        "FusionEditFeatureCommand"
+        | "FusionRenameTimelineEntryCommand"
+        | "FusionRollCommand"
+        | "CreateSelectionGroupCmd"
+        | "FusionDeleteCommand"
+        | "FindInBrowser"
+        | "FindInWindow" => true,
+        "FusionSuppressCommand" => !is_suppressed,
+        "FusionUnsuppressCommand" => is_suppressed,
+        "FusionCreateGroupFeatureCommand" => !is_group,
+        "FusionExpandGroupFeatureCommand" => is_group,
+        _ => false,
+    })
 }
 
 fn inside(poly: &[Pos2], p: Pos2) -> bool {
@@ -2042,10 +2115,9 @@ mod tests {
 
     #[test]
     fn browser_menus_by_node() {
-        assert!(
-            browser_menu(&NodeKind::Units)
-                .iter()
-                .any(|(t, _)| *t == "Change Active Units")
+        assert_eq!(
+            browser_menu(&NodeKind::Units),
+            vec![vec!["FusionChangeActiveUnitsCommand"]]
         );
         assert!(browser_menu(&NodeKind::NamedViews).is_empty());
     }
