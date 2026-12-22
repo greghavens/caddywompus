@@ -409,9 +409,13 @@ pub struct NeutronProducerOptions {
     pub output_temp_ids: bool,
     /// `allowedAssetsIds`.
     pub allowed_assets_ids: Vec<String>,
-    /// `ObjectIDScheme`: not written by the reference constructor (U-TD-7).
+    /// `ObjectIDScheme`: kept for the option API; no translator sets or reads it, so it
+    /// has no effect.
     pub object_id_scheme: Option<i32>,
-    /// `exportMethodForMaterialsOfMeshes`.
+    /// `exportMethodForMaterialsOfMeshes`: 0 (default) mesh materials are not exported,
+    /// 1 they are exported as materials (the Fusion producer with its JSON option
+    /// `ExportMaterialsOfMeshes`), 2 as colours (OBJ with materials converted to colour,
+    /// 3MF with colour).
     pub export_method_for_materials_of_meshes: i32,
     /// `exportFaceGroupsOfMeshesAsColorInfo`.
     pub export_face_groups_of_meshes_as_color_info: bool,
@@ -931,18 +935,31 @@ impl Producer for NeutronProducer<'_> {
 /// `ProcessorExtensionDataTypeIds::kExtensionData_EnableASMDeepCopy` (§5.2).
 pub const EXT_ENABLE_ASM_DEEP_COPY: &str = "1B6368C8-95C0-488F-B2B9-F43D1AB212C2";
 
-/// The `AcceptSubdivMesh` extension id the Fusion consumer adds. The id string itself is
-/// not recorded; this crate uses the name (`UNCERTAIN.md`).
-pub const EXT_ACCEPT_SUBDIV_MESH: &str = "AcceptSubdivMesh";
+/// The accept-subdivision-mesh extension id the Fusion consumer adds.
+pub const EXT_ACCEPT_SUBDIV_MESH: &str = "0C46B962-76AE-431F-AA0C-5F2398F534CE";
 
-/// The five PMI extension-data ids the Fusion consumer adds when PMI is wanted. Their id
-/// strings are not recorded; this crate uses the container class names (`UNCERTAIN.md`).
+/// The two further fixed ids the Fusion consumer always adds.
+pub const EXT_FUSION_FIXED: [&str; 2] = [
+    "6649895B-13FF-4084-A3C9-B6BC5143E05C",
+    "66A95D96-E267-4B3C-940D-EFC0B536759F",
+];
+
+/// The link-information id the Fusion consumer adds when `createF3ZWithXRefs` is set.
+pub const EXT_LINK_INFO: &str = "6B881DD0-3B71-40CF-B713-07D5C11C54DA";
+
+/// The CAM data id the Neutron consumer's plug-in registry contributes when
+/// `includeCAMData` is set (its only registered handler).
+pub const EXT_CAM_DATA: &str = "766B8F82-D7A4-414B-B35A-27E2D5691398";
+
+/// The five PMI extension-data ids the Fusion consumer adds when PMI is wanted, in order:
+/// semantic, targeted object, dimensioning standard, PMI target (its braces are part of
+/// the id) and visual PMI.
 pub const EXT_PMI: [&str; 5] = [
-    "SemanticExtensionData",
-    "VisualPMIExtensionData",
-    "PMITargetExtensionData",
-    "TargetedObjectExtensionData",
-    "DimensioningStandardExtensionData",
+    "27B0057A-06C7-403d-B4EF-B46472F6EF0C",
+    "77F8E8B9-630C-4ac6-8F28-5E28FF58C868",
+    "432AB125-78D8-4bbe-A388-B988331BE82B",
+    "{82BAD6C3-5A10-4EC6-A33B-8544DAF6DCEB}",
+    "B96925C9-FE0A-45f2-8F3F-8E2D9F820EE2",
 ];
 
 /// The default sketch wireframe lands in (this crate's name).
@@ -1213,6 +1230,16 @@ impl NeutronConsumer {
 }
 
 impl Consumer for NeutronConsumer {
+    /// The ids contributed by the plug-in registry: the CAM handler's id when
+    /// `includeCAMData` is set, nothing otherwise.
+    fn supported_extensions(&self) -> ExtensionIdSet {
+        let mut set = ExtensionIdSet::new();
+        if self.options.include_cam_data {
+            set.insert(EXT_CAM_DATA);
+        }
+        set
+    }
+
     fn begin_process(&mut self, u: &Universe, _events: &mut EventManager) -> Result<()> {
         let mut d = LocalDesign::new(u.file.name.clone());
         if let Some(unit) = u.file.length_unit {
@@ -1334,8 +1361,14 @@ impl FusionConsumer {
 impl Consumer for FusionConsumer {
     fn supported_extensions(&self) -> ExtensionIdSet {
         let mut set = self.inner.supported_extensions();
+        for id in EXT_FUSION_FIXED {
+            set.insert(id);
+        }
         set.insert(EXT_ENABLE_ASM_DEEP_COPY);
         set.insert(EXT_ACCEPT_SUBDIV_MESH);
+        if self.inner.options.create_f3z_with_xrefs {
+            set.insert(EXT_LINK_INFO);
+        }
         if self.inner.options.want_pmi {
             for id in EXT_PMI {
                 set.insert(id);
@@ -1645,7 +1678,21 @@ mod tests {
         });
         let ids = fusion.supported_extensions();
         assert!(ids.contains(EXT_ENABLE_ASM_DEEP_COPY) && ids.contains(EXT_ACCEPT_SUBDIV_MESH));
-        assert_eq!(ids.len(), 7);
+        assert!(ids.contains("{82BAD6C3-5A10-4EC6-A33B-8544DAF6DCEB}"));
+        assert_eq!(ids.len(), 9);
+        let all = FusionConsumer::new(NeutronConsumerOptions {
+            include_cam_data: true,
+            create_f3z_with_xrefs: true,
+            ..NeutronConsumerOptions::default()
+        })
+        .supported_extensions();
+        assert!(all.contains(EXT_CAM_DATA) && all.contains(EXT_LINK_INFO));
+        assert_eq!(all.len(), 6);
+        assert!(
+            NeutronConsumer::new(NeutronConsumerOptions::default())
+                .supported_extensions()
+                .is_empty()
+        );
         let mut p = Fixed(Some(u.clone()));
         let mut proc = TranslationProcessor::new(
             HostProductInfo::new("t"),
