@@ -8,8 +8,8 @@ use cw_sab::header::PRODUCT_ID;
 use cw_sab::record::{BEGIN_HISTORY_MARKER, END_HISTORY_MARKER, END_MARKER};
 use cw_sab::token::{MAX_WIDE_LEN, tag, written_len};
 use cw_sab::{
-    Endian, ErrorKind, Format, Header, Item, Magic, Marker, SabFile, Section, Str, StrForm, Token,
-    Tokenizer, Writer, encode_token,
+    Endian, ErrorKind, Format, Header, Item, Magic, Marker, Problems, Restore, SabFile, Section,
+    Str, StrForm, Token, Tokenizer, Writer, encode_token,
 };
 
 const BE4: Format = Format::new(4, Endian::Big).unwrap();
@@ -177,11 +177,22 @@ fn doubles_keep_their_bit_patterns() {
         1,
     ] {
         let token = Token::Double(f64::from_bits(bits));
+        let finite = f64::from_bits(bits).is_finite();
         for f in FORMATS {
             let bytes = encode(token, f);
-            let back = decode_one(&bytes, f);
+            // Carrying on past problems, a non-finite value is kept as read.
+            let mut t = Tokenizer::new(&bytes, f).with_problems(Problems::Continue);
+            let back = t.next_token().unwrap().unwrap();
             assert!(back.bit_eq(&token), "{bits:x}");
             assert_eq!(encode(back, f), bytes);
+            // Stopping on them, it is inconsistent data.
+            let stopped = Tokenizer::new(&bytes, f).next_token();
+            if finite {
+                assert!(stopped.unwrap().unwrap().bit_eq(&token));
+            } else {
+                let e = stopped.unwrap_err();
+                assert_eq!(e.kind.restore_code(), Some(75015), "{bits:x}");
+            }
         }
     }
 }
@@ -662,7 +673,7 @@ fn small_stream(format: Format) -> Vec<u8> {
 fn records_markers_and_index_spaces() {
     for format in FORMATS {
         let bytes = small_stream(format);
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         assert!(file.has_history_section());
         assert_eq!(file.entity_record_count(), 4);
         assert_eq!(file.history_record_count(), 2);
@@ -742,49 +753,58 @@ fn marker_constants_match_the_written_markers() {
 #[test]
 fn stream_structure_errors() {
     let bytes = small_stream(Format::LE4);
-    let file = SabFile::parse(&bytes).unwrap();
+    let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
     let end = file.end_marker_offset().unwrap();
 
     // Missing end marker.
-    let e = SabFile::parse(&bytes[..end]).unwrap_err();
+    let e = SabFile::parse(&bytes[..end], Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(e.kind, ErrorKind::UnexpectedEof);
     // Truncated end marker: the name stops early.
     assert_eq!(
-        SabFile::parse(&bytes[..bytes.len() - 1]).unwrap_err().kind,
+        SabFile::parse(&bytes[..bytes.len() - 1], Restore::FUSION_HISTORY)
+            .unwrap_err()
+            .kind,
         ErrorKind::UnexpectedEof
     );
     // Data after the end marker is never read: it is kept as the ignored tail.
     let mut trailing = bytes.clone();
     trailing.extend_from_slice(&[tag::END_RECORD, 0x99, tag::INT]);
-    let file2 = SabFile::parse(&trailing).unwrap();
+    let file2 = SabFile::parse(&trailing, Restore::FUSION_HISTORY).unwrap();
     assert_eq!(file2.body_end(), bytes.len());
     assert_eq!(file2.ignored_tail(), [tag::END_RECORD, 0x99, tag::INT]);
     assert_eq!(file2.to_vec().unwrap(), trailing);
     // A record that does not start with a name.
     let mut no_name = bytes[..file.body_offset()].to_vec();
     no_name.push(tag::TRUE);
-    let e = SabFile::parse(&no_name).unwrap_err();
+    let e = SabFile::parse(&no_name, Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(
         (e.kind, e.offset),
         (ErrorKind::MissingTypeName, file.body_offset())
     );
     // A record without its end-of-record token.
     let mut open = bytes[..file.body_offset()].to_vec();
-    open.extend_from_slice(&[tag::IDENT, 1, b'x', tag::TRUE]);
+    open.extend_from_slice(&[tag::IDENT, 4, b'b', b'o', b'd', b'y', tag::TRUE]);
     assert_eq!(
-        SabFile::parse(&open).unwrap_err().kind,
+        SabFile::parse(&open, Restore::FUSION_HISTORY)
+            .unwrap_err()
+            .kind,
         ErrorKind::UnexpectedEof
     );
     // An error inside a record's fields.
     let mut bad = bytes[..file.body_offset()].to_vec();
-    bad.extend_from_slice(&[tag::IDENT, 1, b'x', tag::INT, 1]);
-    let e = SabFile::parse(&bad).unwrap_err();
+    bad.extend_from_slice(&[tag::IDENT, 4, b'b', b'o', b'd', b'y', tag::INT, 1]);
+    let e = SabFile::parse(&bad, Restore::FUSION_HISTORY).unwrap_err();
     assert_eq!(
         (e.kind, e.offset),
-        (ErrorKind::UnexpectedEof, file.body_offset() + 3)
+        (ErrorKind::UnexpectedEof, file.body_offset() + 6)
     );
     // The items iterator stops after its first error.
-    let mut items = cw_sab::Items::new(&bad, file.body_offset(), file.header());
+    let mut items = cw_sab::Items::new(
+        &bad,
+        file.body_offset(),
+        file.header(),
+        Restore::FUSION_HISTORY,
+    );
     assert!(items.next().unwrap().is_err());
     assert!(items.next().is_none());
 }
@@ -814,14 +834,14 @@ fn the_marker_word_follows_the_full_version() {
         end.extend_from_slice(word);
         end.extend_from_slice(b"\x0d\x04data");
         assert!(bytes.ends_with(&end));
-        let file = SabFile::parse(&bytes).unwrap();
+        let file = SabFile::parse(&bytes, Restore::FUSION_HISTORY).unwrap();
         assert_eq!(file.entity_record_count(), 1);
         assert_eq!(file.to_vec().unwrap(), bytes);
         // The other word is not a marker: it reads as a record name without its fields.
         let other: &[u8] = if word == b"ASM" { b"ACIS" } else { b"ASM" };
         let mut w = Writer::for_header(&header).unwrap();
         w.end_marker(other).unwrap();
-        assert!(SabFile::parse(&w.into_inner()).is_err());
+        assert!(SabFile::parse(&w.into_inner(), Restore::FUSION_HISTORY).is_err());
     }
 }
 
