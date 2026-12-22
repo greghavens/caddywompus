@@ -107,11 +107,15 @@ impl RuledCore {
     }
 
     /// The `u` range: unbounded for cylinders (and cones with a NaN half-angle), from the apex
-    /// to the open side for circular cones, `[−1/|s|, 1/|s|]` for elliptical cones.
+    /// to the open side for circular cones, `[−1/|s|, 1/|s|]` for elliptical cones, and NaN at
+    /// both ends for a cone whose major radius is zero.
     pub fn u_range(&self) -> Interval {
         let s = self.sin_h;
         if s == 0.0 || s.is_nan() {
             Interval::UNBOUNDED
+        } else if self.is_degenerate() {
+            // The apex parameter is `0/0`, and both ends take it.
+            Interval::new(f64::NAN, f64::NAN)
         } else if self.bounded_cone {
             Interval::new(-1.0 / s.abs(), 1.0 / s.abs())
         } else if s > 0.0 {
@@ -122,34 +126,20 @@ impl RuledCore {
     }
 
     /// True when the major radius is zero: the surface has no major axis to build its
-    /// cross-section from, and every evaluation is NaN.
+    /// cross-section from, so the minor axis is zero too and every point is the origin.
     #[inline]
     pub fn is_degenerate(&self) -> bool {
         self.a == 0.0
     }
 
     pub fn evaluate(&self, uv: Point2, order: usize) -> Result<SurfaceDerivatives, EvalError> {
-        if self.is_degenerate() {
-            let n = Vector3::new(f64::NAN, f64::NAN, f64::NAN);
-            return Ok(SurfaceDerivatives {
-                point: Point3::new(f64::NAN, f64::NAN, f64::NAN),
-                du: n,
-                dv: n,
-                duu: n,
-                duv: n,
-                dvv: n,
-                duuu: n,
-                duuv: n,
-                duvv: n,
-                dvvv: n,
-            });
-        }
         let f = &self.frame;
         let (sv, cv) = uv.y.sin_cos();
         let (s, c) = (self.sin_h, self.cos_h);
         let w = 1.0 + uv.x * s;
-        let e = f.x * (self.a * cv) + f.y * (self.b * sv);
-        let ep = f.y * (self.b * cv) - f.x * (self.a * sv);
+        let b = if self.is_degenerate() { 0.0 } else { self.b };
+        let e = f.x * (self.a * cv) + f.y * (b * sv);
+        let ep = f.y * (b * cv) - f.x * (self.a * sv);
         let mut d = SurfaceDerivatives::at(f.origin + e * w + f.z * (uv.x * self.a * c));
         if order >= 1 {
             d.du = e * s + f.z * (self.a * c);
@@ -166,19 +156,13 @@ impl RuledCore {
         Ok(d)
     }
 
-    /// The unit normal: `c·radial − s·Z` on circular surfaces (also at the apex), otherwise
-    /// `∂S/∂v × ∂S/∂u` normalised (the general normal rule, never an error), carried through
-    /// any mirror of the frame.
+    /// The unit normal: `∂S/∂v × ∂S/∂u` divided by its length (the general normal rule, never
+    /// an error), carried through any mirror of the frame. NaN when the major radius is zero.
     pub fn normal(&self, uv: Point2) -> Result<Vector3, EvalError> {
         if self.is_degenerate() {
             return Ok(Vector3::new(f64::NAN, f64::NAN, f64::NAN));
         }
         let f = &self.frame;
-        if self.a == self.b {
-            let (sv, cv) = uv.y.sin_cos();
-            let radial = f.x * cv + f.y * sv;
-            return Ok(radial * self.cos_h - f.z * self.sin_h);
-        }
         // `∂S/∂v × ∂S/∂u` is the negated general normal of `∂S/∂u × ∂S/∂v`, limit cases
         // included (the general rule picks its branch from where `uv` lies in each range).
         let d = self.evaluate(uv, 2)?;
@@ -482,11 +466,13 @@ impl Cylinder {
         Ok(())
     }
 
-    /// `(origin, axis, radius)`.
+    /// `(origin, axis, radius)`. After an odd number of mirrors the axis reads negated: the
+    /// surface keeps its points and normals, but its stored axis is reversed.
     #[inline]
     #[must_use]
     pub fn get_data(&self) -> (Point3, Vector3, f64) {
-        (self.origin(), self.axis(), self.radius())
+        let h = self.core.frame.handedness();
+        (self.origin(), self.axis() * h, self.radius())
     }
 
     /// Replaces the whole definition.
@@ -604,11 +590,19 @@ impl Cone {
         self.origin() + self.axis() * self.core.apex_v()
     }
 
-    /// `(origin, axis, radius, halfAngle)`.
+    /// `(origin, axis, radius, halfAngle)`. After an odd number of mirrors the axis and the
+    /// half-angle read negated: the surface keeps its points and normals, but its stored axis
+    /// and the sine of its half-angle are reversed.
     #[inline]
     #[must_use]
     pub fn get_data(&self) -> (Point3, Vector3, f64, f64) {
-        (self.origin(), self.axis(), self.radius(), self.half_angle())
+        let h = self.core.frame.handedness();
+        (
+            self.origin(),
+            self.axis() * h,
+            self.radius(),
+            self.half_angle() * h,
+        )
     }
 
     /// Replaces the whole definition (the half-angle as in [`create`](Self::create)).
