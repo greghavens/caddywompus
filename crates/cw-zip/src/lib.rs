@@ -42,6 +42,7 @@ pub mod deflate;
 pub mod error;
 pub mod format;
 pub mod layout;
+mod msvc_sort;
 pub mod names;
 pub mod read;
 pub mod seek;
