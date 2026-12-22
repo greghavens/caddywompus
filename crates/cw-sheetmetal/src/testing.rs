@@ -180,3 +180,68 @@ pub(crate) fn straight_outline_edge(timeline: &Timeline) -> EdgeRef {
         })
         .expect("the body has a straight outline edge")
 }
+
+/// Adds a base flange of the closed polygon `points` (in a plane with `normal`) to
+/// `timeline`, 0.25 cm thick on the normal's side.
+pub(crate) fn add_plate(timeline: &Timeline, points: &[[f64; 3]], normal: [f64; 3]) {
+    let mut component = Component::new();
+    let profile = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(normal[0], normal[1], normal[2]),
+        origin: Point3::new(points[0][0], points[0][1], points[0][2]),
+        shape: ProfileShape::Polygon {
+            points: points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect(),
+            closed: true,
+        },
+    });
+    let mut flanges = FlangeFeatures::with_timeline(timeline);
+    let input = flanges
+        .create_base_flange_input(&component, vec![profile])
+        .expect("a closed profile");
+    flanges
+        .add(FlangeFeatureInput::Base(input))
+        .expect("the plate builds");
+}
+
+/// The edge joining `a` and `b` on whichever body of `timeline` has it.
+pub(crate) fn edge_anywhere(timeline: &Timeline, a: [f64; 3], b: [f64; 3]) -> EdgeRef {
+    timeline
+        .bodies()
+        .iter()
+        .find_map(|body| {
+            body.find_edge(Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]))
+        })
+        .unwrap_or_else(|| panic!("no edge from {a:?} to {b:?}"))
+}
+
+/// Two plates to join, shifted `dx` along x: the 10 × 6 plate on z = 0 and a 10 × 4 plate
+/// standing in the plane y = 7 from z = 1 to 5 (thickness toward +y). Returns the first
+/// plate's far bottom edge and the second plate's lower edge.
+pub(crate) fn join_pair(timeline: &Timeline, dx: f64) -> (EdgeRef, EdgeRef) {
+    add_plate(
+        timeline,
+        &[
+            [dx, 0.0, 0.0],
+            [dx + 10.0, 0.0, 0.0],
+            [dx + 10.0, 6.0, 0.0],
+            [dx, 6.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    );
+    add_plate(
+        timeline,
+        &[
+            [dx, 7.0, 1.0],
+            [dx + 10.0, 7.0, 1.0],
+            [dx + 10.0, 7.0, 5.0],
+            [dx, 7.0, 5.0],
+        ],
+        [0.0, 1.0, 0.0],
+    );
+    (
+        edge_anywhere(timeline, [dx, 6.0, 0.0], [dx + 10.0, 6.0, 0.0]),
+        edge_anywhere(timeline, [dx, 7.0, 1.0], [dx + 10.0, 7.0, 1.0]),
+    )
+}
