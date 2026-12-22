@@ -741,3 +741,82 @@ fn near(a: [f64; 2], b: [f64; 2], camera: &crate::camera::Camera, rect: ViewRect
 
 /// The type of the cached meshes: the bodies they were built from and the meshes.
 pub type MeshCache = Option<(Rc<Vec<BRepBody>>, Rc<BodyMeshes>)>;
+
+/// Paints the body faces, far to near and shaded by how squarely they face the viewer,
+/// with the selected and hovered faces highlighted, then the body edges.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_bodies(
+    painter: &egui::Painter,
+    meshes: &BodyMeshes,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    origin: egui::Pos2,
+    selected: &[String],
+    hovered: Option<&str>,
+    edge: egui::Color32,
+) {
+    use crate::theme::highlight;
+    let (_, _, back) = camera.basis();
+    #[allow(clippy::cast_possible_truncation)]
+    let to_screen = |p: Point3| {
+        viewport::project(camera, rect, p)
+            .map(|q| egui::pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
+    };
+    let mut tris: Vec<(f64, [egui::Pos2; 3], egui::Color32)> = Vec::new();
+    for face in &meshes.faces {
+        let id = face_id(face.body, face.face);
+        let overlay = if selected.contains(&id) {
+            Some(highlight::selected_fill())
+        } else if hovered == Some(id.as_str()) {
+            Some(highlight::hover_fill())
+        } else {
+            None
+        };
+        for t in &face.triangles {
+            let (Some(a), Some(b), Some(c)) = (to_screen(t[0]), to_screen(t[1]), to_screen(t[2]))
+            else {
+                continue;
+            };
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).try_normalized();
+            let light = n.map_or(0.5, |n| n.dot(back).abs());
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let g = (120.0 + 110.0 * light) as u8;
+            let mut color = egui::Color32::from_gray(g);
+            if let Some(o) = overlay {
+                color = blend(color, o);
+            }
+            let centre = t[0] + ((t[1] - t[0]) + (t[2] - t[0])) * (1.0 / 3.0);
+            let depth = camera.target.vector_to(centre).dot(back);
+            tris.push((depth, [a, b, c], color));
+        }
+    }
+    tris.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, p, color) in tris {
+        #[allow(clippy::cast_possible_truncation)]
+        let base = mesh.vertices.len() as u32;
+        for q in p {
+            mesh.colored_vertex(q, color);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    for polyline in &meshes.edges {
+        let pts: Option<Vec<egui::Pos2>> = polyline.iter().map(|p| to_screen(*p)).collect();
+        if let Some(pts) = pts {
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.0, edge)));
+        }
+    }
+}
+
+/// `over` laid over `under` at its alpha.
+fn blend(under: egui::Color32, over: egui::Color32) -> egui::Color32 {
+    let a = f32::from(over.a()) / 255.0;
+    let mix = |u: u8, o: u8| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let v = (f32::from(u) * (1.0 - a) + f32::from(o) * a) as u8;
+        v
+    };
+    let o = over.to_opaque();
+    egui::Color32::from_rgb(mix(under.r(), o.r()), mix(under.g(), o.g()), mix(under.b(), o.b()))
+}
