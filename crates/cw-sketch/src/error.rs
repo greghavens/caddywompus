@@ -79,6 +79,15 @@ pub enum SketchError {
     /// members outside Option2). Every check fails the whole call with code 3 and a null
     /// result.
     AutoConstrainInput(&'static str),
+    /// A value expression (a pattern quantity or distance, an offset distance) that cannot
+    /// be evaluated: an unknown parameter, a syntax error or the wrong unit kind. Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    InvalidExpression,
+    /// A §12 rectangular-pattern input or creation check failed (an entity from another
+    /// sketch, direction two before direction one, a suppression mask set too early or of
+    /// the wrong length, axes that cannot be deduced). Code
+    /// [`SketchErrorCode::BadApiCallError`].
+    PatternInput(&'static str),
     /// An internal consistency check failed, code
     /// [`SketchErrorCode::InternalValidationError`]. The payload is the crate's key for the
     /// check.
@@ -101,7 +110,9 @@ impl SketchError {
             | Self::InvalidGeometry(_)
             | Self::MirrorInput(_)
             | Self::EditInput(_)
-            | Self::AutoConstrainInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::AutoConstrainInput(_)
+            | Self::InvalidExpression
+            | Self::PatternInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -203,6 +214,8 @@ impl SketchError {
                 "rhoValue" => "rhoValue must lie strictly between 0 and 1",
                 // The §11.2 constraint creators' null arguments and kind gates (code 3).
                 "value" => "value is missing or has an unacceptable value",
+                "quantity" => "the quantity must round to at least one instance",
+                "input" => "input was not supplied",
                 "lineOne" => "lineOne is missing or has an unacceptable value",
                 "lineTwo" => "lineTwo is missing or has an unacceptable value",
                 "line" => "line is missing or has an unacceptable value",
@@ -404,6 +417,19 @@ impl SketchError {
                 "datum_point" => "datumPoint is not a point of this sketch",
                 "strategy_requires_option2" => "dimension strategies require Option2",
                 _ => "an argument has an unacceptable value",
+            },
+            Self::InvalidExpression => "the expression cannot be evaluated",
+            Self::PatternInput(cond) => match *cond {
+                "entity_not_in_sketch" => "an entity does not belong to this sketch",
+                "invalid_entity" => "the value holds a missing or unusable entity",
+                "direction_one_not_set" => "direction one must be set before direction two",
+                "quantity_one_not_set" => "quantity one must be set first",
+                "quantity_two_not_set" => "quantity two must be set first",
+                "suppression_length" => {
+                    "the value must have one entry less than quantity one times quantity two"
+                }
+                "cannot_deduce_axes" => "the pattern axes cannot be found from the direction entities",
+                _ => "the pattern input is not usable",
             },
             Self::InternalValidation(cond) => match *cond {
                 "state_entry" => "internal check failed: an entry is not a curve of this sketch",
