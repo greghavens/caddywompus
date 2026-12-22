@@ -131,7 +131,7 @@ fn number_literal_forms() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the native function evaluator calls the CRT directly on the raw evaluated argument — no document-angle-unit conversion and no angle classification for the hyperbolic functions — so sin(30) is sin(30 rad) ≈ -0.988 where cw reads 30° = 0.5"]
 fn trigonometric_argument_unit() {
     // cw reads a dimensionless argument in the document angle unit; Fusion's function
     // evaluator calls the CRT on the raw value with no conversion, so `sin(30)` is 0.5 here
@@ -143,7 +143,7 @@ fn trigonometric_argument_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: asin/acos/atan yield the raw CRT radians value and native function results carry no unit metadata at the function level (the returns-rad framing is cw's); the value half matches"]
 fn inverse_trigonometric_result_unit() {
     // The value half is confirmed: asin yields the raw radians value in Fusion too, so
     // "asin(1) + 1" is pi/2 + 1 in both. The framing diverges: native function results carry
