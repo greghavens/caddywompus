@@ -2087,6 +2087,30 @@ impl CamDocument {
         }))
     }
 
+    /// `CAM.clearAllToolpaths`: clears the toolpaths of every setup's operations.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no setup.
+    pub fn clear_all_toolpaths(&mut self) -> CamResult<bool> {
+        let setups = self.setups();
+        if setups.is_empty() {
+            return Err(bad("the document has no CAM objects"));
+        }
+        self.clear_toolpath(&setups)
+    }
+
+    /// `CAM.checkAllToolpaths`: true when every operation of every setup is valid.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no setup.
+    pub fn check_all_toolpaths(&mut self, model: &dyn DesignModel) -> CamResult<bool> {
+        let setups = self.setups();
+        if setups.is_empty() {
+            return Err(bad("the document has no CAM objects"));
+        }
+        self.check_toolpath(&setups, model)
+    }
+
     /// `CAM.getMachiningTime`. The feed scale, rapid feed and tool change time arguments do
     /// not take effect: the options are the user's preferences, overridden by the positive
     /// values of the first operation's setup machine.
