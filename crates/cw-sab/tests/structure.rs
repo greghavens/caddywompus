@@ -1035,6 +1035,13 @@ fn a_file_is_restored_stream_after_stream() {
             .type_name()
             .is("asmheader")
     );
+    // Nothing after a stream ends the list.
+    assert_eq!(
+        SabFile::parse_all(&one, Restore::FUSION_BODY)
+            .unwrap()
+            .len(),
+        1
+    );
     // Bytes after a stream that are no stream end the list.
     let mut tail = one.clone();
     tail.extend_from_slice(b"no stream");
