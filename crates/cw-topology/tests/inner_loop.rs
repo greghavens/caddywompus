@@ -193,3 +193,141 @@ fn coedge_opposition_is_the_reverse_of_its_direction() {
     assert!(!reversed.forward);
     assert!(reversed.is_opposed_to_edge());
 }
+
+/// A face on the z = 0 plane in an open shell, one loop per point list, each
+/// a closed polygon of straight edges in list order.
+fn polygon_face(loops_: &[&[Point3]]) -> (cw_topology::Topology, Vec<cw_topology::LoopId>) {
+    let mut topo = cw_topology::Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let face = topo.add_face(common::unit_z_plane(), shell).unwrap();
+    let mut ids = Vec::new();
+    for points in loops_ {
+        let l = topo.add_loop(face).unwrap();
+        let vs: Vec<_> = points.iter().map(|&p| topo.add_vertex(p)).collect();
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len();
+            let e = topo
+                .add_edge(common::line(points[i], points[j]), vs[i], vs[j])
+                .unwrap();
+            topo.add_coedge(e, l, true).unwrap();
+        }
+        ids.push(l);
+    }
+    (topo, ids)
+}
+
+/// The anticlockwise square [0, 10]².
+fn big_square() -> [Point3; 4] {
+    [
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+    ]
+}
+
+#[test]
+fn containment_tests_a_third_along_a_straight_edge() {
+    // A straight edge on a plane is three intervals, so the hole's test
+    // point is the middle of its first third, (9.5, 5): inside the square,
+    // although the edge's own middle (10.5, 5) is not.
+    let hole = [p3(9.0, 5.0, 0.0), p3(12.0, 5.0, 0.0), p3(12.0, 4.0, 0.0)];
+    let (topo, ids) = polygon_face(&[&big_square(), &hole]);
+    assert_eq!(loops::loop_type(&topo, ids[1]), LoopType::Hole);
+    assert!(loops::loop_contains(&topo, ids[0], ids[1]));
+}
+
+#[test]
+fn a_tiny_circular_hole_is_a_hole() {
+    // a clockwise circle of radius 1.5e-6 encloses far less than 1e-11, yet
+    // winds once clockwise about its inside
+    let (mut topo, ids) = polygon_face(&[&big_square()]);
+    let face = topo.loop_(ids[0]).unwrap().face;
+    let r = 1.5e-6;
+    let circle = cw_geom::Curve3D::Circle(
+        cw_geom::Circle3D::create_by_center(p3(5.0, 5.0, 0.0), common::v3(0.0, 0.0, -1.0), r)
+            .unwrap(),
+    );
+    use cw_math::eval::CurveEvaluator;
+    let start = circle.point_at(circle.parameter_range().start).unwrap();
+    let v = topo.add_vertex(start);
+    let e = topo.add_edge(circle, v, v).unwrap();
+    let hole = topo.add_loop(face).unwrap();
+    topo.add_coedge(e, hole, true).unwrap();
+    assert_eq!(loops::loop_type(&topo, hole), LoopType::Hole);
+}
+
+#[test]
+fn winding_about_the_inside_decides_over_turning() {
+    // a clockwise square with two anticlockwise curls on its bottom side:
+    // the turning adds up to a full anticlockwise turn, but the loop winds
+    // clockwise about the square's inside, so it is a hole
+    let points = [
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(6.0, 0.0, 0.0),
+        p3(4.0, -1.0, 0.0),
+        p3(5.0, -2.0, 0.0),
+        p3(6.0, -1.0, 0.0),
+        p3(4.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+        p3(1.0, -1.0, 0.0),
+        p3(2.0, -2.0, 0.0),
+        p3(3.0, -1.0, 0.0),
+        p3(1.0, 0.0, 0.0),
+    ];
+    let (topo, ids) = polygon_face(&[&points]);
+    assert_eq!(loops::loop_type(&topo, ids[0]), LoopType::Hole);
+}
+
+#[test]
+fn a_test_point_within_twice_the_resolution_is_inconclusive() {
+    // every test point of this sliver hole lies within 2e-6 of the square's
+    // right side, so each is inconclusive and the hole counts as contained
+    let hole = [
+        p3(10.0 + 1e-7, 4.0, 0.0),
+        p3(10.0 + 1e-7, 6.0, 0.0),
+        p3(10.0 + 5e-7, 5.0, 0.0),
+    ];
+    let (topo, ids) = polygon_face(&[&big_square(), &hole]);
+    assert!(loops::loop_contains(&topo, ids[0], ids[1]));
+}
+
+#[test]
+fn a_loop_touching_the_test_line_counts_as_containing() {
+    // A V-shaped hole with its valley at (5, 5); the other loop's test point
+    // (5.75, 5) sits on the line through the valley, which the hole touches
+    // from both sides there: contained.
+    let v_hole = [
+        p3(5.0, 5.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+    ];
+    let probe = [p3(5.5, 5.0, 0.0), p3(7.0, 5.0, 0.0), p3(6.0, 6.0, 0.0)];
+    let (topo, ids) = polygon_face(&[&v_hole, &probe]);
+    assert!(loops::loop_contains(&topo, ids[0], ids[1]));
+}
+
+#[test]
+fn a_slit_loop_holds_every_other_loop() {
+    // a loop running one edge there and back is a point loop: its role is
+    // unknown and every other loop lies on its material side
+    let (mut topo, ids) = polygon_face(&[&big_square()]);
+    let face = topo.loop_(ids[0]).unwrap().face;
+    let a = topo.add_vertex(p3(2.0, 2.0, 0.0));
+    let b = topo.add_vertex(p3(3.0, 2.0, 0.0));
+    let e = topo
+        .add_edge(common::line(p3(2.0, 2.0, 0.0), p3(3.0, 2.0, 0.0)), a, b)
+        .unwrap();
+    let slit = topo.add_loop(face).unwrap();
+    topo.add_coedge(e, slit, true).unwrap();
+    topo.add_coedge(e, slit, false).unwrap();
+    assert_eq!(loops::loop_type(&topo, slit), LoopType::Unknown);
+    assert!(loops::loop_contains(&topo, slit, ids[0]));
+}
