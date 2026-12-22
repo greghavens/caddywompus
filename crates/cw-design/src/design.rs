@@ -48,6 +48,10 @@ pub struct NewDesignOptions {
 /// `UNCERTAIN.md`).
 pub const DEFAULT_NEW_DESIGN_INTENT: DesignIntent = DesignIntent::Hybrid;
 
+/// The undo label of every marker move: each real move is one undo step under the same
+/// label, whichever member moved the marker.
+pub const ROLL_LABEL: &str = "roll to feature";
+
 impl Default for NewDesignOptions {
     fn default() -> Self {
         Self {
@@ -934,14 +938,16 @@ impl Design {
                 .state
                 .flat_marker_for(position)
                 .ok_or_else(|| DesignError::internal("marker target not found"))?;
-            self.commit("roll timeline", true, vec![Op::SetMarker(flat)])?;
+            self.commit(ROLL_LABEL, true, vec![Op::SetMarker(flat)])?;
             Ok(true)
         })
     }
 
+    /// Moves the marker to an item position; `None` (a step past either end) changes
+    /// nothing and reports true.
     fn step_marker(&mut self, to: Option<usize>) -> DesignResult<bool> {
         let Some(to) = to else {
-            return Ok(false);
+            return Ok(true);
         };
         self.set_marker_position(i64::try_from(to).unwrap_or(i64::MAX))
     }
@@ -969,7 +975,8 @@ impl Design {
         })
     }
 
-    /// `Timeline.movetoNextStep`: false at the end.
+    /// `Timeline.movetoNextStep`: at the end it returns true without a change or an undo
+    /// step.
     ///
     /// # Errors
     /// Code 3 in a direct design.
@@ -982,7 +989,8 @@ impl Design {
         })
     }
 
-    /// `Timeline.moveToPreviousStep`: false at the beginning.
+    /// `Timeline.moveToPreviousStep`: at the beginning it returns true without a change or
+    /// an undo step.
     ///
     /// # Errors
     /// Code 3 in a direct design.
@@ -994,13 +1002,15 @@ impl Design {
         })
     }
 
-    /// `Timeline.play`: steps the marker forward to the end, one item at a time.
+    /// `Timeline.play`: rolls to the beginning (no step when already there), then steps
+    /// the marker forward to the end, one undo step per item.
     ///
     /// # Errors
     /// Code 3 in a direct design.
     pub fn play(&mut self) -> DesignResult<bool> {
         api(|| {
             self.timeline_check()?;
+            self.move_to_beginning()?;
             while self.state.marker_position() < self.state.represented().len() {
                 self.move_to_next_step()?;
             }
@@ -1185,7 +1195,7 @@ impl Design {
             if target == self.state.marker {
                 return Ok(true);
             }
-            self.commit("roll timeline", true, vec![Op::SetMarker(target)])?;
+            self.commit(ROLL_LABEL, true, vec![Op::SetMarker(target)])?;
             Ok(true)
         })
     }
