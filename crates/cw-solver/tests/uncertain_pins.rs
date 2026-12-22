@@ -94,10 +94,9 @@ fn two_body_solver_with_handle(value: f64) -> (SketchConstraintSolver, cw_solver
     (s, h)
 }
 
-/// U-SOL-1 (resolved): a failed single-constraint solve passes the verified
-/// abort boundary — phase re-set (1,0,0), transaction aborted,
-/// sketch graph cleared (abort-site count: registry §11) — and then the
-/// epilogue; the final observable phase is CLEAN. Pose rollback lives at the
+/// U-SOL-1 (resolved): a failed single-constraint solve aborts the transaction and
+/// clears the sketch graph with the phase re-set (1,0,0) (abort-site actions,
+/// count and placement: registry §11); the final observable phase is CLEAN. Pose rollback lives at the
 /// sketch-document layer (the document-layer abort); the model keeps the bodies
 /// at the VCS layer (no pose rollback) and resets the derived constraint
 /// statuses.
@@ -120,7 +119,8 @@ fn pin_abort_resets_phase_and_keeps_system() {
 
 /// U-SOL-1: the multi-cons entry takes a verified constraint set (a vector of
 /// constraint pointers plus a status object in the reference). Verified
-/// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`, no abort site;
+/// transitions: `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
+/// this entry: registry §11 —
 /// failure is reported via the status object with the
 /// VCS solving-failed error code (native symbols and source lines: registry
 /// §11). Modelled: a valid
@@ -342,12 +342,12 @@ fn pin_error_code_mapping() {
 }
 
 /// U-SOL-4: the min-movement replay returns true unconditionally (status-check
-/// mechanics: registry §11), restores the pre-solve poses on failure, and the equal-constraint
+/// mechanics: registry §11); the crate restores the pre-solve poses on failure, and the equal-constraint
 /// convenience wrapper delegates with restore on as its default. Checked 2026-12-21 (refined on review): the
 /// replay shapes are verified — the first replay reads its six inputs
 /// (the slot call's argument shape — registry §11); the equal-cons replay uses the transcript's recorded
-/// restore value (it does not
-/// force restore on internally; init/overwrite order and native slot offsets:
+/// restore value (the replay's internal override behaviour —
+/// init/overwrite order and native slot offsets:
 /// registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
@@ -379,7 +379,7 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
         &[SolvePhase::ENTRY, SolvePhase::CLEAN]
     );
 
-    // Multi-constraint path: its own entry → entered → epilogue sequence.
+    // Multi-constraint path: its own recorded sequence — entry → entered → CLEAN.
     let mut m = two_body_solver(10.0);
     assert!(m.solve_with_multi_cons(&[]));
     assert_eq!(
@@ -403,8 +403,8 @@ fn pin_offset_phase_never_produced_by_modelled_paths() {
             .all(|p| *p != SolvePhase::OFFSET)
     );
 
-    // A failed single-constraint solve passes the abort boundary (1,0,0) but the
-    // epilogue still ends at CLEAN.
+    // A failed single-constraint solve re-sets the status (1,0,0) (abort-site
+    // actions, count and placement: registry §11); every exit still ends at CLEAN.
     let mut bad = two_body_solver(-5.0);
     assert!(!bad.solve());
     assert_eq!(bad.phase(), SolvePhase::CLEAN);

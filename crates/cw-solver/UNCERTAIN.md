@@ -16,28 +16,29 @@ table stops at U-SOL-4. U-TOL and U-CRT are crate-local registries.
 ## U-SOL-1 — Solve order, local aborts, rollback
 
 **Resolved (2026-12-21) — abort boundary:** a failed
-one-constraint `solve` passes the abort sequence:
-status re-set `(1,0,0)`, transaction
-aborted, sketch graph
-cleared (native call names, abort-site count and source lines: registry §11), and the epilogue ends `(0,0,0)`.
+one-constraint `solve` aborts the transaction and clears the sketch graph with the
+status re-set `(1,0,0)` (native call names, abort-site count and source lines:
+registry §11); every exit ends `(0,0,0)`.
 Pose rollback lives at the sketch-document layer (the document-layer
 abort);
 the crate keeps bodies at the VCS layer, so "bodies stay in place, derived
 statuses reset" is the VCS-level observable the model records.
 **Unresolved — multi-cons set effect:** `solveWithMultiCons` is
-verified to enter `(1,0,0)` → `(1,1,0)` with NO abort site — a failure
-reaches the epilogue unchanged and is reported via the status object
+verified to enter `(1,0,0)` → `(1,1,0)`; the abort-site presence for this
+entry: registry §11 — a failure
+ends at `(0,0,0)` with no status re-set and is reported via the status object
 with the VCS solving-failed error code (native symbols
 and source lines: registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
 unverified (the reference's set handling: registry §11).
 **Modelled (verified transition shapes):** the single-constraint path enters
-`(1,0,0)`; a failure passes the abort boundary — status re-set `(1,0,0)`,
-transaction aborted, sketch graph cleared (modelled as: all derived
-constraint statuses reset to `Unsolved`) — and the epilogue always ends
-`(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`
+`(1,0,0)`; a failure aborts the transaction and clears the sketch graph with the
+status re-set `(1,0,0)` (modelled as: all derived constraint statuses reset
+to `Unsolved`; abort-site actions, count and placement: registry §11) — every
+exit ends at `(0,0,0)`. The multi-constraint path enters `(1,0,0)` → `(1,1,0)`
 (entered-transition write placement: registry §11) —
-and has no abort site: a failure reaches the epilogue unchanged. The entry
+the abort-site presence for this entry: registry §11 — a failure ends at
+`(0,0,0)` with no status re-set. The entry
 takes a constraint set (verified signature: constraint pointers plus a status
 object); the crate models it as handles and fails closed on an unknown id (its
 handle-validation convention) before the solve; the modelled solve covers the
@@ -141,8 +142,8 @@ constraint-handle groups plus the excluded bodies, the option, the redundancy
 flag, the disturbance tolerance and the restore field (native replay names and slot offsets:
 registry §11). Both replays take the restore value from
 the transcript's restore record (init/overwrite order: registry §11), so the
-equal variant uses the recorded flag and does NOT
-force restore on internally. Native replay read order: registry §11. What the slot calls do internally — which constraint set the
+equal variant uses the recorded flag (the replay's internal override
+behaviour: registry §11). Native replay read order: registry §11. What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which

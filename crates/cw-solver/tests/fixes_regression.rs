@@ -74,7 +74,8 @@ fn satisfied_solver_with_handle() -> (SketchConstraintSolver, usize) {
 
 // ----------------------------------------------------------------------- F5
 
-/// F5: the single-constraint success path is entry → epilogue and ends CLEAN.
+/// F5: the single-constraint success path ends at the CLEAN phase (recorded
+/// transitions: entry → CLEAN).
 #[test]
 fn f5_single_cons_success_ends_at_clean() {
     let mut s = satisfied_solver();
@@ -88,9 +89,10 @@ fn f5_single_cons_success_ends_at_clean() {
     assert!(s.is_constraint_met());
 }
 
-/// F5: a failed single-constraint solve passes the verified abort boundary —
-/// status re-set `(1,0,0)`, transaction aborted, sketch graph cleared (modelled
-/// as: derived constraint statuses reset) — and the epilogue always ends CLEAN.
+/// F5: a failed single-constraint solve aborts: status re-set `(1,0,0)`,
+/// transaction aborted, sketch graph cleared (modelled as: derived constraint
+/// statuses reset; abort-site actions, count and placement: registry §11) —
+/// every exit ends CLEAN.
 #[test]
 fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
     let (mut s, hid) = unsatisfiable_solver();
@@ -115,9 +117,9 @@ fn f5_single_cons_failure_passes_abort_boundary_then_epilogue() {
 }
 
 /// F5: the constraint overload has its own verified sequence — entry → entered
-/// → epilogue — with no abort site: the reference's abort-site placement and
-/// count sit in registry §11, and every exit of this
-/// entry ends at the epilogue.
+/// → CLEAN — with no abort or graph-clear site: the reference's abort-site
+/// presence, placement and count sit in registry §11, and every exit of this
+/// entry ends at CLEAN.
 #[test]
 fn f5_multi_cons_paths_have_no_abort_boundary() {
     let mut ok = satisfied_solver();
@@ -128,7 +130,8 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
     );
     assert_eq!(ok.phase(), SolvePhase::CLEAN);
 
-    // Failure reaches the epilogue unchanged: no second (1,0,0) re-set.
+    // Failure ends at CLEAN: no second (1,0,0) re-set (abort-site presence:
+    // registry §11).
     let (mut bad, _) = unsatisfiable_solver();
     assert!(!bad.solve_with_multi_cons(&[]));
     assert_eq!(
@@ -140,7 +143,7 @@ fn f5_multi_cons_paths_have_no_abort_boundary() {
 }
 
 /// F5: the verified constraint set runs the solve like the empty set, and fails
-/// closed on an unknown handle: the entry ends at the epilogue with false and a
+/// closed on an unknown handle: the entry returns false with a
 /// recorded error naming the missing handle; no solve runs.
 #[test]
 fn f5_multi_cons_set_fails_closed_on_unknown_handles() {

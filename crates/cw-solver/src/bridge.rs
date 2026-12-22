@@ -18,18 +18,20 @@ use crate::system::{BodyStatus, ConHandle, ConStatus, SolveReport, VcssError, Vc
 /// Verified transition sequences (one status bit per triple position; native
 /// bit values: private registry §11):
 ///
-/// - single-constraint `solve`: `(1,0,0)` on entry; `(1,1,0)` is set before the main
-///   solve and `(1,0,1)` on offset paths (offset-branch and gate conditions, and
-///   write placement: registry §11); a failed main solve passes
-///   an abort boundary that re-sets `(1,0,0)`, aborts the transaction and clears the sketch
-///   graph. The epilogue then always resets `(0,0,0)` — the final observable phase is CLEAN
-///   after every exit, success or failure (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and
-///   graph effects).
-/// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` when the solve proper starts,
+/// - single-constraint `solve`: `(1,0,0)` on entry; `(1,1,0)` for the entered transition
+///   (write timing relative to the native solve: registry §11) and `(1,0,1)` on offset
+///   paths (offset-branch and gate conditions, and
+///   write placement: registry §11); a failed main solve aborts
+///   the transaction and clears the sketch graph with the status re-set `(1,0,0)`
+///   (abort-site actions, count and placement: registry §11). Every exit
+///   ends at `(0,0,0)` — the final observable phase is CLEAN, success or failure
+///   (UNCERTAIN U-SOL-1/U-SOL-5 for the rollback and graph effects).
+/// - `solveWithMultiCons`: `(1,0,0)` on entry, `(1,1,0)` for the entered transition (write
+///   timing relative to the native solve: registry §11),
 ///   `(1,0,1)` reachable on offset paths (write-site count, gate
 ///   relationship and placement: registry §11;
-///   UNCERTAIN U-SOL-5); no abort or graph-clear site — failures
-///   reach the same `(0,0,0)` epilogue.
+///   UNCERTAIN U-SOL-5); the abort-site presence for this entry: registry §11 — failures
+///   end at the same `(0,0,0)` phase with no status re-set.
 ///
 /// This crate has no legacy-offset concept, so `(1,0,1)` is never produced by the modelled
 /// paths (UNCERTAIN U-SOL-5).
@@ -211,12 +213,13 @@ impl SketchConstraintSolver {
     }
 
     /// The single-constraint solve path: status triple `(1,0,0)` on entry, then the solve.
-    /// On failure the abort boundary re-sets `(1,0,0)`, aborts the transaction and clears
-    /// the sketch graph (modelled here as: derived constraint statuses reset); the epilogue
-    /// then always resets `(0,0,0)` and returns the outcome. The transaction rollback of the
-    /// moved poses lives at the document layer (the native call path: registry §11) — not
-    /// inside the solver library, and the multi-constraint entry has no abort site and reports
-    /// failure through its status object (UNCERTAIN U-SOL-1).
+    /// On failure the status is re-set `(1,0,0)`, the transaction aborts and the sketch
+    /// graph clears (modelled here as: derived constraint statuses reset; abort-site
+    /// actions and placement: registry §11); every exit ends at `(0,0,0)` and returns the
+    /// outcome. The transaction rollback of the moved poses lives at the document layer
+    /// (the native call path: registry §11) — not inside the solver library, and the
+    /// multi-constraint entry reports failure through its status object (its abort-site
+    /// presence: registry §11; UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
@@ -243,11 +246,11 @@ impl SketchConstraintSolver {
     }
 
     /// The constraint overload of the solve path: its own verified sequence is
-    /// `(1,0,0)` entry → `(1,1,0)` entered → solve → `(0,0,0)` epilogue (entered-transition
-    /// write placement: registry §11).
+    /// `(1,0,0)` entry → `(1,1,0)` entered → `(0,0,0)` (write placement of the entered
+    /// transition relative to the native solve: registry §11).
     /// Unlike the single-constraint path there is no abort or graph-clear site
-    /// (the reference's abort sites — actions, count and placement: registry §11), and
-    /// every exit of this entry — success or failure — ends at the `(0,0,0)` epilogue with
+    /// (the reference's abort sites — presence, actions, count and placement: registry §11), and
+    /// every exit of this entry — success or failure — ends at the `(0,0,0)` phase with
     /// the outcome returned. The entry takes the constraint set it operates on
     /// (verified signature: a vector of constraint pointers plus a status object);
     /// the crate models the set as handles and fails closed on an unknown id —
@@ -622,9 +625,10 @@ mod tests {
 
     #[test]
     fn failed_solve_ends_at_clean_with_error_recorded() {
-        // A negative distance cannot be met. Verified abort sequence: the abort boundary
-        // re-sets (1,0,0), then the epilogue always ends at (0,0,0) — the final observable
-        // phase is CLEAN after a failed solve too.
+        // A negative distance cannot be met. Verified abort sequence: the status re-set
+        // (1,0,0), the transaction abort and the sketch-graph clear (abort-site actions,
+        // count and placement: registry §11); every exit ends at (0,0,0) — the final
+        // observable phase is CLEAN after a failed solve too.
         let mut s = solver_with_distance(-5.0);
         assert!(!s.solve());
         assert_eq!(s.phase(), SolvePhase::CLEAN);
@@ -650,10 +654,10 @@ mod tests {
 
     #[test]
     fn constraint_overload_has_its_own_entered_transition() {
-        // F5: the multi-constraint path has its own verified sequence — entry, entered,
-        // epilogue — with no abort boundary: the reference's abort-site placement sits
-        // in registry §11, and every exit of this
-        // entry ends at the epilogue.
+        // F5: the multi-constraint path has its own verified phase sequence — entry,
+        // entered, then the (0,0,0) terminus — with no abort or graph-clear site
+        // (the reference's abort sites — presence, actions, count and placement:
+        // registry §11), and every exit of this entry ends at the (0,0,0) phase.
         let mut s = solver_with_distance(10.0);
         assert!(s.solve_with_multi_cons(&[]));
         assert_eq!(
@@ -664,7 +668,8 @@ mod tests {
 
         let mut bad = solver_with_distance(-5.0);
         assert!(!bad.solve_with_multi_cons(&[]));
-        // No abort-boundary re-set on this path: entry → entered → epilogue.
+        // No abort-boundary re-set on this path (abort-site presence: registry §11):
+        // the recorded sequence stays entry → entered → (0,0,0).
         assert_eq!(
             bad.solve_transitions(),
             &[SolvePhase::ENTRY, SolvePhase::ENTERED, SolvePhase::CLEAN]
