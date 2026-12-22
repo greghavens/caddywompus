@@ -996,4 +996,20 @@ mod tests {
         t.process_notes = "GTAW".into();
         t.set_is_closed_tail_note(true).unwrap();
     }
+
+    #[test]
+    fn content_survives_the_file_format() {
+        let mut w = WeldContent::new(false);
+        w.arrow_side()
+            .set_weld_symbol_type(WeldSymbolTypes::Fillet)
+            .unwrap();
+        w.arrow_side()
+            .type_options()
+            .options(WeldOptionClass::Fillet)
+            .set_field("size", "5")
+            .unwrap();
+        let text = serde_json::to_string(&w).unwrap();
+        let back: WeldContent = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, w);
+    }
 }
