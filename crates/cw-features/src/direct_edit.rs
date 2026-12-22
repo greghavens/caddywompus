@@ -941,6 +941,11 @@ fn create_replace_face(
     comp: &mut Component,
     input: &ReplaceFaceFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a surface-body target an active Remove has removed is absent
+    // in the current timeline state (code 3).
+    if let Some(ReplaceFaceTarget::SurfaceBody(body)) = input.target_faces() {
+        comp.check_body_inputs([&body])?;
+    }
     // The request executes. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::ReplaceFace, &[])
@@ -1054,6 +1059,9 @@ impl<'a> ReplaceFaceFeature<'a> {
             return Err(FeatureError::NullArgument("targetFaces"));
         };
         comp.rollback_state(feature).check()?;
+        if let ReplaceFaceTarget::SurfaceBody(body) = target {
+            comp.check_body_inputs([&body])?;
+        }
         if let Some(s) = comp.replace_face_state_mut(feature) {
             s.set_target_faces(target);
         }
@@ -1127,6 +1135,8 @@ fn create_reverse_normal(
     let Some(surfaces) = surfaces else {
         return Err(FeatureError::NullArgument("surfaces"));
     };
+    // §3.5: a surface an active Remove has removed is absent (code 3).
+    comp.check_body_inputs(surfaces)?;
 
     // The request executes (the parametric or direct reverse-normal
     // request — compute layer). A direct design gets
@@ -1269,6 +1279,7 @@ impl<'a> ReverseNormalFeature<'a> {
             return Err(FeatureError::NullArgument("surfaces"));
         };
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&surfaces)?;
         if let Some(s) = comp.reverse_normal_state_mut(feature) {
             s.set_surfaces(surfaces);
         }
@@ -1353,6 +1364,11 @@ fn create_remove(
         return Err(FeatureError::RequestFailed(
             "remove is not supported in a direct-modeling design (§3.5)",
         ));
+    }
+    // §3.5: an item an active Remove has already removed is absent in the
+    // current timeline state, so it cannot be removed again (code 3).
+    if comp.is_item_removed(item) {
+        return Err(FeatureError::InvalidArgument("itemToRemove"));
     }
 
     // The request executes (the soft-delete request — compute layer). The
@@ -2033,6 +2049,8 @@ mod tests {
         let occ = comp.allocate_occurrence();
         let other_occ = comp.allocate_occurrence();
         let body_item = body(7);
+        comp.register_body(body_item);
+        comp.register_body(body(8));
         let id = add_remove(&mut comp, Some(RemoveItem::Occurrence(occ))).unwrap();
         let id2 = add_remove(&mut comp, Some(RemoveItem::Body(body_item))).unwrap();
 
@@ -2042,6 +2060,15 @@ mod tests {
         assert_eq!(comp.resolve_occurrence(occ), None);
         assert_eq!(comp.resolve_body(body(8)), Some(body(8)));
         assert_eq!(comp.resolve_occurrence(other_occ), Some(other_occ));
+
+        // The ownership scope: a body this component never registered (foreign
+        // or never allocated) does not resolve, and neither does one the
+        // topology layer has unregistered (deleted).
+        assert_eq!(comp.resolve_body(body(9)), None);
+        comp.register_body(body(10));
+        assert_eq!(comp.resolve_body(body(10)), Some(body(10)));
+        assert!(comp.unregister_body(body(10)));
+        assert_eq!(comp.resolve_body(body(10)), None);
 
         // A foreign or unallocated occurrence never resolves (§1.3 scope),
         // removed or not.
@@ -2097,5 +2124,78 @@ mod tests {
             comp.live_occurrences().collect::<Vec<_>>(),
             vec![first, second]
         );
+    }
+
+    #[test]
+    fn proxy_creation_refuses_an_occurrence_a_remove_has_removed() {
+        // §3.5 + §1.3: createForAssemblyContext resolves the occurrence in the
+        // current timeline state. While a Remove of it is active the
+        // occurrence is absent (code 3, no proxy); rolled back before the
+        // Remove it is present again and the proxy is made.
+        let mut comp = Component::new();
+        let occ = comp.allocate_occurrence();
+        let feature = add_remove(&mut comp, Some(RemoveItem::Body(body(40)))).unwrap();
+        let remove = add_remove(&mut comp, Some(RemoveItem::Occurrence(occ))).unwrap();
+        let err = comp.create_for_assembly_context(feature, occ).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert!(comp.feature(feature).unwrap().is_native());
+
+        comp.roll_to(remove).unwrap();
+        assert!(matches!(
+            comp.create_for_assembly_context(feature, occ).unwrap(),
+            crate::assembly::ProxyResult::Proxy(_)
+        ));
+    }
+
+    #[test]
+    fn body_inputs_refuse_a_body_a_remove_has_removed() {
+        // §3.5: a removed body is absent from the end of its Remove onward,
+        // so the body-taking direct-edit inputs refuse it (code 3) — at add
+        // and at the gated setters — and Remove refuses removing it again.
+        // Rolled back before the Remove, the body is consumable again.
+        let mut comp = Component::new();
+        let gone = body(41);
+        let remove = add_remove(&mut comp, Some(RemoveItem::Body(gone))).unwrap();
+
+        let err = add_reverse_normal(&mut comp, Some(vec![body(42), gone])).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let input = ReplaceFaceFeatures::create_input(
+            vec![face(1)],
+            false,
+            ReplaceFaceTarget::SurfaceBody(gone),
+        );
+        let err = add_replace_face(&mut comp, &input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = add_remove(&mut comp, Some(RemoveItem::Body(gone))).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // The gated setters refuse it on a feature that passes the gate.
+        let normal = add_reverse_normal(&mut comp, Some(vec![body(42)])).unwrap();
+        let replace = add_replace_face(
+            &mut comp,
+            &ReplaceFaceFeatures::create_input(
+                vec![face(1)],
+                false,
+                ReplaceFaceTarget::SurfaceBody(body(42)),
+            ),
+        )
+        .unwrap();
+        comp.roll_to(normal).unwrap();
+        // The marker now sits before `normal`, after the Remove: still gone.
+        let err =
+            ReverseNormalFeature::set_surfaces(&mut comp, normal, Some(vec![gone])).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        comp.roll_to(replace).unwrap();
+        let err = ReplaceFaceFeature::set_target_faces(
+            &mut comp,
+            replace,
+            Some(ReplaceFaceTarget::SurfaceBody(gone)),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        // Rolled back before the Remove, the body is present again.
+        comp.roll_to(remove).unwrap();
+        assert!(add_reverse_normal(&mut comp, Some(vec![gone])).is_ok());
     }
 }
