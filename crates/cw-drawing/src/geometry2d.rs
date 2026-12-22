@@ -1,0 +1,646 @@
+//! Planar curve geometry of drawing views: the six view-curve shapes (drawing spec §12.3), the
+//! affine placement that maps view coordinates onto the sheet, and the fitting that turns a
+//! sampled 2D chain into the simplest exact shape (line, arc, circle) when it is one.
+
+use std::f64::consts::TAU;
+
+use cw_math::{Point2, Vector2};
+
+use crate::enums::ViewCurveTypes;
+
+/// One planar curve. Arcs and elliptical pieces run counter-clockwise from `start` to `end`
+/// (`end > start`, sweep at most a full turn).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewGeometry {
+    /// A straight segment.
+    Line {
+        /// First point.
+        start: Point2,
+        /// Second point.
+        end: Point2,
+    },
+    /// A circular arc.
+    Arc {
+        /// Centre.
+        center: Point2,
+        /// Radius.
+        radius: f64,
+        /// Start angle (radians).
+        start_angle: f64,
+        /// End angle (radians), greater than the start angle.
+        end_angle: f64,
+    },
+    /// A full circle.
+    Circle {
+        /// Centre.
+        center: Point2,
+        /// Radius.
+        radius: f64,
+    },
+    /// An ellipse or elliptical arc: `center + major·cos t + minor·sin t` where `minor` is
+    /// `major` turned a quarter counter-clockwise and scaled by `ratio`.
+    Ellipse {
+        /// Centre.
+        center: Point2,
+        /// The major semi-axis vector.
+        major: Vector2,
+        /// Minor over major radius, in (0, 1].
+        ratio: f64,
+        /// Start parameter (radians).
+        start: f64,
+        /// End parameter (radians), greater than the start.
+        end: f64,
+    },
+    /// A free-form curve given by its points; `center` is set for an arc-like spline (one
+    /// whose points lie on a circle).
+    Spline {
+        /// The points in curve order.
+        points: Vec<Point2>,
+        /// The centre of an arc-like spline.
+        center: Option<Point2>,
+    },
+    /// Connected straight segments.
+    Polyline {
+        /// The vertices in order.
+        points: Vec<Point2>,
+    },
+}
+
+/// The placement of view coordinates on the sheet: `sheet = origin + k·(p - anchor)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// The view-coordinate point mapped onto `origin`.
+    pub anchor: Point2,
+    /// The sheet point (paper millimetres) of the anchor.
+    pub origin: Point2,
+    /// Paper millimetres per view unit (view scale times millimetres per centimetre).
+    pub k: f64,
+}
+
+impl Placement {
+    /// Maps one point.
+    #[must_use]
+    pub fn map(&self, p: Point2) -> Point2 {
+        Point2::new(
+            self.origin.x + self.k * (p.x - self.anchor.x),
+            self.origin.y + self.k * (p.y - self.anchor.y),
+        )
+    }
+
+    /// Maps a point back from the sheet.
+    #[must_use]
+    pub fn unmap(&self, q: Point2) -> Point2 {
+        Point2::new(
+            self.anchor.x + (q.x - self.origin.x) / self.k,
+            self.anchor.y + (q.y - self.origin.y) / self.k,
+        )
+    }
+}
+
+fn polar(center: Point2, radius: f64, angle: f64) -> Point2 {
+    Point2::new(center.x + radius * angle.cos(), center.y + radius * angle.sin())
+}
+
+fn ellipse_point(center: Point2, major: Vector2, ratio: f64, t: f64) -> Point2 {
+    let minor = major.perp() * ratio;
+    center + major * t.cos() + minor * t.sin()
+}
+
+fn chain_length(points: &[Point2]) -> f64 {
+    points.windows(2).map(|w| w[0].distance_to(w[1])).sum()
+}
+
+fn chain_point_at(points: &[Point2], fraction: f64) -> Option<Point2> {
+    let total = chain_length(points);
+    let first = *points.first()?;
+    if total <= 0.0 {
+        return Some(first);
+    }
+    let mut remaining = total * fraction.clamp(0.0, 1.0);
+    for w in points.windows(2) {
+        let d = w[0].distance_to(w[1]);
+        if remaining <= d && d > 0.0 {
+            let f = remaining / d;
+            return Some(w[0] + (w[1] - w[0]) * f);
+        }
+        remaining -= d;
+    }
+    points.last().copied()
+}
+
+impl ViewGeometry {
+    /// The view-curve type of the shape.
+    #[must_use]
+    pub fn curve_type(&self) -> ViewCurveTypes {
+        match self {
+            ViewGeometry::Line { .. } => ViewCurveTypes::Line,
+            ViewGeometry::Arc { .. } => ViewCurveTypes::Arc,
+            ViewGeometry::Circle { .. } => ViewCurveTypes::Circle,
+            ViewGeometry::Ellipse { .. } => ViewCurveTypes::Ellipse,
+            ViewGeometry::Spline { .. } => ViewCurveTypes::Spline,
+            ViewGeometry::Polyline { .. } => ViewCurveTypes::Polyline,
+        }
+    }
+
+    /// The first point (a circle starts at angle 0).
+    #[must_use]
+    pub fn start_point(&self) -> Option<Point2> {
+        match self {
+            ViewGeometry::Line { start, .. } => Some(*start),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                ..
+            } => Some(polar(*center, *radius, *start_angle)),
+            ViewGeometry::Circle { center, radius } => Some(polar(*center, *radius, 0.0)),
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                ..
+            } => Some(ellipse_point(*center, *major, *ratio, *start)),
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                points.first().copied()
+            }
+        }
+    }
+
+    /// The last point.
+    #[must_use]
+    pub fn end_point(&self) -> Option<Point2> {
+        match self {
+            ViewGeometry::Line { end, .. } => Some(*end),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                end_angle,
+                ..
+            } => Some(polar(*center, *radius, *end_angle)),
+            ViewGeometry::Circle { center, radius } => Some(polar(*center, *radius, 0.0)),
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                end,
+                ..
+            } => Some(ellipse_point(*center, *major, *ratio, *end)),
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                points.last().copied()
+            }
+        }
+    }
+
+    /// The point halfway along the curve.
+    #[must_use]
+    pub fn mid_point(&self) -> Option<Point2> {
+        match self {
+            ViewGeometry::Line { start, end } => Some(start.midpoint(*end)),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => Some(polar(*center, *radius, 0.5 * (start_angle + end_angle))),
+            ViewGeometry::Circle { center, radius } => {
+                Some(polar(*center, *radius, std::f64::consts::PI))
+            }
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => Some(ellipse_point(*center, *major, *ratio, 0.5 * (start + end))),
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                chain_point_at(points, 0.5)
+            }
+        }
+    }
+
+    /// The centre of a circular or elliptical shape or an arc-like spline.
+    #[must_use]
+    pub fn center(&self) -> Option<Point2> {
+        match self {
+            ViewGeometry::Arc { center, .. }
+            | ViewGeometry::Circle { center, .. }
+            | ViewGeometry::Ellipse { center, .. } => Some(*center),
+            ViewGeometry::Spline { center, .. } => *center,
+            ViewGeometry::Line { .. } | ViewGeometry::Polyline { .. } => None,
+        }
+    }
+
+    /// The radius of an arc or circle.
+    #[must_use]
+    pub fn radius(&self) -> Option<f64> {
+        match self {
+            ViewGeometry::Arc { radius, .. } | ViewGeometry::Circle { radius, .. } => Some(*radius),
+            _ => None,
+        }
+    }
+
+    /// The length along the curve.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        match self {
+            ViewGeometry::Line { start, end } => start.distance_to(*end),
+            ViewGeometry::Arc {
+                radius,
+                start_angle,
+                end_angle,
+                ..
+            } => radius * (end_angle - start_angle),
+            ViewGeometry::Circle { radius, .. } => TAU * radius,
+            _ => chain_length(&self.samples(256)),
+        }
+    }
+
+    /// True for a closed shape (circle, full ellipse, chain returning to its start).
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        match self {
+            ViewGeometry::Circle { .. } => true,
+            ViewGeometry::Ellipse { start, end, .. } => (end - start - TAU).abs() < 1e-12,
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                points.len() > 2
+                    && points
+                        .first()
+                        .zip(points.last())
+                        .is_some_and(|(a, b)| a.distance_to(*b) <= 1e-12)
+            }
+            _ => false,
+        }
+    }
+
+    /// Points along the curve: the vertices of a chain, otherwise `segments + 1` evenly
+    /// spaced points (at least 2).
+    #[must_use]
+    pub fn samples(&self, segments: usize) -> Vec<Point2> {
+        let n = segments.max(1);
+        match self {
+            ViewGeometry::Line { start, end } => vec![*start, *end],
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => (0..=n)
+                .map(|i| {
+                    let t = start_angle + (end_angle - start_angle) * (i as f64 / n as f64);
+                    polar(*center, *radius, t)
+                })
+                .collect(),
+            ViewGeometry::Circle { center, radius } => (0..=n)
+                .map(|i| polar(*center, *radius, TAU * (i as f64 / n as f64)))
+                .collect(),
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => (0..=n)
+                .map(|i| {
+                    let t = start + (end - start) * (i as f64 / n as f64);
+                    ellipse_point(*center, *major, *ratio, t)
+                })
+                .collect(),
+            ViewGeometry::Spline { points, .. } | ViewGeometry::Polyline { points } => {
+                points.clone()
+            }
+        }
+    }
+
+    /// Maps the shape through a placement (uniform scale and translation keep every shape
+    /// exact).
+    #[must_use]
+    pub fn placed(&self, p: &Placement) -> ViewGeometry {
+        match self {
+            ViewGeometry::Line { start, end } => ViewGeometry::Line {
+                start: p.map(*start),
+                end: p.map(*end),
+            },
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => ViewGeometry::Arc {
+                center: p.map(*center),
+                radius: radius * p.k,
+                start_angle: *start_angle,
+                end_angle: *end_angle,
+            },
+            ViewGeometry::Circle { center, radius } => ViewGeometry::Circle {
+                center: p.map(*center),
+                radius: radius * p.k,
+            },
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => ViewGeometry::Ellipse {
+                center: p.map(*center),
+                major: *major * p.k,
+                ratio: *ratio,
+                start: *start,
+                end: *end,
+            },
+            ViewGeometry::Spline { points, center } => ViewGeometry::Spline {
+                points: points.iter().map(|q| p.map(*q)).collect(),
+                center: center.map(|c| p.map(c)),
+            },
+            ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
+                points: points.iter().map(|q| p.map(*q)).collect(),
+            },
+        }
+    }
+
+    /// The axis-aligned extent `(min, max)` of the shape.
+    #[must_use]
+    pub fn extent(&self) -> Option<(Point2, Point2)> {
+        let pts = match self {
+            ViewGeometry::Line { .. } | ViewGeometry::Spline { .. } | ViewGeometry::Polyline { .. } => {
+                self.samples(1)
+            }
+            _ => self.samples(128),
+        };
+        extent_of(&pts)
+    }
+
+    /// The smallest distance from `q` to the curve (through its samples for chains and
+    /// ellipses).
+    #[must_use]
+    pub fn distance_to(&self, q: Point2) -> f64 {
+        match self {
+            ViewGeometry::Line { start, end } => segment_distance(q, *start, *end),
+            ViewGeometry::Circle { center, radius } => (q.distance_to(*center) - radius).abs(),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                let a = (q.y - center.y).atan2(q.x - center.x);
+                if angle_in_sweep(a, *start_angle, *end_angle) {
+                    (q.distance_to(*center) - radius).abs()
+                } else {
+                    let s = polar(*center, *radius, *start_angle);
+                    let e = polar(*center, *radius, *end_angle);
+                    q.distance_to(s).min(q.distance_to(e))
+                }
+            }
+            _ => {
+                let pts = self.samples(256);
+                pts.windows(2)
+                    .map(|w| segment_distance(q, w[0], w[1]))
+                    .fold(f64::INFINITY, f64::min)
+            }
+        }
+    }
+}
+
+/// True when `angle` lies in the counter-clockwise sweep from `start` to `end`.
+#[must_use]
+pub fn angle_in_sweep(angle: f64, start: f64, end: f64) -> bool {
+    let sweep = end - start;
+    if sweep >= TAU - 1e-12 {
+        return true;
+    }
+    let rel = (angle - start).rem_euclid(TAU);
+    rel <= sweep + 1e-12
+}
+
+/// Distance from `q` to the segment `a`-`b`.
+#[must_use]
+pub fn segment_distance(q: Point2, a: Point2, b: Point2) -> f64 {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    if len2 <= 0.0 {
+        return q.distance_to(a);
+    }
+    let t = ((q - a).dot(ab) / len2).clamp(0.0, 1.0);
+    q.distance_to(a + ab * t)
+}
+
+/// The axis-aligned extent of a point set.
+#[must_use]
+pub fn extent_of(points: &[Point2]) -> Option<(Point2, Point2)> {
+    let first = *points.first()?;
+    let mut lo = first;
+    let mut hi = first;
+    for p in points {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    Some((lo, hi))
+}
+
+/// The circle through three points, `None` when they are (nearly) collinear.
+#[must_use]
+pub fn circle_through(a: Point2, b: Point2, c: Point2) -> Option<(Point2, f64)> {
+    let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+    let scale = (a.distance_to(b) + b.distance_to(c)).max(1e-300);
+    if d.abs() <= 1e-12 * scale * scale {
+        return None;
+    }
+    let a2 = a.x * a.x + a.y * a.y;
+    let b2 = b.x * b.x + b.y * b.y;
+    let c2 = c.x * c.x + c.y * c.y;
+    let ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
+    let uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
+    let center = Point2::new(ux, uy);
+    Some((center, center.distance_to(a)))
+}
+
+/// The circle that fits a point chain within `tol`, `None` otherwise.
+#[must_use]
+pub fn fit_circle(points: &[Point2], tol: f64) -> Option<(Point2, f64)> {
+    if points.len() < 3 {
+        return None;
+    }
+    let n = points.len();
+    let (center, radius) = circle_through(points[0], points[n / 3], points[(2 * n) / 3])
+        .or_else(|| circle_through(points[0], points[n / 2], points[n - 1]))?;
+    let ok = points
+        .iter()
+        .all(|p| (p.distance_to(center) - radius).abs() <= tol);
+    ok.then_some((center, radius))
+}
+
+/// The simplest exact shape for a chain of points: a line when every point lies within `tol`
+/// of the chord, a circle or counter-clockwise arc when they lie on a circle, otherwise a
+/// spline (an arc-like spline keeps no centre here: it has already become an arc).
+#[must_use]
+pub fn fit_chain(points: &[Point2], tol: f64) -> Option<ViewGeometry> {
+    let first = *points.first()?;
+    let last = *points.last()?;
+    if points.len() == 1 {
+        return None;
+    }
+    let closed = points.len() > 3 && first.distance_to(last) <= tol;
+    if !closed {
+        let chord = last - first;
+        let len = chord.length();
+        let straight = len > tol
+            && points
+                .iter()
+                .all(|p| ((*p - first).cross(chord) / len).abs() <= tol);
+        // A chain that doubles back on itself is not a line even if it stays on the chord:
+        // the projection of an edge-on arc. Its extreme points span the line.
+        if straight && first.distance_to(last) > tol {
+            let dir = (last - first).normalized();
+            let (mut lo, mut hi) = (0.0_f64, first.distance_to(last));
+            for p in points {
+                let t = (*p - first).dot(dir);
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+            return Some(ViewGeometry::Line {
+                start: first + dir * lo,
+                end: first + dir * hi,
+            });
+        }
+    }
+    if let Some((center, radius)) = fit_circle(points, tol) {
+        if closed {
+            return Some(ViewGeometry::Circle { center, radius });
+        }
+        let angle = |p: Point2| (p.y - center.y).atan2(p.x - center.x);
+        // Orientation from the signed area against the centre.
+        let mut signed = 0.0;
+        for w in points.windows(2) {
+            signed += (w[0] - center).cross(w[1] - center);
+        }
+        let (a0, a1) = if signed >= 0.0 {
+            (angle(first), angle(last))
+        } else {
+            (angle(last), angle(first))
+        };
+        let mut end = a1;
+        while end <= a0 {
+            end += TAU;
+        }
+        return Some(ViewGeometry::Arc {
+            center,
+            radius,
+            start_angle: a0,
+            end_angle: end,
+        });
+    }
+    Some(ViewGeometry::Spline {
+        points: points.to_vec(),
+        center: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    #[test]
+    fn line_and_arc_accessors() {
+        let l = ViewGeometry::Line {
+            start: p(0.0, 0.0),
+            end: p(3.0, 4.0),
+        };
+        assert_eq!(l.length(), 5.0);
+        assert_eq!(l.mid_point(), Some(p(1.5, 2.0)));
+        assert_eq!(l.curve_type(), ViewCurveTypes::Line);
+        let a = ViewGeometry::Arc {
+            center: p(0.0, 0.0),
+            radius: 2.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        assert!((a.length() - std::f64::consts::PI).abs() < 1e-12);
+        let e = a.end_point().unwrap();
+        assert!(e.x.abs() < 1e-12 && (e.y - 2.0).abs() < 1e-12);
+        assert!((a.distance_to(p(0.0, 3.0)) - 1.0).abs() < 1e-12);
+        assert!((a.distance_to(p(-3.0, 0.0)) - 2.0f64.hypot(3.0) + 0.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn placement_is_affine() {
+        let pl = Placement {
+            anchor: p(1.0, 1.0),
+            origin: p(100.0, 50.0),
+            k: 5.0,
+        };
+        assert_eq!(pl.map(p(2.0, 3.0)), p(105.0, 60.0));
+        assert_eq!(pl.unmap(p(105.0, 60.0)), p(2.0, 3.0));
+        let c = ViewGeometry::Circle {
+            center: p(1.0, 1.0),
+            radius: 2.0,
+        }
+        .placed(&pl);
+        assert_eq!(c.radius(), Some(10.0));
+        assert_eq!(c.center(), Some(p(100.0, 50.0)));
+    }
+
+    #[test]
+    fn fitting_finds_lines_arcs_and_circles() {
+        let line: Vec<Point2> = (0..=10).map(|i| p(i as f64, 2.0 * i as f64)).collect();
+        assert!(matches!(fit_chain(&line, 1e-9), Some(ViewGeometry::Line { .. })));
+        let arc: Vec<Point2> = (0..=20)
+            .map(|i| {
+                let t = std::f64::consts::PI * i as f64 / 20.0;
+                p(3.0 * t.cos(), 3.0 * t.sin())
+            })
+            .collect();
+        match fit_chain(&arc, 1e-9) {
+            Some(ViewGeometry::Arc {
+                radius,
+                start_angle,
+                end_angle,
+                ..
+            }) => {
+                assert!((radius - 3.0).abs() < 1e-9);
+                assert!(start_angle.abs() < 1e-9);
+                assert!((end_angle - std::f64::consts::PI).abs() < 1e-9);
+            }
+            other => panic!("expected an arc, got {other:?}"),
+        }
+        // The same arc walked clockwise becomes the same counter-clockwise arc.
+        let rev: Vec<Point2> = arc.iter().rev().copied().collect();
+        match fit_chain(&rev, 1e-9) {
+            Some(ViewGeometry::Arc { start_angle, .. }) => assert!(start_angle.abs() < 1e-9),
+            other => panic!("expected an arc, got {other:?}"),
+        }
+        let circle: Vec<Point2> = (0..=32)
+            .map(|i| {
+                let t = TAU * i as f64 / 32.0;
+                p(1.0 + t.cos(), t.sin())
+            })
+            .collect();
+        assert!(matches!(fit_chain(&circle, 1e-9), Some(ViewGeometry::Circle { .. })));
+        let wiggle = vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0), p(3.0, 1.0), p(4.0, -3.0)];
+        assert!(matches!(fit_chain(&wiggle, 1e-6), Some(ViewGeometry::Spline { .. })));
+        // A chain that runs out and back along one line spans its extreme points.
+        let back = vec![p(0.0, 0.0), p(2.0, 0.0), p(1.0, 0.0)];
+        match fit_chain(&back, 1e-9) {
+            Some(ViewGeometry::Line { start, end }) => {
+                assert_eq!(start, p(0.0, 0.0));
+                assert_eq!(end, p(2.0, 0.0));
+            }
+            other => panic!("expected a line, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sweep_test_wraps() {
+        assert!(angle_in_sweep(0.1, -0.5, 0.5));
+        assert!(angle_in_sweep(-0.1 + TAU, -0.5, 0.5));
+        assert!(!angle_in_sweep(1.0, -0.5, 0.5));
+        assert!(angle_in_sweep(3.0, 0.0, TAU));
+    }
+}

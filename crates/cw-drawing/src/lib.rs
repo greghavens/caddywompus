@@ -15,3 +15,4 @@ pub mod error;
 pub mod enums;
 pub mod units;
 pub mod model;
+pub mod geometry2d;
