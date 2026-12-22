@@ -222,6 +222,11 @@ impl UvLoop {
         Some(uv)
     }
 
+    /// The loop's first boundary point.
+    pub(crate) fn first_point(&self) -> Point2 {
+        self.points[0]
+    }
+
     /// The point the closing segment ends at: the first point shifted by the
     /// loop's whole-period advance.
     fn closing_point(&self) -> Point2 {
