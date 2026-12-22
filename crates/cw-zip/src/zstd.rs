@@ -237,7 +237,6 @@ fn io_of(_: io::Error) -> ZipError {
     ZipError::Corrupt("zstd compression failed")
 }
 
-
 /// Decodes the single frame of one member with Fusion's buffer geometry: callers feed it
 /// pieces of at most [`INPUT_CHUNK`] bytes and it decodes into its own [`OUTPUT_CHUNK`]-byte
 /// buffer, stopping for good at the end of the first frame.
