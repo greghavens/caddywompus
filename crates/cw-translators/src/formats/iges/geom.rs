@@ -723,8 +723,7 @@ impl<'a> Geo<'a> {
                 let a = self.curve_nurbs(self.ptr(e, 0))?;
                 let mut b = self.curve_nurbs(self.ptr(e, 1))?;
                 if Self::int(e, 2) == 1 {
-                    b.reverse()
-                        .map_err(|e| TranslatorError::failed(format!("ruled surface: {e}")))?;
+                    b.reverse();
                 }
                 ISurf {
                     surface: Surface::Nurbs(construct::ruled(&a, &b)?),
@@ -1211,15 +1210,12 @@ pub fn join_curves(parts: &[Curve3D]) -> Result<Curve3D> {
                 .collect::<Result<_>>()?;
             let p = ns.iter().map(NurbsCurve3::degree).max().unwrap_or(1);
             for n in &mut ns {
-                n.elevate_degree(p - n.degree())
-                    .map_err(|e| TranslatorError::failed(format!("composite curve: {e}")))?;
+                n.elevate_degree(p - n.degree());
             }
             let mut acc = construct::reparametrized(&ns[0], 0.0, 1.0)?;
             for (k, n) in ns.iter().enumerate().skip(1) {
                 let next = construct::reparametrized(n, k as f64, k as f64 + 1.0)?;
-                acc = acc
-                    .merge(&next)
-                    .map_err(|e| TranslatorError::failed(format!("composite curve: {e}")))?;
+                acc = acc.merge(&next);
             }
             Ok(Curve3D::Nurbs(acc))
         }
