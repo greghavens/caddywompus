@@ -42,8 +42,8 @@ fn check_external_attributes(
     }
 }
 use cw_zip::{
-    ArchiveBuilder, Deflater, Inflater, Method, SeekArchive, WriterOptions, ZipArchive, ZipWriter,
-    ZstdDeflater, member_order, method_for,
+    ArchiveBuilder, Clock, Deflater, Inflater, Method, SeekArchive, WriterOptions, ZipArchive,
+    ZipWriter, ZstdDeflater, member_order, method_for,
 };
 
 /// The options shared by every entry of `archive`, or a description of the first entry that
@@ -59,8 +59,7 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
             .unwrap_or(0)
     };
     let options = WriterOptions {
-        modified: first.modified(),
-        flags: first.flags(),
+        clock: Clock::Fixed(first.modified()),
         directory_mode: mode_of(true),
         file_mode: mode_of(false),
     };
@@ -70,8 +69,8 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
         } else {
             options.file_mode
         };
-        if e.modified() != options.modified
-            || e.flags() != options.flags
+        if Clock::Fixed(e.modified()) != options.clock
+            || e.flags() != 0
             || e.unix_mode() != Some(mode)
         {
             return Err(format!("{:?} differs from the first entry", e.name()));
