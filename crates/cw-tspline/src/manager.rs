@@ -923,9 +923,8 @@ impl<'a> Manager<'a> {
             _ => return Err(two_bodies()),
         };
         let transaction = next_transaction();
-        let face = self.bodies[index].edit_cage(transaction, |cage| {
-            ops::add_merged_face(cage, &positions)
-        })?;
+        let face = self.bodies[index]
+            .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))?;
         let cage = self.bodies[index].cage();
         Ok(Entity::face(cage.face_id(face).expect("new face")))
     }

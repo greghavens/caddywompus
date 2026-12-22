@@ -69,7 +69,7 @@ fn vertex_at(cage: &Cage, p: Point3) -> CageVertexId {
 // Active regressions
 // ---------------------------------------------------------------------------
 
-/// Item 1: caller mistakes are code 3, internal failures code 2; the message
+/// Caller mistakes are code 3, internal failures code 2; the message
 /// text is this crate's own.
 #[test]
 fn error_codes_are_settled() {
@@ -141,7 +141,7 @@ fn rename_rules() {
     assert!(collection.undo());
     assert_eq!(collection.item(0).unwrap().name(), "  ");
 }
-/// Items 3 and 5: face lists hold ids of their own cage, the box faces are
+/// Face lists hold ids of their own cage, the box faces are
 /// wound outward, and ids are cage-scoped: one body's ids never resolve on
 /// another body.
 #[test]
@@ -167,7 +167,7 @@ fn face_lists_resolve_on_their_own_cage() {
     }
 }
 
-/// Item 4 (model choice): `sideCount` counts the corners of the face, not
+/// `sideCount` counts the corners of the face, not
 /// the T-junction vertices on its sides.
 #[test]
 fn side_count_excludes_t_junctions() {
@@ -196,7 +196,7 @@ fn side_count_excludes_t_junctions() {
     assert_eq!(right.side_count(), 4);
 }
 
-/// Item 5: bodies are in creation order; out-of-range indices are code 3;
+/// Bodies are in creation order; out-of-range indices are code 3;
 /// every body's cage numbers its own entities from 0.
 #[test]
 fn collection_and_cage_index_order() {
@@ -217,7 +217,7 @@ fn collection_and_cage_index_order() {
     }
 }
 
-/// Item 6: the owner gate is the only refusal channel ahead of the input
+/// The owner gate is the only refusal channel ahead of the input
 /// checks; there is no edit-state check, and the derived body stays null
 /// until it is associated.
 #[test]
@@ -244,7 +244,7 @@ fn owner_gates_without_edit_state_checks() {
     assert!(feature.manager().edit_form(&input).0);
 }
 
-/// Item 7: the settled TSM items — the tag, forced G1 caps, byte-exact round
+/// The TSM basics — the tag, forced G1 caps, byte-exact round
 /// trips, a bad-tag refusal for a wrong tag — and an import that rebuilds the cage.
 #[test]
 fn tsm_settled_items_and_nonempty_import() {
@@ -269,7 +269,7 @@ fn tsm_settled_items_and_nonempty_import() {
     assert!(imported.cage().vertex_count() > 0);
 }
 
-/// Item 10: the kernel bounds refuse with code 3 and create nothing; a
+/// The kernel bounds refuse with code 3 and create nothing; a
 /// torus with `minorRadius ≥ majorRadius` builds, and so do an infinite box
 /// size and an infinite plane size (sizes are only checked for > 0; the cage
 /// they build is not finite).
@@ -303,7 +303,7 @@ fn kernel_limits_and_unusual_inputs() {
     }
 }
 
-/// Item 11: the relationship types walk the cage. Grow adds every face
+/// The relationship types walk the cage. Grow adds every face
 /// sharing a vertex with the input (and keeps the input), Invert is the
 /// complement, a Ring is closed under Ring, and a directional step that
 /// cannot be made returns the inputs.
@@ -358,7 +358,7 @@ fn relationships_walk_the_cage() {
     }
 }
 
-/// Item 12: `insertEdge` takes the input object, refuses an exact distance
+/// `insertEdge` takes the input object, refuses an exact distance
 /// outside (−1, 1) before anything changes and returns the new edges; the
 /// whole insertion is one undo step.
 #[test]
@@ -388,7 +388,7 @@ fn insert_edge_returns_the_new_edges() {
     assert_eq!(collection.item(0).unwrap().cage().clone(), before);
 }
 
-/// Item 14 (model choice): every body gets a token from its design that
+/// Every body gets a token from its design that
 /// resolves back to it; a proxy has its own token.
 #[test]
 fn entity_tokens_resolve() {
@@ -411,7 +411,7 @@ fn entity_tokens_resolve() {
     );
 }
 
-/// Item 16 (model choice): handles of entities an edit keeps stay valid;
+/// Handles of entities an edit keeps stay valid;
 /// handles of entities an undo removes report a deleted object (code 4).
 #[test]
 fn handles_after_edit_and_undo() {
@@ -448,7 +448,7 @@ fn handles_after_edit_and_undo() {
     );
 }
 
-/// Item 15: the edge's smooth geometry runs from its start vertex to its
+/// The edge's smooth geometry runs from its start vertex to its
 /// end vertex on the limit surface.
 #[test]
 fn smooth_geometry_runs_start_to_end() {
@@ -469,7 +469,7 @@ fn smooth_geometry_runs_start_to_end() {
     }
 }
 
-/// Item 17: `parentFormFeature` follows the collection's owner; a
+/// `parentFormFeature` follows the collection's owner; a
 /// Component-owned body has no feature reference (code 2).
 #[test]
 fn parent_form_feature_follows_the_owner() {
@@ -488,7 +488,7 @@ fn parent_form_feature_follows_the_owner() {
     );
 }
 
-/// Item 18: a non-null `snapDirection` must be a transform without scaling,
+/// A non-null `snapDirection` must be a transform without scaling,
 /// even when object snap is off.
 #[test]
 fn snap_direction_validation() {
@@ -605,7 +605,7 @@ fn index(entity: &Entity) -> u32 {
     }
 }
 
-/// Items 3, 5 and 7: the description of the default box is byte-identical to
+/// The description of the default box is byte-identical to
 /// the kernel's: 26 vertices, 48 edges, 24 faces and 96 links in the
 /// builder's numbering, every face wound outward from its listed start.
 #[test]
@@ -674,7 +674,7 @@ fn box_description_is_the_kernel_text() {
     assert_eq!(decoded, *cage);
 }
 
-/// Item 1: each caller mistake reports code 3.
+/// Each caller mistake reports code 3.
 #[test]
 fn caller_mistakes_report_code_3() {
     let (_, x, y) = frame();
@@ -700,7 +700,7 @@ fn caller_mistakes_report_code_3() {
     assert_eq!(error.unwrap().code(), three);
 }
 
-/// Item 2: a whitespace-only name and another body's name are both
+/// A whitespace-only name and another body's name are both
 /// accepted; the duplicate is stored with the smallest free " (k)" suffix.
 #[test]
 fn whitespace_and_duplicate_names_are_accepted() {
@@ -717,7 +717,7 @@ fn whitespace_and_duplicate_names_are_accepted() {
     assert_eq!(collection.item(0).unwrap().name(), "  ");
 }
 
-/// Item 4: a face with a T-junction on one side lists the T-vertex among
+/// A face with a T-junction on one side lists the T-vertex among
 /// its vertices and edges but does not count it as a side; the two faces
 /// above it, which have a corner there, have four sides each.
 #[test]
@@ -770,7 +770,7 @@ fn side_count_skips_the_t_vertex() {
     assert_eq!(faces, [(5, 5, 4), (4, 4, 4), (4, 4, 4)]);
 }
 
-/// Item 10: an infinite box size, an infinite plane size and a crossed
+/// An infinite box size, an infinite plane size and a crossed
 /// torus (major 1 cm, minor 5 cm) are all created.
 #[test]
 fn unusual_inputs_are_created() {
@@ -787,7 +787,7 @@ fn unusual_inputs_are_created() {
     }
 }
 
-/// Item 11: every relationship type on the default box, compared as sets
+/// Every relationship type on the default box, compared as sets
 /// of positions; the output is in ascending kernel id.
 #[test]
 fn relationships_on_the_default_box() {
@@ -1052,7 +1052,7 @@ fn relationships_on_the_default_box() {
     );
 }
 
-/// Item 12: `insertEdge` on box edge 1 ((0,0,0)→(0,1.5,0)). The positive
+/// `insertEdge` on box edge 1 ((0,0,0)→(0,1.5,0)). The positive
 /// side is the face holding the edge's first link (the bottom face); the new
 /// edges come back as a set; the cage text after the edit carries the
 /// kernel's records.
@@ -1179,7 +1179,7 @@ fn insert_edge_on_the_default_box() {
     }
 }
 
-/// Item 13: `addFace` builds the face from the corners in the given order,
+/// `addFace` builds the face from the corners in the given order,
 /// never reversed, and welds it to the body. Corners walking an existing
 /// border edge the same way leave two coincident border edges; corners
 /// walking it the opposite way share it.
