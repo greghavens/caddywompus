@@ -123,8 +123,6 @@ object_id! {
     ViaId,
     /// Id of a copper pour.
     PolyPourId,
-    /// Id of an attribute.
-    AttributeId,
 }
 
 #[cfg(test)]
