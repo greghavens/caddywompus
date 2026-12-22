@@ -22,9 +22,16 @@ fn user_parameter_creation() {
     let b = d.add_user_parameter("b", &expr("5"), "in", "").unwrap();
     close(d.parameter_value(b).unwrap(), 12.7);
     assert_eq!(d.parameter_expression(b).unwrap(), "5 in");
-    // Empty units: unitless.
-    let c = d.add_user_parameter("c", &expr("3"), "", "").unwrap();
+    // Empty units: a unitless parameter from a real value. A string is standardized
+    // with the default distance unit first (registered in UNCERTAIN.md), so a bare
+    // number becomes a length and does not fit the unitless parameter.
+    let c = d.add_user_parameter("c", &ValueInput::Real(3.0), "", "").unwrap();
     assert_eq!(d.parameter_unit(c).unwrap(), "");
+    close(d.parameter_value(c).unwrap(), 3.0);
+    assert_eq!(
+        d.add_user_parameter("c2", &expr("3"), "", "").unwrap_err().code().value(),
+        3
+    );
     // Text.
     let t = d.add_user_parameter("t", &expr("'hello'"), "Text", "").unwrap();
     assert_eq!(d.parameter_value_type(t).unwrap(), ParameterValueType::Text);
