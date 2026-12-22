@@ -15,14 +15,22 @@ that state what to compare against Fusion.
    tightest value consistent with the record; the band between the two recorded values is
    unrecorded. Splines test their control points (the kernel's `Spline3D::is3D` inspects
    control points for every spline, fixed splines included — a fixed spline's curve is its
-   NURBS and its stored fit points are inert data). Isolated in `entity.rs`; test
-   `is2d_epsilon`.
-2. **Legacy text `is2D` is identity equality.** Legacy text tests its placement matrix against
-   the identity with exact equality (no tolerance); multi-line and path text instead test plane
-   coplanarity with the sketch X-Y plane. Exact equality is the reading of the body, but the
-   kernel may compare with a tolerance. Isolated in the text branch of `SketchEntity::is2D`;
-   pinned by the ignored unit test `legacy_text_is2d_identity_equality` in `entity.rs` (the
-   public API cannot construct text entities).
+   NURBS and its stored fit points are inert data). Resolution check: the kernel's `Curve3D::is3D`
+   and `Spline3D::is3D` bodies both read the runtime `getResabs()` (@18001e050), which returns a
+   thread-local context value and falls back to `1e-6` only when no context is set — the exact
+   runtime magnitude is not statically recoverable, so the recorded fixture band stands and the
+   crate's choice is unchanged. Isolated in `entity.rs`; test `is2d_epsilon`.
+2. **Legacy text `is2D` is a tolerance-based identity test. RESOLVED (verified).** Legacy text
+   tests its placement matrix against the identity with the kernel's `AcGeMatrix3d::operator==`
+   (@18003d560): for each of the four columns of the upper 3×4 block, the sum of that column's
+   three squared cell differences must be ≤ `1e-12` squared — the tolerance is the kernel data
+   symbol `DAT_18013f0c8`, read from the binary — and the homogeneous last row is never
+   compared; `AcGeMatrix3d::operator!=` (@18003d5d0) is its negation. Multi-line and path text
+   instead test plane coplanarity with the sketch X-Y plane. The crate now mirrors the
+   comparison (`entity::IS_2D_MATRIX_TOLERANCE`, `matrix_is_identity`); the previous
+   exact-equality reading is refuted and its ignored pin replaced by the active regression
+   `legacy_text_is2d_matrix_tolerance` in `entity.rs` (the public API cannot construct text
+   entities).
 3. **U-39 — which point the midpoint constraint constrains. RESOLVED (verified).** The
    branch condition (X14:105403) keys on the midPoint input's SketchPoint backing: raw input
    → `SKs::AddMidPointRequest` makes a point at the line's middle and constrains it to the new

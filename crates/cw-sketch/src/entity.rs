@@ -21,6 +21,13 @@ pub const IS_2D_POINT_TOLERANCE: f64 = 1e-6;
 /// recorded values is unrecorded.
 pub const IS_2D_CURVE_TOLERANCE: f64 = 1.01e-6;
 
+/// `is2D` epsilon for a legacy text placement matrix: the kernel's
+/// `AcGeMatrix3d::operator==` (@18003d560) calls two matrices equal when, for each of the four
+/// columns of the upper 3×4 block, the sum of that column's squared cell differences is ≤
+/// `1e-12` squared; the homogeneous last row is never compared. The tolerance is the kernel
+/// data symbol `DAT_18013f0c8`, read from the binary (`UNCERTAIN.md` item 2).
+pub const IS_2D_MATRIX_TOLERANCE: f64 = 1e-12;
+
 /// Identifies an entity inside its sketch. Fusion entities carry opaque handles; the crate uses
 /// dense ids assigned at creation in the order entities enter the sketch. Ids are stable: a
 /// removed entity's id is never reused, so collection indices (which shift on removal) are a
@@ -538,8 +545,21 @@ fn z_ok(z: f64, tol: f64) -> bool {
     z.abs() <= tol
 }
 
+/// Mirrors the kernel's `AcGeMatrix3d::operator==` (@18003d560): the matrix counts as the
+/// identity when, for each of the four columns of the upper 3×4 block (row-major flat cells),
+/// the sum of that column's three squared cell differences is ≤ [`IS_2D_MATRIX_TOLERANCE`]
+/// squared; the homogeneous last row (cells 12..16) is never compared. The addition order
+/// mirrors the disassembly: `(d_row1² + d_row0²) + d_row2²`.
 fn matrix_is_identity(m: &Matrix4) -> bool {
-    m.as_array() == Matrix4::IDENTITY.as_array()
+    let a = m.as_array();
+    let b = Matrix4::IDENTITY.as_array();
+    let tol_sq = IS_2D_MATRIX_TOLERANCE * IS_2D_MATRIX_TOLERANCE;
+    (0..4).all(|c| {
+        let d0 = a[c] - b[c];
+        let d1 = a[4 + c] - b[4 + c];
+        let d2 = a[8 + c] - b[8 + c];
+        (d1 * d1 + d0 * d0) + d2 * d2 <= tol_sq
+    })
 }
 
 /// Any sketch entity. The three Rust types above are the three Fusion families.
@@ -790,14 +810,23 @@ mod tests {
         let _ = arc;
     }
 
-    /// Compare: Fusion's `is2D` report for legacy text whose placement matrix is the identity
-    /// versus one scaled by 1 + 1e-12 (exact equality — UNCERTAIN register item 2), and for
-    /// multi-line text on a plane offset from the sketch plane.
+    /// Legacy text `is2D` compares the placement matrix against the identity the way the
+    /// kernel's `AcGeMatrix3d::operator==` does (UNCERTAIN register item 2, resolved): each
+    /// column of the upper 3×4 block must have its sum of squared cell differences ≤ `1e-12`
+    /// squared, so a perturbation exactly at the tolerance still counts as the identity while
+    /// a larger one does not. Multi-line text tests plane coplanarity instead.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn legacy_text_is2d_identity_equality() {
-        let mut scaled = Matrix4::IDENTITY;
-        scaled.set_cell(0, 0, 1.0 + 1e-12).unwrap();
+    fn legacy_text_is2d_matrix_tolerance() {
+        let mut at_tolerance = Matrix4::IDENTITY;
+        at_tolerance
+            .set_cell(1, 2, IS_2D_MATRIX_TOLERANCE)
+            .expect("valid cell index");
+        let mut outside = Matrix4::IDENTITY;
+        outside.set_cell(1, 2, 1e-6).expect("valid cell index");
+        let mut rounded_over = Matrix4::IDENTITY;
+        rounded_over
+            .set_cell(0, 0, 1.0 + 1e-12)
+            .expect("valid cell index");
         let legacy = |matrix: Matrix4| {
             SketchEntity::Text(SketchText {
                 id: 0,
@@ -812,7 +841,15 @@ mod tests {
             })
         };
         assert!(legacy(Matrix4::IDENTITY).is2d());
-        assert!(!legacy(scaled).is2d());
+        // Exactly at the tolerance: the squared difference equals tol² and the kernel's
+        // comparison is boundary inclusive.
+        assert!(legacy(at_tolerance).is2d());
+        // Well outside the tolerance.
+        assert!(!legacy(outside).is2d());
+        // `1.0 + 1e-12` rounds up in f64 (4504 ulps above 1.0), so the actual cell difference
+        // is slightly larger than the tolerance and its square exceeds tol² — the kernel does
+        // the same f64 arithmetic and reports the same result.
+        assert!(!legacy(rounded_over).is2d());
         // Multi-line text tests plane coplanarity instead: a plane at z = 5 with a Z-parallel
         // normal is not coplanar with the sketch X-Y plane.
         let multiline = SketchEntity::Text(SketchText {
