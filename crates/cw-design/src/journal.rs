@@ -400,6 +400,8 @@ pub enum Op {
     Construction(crate::construction::record::ConstructionOp),
     /// An analysis operation.
     Analysis(crate::analyses::AnalysisOp),
+    /// A configuration-table operation.
+    Config(crate::configurations::apply::ConfigOp),
     /// A contact-set operation.
     Contact(crate::assemblies::contact::ContactOp),
     /// A joint-origin, joint, rigid-group, motion-link or tangent-relationship operation.
