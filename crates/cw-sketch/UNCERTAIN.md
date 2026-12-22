@@ -135,9 +135,14 @@ that state what to compare against Fusion.
     which contradicts the "kernel needs degree+1" reading — registered as a divergence in the
     module doc.
 
-16. **Conic rho message text.** §8.7 says rho <= 0 or rho >= 1 fails with code 3; the message
-    string is not verified in the decompiled body. The crate uses
-    InvalidParameter("rhoValue") → code 3 "Invalid parameter rhoValue".
+16. **Conic rho message text. RESOLVED (verified).** The message is verified verbatim: X14's
+    conic creator rejects `rho <= 0.0 || 1.0 <= rho` with code 3 "invalid argument rhoValue"
+    (X14:52251–52257, XLayerSketchConicCurves.cpp:0x5d) — the strict open interval (0, 1)
+    around the §8.7 reading. The crate's `InvalidArgument("rhoValue")` already produces the
+    same code-3 message (the previous register text's `InvalidParameter` → "Invalid parameter
+    rhoValue" reading was stale). One hardening divergence: the crate additionally rejects
+    non-finite rho — the reference's two comparisons are both false for NaN, so the reference
+    lets NaN through. Active regression `conic_rho_boundaries` in `tests/uncertain.rs`.
 
 17. **Fillet constraint set and trim details.** §22.1 verifies the fillet trims inputs to the
     tangent points and adds two tangent constraints; the §22.1 AB,BD hint shows trims at

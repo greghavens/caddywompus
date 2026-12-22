@@ -622,3 +622,28 @@ fn polygon_duplicate_constraint_error() {
         .unwrap();
     assert_eq!(s.constraints().len(), constraints_after_first + 1);
 }
+
+/// The conic rho failure is verified verbatim (item 16): X14's conic creator rejects
+/// `rho <= 0.0 || 1.0 <= rho` with code 3 "invalid argument rhoValue"
+/// (X14:52251–52257, XLayerSketchConicCurves.cpp:0x5d) — the strict open interval (0, 1).
+/// The crate's `InvalidArgument("rhoValue")` produces the same code-3 message. The crate
+/// additionally rejects non-finite rho: the reference's two comparisons are both false for
+/// NaN, so the reference lets NaN through (crate hardening, registered in item 16).
+#[test]
+fn conic_rho_boundaries() {
+    let mut s = sketch();
+    let start = Point3::new(0.0, 0.0, 0.0);
+    let end = Point3::new(2.0, 0.0, 0.0);
+    let apex = Point3::new(1.0, 1.0, 0.0);
+    for rho in [0.0, 1.0, -0.5, 1.5, f64::NAN] {
+        let err = s.add_conic(start, end, apex, rho).unwrap_err();
+        assert_eq!(err.code(), SketchErrorCode::BadApiCallError);
+        assert_eq!(err.message(), "invalid argument rhoValue");
+    }
+    // The strict open interval accepts 0.5; the stored conic carries the rho.
+    let id = s.add_conic(start, end, apex, 0.5).unwrap();
+    match curve_of(&s, id).geometry() {
+        CurveGeometry::Conic { rho, .. } => assert_eq!(*rho, 0.5),
+        _ => panic!("not a conic"),
+    }
+}
