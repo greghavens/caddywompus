@@ -931,7 +931,9 @@ impl Design {
                 if self.state.entry(r).is_some() {
                     entries.push(r);
                 } else {
-                    ops.push(Op::Assembly(crate::assemblies::record::AssemblyOp::Delete(r)));
+                    ops.push(Op::Assembly(crate::assemblies::record::AssemblyOp::Delete(
+                        r,
+                    )));
                 }
             }
             if !entries.is_empty() {
