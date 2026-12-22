@@ -146,6 +146,7 @@ fn kind_text(kind: EntryKind) -> String {
         EntryKind::Occurrence => "Occurrence".into(),
         EntryKind::Snapshot => "Snapshot".into(),
         EntryKind::Group => "Group".into(),
+        EntryKind::Ground => "Ground".into(),
     }
 }
 

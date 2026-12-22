@@ -13,7 +13,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::components::NewComponentKind;
-use crate::types::{DesignIntent, DesignType, SketchDimensionKind, Transform, VisibilityFlag};
+use crate::types::{
+    Color, ComponentFolder, DesignIntent, DesignType, SketchDimensionKind, Transform,
+    VisibilityFlag,
+};
 
 /// The starting point of a design's history.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +74,86 @@ pub enum BulbTarget {
     Sketch(u64),
     /// An occurrence, by occurrence index.
     Occurrence(u64),
+    /// A body, by source and ordinal.
+    Body(u64, u32),
+    /// A browser group, by group index.
+    Group(u64),
+}
+
+/// How a copied component tree is placed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PasteMode {
+    /// Paste New: an independent copy of a component of this design.
+    Copy,
+    /// An embedded copy of another design.
+    Embed,
+    /// A read-only reference to another design file.
+    Reference {
+        /// The referenced file.
+        path: String,
+    },
+    /// The tree's contents go into the receiving component itself.
+    IntoParent,
+}
+
+/// One copied timeline entry or body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CopiedEntry {
+    /// A feature with its class index, roles and expressions.
+    Feature {
+        /// The feature class index.
+        class: usize,
+        /// The parameter roles.
+        roles: Vec<String>,
+        /// The expressions.
+        expressions: Vec<String>,
+    },
+    /// A sketch with its name.
+    Sketch(String),
+    /// A body without history (a direct body or a body of a referenced design), with
+    /// its size box when known.
+    Body(Option<[f64; 6]>),
+}
+
+/// A child occurrence of a copied tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CopiedChild {
+    /// A new instance of a component that already exists in the design.
+    Existing {
+        /// The component index.
+        component: u64,
+        /// The placement.
+        transform: Transform,
+    },
+    /// A copied component.
+    Tree {
+        /// The placement.
+        transform: Transform,
+        /// The component.
+        tree: ComponentTree,
+    },
+}
+
+/// A component with its contents, as a paste writes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComponentTree {
+    /// The name; `None` takes a default name.
+    pub name: Option<String>,
+    /// The persistent id.
+    pub id: String,
+    /// The colour.
+    pub color: Option<Color>,
+    /// The part number when one was set.
+    pub part_number: Option<String>,
+    /// The description.
+    pub description: String,
+    /// The opacity.
+    #[serde(with = "f32_bits")]
+    pub opacity: f32,
+    /// The entries and bodies, in order.
+    pub entries: Vec<CopiedEntry>,
+    /// The child occurrences.
+    pub children: Vec<CopiedChild>,
 }
 
 /// One operation of a transaction.
@@ -137,6 +220,71 @@ pub enum Op {
         /// How the component is created.
         #[serde(default)]
         kind: NewComponentKind,
+        /// The new component's colour.
+        #[serde(default)]
+        color: Option<Color>,
+    },
+    /// Rename a component (a name used by another component is made unique).
+    SetComponentName(u64, String),
+    /// Set a component's part number (an empty one is stored as given).
+    SetPartNumber(u64, String),
+    /// Set a component's description.
+    SetDescription(u64, String),
+    /// Set a component's opacity, stored in single precision.
+    SetOpacity(u64, #[serde(with = "f32_bits")] f32),
+    /// Set a component's colour.
+    SetComponentColor(u64, Color),
+    /// Set a component folder's light bulb.
+    SetFolderBulb(u64, ComponentFolder, bool),
+    /// Place a copied component tree (Paste New, an inserted design, a referenced
+    /// design, or a component's contents written into a new design).
+    PasteTree {
+        /// The component that receives it.
+        parent: u64,
+        /// The placement of the new occurrence.
+        transform: Transform,
+        /// The tree.
+        tree: ComponentTree,
+        /// How it is placed.
+        mode: PasteMode,
+    },
+    /// Place a new instance of an existing component.
+    AddInstance {
+        /// The component that holds the new occurrence.
+        parent: u64,
+        /// The component placed.
+        component: u64,
+        /// The placement.
+        transform: Transform,
+    },
+    /// Set an occurrence's own placement directly (not a pending move).
+    SetOccurrenceBase(u64, Transform),
+    /// Delete a native occurrence (its placement entry, and the component with its own
+    /// entries when it was the last occurrence).
+    DeleteOccurrence(u64),
+    /// Set the position override of an occurrence path held by the root component: a
+    /// placement applied in front of the path's natural placement.
+    SetPathOverride(Vec<u64>, Transform),
+    /// Set the light bulb of an occurrence seen through a path.
+    SetPathBulb(Vec<u64>, bool),
+    /// Ground or unground a top-level occurrence.
+    SetGrounded(u64, bool),
+    /// Set an occurrence's ground-to-parent flag.
+    SetGroundToParent(u64, bool),
+    /// Set the selectability of an occurrence path.
+    SetSelectable(Vec<u64>, bool),
+    /// Isolate an occurrence path, or clear the isolation.
+    SetIsolated(Option<Vec<u64>>),
+    /// Make an occurrence path (relative to the root) the edit target; empty for the
+    /// root component.
+    Activate(Vec<u64>),
+    /// Move an occurrence into the component of the target path's occurrence, keeping
+    /// its model-space position.
+    MoveOccurrence {
+        /// The occurrence path moved (relative to the root).
+        path: Vec<u64>,
+        /// The target occurrence path (relative to the root).
+        target: Vec<u64>,
     },
     /// Record that `consumer` consumes `supplier` with these dependency bits.
     AddDependency {

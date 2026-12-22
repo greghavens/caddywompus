@@ -463,6 +463,8 @@ pub enum EntryKind {
     Snapshot,
     /// A timeline group.
     Group,
+    /// The grounding or ungrounding of an occurrence.
+    Ground,
 }
 
 /// An entity passed to the bulk members (`setLightBulbOn`, `setSuppressed`).

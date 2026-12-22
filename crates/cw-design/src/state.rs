@@ -61,6 +61,25 @@ pub(crate) enum EntryData {
         /// The occurrence index.
         occurrence: u64,
     },
+    /// An occurrence moved into another component (cut and paste): the entry carries
+    /// the new occurrence; the moved one no longer exists while the entry is live.
+    MovedOccurrence {
+        /// The new occurrence.
+        occurrence: u64,
+        /// The occurrence it replaces.
+        replaces: u64,
+        /// The entry's name.
+        name: String,
+    },
+    /// The grounding or ungrounding of a top-level occurrence.
+    Ground {
+        /// The occurrence.
+        occurrence: u64,
+        /// The new grounded state.
+        grounded: bool,
+        /// The entry's name.
+        name: String,
+    },
     /// A position snapshot.
     Snapshot {
         /// The snapshot name.
@@ -101,7 +120,10 @@ impl Entry {
         match &self.data {
             EntryData::Feature { class, .. } => EntryKind::Feature(*class),
             EntryData::Sketch { .. } => EntryKind::Sketch,
-            EntryData::Occurrence { .. } => EntryKind::Occurrence,
+            EntryData::Occurrence { .. } | EntryData::MovedOccurrence { .. } => {
+                EntryKind::Occurrence
+            }
+            EntryData::Ground { .. } => EntryKind::Ground,
             EntryData::Snapshot { .. } => EntryKind::Snapshot,
             EntryData::Group { .. } => EntryKind::Group,
         }
@@ -131,6 +153,13 @@ pub(crate) struct Occurrence {
     pub light_bulb: bool,
     /// The entry that created it (parametric designs).
     pub entry: Option<u64>,
+    /// The entry that moved it into another component: while that entry is live the
+    /// occurrence does not exist.
+    pub moved_by: Option<u64>,
+    /// Whether it is grounded (top-level occurrences).
+    pub grounded: bool,
+    /// Whether it is grounded to its parent.
+    pub ground_to_parent: bool,
 }
 
 /// A body of a direct design.
@@ -192,6 +221,10 @@ pub(crate) struct NameCounters {
     pub component: u64,
     pub snapshot: u64,
     pub group: u64,
+    /// The design-wide counter of paste-instance entries.
+    pub paste: u64,
+    /// The design-wide counter of grounding entries.
+    pub pin: u64,
 }
 
 /// The materialized design.
@@ -240,6 +273,19 @@ pub(crate) struct State {
     /// The active edit target: the occurrence path of the active occurrence, empty when
     /// the root component is active.
     pub active: Vec<u64>,
+    /// The component new entries belong to while a paste writes its entries.
+    pub owner_override: Option<u64>,
+    /// The isolated occurrence path (relative to the root).
+    pub isolated: Option<Vec<u64>>,
+    /// Position overrides of occurrence paths, held by the root component.
+    pub path_overrides: BTreeMap<Vec<u64>, Transform>,
+    /// Light bulbs set on occurrence paths through proxies.
+    pub path_bulbs: BTreeMap<Vec<u64>, bool>,
+    /// The occurrence paths that are not selectable.
+    pub unselectable: BTreeSet<Vec<u64>>,
+    /// Bodies without history: the bodies of referenced designs and pasted direct
+    /// bodies, live while their component exists.
+    pub fixed_bodies: Vec<DirectBody>,
     pub deps: Vec<Dependency>,
     pub results: HashMap<u64, EntryResult>,
     /// Nodes edited since their last compute.
@@ -288,7 +334,7 @@ pub(crate) fn role_display_unit(role: &str, context: &UnitContext) -> String {
 }
 
 /// The internal-unit literal of a value for the feature layer's registry.
-fn internal_literal(value: f64, role: &str) -> String {
+pub(crate) fn internal_literal(value: f64, role: &str) -> String {
     let units = param_role_units(role);
     if units.is_empty() {
         format!("{value}")
@@ -382,6 +428,12 @@ impl State {
                 ),
             )]),
             active: Vec::new(),
+            owner_override: None,
+            isolated: None,
+            path_overrides: BTreeMap::new(),
+            path_bulbs: BTreeMap::new(),
+            unselectable: BTreeSet::new(),
+            fixed_bodies: Vec::new(),
             deps: Vec::new(),
             results: HashMap::new(),
             edited: BTreeSet::new(),
@@ -416,7 +468,7 @@ impl State {
         }
     }
 
-    fn alloc(&mut self) -> u64 {
+    pub(crate) fn alloc(&mut self) -> u64 {
         let i = self.next_index;
         self.next_index += 1;
         i
@@ -434,7 +486,7 @@ impl State {
         self.entries.iter().find(|e| e.index == index)
     }
 
-    fn entry_mut(&mut self, index: u64) -> Option<&mut Entry> {
+    pub(crate) fn entry_mut(&mut self, index: u64) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.index == index)
     }
 
@@ -464,7 +516,9 @@ impl State {
                 .unwrap_or_default(),
             EntryData::Sketch { name, .. }
             | EntryData::Snapshot { name, .. }
-            | EntryData::Group { name, .. } => name.clone(),
+            | EntryData::Group { name, .. }
+            | EntryData::MovedOccurrence { name, .. }
+            | EntryData::Ground { name, .. } => name.clone(),
             EntryData::Occurrence { occurrence } => {
                 self.occurrence_name(*occurrence).unwrap_or_default()
             }
@@ -504,6 +558,7 @@ impl State {
     pub fn occurrence_live(&self, occurrence: u64) -> bool {
         self.occurrences.get(&occurrence).is_some_and(|o| {
             o.entry.is_none_or(|e| !self.is_rolled_back(e))
+                && o.moved_by.is_none_or(|e| self.is_rolled_back(e))
                 && (o.parent == ROOT || self.component_live(o.parent))
         })
     }
@@ -579,6 +634,16 @@ impl State {
             }
         }
         out
+    }
+
+    /// Whether a body is shown in its component: its own light bulb and the component's
+    /// bodies folder light bulb.
+    pub fn body_shown(&self, source: u64, ordinal: u32, component: u64) -> bool {
+        self.body_bulb(source, ordinal)
+            && self
+                .components
+                .get(&component)
+                .is_some_and(|c| c.folder_bulb(crate::types::ComponentFolder::Bodies))
     }
 
     /// A body's light bulb.
@@ -691,39 +756,18 @@ impl State {
                 parent,
                 id,
                 kind,
+                color,
             } => {
                 if !self.component_live(*parent) {
-                    return Err(DesignError::internal(
-                        "new component in a missing component",
-                    ));
+                    return Err(DesignError::internal("new component in a missing component"));
                 }
-                self.names.component += 1;
-                let component_name = match name {
-                    Some(n) => n.clone(),
-                    None => format!("Component{}", self.names.component),
-                };
                 let component = self.alloc();
                 let id = id
                     .clone()
                     .unwrap_or_else(|| fallback_component_id(component));
-                self.components.insert(
-                    component,
-                    ComponentData::new(component_name, id, self.names.component, kind.clone()),
-                );
+                self.new_component(component, name.clone(), id, *color, kind.clone());
                 let occurrence = self.alloc();
-                let instance = self.take_instance(component);
-                self.occurrences.insert(
-                    occurrence,
-                    Occurrence {
-                        parent: *parent,
-                        component,
-                        instance,
-                        base: *transform,
-                        pending: None,
-                        light_bulb: true,
-                        entry: None,
-                    },
-                );
+                self.place_instance(occurrence, *parent, component, *transform);
                 if self.parametric() {
                     let entry =
                         self.insert_at_marker(EntryData::Occurrence { occurrence }, &mut events)?;
@@ -958,6 +1002,9 @@ impl State {
 
     /// The component the active edit target refers to.
     pub fn active_component(&self) -> u64 {
+        if let Some(c) = self.owner_override {
+            return c;
+        }
         self.active
             .last()
             .and_then(|o| self.occurrences.get(o))
@@ -1040,7 +1087,7 @@ impl State {
 
     /// Inserts a new entry at the marker; the marker then sits after it, so the new entry
     /// is live. Returns the entry index.
-    fn insert_at_marker(
+    pub(crate) fn insert_at_marker(
         &mut self,
         data: EntryData,
         events: &mut Vec<DesignEvent>,
@@ -1069,7 +1116,7 @@ impl State {
         Ok(index)
     }
 
-    fn apply_add_feature(
+    pub(crate) fn apply_add_feature(
         &mut self,
         class: usize,
         roles: &[String],
@@ -1138,7 +1185,7 @@ impl State {
         Ok(())
     }
 
-    fn apply_sketch_dimension(
+    pub(crate) fn apply_sketch_dimension(
         &mut self,
         sketch: u64,
         kind: SketchDimensionKind,
@@ -1346,9 +1393,15 @@ impl State {
                 // The timeline name of an occurrence entry is the occurrence's name; the
                 // component name is the part before the instance counter.
                 let component_name = name.rsplit_once(':').map_or(name, |(c, _)| c);
-                let component = self.occurrences.get(&occurrence).map(|o| o.component);
-                if let Some(c) = component.and_then(|c| self.components.get_mut(&c)) {
-                    c.name = component_name.to_owned();
+                if let Some(c) = self.occurrences.get(&occurrence).map(|o| o.component) {
+                    self.rename_component(c, component_name);
+                }
+            }
+            EntryData::MovedOccurrence { .. } | EntryData::Ground { .. } => {
+                if let Some(EntryData::MovedOccurrence { name: n, .. } | EntryData::Ground { name: n, .. }) =
+                    self.entry_mut(index).map(|e| &mut e.data)
+                {
+                    *n = name.to_owned();
                 }
             }
             _ => {
@@ -1549,7 +1602,7 @@ impl State {
     }
 
     /// Deletes one entry with its feature, owned parameters and dependencies.
-    fn delete_entry(&mut self, index: u64, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
+    pub(crate) fn delete_entry(&mut self, index: u64, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
         let pos = self
             .pos(index)
             .ok_or_else(|| DesignError::internal("delete of an unknown entry"))?;
@@ -1564,8 +1617,21 @@ impl State {
                     .map_err(|e| DesignError::internal(e.message()))?;
             }
             EntryData::Occurrence { occurrence } => {
-                self.occurrences.remove(occurrence);
+                self.remove_occurrence(*occurrence, events)?;
             }
+            EntryData::MovedOccurrence {
+                occurrence,
+                replaces,
+                ..
+            } => {
+                // Deleting the move removes the new occurrence and brings the moved one
+                // back.
+                self.remove_occurrence(*occurrence, events)?;
+                if let Some(o) = self.occurrences.get_mut(replaces) {
+                    o.moved_by = None;
+                }
+            }
+            EntryData::Ground { .. } => {}
             EntryData::Group { .. } => {
                 for e in &mut self.entries {
                     if e.parent_group == Some(index) {

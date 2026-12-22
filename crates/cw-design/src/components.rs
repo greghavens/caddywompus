@@ -1,25 +1,40 @@
 //! The component tree of a design (design-structure.md §7, §8): the components, the
-//! occurrences that place them, and the occurrence paths an occurrence is seen through.
+//! occurrences that place them, and the operations that build and edit the tree.
 //!
 //! The root component has the fixed index [`ROOT`]. Every other component exists while
 //! at least one of its occurrences exists; an occurrence exists while its creation entry
-//! is live (parametric designs) and the component that holds it exists. Occurrence
-//! placements are relative to the component that holds the occurrence; the placement of
-//! an occurrence seen through a path is the product of the placements along the path.
+//! is live (parametric designs), no live move has replaced it, and the component that
+//! holds it exists. Occurrence placements are relative to the component that holds the
+//! occurrence.
+//!
+//! Naming. A new component without an explicit name reads as `Component<n>`, where `n`
+//! is its creation number from one design-wide counter that only goes up (undo rolls it
+//! back with the creation). A name another component already uses gets ` (N)` appended,
+//! with the first free `N` from 1. An occurrence is named after its component, a colon
+//! and its instance number, from a per-component counter that only goes up.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::events::DesignEvent;
+use crate::journal::{ComponentTree, CopiedChild, CopiedEntry, PasteMode};
 use crate::matrix;
-use crate::state::State;
-use crate::types::{Color, ComponentFolder, Transform};
+use crate::params::ParamOwner;
+use crate::recompute::BodyExtent;
+use crate::state::{DirectBody, EntryData, Occurrence, State, internal_literal};
+use crate::types::{
+    Color, ComponentFolder, ComponentKey, IDENTITY, SketchDimensionKind, Transform,
+    feature_class_from_index,
+};
+use crate::error::{DesignError, DesignResult};
 
 /// The index of the root component.
 pub(crate) const ROOT: u64 = 0;
 
-/// The name of the root component of a new design.
-pub(crate) const ROOT_NAME: &str = "(Unsaved)";
+/// The name the root component of a design that was never saved reads as.
+pub const UNSAVED_ROOT_NAME: &str = "Unsaved design";
 
 /// How a new component is created.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,24 +44,39 @@ pub enum NewComponentKind {
     Local,
     /// A local sheet-metal component (the design's active sheet-metal rule applies).
     SheetMetal,
-    /// A new external component, written to its own file in `folder` when the parent
-    /// design is saved.
+    /// A new external component, written to its own design file in `folder` when the
+    /// parent design is saved.
     External {
-        /// The folder the component's design is saved into.
+        /// The folder the component's design file is written into.
         folder: String,
         /// Whether it is a sheet-metal component.
         sheet_metal: bool,
     },
+    /// The top component of a referenced design file (read-only).
+    Reference {
+        /// The referenced file.
+        path: String,
+    },
+    /// A component inside a referenced design (read-only).
+    ReferencedChild,
+}
+
+impl NewComponentKind {
+    /// Whether the component belongs to a referenced design and cannot be edited.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        matches!(self, Self::Reference { .. } | Self::ReferencedChild)
+    }
 }
 
 /// One component.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentData {
-    /// The name.
-    pub name: String,
+    /// The stored name; `None` reads as the default name.
+    pub name: Option<String>,
     /// The persistent id, created with the component.
     pub id: String,
-    /// The creation index (0 for the root component).
+    /// The creation number (0 for the root component).
     pub creation_index: u64,
     /// The part number; `None` follows the name.
     pub part_number: Option<String>,
@@ -58,15 +88,22 @@ pub(crate) struct ComponentData {
     pub color: Option<Color>,
     /// The folder light bulbs, by [`ComponentFolder::index`].
     pub folder_bulbs: [bool; 8],
-    /// The instance number the next occurrence of this component takes.
-    pub next_instance: u64,
+    /// The last instance number taken by an occurrence of this component.
+    pub instances: u64,
     /// How the component was created.
     pub kind: NewComponentKind,
+    /// The number of committed changes to the component's content.
+    pub revision: u64,
 }
 
 impl ComponentData {
     /// A new component.
-    pub fn new(name: String, id: String, creation_index: u64, kind: NewComponentKind) -> Self {
+    pub fn new(
+        name: Option<String>,
+        id: String,
+        creation_index: u64,
+        kind: NewComponentKind,
+    ) -> Self {
         Self {
             name,
             id,
@@ -76,14 +113,17 @@ impl ComponentData {
             opacity: 1.0,
             color: None,
             folder_bulbs: [true; 8],
-            next_instance: 1,
+            instances: 0,
             kind,
+            revision: 0,
         }
     }
 
-    /// The part number: the stored one, or the name.
-    pub fn part_number(&self) -> &str {
-        self.part_number.as_deref().unwrap_or(&self.name)
+    /// The name (the default name when none is stored).
+    pub fn display_name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| format!("Component{}", self.creation_index))
     }
 
     /// A folder's light bulb.
@@ -96,6 +136,96 @@ impl ComponentData {
 /// stable function of the design-local index.
 pub(crate) fn fallback_component_id(index: u64) -> String {
     format!("00000000-0000-4000-8000-{index:012x}")
+}
+
+/// The revision id of a component: a UUID-shaped text that changes with every committed
+/// change to the component and returns with undo.
+pub(crate) fn revision_id(id: &str, revision: u64) -> String {
+    // Two 64-bit FNV-1a hashes over the id and the revision give the 128 bits.
+    let hash = |seed: u64| {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed;
+        for b in id.bytes().chain(revision.to_le_bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    };
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hash(1).to_le_bytes());
+    bytes[8..].copy_from_slice(&hash(2).to_le_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// The colour cycle new components take their colours from, in order. The index into
+/// it is shared by every design in the process, starts at 0 when the process starts
+/// and wraps at the end.
+pub const COLOR_CYCLE: [Color; 12] = [
+    Color::rgb(70, 130, 180),
+    Color::rgb(205, 92, 92),
+    Color::rgb(60, 179, 113),
+    Color::rgb(218, 165, 32),
+    Color::rgb(147, 112, 219),
+    Color::rgb(72, 209, 204),
+    Color::rgb(244, 164, 96),
+    Color::rgb(176, 196, 222),
+    Color::rgb(199, 21, 133),
+    Color::rgb(107, 142, 35),
+    Color::rgb(100, 149, 237),
+    Color::rgb(188, 143, 143),
+];
+
+static COLOR_CYCLE_INDEX: AtomicUsize = AtomicUsize::new(0);
+
+/// Takes the next colour of the cycle and moves the process-wide index on.
+pub(crate) fn next_cycle_color() -> Color {
+    let i = COLOR_CYCLE_INDEX.fetch_add(1, Ordering::Relaxed);
+    COLOR_CYCLE[i % COLOR_CYCLE.len()]
+}
+
+/// Whether a placement is rigid: an orthonormal, right-handed rotation with a
+/// translation and the last row `0 0 0 1`, every element finite.
+#[must_use]
+pub fn is_rigid(t: &Transform) -> bool {
+    const TOL: f64 = 1e-9;
+    if !matrix::is_finite(t) {
+        return false;
+    }
+    if t[12].abs() > TOL || t[13].abs() > TOL || t[14].abs() > TOL || (t[15] - 1.0).abs() > TOL
+    {
+        return false;
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            let dot: f64 = (0..3).map(|r| t[r * 4 + a] * t[r * 4 + b]).sum();
+            let want = if a == b { 1.0 } else { 0.0 };
+            if (dot - want).abs() > TOL {
+                return false;
+            }
+        }
+    }
+    matrix::determinant(t) > 0.0
+}
+
+/// Strips a trailing version suffix (a space, `v` and digits) from a design name.
+#[must_use]
+pub fn strip_version_suffix(name: &str) -> &str {
+    if let Some((head, tail)) = name.rsplit_once(" v")
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return head;
+    }
+    name
 }
 
 impl State {
@@ -147,8 +277,8 @@ impl State {
         out: &mut Vec<Vec<u64>>,
         seen: &mut BTreeSet<u64>,
     ) {
-        // A component never contains itself, so the walk cannot revisit a component on
-        // the current branch; the guard keeps a malformed state from looping.
+        // A component never contains itself; the guard keeps a malformed state from
+        // looping.
         if !seen.insert(component) {
             return;
         }
@@ -162,9 +292,9 @@ impl State {
         seen.remove(&component);
     }
 
-    /// Whether a path is valid: every occurrence exists, and each one after the first is
-    /// held by the component the one before it references. Returns the context
-    /// component (the holder of the first occurrence).
+    /// The context component of a valid path (the holder of its first occurrence):
+    /// every occurrence exists, and each one after the first is held by the component
+    /// the one before it places.
     pub fn path_context(&self, path: &[u64]) -> Option<u64> {
         let first = self.occurrences.get(path.first()?)?;
         let mut holder = first.component;
@@ -189,11 +319,31 @@ impl State {
         )
     }
 
-    /// The placement of a path in its context: the product of the local placements.
+    /// The placement of a path in its context without the override of the path itself:
+    /// the parent path's placement times the last occurrence's own placement.
+    pub fn natural_transform(&self, path: &[u64]) -> Option<Transform> {
+        let (leaf, parent) = path.split_last()?;
+        let base = if parent.is_empty() {
+            IDENTITY
+        } else {
+            self.path_transform(parent)?
+        };
+        Some(matrix::multiply(&base, &self.local_transform(*leaf)?))
+    }
+
+    /// The placement of a path in its context: each prefix's placement is its parent's
+    /// placement times its own, with the root's position override of that prefix (root
+    /// context only) applied in front.
     pub fn path_transform(&self, path: &[u64]) -> Option<Transform> {
-        let locals: Option<Vec<Transform>> =
-            path.iter().map(|i| self.local_transform(*i)).collect();
-        locals.map(|l| matrix::compose(l.iter()))
+        let root_context = self.path_context(path) == Some(ROOT);
+        let mut t = IDENTITY;
+        for k in 0..path.len() {
+            t = matrix::multiply(&t, &self.local_transform(path[k])?);
+            if root_context && let Some(o) = self.path_overrides.get(&path[..=k]) {
+                t = matrix::multiply(o, &t);
+            }
+        }
+        Some(t)
     }
 
     /// Whether `inner` is `outer` or is placed, at any depth, inside `outer`.
@@ -206,11 +356,501 @@ impl State {
             .any(|o| self.contains(self.occurrences[&o].component, inner))
     }
 
-    /// The number of live occurrences of a component anywhere in the design.
-    pub fn instance_count(&self, component: u64) -> usize {
-        self.occurrences
+    /// The effective light bulb of a path prefix: one set through a proxy, else the
+    /// occurrence's own.
+    pub fn path_bulb(&self, prefix: &[u64]) -> bool {
+        self.path_bulbs.get(prefix).copied().unwrap_or_else(|| {
+            prefix
+                .last()
+                .and_then(|o| self.occurrences.get(o))
+                .is_some_and(|o| o.light_bulb)
+        })
+    }
+
+    /// Whether a path is visible: every light bulb along it is on, and an isolation, when
+    /// there is one, includes it (the isolated path, what lies on the way to it and what
+    /// lies inside it).
+    pub fn path_visible(&self, path: &[u64]) -> bool {
+        if !(1..=path.len()).all(|k| self.path_bulb(&path[..k])) {
+            return false;
+        }
+        match &self.isolated {
+            Some(iso) if self.path_context(path) == Some(ROOT) => {
+                iso.starts_with(path) || path.starts_with(iso)
+            }
+            _ => true,
+        }
+    }
+
+    /// The display name of a component (the root's is decided by the design).
+    pub fn component_name(&self, component: u64) -> String {
+        self.components
+            .get(&component)
+            .map(ComponentData::display_name)
+            .unwrap_or_default()
+    }
+
+    /// `wanted`, or `wanted (N)` with the first free `N` from 1 when another component
+    /// already uses it.
+    pub fn unique_component_name(&self, wanted: &str, except: Option<u64>) -> String {
+        let used: BTreeSet<String> = self
+            .components
             .iter()
-            .filter(|(i, o)| o.component == component && self.occurrence_live(**i))
-            .count()
+            .filter(|(i, _)| Some(**i) != except && **i != ROOT && self.component_live(**i))
+            .map(|(_, c)| c.display_name())
+            .collect();
+        if !used.contains(wanted) {
+            return wanted.to_owned();
+        }
+        (1..)
+            .map(|n| format!("{wanted} ({n})"))
+            .find(|n| !used.contains(n))
+            .unwrap_or_else(|| wanted.to_owned())
+    }
+
+    /// Notes a committed change to a component's content.
+    pub fn touch(&mut self, component: u64) {
+        if let Some(c) = self.components.get_mut(&component) {
+            c.revision += 1;
+        }
+    }
+
+    /// Creates a component: an explicit name made unique, or the default name of its
+    /// creation number (stored only when another component already uses it).
+    pub fn new_component(
+        &mut self,
+        index: u64,
+        name: Option<String>,
+        id: String,
+        color: Option<Color>,
+        kind: NewComponentKind,
+    ) {
+        self.names.component += 1;
+        let number = self.names.component;
+        let wanted = name.unwrap_or_else(|| format!("Component{number}"));
+        let unique = self.unique_component_name(&wanted, None);
+        let stored = (unique != format!("Component{number}")).then_some(unique);
+        let mut data = ComponentData::new(stored, id, number, kind);
+        data.color = color;
+        self.components.insert(index, data);
+    }
+
+    /// Takes the next instance number of a component.
+    pub fn take_instance(&mut self, component: u64) -> u64 {
+        self.components.get_mut(&component).map_or(1, |c| {
+            c.instances += 1;
+            c.instances
+        })
+    }
+
+    /// Places a new occurrence of `component` inside `parent`, with a creation entry in
+    /// a parametric design (unless the component belongs to a referenced design).
+    pub fn place_instance(
+        &mut self,
+        occurrence: u64,
+        parent: u64,
+        component: u64,
+        transform: Transform,
+    ) {
+        let instance = self.take_instance(component);
+        self.occurrences.insert(
+            occurrence,
+            Occurrence {
+                parent,
+                component,
+                instance,
+                base: transform,
+                pending: None,
+                light_bulb: true,
+                entry: None,
+                moved_by: None,
+                grounded: false,
+                ground_to_parent: false,
+            },
+        );
+        self.touch(parent);
+    }
+
+    /// Records the creation entry of an occurrence (parametric designs).
+    pub fn add_occurrence_entry(
+        &mut self,
+        occurrence: u64,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        if !self.parametric() {
+            return Ok(());
+        }
+        let parent = self.occurrences[&occurrence].parent;
+        let previous = self.owner_override.replace(parent);
+        let entry = self.insert_at_marker(EntryData::Occurrence { occurrence }, events);
+        self.owner_override = previous;
+        let entry = entry?;
+        if let Some(o) = self.occurrences.get_mut(&occurrence) {
+            o.entry = Some(entry);
+        }
+        Ok(())
+    }
+
+    /// Renames a component (made unique among the other components).
+    pub fn rename_component(&mut self, component: u64, name: &str) {
+        if self.component_name(component) == name {
+            return;
+        }
+        let unique = self.unique_component_name(name, Some(component));
+        if let Some(c) = self.components.get_mut(&component) {
+            c.name = Some(unique);
+        }
+        self.touch(component);
+    }
+
+    /// Removes a native occurrence. When it was the component's last occurrence the
+    /// component goes too, with its own entries, its child occurrences and its bodies.
+    pub fn remove_occurrence(
+        &mut self,
+        occurrence: u64,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let Some(o) = self.occurrences.remove(&occurrence) else {
+            return Ok(());
+        };
+        let contains = |p: &Vec<u64>| p.contains(&occurrence);
+        self.path_overrides.retain(|p, _| !contains(p));
+        self.path_bulbs.retain(|p, _| !contains(p));
+        self.unselectable.retain(|p| !contains(p));
+        if self.isolated.as_ref().is_some_and(contains) {
+            self.isolated = None;
+        }
+        if contains(&self.active) {
+            self.active.clear();
+        }
+        self.touch(o.parent);
+        events.push(DesignEvent::OccurrenceDeleted {
+            occurrence: self.occurrence_key(occurrence),
+        });
+        let others = self
+            .occurrences
+            .values()
+            .any(|x| x.component == o.component);
+        if others || o.component == ROOT {
+            return Ok(());
+        }
+        // The component goes with its last occurrence: first its own entries (their
+        // deletion removes the occurrences they created), then the occurrences it
+        // holds without an entry, then its bodies.
+        let owned: Vec<u64> = self
+            .entries
+            .iter()
+            .filter(|e| e.component == o.component)
+            .map(|e| e.index)
+            .collect();
+        for e in owned {
+            if self.entry(e).is_some() {
+                self.delete_entry(e, events)?;
+            }
+        }
+        let held: Vec<u64> = self
+            .occurrences
+            .iter()
+            .filter(|(_, x)| x.parent == o.component)
+            .map(|(i, _)| *i)
+            .collect();
+        for h in held {
+            self.remove_occurrence(h, events)?;
+        }
+        self.direct_bodies.retain(|b| b.component != o.component);
+        self.fixed_bodies.retain(|b| b.component != o.component);
+        self.components.remove(&o.component);
+        events.push(DesignEvent::ComponentDeleted {
+            component: ComponentKey {
+                design: self.uid,
+                index: o.component,
+            },
+        });
+        Ok(())
+    }
+
+    /// The content of a component as a paste writes it. `deep` copies the child
+    /// components as well (otherwise children are new instances of the same
+    /// components); `as_bodies` writes bodies instead of features (a referenced design
+    /// or a design without history); `literal` writes parameter values instead of
+    /// expressions (a copy into another design).
+    pub fn component_tree(
+        &self,
+        component: u64,
+        deep: bool,
+        as_bodies: bool,
+        literal: bool,
+        fresh: &mut dyn FnMut() -> (String, Option<Color>),
+    ) -> ComponentTree {
+        let c = &self.components[&component];
+        let (id, color) = fresh();
+        let mut entries = Vec::new();
+        if as_bodies || !self.parametric() {
+            for b in self.bodies().iter().filter(|b| b.component == component) {
+                entries.push(CopiedEntry::Body(
+                    b.extent
+                        .map(|e| [e.min[0], e.min[1], e.min[2], e.max[0], e.max[1], e.max[2]]),
+                ));
+            }
+        } else {
+            for e in self.entries.iter().filter(|e| e.component == component) {
+                let params: Vec<(String, String)> = self
+                    .params
+                    .owned_by(e.index)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let role = match &self.params.record(i)?.owner {
+                            ParamOwner::Model { role, .. } => role.clone(),
+                            ParamOwner::User => return None,
+                        };
+                        let expr = if literal {
+                            internal_literal(self.params.value(i).unwrap_or(0.0), &role)
+                        } else {
+                            self.params.param(i)?.expression().to_owned()
+                        };
+                        Some((role, expr))
+                    })
+                    .collect();
+                match &e.data {
+                    EntryData::Feature { class, .. } => entries.push(CopiedEntry::Feature {
+                        class: class.index(),
+                        roles: params.iter().map(|(r, _)| r.clone()).collect(),
+                        expressions: params.into_iter().map(|(_, x)| x).collect(),
+                    }),
+                    EntryData::Sketch { name, .. } => {
+                        entries.push(CopiedEntry::Sketch(name.clone(), params));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let children = self
+            .child_occurrences(component)
+            .into_iter()
+            .map(|o| {
+                let x = &self.occurrences[&o];
+                let transform = self.local_transform(o).unwrap_or(x.base);
+                if deep {
+                    CopiedChild::Tree {
+                        transform,
+                        tree: self.component_tree(x.component, true, as_bodies, literal, fresh),
+                    }
+                } else {
+                    CopiedChild::Existing {
+                        component: x.component,
+                        transform,
+                    }
+                }
+            })
+            .collect();
+        ComponentTree {
+            name: c.name.clone(),
+            id,
+            color,
+            part_number: c.part_number.clone(),
+            description: c.description.clone(),
+            opacity: c.opacity,
+            entries,
+            children,
+        }
+    }
+
+    /// Writes a pasted tree: a new component with one occurrence in `parent`, or the
+    /// tree's contents into `parent` itself. Returns the new occurrence.
+    pub fn apply_paste(
+        &mut self,
+        parent: u64,
+        transform: Transform,
+        tree: &ComponentTree,
+        mode: &PasteMode,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<Option<u64>> {
+        if !self.component_live(parent) {
+            return Err(DesignError::internal("paste into a missing component"));
+        }
+        if *mode == PasteMode::IntoParent {
+            self.write_contents(parent, tree, mode, events)?;
+            return Ok(None);
+        }
+        let kind = match mode {
+            PasteMode::Reference { path } => NewComponentKind::Reference { path: path.clone() },
+            _ if self
+                .components
+                .get(&parent)
+                .is_some_and(|c| c.kind.is_read_only()) =>
+            {
+                NewComponentKind::ReferencedChild
+            }
+            _ => NewComponentKind::Local,
+        };
+        let component = self.alloc();
+        self.new_component(component, tree.name.clone(), tree.id.clone(), tree.color, kind);
+        if let Some(c) = self.components.get_mut(&component) {
+            c.part_number.clone_from(&tree.part_number);
+            c.description.clone_from(&tree.description);
+            c.opacity = tree.opacity;
+        }
+        events.push(DesignEvent::ComponentAdded {
+            component: ComponentKey {
+                design: self.uid,
+                index: component,
+            },
+        });
+        let occurrence = self.alloc();
+        self.place_instance(occurrence, parent, component, transform);
+        let read_only_parent = self
+            .components
+            .get(&parent)
+            .is_some_and(|c| c.kind.is_read_only());
+        if !read_only_parent {
+            self.add_occurrence_entry(occurrence, events)?;
+        }
+        events.push(DesignEvent::OccurrenceAdded {
+            occurrence: self.occurrence_key(occurrence),
+        });
+        self.write_contents(component, tree, mode, events)?;
+        Ok(Some(occurrence))
+    }
+
+    fn write_contents(
+        &mut self,
+        component: u64,
+        tree: &ComponentTree,
+        mode: &PasteMode,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let previous = self.owner_override.replace(component);
+        let result = self.write_contents_inner(component, tree, mode, events);
+        self.owner_override = previous;
+        result
+    }
+
+    fn write_contents_inner(
+        &mut self,
+        component: u64,
+        tree: &ComponentTree,
+        mode: &PasteMode,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let read_only = self
+            .components
+            .get(&component)
+            .is_some_and(|c| c.kind.is_read_only());
+        for e in &tree.entries {
+            match e {
+                CopiedEntry::Feature {
+                    class,
+                    roles,
+                    expressions,
+                } if !read_only => {
+                    feature_class_from_index(*class)
+                        .ok_or_else(|| DesignError::internal("unknown feature class"))?;
+                    self.apply_add_feature(*class, roles, expressions, events)?;
+                }
+                CopiedEntry::Sketch(name, dims) if !read_only && self.parametric() => {
+                    let sketch = self.insert_at_marker(
+                        EntryData::Sketch {
+                            name: name.clone(),
+                            light_bulb: true,
+                        },
+                        events,
+                    )?;
+                    for (role, expr) in dims {
+                        let kind =
+                            SketchDimensionKind::of_role(role).unwrap_or(SketchDimensionKind::Linear);
+                        self.apply_sketch_dimension(sketch, kind, expr, events)?;
+                    }
+                }
+                CopiedEntry::Body(extent) => {
+                    let source = self.alloc();
+                    let body = DirectBody {
+                        source,
+                        ordinal: 0,
+                        component,
+                        extent: extent.map(|e| BodyExtent {
+                            min: [e[0], e[1], e[2]],
+                            max: [e[3], e[4], e[5]],
+                        }),
+                    };
+                    if read_only || self.parametric() {
+                        self.fixed_bodies.push(body);
+                    } else {
+                        self.direct_bodies.push(body);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for child in &tree.children {
+            match child {
+                CopiedChild::Existing {
+                    component: c,
+                    transform,
+                } => {
+                    if !self.component_live(*c) || self.contains(*c, component) {
+                        return Err(DesignError::internal("paste of a missing component"));
+                    }
+                    let occurrence = self.alloc();
+                    self.place_instance(occurrence, component, *c, *transform);
+                    if !read_only {
+                        self.add_occurrence_entry(occurrence, events)?;
+                    }
+                }
+                CopiedChild::Tree { transform, tree } => {
+                    let child_mode = match mode {
+                        PasteMode::Reference { .. } => PasteMode::Embed,
+                        m => m.clone(),
+                    };
+                    let child_mode = if child_mode == PasteMode::IntoParent {
+                        PasteMode::Embed
+                    } else {
+                        child_mode
+                    };
+                    self.apply_paste(component, *transform, tree, &child_mode, events)?;
+                }
+            }
+        }
+        self.touch(component);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::translation;
+
+    #[test]
+    fn rigid_placements_are_orthonormal_and_right_handed() {
+        assert!(is_rigid(&IDENTITY));
+        assert!(is_rigid(&translation(1.0, -2.0, 3.0)));
+        let mut scaled = IDENTITY;
+        scaled[0] = 2.0;
+        assert!(!is_rigid(&scaled));
+        let mut mirrored = IDENTITY;
+        mirrored[0] = -1.0;
+        assert!(!is_rigid(&mirrored));
+        let mut projective = IDENTITY;
+        projective[12] = 0.5;
+        assert!(!is_rigid(&projective));
+    }
+
+    #[test]
+    fn version_suffixes_are_stripped_from_design_names() {
+        assert_eq!(strip_version_suffix("Bracket v3"), "Bracket");
+        assert_eq!(strip_version_suffix("Bracket v"), "Bracket v");
+        assert_eq!(strip_version_suffix("Bracket v3a"), "Bracket v3a");
+        assert_eq!(strip_version_suffix("Bracket"), "Bracket");
+    }
+
+    #[test]
+    fn revision_ids_are_uuid_shaped_and_change_with_the_revision() {
+        let a = revision_id("x", 1);
+        let b = revision_id("x", 2);
+        assert_ne!(a, b);
+        assert_eq!(a, revision_id("x", 1));
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.matches('-').count(), 4);
+        assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 }

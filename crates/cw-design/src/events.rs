@@ -17,7 +17,7 @@
 use std::fmt;
 
 use crate::types::{
-    DesignIntent, DesignType, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
+    ComponentKey, DesignIntent, DesignType, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
 };
 
 /// One change notification.
@@ -73,6 +73,29 @@ pub enum DesignEvent {
     },
     /// Pending occurrence positions changed (moved, captured or reverted).
     PositionsChanged,
+    /// An occurrence was deleted.
+    OccurrenceDeleted {
+        /// The occurrence.
+        occurrence: OccurrenceKey,
+    },
+    /// A component was created.
+    ComponentAdded {
+        /// The component.
+        component: ComponentKey,
+    },
+    /// A component's name, properties, light bulbs or browser groups changed.
+    ComponentChanged {
+        /// The component.
+        component: ComponentKey,
+    },
+    /// A component was deleted with its last occurrence.
+    ComponentDeleted {
+        /// The component.
+        component: ComponentKey,
+    },
+    /// The edit target, the isolation, or an occurrence's grounding or selectability
+    /// changed.
+    AssemblyStateChanged,
     /// A parameter was created.
     ParameterAdded {
         /// The parameter.
