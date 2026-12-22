@@ -4,8 +4,9 @@
 //! stay `#[ignore = "needs differential confirmation"]` and double as an
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
-//! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4).
-//! Run the remaining pins with `cargo test -p cw-mesh -- --ignored`.
+//! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
+//! 2026-12-22: item 6). Run the remaining pins with
+//! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
 
@@ -275,11 +276,14 @@ fn obj_groups_in_file_order() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted (register 77).
+// UNCERTAIN 6: addByTriangleMeshData malformed inputs accepted (register 77)
+// — active regression since 2026-12-22: confirmed from the decompiled chain
+// (the XLayer converter does no multiple-of-3 or finiteness check; the mesh
+// kernel's triangle count is floor(indexCount/3), so a trailing partial triple
+// is never read; coordinates pass through verbatim, non-finite included).
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn add_by_triangle_mesh_data_accepts_malformed_inputs() {
     let mut bodies = MeshBodies::new();
 

@@ -292,8 +292,10 @@ impl MeshBodies {
     ///    coordinates are interpreted as **cm** (the request receives scale
     ///    factor 10, i.e. mm per cm);
     /// 5. the index count is **not** checked for being a multiple of 3, and
-    ///    non-finite coordinates are **not** checked (UNCERTAIN-77: decided by
-    ///    `mmsdk`).
+    ///    non-finite coordinates are **not** checked (UNCERTAIN-77 resolved
+    ///    2026-12-22: the kernel's triangle count is floor(indexCount/3), so
+    ///    a trailing partial triple is never read; coordinates pass through
+    ///    verbatim, non-finite included).
     ///
     /// Context (UNCERTAIN-23 resolved): works in both modes with no edit
     /// bracket; the returned body is the **first** body produced by the request.
@@ -505,8 +507,9 @@ mod tests {
     }
 
     /// §7.1 item 5: the index count is NOT checked for multiple-of-3 — a
-    /// trailing partial triple is accepted here (what it does downstream is
-    /// UNCERTAIN-77, decided by mmsdk).
+    /// trailing partial triple is accepted here; the kernel reads
+    /// floor(indexCount/3) triples, so the trailing partial triple is never
+    /// read (UNCERTAIN-77 resolved 2026-12-22).
     #[test]
     fn partial_triple_accepted() {
         let mut bodies = MeshBodies::new();

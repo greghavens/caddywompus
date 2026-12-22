@@ -17,8 +17,9 @@ use crate::MeshError;
 ///
 /// `nodeIndices` is `int[3t]`: zero-based indices into the node arrays (§9.3 [I]).
 /// `triangleCount` truncates a trailing partial triple: the index count is not
-/// checked for multiple-of-3 (§7.1 `addByTriangleMeshData` item 5; what a partial
-/// triple does downstream is decided by `mmsdk` — UNCERTAIN-77).
+/// checked for multiple-of-3 (§7.1 `addByTriangleMeshData` item 5; the kernel
+/// reads floor(indexCount/3) triples, so a partial triple is never read —
+/// UNCERTAIN-77 resolved 2026-12-22).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TriangleMesh {
     nodes: Vec<[f32; 3]>,

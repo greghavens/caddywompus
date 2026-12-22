@@ -74,14 +74,23 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
 
 ## `addByTriangleMeshData` (§7.1)
 
-6. **Malformed index counts and non-finite coordinates** (register 77). The
-   argument checks are settled (each code 3); open: an index count that is not
-   a multiple of 3, and non-finite coordinates, which reach
-   `AMM::MODIFY::make_mesh` in `mmsdk` (no output). The crate checks no
-   multiple-of-3 on the index count and no finiteness on the coordinates: both
-   are accepted and flow into the body. Compare: malformed sweeps under Wine.
-   Isolated in `MeshBodies::add_by_triangle_mesh_data`; test
-   `add_by_triangle_mesh_data_accepts_malformed_inputs`.
+6. **Malformed index counts and non-finite coordinates** (register 77) —
+   **resolved 2026-12-22**. Confirmed from the decompiled chain (the
+   private registry holds the addresses): the XLayer converter
+   bounds-checks every index against the vertex count but does NOT check
+   the index count for multiple-of-3, and casts double→float with no
+   finiteness check (unreferenced vertices are compacted out). The mesh
+   kernel's triangle count is floor(indexCount / 3) — a trailing partial
+   triple is never read by any consumer — and coordinates are copied
+   verbatim, so non-finite values flow through unchanged. The crate
+   matches on both counts: no multiple-of-3 check, no finiteness check,
+   `triangle_count()` truncates. Settled detail not claimed by the pin:
+   whether a trailing partial-triple index keeps an otherwise-
+   unreferenced node alive through compaction (unverified). Compare:
+   malformed sweeps under Wine (optional runtime differential). Isolated
+   in `MeshBodies::add_by_triangle_mesh_data`; test
+   `add_by_triangle_mesh_data_accepts_malformed_inputs` (active
+   regression).
 
 ## Mesh data (§9)
 
