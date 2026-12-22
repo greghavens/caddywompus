@@ -2,9 +2,9 @@
 //! expressions, solvers and recompute specification).
 //!
 //! Nodes are the design parameters and the timeline entries. Edges carry dependency bits:
-//! a parameter referenced by another parameter, a model parameter feeding its owning
-//! entry ([`DEP_PARAMETER`]), and recorded entry-to-entry dependencies (any bits; the
-//! default is [`DEP_GEOMETRY`]).
+//! a parameter referenced by another parameter and a model parameter feeding its owning
+//! entry ([`DEP_INPUT`]), and recorded entry-to-entry dependencies (any bits; the default
+//! is [`DEP_INPUT`]). Each pass follows only the edges whose bits meet its selector's mask.
 //!
 //! 1. **Sort.** Entries are sorted topologically; a timeline group stands for its members
 //!    while sorting and its members are sorted inside it. Ties keep timeline order. A
@@ -32,12 +32,42 @@ use crate::params::ParamOwner;
 use crate::state::{BODY_CLASSES, EntryData, Node, State};
 use crate::types::{EntryKey, EntryKind, HealthState};
 
-/// The dependency bit of parameter edges (reference and ownership).
-pub const DEP_PARAMETER: u16 = 0x0001;
-/// The default dependency bit of a recorded entry-to-entry dependency.
-pub const DEP_GEOMETRY: u16 = 0x0002;
+/// The essential input dependency: parameter edges (a parameter on the parameters it
+/// references, an entry on its own parameters) and the default of a recorded
+/// entry-to-entry dependency. Every selector follows it.
+pub const DEP_INPUT: u16 = 0x0001;
+/// An ordering-only dependency: sorting and edit propagation follow it, reorder windows
+/// (selector 2) and selectors 3 and 4 do not.
+pub const DEP_ORDER_ONLY: u16 = 0x0002;
+/// A reference that needs a cached result.
+pub const DEP_CACHED_RESULT: u16 = 0x0004;
+/// An occurrence reference.
+pub const DEP_OCCURRENCE: u16 = 0x0008;
+/// A tool body a cut or intersect consumes.
+pub const DEP_TOOL_BODY: u16 = 0x0010;
+/// The follow-up dependency of a deleted occurrence.
+pub const DEP_DELETED_OCCURRENCE: u16 = 0x0020;
+/// Bodies moved into a component created from them.
+pub const DEP_MOVED_BODIES: u16 = 0x0080;
+/// A sculpt tool body or a special fillet/chamfer child input.
+pub const DEP_SPECIAL_INPUT: u16 = 0x0100;
+/// A local modifier on referenced data.
+pub const DEP_LOCAL_MODIFIER: u16 = 0x0200;
+/// The previous state of a body this entry changes: reorder windows, selector 3 and the
+/// out-of-date check do not follow it.
+pub const DEP_PREVIOUS_BODY: u16 = 0x0400;
+/// An entry on its owning component: edit propagation and selector 3 do not follow it.
+pub const DEP_OWNER_COMPONENT: u16 = 0x1000;
+/// An automated-modelling link: sorting and edit propagation do not follow it.
+pub const DEP_AUTOMATED_MODELLING: u16 = 0x2000;
+/// A bolt-connection successor link.
+pub const DEP_BOLT_CONNECTION: u16 = 0x4000;
 /// The successor masks of selectors 1 to 6.
 pub const SUCCESSOR_SELECTOR_MASKS: [u16; 6] = [0xd7bf, 0x73fd, 0x711d, 0x5001, 0xfbff, 0xcfff];
+/// The selector sorting uses.
+pub const SORT_SELECTOR: u32 = 1;
+/// The selector reorder windows use.
+pub const REORDER_SELECTOR: u32 = 2;
 /// The selector edit propagation uses.
 pub const EDIT_PROPAGATION_SELECTOR: u32 = 6;
 
@@ -67,10 +97,10 @@ impl DependencyMap {
         let mut map = Self::default();
         for p in state.params.indices() {
             for d in state.params.dependencies(p) {
-                map.add(Node::Param(d), Node::Param(p), DEP_PARAMETER);
+                map.add(Node::Param(d), Node::Param(p), DEP_INPUT);
             }
             if let Some(owner) = state.param_owner_entry(p) {
-                map.add(Node::Param(p), Node::Entry(owner), DEP_PARAMETER);
+                map.add(Node::Param(p), Node::Entry(owner), DEP_INPUT);
             }
         }
         for d in &state.deps {
@@ -119,12 +149,12 @@ impl State {
         }
     }
 
-    /// The entry-level dependency edges (recorded and parameter-induced), as
-    /// `(supplier, consumer)`.
-    fn entry_edges(&self) -> BTreeSet<(u64, u64)> {
+    /// The entry-level dependency edges (recorded and parameter-induced) whose bits meet
+    /// `mask`, as `(supplier, consumer)`.
+    fn entry_edges(&self, mask: u16) -> BTreeSet<(u64, u64)> {
         let mut edges = BTreeSet::new();
         for e in &self.entries {
-            for s in self.suppliers_of(e.index) {
+            for s in self.suppliers_with(e.index, mask) {
                 edges.insert((s, e.index));
             }
         }
@@ -222,7 +252,7 @@ fn kahn(units: &[(usize, u64)], edges: &BTreeSet<(u64, u64)>) -> Result<Vec<u64>
 /// Step 1: the entries (groups excluded) in dependency order, with groups standing for
 /// their members. `Err` lists the entries on a cycle.
 pub(crate) fn sort_entries(state: &State) -> Result<Vec<u64>, Vec<u64>> {
-    let edges = state.entry_edges();
+    let edges = state.entry_edges(supported_dependencies(SORT_SELECTOR));
     let unit_of = |index: u64| -> u64 {
         state
             .entry(index)
@@ -277,7 +307,7 @@ pub(crate) fn would_cycle(state: &State, supplier: u64, consumer: u64) -> bool {
     if supplier == consumer {
         return true;
     }
-    let edges = state.entry_edges();
+    let edges = state.entry_edges(u16::MAX);
     let mut stack = vec![consumer];
     let mut seen = BTreeSet::new();
     while let Some(n) = stack.pop() {
@@ -463,17 +493,24 @@ mod tests {
             assert_eq!(bits & m, 0, "{bits:#x}");
         }
         assert_ne!(0x3001 & m, 0);
-        // Edit propagation follows parameter edges and default entry dependencies.
-        assert_ne!(m & DEP_PARAMETER, 0);
-        assert_ne!(m & DEP_GEOMETRY, 0);
-        // Every selector admits the parameter bit; selectors 2 to 4 do not follow the
-        // default entry dependency bit.
+        // Edit propagation follows the input bit and ordering-only dependencies.
+        assert_ne!(m & DEP_INPUT, 0);
+        assert_ne!(m & DEP_ORDER_ONLY, 0);
+        assert_eq!(m & DEP_OWNER_COMPONENT, 0);
+        assert_eq!(m & DEP_AUTOMATED_MODELLING, 0);
+        // Every selector follows the input bit; reorder windows and selectors 3 and 4 do
+        // not follow ordering-only dependencies; sorting does.
         for s in 1..=6 {
-            assert_ne!(supported_dependencies(s) & DEP_PARAMETER, 0);
+            assert_ne!(supported_dependencies(s) & DEP_INPUT, 0);
         }
         for s in 2..=4 {
-            assert_eq!(supported_dependencies(s) & DEP_GEOMETRY, 0);
+            assert_eq!(supported_dependencies(s) & DEP_ORDER_ONLY, 0);
         }
+        assert_ne!(supported_dependencies(SORT_SELECTOR) & DEP_ORDER_ONLY, 0);
+        let reorder = supported_dependencies(REORDER_SELECTOR);
+        assert_eq!(reorder & DEP_PREVIOUS_BODY, 0);
+        assert_eq!(supported_dependencies(5) & DEP_PREVIOUS_BODY, 0);
+        assert_eq!(supported_dependencies(SORT_SELECTOR) & DEP_AUTOMATED_MODELLING, 0);
     }
 
     #[test]
