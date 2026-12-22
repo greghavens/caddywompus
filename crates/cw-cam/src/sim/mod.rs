@@ -151,7 +151,9 @@ impl SectionType {
     }
 }
 
-/// One stream event. `NCContext:`/`NCTool:` and unknown keywords produce no event.
+/// One stream event. Reading, `NCContext:`/`NCTool:` and unknown keywords produce no event;
+/// the post chain writes the context and tool records it passes on as the bare
+/// `NCContext: 1` and `NCTool: 1` lines.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Record {
     /// `ApiVersion:`.
@@ -234,6 +236,10 @@ pub enum Record {
     Section(SectionType),
     /// `SectionEnd:`.
     SectionEnd,
+    /// `NCContext:` (written only; the context data does not go to the file).
+    NcContext,
+    /// `NCTool:` (written only; the tool data does not go to the file).
+    NcTool,
     /// `SimGroup:`.
     SimGroup(String),
     /// `SimGroupEnd:`.
@@ -279,6 +285,8 @@ impl Record {
     pub fn to_line(&self) -> String {
         match self {
             Record::ApiVersion(a, b) => format!("ApiVersion: {a} {b}"),
+            Record::NcContext => "NCContext: 1".to_string(),
+            Record::NcTool => "NCTool: 1".to_string(),
             Record::AxisOrdering(list) => {
                 let mut s = format!("AxisOrdering: 2 {}", list.len());
                 for (n, p) in list {
@@ -1067,6 +1075,16 @@ mod tests {
         s.write(&Record::Command(2));
         assert!(!s.is_ok());
         assert_eq!(s.out.0, calls);
+    }
+
+    #[test]
+    fn context_and_tool_records_are_bare_lines() {
+        assert_eq!(Record::NcContext.to_line(), "NCContext: 1");
+        assert_eq!(Record::NcTool.to_line(), "NCTool: 1");
+        // Reading them back gives no record.
+        let r = read_stream(&b"TextFileSimulationStream: 1 0\nNCContext: 1\nNCTool: 1\n"[..]);
+        assert!(r.is_ok);
+        assert!(r.records.is_empty());
     }
 
     #[test]
