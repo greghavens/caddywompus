@@ -43,6 +43,8 @@ pub enum F3dError {
     MissingMember(String),
     /// A JSON member could not be parsed.
     Json(String),
+    /// A file or folder could not be read or written (`.f3z` extraction).
+    Io(std::io::Error),
 }
 
 impl F3dError {
@@ -82,6 +84,7 @@ impl fmt::Display for F3dError {
             } => write!(f, "{what}: {detail}"),
             Self::MissingMember(name) => write!(f, "missing archive member {name:?}"),
             Self::Json(e) => write!(f, "JSON: {e}"),
+            Self::Io(e) => write!(f, "file system: {e}"),
         }
     }
 }
@@ -92,6 +95,7 @@ impl std::error::Error for F3dError {
             Self::Zip(e) => Some(e),
             Self::Sab(e) => Some(e),
             Self::Container(e) => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
@@ -117,3 +121,9 @@ impl From<ContainerError> for F3dError {
 
 /// Result alias used throughout the crate.
 pub type Result<T, E = F3dError> = std::result::Result<T, E>;
+
+impl From<std::io::Error> for F3dError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
