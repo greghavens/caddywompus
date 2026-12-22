@@ -207,6 +207,10 @@ pub struct SketchCurve {
     pub(crate) is_fixed: bool,
     pub(crate) is_reference: bool,
     pub(crate) is_construction: bool,
+    /// §6.5 `setCenterlineState` state: the curve is a centerline line (the axis-like line
+    /// a revolve consumes). U-35: the flag keeps the profile and the construction flag
+    /// unchanged — it does not affect profile closure or `isConstruction`.
+    pub(crate) is_centerline: bool,
     pub(crate) is_visible: bool,
     pub(crate) is_projected: bool,
     /// The sketch points this curve uses as defining points (§2.3 point sharing: a
@@ -232,6 +236,7 @@ impl SketchCurve {
             is_fixed: false,
             is_reference: false,
             is_construction: false,
+            is_centerline: false,
             is_visible: true,
             is_projected: false,
             point_refs,
@@ -378,6 +383,14 @@ impl SketchCurve {
         self.is_construction
     }
 
+    /// §6.5 `isCenterLine`: true when the curve is a centerline line. The state is set by
+    /// `Sketch::set_centerline_state`; it leaves the construction flag and the profile
+    /// participation unchanged (U-35).
+    #[must_use]
+    pub fn is_centerline(&self) -> bool {
+        self.is_centerline
+    }
+
     /// The sketch points this curve uses as defining points (§7.3 `connectedEntities`).
     #[must_use]
     pub fn point_refs(&self) -> &[EntityId] {
@@ -397,6 +410,13 @@ impl SketchCurve {
     /// `isConstruction` setter (curves only — points and text have no such member).
     pub fn set_is_construction(&mut self, value: bool) {
         self.is_construction = value;
+    }
+
+    /// §6.5 centerline setter: sets the centerline state directly (the bulk API is
+    /// `Sketch::set_centerline_state`, which applies `Toggle`/`Set`/`Normal` over a
+    /// collection).
+    pub fn set_is_centerline(&mut self, value: bool) {
+        self.is_centerline = value;
     }
 
     /// `isReference` setter: only the true→false transition succeeds.
@@ -803,6 +823,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_construction: false,
+            is_centerline: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),
@@ -876,6 +897,7 @@ mod tests {
             is_fixed: false,
             is_reference: false,
             is_construction: false,
+            is_centerline: false,
             is_visible: true,
             is_projected: false,
             point_refs: Vec::new(),

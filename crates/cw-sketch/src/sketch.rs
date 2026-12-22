@@ -18,7 +18,7 @@ use crate::collections::{
 use crate::constraints::GeometricConstraint;
 use crate::entity::{
     CurveGeometry, CurveKind, EntityId, SketchCurve, SketchEntity, SketchId, SketchLine,
-    SketchPoint, SketchText,
+    SketchPoint, SketchText, TextPlane,
 };
 use crate::error::SketchError;
 
@@ -120,6 +120,46 @@ pub enum MirrorInput {
     Foreign(SketchId, EntityId),
     /// A null entry in the input array.
     Null,
+}
+
+/// An entry of the `ObjectCollection` passed to the §6.5 editing methods (`move`, `copy`,
+/// `scale`). The methods react differently per variant: `move` filters the unusable entries
+/// (Null, Foreign, an id that does not resolve in this sketch) and fails only when nothing
+/// usable remains; `copy` and `scale` reject every unusable entry with code 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SketchEntityArg {
+    /// An entity of this sketch (point, curve or text).
+    Entity(EntityId),
+    /// An entity of another sketch — `move` filters it, `copy`/`scale` reject it.
+    Foreign(SketchId, EntityId),
+    /// A null entry in the input array.
+    Null,
+}
+
+/// The `SketchCurveConstructionStates` of `Sketch::setConstructionState` (§6.5; the
+/// FusionTypeDefs `SketchCurveConstructionStates` values in order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum SketchCurveConstructionState {
+    /// Toggle the state from its current value.
+    Toggle = 0,
+    /// Set to construction.
+    Construction = 1,
+    /// Set to normal.
+    Normal = 2,
+}
+
+/// The `SketchLineCenterlineStates` of `Sketch::setCenterlineState` (§6.5; the
+/// FusionTypeDefs `SketchLineCenterlineStates` values in order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum SketchLineCenterlineState {
+    /// Toggle the state from its current value.
+    Toggle = 0,
+    /// Set to centerline.
+    Centerline = 1,
+    /// Set to normal.
+    Normal = 2,
 }
 
 /// The mirror axis of a mirror call (§6.6). The call fails (code 3, empty result) when the
@@ -1053,6 +1093,242 @@ impl Sketch {
         Ok(out)
     }
 
+    // ------------------------------------------------------------------
+    // §6.5 editing methods (move/copy/scale + the bulk state setters)
+    // ------------------------------------------------------------------
+
+    /// `Sketch::move(sketchEntities, transform)` — §6.5. Applies a rigid-plus-uniform-scale
+    /// transform to the entities in place; the supported way to move and rotate text.
+    /// Validation (§6.5 [X]): an empty collection or a transform that is not
+    /// rigid-plus-uniform-scale (non-uniform scale or shear) fails with code 3; the
+    /// unusable entries (null, foreign, an id that does not resolve) are filtered — the
+    /// call fails only when nothing usable remains. Natively the solver still enforces the
+    /// existing constraints, so a move a constraint forbids fails or is limited (U-24:
+    /// partial motion with a fixed line measured); this crate records the geometry edit
+    /// without solving — the record-without-moving divergence of the constraint creators —
+    /// and the move is submitted as `Na::MoveSketchRequest` (absent from the crate's scope).
+    pub fn move_raw(
+        &mut self,
+        entities: &[SketchEntityArg],
+        transform: &Matrix4,
+    ) -> Result<(), SketchError> {
+        if entities.is_empty() {
+            return Err(SketchError::EditInput("empty_entities"));
+        }
+        if !is_similarity(transform) {
+            return Err(SketchError::EditInput("non_similarity_transform"));
+        }
+        // Filter the unusable entries: null, foreign and unresolvable ids drop; every
+        // resolvable entity moves (text included — §6.5: move is the supported way to move
+        // and rotate text).
+        let mut edits: Vec<(EntityId, SketchEntity)> = Vec::new();
+        for entry in entities {
+            let SketchEntityArg::Entity(id) = *entry else {
+                continue;
+            };
+            if let Some(entity) = self.entity_by_id(id) {
+                edits.push((id, entity.clone()));
+            }
+        }
+        if edits.is_empty() {
+            return Err(SketchError::EditInput("nothing_left"));
+        }
+        // Transform everything before any mutation: a degenerate transformed geometry
+        // fails the whole call atomically.
+        let mut moved: Vec<(EntityId, SketchEntity)> = Vec::with_capacity(edits.len());
+        for (id, entity) in edits {
+            moved.push((id, transform_entity(&entity, transform)?));
+        }
+        for (id, entity) in moved {
+            if let Some(index) = self.entity_index(id) {
+                self.entities[index] = entity;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Sketch::copy(sketchEntities, transform, targetSketch)` — §6.5. Duplicates the
+    /// entities with the transform applied, into this sketch (`targetSketch` = null) or
+    /// into `targetSketch`; the entities must all belong to this sketch. Validation
+    /// (§6.5 [X]): an empty collection or a non-similarity transform fails with code 3;
+    /// every entry must be a usable sketch entity of this sketch (null or foreign fails).
+    /// The copies keep the originals' flags (UNCERTAIN item 43). Constraints whose
+    /// entities are all copied are remapped onto the copies — every geometric-constraint
+    /// kind the crate carries is similarity-invariant, so the native "copied when they
+    /// remain valid under the transform" rule drops nothing here; its worked example is a
+    /// horizontal dimension under a rotation, and dimensions are §10 (not represented
+    /// yet). Constraints touching entities outside the copied set stay with the originals.
+    /// Point references remap to copied points; a reference to a point that was not copied
+    /// is dropped (no dangling references). The returned ids are the copies', in input
+    /// order.
+    pub fn copy_raw(
+        &mut self,
+        entities: &[SketchEntityArg],
+        transform: &Matrix4,
+        mut target: Option<&mut Sketch>,
+    ) -> Result<Vec<EntityId>, SketchError> {
+        if entities.is_empty() {
+            return Err(SketchError::EditInput("empty_entities"));
+        }
+        if !is_similarity(transform) {
+            return Err(SketchError::EditInput("non_similarity_transform"));
+        }
+        let mut sources: Vec<SketchEntity> = Vec::with_capacity(entities.len());
+        for entry in entities {
+            match *entry {
+                SketchEntityArg::Null => return Err(SketchError::EditInput("null_entry")),
+                SketchEntityArg::Foreign(..) => {
+                    return Err(SketchError::EditInput("foreign_entry"));
+                }
+                SketchEntityArg::Entity(id) => match self.entity_by_id(id) {
+                    Some(entity) => sources.push(entity.clone()),
+                    None => return Err(SketchError::EditInput("foreign_entry")),
+                },
+            }
+        }
+        let mut copies: Vec<SketchEntity> = Vec::with_capacity(sources.len());
+        for src in &sources {
+            copies.push(transform_entity(src, transform)?);
+        }
+        // Fresh ids for the copies, allocated up front on the destination so the
+        // constraint remap can use them while the originals are still readable.
+        let mut ids: Vec<EntityId> = Vec::with_capacity(sources.len());
+        if let Some(t) = target.as_deref_mut() {
+            for _ in 0..sources.len() {
+                ids.push(t.alloc());
+            }
+        } else {
+            for _ in 0..sources.len() {
+                ids.push(self.alloc());
+            }
+        }
+        // Constraints between copied entities: remapped onto the copies (item 43).
+        let remap = remap_pairs(&sources, &ids);
+        let mut added: Vec<GeometricConstraint> = Vec::new();
+        for c in &self.constraints {
+            let refs = c.entities();
+            if refs.iter().all(|e| remap_of(&remap, *e).is_some()) {
+                added.push(remap_constraint(c, &remap));
+            }
+        }
+        let dest: &mut Sketch = match target {
+            Some(t) => t,
+            None => self,
+        };
+        let mut out = Vec::with_capacity(sources.len());
+        for ((src, copy), new_id) in sources.into_iter().zip(copies).zip(ids) {
+            let mut copy = copy;
+            copy.set_id(new_id);
+            if let SketchEntity::Curve(c) = &mut copy {
+                c.point_refs = match &src {
+                    SketchEntity::Curve(s) => s
+                        .point_refs
+                        .iter()
+                        .filter_map(|r| remap_of(&remap, *r))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+            }
+            out.push(new_id);
+            dest.entities.push(copy);
+        }
+        dest.constraints.extend(added);
+        Ok(out)
+    }
+
+    /// `Sketch::scale(sketchEntities, referencePoint, scaleFactor)` — §6.5. Uniform scale
+    /// of points and curves about the reference point. Validation (§6.5 [X]), checked in
+    /// this order, each failing with code 3: an empty/null entity array; a null
+    /// referencePoint; `scaleFactor <= 0`; an entry from another sketch; a `SketchText`
+    /// entry; a fixed entry (`isFixed`); and finally nothing left to scale. Submitted as
+    /// `SKs::ScaleGeometryRequest` natively (absent from the crate's scope).
+    pub fn scale_raw(
+        &mut self,
+        entities: &[EntityId],
+        reference_point: Option<Point3>,
+        scale_factor: f64,
+    ) -> Result<(), SketchError> {
+        if entities.is_empty() {
+            return Err(SketchError::EditInput("empty_entities"));
+        }
+        let reference = reference_point.ok_or(SketchError::EditInput("null_reference_point"))?;
+        if !reference.x.is_finite() || !reference.y.is_finite() || !reference.z.is_finite() {
+            return Err(SketchError::EditInput("nonfinite_reference_point"));
+        }
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return Err(SketchError::EditInput("nonpositive_scale_factor"));
+        }
+        let mut targets: Vec<EntityId> = Vec::with_capacity(entities.len());
+        for id in entities {
+            match self.entity_by_id(*id) {
+                None => return Err(SketchError::EditInput("foreign_entry")),
+                Some(SketchEntity::Text(_)) => {
+                    return Err(SketchError::EditInput("text_entry"));
+                }
+                Some(SketchEntity::Point(p)) if p.is_fixed() => {
+                    return Err(SketchError::EditInput("fixed_entry"));
+                }
+                Some(SketchEntity::Curve(c)) if c.is_fixed() => {
+                    return Err(SketchError::EditInput("fixed_entry"));
+                }
+                Some(SketchEntity::Point(_) | SketchEntity::Curve(_)) => targets.push(*id),
+            }
+        }
+        if targets.is_empty() {
+            return Err(SketchError::EditInput("nothing_left"));
+        }
+        // Uniform scale about the reference point: p ↦ center + s (p − center).
+        let m = scale_about_point(reference, scale_factor);
+        let mut moved: Vec<(EntityId, SketchEntity)> = Vec::with_capacity(targets.len());
+        for id in targets {
+            let index = self.entity_index(id).expect("resolved during validation");
+            moved.push((id, transform_entity(&self.entities[index], &m)?));
+        }
+        for (id, entity) in moved {
+            if let Some(index) = self.entity_index(id) {
+                self.entities[index] = entity;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Sketch::setConstructionState(sketchCurves, constructionState)` — §6.5. Bulk
+    /// construction toggle/set over the collection. Entries that are not curves of this
+    /// sketch are skipped — the typed native binding cannot pass them and the crate's
+    /// id-based collection cannot distinguish them (UNCERTAIN item 46); an empty
+    /// collection is a no-op.
+    pub fn set_construction_state(
+        &mut self,
+        curves: &[EntityId],
+        state: SketchCurveConstructionState,
+    ) {
+        for id in curves {
+            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
+                c.is_construction = match state {
+                    SketchCurveConstructionState::Toggle => !c.is_construction,
+                    SketchCurveConstructionState::Construction => true,
+                    SketchCurveConstructionState::Normal => false,
+                };
+            }
+        }
+    }
+
+    /// `Sketch::setCenterlineState(sketchLines, centerlineState)` — §6.5. Bulk centerline
+    /// toggle/set over the collection; the state is the §6.5 centerline flag (U-35: it
+    /// leaves the construction flag and the profile participation unchanged). Entries
+    /// that are not curves are skipped (item 46); an empty collection is a no-op.
+    pub fn set_centerline_state(&mut self, lines: &[EntityId], state: SketchLineCenterlineState) {
+        for id in lines {
+            if let Some(SketchEntity::Curve(c)) = self.entities.iter_mut().find(|e| e.id() == *id) {
+                c.is_centerline = match state {
+                    SketchLineCenterlineState::Toggle => !c.is_centerline,
+                    SketchLineCenterlineState::Centerline => true,
+                    SketchLineCenterlineState::Normal => false,
+                };
+            }
+        }
+    }
+
     /// `SketchCurve::split(splitPoint, createConstraints)` — spec §7.2. For lines and arcs
     /// (open, non-spline curves) the result is 2 curves: the original, now ending at the
     /// split, and one newly created curve; both are returned (order is U-32). A closed curve
@@ -1902,6 +2178,287 @@ fn circle_circle_intersections(c1: &Circle3D, c2: &Circle3D) -> Vec<Point3> {
         }
     }
     out
+}
+
+// ------------------------------------------------------------------
+// §6.5 editing helpers
+// ------------------------------------------------------------------
+
+/// The §6.5 transform validation: mirrors cw-geom's `similarity4` (the kernel's similarity
+/// test, which cw-geom keeps `pub(crate)`): the matrix must be affine (bottom row `0 0 0 1`,
+/// all cells finite), and the three columns of its linear part must have equal squared
+/// lengths within `UNIFORM_SCALE_RELATIVE_TOLERANCE` × l0 (l0 = the first column's squared
+/// length, finite and positive) and be mutually orthogonal within the same tolerance.
+fn is_similarity(m: &Matrix4) -> bool {
+    let r = m.m[3];
+    if r != [0.0, 0.0, 0.0, 1.0] || !m.m.iter().flatten().all(|x| x.is_finite()) {
+        return false;
+    }
+    let a = &m.m;
+    let cols = [
+        [a[0][0], a[1][0], a[2][0]],
+        [a[0][1], a[1][1], a[2][1]],
+        [a[0][2], a[1][2], a[2][2]],
+    ];
+    let len2 = |c: [f64; 3]| c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+    let l0 = len2(cols[0]);
+    if !(l0.is_finite() && l0 > 0.0) {
+        return false;
+    }
+    let tol = cw_geom::conventions::UNIFORM_SCALE_RELATIVE_TOLERANCE * l0;
+    for i in 0..3 {
+        if (len2(cols[i]) - l0).abs() > tol {
+            return false;
+        }
+        for j in (i + 1)..3 {
+            let d = cols[i][0] * cols[j][0] + cols[i][1] * cols[j][1] + cols[i][2] * cols[j][2];
+            if d.abs() > tol {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Uniform scale about a point: p ↦ center + factor·(p − center). The linear part is
+/// factor·I and the translation is (1 − factor)·center.
+fn scale_about_point(center: Point3, factor: f64) -> Matrix4 {
+    Matrix4 {
+        m: [
+            [factor, 0.0, 0.0, center.x * (1.0 - factor)],
+            [0.0, factor, 0.0, center.y * (1.0 - factor)],
+            [0.0, 0.0, factor, center.z * (1.0 - factor)],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    }
+}
+
+/// Applies a §6.5 transform to one entity. Points move by the transform; curves are
+/// transformed variant by variant — analytic curves via `transform_by` (which carries the
+/// parameterisation and fails on a degenerate result), splines transform their control and
+/// fit points while keeping degree, knots and the stored weights verbatim, and conics are
+/// rebuilt from their transformed defining points the way the mirror rebuilds a mirrored
+/// conic. Text moves its placement: the transform composes in front of the stored placement
+/// matrix, and a placement plane's origin moves as a point and its normal as a vector
+/// (UNCERTAIN item 40 — the native composition order is not recorded).
+fn transform_entity(e: &SketchEntity, m: &Matrix4) -> Result<SketchEntity, SketchError> {
+    match e {
+        SketchEntity::Point(p) => {
+            let mut q = p.clone();
+            q.point = m.transform_point(p.point);
+            Ok(SketchEntity::Point(q))
+        }
+        SketchEntity::Curve(c) => {
+            let mut c2 = c.clone();
+            c2.curve = transform_curve(&c2.curve, m)?;
+            Ok(SketchEntity::Curve(c2))
+        }
+        SketchEntity::Text(t) => {
+            let mut t2 = t.clone();
+            match (&mut t2.matrix, &mut t2.plane) {
+                (Some(matrix), _) => {
+                    *matrix = *m * *matrix;
+                }
+                (_, Some(plane)) => {
+                    let origin = m.transform_point(plane.origin());
+                    let normal = m.transform_vector(plane.normal());
+                    *plane = TextPlane::new(origin, normal);
+                }
+                _ => {}
+            }
+            Ok(SketchEntity::Text(t2))
+        }
+    }
+}
+
+/// The curve geometry transform of [`transform_entity`]. `transform_by` fails only on a
+/// degenerate result (overflow or a non-finite/invalid radius); the failure fails the whole
+/// §6.5 call atomically (`degenerate_transform`).
+fn transform_curve(g: &CurveGeometry, m: &Matrix4) -> Result<CurveGeometry, SketchError> {
+    match g {
+        CurveGeometry::Line(l) => {
+            // Sketch lines have no transform_by; rebuild from the transformed endpoints.
+            let start = m.transform_point(l.start());
+            let end = m.transform_point(l.end());
+            Ok(CurveGeometry::Line(SketchLine::new(start, end)))
+        }
+        CurveGeometry::Arc(a) => {
+            let mut a2 = *a;
+            a2.transform_by(m)
+                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            Ok(CurveGeometry::Arc(a2))
+        }
+        CurveGeometry::Circle(cir) => {
+            let mut cir2 = *cir;
+            cir2.transform_by(m)
+                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            Ok(CurveGeometry::Circle(cir2))
+        }
+        CurveGeometry::Ellipse(el) => {
+            let mut el2 = *el;
+            el2.transform_by(m)
+                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            Ok(CurveGeometry::Ellipse(el2))
+        }
+        CurveGeometry::EllipticalArc(ea) => {
+            let mut ea2 = *ea;
+            ea2.transform_by(m)
+                .map_err(|_| SketchError::EditInput("degenerate_transform"))?;
+            Ok(CurveGeometry::EllipticalArc(ea2))
+        }
+        CurveGeometry::Conic {
+            rho,
+            control_points,
+            ..
+        } => {
+            // Rebuild the rational NURBS from the transformed defining points with the
+            // same rho (the §22.5 form).
+            let moved: Vec<Point3> = control_points
+                .iter()
+                .map(|p| m.transform_point(*p))
+                .collect();
+            Ok(CurveGeometry::Conic {
+                nurbs: conic_nurbs(moved[0], moved[1], moved[2], *rho),
+                rho: *rho,
+                control_points: moved,
+            })
+        }
+        CurveGeometry::ControlPointSpline {
+            degree,
+            control_points,
+            knots,
+        } => {
+            let moved: Vec<Point3> = control_points
+                .iter()
+                .map(|p| m.transform_point(*p))
+                .collect();
+            Ok(CurveGeometry::ControlPointSpline {
+                degree: *degree,
+                control_points: moved,
+                knots: knots.clone(),
+            })
+        }
+        CurveGeometry::FittedSpline { degree, fit_points } => {
+            let moved: Vec<Point3> = fit_points.iter().map(|p| m.transform_point(*p)).collect();
+            Ok(CurveGeometry::FittedSpline {
+                degree: *degree,
+                fit_points: moved,
+            })
+        }
+        CurveGeometry::FixedSpline {
+            degree,
+            control_points,
+            knots,
+            weights,
+            fit_points,
+        } => {
+            // Transform the control and fit points; keep degree, knots and the stored
+            // weights verbatim (UNCERTAIN item 42 — the native treatment of a rational
+            // spline's weights under a move is not recorded).
+            let moved: Vec<Point3> = control_points
+                .iter()
+                .map(|p| m.transform_point(*p))
+                .collect();
+            let moved_fit: Vec<Point3> = fit_points.iter().map(|p| m.transform_point(*p)).collect();
+            Ok(CurveGeometry::FixedSpline {
+                degree: *degree,
+                control_points: moved,
+                knots: knots.clone(),
+                weights: weights.clone(),
+                fit_points: moved_fit,
+            })
+        }
+    }
+}
+
+/// The (source, copy) id pairs of the copied entities, in copy order.
+fn remap_pairs(sources: &[SketchEntity], ids: &[EntityId]) -> Vec<(EntityId, EntityId)> {
+    sources
+        .iter()
+        .zip(ids)
+        .map(|(s, &id)| (s.id(), id))
+        .collect()
+}
+
+/// The copy of `e` under `remap`, or `None` when `e` was not copied.
+fn remap_of(remap: &[(EntityId, EntityId)], e: EntityId) -> Option<EntityId> {
+    remap.iter().find(|(src, _)| *src == e).map(|(_, dst)| *dst)
+}
+
+/// A constraint with every referenced entity replaced by its copy.
+fn remap_constraint(
+    c: &GeometricConstraint,
+    remap: &[(EntityId, EntityId)],
+) -> GeometricConstraint {
+    let r = |e: EntityId| remap_of(remap, e).expect("all references copied");
+    match c {
+        GeometricConstraint::MidPoint { line, point } => GeometricConstraint::MidPoint {
+            line: r(*line),
+            point: r(*point),
+        },
+        GeometricConstraint::Symmetry { first, second }
+        | GeometricConstraint::Coincident { first, second }
+        | GeometricConstraint::Concentric { first, second }
+        | GeometricConstraint::Collinear { first, second }
+        | GeometricConstraint::Tangent { first, second }
+        | GeometricConstraint::Smooth { first, second }
+        | GeometricConstraint::Parallel { first, second }
+        | GeometricConstraint::Perpendicular { first, second }
+        | GeometricConstraint::Equal { first, second } => {
+            let (f, s) = (r(*first), r(*second));
+            match c {
+                GeometricConstraint::Symmetry { .. } => GeometricConstraint::Symmetry {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Coincident { .. } => GeometricConstraint::Coincident {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Concentric { .. } => GeometricConstraint::Concentric {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Collinear { .. } => GeometricConstraint::Collinear {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Tangent { .. } => GeometricConstraint::Tangent {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Smooth { .. } => GeometricConstraint::Smooth {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Parallel { .. } => GeometricConstraint::Parallel {
+                    first: f,
+                    second: s,
+                },
+                GeometricConstraint::Perpendicular { .. } => GeometricConstraint::Perpendicular {
+                    first: f,
+                    second: s,
+                },
+                _ => GeometricConstraint::Equal {
+                    first: f,
+                    second: s,
+                },
+            }
+        }
+        GeometricConstraint::PointOn { point, curve } => GeometricConstraint::PointOn {
+            point: r(*point),
+            curve: r(*curve),
+        },
+        GeometricConstraint::OnSurface { point } => {
+            GeometricConstraint::OnSurface { point: r(*point) }
+        }
+        GeometricConstraint::Axis { entity } => GeometricConstraint::Axis { entity: r(*entity) },
+        GeometricConstraint::Lock { entity } => GeometricConstraint::Lock { entity: r(*entity) },
+        GeometricConstraint::Polygon { vertices, center } => GeometricConstraint::Polygon {
+            vertices: vertices.iter().map(|&v| r(v)).collect(),
+            center: r(*center),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -3683,5 +4240,487 @@ mod tests {
             GeometricConstraint::Symmetry { first, second }
                 if first == conic_id && second == out[0]
         ));
+    }
+
+    // ------------------------------------------------------------------
+    // §6.5 editing methods (move/copy/scale + bulk state setters) and
+    // findConnectedCurves (§6.5 read-only list)
+    // ------------------------------------------------------------------
+
+    fn translation(x: f64, y: f64) -> Matrix4 {
+        Matrix4::from_translation(Vector3::new(x, y, 0.0))
+    }
+
+    /// A +90° rotation about the sketch Z axis: x ↦ −y, y ↦ x.
+    fn rotation_z_90() -> Matrix4 {
+        Matrix4 {
+            m: [
+                [0.0, -1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
+    fn line_at(s: &mut Sketch, x0: f64, y0: f64, x1: f64, y1: f64) -> EntityId {
+        s.add_line_by_two_points(Some(raw(x0, y0)), Some(raw(x1, y1)))
+            .expect("valid line")
+    }
+
+    fn is_construction_of(s: &Sketch, id: EntityId) -> bool {
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => c.is_construction,
+            _ => panic!("not a curve"),
+        }
+    }
+
+    #[test]
+    fn move_raw_translates_points_and_curves() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        s.move_raw(&[SketchEntityArg::Entity(id)], &translation(10.0, 20.0))
+            .unwrap();
+        let line = curve_line(&s, id);
+        assert!((line.start().x - 10.0).abs() < 1e-12);
+        assert!((line.start().y - 20.0).abs() < 1e-12);
+        assert!((line.end().x - 11.0).abs() < 1e-12);
+        assert!((line.end().y - 20.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn move_raw_rotates_curves() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
+        s.move_raw(&[SketchEntityArg::Entity(id)], &rotation_z_90())
+            .unwrap();
+        let line = curve_line(&s, id);
+        // (1, 0) ↦ (0, 1) and (2, 0) ↦ (0, 2).
+        assert!(line.start().x.abs() < 1e-12);
+        assert!((line.start().y - 1.0).abs() < 1e-12);
+        assert!(line.end().x.abs() < 1e-12);
+        assert!((line.end().y - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn move_raw_rejects_empty_collection_and_non_similarity() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        assert_eq!(
+            s.move_raw(&[], &Matrix4::IDENTITY).unwrap_err(),
+            SketchError::EditInput("empty_entities")
+        );
+        // A shear: the linear columns are not orthogonal.
+        let shear = Matrix4 {
+            m: [
+                [1.0, 0.5, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        };
+        assert_eq!(
+            s.move_raw(&[SketchEntityArg::Entity(id)], &shear)
+                .unwrap_err(),
+            SketchError::EditInput("non_similarity_transform")
+        );
+        // A non-uniform scale: the column lengths differ.
+        let mut nonuniform = Matrix4::IDENTITY;
+        nonuniform.m[1][1] = 3.0;
+        nonuniform.m[2][2] = 3.0;
+        assert_eq!(
+            s.move_raw(&[SketchEntityArg::Entity(id)], &nonuniform)
+                .unwrap_err(),
+            SketchError::EditInput("non_similarity_transform")
+        );
+        // The failed calls left the line untouched.
+        let line = curve_line(&s, id);
+        assert!(line.start().x.abs() < 1e-12);
+    }
+
+    #[test]
+    fn move_raw_filters_unusable_entries_and_moves_text() {
+        let mut s = sketch();
+        let other = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        // A legacy text entity: move is the supported way to move and rotate text (§6.5).
+        let tid = s.alloc();
+        let text_matrix = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0));
+        s.entities.push(SketchEntity::Text(SketchText {
+            id: tid,
+            name: None,
+            kind: crate::entity::TextKind::LegacyText,
+            content: "hi".into(),
+            matrix: Some(text_matrix),
+            plane: None,
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+        }));
+        // Null and foreign entries are filtered; the usable entries move.
+        s.move_raw(
+            &[
+                SketchEntityArg::Null,
+                SketchEntityArg::Foreign(other.id(), 1),
+                SketchEntityArg::Entity(id),
+                SketchEntityArg::Entity(tid),
+            ],
+            &translation(10.0, 0.0),
+        )
+        .unwrap();
+        let line = curve_line(&s, id);
+        assert!((line.start().x - 10.0).abs() < 1e-12);
+        // The text placement composes: translation(10) · translation(1) = translation(11)
+        // (the composition order is UNCERTAIN item 40).
+        match s.entity_by_id(tid) {
+            Some(SketchEntity::Text(t)) => {
+                let m = t.matrix.expect("legacy text placement");
+                assert!((m.m[0][3] - 11.0).abs() < 1e-12);
+            }
+            _ => panic!("text entity"),
+        }
+    }
+
+    #[test]
+    fn move_raw_fails_when_nothing_usable_remains() {
+        let mut s = sketch();
+        let other = sketch();
+        assert_eq!(
+            s.move_raw(
+                &[
+                    SketchEntityArg::Null,
+                    SketchEntityArg::Foreign(other.id(), 1)
+                ],
+                &Matrix4::IDENTITY,
+            )
+            .unwrap_err(),
+            SketchError::EditInput("nothing_left")
+        );
+    }
+
+    #[test]
+    fn copy_raw_duplicates_with_transform_and_remaps_constraints() {
+        let mut s = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let b = line_at(&mut s, 0.0, 0.0, 0.0, 1.0);
+        // A constraint between the two copied entities.
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: a,
+            second: b,
+        });
+        let out = s
+            .copy_raw(
+                &[SketchEntityArg::Entity(a), SketchEntityArg::Entity(b)],
+                &translation(5.0, 0.0),
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_ne!(out[0], a);
+        assert_ne!(out[1], b);
+        // The copies carry the transform.
+        let ca = curve_line(&s, out[0]);
+        assert!((ca.start().x - 5.0).abs() < 1e-12);
+        // The originals are untouched.
+        let oa = curve_line(&s, a);
+        assert!(oa.start().x.abs() < 1e-12);
+        // The constraint among the copied entities was remapped onto the copies.
+        assert!(s.constraints.iter().any(
+            |c| matches!(c, GeometricConstraint::Coincident { first, second }
+                if *first == out[0] && *second == out[1])
+        ));
+        // The original constraint stays with the originals.
+        assert!(s.constraints.iter().any(
+            |c| matches!(c, GeometricConstraint::Coincident { first, second }
+                if *first == a && *second == b)
+        ));
+    }
+
+    #[test]
+    fn copy_raw_rejects_null_foreign_and_non_similarity() {
+        let mut s = sketch();
+        let other = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let before = s.entity_count();
+        assert_eq!(
+            s.copy_raw(&[], &Matrix4::IDENTITY, None).unwrap_err(),
+            SketchError::EditInput("empty_entities")
+        );
+        assert_eq!(
+            s.copy_raw(&[SketchEntityArg::Null], &Matrix4::IDENTITY, None)
+                .unwrap_err(),
+            SketchError::EditInput("null_entry")
+        );
+        assert_eq!(
+            s.copy_raw(
+                &[SketchEntityArg::Foreign(other.id(), 1)],
+                &Matrix4::IDENTITY,
+                None
+            )
+            .unwrap_err(),
+            SketchError::EditInput("foreign_entry")
+        );
+        let shear = Matrix4 {
+            m: [
+                [1.0, 0.5, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        };
+        assert_eq!(
+            s.copy_raw(&[SketchEntityArg::Entity(a)], &shear, None)
+                .unwrap_err(),
+            SketchError::EditInput("non_similarity_transform")
+        );
+        // Nothing was copied by the failed calls.
+        assert_eq!(s.entity_count(), before);
+    }
+
+    #[test]
+    fn copy_raw_into_target_sketch_leaves_source_untouched() {
+        let mut s = sketch();
+        let mut other = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let before = other.entity_count();
+        let out = s
+            .copy_raw(
+                &[SketchEntityArg::Entity(a)],
+                &translation(3.0, 0.0),
+                Some(&mut other),
+            )
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(other.entity_count(), before + 1);
+        match other.entity_by_id(out[0]) {
+            Some(SketchEntity::Curve(c)) => match &c.curve {
+                CurveGeometry::Line(l) => {
+                    assert!((l.start().x - 3.0).abs() < 1e-12);
+                }
+                _ => panic!("line"),
+            },
+            _ => panic!("curve"),
+        }
+        // The source still holds its original at its original place.
+        let oa = curve_line(&s, a);
+        assert!(oa.start().x.abs() < 1e-12);
+    }
+
+    #[test]
+    fn scale_raw_scales_about_reference_point() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 2.0, 0.0);
+        // Scale 2 about (2, 0): (0, 0) ↦ (2, 0) + 2·(−2, 0) = (−2, 0); (2, 0) stays.
+        s.scale_raw(&[id], Some(Point3::new(2.0, 0.0, 0.0)), 2.0)
+            .unwrap();
+        let line = curve_line(&s, id);
+        assert!((line.start().x + 2.0).abs() < 1e-12);
+        assert!(line.start().y.abs() < 1e-12);
+        assert!((line.end().x - 2.0).abs() < 1e-12);
+        assert!(line.end().y.abs() < 1e-12);
+    }
+
+    #[test]
+    fn scale_raw_rejects_bad_inputs_in_order() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        // Empty array first.
+        assert_eq!(
+            s.scale_raw(&[], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("empty_entities")
+        );
+        // Null reference point.
+        assert_eq!(
+            s.scale_raw(&[id], None, 2.0).unwrap_err(),
+            SketchError::EditInput("null_reference_point")
+        );
+        // Non-positive scale factor.
+        assert_eq!(
+            s.scale_raw(&[id], Some(zero), 0.0).unwrap_err(),
+            SketchError::EditInput("nonpositive_scale_factor")
+        );
+        assert_eq!(
+            s.scale_raw(&[id], Some(zero), -1.0).unwrap_err(),
+            SketchError::EditInput("nonpositive_scale_factor")
+        );
+        // An entry that does not resolve in this sketch (a foreign entry).
+        assert_eq!(
+            s.scale_raw(&[9999], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("foreign_entry")
+        );
+    }
+
+    #[test]
+    fn scale_raw_rejects_text_and_fixed_entries() {
+        let mut s = sketch();
+        // A SketchText entry is rejected.
+        let tid = s.alloc();
+        s.entities.push(SketchEntity::Text(SketchText {
+            id: tid,
+            name: None,
+            kind: crate::entity::TextKind::LegacyText,
+            content: "hi".into(),
+            matrix: Some(Matrix4::IDENTITY),
+            plane: None,
+            is_fixed: false,
+            is_reference: false,
+            is_visible: true,
+        }));
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        assert_eq!(
+            s.scale_raw(&[tid], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("text_entry")
+        );
+        // A fixed entry is rejected.
+        let pid = s.add_raw_point(Point3::new(5.0, 0.0, 0.0));
+        if let Some(index) = s.entity_index(pid)
+            && let SketchEntity::Point(p) = &mut s.entities[index]
+        {
+            p.set_is_fixed(true);
+        }
+        assert_eq!(
+            s.scale_raw(&[pid], Some(zero), 2.0).unwrap_err(),
+            SketchError::EditInput("fixed_entry")
+        );
+    }
+
+    #[test]
+    fn set_construction_state_toggles_and_sets() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        assert!(!is_construction_of(&s, id));
+        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
+        assert!(is_construction_of(&s, id));
+        s.set_construction_state(&[id], SketchCurveConstructionState::Toggle);
+        assert!(!is_construction_of(&s, id));
+        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
+        assert!(is_construction_of(&s, id));
+        s.set_construction_state(&[id], SketchCurveConstructionState::Normal);
+        assert!(!is_construction_of(&s, id));
+        // An empty collection is a no-op; unknown and non-curve ids are skipped.
+        s.set_construction_state(&[], SketchCurveConstructionState::Construction);
+        s.set_construction_state(&[9999], SketchCurveConstructionState::Construction);
+        let point_id = s
+            .entities
+            .iter()
+            .position(|e| matches!(e, SketchEntity::Point(_)))
+            .map(|i| s.entities[i].id());
+        if let Some(pid) = point_id {
+            s.set_construction_state(&[pid], SketchCurveConstructionState::Construction);
+        }
+    }
+
+    #[test]
+    fn set_centerline_state_sets_flag_only() {
+        let mut s = sketch();
+        let id = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        // U-35: the centerline state keeps the construction flag unchanged.
+        s.set_construction_state(&[id], SketchCurveConstructionState::Construction);
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Centerline);
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => {
+                assert!(c.is_centerline);
+                assert!(c.is_construction);
+            }
+            _ => panic!("curve"),
+        }
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Toggle);
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
+            _ => panic!("curve"),
+        }
+        s.set_centerline_state(&[id], SketchLineCenterlineState::Normal);
+        match s.entity_by_id(id) {
+            Some(SketchEntity::Curve(c)) => assert!(!c.is_centerline),
+            _ => panic!("curve"),
+        }
+    }
+
+    #[test]
+    fn find_connected_curves_returns_the_chain_in_connection_order() {
+        let mut s = sketch();
+        let a = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let b = line_at(&mut s, 1.0, 0.0, 2.0, 0.0);
+        let c = line_at(&mut s, 2.0, 0.0, 3.0, 0.0);
+        // From the end of the chain: input first, then the connection order.
+        assert_eq!(s.find_connected_curves(a), vec![a, b, c]);
+        // From the middle: the start endpoint's direction comes first ([b, a], then c).
+        assert_eq!(s.find_connected_curves(b), vec![b, a, c]);
+        // An isolated curve returns only itself.
+        let mut solo = sketch();
+        let l = line_at(&mut solo, 0.0, 0.0, 1.0, 0.0);
+        assert_eq!(solo.find_connected_curves(l), vec![l]);
+    }
+
+    #[test]
+    fn find_connected_curves_stops_at_three_way_junction() {
+        // §22.1: at a shared B with branches AB, BD, BT each seed returns only itself.
+        let mut s = sketch();
+        let ab = line_at(&mut s, 0.0, 0.0, 1.0, 0.0);
+        let bd = line_at(&mut s, 1.0, 0.0, 2.0, 1.0);
+        let bt = line_at(&mut s, 1.0, 0.0, 1.0, 1.0);
+        assert_eq!(s.find_connected_curves(ab), vec![ab]);
+        assert_eq!(s.find_connected_curves(bd), vec![bd]);
+        assert_eq!(s.find_connected_curves(bt), vec![bt]);
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn move_partial_motion_under_constraints_unconfirmed() {
+        // U-24 (item 45): §22.3 measured a successful partial motion with a fixed line —
+        // the native solver enforces the constraints during the move. The crate records
+        // the geometry edit without solving (the constraint creators' record-without-
+        // moving divergence): every usable entry moves in full.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn text_placement_composition_unconfirmed() {
+        // Item 40: the crate composes the transform in front of the stored placement
+        // (new = transform · placement) and moves a placement plane's origin as a point
+        // and its normal as a vector. The native composition order is not recorded.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn scale_check_order_and_strings_unconfirmed() {
+        // Item 41: the §6.5-specific rejection strings follow the dominant spellings;
+        // the recorded check order is by check kind, while the crate checks per entry
+        // within one pass (a mixed bad collection reports the first entry's failure).
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn fixed_spline_weights_unchanged_unconfirmed() {
+        // Item 42: a move/copy transforms a fixed spline's control and fit points but
+        // keeps the stored weights verbatim; the native treatment of a rational
+        // spline's weights under a move is not recorded.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn copy_constraint_validity_under_transform_unconfirmed() {
+        // Item 43: §6.5 copies constraints among the copied entities "when they remain
+        // valid under the transform" (a horizontal dimension is dropped if the transform
+        // rotates). Every geometric-constraint kind the crate carries is
+        // similarity-invariant, so none is dropped here; dimensions are §10 and not
+        // represented yet. Copies keep the originals' flags.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn find_connected_curves_chain_order_unconfirmed() {
+        // Item 44: "in connection order" is recorded; the crate's order for a chain with
+        // two continuations at the input (input first, then the start endpoint's
+        // direction, then the end endpoint's) is not separately recorded.
+    }
+
+    #[ignore = "needs differential confirmation"]
+    #[test]
+    fn set_state_non_curve_entries_skipped_unconfirmed() {
+        // Item 46: the typed native binding passes only the matching entity family, so
+        // non-curve entries cannot reach setConstructionState/setCenterlineState; the
+        // crate's id-based collection skips them instead of failing.
     }
 }

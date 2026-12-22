@@ -1497,22 +1497,58 @@ impl Sketch {
     // §6.5 helpers (read-only lists)
     // ------------------------------------------------------------------
 
-    /// §6.5 `findConnectedCurves`: the curves connected to the input curve at the input
-    /// point(s) — the neighbours sharing an endpoint.
-    pub fn find_connected_curves(&self, curve: EntityId, at_points: &[Point3]) -> Vec<EntityId> {
-        let mut result = Vec::new();
-        for (id, entity) in self.entities.iter().enumerate() {
+    /// §6.5 `findConnectedCurves`: the chain of end-connected curves containing the input,
+    /// in connection order. From the input curve's endpoints the traversal walks the chain:
+    /// an endpoint shared by exactly two curves (the curve being extended and one neighbour)
+    /// continues to the neighbour; a three-way junction stops the direction — §22.1's shared
+    /// B with branches AB, BD, BT returns only itself for every seed — and a free end (a
+    /// single curve) stops. A visited curve is never re-entered, so a cyclic chain returns
+    /// each curve once; the result starts with the input and follows the connection order
+    /// (the start endpoint's direction first, then the end endpoint's).
+    pub fn find_connected_curves(&self, curve: EntityId) -> Vec<EntityId> {
+        let mut result: Vec<EntityId> = Vec::new();
+        let mut visited: Vec<EntityId> = Vec::new();
+        let mut work: Vec<EntityId> = Vec::new();
+        result.push(curve);
+        visited.push(curve);
+        work.push(curve);
+        while let Some(id) = work.pop() {
+            let Some(entity) = self.entities.iter().find(|e| e.id() == id) else {
+                continue;
+            };
             let crate::entity::SketchEntity::Curve(c) = entity else {
                 continue;
             };
-            if id as EntityId == curve {
-                continue;
-            }
-            let endpoints = curve_endpoints(c);
-            for p in at_points {
-                if endpoints.iter().any(|e| e.distance_to(*p) <= GEOMETRY_TOL) {
-                    result.push(id as EntityId);
-                    break;
+            for ep in curve_endpoints(c) {
+                // The curves sharing this endpoint (the extended curve included).
+                let mut sharing: Vec<EntityId> = Vec::new();
+                for other in self.entities.iter() {
+                    let crate::entity::SketchEntity::Curve(oc) = other else {
+                        continue;
+                    };
+                    if curve_endpoints(oc)
+                        .iter()
+                        .any(|e| e.distance_to(ep) <= GEOMETRY_TOL)
+                    {
+                        let oid = other.id();
+                        if !sharing.contains(&oid) {
+                            sharing.push(oid);
+                        }
+                    }
+                }
+                // Two curves at the endpoint: continue to the single neighbour. Three or
+                // more: a junction, the direction stops. One: a free end, it stops too.
+                if sharing.len() == 2 {
+                    let neighbour = if sharing[0] == id {
+                        sharing[1]
+                    } else {
+                        sharing[0]
+                    };
+                    if !visited.contains(&neighbour) {
+                        visited.push(neighbour);
+                        result.push(neighbour);
+                        work.push(neighbour);
+                    }
                 }
             }
         }

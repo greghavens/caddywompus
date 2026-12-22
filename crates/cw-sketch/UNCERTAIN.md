@@ -430,3 +430,71 @@ that state what to compare against Fusion.
     these arms absent rather than importing them. The retired `project` is present
     (delegates to `project2` with linkage). No differential pin: the APIs are absent from
     the crate's scope, not unconfirmed conventions.
+
+40. **Text placement composition under `move`.** §6.5 records that `move` is "also the
+    supported way to move and rotate text" but not how the placement updates. The crate
+    composes the transform in front of the stored placement (legacy text:
+    `placement' = transform · placement`; multi-line/path text: the plane's origin moves
+    as a point, its normal as a vector). The native composition order (and whether a
+    placement plane's normal is renormalised) is not recorded. Pinned by
+    `text_placement_composition_unconfirmed` (ignored, `sketch.rs`).
+
+41. **§6.5 rejection strings and check order.** The §6.5-specific code-3 failures —
+    null/non-similarity transform, null/non-finite referencePoint, non-positive
+    scaleFactor, `SketchText`/fixed scale entries, nothing left, degenerate transform
+    result — follow the dominant spellings of the crate's families; the mirror-verified
+    strings are reused where the check shape matches a §6.6 mirror check (empty
+    collection, null entry, foreign entry). The recorded check order for `scale` is by
+    check kind, while the crate checks per entry within one pass — a mixed bad collection
+    reports the first entry's failure, not the first kind's. Null collections/transforms
+    are unrepresentable in Rust (owned values). Pinned by
+    `scale_check_order_and_strings_unconfirmed` (ignored, `sketch.rs`).
+
+42. **Fixed spline weights under a transform.** `move`/`copy` transform a fixed spline's
+    control and fit points but keep its degree, knots and stored weights verbatim — the
+    stored NURBS data is kept as-is except the points. A rational spline's native
+    treatment of its weights under a move (weights carried, rescaled, or the curve
+    re-approximated) is not recorded. Pinned by
+    `fixed_spline_weights_unchanged_unconfirmed` (ignored, `sketch.rs`).
+
+43. **`copy` constraint validity and entity flags.** §6.5 copies "constraints and
+    dimensions among the copied entities … when they remain valid under the transform"
+    (a horizontal dimension is dropped if the transform rotates). Every geometric-
+    constraint kind the crate carries is similarity-invariant, so the crate copies them
+    all whenever every referenced entity is copied; dimensions are §10 and not represented
+    yet, so the dimension arm is unrepresentable rather than dropped. The copies keep the
+    originals' flags (construction/reference/visible/fixed/centerline), and point
+    references remap to copied points (a reference to a point that was not copied is
+    dropped — no dangling references). Pinned by
+    `copy_constraint_validity_under_transform_unconfirmed` (ignored, `sketch.rs`).
+
+44. **`findConnectedCurves` chain order with two continuations.** "In connection order"
+    is recorded; §22.1 pins the junction case (a three-way branch returns only the seed).
+    For a chain with continuations at both ends of the input, the crate's order — the
+    input first, then the start endpoint's direction, then the end endpoint's — is not
+    separately recorded. Visited curves are never re-entered (a cyclic chain returns each
+    curve once). Pinned by `find_connected_curves_chain_order_unconfirmed` (ignored,
+    `sketch.rs`).
+
+45. **`move` does not solve constraints (U-24 divergence).** §22.3 measured a successful
+    partial motion with a fixed line: the native solver enforces the existing constraints
+    during the move, so a forbidden move fails or is limited. The crate records the
+    geometry edit without solving — every usable entry moves in full, the record-
+    without-moving divergence of the constraint creators. Pinned by
+    `move_partial_motion_under_constraints_unconfirmed` (ignored, `sketch.rs`).
+
+46. **Bulk state setters skip non-curve entries.** `setConstructionState`/
+    `setCenterlineState` take `vector<SketchCurve>`/`vector<SketchLine>` natively, so a
+    non-curve entry cannot reach them; the crate's id-based collection cannot distinguish
+    the families and skips a non-curve or unknown id instead of failing. An empty
+    collection is a no-op. Pinned by
+    `set_state_non_curve_entries_skipped_unconfirmed` (ignored, `sketch.rs`).
+
+47. **Absence register: §6.5's request-dispatch surface.** `redefine`
+    (`Na::RedefineSketchRequest` + the redefinition-allowed check), `compute` (re-runs the
+    degrees-of-freedom evaluation), `deleteMe` (timeline entry deletion, derived-sketch
+    refusal), `saveAsDXF` (`Na::SketchExportToDXFRequest`) and `importSVG`
+    (`Na::SketchImportSVGRequest`) all act through the native request-dispatch and
+    timeline/document layers, which cw-sketch does not model (geometry record only). The
+    crate registers these absent rather than stubbing them. No differential pin: the APIs
+    are absent from the crate's scope, not unconfirmed conventions.

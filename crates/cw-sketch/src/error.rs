@@ -68,6 +68,15 @@ pub enum SketchError {
     /// result; each check's message is the verified verbatim string from its decompiled call
     /// site (X14:28575–:28853).
     MirrorInput(&'static str),
+    /// A §6.5 editing-method check failed (`move`/`copy`/`scale` and the construction/
+    /// centerline bulk setters): empty collection, null or non-similarity transform, null
+    /// or non-finite reference point, non-positive scale factor, null entry, foreign entry,
+    /// rejected entry kind (scale's `SketchText`/fixed entries), or nothing left to operate
+    /// on. Every check fails the whole call with code 3 and leaves the sketch untouched.
+    /// The mirror-verified strings are reused where the check is the same shape as a §6.6
+    /// mirror check; the rest follow the dominant spelling and are registered in
+    /// `UNCERTAIN.md`.
+    EditInput(&'static str),
     /// An internal check failed: message `"InternalValidationError : <cond>"`, code
     /// [`SketchErrorCode::InternalValidationError`]. The condition string is reproduced verbatim
     /// from the decompiled call sites where the crate models that check; conditions the crate
@@ -89,7 +98,8 @@ impl SketchError {
             | Self::BadIndex
             | Self::InvalidArgument(_)
             | Self::InvalidGeometry(_)
-            | Self::MirrorInput(_) => SketchErrorCode::BadApiCallError,
+            | Self::MirrorInput(_)
+            | Self::EditInput(_) => SketchErrorCode::BadApiCallError,
             Self::InternalValidation(_) => SketchErrorCode::InternalValidationError,
             Self::Deleted => SketchErrorCode::UnderlyingObjectDeletedError,
         }
@@ -315,6 +325,26 @@ impl SketchError {
                 "foreign_mirror_line" => "mirrorLine SketchLine must belong to this sketch",
                 "mirror_line_in_entities" => "mirrorLine cannot also appear in sketchEntities",
                 _ => "invalid mirror input",
+            },
+            Self::EditInput(cond) => match *cond {
+                // The same check shapes as the §6.6 mirror checks, reusing the verified
+                // verbatim strings (X14:28575 empty, :28624 null entry, :28656 foreign).
+                "empty_entities" => "sketchEntities must contain at least one entity",
+                "null_entry" => "Null entity in sketchEntities",
+                "foreign_entry" => "All entities in sketchEntities must belong to this sketch",
+                // The §6.5-specific rejections: the code-3 failure is recorded for each,
+                // but the native message strings are not (UNCERTAIN item 41 — they follow
+                // the dominant spellings of the crate's families).
+                "null_transform" => "Bad transform parameter",
+                "non_similarity_transform" => "transform is not a rigid-plus-uniform-scale matrix",
+                "null_reference_point" => "Bad referencePoint parameter",
+                "nonfinite_reference_point" => "referencePoint must be finite",
+                "nonpositive_scale_factor" => "scaleFactor must be positive",
+                "text_entry" => "SketchText entries cannot be scaled",
+                "fixed_entry" => "Fixed entities cannot be scaled",
+                "nothing_left" => "No entities left to scale",
+                "degenerate_transform" => "transform produces degenerate geometry",
+                _ => "invalid edit input",
             },
             Self::InternalValidation(cond) => match *cond {
                 "sketchCurves_" => "InternalValidationError : sketchCurves_",
