@@ -5,7 +5,10 @@
 //! intermediate storage is on the stack, sized by the degree tier (see
 //! [`SMALL_DEGREE_LIMIT`]).
 
-use crate::basis::{MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core};
+use crate::basis::{
+    LARGE_DEGREE_LIMIT, MAX_ORDER, SMALL_DEGREE_LIMIT, SMALL_ORDER, basis_functions, ders_core,
+    ders_dispatch,
+};
 use crate::point::{Homogeneous, axpy, dehomogenize, divide_by_weight};
 
 /// Highest derivative order the evaluators compute.
@@ -50,6 +53,30 @@ fn curve_hders_k<const K: usize>(
     out
 }
 
+
+/// [`curve_hders_k`] with heap buffers, for degrees above the stack tiers.
+fn curve_hders_heap(
+    degree: usize,
+    knots: &[f64],
+    cps: &[Homogeneous],
+    span: usize,
+    t: f64,
+    order: usize,
+) -> [Homogeneous; 4] {
+    let mut out = [[0.0; 4]; 4];
+    let base = span - degree;
+    let stride = degree + 1;
+    let mut ders = vec![0.0f64; 4 * stride];
+    ders_dispatch(degree, knots, span, t, order, &mut ders, stride);
+    for (k, o) in out.iter_mut().enumerate().take(order.min(degree) + 1) {
+        let mut acc = [0.0; 4];
+        for j in 0..=degree {
+            acc = axpy(acc, ders[k * stride + j], cps[base + j]);
+        }
+        *o = acc;
+    }
+    out
+}
 /// Homogeneous curve derivatives up to `order` (≤ 3; higher orders are zero).
 #[inline]
 pub(crate) fn curve_hders(
@@ -63,8 +90,10 @@ pub(crate) fn curve_hders(
     let order = order.min(MAX_DERIVATIVE_ORDER);
     if degree <= SMALL_DEGREE_LIMIT {
         curve_hders_k::<SMALL_ORDER>(degree, knots, cps, span, t, order)
-    } else {
+    } else if degree <= LARGE_DEGREE_LIMIT {
         curve_hders_k::<MAX_ORDER>(degree, knots, cps, span, t, order)
+    } else {
+        curve_hders_heap(degree, knots, cps, span, t, order)
     }
 }
 
