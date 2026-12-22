@@ -896,15 +896,40 @@ pub fn export_mesh(
                     unit_scale: unit.map(|_| scale),
                     ..C3mfConsumerOptions::default()
                 };
+                // A single package carries the design thumbnail, written to a scratch
+                // folder for the run; a failed render leaves the package without one.
+                let scratch = (!per_body).then(|| {
+                    std::env::temp_dir().join(format!(
+                        "cw_3mf_thumbnail_{}_{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_nanos())
+                    ))
+                });
+                let mut co = co;
+                if let Some(dir) = &scratch {
+                    let png = dir.join("tmp.png");
+                    let ok = std::fs::create_dir_all(dir).is_ok()
+                        && design_thumbnail_png(design, TMF_THUMBNAIL_SIZE)
+                            .is_ok_and(|bytes| std::fs::write(&png, bytes).is_ok());
+                    if ok {
+                        co.path_to_thumbnail = png.to_string_lossy().replace('\\', "/");
+                    }
+                }
                 let mut c = crate::formats::tmf::C3mfConsumer::new(&file, co);
-                run(
+                let result = run(
                     &mut producer,
                     &mut c,
                     o,
                     prefs.multithread,
                     format.fail_id(),
                     &passed,
-                )?;
+                );
+                if let Some(dir) = &scratch {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                result?;
                 written.extend_from_slice(c.written());
             }
         }
@@ -1028,6 +1053,153 @@ pub fn read_brep_file(path: &Path, mode: ImportMode, prefs: &Preferences) -> Res
         .take_design()
         .ok_or_else(|| TranslatorError::failed("the file gave no design").with_message_id(fail))
 }
+
+/// STL import options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StlImportOptions {
+    /// The unit the file's numbers are in (a user unit code; 0 takes them as
+    /// centimetres).
+    pub user_unit: i32,
+}
+
+/// Reads an STL, OBJ or 3MF file into a design of mesh bodies: a new design when
+/// opening, the component to insert when importing. STL numbers are read in the import
+/// unit when importing (centimetres when none is set, and always when opening); OBJ
+/// numbers are centimetres; 3MF files carry their own unit. A translation that fails
+/// is not reported: the design holds whatever was read.
+///
+/// # Errors
+/// The file cannot be read, or its extension is not a mesh format.
+pub fn read_mesh_file(
+    path: &Path,
+    mode: ImportMode,
+    stl: StlImportOptions,
+    prefs: &Preferences,
+) -> Result<LocalDesign> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "stl" | "obj" | "3mf") {
+        return Err(TranslatorError::file(
+            crate::error::FileErrorCode::UnsupportedSuffix,
+            path.display().to_string(),
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| TranslatorError::io(path, &e, false))?;
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut co = crate::neutron::NeutronConsumerOptions::default();
+    match mode {
+        ImportMode::Import => {
+            co.insert_import = prefs.insert_import;
+            co.is_local_import = true;
+            co.process_tagging = false;
+        }
+        ImportMode::Open => co.insert_import = false,
+    }
+    let mut consumer = crate::neutron::NeutronConsumer::new(co);
+    let options = ProcessorOptions::default();
+    let mut producer: Box<dyn Producer> = match ext.as_str() {
+        "stl" => {
+            let unit = match mode {
+                ImportMode::Import => user_unit(stl.user_unit),
+                ImportMode::Open => None,
+            };
+            Box::new(crate::formats::stl::StlProducer::new(
+                bytes,
+                name.clone(),
+                crate::options::StlProducerOptions {
+                    want_color: true,
+                    ..crate::options::StlProducerOptions::default()
+                },
+                unit.unwrap_or(AtfUnit::Centimeter),
+            ))
+        }
+        "obj" => Box::new(crate::formats::obj::ObjProducer::new(
+            bytes,
+            name.clone(),
+            crate::options::ObjProducerOptions {
+                respect_hierarchy: 1,
+                unit_type: 0,
+                polygon_mode: if prefs.mesh_triangulate { 0 } else { 2 },
+            },
+            AtfUnit::Centimeter,
+        )),
+        _ => Box::new(crate::formats::tmf::C3mfProducer::new(
+            bytes,
+            name.clone(),
+            crate::options::C3mfProducerOptions {
+                want_color: true,
+                ..crate::options::C3mfProducerOptions::default()
+            },
+        )),
+    };
+    // The outcome is not checked: whatever was read stays.
+    let _ = run(producer.as_mut(), &mut consumer, options, false, "", &[]);
+    Ok(consumer
+        .take_design()
+        .unwrap_or_else(|| LocalDesign::new(name)))
+}
+
+/// Renders the design's thumbnail as PNG bytes: its visible bodies, shaded, seen from
+/// its home view (or the standard view when it has none), `size` pixels square.
+///
+/// # Errors
+/// A body cannot be faceted.
+pub fn design_thumbnail_png(design: &LocalDesign, size: u32) -> Result<Vec<u8>> {
+    use crate::atf::model::Universe;
+    use crate::atf::processor::{ConsumeContext, ConsumptionReturn, EventManager};
+    struct Collect(crate::formats::mesh::MeshCollector);
+    impl Consumer for Collect {
+        fn begin_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
+            Ok(())
+        }
+        fn consume(
+            &mut self,
+            u: &Universe,
+            ctx: &ConsumeContext,
+            events: &mut EventManager,
+        ) -> ConsumptionReturn {
+            self.0.consume(u, ctx, events);
+            ConsumptionReturn::Release
+        }
+        fn end_process(&mut self, _u: &Universe, _e: &mut EventManager) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut producer = NeutronProducer::new(
+        design,
+        NeutronProducerOptions::default(),
+        producer_tessellation(),
+    );
+    let mut c = Collect(crate::formats::mesh::MeshCollector::new(
+        TessellationSettings::mesh_export_defaults(),
+    ));
+    run(
+        &mut producer,
+        &mut c,
+        export_processor_options(),
+        true,
+        "",
+        &[],
+    )?;
+    let meshes: Vec<_> =
+        c.0.items
+            .iter()
+            .map(crate::formats::thumbnail::ThumbnailMesh::from_item)
+            .collect();
+    Ok(crate::formats::thumbnail::render_png(
+        &meshes,
+        design.camera.as_ref(),
+        size,
+    ))
+}
+
+/// The size of the design thumbnail a single 3MF file carries.
+pub const TMF_THUMBNAIL_SIZE: u32 = 1024;
 
 #[cfg(test)]
 mod tests {
@@ -1400,6 +1572,108 @@ mod tests {
         assert!(o.want_pmi && o.want_wireframe_sketch && !o.insert_import && !o.is_anycad_import);
         let o = brep_consumer_options(BrepFormat::Sat, ImportMode::Import, &prefs);
         assert!(o.insert_import && !o.want_wireframe_sketch && !o.want_pmi);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mesh_files_read_in_their_units() {
+        let dir = scratch("meshread");
+        let d = design();
+        let prefs = Preferences::default();
+        let stl = dir.join("a.stl");
+        export_mesh(&d, &stl, MeshFormat::Stl, None, &prefs).unwrap();
+        let extent = |design: &LocalDesign| {
+            let mut hi = f64::MIN;
+            for c in &design.components {
+                for b in &c.bodies {
+                    if let BodyGeometry::Mesh(m) = &b.geometry {
+                        hi = hi.max(m.bounding_box().unwrap().max.x);
+                    }
+                }
+            }
+            hi
+        };
+        // Centimetres when opening or with no unit; millimetres when asked.
+        let open = read_mesh_file(
+            &stl,
+            ImportMode::Open,
+            StlImportOptions { user_unit: 3 },
+            &prefs,
+        )
+        .unwrap();
+        assert!((extent(&open) - 11.0).abs() < 1e-5);
+        let mm = read_mesh_file(
+            &stl,
+            ImportMode::Import,
+            StlImportOptions { user_unit: 3 },
+            &prefs,
+        )
+        .unwrap();
+        assert!((extent(&mm) - 1.1).abs() < 1e-5);
+        // OBJ keeps polygons unless triangulation is on.
+        let obj = dir.join("q.obj");
+        std::fs::write(&obj, "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n").unwrap();
+        let kept =
+            read_mesh_file(&obj, ImportMode::Open, StlImportOptions::default(), &prefs).unwrap();
+        let mesh = |d: &LocalDesign| {
+            d.components
+                .iter()
+                .flat_map(|c| &c.bodies)
+                .find_map(|b| match &b.geometry {
+                    BodyGeometry::Mesh(m) => Some(m.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(mesh(&kept).polygon_sizes, [4]);
+        let tri = read_mesh_file(
+            &obj,
+            ImportMode::Open,
+            StlImportOptions::default(),
+            &Preferences {
+                mesh_triangulate: true,
+                ..prefs
+            },
+        )
+        .unwrap();
+        assert!(mesh(&tri).polygon_sizes.is_empty());
+        assert_eq!(mesh(&tri).triangles.len(), 2);
+        // A broken file still opens, empty; an unknown suffix does not.
+        let bad = dir.join("bad.stl");
+        std::fs::write(&bad, b"\x00\x01").unwrap();
+        let empty =
+            read_mesh_file(&bad, ImportMode::Open, StlImportOptions::default(), &prefs).unwrap();
+        assert!(empty.body_occurrences(true).is_empty());
+        assert!(
+            read_mesh_file(
+                &dir.join("a.ply"),
+                ImportMode::Open,
+                StlImportOptions::default(),
+                &prefs
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_3mf_carries_the_design_thumbnail() {
+        let dir = scratch("thumb");
+        let d = design();
+        let png = design_thumbnail_png(&d, 64).unwrap();
+        let r = crate::formats::raster::decode_png(&png).unwrap();
+        assert_eq!((r.width, r.height), (64, 64));
+        assert!(r.rgba.chunks(4).any(|p| p[3] == 255));
+        let p = dir.join("t.3mf");
+        export_mesh(&d, &p, MeshFormat::ThreeMf, None, &Preferences::default()).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        let zip = cw_zip::ZipArchive::new(&bytes).unwrap();
+        let thumb = zip.by_name("Metadata/thumbnail.png").unwrap();
+        let r = crate::formats::raster::decode_png(&zip.read(thumb).unwrap()).unwrap();
+        assert_eq!(
+            (r.width, r.height),
+            (TMF_THUMBNAIL_SIZE, TMF_THUMBNAIL_SIZE)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
