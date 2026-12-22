@@ -1411,50 +1411,36 @@ impl Shell {
                 ));
             }
             r.context_menu(|ui| {
-                if ui.button("Edit Feature").clicked() {
-                    acts.push(Act::Run("EditFeatureCommand".to_owned(), item.name.clone()));
-                }
-                if ui.button("Rename").clicked() {
-                    acts.push(Act::StartRename(item.key, item.name.clone()));
-                }
-                if ui.button("Roll History Marker Here").clicked() {
-                    acts.push(Act::Timeline(Action::RollTo(item.key, false)));
-                }
-                if ui.button("Move to End").clicked() {
-                    acts.push(Act::Timeline(Action::Reorder(item.key, count)));
-                }
-                let s = if item.is_suppressed {
-                    "Unsuppress Features"
-                } else {
-                    "Suppress Features"
-                };
-                if ui.button(s).clicked() {
-                    acts.push(Act::Timeline(Action::Suppress(
-                        item.key,
-                        !item.is_suppressed,
-                    )));
-                }
-                if item.is_group {
-                    let g = if item.is_collapsed {
-                        "Expand Group"
-                    } else {
-                        "Collapse Group"
-                    };
-                    if ui.button(g).clicked() {
-                        acts.push(Act::Timeline(Action::Collapse(
-                            item.key,
-                            !item.is_collapsed,
-                        )));
+                let menu = crate::canvas::timeline_menu(item.is_suppressed, item.is_group);
+                for (gi, group) in menu.into_iter().enumerate() {
+                    if gi > 0 {
+                        ui.separator();
                     }
-                    if item.is_collapsed && ui.button("Ungroup").clicked() {
-                        acts.push(Act::Timeline(Action::Ungroup(item.key)));
+                    for cmd in group {
+                        if !ui.button(crate::labels::menu_label(cmd)).clicked() {
+                            continue;
+                        }
+                        acts.push(match cmd {
+                            "FusionEditFeatureCommand" => {
+                                Act::Run("EditFeatureCommand".to_owned(), item.name.clone())
+                            }
+                            "FusionRenameTimelineEntryCommand" => {
+                                Act::StartRename(item.key, item.name.clone())
+                            }
+                            "FusionRollCommand" => Act::Timeline(Action::RollTo(item.key, false)),
+                            "FusionSuppressCommand" | "FusionUnsuppressCommand" => Act::Timeline(
+                                Action::Suppress(item.key, !item.is_suppressed),
+                            ),
+                            "FusionCreateGroupFeatureCommand" => {
+                                Act::Timeline(Action::Group(i, i))
+                            }
+                            "FusionExpandGroupFeatureCommand" => Act::Timeline(
+                                Action::Collapse(item.key, !item.is_collapsed),
+                            ),
+                            "FusionDeleteCommand" => Act::Timeline(Action::Delete(item.key)),
+                            other => Act::Run(other.to_owned(), item.name.clone()),
+                        });
                     }
-                } else if ui.button("Create Group").clicked() {
-                    acts.push(Act::Timeline(Action::Group(i, i)));
-                }
-                ui.separator();
-                if ui.button("Delete").clicked() {
-                    acts.push(Act::Timeline(Action::Delete(item.key)));
                 }
             });
             x = rect.right() + 2.0;
