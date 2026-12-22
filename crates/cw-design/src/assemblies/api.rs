@@ -173,18 +173,29 @@ impl Design {
     /// display length unit.
     fn rounded_drive(&self, value: f64, rotation: bool) -> f64 {
         if rotation {
-            trimmed(value.to_degrees(), 1).parse::<f64>().map_or(value, f64::to_radians)
+            trimmed(value.to_degrees(), 1)
+                .parse::<f64>()
+                .map_or(value, f64::to_radians)
         } else {
             let (_, factor) = length_factor(&self.state);
-            trimmed(value / factor, 7).parse::<f64>().map_or(value, |x| x * factor)
+            trimmed(value / factor, 7)
+                .parse::<f64>()
+                .map_or(value, |x| x * factor)
         }
     }
 
     /// As [`Design::expression_of`] with `angle_decimals` decimals of a degree (motion
     /// link values keep the general precision of seven).
-    fn expression_with(&self, v: Option<&ValueInput>, unit: SlotUnit, angle_decimals: usize) -> DesignResult<String> {
+    fn expression_with(
+        &self,
+        v: Option<&ValueInput>,
+        unit: SlotUnit,
+        angle_decimals: usize,
+    ) -> DesignResult<String> {
         let display = match unit {
-            SlotUnit::Length => crate::state::role_display_unit("AlongDistance", &self.state.units.context()),
+            SlotUnit::Length => {
+                crate::state::role_display_unit("AlongDistance", &self.state.units.context())
+            }
             SlotUnit::Angle => "deg".to_owned(),
             SlotUnit::Unitless => String::new(),
         };
@@ -202,10 +213,17 @@ impl Design {
                 }
                 e.clone()
             }
-            Some(ValueInput::Boolean(_)) => return Err(bad("a value must be a real or an expression")),
+            Some(ValueInput::Boolean(_)) => {
+                return Err(bad("a value must be a real or an expression"));
+            }
         };
-        cw_expr::standardize_expression(&text, &display, &self.state.units.context(), self.state.params.table())
-            .map_err(|e| bad(&e.to_string()))
+        cw_expr::standardize_expression(
+            &text,
+            &display,
+            &self.state.units.context(),
+            self.state.params.table(),
+        )
+        .map_err(|e| bad(&e.to_string()))
     }
 }
 
@@ -304,11 +322,36 @@ impl Design {
     fn owned(&self, component: u64, kinds: &[AssemblyKind]) -> Vec<u64> {
         let a = &self.state.assemblies;
         let mut all: Vec<u64> = Vec::new();
-        all.extend(a.origins.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
-        all.extend(a.joints.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
-        all.extend(a.rigid_groups.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
-        all.extend(a.links.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
-        all.extend(a.tangents.iter().filter(|(_, r)| r.component == component).map(|(i, _)| *i));
+        all.extend(
+            a.origins
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
+        all.extend(
+            a.joints
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
+        all.extend(
+            a.rigid_groups
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
+        all.extend(
+            a.links
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
+        all.extend(
+            a.tangents
+                .iter()
+                .filter(|(_, r)| r.component == component)
+                .map(|(i, _)| *i),
+        );
         all.retain(|i| a.kind(*i).is_some_and(|k| kinds.contains(&k)) && self.assembly_live(*i));
         all.sort_by_key(|i| self.state.pos(*i).unwrap_or(usize::MAX));
         if !self.state.parametric() {
@@ -415,10 +458,15 @@ impl Design {
                         crate::construction::record::evaluate(&self.state, e, SlotUnit::Angle)
                             .map_err(|_| bad("the reorientation value does not evaluate"))
                     }
-                    Some(ValueInput::Boolean(_)) => Err(bad("a value must be a real or an expression")),
+                    Some(ValueInput::Boolean(_)) => {
+                        Err(bad("a value must be a real or an expression"))
+                    }
                 }
             };
-            let orient = [orient_value(&input.orient_one)?, orient_value(&input.orient_two)?];
+            let orient = [
+                orient_value(&input.orient_one)?,
+                orient_value(&input.orient_two)?,
+            ];
             let entity = |e: &Option<ConstructionEntity>| -> DesignResult<Option<RefSpec>> {
                 e.as_ref().map(|x| self.ref_spec(x)).transpose()
             };
@@ -527,8 +575,12 @@ impl Design {
         let i = self.origin_index(k)?;
         self.assembly_gate(i)?;
         let r = &self.state.assemblies.origins[&i];
-        let (mut g, mut f, mut x, mut z) =
-            (r.geometry.clone(), r.is_flipped, r.x_axis.clone(), r.z_axis.clone());
+        let (mut g, mut f, mut x, mut z) = (
+            r.geometry.clone(),
+            r.is_flipped,
+            r.x_axis.clone(),
+            r.z_axis.clone(),
+        );
         change(&mut g, &mut f, &mut x, &mut z);
         if g == r.geometry && f == r.is_flipped && x == r.x_axis && z == r.z_axis {
             return Ok(true);
@@ -576,7 +628,11 @@ impl Design {
     ///
     /// # Errors
     /// As for the geometry setter.
-    pub fn set_joint_origin_is_flipped(&mut self, k: JointOriginKey, v: bool) -> DesignResult<bool> {
+    pub fn set_joint_origin_is_flipped(
+        &mut self,
+        k: JointOriginKey,
+        v: bool,
+    ) -> DesignResult<bool> {
         api(|| self.redefine_origin(k, |_, f, _, _| *f = v))
     }
 
@@ -584,7 +640,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted origin.
-    pub fn joint_origin_x_axis_entity(&self, k: JointOriginKey) -> DesignResult<Option<ConstructionEntity>> {
+    pub fn joint_origin_x_axis_entity(
+        &self,
+        k: JointOriginKey,
+    ) -> DesignResult<Option<ConstructionEntity>> {
         api(|| {
             let r = &self.state.assemblies.origins[&self.origin_index(k)?];
             Ok(r.x_axis.as_ref().map(|x| self.ref_entity(x)))
@@ -610,7 +669,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted origin.
-    pub fn joint_origin_z_axis_entity(&self, k: JointOriginKey) -> DesignResult<Option<ConstructionEntity>> {
+    pub fn joint_origin_z_axis_entity(
+        &self,
+        k: JointOriginKey,
+    ) -> DesignResult<Option<ConstructionEntity>> {
         api(|| {
             let r = &self.state.assemblies.origins[&self.origin_index(k)?];
             Ok(r.z_axis.as_ref().map(|x| self.ref_entity(x)))
@@ -679,7 +741,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted origin.
-    pub fn joint_origin_timeline_object(&self, k: JointOriginKey) -> DesignResult<Option<EntryKey>> {
+    pub fn joint_origin_timeline_object(
+        &self,
+        k: JointOriginKey,
+    ) -> DesignResult<Option<EntryKey>> {
         api(|| {
             let i = self.origin_index(k)?;
             Ok(self.state.entry(i).map(|_| self.state.entry_key(i)))
@@ -719,7 +784,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted origin.
-    pub fn set_joint_origin_light_bulb(&mut self, k: JointOriginKey, on: bool) -> DesignResult<bool> {
+    pub fn set_joint_origin_light_bulb(
+        &mut self,
+        k: JointOriginKey,
+        on: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             let i = self.origin_index(k)?;
             if self.state.assemblies.origins[&i].light_bulb == on {
@@ -864,10 +933,18 @@ impl Design {
         self.assembly_list(component, AssemblyKind::TangentRelationship)
     }
 
-    fn assembly_list(&self, component: ComponentKey, kind: AssemblyKind) -> DesignResult<Vec<AssemblyKey>> {
+    fn assembly_list(
+        &self,
+        component: ComponentKey,
+        kind: AssemblyKind,
+    ) -> DesignResult<Vec<AssemblyKey>> {
         api(|| {
             let c = self.component_index(component)?;
-            Ok(self.owned(c, &[kind]).into_iter().map(|i| self.assembly_key(i)).collect())
+            Ok(self
+                .owned(c, &[kind])
+                .into_iter()
+                .map(|i| self.assembly_key(i))
+                .collect())
         })
     }
 
@@ -1026,7 +1103,9 @@ impl Design {
             let path = self.path_indices(occurrence)?;
             let last = path[path.len() - 1];
             if self.state.occurrences.get(&last).map(|o| o.component) != Some(component) {
-                return Err(bad("the occurrence does not reference the object's component"));
+                return Err(bad(
+                    "the occurrence does not reference the object's component",
+                ));
             }
             Ok(AssemblyKey {
                 context: path,
@@ -1103,7 +1182,11 @@ impl Design {
         {
             return Ok(true);
         }
-        self.commit("Edit Joint", true, vec![Op::Assembly(AssemblyOp::RedefineJoint(Box::new(r)))])?;
+        self.commit(
+            "Edit Joint",
+            true,
+            vec![Op::Assembly(AssemblyOp::RedefineJoint(Box::new(r)))],
+        )?;
         Ok(true)
     }
 
@@ -1111,7 +1194,11 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a null side or when not rolled back; code 2 without a timeline object.
-    pub fn set_joint_side_one(&mut self, k: &AssemblyKey, side: Option<&JointSide>) -> DesignResult<bool> {
+    pub fn set_joint_side_one(
+        &mut self,
+        k: &AssemblyKey,
+        side: Option<&JointSide>,
+    ) -> DesignResult<bool> {
         api(|| {
             let side = side.ok_or_else(|| bad("invalid argument geometryOrOriginOne"))?;
             let spec = self.side_spec(side)?;
@@ -1128,7 +1215,11 @@ impl Design {
     ///
     /// # Errors
     /// As for side one.
-    pub fn set_joint_side_two(&mut self, k: &AssemblyKey, side: Option<&JointSide>) -> DesignResult<bool> {
+    pub fn set_joint_side_two(
+        &mut self,
+        k: &AssemblyKey,
+        side: Option<&JointSide>,
+    ) -> DesignResult<bool> {
         api(|| {
             let side = side.ok_or_else(|| bad("invalid argument geometryOrOriginTwo"))?;
             let spec = self.side_spec(side)?;
@@ -1174,7 +1265,11 @@ impl Design {
     ///
     /// # Errors
     /// As for `isFlipped`.
-    pub fn set_joint_is_x_axis_alignment_flipped(&mut self, k: &AssemblyKey, v: bool) -> DesignResult<bool> {
+    pub fn set_joint_is_x_axis_alignment_flipped(
+        &mut self,
+        k: &AssemblyKey,
+        v: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             self.redefine_joint(k, |_, r| {
                 r.x_flipped = v;
@@ -1189,7 +1284,14 @@ impl Design {
     /// # Errors
     /// Code 4 for a deleted joint.
     pub fn joint_parameters(&self, k: &AssemblyKey) -> DesignResult<Vec<ParamKey>> {
-        api(|| Ok(self.joint(k)?.params.iter().map(|p| self.state.param_key(*p)).collect()))
+        api(|| {
+            Ok(self
+                .joint(k)?
+                .params
+                .iter()
+                .map(|p| self.state.param_key(*p))
+                .collect())
+        })
     }
 
     /// `setAs*JointMotion` (and the direction and custom-entity setters of a motion,
@@ -1242,16 +1344,21 @@ impl Design {
             };
             let vector = |d: &Direction| -> Option<[f64; 3]> {
                 let f = f.as_ref()?;
-                let custom = d.custom().and_then(|r| super::record::entity_direction(&self.state, r));
+                let custom = d
+                    .custom()
+                    .and_then(|r| super::record::entity_direction(&self.state, r));
                 super::motion::direction_vector(d, f, custom)
             };
             let mut vectors: Vec<Option<[f64; 3]>> = dirs.iter().map(|d| vector(d)).collect();
             // A ball's yaw axis is turned by the pitch, and its roll axis is the pitch
             // axis turned by the pitch and the yaw.
             let mut ball_roll = None;
-            if let (MotionSpec::Ball { .. }, Some(_), Some(p), Some(y)) =
-                (&j.motion, f.as_ref(), vectors.first().copied().flatten(), vectors.get(1).copied().flatten())
-            {
+            if let (MotionSpec::Ball { .. }, Some(_), Some(p), Some(y)) = (
+                &j.motion,
+                f.as_ref(),
+                vectors.first().copied().flatten(),
+                vectors.get(1).copied().flatten(),
+            ) {
                 let v = self.state.joint_values(k.index);
                 let pitch = v.first().copied().unwrap_or(0.0);
                 let yaw = v.get(1).copied().unwrap_or(0.0);
@@ -1288,7 +1395,9 @@ impl Design {
                     .collect(),
                 vectors,
                 custom_primary: match &j.motion {
-                    MotionSpec::Planar { primary: Some(p), .. } => Some(self.ref_entity(p)),
+                    MotionSpec::Planar {
+                        primary: Some(p), ..
+                    } => Some(self.ref_entity(p)),
                     _ => None,
                 },
                 extra_vectors: extra,
@@ -1319,16 +1428,24 @@ impl Design {
     /// # Errors
     /// Code 4 for a deleted joint; code 3 for a degree of freedom the motion lacks; code 2
     /// for a locked joint (the drive request refuses it and nothing moves).
-    pub fn set_joint_value(&mut self, k: &AssemblyKey, dof: usize, value: f64) -> DesignResult<bool> {
+    pub fn set_joint_value(
+        &mut self,
+        k: &AssemblyKey,
+        dof: usize,
+        value: f64,
+    ) -> DesignResult<bool> {
         api(|| {
             let j = self.joint(k)?;
             if dof >= j.dofs.len() {
                 return Err(bad("the motion has no such value"));
             }
             if j.locked {
-                return Err(DesignError::internal("a locked degree of freedom cannot be driven"));
+                return Err(DesignError::internal(
+                    "a locked degree of freedom cannot be driven",
+                ));
             }
-            let rotation = j.motion.dofs().get(dof) == Some(&crate::assemblies::motion::DofKind::Rotation);
+            let rotation =
+                j.motion.dofs().get(dof) == Some(&crate::assemblies::motion::DofKind::Rotation);
             let value = self.rounded_drive(value, rotation);
             let i = k.index;
             self.commit(
@@ -1358,10 +1475,18 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for limits that are refused or a degree of freedom the motion lacks.
-    pub fn set_joint_limits(&mut self, k: &AssemblyKey, dof: usize, limits: Limits) -> DesignResult<bool> {
+    pub fn set_joint_limits(
+        &mut self,
+        k: &AssemblyKey,
+        dof: usize,
+        limits: Limits,
+    ) -> DesignResult<bool> {
         api(|| {
             let j = self.joint(k)?;
-            let d = j.dofs.get(dof).ok_or_else(|| bad("the motion has no such value"))?;
+            let d = j
+                .dofs
+                .get(dof)
+                .ok_or_else(|| bad("the motion has no such value"))?;
             if !limits.valid() {
                 return Err(bad("the maximum must not be below the minimum"));
             }
@@ -1404,7 +1529,11 @@ impl Design {
                 return Ok(true);
             }
             let i = k.index;
-            self.commit("Lock", true, vec![Op::Assembly(AssemblyOp::SetLocked(i, on))])?;
+            self.commit(
+                "Lock",
+                true,
+                vec![Op::Assembly(AssemblyOp::SetLocked(i, on))],
+            )?;
             Ok(true)
         })
     }
@@ -1415,7 +1544,12 @@ impl Design {
     /// Code 4 for a deleted joint.
     pub fn joint_occurrence_one(&self, k: &AssemblyKey) -> DesignResult<Option<OccurrencePath>> {
         api(|| {
-            let p: Vec<u64> = k.context.iter().chain(&self.joint(k)?.occurrence_one).copied().collect();
+            let p: Vec<u64> = k
+                .context
+                .iter()
+                .chain(&self.joint(k)?.occurrence_one)
+                .copied()
+                .collect();
             Ok(self.occurrence_path(&p))
         })
     }
@@ -1426,7 +1560,12 @@ impl Design {
     /// Code 4 for a deleted joint.
     pub fn joint_occurrence_two(&self, k: &AssemblyKey) -> DesignResult<Option<OccurrencePath>> {
         api(|| {
-            let p: Vec<u64> = k.context.iter().chain(&self.joint(k)?.occurrence_two).copied().collect();
+            let p: Vec<u64> = k
+                .context
+                .iter()
+                .chain(&self.joint(k)?.occurrence_two)
+                .copied()
+                .collect();
             Ok(self.occurrence_path(&p))
         })
     }
@@ -1448,7 +1587,10 @@ impl Design {
                 if full.is_empty() {
                     *f
                 } else {
-                    crate::matrix::multiply(&self.state.path_transform(&full).unwrap_or(IDENTITY), f)
+                    crate::matrix::multiply(
+                        &self.state.path_transform(&full).unwrap_or(IDENTITY),
+                        f,
+                    )
                 }
             };
             if j.as_built {
@@ -1461,7 +1603,10 @@ impl Design {
                 };
                 place(&ctx, last)
             };
-            Ok((side(&j.one, &j.occurrence_one, &a), side(&j.two, &j.occurrence_two, &b)))
+            Ok((
+                side(&j.one, &j.occurrence_one, &a),
+                side(&j.two, &j.occurrence_two, &b),
+            ))
         })
     }
 
@@ -1478,7 +1623,8 @@ impl Design {
                 .links
                 .iter()
                 .filter(|(i, l)| {
-                    self.assembly_live(**i) && (l.joint_one == k.index || l.joint_two == Some(k.index))
+                    self.assembly_live(**i)
+                        && (l.joint_one == k.index || l.joint_two == Some(k.index))
                 })
                 .map(|(i, _)| self.assembly_key(*i))
                 .collect())
@@ -1521,7 +1667,11 @@ impl Design {
                 return Ok(true);
             }
             let i = k.index;
-            self.commit("visibility", true, vec![Op::Assembly(AssemblyOp::SetLightBulb(i, on))])?;
+            self.commit(
+                "visibility",
+                true,
+                vec![Op::Assembly(AssemblyOp::SetLightBulb(i, on))],
+            )?;
             Ok(true)
         })
     }
@@ -1772,7 +1922,8 @@ impl Design {
                 return Err(bad("the joint has only one motion"));
             }
             let motions_one = link_motions(m1.joint_type());
-            let motions_two = link_motions(m2.as_ref().map_or(m1.joint_type(), MotionSpec::joint_type));
+            let motions_two =
+                link_motions(m2.as_ref().map_or(m1.joint_type(), MotionSpec::joint_type));
             let motion_one = motions_one[0];
             let motion_two = motions_two[motions_two.len() - 1];
             Ok(MotionLinkInput {
@@ -1834,7 +1985,9 @@ impl Design {
         except: Option<u64>,
     ) -> DesignResult<()> {
         let t1 = self.state.assemblies.joints[&j1].motion.joint_type();
-        let t2 = self.state.assemblies.joints[&j2.unwrap_or(j1)].motion.joint_type();
+        let t2 = self.state.assemblies.joints[&j2.unwrap_or(j1)]
+            .motion
+            .joint_type();
         if m1.slot().0 != t1 || m2.slot().0 != t2 {
             return Err(bad("the motion does not belong to the joint"));
         }
@@ -1865,10 +2018,16 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted link.
-    pub fn motion_link_joints(&self, k: &AssemblyKey) -> DesignResult<(AssemblyKey, Option<AssemblyKey>)> {
+    pub fn motion_link_joints(
+        &self,
+        k: &AssemblyKey,
+    ) -> DesignResult<(AssemblyKey, Option<AssemblyKey>)> {
         api(|| {
             let l = self.link(k)?;
-            Ok((self.assembly_key(l.joint_one), l.joint_two.map(|j| self.assembly_key(j))))
+            Ok((
+                self.assembly_key(l.joint_one),
+                l.joint_two.map(|j| self.assembly_key(j)),
+            ))
         })
     }
 
@@ -1876,7 +2035,10 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted link.
-    pub fn motion_link_motions(&self, k: &AssemblyKey) -> DesignResult<(JointMotionType, JointMotionType)> {
+    pub fn motion_link_motions(
+        &self,
+        k: &AssemblyKey,
+    ) -> DesignResult<(JointMotionType, JointMotionType)> {
         api(|| {
             let l = self.link(k)?;
             Ok((l.motion_one, l.motion_two))
@@ -1888,13 +2050,19 @@ impl Design {
     ///
     /// # Errors
     /// Code 4 for a deleted link.
-    pub fn motion_link_values(&self, k: &AssemblyKey) -> DesignResult<Option<(ParamKey, ParamKey)>> {
+    pub fn motion_link_values(
+        &self,
+        k: &AssemblyKey,
+    ) -> DesignResult<Option<(ParamKey, ParamKey)>> {
         api(|| {
             let l = self.link(k)?;
             if self.state.entry(k.index).is_none() {
                 return Ok(None);
             }
-            Ok(Some((self.state.param_key(l.params[0]), self.state.param_key(l.params[1]))))
+            Ok(Some((
+                self.state.param_key(l.params[0]),
+                self.state.param_key(l.params[1]),
+            )))
         })
     }
 
@@ -1903,12 +2071,29 @@ impl Design {
     ///
     /// # Errors
     /// Code 3 for a link whose two motions are on one joint; code 4 for a deleted link.
-    pub fn set_motion_link_is_reversed(&mut self, k: &AssemblyKey, is_reversed: bool) -> DesignResult<bool> {
+    pub fn set_motion_link_is_reversed(
+        &mut self,
+        k: &AssemblyKey,
+        is_reversed: bool,
+    ) -> DesignResult<bool> {
         api(|| {
             let l = self.link(k)?.clone();
-            let expression = |p: u64| self.state.params.param(p).map(|x| x.expression().to_owned()).unwrap_or_default();
+            let expression = |p: u64| {
+                self.state
+                    .params
+                    .param(p)
+                    .map(|x| x.expression().to_owned())
+                    .unwrap_or_default()
+            };
             let (v1, v2) = (expression(l.params[0]), expression(l.params[1]));
-            self.set_motion_link_data(k, l.motion_one, Some(&v1), l.motion_two, Some(&v2), is_reversed)
+            self.set_motion_link_data(
+                k,
+                l.motion_one,
+                Some(&v1),
+                l.motion_two,
+                Some(&v2),
+                is_reversed,
+            )
         })
     }
 
@@ -2002,7 +2187,10 @@ impl Design {
             }
             Ok(r)
         };
-        Ok((face(face_one, "faceOne")?, face(tangent_faces, "tangentFaces")?))
+        Ok((
+            face(face_one, "faceOne")?,
+            face(tangent_faces, "tangentFaces")?,
+        ))
     }
 
     /// `TangentRelationship.faceOne` and `tangentFaces`.
@@ -2016,7 +2204,10 @@ impl Design {
         api(|| {
             let i = self.assembly_index(k, &[AssemblyKind::TangentRelationship])?;
             let t = &self.state.assemblies.tangents[&i];
-            Ok((self.ref_entity(&t.face_one), self.ref_entity(&t.tangent_faces)))
+            Ok((
+                self.ref_entity(&t.face_one),
+                self.ref_entity(&t.tangent_faces),
+            ))
         })
     }
 
@@ -2100,9 +2291,11 @@ fn link_motions(t: JointType) -> Vec<JointMotionType> {
 const fn link_unit(m: JointMotionType) -> SlotUnit {
     use JointMotionType as M;
     match m {
-        M::CylindricalSlide | M::PinSlotSlide | M::PlanarSlideOne | M::PlanarSlideTwo | M::SliderSlide => {
-            SlotUnit::Length
-        }
+        M::CylindricalSlide
+        | M::PinSlotSlide
+        | M::PlanarSlideOne
+        | M::PlanarSlideTwo
+        | M::SliderSlide => SlotUnit::Length,
         _ => SlotUnit::Angle,
     }
 }
