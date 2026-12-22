@@ -70,8 +70,6 @@ pub enum VolumeError {
     SamePinDirection,
     /// The two pins belong to different models or different graph types: code 3.
     DifferentGraphs,
-    /// The argument pin is null or not a pin of this implementation: code 3.
-    NotAVolumePin,
     /// The connection was refused because the source or destination node is not present in
     /// the graph (outcome 6): code 3 carrying the request's status text.
     NodeNotPresent,
@@ -131,7 +129,6 @@ impl VolumeError {
             | Self::UnknownNodeType(_)
             | Self::SamePinDirection
             | Self::DifferentGraphs
-            | Self::NotAVolumePin
             | Self::NodeNotPresent
             | Self::DuplicateConnector
             | Self::TargetAlreadyConnected
@@ -194,7 +191,6 @@ impl VolumeError {
             Self::DifferentGraphs => {
                 "The pins belong to different models or graph types".to_owned()
             }
-            Self::NotAVolumePin => "The argument is not a pin of this implementation".to_owned(),
             Self::NodeNotPresent => "The connection's node is not present in the graph".to_owned(),
             Self::DuplicateConnector => "The connector is already present".to_owned(),
             Self::TargetAlreadyConnected => "The input pin already has a connector".to_owned(),
