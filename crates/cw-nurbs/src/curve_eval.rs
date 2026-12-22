@@ -2,8 +2,8 @@
 //! caching and closest-point projection.
 
 use cw_compute::{Compute, Target};
-use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch};
 use cw_math::Interval;
+use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch};
 
 use crate::basis::find_span_hinted;
 use crate::candidates::Candidates;
