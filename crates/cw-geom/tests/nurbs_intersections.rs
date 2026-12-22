@@ -538,15 +538,29 @@ fn dense_crossings_are_all_reported() {
             roots += 1;
         }
     }
-    let surf = Surface::Nurbs(surf);
+    // x rises with v alone, so the surface point under a hit is found by bisection on x;
+    // y(u) = 0 has solutions, so the hit is on the surface when z there is zero. (The
+    // closest-point projection can settle on a local minimum of this oscillating surface.)
+    let x = |v: f64| surf.point_at(p2(0.5, v)).unwrap().x;
+    let surf_z_under = |hx: f64| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if x(mid) < hx {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        z(0.5 * (lo + hi))
+    };
+    let surface = Surface::Nurbs(surf.clone());
     let line = InfiniteLine3D::create(p3(0.0, 0.0, 0.0), Vector3::X).unwrap();
-    let hits = line.intersect_with_surface(&surf);
+    let hits = line.intersect_with_surface(&surface);
     assert_eq!(hits.len(), roots, "{hits:?}");
     for h in hits.iter() {
-        assert!(
-            surf.distance_to(*h) <= 1e-8 && h.y == 0.0 && h.z == 0.0,
-            "{h:?}"
-        );
+        let dz = surf_z_under(h.x);
+        assert!(dz.abs() <= 1e-10 && h.y == 0.0 && h.z == 0.0, "{h:?} {dz}");
     }
 }
 
