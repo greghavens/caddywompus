@@ -2398,13 +2398,14 @@ mod tests {
         assert!(target.validate().is_empty());
     }
 
-    /// The engine's rejection of a multi-loop face is pinned: the M1 planar
-    /// engine takes one loop per face and refuses the rest with a code-2
-    /// internal error (§8 records no behaviour for the operand class;
-    /// `UNCERTAIN.md` entry 26).
+    /// A sheet face with a hole is a valid operand: a box that meets the
+    /// sheet's plane only inside the hole removes nothing, so Difference
+    /// returns true and leaves the target as it was — one face with two
+    /// loops, eight edges, area 12. The tool's planes cut the sheet while
+    /// the engine works; those pieces merge back into one face and the split
+    /// edges merge back into one edge each.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn boolean_engine_rejects_multiloop_faces() {
+    fn boolean_difference_keeps_a_sheet_with_a_hole() {
         // One planar sheet face: an outer ±2 square with an inner ±1 hole.
         let mut topo = Topology::new();
         let body = topo.add_body();
@@ -2460,24 +2461,42 @@ mod tests {
                 .expect("a valid box"),
             )
             .expect("the box builds");
-        let err = mgr
+        let ok = mgr
             .boolean_operation(Some(&mut target), Some(&tool), 0)
-            .expect_err("the engine takes one loop per face");
-        assert_eq!(
-            err.code(),
-            crate::error::GenericErrorCode::InternalValidationError
-        );
-        assert!(err.message().contains("loops"), "got: {}", err.message());
+            .expect("a multi-loop sheet is a valid operand");
+        assert!(ok);
+        assert!(target.validate().is_empty());
+        assert_eq!(target.faces().len(), 1);
+        assert_eq!(target.loops().len(), 2);
+        assert_eq!(target.edges().len(), 8);
+        assert_eq!(target.vertices().len(), 8);
+        let face = target.faces()[0];
+        let topo = target.topology();
+        let mut area = 0.0;
+        for &loop_id in topo.face_loops(face) {
+            let ring: Vec<(f64, f64)> = topo
+                .loop_coedges(loop_id)
+                .iter()
+                .map(|&c| {
+                    let coedge = topo.coedge(c).expect("the co-edge exists");
+                    let edge = topo.edge(coedge.edge).expect("the edge exists");
+                    let v = if coedge.forward { edge.start } else { edge.end };
+                    let p = topo.vertex(v).expect("the vertex exists").point;
+                    (p.x, p.y)
+                })
+                .collect();
+            area += cw_topology::planar::signed_area(&ring);
+        }
+        assert!((area.abs() - 12.0).abs() <= 1e-9, "area {area}");
     }
 
-    /// The engine's rejection of coplanar face overlaps is pinned: two boxes
-    /// touching face to face carry one shared coplanar face pair whose
-    /// polygons coincide, and the engine refuses the pair with a code-2
-    /// internal error (§8 records no behaviour for the operand class;
-    /// `UNCERTAIN.md` entry 26).
+    /// Two boxes touching face to face unite into one block: the two
+    /// coincident x = 1 faces face opposite ways and both go, and the
+    /// coplanar side faces of the two boxes merge across the new edge, so
+    /// the result spans x ∈ [−1, 3], y ∈ [−2, 2], z ∈ [−3, 3] with 6 faces,
+    /// 12 edges and 8 vertices.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn boolean_engine_rejects_coplanar_overlaps() {
+    fn boolean_union_of_touching_boxes_is_one_block() {
         let mgr = TemporaryBRepManager::get();
         let mut target = mgr
             .create_box(
@@ -2507,14 +2526,38 @@ mod tests {
                 .expect("a valid box"),
             )
             .expect("the box builds");
-        let err = mgr
+        let ok = mgr
             .boolean_operation(Some(&mut target), Some(&tool), 2)
-            .expect_err("the coplanar pair is refused");
-        assert_eq!(
-            err.code(),
-            crate::error::GenericErrorCode::InternalValidationError
-        );
-        assert!(err.message().contains("coplanar"), "got: {}", err.message());
+            .expect("touching boxes unite");
+        assert!(ok);
+        assert!(target.validate().is_empty());
+        assert_eq!(target.faces().len(), 6);
+        assert_eq!(target.edges().len(), 12);
+        assert_eq!(target.vertices().len(), 8);
+        assert_eq!(target.shells().len(), 1);
+        let bbox = target.bounding_box();
+        assert!(bbox.min.distance_to(Point3::new(-1.0, -2.0, -3.0)) <= 1e-12);
+        assert!(bbox.max.distance_to(Point3::new(3.0, 2.0, 3.0)) <= 1e-12);
+        // Volume 96 and area 128, from the faces' rectangles.
+        let mut area = 0.0;
+        for face in target.faces() {
+            let topo = target.topology();
+            let pts: Vec<Point3> = topo.face_loops(face)[..1]
+                .iter()
+                .flat_map(|&l| topo.loop_coedges(l).iter())
+                .map(|&c| {
+                    let coedge = topo.coedge(c).expect("the co-edge exists");
+                    let edge = topo.edge(coedge.edge).expect("the edge exists");
+                    let v = if coedge.forward { edge.start } else { edge.end };
+                    topo.vertex(v).expect("the vertex exists").point
+                })
+                .collect();
+            assert_eq!(pts.len(), 4);
+            area += (pts[1] - pts[0]).cross(pts[2] - pts[1]).length();
+        }
+        assert!((area - 128.0).abs() <= 1e-9, "area {area}");
+        let size = bbox.max - bbox.min;
+        assert!((size.x * size.y * size.z - 96.0).abs() <= 1e-9);
     }
 
     /// The endpoints of every edge of a body, as unordered pairs.
