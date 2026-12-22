@@ -3051,6 +3051,62 @@ mod tests {
     }
 
     #[test]
+    fn limits_are_in_the_paper_unit_of_the_standard() {
+        // A 5 mm step: longer than 0.3 mm on an ISO sheet, shorter than 0.3 inch on an ASME
+        // sheet.
+        let step = polygon(&[
+            (100.0, 100.0),
+            (150.0, 100.0),
+            (150.0, 130.0),
+            (120.0, 130.0),
+            (120.0, 135.0),
+            (100.0, 135.0),
+        ]);
+        for (standard, units, zone) in [
+            (
+                DrawingStandardTypes::Iso,
+                DrawingUnitTypes::Millimeter,
+                Zone::Green,
+            ),
+            (
+                DrawingStandardTypes::Asme,
+                DrawingUnitTypes::Inch,
+                Zone::Yellow,
+            ),
+        ] {
+            let (mut d, s, v) = drawing(10.0, 6.0, 1.0);
+            let mut other = Drawing::new(standard, units);
+            other.set_model_reference(d.reference.clone().unwrap().model, None);
+            let s2 = other.active_sheet();
+            let mut input = other.create_base_view_input();
+            input.placement_point = Some(DrawingPoint::create(
+                other.from_paper(Point2::new(200.0, 160.0)),
+            ));
+            input.view_parameters.set_scale_value(1.0).unwrap();
+            let v2 = other.add_base_view(s2, &input).unwrap();
+            set_shapes(&mut other, v2, step.clone());
+            let recipe = Recipe::of(DimensionStrategyTypes::Chain);
+            let cands = other.auto_dimension_candidates(s2, &[v2], &recipe).unwrap();
+            let c = cands
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c.kind,
+                        DimensionKind::Linear {
+                            horizontal: false,
+                            ..
+                        }
+                    ) && c
+                        .ends
+                        .is_some_and(|(p, q)| ((p.y - q.y).abs() - 5.0).abs() < 1e-9)
+                })
+                .unwrap();
+            assert_eq!(c.zone, zone, "{standard:?}");
+            let _ = (&mut d, s, v);
+        }
+    }
+
+    #[test]
     fn short_and_offset_linear_candidates() {
         let (mut d, s, v) = drawing(10.0, 6.0, 1.0);
         // A thin step 0.2 mm high next to a 50 x 30 block.
