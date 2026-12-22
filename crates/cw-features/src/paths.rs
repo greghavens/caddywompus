@@ -219,33 +219,68 @@ fn curve_endpoints(curve: &Curve3D) -> Option<(Point3, Point3)> {
     Some((start?, end?))
 }
 
+/// The traversal `(start, end)` of a curve's endpoint pair in one orientation:
+/// the natural direction, or reversed when `opposed`.
+const fn traversed((start, end): (Point3, Point3), opposed: bool) -> (Point3, Point3) {
+    if opposed { (end, start) } else { (start, end) }
+}
+
 /// The oriented traversal of a chain of registered curve endpoint pairs
-/// (finding 7): entity 0 traverses its source in the natural direction and
-/// each following entity is oriented to meet the previous entity's traversal
-/// end — a joint agrees when the previous traversal end meets either endpoint
-/// of the next curve, and the next curve is then traversed from that end. The
-/// result is the opposed flags (parallel to `curves`) and the final traversal
-/// end point. `None` when traversal stalls (an entity meets neither endpoint
-/// of the previous traversal end): the chain is disconnected. This is the one
+/// (finding 7): every entity, entity 0 included, may be traversed in its
+/// natural direction or reversed, and each joint agrees when the previous
+/// entity's traversal end meets the next entity's traversal start. The
+/// orientations are searched over the whole chain, so a joint where the
+/// traversal end meets both endpoints of the next curve does not commit to
+/// one of them: a choice that stalls later is undone. Among the connected
+/// orientations the natural direction is preferred entity by entity (entity
+/// 0 first), so a chain that connects naturally reports no opposed entity.
+///
+/// The result is the opposed flags (parallel to `curves`), the traversal
+/// start point of entity 0 and the final traversal end point. `None` when no
+/// orientation connects the chain: it is disconnected. This is the one
 /// traversal the connectivity validation and the `isClosed` /
 /// `isOpposedToEntity` readbacks settle from, so validation and readback
 /// cannot disagree.
-fn oriented_traversal(curves: &[(Point3, Point3)]) -> Option<(Vec<bool>, Point3)> {
-    let mut opposed = vec![false; curves.len()];
-    // The traversal end point after the current entity.
-    let mut current = curves[0].1;
-    for (index, &(start, end)) in curves.iter().enumerate().skip(1) {
-        if points_agree(start, current) {
-            current = end;
-        } else if points_agree(end, current) {
-            opposed[index] = true;
-            current = start;
-        } else {
-            // Traversal stalls: the chain is disconnected.
-            return None;
+fn oriented_traversal(curves: &[(Point3, Point3)]) -> Option<(Vec<bool>, Point3, Point3)> {
+    let n = curves.len();
+    if n == 0 {
+        return None;
+    }
+    let joint = |index: usize, from: bool, to: bool| {
+        points_agree(
+            traversed(curves[index], from).1,
+            traversed(curves[index + 1], to).0,
+        )
+    };
+    // completes[i][o]: entity i traversed with orientation `o` (0 natural,
+    // 1 reversed) reaches the end of the chain through agreeing joints. The
+    // table is filled from the last entity back, so the search is linear in
+    // the chain length.
+    let mut completes = vec![[false; 2]; n];
+    completes[n - 1] = [true, true];
+    for index in (0..n - 1).rev() {
+        for from in [false, true] {
+            completes[index][usize::from(from)] = [false, true]
+                .into_iter()
+                .any(|to| joint(index, from, to) && completes[index + 1][usize::from(to)]);
         }
     }
-    Some((opposed, current))
+    // Walk forward, preferring the natural direction at every entity.
+    let mut opposed = Vec::with_capacity(n);
+    let first = [false, true]
+        .into_iter()
+        .find(|&o| completes[0][usize::from(o)])?;
+    opposed.push(first);
+    for index in 0..n - 1 {
+        let from = opposed[index];
+        let next = [false, true]
+            .into_iter()
+            .find(|&to| joint(index, from, to) && completes[index + 1][usize::from(to)])?;
+        opposed.push(next);
+    }
+    let start = traversed(curves[0], opposed[0]).0;
+    let end = traversed(curves[n - 1], opposed[n - 1]).1;
+    Some((opposed, start, end))
 }
 
 /// The code-3 rejection for a collection whose registered curves do not meet
@@ -254,9 +289,9 @@ fn oriented_traversal(curves: &[(Point3, Point3)]) -> Option<(Vec<bool>, Point3)
 /// entity's geometry is unregistered or endpoint-less (the settled
 /// handle-layer assumption: the collection is accepted verbatim, the CF-145
 /// pin). The joints settle with the same oriented traversal the readbacks use
-/// (finding 7): a joint agrees when the previous entity's traversal end meets
-/// either end of the next curve, so a chain that connects only once a curve
-/// is reversed is accepted, and one whose traversal stalls is rejected.
+/// (finding 7): every curve, the first included, may be traversed in either
+/// direction, so a chain that connects only once a curve is reversed is
+/// accepted, and one that no orientation connects is rejected.
 fn collection_disconnection(entities: &[PathEntity]) -> Option<FeatureError> {
     if entities.len() < 2 {
         return None;
@@ -483,12 +518,13 @@ pub fn add_curves_raw(
 
 /// Settles the traversal-orientation flags (§6.2 `isOpposedToEntity`) and the
 /// closure flag (§6.1 `isClosed`) of `path` from the registered geometry:
-/// entity 0 traverses its source in the natural direction and each following
-/// entity is oriented to meet the previous entity's traversal end; the chain
-/// closes when its start point agrees with its end point (a single closed
-/// curve closes on itself). When any entity is unregistered — or a registered
-/// curve has no endpoints — the path stays handle-only: every entity reports
-/// the natural direction and the closure flag keeps its stored value.
+/// every entity, entity 0 included, is oriented by the one oriented traversal
+/// (natural preferred, reversed where only that connects the chain); the chain
+/// closes when the traversal start of entity 0 agrees with the final traversal
+/// end (a single closed curve closes on itself). When any entity is
+/// unregistered — or a registered curve has no endpoints — the path stays
+/// handle-only: every entity reports the natural direction and the closure
+/// flag keeps its stored value.
 fn settle_path(path: &mut Path) {
     let entities = path.entities();
     if entities.is_empty() {
@@ -502,10 +538,11 @@ fn settle_path(path: &mut Path) {
         return;
     };
     match oriented_traversal(&curves) {
-        Some((opposed, end)) => {
+        Some((opposed, start, end)) => {
             // The chain closes when its start point agrees with the final
-            // traversal end point (a single closed curve closes on itself).
-            let closed = points_agree(curves[0].0, end);
+            // traversal end point of the orientation that succeeded (a single
+            // closed curve closes on itself).
+            let closed = points_agree(start, end);
             path.set_opposed_flags(opposed);
             path.set_closed(closed);
         }
@@ -1124,6 +1161,65 @@ mod tests {
         assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
         assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
         assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
+    }
+
+    #[test]
+    fn oriented_traversal_reverses_the_first_curve_when_only_that_connects() {
+        // Finding 7: B→A, B→C meets end to end once the first curve is
+        // traversed reversed (A→B, B→C). Entity 0 is not forced into its
+        // natural direction: the collection is accepted, entity 0 reports
+        // opposed, and the closure settles from that orientation.
+        let first = segment(700_040, point(1.0, 0.0), point(0.0, 0.0)); // B→A
+        let second = segment(700_041, point(1.0, 0.0), point(2.0, 0.0)); // B→C
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![first, second]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(path.entity_view(0).unwrap().is_opposed_to_entity());
+        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
+        assert!(!path.is_closed());
+    }
+
+    #[test]
+    fn oriented_traversal_backtracks_an_ambiguous_joint() {
+        // Finding 7: the traversal end of the first curve meets both
+        // endpoints of a short second curve. Its natural direction stalls
+        // at the third curve, the reversed one connects; the traversal
+        // undoes the first choice instead of rejecting the chain.
+        let tol = Tolerance::GLOBAL.equal_point;
+        let near_start = point(1.0 - 0.9 * tol, 0.0);
+        let near_end = point(1.0 + 0.9 * tol, 0.0);
+        let a = segment(700_042, point(0.0, 0.0), point(1.0, 0.0));
+        let b = segment(700_043, near_start, near_end);
+        let c = segment(700_044, near_start, point(1.0, 5.0));
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, b, c]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(!path.entity_view(0).unwrap().is_opposed_to_entity());
+        assert!(path.entity_view(1).unwrap().is_opposed_to_entity());
+        assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
+        assert!(!path.is_closed());
+    }
+
+    #[test]
+    fn oriented_traversal_closes_a_loop_that_starts_reversed() {
+        // A triangle whose first edge runs against the loop: the closure is
+        // read from the orientation that connects, so the loop closes.
+        let a = segment(700_045, point(1.0, 0.0), point(0.0, 0.0)); // B→A
+        let b = segment(700_046, point(1.0, 0.0), point(0.0, 1.0)); // B→C
+        let c = segment(700_047, point(0.0, 1.0), point(0.0, 0.0)); // C→A
+        let path = create_path(
+            ChainedCurveSource::Collection(vec![a, b, c]),
+            ChainedCurveOptions::NoChainedCurves,
+        )
+        .unwrap();
+        assert!(path.entity_view(0).unwrap().is_opposed_to_entity());
+        assert!(!path.entity_view(1).unwrap().is_opposed_to_entity());
+        assert!(!path.entity_view(2).unwrap().is_opposed_to_entity());
+        assert!(path.is_closed());
     }
 
     #[test]
