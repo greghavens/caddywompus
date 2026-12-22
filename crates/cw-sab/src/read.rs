@@ -2,6 +2,7 @@
 
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format};
+use crate::restore::Problems;
 use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
 
 /// Reads tokens from a byte slice without copying or allocating.
@@ -14,21 +15,39 @@ pub struct Tokenizer<'a> {
     data: &'a [u8],
     pos: usize,
     format: Format,
+    problems: Problems,
 }
 
 impl<'a> Tokenizer<'a> {
-    /// A tokenizer over `data`, a sequence of whole tokens in `format`.
+    /// A tokenizer over `data`, a sequence of whole tokens in `format`, that stops on
+    /// problems ([`Problems::Stop`]).
     pub const fn new(data: &'a [u8], format: Format) -> Self {
-        Self {
-            data,
-            pos: 0,
-            format,
-        }
+        Self::at(data, 0, format)
     }
 
     /// A tokenizer over `data` starting at byte `pos`; error offsets are positions in `data`.
     pub const fn at(data: &'a [u8], pos: usize, format: Format) -> Self {
-        Self { data, pos, format }
+        Self {
+            data,
+            pos,
+            format,
+            problems: Problems::Stop,
+        }
+    }
+
+    /// This tokenizer, treating problems (lengths out of bounds, non-finite numbers) as
+    /// `problems` says: with [`Problems::Continue`] a non-finite number is kept, a length of
+    /// a billion or more is read as it is, and a negative string length fails only as an
+    /// over-long identifier.
+    #[must_use]
+    pub const fn with_problems(mut self, problems: Problems) -> Self {
+        self.problems = problems;
+        self
+    }
+
+    /// How problems are treated.
+    pub const fn problems(&self) -> Problems {
+        self.problems
     }
 
     /// The integer width and byte order in use.
@@ -188,8 +207,10 @@ impl<'a> Tokenizer<'a> {
 
     /// Reads the length of a string token: one unsigned byte, a signed 2-byte value or a
     /// signed integer of the stream's width. The kernel bounds the length plus one when it
-    /// reads a string token whole: a length of -1 is [`ErrorKind::IdentifierTooLong`], one of -2
-    /// or less, or of [`MAX_WIDE_LEN`] or more, is [`ErrorKind::Inconsistent`].
+    /// reads a string token whole: a length of -1 passes and is
+    /// [`ErrorKind::IdentifierTooLong`]; one of -2 or less, or of [`MAX_WIDE_LEN`] or more, is a
+    /// problem, [`ErrorKind::Inconsistent`] when problems stop the restore. Carrying on, a
+    /// negative length then fails as [`ErrorKind::IdentifierTooLong`] and a large one is read.
     #[inline]
     fn str_len(&mut self, form: StrForm) -> Result<usize> {
         let at = self.pos;
@@ -198,17 +219,19 @@ impl<'a> Tokenizer<'a> {
             StrForm::Medium => i64::from(self.u16()?.cast_signed()),
             StrForm::Long | StrForm::Text { .. } => self.raw_int()?,
         };
+        let stop = !self.problems.carry_on();
         match len {
             -1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
-            ..-1 => Err(SabError::new(
+            ..-1 if stop => Err(SabError::new(
                 ErrorKind::Inconsistent("negative string length"),
                 at,
             )),
-            // Non-negative, and below `MAX_WIDE_LEN` once checked.
-            _ if len >= MAX_WIDE_LEN as i64 => Err(SabError::new(
+            ..-1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
+            _ if stop && len >= MAX_WIDE_LEN as i64 => Err(SabError::new(
                 ErrorKind::Inconsistent("string length too large"),
                 at,
             )),
+            // Non-negative; a 4-byte or checked 8-byte value fits `usize`.
             _ => Ok(len as usize),
         }
     }
@@ -249,12 +272,12 @@ impl<'a> Tokenizer<'a> {
         self.take(len)
     }
 
-    /// A double that must be finite, as every double the kernel reads.
+    /// A double that must be finite, as every double the kernel reads (a problem).
     #[inline]
     fn finite(&mut self) -> Result<f64> {
         let at = self.pos;
         let v = self.f64()?;
-        if v.is_finite() {
+        if v.is_finite() || self.problems.carry_on() {
             Ok(v)
         } else {
             Err(SabError::new(
@@ -284,7 +307,7 @@ impl<'a> Tokenizer<'a> {
             tag::FLOAT => {
                 let at = self.pos;
                 self.f32().and_then(|v| {
-                    if v.is_finite() {
+                    if v.is_finite() || self.problems.carry_on() {
                         Ok(Token::Float(v))
                     } else {
                         Err(SabError::new(
