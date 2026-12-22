@@ -449,11 +449,21 @@ and each has a test in `tests/uncertain.rs` marked
 32. **Expression written by the value setter**: the value in the parameter's unit with the
     shortest text that reads back exactly, a space and the canonical unit (`1 in`, `5 / s`,
     `25.4 mm`). `policy::value_expression`; test `value_setter_expression_text`.
-    PARTIALLY SETTLED 2026-12-22: the API surface is confirmed — the user-parameter value is a
-    read/write property taking a double — but the internal routine that writes the expression
-    text behind it was not located, so cw's shape (internal value in the parameter's unit,
-    shortest read-back text, space, canonical unit text) remains an observation contract rather
-    than a decoded mechanism. The pin stays a bare differential target. Addresses: registry §9.
+    RESOLVED IN PART, PIN STANDS 2026-12-22 (corrects the earlier "not located" finding): the
+    native value setter exists — the parameter value is a read/write property taking a double,
+    and the write is gated read-only-first ("parameter is read only"), then numeric-type-only
+    ("Parameter is not numeric type" — a non-numeric parameter rejects the write). The value is
+    turned into a real (numeric) value input and routed through the units-manager standardizer
+    (the same standardize-expression path the creation side uses): a bare number is formatted at
+    general precision 7 with trailing zeroes hidden, a unit-bearing value is converted into the
+    parameter's unit, and the resulting text is re-parsed as an expression (an unparseable result
+    raises "Expression is invalid.") and applied as an expression edit. So the written text comes
+    from the fixed-precision standardization scheme, NOT from a shortest-round-trip formatter.
+    cw's shape (shortest read-back text, space, canonical unit) coincides with native for the
+    pin's simple values but diverges in general — native truncates at 7 significant digits while
+    cw keeps full round-trip precision — so the pin is a divergence candidate, not a confirmed
+    match; the exact unit interpretation and the precise strings are not decoded. Addresses and
+    member spellings: registry §9.
 
 ## Not implemented
 

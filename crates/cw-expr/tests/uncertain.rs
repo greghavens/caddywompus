@@ -283,7 +283,7 @@ fn parameter_bare_number_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-22, pin stands: the native value setter exists (a read/write double property, gated read-only then numeric-type-only) and routes the value through the units-manager standardizer — a bare number formats at general precision 7 with trailing zeroes hidden, a unit-bearing value converts into the parameter's unit — then the text is re-parsed as an expression and applied as an expression edit; the written text is standardized, not shortest-round-trip, so cw's shortest-read-back shape is a divergence candidate; the exact unit interpretation and the precise strings for the pin's values are not decoded"]
 fn value_setter_expression_text() {
     // Parameter.value = 2.54 on an "in" parameter: expression "1 in"; on mm "25.4 mm".
     let mut t = ParameterTable::new(mm());
