@@ -41,20 +41,21 @@ pub const FALLBACK_FIRST_ID: &str = "15050701";
 /// map §9.4 "20" is a recorded divergence, the binary is authoritative.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
-/// Library file names under a version folder (§9.6).
+/// Library file names under a version folder (§9.6). The library containers use our own
+/// `.matlib` extension.
 pub mod files {
     /// `adexmtsv.cfg` (§9.3).
     pub const CFG: &str = "adexmtsv.cfg";
-    /// `Favorites.adsklib` (§9.3, §9.4).
-    pub const FAVOURITES: &str = "Favorites.adsklib";
-    /// `PhysicalMaterial.adsklib` (§9.6).
-    pub const PHYSICAL: &str = "PhysicalMaterial.adsklib";
-    /// `assetlibrary_base.adsklib` (§9.6).
-    pub const BASE: &str = "assetlibrary_base.adsklib";
-    /// `ExportedPhysicalMaterial.adsklib` (§9.6).
-    pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial.adsklib";
-    /// `ExportedAssetlibrary_base.adsklib` (§9.6).
-    pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base.adsklib";
+    /// `Favorites.matlib` (§9.3, §9.4).
+    pub const FAVOURITES: &str = "Favorites.matlib";
+    /// `PhysicalMaterial.matlib` (§9.6).
+    pub const PHYSICAL: &str = "PhysicalMaterial.matlib";
+    /// `assetlibrary_base.matlib` (§9.6).
+    pub const BASE: &str = "assetlibrary_base.matlib";
+    /// `ExportedPhysicalMaterial.matlib` (§9.6).
+    pub const EXPORT_PHYSICAL: &str = "ExportedPhysicalMaterial.matlib";
+    /// `ExportedAssetlibrary_base.matlib` (§9.6).
+    pub const EXPORT_BASE: &str = "ExportedAssetlibrary_base.matlib";
     /// `ReducedLibraryContent.xml` (§9.6 filter set), under the current version folder.
     pub const REDUCED: &str = "ReducedLibraryContent.xml";
     /// Texture folder under `assetlibrary_base.fbm`, preferred form. The binary builds these
@@ -186,13 +187,13 @@ pub fn parse_history(data: &[u8]) -> Result<History> {
 pub const HISTORY_FAILURE_LINE: &str = "Faild : GetMaterialLibraryHistory()";
 
 /// The source choice of one migration (§9.3): the first existing `adexmtsv.cfg` and the
-/// first existing `Favorites.adsklib`, walking legacy tags newest first. The paths are
+/// first existing `Favorites.matlib`, walking legacy tags newest first. The paths are
 /// native (`PathBuf`); the Windows-format rendering belongs to the worker adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceChoice {
     /// `<base>/<tag>/adexmtsv.cfg` of the newest tag that has one.
     pub library_cfg: Option<PathBuf>,
-    /// `<base>/<tag>/Favorites.adsklib` of the newest tag that has one.
+    /// `<base>/<tag>/Favorites.matlib` of the newest tag that has one.
     pub favourites: Option<PathBuf>,
 }
 
@@ -202,7 +203,7 @@ impl SourceChoice {
     }
 }
 
-/// §9.3: for each tag, test `<base>/<tag>/adexmtsv.cfg` and `<base>/<tag>/Favorites.adsklib`;
+/// §9.3: for each tag, test `<base>/<tag>/adexmtsv.cfg` and `<base>/<tag>/Favorites.matlib`;
 /// stop as soon as both sources are chosen. `exists` is the filesystem probe; paths are built
 /// with native joins.
 pub fn locate_sources(
@@ -492,9 +493,9 @@ pub enum FavouritesResult {
     Missing,
 }
 
-/// The favourites step (§9.4): destination `<base>/<current tag>/Favorites.adsklib`. If it
+/// The favourites step (§9.4): destination `<base>/<current tag>/Favorites.matlib`. If it
 /// does not exist, use the §9.3 favourites source, or search the compiled-in fallback
-/// identifiers for `<base>/<id>/Favorites.adsklib`; log and copy when a source exists.
+/// identifiers for `<base>/<id>/Favorites.matlib`; log and copy when a source exists.
 pub fn resolve_favourites(
     base: &Path,
     current_tag: &str,
@@ -557,7 +558,7 @@ pub enum MigrationState {
 ///    a miss the preferred-texture state is cleared and the probe continues;
 /// 3. the fallback texture folder `<working>\assetlibrary_base.fbm/Mats` is REQUIRED: on a
 ///    miss the probe fails;
-/// 4. both `ExportedPhysicalMaterial.adsklib` and `ExportedAssetlibrary_base.adsklib` of
+/// 4. both `ExportedPhysicalMaterial.matlib` and `ExportedAssetlibrary_base.matlib` of
 ///    the working folder must stat (≥ 2 of 2);
 /// 5. both open for writing; if the second open fails, the first is unloaded, the opened
 ///    library state is cleared and the probe fails; when both open the probe succeeds.
@@ -654,15 +655,15 @@ pub enum PlatformAction {
     /// State 3 only: the two `UnloadLibraryForAssetLibManager` calls for the libraries
     /// loaded from `folder`; a failure returns 1.
     UnloadLoadedLibraries { folder: PathBuf },
-    /// State 2/3 tail: copy `Favorites.adsklib` from the winning legacy
+    /// State 2/3 tail: copy `Favorites.matlib` from the winning legacy
     /// folder to the current folder, only when the destination has none (no-overwrite,
     /// the decoded contract). Runs after the definition copy.
     CopyFavourites { from: PathBuf, to: PathBuf },
-    /// §9.6 export chain: open the old `PhysicalMaterial.adsklib` and
-    /// `assetlibrary_base.adsklib` read-only (open-by-URI).
+    /// §9.6 export chain: open the old `PhysicalMaterial.matlib` and
+    /// `assetlibrary_base.matlib` read-only (open-by-URI).
     LoadOldLibraries { physical: PathBuf, base: PathBuf },
-    /// §9.6 export chain: create `ExportedPhysicalMaterial.adsklib` and
-    /// `ExportedAssetlibrary_base.adsklib` (create-new-library call).
+    /// §9.6 export chain: create `ExportedPhysicalMaterial.matlib` and
+    /// `ExportedAssetlibrary_base.matlib` (create-new-library call).
     CreateExportLibraries { physical: PathBuf, base: PathBuf },
     /// §9.6 export chain: for every physical-material definition and then every
     /// appearance definition whose identifier is in `ids` (the filter set of
@@ -768,7 +769,7 @@ pub fn apply_state(state: MigrationState, ctx: &StateContext, env: &mut dyn Env)
 }
 
 /// The state 2/3 shared tail: open the current libraries writable, copy the filtered
-/// definitions from the winning legacy folder and then copy `Favorites.adsklib` from the
+/// definitions from the winning legacy folder and then copy `Favorites.matlib` from the
 /// winning legacy folder into the current folder (no-overwrite, after the definition
 /// copy).
 fn shared_tail(legacy: &Path, current: &Path, env: &mut dyn Env) -> i32 {
@@ -1358,7 +1359,7 @@ mod tests {
         // Only t1 has both files; t2 has neither. The migrator builds the paths with
         // native joins, so the probe sees the same.
         let t1_cfg = under("/base", "t1", "adexmtsv.cfg");
-        let t1_fav = under("/base", "t1", "Favorites.adsklib");
+        let t1_fav = under("/base", "t1", "Favorites.matlib");
         let choice = locate_sources(Path::new("/base"), &tags, |path| {
             path == t1_cfg.as_path() || path == t1_fav.as_path()
         });
@@ -1389,7 +1390,7 @@ mod tests {
     fn favourites_never_overwrite_existing_destination() {
         let mut env = FakeEnv::new();
         env.existing
-            .push(under("/base", "5.0.0", "Favorites.adsklib"));
+            .push(under("/base", "5.0.0", "Favorites.matlib"));
         assert_eq!(
             resolve_favourites(
                 Path::new("/base"),
@@ -1406,7 +1407,7 @@ mod tests {
     #[test]
     fn favourites_fallback_search_starts_at_15050701() {
         let mut env = FakeEnv::new();
-        let source = under("/base", "15050701", "Favorites.adsklib");
+        let source = under("/base", "15050701", "Favorites.matlib");
         env.existing.push(source.clone());
         assert_eq!(
             resolve_favourites(
@@ -1420,7 +1421,7 @@ mod tests {
         );
         assert_eq!(env.copies.len(), 1);
         // Copy-log wording; the port renders the paths it actually probed.
-        let dest = under("/base", "5.0.0", "Favorites.adsklib");
+        let dest = under("/base", "5.0.0", "Favorites.matlib");
         assert!(
             env.logs.iter().any(|l| l
                 == &format!(
@@ -1440,7 +1441,7 @@ mod tests {
         // map §9.4 count) would miss it.
         let mut env = FakeEnv::new();
         let ids = default_fallback_ids();
-        let source = under("/base", ids[ids.len() - 1], "Favorites.adsklib");
+        let source = under("/base", ids[ids.len() - 1], "Favorites.matlib");
         env.existing.push(source.clone());
         assert_eq!(
             resolve_favourites(Path::new("/base"), "5.0.0", None, &ids, &mut env),
@@ -1454,13 +1455,13 @@ mod tests {
         // U-MIG-2 (resolved 2026-12-22): the native argv is exactly
         // [process, WHERE, ExecutablePath='<escaped>', DELETE] — no `call`
         // token, single-quoted filter, every `\` doubled before the quoting.
-        let args = terminate_wmic_args("C:\\Program Files\\Autodesk");
+        let args = terminate_wmic_args("C:\\Program Files\\Materials");
         assert_eq!(
             args,
             vec![
                 "process".to_string(),
                 "WHERE".to_string(),
-                "ExecutablePath='C:\\\\Program Files\\\\Autodesk\\\\adexmtsv.exe'".to_string(),
+                "ExecutablePath='C:\\\\Program Files\\\\Materials\\\\adexmtsv.exe'".to_string(),
                 "DELETE".to_string(),
             ]
         );
@@ -1712,7 +1713,7 @@ mod tests {
         env.existing
             .push(under("/base", "16021701", "adexmtsv.cfg"));
         env.existing
-            .push(under("/base", "16021701", "Favorites.adsklib"));
+            .push(under("/base", "16021701", "Favorites.matlib"));
         env.worker_codes.push(Some(3)); // child exit code must not leak
         assert_eq!(dispatch(&argv("migratelib"), &paths(), &mut env), 0);
         // Every branch starts logging (§9.5).
