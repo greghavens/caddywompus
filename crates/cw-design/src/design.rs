@@ -176,7 +176,7 @@ impl Design {
     pub fn set_computer(&mut self, computer: Box<dyn FeatureComputer>) {
         self.computer = computer;
         let mut events = Vec::new();
-        let _ = compute_all(&mut self.state, self.computer.as_mut(), &mut events);
+        compute_all(&mut self.state, self.computer.as_mut(), &mut events);
         self.events.deliver(&events);
     }
 
@@ -1798,17 +1798,18 @@ impl Design {
 
     // =================================================================== compute
 
-    /// `Design.computeAll`: recomputes the whole design. True when the compute finished;
-    /// it says nothing about the entries' health.
+    /// `Design.computeAll`: recomputes the whole design. True when the compute finished
+    /// (it says nothing about the entries' health); false, without an error, when the
+    /// dependencies form a cycle.
     ///
     /// # Errors
-    /// Code 3 when the dependencies form a cycle.
+    /// None: the result is always `Ok`.
     pub fn compute_all(&mut self) -> DesignResult<bool> {
         api(|| {
             let mut events = Vec::new();
             let r = compute_all(&mut self.state, self.computer.as_mut(), &mut events);
             self.events.deliver(&events);
-            r
+            Ok(r)
         })
     }
 
