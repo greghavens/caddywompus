@@ -14,7 +14,10 @@
 //! - [`registry`]: the node-description registry (53 nodes, looked up by exact,
 //!   case-sensitive name) and the nine hidden ids filtered from `allPossibleNodeTypes`.
 //! - [`formula`]: the expression engine of the `Function*` node properties.
-//! - [`timeline`]: the host feature/timeline model and the shared edit-precondition helper.
+//! - [`feature`]: the model and custom features a model is created and edited through, and
+//!   the design timeline they sit in.
+//! - [`timeline`]: the feature association, the marker position and the shared
+//!   edit-precondition helper.
 //! - [`requests`]: the undoable document requests and the request log.
 //! - [`properties`]: the node-property model, control-point maps and the geometry/reference
 //!   property setters.
@@ -35,6 +38,7 @@
 pub mod error;
 pub mod eval;
 pub mod evaluator;
+pub mod feature;
 pub mod formula;
 pub mod graph;
 pub mod model;
@@ -59,8 +63,13 @@ pub use eval::{
     sine_wave_vector_scalar, smooth_minimum, sphere_uvw, split_color_to_scalars,
     split_vector_to_scalars, torus_uvw, transform_coords, voronoi_noise, voronoi_noise_cell,
 };
+pub use feature::{
+    CustomFeatureEntity, Design, FeatureId, VolumetricCustomFeature, VolumetricCustomFeatureInput,
+    VolumetricCustomFeatures, VolumetricModelFeature, VolumetricModelFeatureInput,
+    VolumetricModelFeatures,
+};
 pub use graph::{Graph, GraphConnector, GraphNode, GraphNodePin, PinRef};
-pub use model::VolFieldModel;
+pub use model::{BoundaryBody, SharedModel, SharedSampler, VolFieldModel};
 pub use properties::{
     BeamNetwork, ControlPoint, ControlPointMap, CpValue, GeometryEntity, GeometryKind,
     GeometryProperty, GeometrySlot, NodeProperties, NodePropertyInstance, NodePropertyValue,
