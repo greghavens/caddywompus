@@ -10,7 +10,7 @@ use cw_math::{Point3, Vector3};
 
 use crate::body::{
     BodyKey, EPS, EdgeKind, EdgeRef, FaceKind, FaceRef, Frame, P2, Panel, Piece, Seg, SheetBody,
-    Zone, collinear_overlap, loop_area, polygon,
+    Zone, collinear_overlap, loop_area, polygon, reverse_loop,
 };
 use crate::enums::{
     BendPositionTypes, FlangeHeightDatumTypes, FlangeOrientations, HemFeatureDefinitionTypes,
@@ -1313,6 +1313,353 @@ fn line_crosses(segs: &[Seg], p: P2, d: P2) -> bool {
         }
     }
     pos && neg
+}
+
+// ---------------------------------------------------------------------------
+// Join by bend
+// ---------------------------------------------------------------------------
+
+/// The two sheets are not the same thickness.
+const JOIN_THICKNESS_MSG: &str = "the joined sheets must have the same thickness";
+/// An edge runs too far across the bend axis (more than 60° from it).
+const JOIN_EDGE_ACROSS_AXIS_MSG: &str = "a joined edge runs too far across the bend axis";
+/// The sheets lie in parallel planes that are not the same plane.
+const JOIN_PARALLEL_MSG: &str = "the joined sheets lie in parallel, separate planes";
+
+fn v3a(q: [f64; 3]) -> Vector3 {
+    Vector3::new(q[0], q[1], q[2])
+}
+
+fn p3a(q: [f64; 3]) -> Point3 {
+    Point3::new(q[0], q[1], q[2])
+}
+
+/// A plane-preserving map of flat space: `q ↦ m·q + t`, with `flip` when it reverses the
+/// sheet's sides (a reflection in the plane, paired with `w ↦ T − w`).
+#[derive(Clone, Copy, Debug)]
+struct FlatMap {
+    m: [[f64; 2]; 2],
+    t: P2,
+    flip: bool,
+}
+
+impl FlatMap {
+    fn point(&self, q: P2) -> P2 {
+        self.vector(q).add(self.t)
+    }
+    fn vector(&self, q: P2) -> P2 {
+        P2::new(
+            self.m[0][0] * q.x + self.m[0][1] * q.y,
+            self.m[1][0] * q.x + self.m[1][1] * q.y,
+        )
+    }
+    fn seg(&self, seg: &Seg) -> Seg {
+        match *seg {
+            Seg::Line { a, b } => Seg::Line {
+                a: self.point(a),
+                b: self.point(b),
+            },
+            Seg::Arc { c, r, start, sweep } => {
+                let d = self.vector(P2::polar(start));
+                Seg::Arc {
+                    c: self.point(c),
+                    r,
+                    start: d.y.atan2(d.x),
+                    sweep: if self.flip { -sweep } else { sweep },
+                }
+            }
+        }
+    }
+    fn piece(&self, piece: &Piece, bend_offset: u32) -> Piece {
+        match piece {
+            Piece::Panel(panel) => Piece::Panel(Panel {
+                loops: panel
+                    .loops
+                    .iter()
+                    .map(|segs| {
+                        let mapped: Vec<Seg> = segs.iter().map(|s| self.seg(s)).collect();
+                        if self.flip {
+                            reverse_loop(&mapped)
+                        } else {
+                            mapped
+                        }
+                    })
+                    .collect(),
+            }),
+            Piece::Zone(z) => Piece::Zone(Zone {
+                start: self.point(z.start),
+                along: self.vector(z.along),
+                across: self.vector(z.across),
+                angle: if self.flip { -z.angle } else { z.angle },
+                bend: z.bend + bend_offset,
+                ..*z
+            }),
+        }
+    }
+}
+
+/// Moves the outline edge `edge` of its panel onto the line through `q` along `dir`: each
+/// end slides along its neighbouring outline line to meet the new line (or straight
+/// out across the edge when that neighbour is curved or parallel to the line). Returns
+/// the new edge's ends. Fails when the move leaves no panel.
+fn move_edge_to_line(
+    body: &mut SheetBody,
+    edge: &PanelEdge,
+    q: P2,
+    dir: P2,
+) -> Result<(P2, P2), SheetMetalError> {
+    let tol = EPS * 10.0;
+    let eliminated = || SheetMetalError::Compute(failure::SM_BEND_GEOMETRY_ELIMINATES_PLATE);
+    let Piece::Panel(panel) = &mut body.pieces[edge.piece] else {
+        return Err(SheetMetalError::Compute(EDGE_NOT_OUTLINE_MSG));
+    };
+    let segs = &mut panel.loops[edge.loop_index];
+    let n = segs.len();
+    let k = edge.seg_index;
+    let a = edge.a;
+    let b = edge.point(edge.seg_length, 0.0);
+    // Where a point moved along `d` from `p` meets the line.
+    let meet = |p: P2, d: P2| line_meet(p, d, q, dir).map(|t| p.add(d.scale(t)));
+    let mut replacement = Vec::new();
+    // The start end.
+    let prev = (k + n - 1) % n;
+    let new_a = match segs[prev] {
+        Seg::Line { a: pa, b: pb } if pb.sub(pa).unit().cross(dir).abs() > 1e-9 => {
+            let pd = pb.sub(pa);
+            let t = line_meet(pa, pd, q, dir).ok_or_else(eliminated)?;
+            if t <= tol / pd.len() {
+                return Err(eliminated());
+            }
+            let p = pa.add(pd.scale(t));
+            segs[prev] = Seg::Line { a: pa, b: p };
+            p
+        }
+        _ => {
+            let p = meet(a, edge.outward).ok_or_else(eliminated)?;
+            if p.sub(a).dot(edge.outward) < -tol {
+                return Err(eliminated());
+            }
+            if p.sub(a).len() > tol {
+                replacement.push(Seg::Line { a, b: p });
+            }
+            p
+        }
+    };
+    let next = (k + 1) % n;
+    let mut tail = Vec::new();
+    let new_b = match segs[next] {
+        Seg::Line { a: na, b: nb } if nb.sub(na).unit().cross(dir).abs() > 1e-9 => {
+            let nd = na.sub(nb);
+            let t = line_meet(nb, nd, q, dir).ok_or_else(eliminated)?;
+            if t <= tol / nd.len() {
+                return Err(eliminated());
+            }
+            let p = nb.add(nd.scale(t));
+            segs[next] = Seg::Line { a: p, b: nb };
+            p
+        }
+        _ => {
+            let p = meet(b, edge.outward).ok_or_else(eliminated)?;
+            if p.sub(b).dot(edge.outward) < -tol {
+                return Err(eliminated());
+            }
+            if p.sub(b).len() > tol {
+                tail.push(Seg::Line { a: p, b });
+            }
+            p
+        }
+    };
+    if new_b.sub(new_a).dot(edge.along) <= tol {
+        return Err(eliminated());
+    }
+    replacement.push(Seg::Line { a: new_a, b: new_b });
+    replacement.extend(tail);
+    segs.splice(k..=k, replacement);
+    if edge.loop_index == 0 && loop_area(segs) <= 0.0 {
+        return Err(eliminated());
+    }
+    body.invalidate();
+    Ok((new_a, new_b))
+}
+
+/// One joined plate: its edge in flat space and the edge's 3D placement.
+struct JoinPlate {
+    edge: PanelEdge,
+    /// The flat-to-model frame of the edge's panel.
+    frame: Frame,
+    /// The edge's midpoint on the sheet's mid-plane.
+    mid: Vector3,
+    /// The sheet normal (the panel's +w).
+    normal: Vector3,
+    /// The direction out of the plate across the edge.
+    outward: Vector3,
+}
+
+fn join_plate(body: &mut SheetBody, edge: EdgeRef) -> Result<JoinPlate, SheetMetalError> {
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    let located = panel_edge(body, edge)?;
+    let frame = body.piece_frame(located.piece);
+    let t = body.thickness;
+    let m = located.point(0.5 * (located.s0 + located.s1), 0.0);
+    Ok(JoinPlate {
+        mid: v3a(frame.apply([m.x, m.y, t / 2.0])),
+        normal: v3a(frame.z),
+        outward: v3a(frame.apply_vector([located.outward.x, located.outward.y, 0.0])),
+        frame,
+        edge: located,
+    })
+}
+
+/// Joins `other` into `body` with a bend between `edge` (of `body`) and `other_edge` (of
+/// `other`), §11. The bend axis is where the two mid-planes meet; the bend's inner radius
+/// `bend.radius` is tangent to both sheets' inner faces, and each sheet is extended (or
+/// trimmed) to where the bend meets it, its edge ends sliding along their neighbouring
+/// outline. The bend spans the stretch of the axis both edges cover. Sheets in one plane
+/// are bridged by a flat strip.
+pub(crate) fn join_by_bend(
+    body: &mut SheetBody,
+    edge: EdgeRef,
+    other: &SheetBody,
+    other_edge: EdgeRef,
+    bend: BendValues,
+) -> Result<(), SheetMetalError> {
+    let t = body.thickness;
+    if (other.thickness - t).abs() > 1e-9 {
+        return Err(SheetMetalError::Compute(JOIN_THICKNESS_MSG));
+    }
+    let mut other = other.clone();
+    let one = join_plate(body, edge)?;
+    let two = join_plate(&mut other, other_edge)?;
+    let rho = bend.radius + t / 2.0;
+    let cross = one.normal.cross(two.normal);
+    let coplanar = cross.length() < 1e-9;
+    // The bend axis, the turn and the two plates' moves to the bend.
+    let (axis, angle, e1, e2) = if coplanar {
+        if (two.mid - one.mid).dot(one.normal).abs() > 1e-7 {
+            return Err(SheetMetalError::Compute(JOIN_PARALLEL_MSG));
+        }
+        let axis = one.normal.cross(one.outward).normalized();
+        // A flat strip: each plate reaches halfway across the gap.
+        let gap = (two.mid - one.mid).dot(one.outward);
+        if one.outward.dot(two.outward) > -1.0 + 1e-9 || gap <= 0.0 {
+            return Err(SheetMetalError::Compute(JOIN_EDGE_ACROSS_AXIS_MSG));
+        }
+        (axis, 0.0, gap / 2.0, gap / 2.0)
+    } else {
+        let axis = cross.normalized();
+        for plate in [&one, &two] {
+            let dir = v3a(plate
+                .frame
+                .apply_vector([plate.edge.along.x, plate.edge.along.y, 0.0]));
+            if dir.dot(axis).abs() < 0.5 {
+                return Err(SheetMetalError::Compute(JOIN_EDGE_ACROSS_AXIS_MSG));
+            }
+        }
+        // In the profile plane through the first edge's midpoint (normal: the axis).
+        let flat = |v: Vector3| v - axis * v.dot(axis);
+        let u1 = flat(one.outward).normalized();
+        let u2 = flat(two.outward).normalized();
+        let m1 = one.mid;
+        let m2 = two.mid - axis * (two.mid - m1).dot(axis);
+        // Each mid-line shifted toward the other sheet by R + T/2.
+        let s1 = one.normal * (m2 - m1).dot(one.normal).signum();
+        let s2 = two.normal * (m1 - m2).dot(two.normal).signum();
+        let (q1, q2) = (m1 + s1 * rho, m2 + s2 * rho);
+        // Their meeting point: q1 + a·u1 = q2 + b·u2.
+        let d = q2 - q1;
+        let uu = u1.dot(u2);
+        let den = 1.0 - uu * uu;
+        if den.abs() < 1e-12 {
+            return Err(SheetMetalError::Compute(JOIN_PARALLEL_MSG));
+        }
+        let a = (d.dot(u1) - uu * d.dot(u2)) / den;
+        let b = (uu * d.dot(u1) - d.dot(u2)) / den;
+        let turn = u1.dot(-u2).clamp(-1.0, 1.0).acos();
+        // Toward the second sheet's side of the first sheet's plane.
+        let toward = s1.dot(one.normal);
+        (axis, toward * turn, a, b)
+    };
+    // Move both edges to their bend lines (in each sheet's flat space).
+    let to_flat = |plate: &JoinPlate| {
+        let inv = plate.frame.inverse();
+        let a = inv.apply_vector([axis.x, axis.y, axis.z]);
+        P2::new(a[0], a[1]).unit()
+    };
+    let dir1 = to_flat(&one);
+    let dir2 = to_flat(&two);
+    let mid_flat = |plate: &JoinPlate| plate.edge.point(0.5 * (plate.edge.s0 + plate.edge.s1), 0.0);
+    let (a1, b1) = move_edge_to_line(
+        body,
+        &one.edge,
+        mid_flat(&one).add(one.edge.outward.scale(e1)),
+        dir1,
+    )?;
+    let (a2, b2) = move_edge_to_line(
+        &mut other,
+        &two.edge,
+        mid_flat(&two).add(two.edge.outward.scale(e2)),
+        dir2,
+    )?;
+    // The stretch of the axis both moved edges cover.
+    let along_axis = |plate: &JoinPlate, p: P2, w: f64| {
+        (v3a(plate.frame.apply([p.x, p.y, w])) - one.mid).dot(axis)
+    };
+    let (lo1, hi1) = minmax(along_axis(&one, a1, 0.0), along_axis(&one, b1, 0.0));
+    let (lo2, hi2) = minmax(along_axis(&two, a2, 0.0), along_axis(&two, b2, 0.0));
+    let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
+    if hi - lo <= EPS * 10.0 {
+        return Err(SheetMetalError::Compute(failure::SM_WIDTH_EXTENTS_INVALID));
+    }
+    // The bend start line on the first sheet, from `lo` to `hi` along the axis.
+    let base = a1.add(dir1.scale(lo - along_axis(&one, a1, 0.0)));
+    // Out of the first sheet, square to the bend line.
+    let outward = if dir1.right().dot(one.edge.outward) > 0.0 {
+        dir1.right()
+    } else {
+        dir1.left()
+    };
+    let bridge;
+    let far_frame = if angle.abs() > 1e-12 {
+        let (zones, _) = add_bend(body, base, dir1, outward, hi - lo, angle, bend);
+        bridge = zones;
+        body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+        let last = *bridge.last().expect("a bend has zones");
+        let Piece::Zone(z) = &body.pieces[last] else {
+            unreachable!("add_bend adds zones")
+        };
+        body.piece_frame(last).compose(&z.crossing(t))
+    } else {
+        body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+        body.piece_frame(one.edge.piece)
+    };
+    // The map of the second sheet's flat space into the first's: the second sheet's
+    // frame seen from the far side of the bend.
+    other.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    let g = far_frame.inverse().compose(&two.frame);
+    let flip = g.z[2] < 0.0;
+    let offset = if flip { t } else { 0.0 };
+    if g.z[2].abs() < 1.0 - 1e-6 || (g.o[2] - offset).abs() > 1e-6 {
+        return Err(SheetMetalError::Compute(
+            failure::SM_BEND_JUNCTION_INTERSECTION_FAILED,
+        ));
+    }
+    let map = FlatMap {
+        m: [[g.x[0], g.y[0]], [g.x[1], g.y[1]]],
+        t: P2::new(g.o[0], g.o[1]),
+        flip,
+    };
+    let offset = body.next_bend;
+    for piece in &other.pieces {
+        body.pieces.push(map.piece(piece, offset));
+    }
+    body.next_bend += other.next_bend;
+    body.invalidate();
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+    Ok(())
+}
+
+fn minmax(a: f64, b: f64) -> (f64, f64) {
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 // ---------------------------------------------------------------------------
