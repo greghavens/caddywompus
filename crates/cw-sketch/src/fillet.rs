@@ -124,7 +124,7 @@ fn left(d: Vector3) -> Vector3 {
 fn line_circle(start: Point3, d: Vector3, circle: Circle) -> Option<[Point3; 2]> {
     let h = left(d).dot(circle.centre - start);
     let k2 = circle.radius * circle.radius - h * h;
-    if !(k2 >= 0.0) {
+    if k2.is_nan() || k2 < 0.0 {
         return None;
     }
     let k = k2.sqrt();
@@ -141,7 +141,7 @@ fn line_circle(start: Point3, d: Vector3, circle: Circle) -> Option<[Point3; 2]>
 fn circle_circle(a: Circle, b: Circle) -> Option<[Point3; 2]> {
     let v = b.centre - a.centre;
     let d = v.length();
-    if !(d > 0.0) || d > a.radius + b.radius || d < (a.radius - b.radius).abs() {
+    if d.is_nan() || d <= 0.0 || d > a.radius + b.radius || d < (a.radius - b.radius).abs() {
         return None;
     }
     let u = v * (1.0 / d);
@@ -238,12 +238,13 @@ fn fillet_arc(
 ) -> Result<Arc3D, SketchError> {
     let towards = corner - centre;
     let len = towards.length();
-    if !(len > POINT_TOL) {
+    if len.is_nan() || len <= POINT_TOL {
         return Err(failed());
     }
     let mid = centre + towards * (r / len);
     let radius = circumradius(t1, mid, t2).ok_or_else(failed)?;
-    if !((radius - r).abs() <= RADIUS_TOL * r.max(1.0)) {
+    let off = (radius - r).abs();
+    if off.is_nan() || off > RADIUS_TOL * r.max(1.0) {
         return Err(failed());
     }
     let angle = |p: Point3| {
@@ -342,7 +343,7 @@ fn moved_geometry(input: &Input, end: End, to: Point3) -> Result<CurveGeometry, 
                 End::Start => (t, ccw(t, old_end)),
                 End::End => (a.start_angle(), ccw(a.start_angle(), t)),
             };
-            if !(sweep > 0.0) {
+            if sweep.is_nan() || sweep <= 0.0 {
                 return Err(failed());
             }
             Arc3D::create_by_center(
