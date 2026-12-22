@@ -5,7 +5,7 @@
 //! - [`cpu`]: the reference implementation (rayon + autovectorized loops). Every other backend
 //!   must mirror it; its transforms, products and vector kernels match `cw-math` cell for cell.
 //! - [`gpu`]: CubeCL kernels (CUDA and wgpu/Vulkan) mirroring [`cpu`], behind the `cuda` and
-//!   `wgpu` cargo features. Their results are bit-identical to [`cpu`] — values, singular
+//!   `wgpu` cargo features. Their results are bit-identical to [`cpu`] — values, inverses,
 //!   indices, knot spans, basis rows and the chosen `min_distance` pair — so the backend never
 //!   changes an answer.
 //! - [`backend`]: device probing ([`probe`]) and selection ([`select`], [`Target`],
@@ -19,8 +19,8 @@
 //! are row-major (`m[row * 4 + col]`), column-vector convention, translation in the last
 //! column; 3×3 matrices are 2D homogeneous, row-major. A point transform multiplies by the
 //! reciprocal of the homogeneous coordinate `w`; a vector transform uses the linear part only.
-//! Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
-//! determinant is not finite (see [`cpu::SINGULAR_DETERMINANT_TOLERANCE`]).
+//! Inversion never fails and matches `cw-math` cell for cell (3×3 cofactor inverse; 4×4 affine
+//! closed form or Gauss-Jordan elimination): a singular matrix gives infinite or NaN cells.
 //!
 //! # Quick start
 //!
@@ -44,8 +44,8 @@
 //! `transform_points_multi`, `transform_vectors`, `transform_vectors_multi`), `dot`, `cross`,
 //! `normalize` (scales by `1/len` only when `len > 1e-12`, shorter vectors pass through),
 //! `lengths`, `matmul3`/`matmul4`, one `gemm` (`m×k` times `k×n`), `determinant3`/
-//! `determinant4`, `inverse3`/`inverse4` (singular `dst` cells are left untouched and the
-//! singular indices are returned sorted), `pair_distances`, `min_distance`, and the NURBS
+//! `determinant4`, `inverse3`/`inverse4` (never failing; singular matrices give non-finite
+//! cells), `pair_distances`, `min_distance`, and the NURBS
 //! basis kernels (`find_spans`, `basis_derivatives`).
 //!
 //! # Cargo features
@@ -464,16 +464,16 @@ impl Compute {
         }
     }
 
-    /// Cofactor inverse of `n` 3×3 matrices into `dst`; returns the indices of the singular
-    /// matrices (their `dst` cells are left untouched).
-    pub fn inverse3(
-        target: Target,
-        mats: &[f64],
-        dst: &mut [f64],
-    ) -> Result<Vec<usize>, ComputeError> {
+    /// Inverse of `n` 3×3 matrices into `dst`, as `cw-math` inverts them (see
+    /// [`cpu::inverse3`]). It never fails: a singular matrix gives infinite or
+    /// NaN cells.
+    pub fn inverse3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
         match selected.backend {
-            Backend::Cpu => Ok(cpu::inverse3(mats, dst)),
+            Backend::Cpu => {
+                cpu::inverse3(mats, dst);
+                Ok(())
+            }
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
                 {
@@ -489,16 +489,16 @@ impl Compute {
         }
     }
 
-    /// Cofactor inverse of `n` 4×4 matrices into `dst`; returns the indices of the singular
-    /// matrices (their `dst` cells are left untouched).
-    pub fn inverse4(
-        target: Target,
-        mats: &[f64],
-        dst: &mut [f64],
-    ) -> Result<Vec<usize>, ComputeError> {
+    /// Inverse of `n` 4×4 matrices into `dst`, as `cw-math` inverts them (see
+    /// [`cpu::inverse4`]). It never fails: a singular matrix gives infinite or
+    /// NaN cells.
+    pub fn inverse4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
         match selected.backend {
-            Backend::Cpu => Ok(cpu::inverse4(mats, dst)),
+            Backend::Cpu => {
+                cpu::inverse4(mats, dst);
+                Ok(())
+            }
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
                 {
