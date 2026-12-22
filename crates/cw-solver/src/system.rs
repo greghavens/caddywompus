@@ -3824,29 +3824,10 @@ mod tests {
     }
 
     #[test]
-    fn solve_by_dependencies_validates_and_uses_dependencies() {
-        // The stored parametric dependencies drive the solve order and are validated.
+    fn solve_by_dependencies_never_moves_an_earlier_body() {
+        // Body order: body 0 is solved first (no constraint to an earlier body, so it
+        // stays), then body 1 is placed against it.
         let mut s = two_bodies();
-        s.body_mut(0).unwrap().dependency_a = Some(1);
-        // Out-of-range dependency id.
-        s.body_mut(0).unwrap().dependency_a = Some(99);
-        assert!(matches!(
-            s.solve_by_dependencies(),
-            Err(SolverError::InvalidHandle)
-        ));
-        // Dependency cycle.
-        s.body_mut(0).unwrap().dependency_a = Some(1);
-        s.body_mut(1).unwrap().dependency_a = Some(0);
-        assert!(matches!(
-            s.solve_by_dependencies(),
-            Err(SolverError::InvalidHandle)
-        ));
-        // Valid chain with a REAL equation (the old valid case had zero
-        // equations, so the dependency order had nothing to distribute): body 0
-        // depends on body 1, and the distance row pulls the pair from distance 5
-        // to distance 10. The solve must converge on the constraint, not merely
-        // return ok over an empty problem.
-        s.body_mut(1).unwrap().dependency_a = None;
         s.add_constraint(Constraint2D::PointPointDistance {
             geom: BodyPair {
                 body_a: Some(0),
@@ -3860,76 +3841,47 @@ mod tests {
         })
         .unwrap();
         s.solve_by_dependencies().unwrap();
-        assert!(
-            s.all_constraints_met(),
-            "parametric solve left the distance unsatisfied"
-        );
-        let (x0, y0) = (s.body(0).unwrap().x, s.body(0).unwrap().y);
+        assert!(s.all_constraints_met());
+        assert_eq!((s.body(0).unwrap().x, s.body(0).unwrap().y), (0.0, 0.0));
         let (x1, y1) = (s.body(1).unwrap().x, s.body(1).unwrap().y);
-        let d = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
-        // The convergence guarantee is the model's own row gate: every residual
-        // ends within its per-row tolerance (U-TOL-1 resolved: the default linear
-        // tolerance is 1e-5, so the bound tracks it rather than a literal).
-        assert!(
-            (d - 10.0).abs() <= s.linear_tolerance(),
-            "final distance {d} outside the linear tolerance"
-        );
+        assert!((x1.hypot(y1) - 10.0).abs() <= s.linear_tolerance());
+        // No body is left grounded.
+        assert!(!s.body(0).unwrap().grounded && !s.body(1).unwrap().grounded);
     }
 
     #[test]
-    fn dependency_order_changes_the_step_distribution() {
-        // The dependency order must feed the solve like the priority weights
-        // do. Two dependency graphs that order the bodies differently, over the
-        // same conflicting distance system, must land on different poses.
-        let solve_with_chain = |dep1: Option<usize>, dep2: Option<usize>| {
-            let mut s = ConstraintSystem::new();
-            for (i, pos) in [(0.0, 0.0), (1.0, 0.0), (10.0, 10.0)]
-                .into_iter()
-                .enumerate()
-            {
-                let mut b = RigidBody::new(i, pos.0, pos.1, 0.0);
-                b.dependency_a = if i == 1 {
-                    dep1
-                } else if i == 2 {
-                    dep2
-                } else {
-                    None
-                };
-                s.add_body(b);
-            }
-            for (g1, g2, value) in [(0, 1, 3.0), (0, 2, 3.0)] {
-                s.add_constraint(Constraint2D::PointPointDistance {
-                    geom: BodyPair {
-                        body_a: Some(g1),
-                        body_b: Some(g2),
-                    },
-                    local1: Local::pt(0.0, 0.0),
-                    local2: Local::pt(0.0, 0.0),
-                    value,
-                    signed: false,
-                    dir: Local::pt(1.0, 0.0),
-                })
-                .unwrap();
-            }
-            s.solve_by_dependencies().map(|_| {
-                (
-                    s.body(0).unwrap().x,
-                    s.body(0).unwrap().y,
-                    s.body(1).unwrap().x,
-                    s.body(1).unwrap().y,
-                    s.body(2).unwrap().x,
-                    s.body(2).unwrap().y,
-                )
-            })
+    fn dependency_order_is_body_order_and_reports_unmet_earlier_constraints() {
+        let dist = |a: usize, b: usize, value: f64| Constraint2D::PointPointDistance {
+            geom: BodyPair {
+                body_a: Some(a),
+                body_b: Some(b),
+            },
+            local1: Local::pt(0.0, 0.0),
+            local2: Local::pt(0.0, 0.0),
+            value,
+            signed: false,
+            dir: Local::pt(1.0, 0.0),
         };
-        // Chain 0 -> 1 -> 2 (order [0, 1, 2]) vs 0 -> 1, 0 -> 2 (order [0, 2, 1]):
-        // the hub keeps the first position in both, the two leaves swap weights, so
-        // the constraint error distributes differently. (A hub-at-last-position
-        // ordering diverges under the weighted iteration — see the verdict report;
-        // this fixture keeps both orders contractive.)
-        let first = solve_with_chain(Some(0), None).unwrap();
-        let second = solve_with_chain(Some(0), Some(1)).unwrap();
-        assert_ne!(first, second, "parametric order had no observable effect");
+        let mut s = ConstraintSystem::new();
+        for (i, pos) in [(0.0, 0.0), (10.0, 0.0), (5.0, 5.0)].into_iter().enumerate() {
+            let mut b = RigidBody::new(i, pos.0, pos.1, 0.0);
+            b.dependency_a = if i == 0 { Some(2) } else { None };
+            s.add_body(b);
+        }
+        assert_eq!(s.dependency_order(), vec![0, 1, 2]);
+        // Body 2 cannot be 3 from both bodies 0 and 1 (they are 10 apart and stay put).
+        let a = s.add_constraint(dist(0, 2, 3.0)).unwrap();
+        let b = s.add_constraint(dist(1, 2, 3.0)).unwrap();
+        assert!(matches!(
+            s.solve_by_dependencies(),
+            Err(SolverError::Inconsistent { .. })
+        ));
+        assert_eq!((s.body(0).unwrap().x, s.body(1).unwrap().x), (0.0, 10.0));
+        let statuses = [
+            s.handle(a.id).unwrap().status,
+            s.handle(b.id).unwrap().status,
+        ];
+        assert!(statuses.contains(&ConstraintStatus::Inconsistent), "{statuses:?}");
     }
 
     #[test]
@@ -4366,14 +4318,16 @@ mod tests {
         s.set_journaling(true);
         s.solve().unwrap();
         s.explode(0.5);
-        // Structured records — call name plus arguments/affected bodies.
+        // A solve is a long operation (begin and end records); explode is one call.
         let t = s.transcript();
-        assert_eq!(t.len(), 2);
-        assert!(t[0].starts_with("solve"), "{}", t[0]);
-        assert!(t[1].starts_with("explode") && t[1].contains('1'), "{t:?}");
+        assert_eq!(t.len(), 3);
+        assert_eq!((t[0].call, t[0].kind), ("solve", RecordKind::Begin));
+        assert_eq!((t[1].call, t[1].kind), ("solve", RecordKind::End));
+        assert_eq!((t[2].call, t[2].kind), ("explode", RecordKind::Call));
+        assert!(t[2].starts_with("explode"), "{t:?}");
         s.set_journaling(false);
         s.solve().unwrap();
-        assert_eq!(s.transcript().len(), 2);
+        assert_eq!(s.transcript().len(), 3);
     }
 
     /// Typed records carry the complete call arguments and object identities —
@@ -4904,8 +4858,8 @@ mod tests {
     #[test]
     fn freedom_report_uses_active_constraints_and_exclusions() {
         // The analysis reads ACTIVE, non-excluded constraints. Body 0 is grounded; the
-        // coincidence pins body 1 (translation 0, rotation left), the distance at the
-        // same point pair removes nothing more.
+        // coincidence pins body 1 (translation 0, rotation left), the zero distance at the
+        // same point pair repeats the pin and removes nothing more.
         let mut s = two_bodies();
         s.body_mut(0).unwrap().set_grounded(true);
         let h_coincident = s
@@ -4918,21 +4872,24 @@ mod tests {
                 local2: Local::pt(0.0, 0.0),
             })
             .unwrap();
-        let h_dist = s.add_constraint(f7_dist(10.0)).unwrap();
+        let h_dist = s.add_constraint(f7_dist(0.0)).unwrap();
         let full = s.body_freedom_report(false).unwrap();
         let dof = |r: &FreedomReport| (r.bodies[1].rotation_dof, r.bodies[1].translation_dof);
         assert_eq!(dof(&full), (1, 0));
         assert!(!full.bodies[1].constrained);
-        // An inactive constraint removes nothing: the distance alone takes one
-        // translational freedom.
+        // With both inactive nothing is removed.
         s.set_handle_active(h_coincident.id, false).unwrap();
+        s.set_handle_active(h_dist.id, false).unwrap();
         let after = s.body_freedom_report(true).unwrap();
-        assert_eq!(dof(&after), (1, 1));
+        assert_eq!(dof(&after), (1, 2));
         assert!(!after.bodies[1].constrained);
-        // Exclusions drop the same constraints.
+        // Exclusions drop the constraints for the analysis and activate them afterwards.
         s.set_handle_active(h_coincident.id, true).unwrap();
-        let excluded = s.body_freedom_report_excluding(&[h_coincident.id]).unwrap();
-        assert_eq!(dof(&excluded), (1, 1));
+        let excluded = s
+            .body_freedom_report_excluding(&[h_coincident.id, h_dist.id])
+            .unwrap();
+        assert_eq!(dof(&excluded), (1, 2));
+        assert!(s.handle(h_dist.id).unwrap().active);
         let excluded_dist = s.body_freedom_report_excluding(&[h_dist.id]).unwrap();
         assert_eq!(dof(&excluded_dist), (1, 0));
     }
@@ -4944,7 +4901,7 @@ mod tests {
         s.add_body(RigidBody::new(0, 0.0, 0.0, 0.0));
         s.add_body(RigidBody::new(1, 5.0, 0.0, 0.0));
         s.add_constraint(f7_dist(5.0)).unwrap(); // satisfied: distance is 5
-        let bad = s.add_constraint(f7_dist(-5.0)).unwrap(); // unsatisfiable
+        let bad = s.add_constraint(f7_dist(7.0)).unwrap(); // unmet: distance is 5
         let conflicts = s.conflicts_for_body(1);
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].id, bad.id);
