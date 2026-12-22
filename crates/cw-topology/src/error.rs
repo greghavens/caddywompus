@@ -68,7 +68,7 @@ pub enum TopologyError {
         /// Its raw index.
         index: u32,
     },
-    /// Co-edge structure the kernel cannot represent: a dangling reference,
+    /// Co-edge structure that is not a valid solid model: a dangling reference,
     /// an unused-edge situation, or a seam on a non-periodic surface.
     /// Crate-owned slug `broken-coedge-structure`. The index is the offending
     /// co-edge, edge or loop.
