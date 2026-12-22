@@ -2,7 +2,10 @@
 //! folder tree built from a sorted folder list, duplicates, lost folders and the names it
 //! refuses.
 
-use cw_zip::{CodePages, FileData, OpenOptions, Package, ZipArchive, ZipError};
+use cw_zip::{
+    Clock, CodePages, DosDateTime, FileData, Method, OpenOptions, Package, WriterOptions,
+    ZipArchive, ZipError,
+};
 
 /// One member of a hand-built archive, Stored.
 struct M {
@@ -370,4 +373,152 @@ fn names_decode_with_the_system_code_pages() {
         open_with(&[folder("d/"), dos], russian).unwrap(),
         ["d\\", "d\\\u{411}=1"]
     );
+}
+
+/// Open `members` and save them; returns each saved entry as `(name, external attributes,
+/// version needed, data)`.
+fn save(members: &[M]) -> Result<Vec<(String, u32, u16, Vec<u8>)>, ZipError> {
+    let bytes = build(members);
+    let archive = ZipArchive::new(&bytes)?;
+    let package = Package::open(&archive)?;
+    let options = WriterOptions {
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 22, 10, 0, 0).unwrap()),
+        ..WriterOptions::default()
+    };
+    let saved = package.to_vec(options, Method::Deflated)?;
+    let archive = ZipArchive::new(&saved).unwrap();
+    Ok(archive
+        .entries()
+        .iter()
+        .map(|e| {
+            (
+                e.name().unwrap().to_owned(),
+                e.external_attributes(),
+                e.version_needed(),
+                archive.read(e).unwrap().into_owned(),
+            )
+        })
+        .collect())
+}
+
+fn names(saved: &[(String, u32, u16, Vec<u8>)]) -> Vec<&str> {
+    saved.iter().map(|e| e.0.as_str()).collect()
+}
+
+const FOLDER_ATTRIBUTES: u32 = 0x41FD_0010;
+const FILE_ATTRIBUTES: u32 = 0x81B4_0000;
+
+#[test]
+fn a_reopened_package_saves_breadth_first_with_siblings_descending() {
+    let saved = save(&[
+        folder("S/"),
+        folder("S/A/"),
+        folder("S/B/"),
+        file("S/A/a.bin", b"alpha"),
+        file("S/B/b.bin", b"bravo"),
+        file("Manifest.dat", b"manifest"),
+    ])
+    .unwrap();
+    assert_eq!(
+        names(&saved),
+        [
+            "S/",
+            "S/B/",
+            "S/A/",
+            "Manifest.dat",
+            "S/B/b.bin",
+            "S/A/a.bin"
+        ]
+    );
+    assert_eq!(saved[0].1, FOLDER_ATTRIBUTES);
+    assert_eq!(saved[0].2, 10);
+    assert_eq!(saved[4].3, b"bravo");
+}
+
+#[test]
+fn an_empty_file_name_at_the_root_is_saved_as_file_n() {
+    let saved = save(&[folder("d/"), file("", b"data!"), file("k", b"1")]).unwrap();
+    assert_eq!(names(&saved), ["d/", "file1", "k"]);
+    assert_eq!(saved[1].3, b"data!");
+}
+
+#[test]
+fn a_file_with_an_empty_name_is_saved_as_a_folder_entry_without_its_data() {
+    let named_folder = || M {
+        name: b"x/".to_vec(),
+        host: 0,
+        attributes: 0x20,
+        method: 0,
+        data: b"12345".to_vec(),
+    };
+    // Folder first: the file's index is free, so a second "x/" is written with a file's
+    // attributes and no data.
+    let saved = save(&[folder("x/"), named_folder()]).unwrap();
+    assert_eq!(names(&saved), ["x/", "x/"]);
+    assert_eq!(saved[0].1, FOLDER_ATTRIBUTES);
+    assert_eq!(saved[1].1, FILE_ATTRIBUTES);
+    assert_eq!(saved[1].2, 10);
+    assert!(saved[1].3.is_empty());
+    // File first: the folder is written at index 0, the file's original index, and the file
+    // replaces it in place.
+    let saved = save(&[named_folder(), folder("x/")]).unwrap();
+    assert_eq!(names(&saved), ["x/"]);
+    assert_eq!(saved[0].1, FILE_ATTRIBUTES);
+}
+
+#[test]
+fn an_empty_folder_name_drops_out_of_its_children_paths() {
+    let saved = save(&[
+        folder("a/"),
+        folder("a//"),
+        folder("a//b/"),
+        file("a//b/x", b"xx"),
+    ])
+    .unwrap();
+    assert_eq!(names(&saved), ["a/", "a/", "a/b/", "a/b/x"]);
+}
+
+#[test]
+fn names_past_259_units_are_saved_empty_or_refused() {
+    let top = "f".repeat(258);
+    let leaf = "g".repeat(50);
+    let saved = save(&[
+        folder(&format!("{top}/")),
+        file(&format!("{top}/{leaf}"), b"long"),
+    ])
+    .unwrap();
+    // The folder's own path is 259 units with its slash: kept. The file's is not.
+    assert_eq!(names(&saved), [format!("{top}/").as_str(), "file1"]);
+    assert_eq!(saved[1].3, b"long");
+    let wide = "w".repeat(400);
+    let saved = save(&[folder(&format!("{wide}/"))]).unwrap();
+    assert_eq!(names(&saved), ["/"]);
+    assert_eq!(saved[0].1, FOLDER_ATTRIBUTES);
+    // The long file was entry 0, and the folder is already written there: Fusion stops.
+    assert!(matches!(
+        save(&[
+            file(&format!("{top}/{leaf}"), b"long"),
+            folder(&format!("{top}/"))
+        ]),
+        Err(ZipError::PackageRefused(_))
+    ));
+}
+
+#[test]
+fn unread_members_are_saved_as_zeros_and_odd_names_verbatim() {
+    let mut m = file("odd/a:b", b"abcdef");
+    m.method = 14;
+    let saved = save(&[
+        folder("odd/"),
+        m,
+        file("odd/x*?y", b"1"),
+        folder("odd/./"),
+        file("odd/./con", b"2"),
+    ])
+    .unwrap();
+    assert_eq!(
+        names(&saved),
+        ["odd/", "odd/./", "odd/a:b", "odd/x*?y", "odd/./con"]
+    );
+    assert_eq!(saved[2].3, vec![0; 6]);
 }
