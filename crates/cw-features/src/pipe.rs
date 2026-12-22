@@ -49,11 +49,8 @@
 // - §21.2: the pipe feature is a profile-based feature; the pipe request is
 //   built on the sweep request base (the compute layer's business, scope
 //   item 6).
-// - l.138: the shared target-base-feature check runs at
-//   `add`: the target must be a BaseFeature (code 3 otherwise) and must be
-//   active/in-edit (code 3 otherwise). The edit state itself is not modelled
-//   at this layer (the extrude_add.rs precedent): a live base-feature target
-//   is accepted.
+// - the shared target-base-feature check runs at `add`: the target must be a
+//   base feature (code 3), still exist (code 2) and be in edit mode (code 3).
 //
 // Settled behavioural facts the model implements (all cited above):
 //
@@ -314,8 +311,8 @@ impl PipeFeatureInput {
     }
 
     /// `targetBaseFeature` (§7.1): null by default. The `add` path checks it
-    /// (l.138): it must be a BaseFeature (code 3 otherwise); the edit state
-    /// itself is not modelled at this layer.
+    /// it must be a base feature in edit mode
+    /// ([`Component::check_target_base_feature`]).
     #[must_use]
     pub const fn target_base_feature(&self) -> Option<FeatureId> {
         self.target_base_feature
@@ -892,8 +889,7 @@ pub fn add_pipe(
 }
 
 /// The creation checks and the feature creation (§7.1): the targetBaseFeature
-/// check (l.138 — code 3 when the target is not a base feature; the edit state
-/// itself is not modelled at this layer, the extrude_add.rs precedent), then
+/// check ([`Component::check_target_base_feature`]), then
 /// the four ModelParameters in [`PIPE_ROLES`] order with the settled
 /// expressions, then the state on parametric designs only (§7.3's state
 /// pattern).
@@ -901,16 +897,9 @@ fn create_pipe(
     comp: &mut Component,
     input: &mut PipeFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The target base feature (l.138): code 3 when it is not a base feature.
+    // The target base feature: a base feature in edit mode.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
     // §3.5: a participant body an active Remove has removed is absent
     // (code 3).
@@ -1178,16 +1167,16 @@ mod tests {
     #[test]
     fn target_base_feature_check_l_138() {
         let mut comp = Component::new();
-        // A non-base target fails with code 3 (l.138; the edit state itself is
-        // not modelled at this layer).
+        // A non-base target fails with code 3.
         let mut input = PipeFeatureInput::new();
         let other = comp.add_feature(FeatureClass::Extrude);
         input.set_target_base_feature(Some(other));
         let err = add_pipe(&mut comp, &mut input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
 
-        // A live base-feature target is accepted.
-        let base = comp.add_feature(FeatureClass::BaseFeature);
+        // A live base feature in edit mode is accepted.
+        let base = crate::base_feature::BaseFeatureFeatures::add(&mut comp).unwrap();
+        crate::base_feature::BaseFeature::start_edit(&mut comp, base);
         let mut input = PipeFeatureInput::new();
         input.set_target_base_feature(Some(base));
         add_pipe(&mut comp, &mut input).unwrap();
