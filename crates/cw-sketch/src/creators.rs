@@ -661,13 +661,13 @@ impl Sketch {
     /// Pushes the polygon's `n` shared-corner lines and its Polygon constraint around
     /// `centre` (a handle keeps the caller's SketchPoint; a raw centre gets a fresh point).
     /// Returns the line ids; an identical Polygon constraint is already present → the
-    /// verified code-3 duplicate error (item 14).
+    /// code-3 duplicate error.
     fn push_polygon(
         &mut self,
         vertices: &[Point3],
         centre: PointArg,
     ) -> Result<Vec<EntityId>, SketchError> {
-        // Item 14 (checked 2026-12-21): Fusion refuses a second polygon constraint on the
+        // Fusion refuses a second polygon constraint on the
         // same polygon points with code 3 and leaves nothing behind. It matches the existing
         // constraint by object identity of the polygon's points; the crate's fresh entities
         // per call can never match by identity, so the equivalent check is the geometric
@@ -701,7 +701,7 @@ impl Sketch {
         Ok(lines)
     }
 
-    /// The duplicate check behind item 14: true when an existing Polygon constraint already
+    /// The polygon duplicate check: true when an existing Polygon constraint already
     /// covers `vertices` — the same line chain with exactly equal endpoints. Fusion
     /// decides by object identity; the crate's per-call entity ids are always fresh, so
     /// exact geometric identity is the faithful equivalent.
