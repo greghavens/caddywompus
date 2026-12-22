@@ -318,9 +318,9 @@ mod tests {
         }
         // The axes are orthonormal.
         let vtv = mul3(&transpose3(&v), &v);
-        for r in 0..3 {
-            for k in 0..3 {
-                assert!(near(vtv[r][k], f64::from(u8::from(r == k)), 1e-12));
+        for (r, row) in vtv.iter().enumerate() {
+            for (k, v) in row.iter().enumerate() {
+                assert!(near(*v, f64::from(u8::from(r == k)), 1e-12));
             }
         }
         // Off-diagonal entries are exactly zero.
