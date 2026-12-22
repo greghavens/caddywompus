@@ -278,8 +278,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     full circle (0..2π) yields 9 control points and 12 knots, matching `convert::elliptical_arc`
     and `circular_arc`. The one divergence is the knot range: Fusion's knots lie over the arc's
     raw angular range `[start_angle, end_angle]` (plus a base offset that is zero by default),
-    **not** `[0, 1]` — the kernel writes the angle range directly, the geometric transform and
-    the interval setter never touch the knots, and the API exposes `knotAt` verbatim. This crate
+    **not** `[0, 1]` — the angle range is used directly, neither a geometric transform nor a
+    change of interval rescales the knots, and the API's `knots` reports them as built. This crate
     instead normalises the knots to `[0, 1]` (`CONIC_KNOTS_NORMALISED = true`), a documented
     representation choice; the asserted knots `[0,0,0,0.5,0.5,1,1,1]` are this crate's layout,
     while Fusion returns `[0,0,0,π/2,π/2,π,π,π]` for the same 0..π arc. Degree, segment count,
