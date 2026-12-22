@@ -155,10 +155,7 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
         let plane = geometry.plane;
         let world = |p: [f64; 2]| p3(plane.to_world(p));
         for (i, profile) in geometry.profiles.iter().enumerate() {
-            let pts: Vec<Point3> = loop_points(&profile.outer)
-                .into_iter()
-                .map(world)
-                .collect();
+            let pts: Vec<Point3> = loop_points(&profile.outer).into_iter().map(world).collect();
             if pts.len() >= 3 {
                 out.push(Primitive {
                     shape: Shape::Polygon(pts),
@@ -383,13 +380,7 @@ impl Shell {
         };
         let pts: Vec<[f64; 2]> = match tool {
             SketchTool::Line => vec![*last, p],
-            SketchTool::Rectangle => vec![
-                *last,
-                [p[0], last[1]],
-                p,
-                [last[0], p[1]],
-                *last,
-            ],
+            SketchTool::Rectangle => vec![*last, [p[0], last[1]], p, [last[0], p[1]], *last],
             SketchTool::Circle => {
                 let mut c = circle_points(*last, (p[0] - last[0]).hypot(p[1] - last[1]));
                 c.push(c[0]);
@@ -854,5 +845,9 @@ fn blend(under: egui::Color32, over: egui::Color32) -> egui::Color32 {
         v
     };
     let o = over.to_opaque();
-    egui::Color32::from_rgb(mix(under.r(), o.r()), mix(under.g(), o.g()), mix(under.b(), o.b()))
+    egui::Color32::from_rgb(
+        mix(under.r(), o.r()),
+        mix(under.g(), o.g()),
+        mix(under.b(), o.b()),
+    )
 }
