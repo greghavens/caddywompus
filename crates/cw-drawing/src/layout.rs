@@ -48,6 +48,48 @@ fn inside(a: &Rect, outer: &Rect) -> bool {
         && a.1.y <= outer.1.y + EPS
 }
 
+/// The maximal rectangles of an area that no occupied rectangle overlaps, largest first.
+#[must_use]
+pub fn free_rectangles(area: &Rect, occupied: &[Rect]) -> Vec<Rect> {
+    let clip = |v: f64, lo: f64, hi: f64| v.clamp(lo, hi);
+    let mut xs = vec![area.0.x, area.1.x];
+    let mut ys = vec![area.0.y, area.1.y];
+    for (lo, hi) in occupied {
+        xs.extend([clip(lo.x, area.0.x, area.1.x), clip(hi.x, area.0.x, area.1.x)]);
+        ys.extend([clip(lo.y, area.0.y, area.1.y), clip(hi.y, area.0.y, area.1.y)]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() <= EPS);
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() <= EPS);
+    let mut free: Vec<Rect> = Vec::new();
+    for (i, x0) in xs.iter().enumerate() {
+        for x1 in &xs[i + 1..] {
+            for (j, y0) in ys.iter().enumerate() {
+                for y1 in &ys[j + 1..] {
+                    let r = (Point2::new(*x0, *y0), Point2::new(*x1, *y1));
+                    if !occupied.iter().any(|o| overlaps(&r, o)) {
+                        free.push(r);
+                    }
+                }
+            }
+        }
+    }
+    let area_of = |r: &Rect| (r.1.x - r.0.x) * (r.1.y - r.0.y);
+    let maximal: Vec<Rect> = free
+        .iter()
+        .filter(|r| {
+            !free
+                .iter()
+                .any(|o| o != *r && inside(r, o) && area_of(o) > area_of(r) + EPS)
+        })
+        .copied()
+        .collect();
+    let mut out = maximal;
+    out.sort_by(|a, b| area_of(b).total_cmp(&area_of(a)));
+    out
+}
+
 fn union(rects: &[Rect]) -> Option<Rect> {
     let mut it = rects.iter();
     let first = *it.next()?;
