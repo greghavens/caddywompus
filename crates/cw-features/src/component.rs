@@ -34,6 +34,7 @@ use crate::error::{FeatureError, call_member};
 use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
+use crate::fillet::FilletState;
 use crate::hole::HoleState;
 use crate::parameter::{ParamId, ParameterRegistry};
 use crate::rollback::RollBackState;
@@ -146,6 +147,9 @@ pub struct Component {
     /// The stored hole state (§6.3), indexed by [`FeatureId`]; `None` for features that
     /// are not holes or that have been deleted.
     hole_states: Vec<Option<HoleState>>,
+    /// The stored fillet state (§7.5), indexed by [`FeatureId`]; `None` for features
+    /// that are not fillets or that have been deleted.
+    fillet_states: Vec<Option<FilletState>>,
     /// The stored thread state (§14.3), indexed by [`FeatureId`]: a tapped hole's hidden
     /// thread (no timeline node) and standalone thread features. `None` for features that
     /// are not threads or that have been deleted.
@@ -180,6 +184,7 @@ impl Component {
             profiles: Vec::new(),
             extrude_states: Vec::new(),
             hole_states: Vec::new(),
+            fillet_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -558,6 +563,43 @@ impl Component {
         self.hole_states[idx] = Some(state);
     }
 
+    /// The stored fillet state of a live fillet feature (§7.5), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn fillet_state(&self, id: FeatureId) -> Option<&FilletState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.fillet_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored fillet state of a live fillet feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn fillet_state_mut(&mut self, id: FeatureId) -> Option<&mut FilletState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.fillet_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the fillet state of a fillet feature (the fillet `add`/`convert` paths
+    /// allocate the state; the table is parallel to the feature arena, `None` for
+    /// non-fillets). A foreign handle stores nothing here (finding 2).
+    pub fn set_fillet_state(&mut self, id: FeatureId, state: FilletState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.fillet_states.len() <= idx {
+            self.fillet_states.resize(idx + 1, None);
+        }
+        self.fillet_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -801,6 +843,10 @@ impl Component {
         // deleted hole takes its stored hole state and a deleted thread takes its
         // stored thread state (the ownership records go with them).
         if let Some(slot) = self.hole_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The fillet table loses the feature with it too (§7.5).
+        if let Some(slot) = self.fillet_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.thread_states.get_mut(id.index() as usize) {
@@ -1108,6 +1154,13 @@ impl Component {
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {
         self.params.allocate(role, expression)
+    }
+
+    /// Frees a parameter this component owns: the delete paths free a feature's
+    /// parameters without compacting the numbering (U-GEN4) and the names stay
+    /// burned. Used by the fillet edge-set deletes (§7.7).
+    pub fn remove_param(&mut self, id: ParamId) {
+        self.params.remove(id);
     }
 
     /// Edits the expression of a parameter this component owns (finding 10): the new

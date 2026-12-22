@@ -21,6 +21,10 @@
 //!   the [`hole::HoleFeatureInput`]/[`hole::HoleFeature`]/[`hole::HoleFeatures`]
 //!   family and the hole-owned `ClearanceHoleInfo.redefine` path;
 //! - [`hole_add`]: the `HoleFeatures::add` creation routine (§6.1);
+//! - [`fillet`]: the fillet family model (§7, m-z §9.6 rule fillet, m-z §16.3–16.4
+//!   variable radius): the three fillet kinds, the edge-set inputs and feature-side
+//!   sets (§24.6 parameter order, the settled add-time checks), the full-round and
+//!   rule fillet states and the [`fillet::FilletFeatures`] collection;
 //! - [`hole_tables`]: the shipped thread tables (§14.4): the 24 families, their sizes,
 //!   designations and entries, in the reader's map order.
 //!
@@ -37,6 +41,7 @@ pub mod extent;
 pub mod extrude;
 pub mod extrude_add;
 pub mod feature;
+pub mod fillet;
 pub mod hole;
 pub mod hole_add;
 pub mod hole_tables;
@@ -60,6 +65,14 @@ pub use extent::{
 pub use feature::{
     ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureHealthState, FeatureId, FeatureList,
     unique_name,
+};
+pub use fillet::{
+    BlendEntity, FilletConvertInput, FilletEdgeSet, FilletEdgeSetInput, FilletEdgeSetInputs,
+    FilletEdgeSetKind, FilletEdgeSets, FilletFeature, FilletFeatureInput, FilletFeatureTypes,
+    FilletFeatures, FilletState, FullRoundFilletFaceSet, FullRoundFilletFaceSets,
+    FullRoundFilletFeatureInput, RuleFilletFeatureInput, RuleFilletRuleTypes, RuleFilletState,
+    RuleFilletTopologyTypes, SurfaceContinuityTypes, add_fillet, add_full_round_fillet,
+    add_rule_fillet,
 };
 pub use hole::{
     HOLE_DEFAULT_TIP_ANGLE, HoleEdgePositions, HoleFeature, HoleFeatureInput, HoleFeatures,
