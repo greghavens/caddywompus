@@ -21,7 +21,9 @@ use cw_design::{Design, DesignType, NewDesignOptions};
 
 use crate::camera::SceneOrientation;
 use crate::commands::{CommandDefinitions, CommandManager};
-use crate::documents::{DEFAULT_WORKSPACE, DocId, Documents, OpenDocument, Prompter, RENDER_WORKSPACE};
+use crate::documents::{
+    DEFAULT_WORKSPACE, DocId, Documents, OpenDocument, Prompter, RENDER_WORKSPACE,
+};
 use crate::error::{AppError, AppResult, api};
 use crate::preferences::{self, Preferences, Z_UP_ORIENTATION};
 use crate::recent::{RecentEntry, RecentFiles};
@@ -34,10 +36,30 @@ pub const RECENT_FILE: &str = "MRU.xml";
 
 /// The native workspaces: (environment id, name, product type, asset toolbar).
 pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 4] = [
-    (DEFAULT_WORKSPACE, "Design", "DesignProductType", "FusionAssetType"),
-    (RENDER_WORKSPACE, "Render", "DesignProductType", "FusionAssetType"),
-    ("CAMEnvironment", "Manufacture", "CAMProductType", "CAMAssetType"),
-    ("FusionDocumentationEnvironment", "Drawing", "FusionDrawingProductType", "FusionDrawingAssetType"),
+    (
+        DEFAULT_WORKSPACE,
+        "Design",
+        "DesignProductType",
+        "FusionAssetType",
+    ),
+    (
+        RENDER_WORKSPACE,
+        "Render",
+        "DesignProductType",
+        "FusionAssetType",
+    ),
+    (
+        "CAMEnvironment",
+        "Manufacture",
+        "CAMProductType",
+        "CAMAssetType",
+    ),
+    (
+        "FusionDocumentationEnvironment",
+        "Drawing",
+        "FusionDrawingProductType",
+        "FusionDrawingAssetType",
+    ),
 ];
 
 /// Where the application keeps the user's files.
@@ -80,7 +102,9 @@ pub fn load_recent(path: &Path) -> RecentFiles {
     let mut newest_first = Vec::new();
     for event in EventReader::new(std::io::BufReader::new(file)) {
         match event {
-            Ok(XmlEvent::StartElement { name, attributes, .. }) if name.local_name == "Document" => {
+            Ok(XmlEvent::StartElement {
+                name, attributes, ..
+            }) if name.local_name == "Document" => {
                 let get = |key: &str| {
                     attributes
                         .iter()
@@ -93,7 +117,8 @@ pub fn load_recent(path: &Path) -> RecentFiles {
                 newest_first.push(RecentEntry {
                     id: get("DocumentGUID").unwrap_or_default(),
                     display_name: get("DisplayName").unwrap_or_default(),
-                    pinned: get("Pinned").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+                    pinned: get("Pinned")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
                     path: PathBuf::from(path),
                 });
             }
@@ -175,7 +200,11 @@ impl std::fmt::Debug for Application {
 
 fn new_design_of(direct: bool) -> Design {
     Design::new(NewDesignOptions {
-        design_type: if direct { DesignType::Direct } else { DesignType::Parametric },
+        design_type: if direct {
+            DesignType::Direct
+        } else {
+            DesignType::Parametric
+        },
         ..NewDesignOptions::default()
     })
 }
@@ -286,7 +315,11 @@ impl Application {
         if let Some(d) = self.documents.get(id)
             && let Some(path) = d.doc.path()
         {
-            let (cid, name, path) = (d.creation_id().to_owned(), d.name().to_owned(), path.to_path_buf());
+            let (cid, name, path) = (
+                d.creation_id().to_owned(),
+                d.name().to_owned(),
+                path.to_path_buf(),
+            );
             self.recent.add(&cid, &path, &name);
         }
     }
@@ -296,7 +329,12 @@ impl Application {
     ///
     /// # Errors
     /// As [`Documents::save`] and [`Documents::save_as`].
-    pub fn save(&mut self, id: DocId, description: &str, prompter: &mut dyn Prompter) -> AppResult<bool> {
+    pub fn save(
+        &mut self,
+        id: DocId,
+        description: &str,
+        prompter: &mut dyn Prompter,
+    ) -> AppResult<bool> {
         api(|| {
             let d = self
                 .documents
