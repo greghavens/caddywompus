@@ -204,7 +204,9 @@ fn builder_restores_fusion_member_order() {
         for e in archive.entries().iter().filter(|e| e.is_dir()) {
             builder.add_folder(e.name().unwrap()).unwrap();
         }
-        let folder_of = |name: &str| name.rfind('/').map_or("", |i| &name[..=i]);
+        fn folder_of(name: &str) -> &str {
+            name.rfind('/').map_or("", |i| &name[..=i])
+        }
         let folder_rank = |name: &str| {
             let folder = folder_of(name);
             names.iter().position(|n| *n == folder)
