@@ -3,10 +3,9 @@
 //! Operations: set both tolerances, read the linear and angular tolerance, equality within
 //! tolerance, multiple-of within tolerance, and the angle predicates (zero, multiple of a
 //! right angle, zero or a half turn). The tolerance values themselves are settable; the
-//! defaults are checked (U-TOL-1, resolved): the linear tolerance starts at `1e-5` and the
-//! angular tolerance at `1e-4` (see `UNCERTAIN.md`).
+//! linear tolerance starts at `1e-5` and the angular tolerance at `1e-4`.
 
-/// Linear tolerance (distance comparisons).
+/// The linear (distance) and angular tolerances used by every comparison in the solver.
 #[derive(Clone, Copy, Debug)]
 pub struct Tolerances {
     lin: f64,
@@ -15,7 +14,7 @@ pub struct Tolerances {
 
 impl Default for Tolerances {
     fn default() -> Self {
-        // U-TOL-1 (resolved): the linear tolerance starts at 1e-5 and the angular
+        // The linear tolerance starts at 1e-5 and the angular
         // tolerance at 1e-4.
         Self {
             lin: 1e-5,
@@ -112,7 +111,7 @@ mod tests {
 
     #[test]
     fn equal_boundary_is_strict() {
-        // F10: checked equality boundary — exactly the tolerance is NOT equal.
+        checked equality boundary — exactly the tolerance is NOT equal.
         let t = Tolerances::default();
         let tol = t.linear_tolerance();
         assert!(!t.approx_eq(0.0, tol, false));
@@ -132,7 +131,7 @@ mod tests {
 
     #[test]
     fn multiple_of_boundary_is_strict() {
-        // F10: false only when BOTH ends are at least tol away; exactly tol -> false.
+        false only when BOTH ends are at least tol away; exactly tol -> false.
         // Step 1.0 keeps the fmod remainder exactly representable.
         let t = Tolerances::default();
         let tol = t.linear_tolerance();
@@ -149,7 +148,7 @@ mod tests {
         assert!(t.is_zero_angle(2.0 * pi));
         assert!(t.is_zero_angle(-2.0 * pi));
         assert!(!t.is_zero_angle(pi));
-        // F10: is_right_angle_multiple tests multiples of π/2 — 0 and π ARE multiples.
+        is_right_angle_multiple tests multiples of π/2 — 0 and π ARE multiples.
         assert!(t.is_right_angle_multiple(0.0));
         assert!(t.is_right_angle_multiple(pi / 2.0));
         assert!(t.is_right_angle_multiple(pi));
@@ -164,7 +163,7 @@ mod tests {
 
     #[test]
     fn angle_predicates_boundary_is_strict() {
-        // F10: exactly the angular tolerance at either end of the period is NOT inside.
+        exactly the angular tolerance at either end of the period is NOT inside.
         // The inputs keep the fmod remainder exactly representable.
         let t = Tolerances::default();
         let ang = t.angular_tolerance();
