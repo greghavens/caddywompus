@@ -318,7 +318,6 @@ impl BrowserView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cw_design::NewComponentKind;
 
     #[test]
     fn empty_design_tree() {
@@ -338,7 +337,7 @@ mod tests {
         let mut d = Design::new_parametric();
         let sk = d.add_sketch(None).unwrap();
         let root = d.root_component_key();
-        d.add_new_component(root, NewComponentKind::Component).unwrap();
+        d.add_new_component(root, cw_design::types::IDENTITY).unwrap();
         let t = build(&d, "Doc", "mm", &["Front".to_owned()]);
         let labels: Vec<&str> = t.children.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(labels[..4], ["Document Settings", "Named Views", "Origin", "Sketches"]);
