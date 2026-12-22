@@ -1,12 +1,14 @@
 # cw-compute
 
-Batch linear algebra and vector kernels for Fusion-style workloads: the same f64 semantics as
+Batch linear algebra and vector kernels for Fusion-style workloads, built on the f64 semantics of
 [`cw-math`](../cw-math) (single-matrix reference), executed on the best available backend —
 rayon-parallel CPU, CUDA, or Vulkan through [CubeCL](https://github.com/triumphtech/cubecl).
 
-The CPU implementation in [`cpu`](src/cpu.rs) is the reference: every kernel matches `cw-math`
-operation-for-operation (row-major `[f64; 16]` matrices, divide-by-`w` when `w != 1`, cofactor
-inverse, singular when `|det| <= 1e-12`), so GPU results are validated against it.
+The CPU implementation in [`cpu`](src/cpu.rs) is the reference: its transforms, products and
+vector kernels match `cw-math` operation-for-operation (row-major `[f64; 16]` matrices, points
+multiplied by `1 / w`), and its determinant and inverse kernels are full determinants and
+cofactor inverses that report singular matrices (`|det| <= 1e-12`), so GPU results are validated
+against it.
 
 ## Quick start
 
@@ -90,7 +92,7 @@ row-major with `m[row * 4 + col]`. The batch kernels below process `n` items per
 
 | Kernel | Inputs | Output |
 |---|---|---|
-| `transform_points` | 4×4 matrix, n points | transformed points (divides by `w` when `w != 1`) |
+| `transform_points` | 4×4 matrix, n points | transformed points (multiplied by `1 / w`) |
 | `transform_points_multi` | n 4×4 matrices, n points | point `i` transformed by matrix `i` |
 | `transform_vectors` | 4×4 matrix, n vectors | vectors transformed by the linear 3×3 part |
 | `transform_vectors_multi` | n 4×4 matrices, n vectors | same, per-vector matrix |
@@ -105,16 +107,18 @@ row-major with `m[row * 4 + col]`. The batch kernels below process `n` items per
 | `pair_distances` | n point pairs | n distances |
 | `min_distance` | n point pairs | `(distance, index)` of the smallest, ties to the lowest index |
 
-Semantics details (matching `cw-math`): a point transform divides by the homogeneous `w` only
-when `w != 1`; a vector transform uses the upper-left 3×3 only; `normalize` scales by `1/len`
-only when `len > 1e-12`; inverse is the cofactor inverse; a matrix is singular when
-`!det.is_finite() || |det| <= 1e-12`; singular dst cells are left untouched and the singular
-indices are returned sorted.
+Semantics details: a point transform multiplies by the reciprocal of the homogeneous `w`
+(as `cw-math` does); a vector transform uses the upper-left 3×3 only; `normalize` scales by
+`1/len` only when `len > 1e-12`; determinants are the full determinants and inverse is the
+cofactor inverse (unlike `cw-math`'s matrix types, which report the upper-left block
+determinant and always invert); a matrix is singular when `!det.is_finite() || |det| <= 1e-12`;
+singular dst cells are left untouched and the singular indices are returned sorted.
 
 ## Tests
 
-- `tests/cpu_semantics.rs` (always runs): every CPU kernel against `cw-math` as proptests, plus
-  edge cases (tie-breaking, empty batches, singular matrices, layout).
+- `tests/cpu_semantics.rs` (always runs): every CPU kernel against `cw-math` or an independent
+  reference as proptests, plus edge cases (tie-breaking, empty batches, singular matrices,
+  layout).
 - `tests/backend_select.rs` (always runs): probing, `CW_COMPUTE_BACKEND` overrides, device-index
   env handling, `Target::Cpu` routing.
 - `tests/gpu_eq.rs` (compiled with `cuda`/`wgpu`): every kernel against the CPU reference with
