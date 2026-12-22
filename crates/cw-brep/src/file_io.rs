@@ -650,6 +650,7 @@ fn binary_bytes(
     };
     let sab_header = Header {
         magic,
+        format: cw_sab::Format::LE4,
         version: header.version,
         record_count: 0,
         entity_count: header.top_level,
@@ -678,7 +679,7 @@ fn binary_bytes(
         w.record(record.name.split('-').map(str::as_bytes), tokens)
             .map_err(failed)?;
     }
-    w.end_marker(magic).map_err(failed)?;
+    w.end_marker(sab_header.marker_word()).map_err(failed)?;
     Ok(w.into_inner())
 }
 
@@ -1295,7 +1296,7 @@ fn turn_onto(current: Vector3, target: Vector3, axis: Vector3, origin: Point3) -
     if !angle.is_finite() || angle == 0.0 {
         return None;
     }
-    Matrix4::rotation(angle, k, origin).ok()
+    Some(Matrix4::rotation(angle, k, origin))
 }
 
 #[cfg(test)]
