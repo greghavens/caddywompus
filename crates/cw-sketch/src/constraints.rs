@@ -3,7 +3,7 @@
 //! The sketch layer only needs the constraint kinds its own operations are checked to
 //! create: the midpoint constraint `addByMidpoint` creates (the same kind
 //! `GeometricConstraints.addMidPoint` creates), the symmetry constraints `mirror` creates
-//! between each original and its mirror, the boundary constraints split/trim create (kinds
+//! between the mirrored points and curves and their sources, the boundary constraints split/trim create (kinds
 //! checked per case — coincident at end trims, collinear between the pieces of a middle line
 //! cut, concentric for split arcs and middle arc cuts), the tangent constraint the fillet
 //! creator records (two per fillet, one per trimmed pair), the polygon constraint the polygon
@@ -26,10 +26,15 @@ pub enum GeometricConstraint {
     /// creates one of these between a point and the new line: the caller's SketchPoint when
     /// the midpoint input is one, otherwise a new point created at the line's middle.
     MidPoint { line: EntityId, point: EntityId },
-    /// A symmetry constraint between an original and its mirror. `mirror` adds one per
-    /// mirrored pair; for lines these attach to the endpoint SketchPoints in Fusion — the
-    /// crate models the pair at entity level and registers the attachment detail.
-    Symmetry { first: EntityId, second: EntityId },
+    /// A symmetry constraint: `first` and `second` are mirror images about the sketch line
+    /// `line`. `mirror` adds one for every mirrored point other than a centre point and one
+    /// for every mirrored curve other than a line (a line is held symmetric through its
+    /// two end points).
+    Symmetry {
+        first: EntityId,
+        second: EntityId,
+        line: EntityId,
+    },
     /// A coincident constraint (§11.2, `addCoincident(point, sketchEntity)`): `first` is a
     /// sketch point and `second` is another point (the two coincide) or a curve (the point
     /// lies on it — there is no separate point-on-curve kind). Trim ties each new boundary
@@ -88,8 +93,12 @@ impl GeometricConstraint {
     pub fn entities(&self) -> Vec<EntityId> {
         match self {
             Self::MidPoint { line, point } => vec![*line, *point],
-            Self::Symmetry { first, second }
-            | Self::Coincident { first, second }
+            Self::Symmetry {
+                first,
+                second,
+                line,
+            } => vec![*first, *second, *line],
+            Self::Coincident { first, second }
             | Self::Concentric { first, second }
             | Self::Collinear { first, second }
             | Self::Tangent { first, second }
@@ -115,9 +124,14 @@ impl GeometricConstraint {
                 line: f(*line),
                 point: f(*point),
             },
-            Self::Symmetry { first, second } => Self::Symmetry {
+            Self::Symmetry {
+                first,
+                second,
+                line,
+            } => Self::Symmetry {
                 first: f(*first),
                 second: f(*second),
+                line: f(*line),
             },
             Self::Coincident { first, second } => Self::Coincident {
                 first: f(*first),
@@ -173,8 +187,9 @@ mod tests {
         let s = GeometricConstraint::Symmetry {
             first: 3,
             second: 4,
+            line: 5,
         };
-        assert_eq!(s.entities(), vec![3, 4]);
+        assert_eq!(s.entities(), vec![3, 4, 5]);
     }
 
     #[test]
