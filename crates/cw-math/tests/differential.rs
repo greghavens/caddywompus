@@ -169,8 +169,9 @@ fn rotation_with_zero_axis() {
 
 #[test]
 fn rotate_to_fallback_uses_unnormalised_from() {
-    // Mechanism confirmed: antiparallel falls back to a perpendicular axis, normalised iff
-    // |o| > 1e-12; Fusion's exact perpendicular axis is not recoverable. Item 13.
+    // Mechanism confirmed: antiparallel falls back to a perpendicular axis, normalised under
+    // the reference's fallback guard (threshold in the review registry); Fusion's exact
+    // perpendicular axis is not recoverable. Item 13.
     let from = Vector3::new(0.01, 0.0, 0.1);
     let m = Matrix4::rotate_to(from, -from, None).unwrap();
     let axis = Vector3::new(0.1, 0.0, -0.01).normalized();

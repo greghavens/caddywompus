@@ -92,11 +92,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `SINGULAR_DETERMINANT_TOLERANCE`, `is_singular_determinant`. Test:
    `matrix_singular_threshold`.
    CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert copies all
-   16 result cells (inf/NaN included) and returns true; the kernel inverse selects between two
-   internal paths (closed-form identification, branch conditions, pivot behavior and guard
-   value in the review registry);
-   the reference singular test is not a determinant test (its predicate is in the review
-   registry). cw-math's absolute `|det| <= 1e-12` rejection is stricter; kept (the cw-compute
+   16 result cells (inf/NaN included) and returns true; the reference singular test is not a
+   determinant test. The kernel inverse's internal path structure (branch conditions, pivot
+   behavior and guard value) and the singular test's predicate are identified in the review
+   registry. cw-math's absolute `|det| <= 1e-12` rejection is stricter; kept (the cw-compute
    consumers keep compiling unchanged).
 
 10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
@@ -122,15 +121,15 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `Matrix4::rotation`. Test: `rotation_with_zero_axis`.
     CONFIRMED-DIVERGENT. The reference set-to-rotation has NO zero-axis check: the global
     equal-vector tolerance is confirmed as 1e-12; with a zero axis the result is the EXACT
-    identity rotation, no error (the quaternion intermediate and the matrix builder's
-    unit-quaternion assumption are in the review registry). cw-math's
+    identity rotation, no error (the rotation-construction internals are in the review
+    registry). cw-math's
     `InvalidArgument("axis")` rejection is stricter; kept.
 
 13. **Anti-parallel rotate-to fallback axis** is the arbitrary perpendicular of `from`
     computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`. Test:
     `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
-    The reference quaternion constructor takes (from, to, hint): for antiparallel vectors the
+    The reference rotation builder takes (from, to, hint): for antiparallel vectors the
     hint is preferred subject to validity conditions, else an arbitrary perpendicular of
     `from`, then a π rotation about that axis (hint-validity branch conditions and the
     fallback normalisation threshold in the review registry). The perpendicular helper's body
