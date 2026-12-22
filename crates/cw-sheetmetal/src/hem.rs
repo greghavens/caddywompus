@@ -26,7 +26,11 @@
 //!
 //! Units: lengths in cm, angles in radians (§1.5).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_features::ValueInput;
+use cw_math::tolerance::kernel;
 use cw_topology::EdgeId;
 
 use crate::enums::{BendPositionTypes, HemFeatureDefinitionTypes};
@@ -34,6 +38,9 @@ use crate::error::{SheetMetalError, failure};
 use crate::overrides::{
     BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
 };
+use crate::rules::SheetMetalRule;
+use crate::timeline::{CANNOT_BE_EDITED_MSG, Timeline, TimelineObject};
+use crate::value::{self, api};
 
 /// §1.10/§8: the null-edge message of the hem setters (shared message; attribution
 /// UNCERTAIN SM-29).
@@ -62,6 +69,13 @@ const NOT_A_ROLLED_MSG: &str = "This hem feature is not a rolled hem";
 const NOT_A_TEARDROP_MSG: &str = "This hem feature is not a teardrop hem";
 const NOT_A_ROPE_MSG: &str = "This hem feature is not a rope hem";
 const NOT_A_DOUBLE_MSG: &str = "This hem feature is not a double hem";
+/// §5.6: an active bend-radius override on a Rolled, Rope or Teardrop hem (those hems
+/// define their curl with their own radius; code 3).
+const BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG: &str =
+    "bendRadiusOverride is not supported for rolled, rope and teardrop hems";
+/// §5.6: the corner-relief overrides do not apply to hem geometry (code 3).
+const CORNER_OVERRIDE_NOT_SUPPORTED_MSG: &str =
+    "corner relief overrides are not supported for hems";
 
 /// Identity of a created hem feature, allocated by [`HemFeatures::add`].
 ///
@@ -307,8 +321,6 @@ pub struct HemFeatureInput {
     parameters: Option<HemParameters>,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
-    two_bend_corner_override: TwoBendCornerOverride,
-    three_bend_corner_override: ThreeBendCornerOverride,
 }
 
 impl HemFeatureInput {
@@ -323,8 +335,6 @@ impl HemFeatureInput {
             parameters: None,
             bend_radius_override: BendRadiusOverride::input(),
             bend_relief_override: BendReliefOverride::input(),
-            two_bend_corner_override: TwoBendCornerOverride::input(),
-            three_bend_corner_override: ThreeBendCornerOverride::input(),
         }
     }
 
@@ -338,15 +348,17 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Flat;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Flat { length });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Flat;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Flat { length });
+            Ok(true)
+        })
     }
 
     /// `setOpenHem(edge, length, gap, isFlipped, bendPositionType)` (§8.2). The
@@ -361,16 +373,18 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Open;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Open { gap, length });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Open;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Open { gap, length });
+            Ok(true)
+        })
     }
 
     /// `setRolledHem(edge, radius, angle, isFlipped, bendPositionType)` (§8.2). The
@@ -385,16 +399,18 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let angle = check_value(angle, INVALID_ANGLE_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Rolled;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Rolled { radius, angle });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            let angle = check_value(angle, INVALID_ANGLE_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Rolled;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Rolled { radius, angle });
+            Ok(true)
+        })
     }
 
     /// `setRopeHem(edge, length, gap, radius, isFlipped, bendPositionType)` (§8.2):
@@ -408,21 +424,23 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Rope;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Rope {
-            radius,
-            gap,
-            length,
-        });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Rope;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Rope {
+                radius,
+                gap,
+                length,
+            });
+            Ok(true)
+        })
     }
 
     /// `setTeardropHem(edge, radius, length, gap, isFlipped, bendPositionType)`
@@ -436,21 +454,23 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Teardrop;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Teardrop {
-            radius,
-            length,
-            gap,
-        });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Teardrop;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Teardrop {
+                radius,
+                length,
+                gap,
+            });
+            Ok(true)
+        })
     }
 
     /// `setDoubleHem(edge, gap, length, setback, isFlipped, bendPositionType)`
@@ -464,21 +484,23 @@ impl HemFeatureInput {
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let setback = check_value(setback, INVALID_SETBACK_MSG)?;
-        check_bend_position(bend_position)?;
-        self.hem_type = HemFeatureDefinitionTypes::Double;
-        self.edge = Some(edge);
-        self.is_flipped = is_flipped;
-        self.bend_position = Some(bend_position);
-        self.parameters = Some(HemParameters::Double {
-            gap,
-            length,
-            setback,
-        });
-        Ok(true)
+        api(|| {
+            let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let setback = check_value(setback, INVALID_SETBACK_MSG)?;
+            check_bend_position(bend_position)?;
+            self.hem_type = HemFeatureDefinitionTypes::Double;
+            self.edge = Some(edge);
+            self.is_flipped = is_flipped;
+            self.bend_position = Some(bend_position);
+            self.parameters = Some(HemParameters::Double {
+                gap,
+                length,
+                setback,
+            });
+            Ok(true)
+        })
     }
 
     /// `bendRadiusOverride` (§8.2, preview): never null; default off.
@@ -503,26 +525,21 @@ impl HemFeatureInput {
         &mut self.bend_relief_override
     }
 
-    /// `twoBendCornerOverride` (§8.2, preview): default off.
-    #[must_use]
-    pub fn two_bend_corner_override(&self) -> &TwoBendCornerOverride {
-        &self.two_bend_corner_override
+    /// `twoBendCornerOverride` (§8.2, §5.6): corner relief does not apply to hem
+    /// geometry, so the override is not supported (code 3).
+    ///
+    /// # Errors
+    /// Always [`SheetMetalError::BadApi`] (code 3).
+    pub fn two_bend_corner_override(&self) -> Result<TwoBendCornerOverride, SheetMetalError> {
+        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
     }
 
-    /// The mutable two-bend corner override (see [`Self::two_bend_corner_override`]).
-    pub fn two_bend_corner_override_mut(&mut self) -> &mut TwoBendCornerOverride {
-        &mut self.two_bend_corner_override
-    }
-
-    /// `threeBendCornerOverride` (§8.2, preview): default off.
-    #[must_use]
-    pub fn three_bend_corner_override(&self) -> &ThreeBendCornerOverride {
-        &self.three_bend_corner_override
-    }
-
-    /// The mutable three-bend corner override (see [`Self::three_bend_corner_override`]).
-    pub fn three_bend_corner_override_mut(&mut self) -> &mut ThreeBendCornerOverride {
-        &mut self.three_bend_corner_override
+    /// `threeBendCornerOverride` (§8.2, §5.6): not supported on a hem (code 3).
+    ///
+    /// # Errors
+    /// Always [`SheetMetalError::BadApi`] (code 3).
+    pub fn three_bend_corner_override(&self) -> Result<ThreeBendCornerOverride, SheetMetalError> {
+        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
     }
 }
 
@@ -536,194 +553,418 @@ impl Default for HemFeatureInput {
 // §8.4 HemFeatureDefinition
 // ---------------------------------------------------------------------------
 
-/// [`HemDefinition`]: the hem definition of a created feature (§8.4).
+/// The stored definition of a created hem (§8.4).
+#[derive(Clone, Debug)]
+struct DefinitionData {
+    hem_type: HemFeatureDefinitionTypes,
+    edge: EdgeId,
+    is_flipped: bool,
+    bend_position: BendPositionTypes,
+    parameters: HemParameters,
+}
+
+/// The one record a created hem's handles share.
+#[derive(Debug)]
+struct HemRecord {
+    id: HemId,
+    name: String,
+    definition: DefinitionData,
+    bend_radius_override: BendRadiusOverride,
+    bend_relief_override: BendReliefOverride,
+    timeline: TimelineObject,
+}
+
+/// The collection state the feature handles see: the records and the rule the compute
+/// checks run against.
+#[derive(Debug, Default)]
+struct HemShared {
+    records: Vec<Rc<RefCell<HemRecord>>>,
+    count: u32,
+    active_rule: Option<SheetMetalRule>,
+}
+
+impl HemShared {
+    /// The sheet thickness the compute checks use: the active rule's, or the fail-safe
+    /// rule's when none is set (§4.4).
+    fn thickness(&self) -> Result<f64, SheetMetalError> {
+        self.active_rule
+            .clone()
+            .unwrap_or_else(SheetMetalRule::fail_safe)
+            .thickness()
+            .value()
+    }
+}
+
+/// The value of one hem parameter in its unit context, or `message` (code 3) when it does
+/// not evaluate to a finite value.
+fn resolved(
+    value: &ValueInput,
+    units: &str,
+    message: &'static str,
+) -> Result<f64, SheetMetalError> {
+    value::evaluate(value, units).ok_or(SheetMetalError::BadApi(message))
+}
+
+/// The resolved compute values of a hem definition (§8.5): lengths in cm, the angle in
+/// radians (a string with a bare number reads degrees). A value that does not evaluate
+/// fails with its "Invalid … distance" message (code 3).
+fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetMetalError> {
+    let length = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_LENGTH_MSG);
+    let gap = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_GAP_MSG);
+    let radius = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_RADIUS_MSG);
+    let mut values = HemComputeValues {
+        length: 0.0,
+        gap: 0.0,
+        radius: 0.0,
+        angle: 0.0,
+        setback: 0.0,
+    };
+    match parameters {
+        HemParameters::Flat { length: l } => values.length = length(l)?,
+        HemParameters::Open { gap: g, length: l } => {
+            values.gap = gap(g)?;
+            values.length = length(l)?;
+        }
+        HemParameters::Rolled {
+            radius: r,
+            angle: a,
+        } => {
+            values.radius = radius(r)?;
+            values.angle = resolved(a, value::ANGLE, INVALID_ANGLE_MSG)?;
+        }
+        HemParameters::Teardrop {
+            radius: r,
+            length: l,
+            gap: g,
+        }
+        | HemParameters::Rope {
+            radius: r,
+            gap: g,
+            length: l,
+        } => {
+            values.radius = radius(r)?;
+            values.gap = gap(g)?;
+            values.length = length(l)?;
+        }
+        HemParameters::Double {
+            gap: g,
+            length: l,
+            setback: s,
+        } => {
+            values.gap = gap(g)?;
+            values.length = length(l)?;
+            values.setback = resolved(s, value::LENGTH, INVALID_SETBACK_MSG)?;
+        }
+    }
+    Ok(values)
+}
+
+/// Whether the hem kind takes a bend-radius override (§5.6): Rolled, Rope and Teardrop
+/// define their curl with their own radius, so the override is not supported there.
+const fn supports_bend_radius_override(kind: HemFeatureDefinitionTypes) -> bool {
+    !matches!(
+        kind,
+        HemFeatureDefinitionTypes::Rolled
+            | HemFeatureDefinitionTypes::Rope
+            | HemFeatureDefinitionTypes::Teardrop
+    )
+}
+
+/// The compute-time checks of a hem definition (§5.6, §8.5): an active bend-radius
+/// override on a hem kind that does not support it, a value that does not evaluate, then
+/// the toolkit value test against the sheet thickness. The first failure is returned with
+/// code 3.
+fn check_definition(
+    definition: &DefinitionData,
+    bend_radius_override: &BendRadiusOverride,
+    thickness: f64,
+) -> Result<(), SheetMetalError> {
+    if bend_radius_override.is_overridden() && !supports_bend_radius_override(definition.hem_type) {
+        return Err(SheetMetalError::BadApi(
+            BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
+        ));
+    }
+    let values = compute_values(&definition.parameters)?;
+    match hem_compute_check(
+        definition.hem_type,
+        &values,
+        thickness,
+        definition.bend_position,
+        kernel::resabs(),
+    ) {
+        Some(failure) => Err(SheetMetalError::BadApi(failure)),
+        None => Ok(()),
+    }
+}
+
+/// [`HemDefinition`]: the hem definition of a created feature (§8.4), a handle onto the
+/// feature's record — every handle of the same feature reads and edits the same state.
 ///
 /// The base members are `hemEdge` (get/set), `isFlipped` (get/set, exists on every
 /// type) and `bendPositionType` (get/set). The definition's bend-position setter
 /// never rejects a value: it stores TangentToSide (4) when given 4 and StartEdge (3)
 /// for any other value (§8.5); the getter returns the stored (normalized) value.
-/// The internal-validation failure (code 2) of the hemEdge setter
-/// is the null-edge internal failure, unrepresentable in the typed model
-/// (UNCERTAIN SM-30).
+/// The setters edit an existing feature, so they need the timeline marker immediately
+/// before the feature (§1.10); otherwise they fail with code 3 and change nothing. The
+/// internal-validation failure (code 2) of the hemEdge setter is the null-edge internal
+/// failure, unrepresentable in the typed model (UNCERTAIN SM-30).
 ///
 /// The per-type members are read-only ModelParameters (§8.4); they are modeled as
 /// the typed getters below, which fail with "This hem feature is not a …
 /// hem" when the feature is of another type (UNCERTAIN SM-30).
 #[derive(Clone, Debug)]
 pub struct HemDefinition {
-    hem_type: HemFeatureDefinitionTypes,
-    edge: EdgeId,
-    is_flipped: bool,
-    bend_position: BendPositionTypes,
-    parameters: Option<HemParameters>,
+    record: Rc<RefCell<HemRecord>>,
+    timeline: TimelineObject,
 }
 
 impl HemDefinition {
+    fn data(&self) -> std::cell::Ref<'_, DefinitionData> {
+        std::cell::Ref::map(self.record.borrow(), |record| &record.definition)
+    }
+
     /// The definition kind. A feature created through [`HemFeatures::add`] always
     /// has a known kind; reading a feature whose internal kind is outside 1..6
     /// throws BadApiCallError (§8.5), which this model cannot reach.
     #[must_use]
-    pub const fn hem_type(&self) -> HemFeatureDefinitionTypes {
-        self.hem_type
+    pub fn hem_type(&self) -> HemFeatureDefinitionTypes {
+        self.data().hem_type
     }
 
     /// `hemEdge` (§8.4): get.
     #[must_use]
-    pub const fn hem_edge(&self) -> EdgeId {
-        self.edge
+    pub fn hem_edge(&self) -> EdgeId {
+        self.data().edge
     }
 
-    /// `hemEdge(value)` (§8.4): set. The typed edge cannot be null; the setter's
-    /// internal-error path is UNCERTAIN SM-30. Roll-back applies immediately in this
-    /// standalone model (U-1 residue).
-    pub const fn set_hem_edge(&mut self, edge: EdgeId) -> bool {
-        self.edge = edge;
-        true
+    /// `hemEdge(value)` (§8.4): set — needs the roll-back (§1.10). The typed edge
+    /// cannot be null; the setter's internal-error path is UNCERTAIN SM-30.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) when the feature is not rolled back to.
+    pub fn set_hem_edge(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            self.record.borrow_mut().definition.edge = edge;
+            Ok(true)
+        })
     }
 
     /// `isFlipped` (§8.4): get. The header describes it only for open hems, but it
     /// exists on every type.
     #[must_use]
-    pub const fn is_flipped(&self) -> bool {
-        self.is_flipped
+    pub fn is_flipped(&self) -> bool {
+        self.data().is_flipped
     }
 
-    /// `isFlipped(value)` (§8.4): set.
-    pub const fn set_is_flipped(&mut self, is_flipped: bool) -> bool {
-        self.is_flipped = is_flipped;
-        true
+    /// `isFlipped(value)` (§8.4): set — needs the roll-back (§1.10).
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) when the feature is not rolled back to.
+    pub fn set_is_flipped(&self, is_flipped: bool) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            self.record.borrow_mut().definition.is_flipped = is_flipped;
+            Ok(true)
+        })
     }
 
     /// `bendPositionType` (§8.4, §8.5): get — 4 when the stored value is 4, 3
     /// otherwise; the stored value is always normalized.
     #[must_use]
-    pub const fn bend_position_type(&self) -> BendPositionTypes {
-        self.bend_position
+    pub fn bend_position_type(&self) -> BendPositionTypes {
+        self.data().bend_position
     }
 
     /// `bendPositionType(value)` (§8.4, §8.5): set — stores TangentToSide (4) when
-    /// given 4 and StartEdge (3) for **any other value**, without an error. Unlike
-    /// the input setters, it never rejects.
-    pub fn set_bend_position_type(&mut self, bend_position: BendPositionTypes) -> bool {
-        self.bend_position = if bend_position == BendPositionTypes::TangentToSide {
-            BendPositionTypes::TangentToSide
-        } else {
-            BendPositionTypes::StartEdge
-        };
-        true
+    /// given 4 and StartEdge (3) for **any other value**; unlike the input setters, it
+    /// never rejects the value. It needs the roll-back (§1.10).
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) when the feature is not rolled back to.
+    pub fn set_bend_position_type(
+        &self,
+        bend_position: BendPositionTypes,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            self.record.borrow_mut().definition.bend_position =
+                if bend_position == BendPositionTypes::TangentToSide {
+                    BendPositionTypes::TangentToSide
+                } else {
+                    BendPositionTypes::StartEdge
+                };
+            Ok(true)
+        })
+    }
+
+    /// One per-type member: `pick` reads it from the parameters of its own kind;
+    /// another kind fails with the type-guard `message`.
+    fn member(
+        &self,
+        pick: impl FnOnce(&HemParameters) -> Option<&ValueInput>,
+        message: &'static str,
+    ) -> Result<ValueInput, SheetMetalError> {
+        api(|| {
+            pick(&self.data().parameters)
+                .cloned()
+                .ok_or(SheetMetalError::BadApi(message))
+        })
     }
 
     /// FlatHemFeatureDefinition.`length`: fails with the type-guard message when the
     /// feature is not a flat hem.
-    pub fn flat_length(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Flat { length }) => Ok(length),
-            _ => Err(SheetMetalError::BadApi(NOT_A_FLAT_MSG)),
-        }
+    pub fn flat_length(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Flat { length } => Some(length),
+                _ => None,
+            },
+            NOT_A_FLAT_MSG,
+        )
     }
 
     /// OpenHemFeatureDefinition.`gap`.
-    pub fn open_gap(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Open { gap, .. }) => Ok(gap),
-            _ => Err(SheetMetalError::BadApi(NOT_A_OPEN_MSG)),
-        }
+    pub fn open_gap(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Open { gap, .. } => Some(gap),
+                _ => None,
+            },
+            NOT_A_OPEN_MSG,
+        )
     }
 
     /// OpenHemFeatureDefinition.`length`.
-    pub fn open_length(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Open { length, .. }) => Ok(length),
-            _ => Err(SheetMetalError::BadApi(NOT_A_OPEN_MSG)),
-        }
+    pub fn open_length(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Open { length, .. } => Some(length),
+                _ => None,
+            },
+            NOT_A_OPEN_MSG,
+        )
     }
 
     /// RolledHemFeatureDefinition.`radius`.
-    pub fn rolled_radius(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Rolled { radius, .. }) => Ok(radius),
-            _ => Err(SheetMetalError::BadApi(NOT_A_ROLLED_MSG)),
-        }
+    pub fn rolled_radius(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Rolled { radius, .. } => Some(radius),
+                _ => None,
+            },
+            NOT_A_ROLLED_MSG,
+        )
     }
 
     /// RolledHemFeatureDefinition.`angle`.
-    pub fn rolled_angle(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Rolled { angle, .. }) => Ok(angle),
-            _ => Err(SheetMetalError::BadApi(NOT_A_ROLLED_MSG)),
-        }
+    pub fn rolled_angle(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Rolled { angle, .. } => Some(angle),
+                _ => None,
+            },
+            NOT_A_ROLLED_MSG,
+        )
     }
 
     /// TeardropHemFeatureDefinition.`radius`.
-    pub fn teardrop_radius(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Teardrop { radius, .. }) => Ok(radius),
-            _ => Err(SheetMetalError::BadApi(NOT_A_TEARDROP_MSG)),
-        }
+    pub fn teardrop_radius(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Teardrop { radius, .. } => Some(radius),
+                _ => None,
+            },
+            NOT_A_TEARDROP_MSG,
+        )
     }
 
     /// TeardropHemFeatureDefinition.`length`.
-    pub fn teardrop_length(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Teardrop { length, .. }) => Ok(length),
-            _ => Err(SheetMetalError::BadApi(NOT_A_TEARDROP_MSG)),
-        }
+    pub fn teardrop_length(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Teardrop { length, .. } => Some(length),
+                _ => None,
+            },
+            NOT_A_TEARDROP_MSG,
+        )
     }
 
     /// TeardropHemFeatureDefinition.`gap`.
-    pub fn teardrop_gap(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Teardrop { gap, .. }) => Ok(gap),
-            _ => Err(SheetMetalError::BadApi(NOT_A_TEARDROP_MSG)),
-        }
+    pub fn teardrop_gap(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Teardrop { gap, .. } => Some(gap),
+                _ => None,
+            },
+            NOT_A_TEARDROP_MSG,
+        )
     }
 
     /// RopeHemFeatureDefinition.`radius`.
-    pub fn rope_radius(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Rope { radius, .. }) => Ok(radius),
-            _ => Err(SheetMetalError::BadApi(NOT_A_ROPE_MSG)),
-        }
+    pub fn rope_radius(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Rope { radius, .. } => Some(radius),
+                _ => None,
+            },
+            NOT_A_ROPE_MSG,
+        )
     }
 
     /// RopeHemFeatureDefinition.`gap`.
-    pub fn rope_gap(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Rope { gap, .. }) => Ok(gap),
-            _ => Err(SheetMetalError::BadApi(NOT_A_ROPE_MSG)),
-        }
+    pub fn rope_gap(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Rope { gap, .. } => Some(gap),
+                _ => None,
+            },
+            NOT_A_ROPE_MSG,
+        )
     }
 
     /// RopeHemFeatureDefinition.`length`.
-    pub fn rope_length(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Rope { length, .. }) => Ok(length),
-            _ => Err(SheetMetalError::BadApi(NOT_A_ROPE_MSG)),
-        }
+    pub fn rope_length(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Rope { length, .. } => Some(length),
+                _ => None,
+            },
+            NOT_A_ROPE_MSG,
+        )
     }
 
     /// DoubleHemFeatureDefinition.`gap`.
-    pub fn double_gap(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Double { gap, .. }) => Ok(gap),
-            _ => Err(SheetMetalError::BadApi(NOT_A_DOUBLE_MSG)),
-        }
+    pub fn double_gap(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Double { gap, .. } => Some(gap),
+                _ => None,
+            },
+            NOT_A_DOUBLE_MSG,
+        )
     }
 
     /// DoubleHemFeatureDefinition.`length`.
-    pub fn double_length(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Double { length, .. }) => Ok(length),
-            _ => Err(SheetMetalError::BadApi(NOT_A_DOUBLE_MSG)),
-        }
+    pub fn double_length(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Double { length, .. } => Some(length),
+                _ => None,
+            },
+            NOT_A_DOUBLE_MSG,
+        )
     }
 
     /// DoubleHemFeatureDefinition.`setback`.
-    pub fn double_setback(&self) -> Result<&ValueInput, SheetMetalError> {
-        match &self.parameters {
-            Some(HemParameters::Double { setback, .. }) => Ok(setback),
-            _ => Err(SheetMetalError::BadApi(NOT_A_DOUBLE_MSG)),
-        }
+    pub fn double_setback(&self) -> Result<ValueInput, SheetMetalError> {
+        self.member(
+            |p| match p {
+                HemParameters::Double { setback, .. } => Some(setback),
+                _ => None,
+            },
+            NOT_A_DOUBLE_MSG,
+        )
     }
 }
 
@@ -731,228 +972,306 @@ impl HemDefinition {
 // §8.3 HemFeature
 // ---------------------------------------------------------------------------
 
-/// [`HemFeature`]: the created hem feature (§8.3).
+/// [`HemFeature`]: the created hem feature (§8.3), a handle onto the one record the
+/// collection keeps — `add`, `item`, `itemByName` and every clone see the same state.
 ///
-/// Fusion edits an existing feature through an edit request and a timeline roll-back;
-/// this standalone model has no timeline, so the redefine methods apply immediately
-/// (U-1 residue; whether a failed redefine leaves the old type and parameters
-/// unchanged is UNCERTAIN U-70 — the modeled methods check before storing, so a
-/// failed call changes nothing).
+/// Fusion edits an existing feature through an edit request with the timeline rolled back
+/// to it (§1.10): the redefine members, the definition setters and the override edits need
+/// the marker immediately before the feature ([`HemFeature::timeline_object`] →
+/// `roll_to(true)`); otherwise they fail with code 3 and change nothing. A redefine is
+/// checked whole — arguments, then the compute checks of `add` against the collection's
+/// rule — before anything is written (UNCERTAIN U-70 for the exact roll-back of a failed
+/// edit).
 #[derive(Clone, Debug)]
 pub struct HemFeature {
-    id: HemId,
-    name: String,
-    definition: HemDefinition,
-    bend_radius_override: BendRadiusOverride,
-    bend_relief_override: BendReliefOverride,
-    two_bend_corner_override: TwoBendCornerOverride,
-    three_bend_corner_override: ThreeBendCornerOverride,
+    record: Rc<RefCell<HemRecord>>,
+    shared: Rc<RefCell<HemShared>>,
+    timeline: TimelineObject,
 }
 
 impl HemFeature {
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> HemId {
-        self.id
+    pub fn id(&self) -> HemId {
+        self.record.borrow().id
     }
 
     /// The feature name.
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.timeline.clone()
     }
 
     /// `definitionType` (§8.3): get.
     #[must_use]
-    pub const fn definition_type(&self) -> HemFeatureDefinitionTypes {
-        self.definition.hem_type
+    pub fn definition_type(&self) -> HemFeatureDefinitionTypes {
+        self.record.borrow().definition.hem_type
     }
 
-    /// `definition` (§8.3): get — cast it to the matching subclass through the typed
-    /// getters of [`HemDefinition`].
+    /// `definition` (§8.3): get — a handle onto this feature's definition; cast it to
+    /// the matching subclass through the typed getters of [`HemDefinition`].
     #[must_use]
-    pub const fn definition(&self) -> &HemDefinition {
-        &self.definition
+    pub fn definition(&self) -> HemDefinition {
+        HemDefinition {
+            record: Rc::clone(&self.record),
+            timeline: self.timeline.clone(),
+        }
     }
 
-    /// The mutable definition (the edit setters apply immediately in this standalone
-    /// model; see [`HemFeature`]).
-    pub const fn definition_mut(&mut self) -> &mut HemDefinition {
-        &mut self.definition
+    /// The shared redefine path (§8.3): the roll-back gate, the argument checks of the
+    /// input setters (already run by the caller into `parameters`), the bend-position
+    /// check, then the compute checks of `add` against a candidate definition; only a
+    /// passing candidate is written.
+    fn redefine(
+        &self,
+        parameters: Result<HemParameters, SheetMetalError>,
+        is_flipped: bool,
+        bend_position: BendPositionTypes,
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            let parameters = parameters?;
+            check_bend_position(bend_position)?;
+            let candidate = {
+                let record = self.record.borrow();
+                DefinitionData {
+                    hem_type: parameters.kind(),
+                    edge: record.definition.edge,
+                    is_flipped,
+                    bend_position,
+                    parameters,
+                }
+            };
+            let thickness = self.shared.borrow().thickness()?;
+            check_definition(
+                &candidate,
+                &self.record.borrow().bend_radius_override,
+                thickness,
+            )?;
+            self.record.borrow_mut().definition = candidate;
+            Ok(true)
+        })
     }
 
     /// `redefineAsFlatHem(length, isFlipped, bendPositionType)` (§8.3): takes the
     /// same values as the input method **without the edge** (the current `hemEdge`
     /// is kept), in the same order and with the same types. The redefine members
     /// build the same request and refuse the same values (§1.10). A failed call
-    /// changes nothing (U-70 modeled).
+    /// changes nothing.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate, a null value, a
+    /// refused bend position or a failing compute check.
     pub fn redefine_as_flat_hem(
-        &mut self,
+        &self,
         length: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Flat { length });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Flat;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            Ok(HemParameters::Flat {
+                length: check_value(length, INVALID_LENGTH_MSG)?,
+            })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
     /// `redefineAsOpenHem(length, gap, isFlipped, bendPositionType)` (§8.3).
+    ///
+    /// # Errors
+    /// As [`Self::redefine_as_flat_hem`].
     pub fn redefine_as_open_hem(
-        &mut self,
+        &self,
         length: Option<ValueInput>,
         gap: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Open { gap, length });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Open;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            Ok(HemParameters::Open { gap, length })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
     /// `redefineAsRolledHem(radius, angle, isFlipped, bendPositionType)` (§8.3).
+    ///
+    /// # Errors
+    /// As [`Self::redefine_as_flat_hem`].
     pub fn redefine_as_rolled_hem(
-        &mut self,
+        &self,
         radius: Option<ValueInput>,
         angle: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let angle = check_value(angle, INVALID_ANGLE_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Rolled { radius, angle });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Rolled;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            let angle = check_value(angle, INVALID_ANGLE_MSG)?;
+            Ok(HemParameters::Rolled { radius, angle })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
     /// `redefineAsRopeHem(length, gap, radius, isFlipped, bendPositionType)` (§8.3).
+    ///
+    /// # Errors
+    /// As [`Self::redefine_as_flat_hem`].
     pub fn redefine_as_rope_hem(
-        &mut self,
+        &self,
         length: Option<ValueInput>,
         gap: Option<ValueInput>,
         radius: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Rope {
-            radius,
-            gap,
-            length,
-        });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Rope;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            Ok(HemParameters::Rope {
+                radius,
+                gap,
+                length,
+            })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
     /// `redefineAsTeardropHem(radius, length, gap, isFlipped, bendPositionType)`
     /// (§8.3): radius before length.
+    ///
+    /// # Errors
+    /// As [`Self::redefine_as_flat_hem`].
     pub fn redefine_as_teardrop_hem(
-        &mut self,
+        &self,
         radius: Option<ValueInput>,
         length: Option<ValueInput>,
         gap: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let radius = check_value(radius, INVALID_RADIUS_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Teardrop {
-            radius,
-            length,
-            gap,
-        });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Teardrop;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            let radius = check_value(radius, INVALID_RADIUS_MSG)?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            Ok(HemParameters::Teardrop {
+                radius,
+                length,
+                gap,
+            })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
     /// `redefineAsDoubleHem(gap, length, setback, isFlipped, bendPositionType)`
     /// (§8.3): gap before length.
+    ///
+    /// # Errors
+    /// As [`Self::redefine_as_flat_hem`].
     pub fn redefine_as_double_hem(
-        &mut self,
+        &self,
         gap: Option<ValueInput>,
         length: Option<ValueInput>,
         setback: Option<ValueInput>,
         is_flipped: bool,
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
-        let gap = check_value(gap, INVALID_GAP_MSG)?;
-        let length = check_value(length, INVALID_LENGTH_MSG)?;
-        let setback = check_value(setback, INVALID_SETBACK_MSG)?;
-        check_bend_position(bend_position)?;
-        self.definition.parameters = Some(HemParameters::Double {
-            gap,
-            length,
-            setback,
-        });
-        self.definition.hem_type = HemFeatureDefinitionTypes::Double;
-        self.definition.is_flipped = is_flipped;
-        self.definition.bend_position = bend_position;
-        Ok(true)
+        let parameters = (|| {
+            let gap = check_value(gap, INVALID_GAP_MSG)?;
+            let length = check_value(length, INVALID_LENGTH_MSG)?;
+            let setback = check_value(setback, INVALID_SETBACK_MSG)?;
+            Ok(HemParameters::Double {
+                gap,
+                length,
+                setback,
+            })
+        })();
+        self.redefine(parameters, is_flipped, bend_position)
     }
 
-    /// `bendRadiusOverride` (§8.3, preview): never null; default off.
+    /// `bendRadiusOverride` (§8.3, preview): the feature-side override, default off.
+    /// Not supported on Rolled, Rope and Teardrop hems (§5.6), which fail with code 3.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) on a Rolled, Rope or Teardrop hem.
+    pub fn bend_radius_override(&self) -> Result<BendRadiusOverride, SheetMetalError> {
+        api(|| {
+            let record = self.record.borrow();
+            if supports_bend_radius_override(record.definition.hem_type) {
+                Ok(record.bend_radius_override.clone())
+            } else {
+                Err(SheetMetalError::BadApi(
+                    BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
+                ))
+            }
+        })
+    }
+
+    /// Edits the bend-radius override (§5.2): needs the roll-back (§1.10) and a hem kind
+    /// that supports the override; the edit is applied to a candidate and stored only
+    /// when it passes.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or an unsupported kind.
+    pub fn edit_bend_radius_override<R>(
+        &self,
+        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            let mut candidate = self.bend_radius_override()?;
+            let result = edit(&mut candidate);
+            self.record.borrow_mut().bend_radius_override = candidate;
+            Ok(result)
+        })
+    }
+
+    /// `bendReliefOverride` (§8.3, preview): the feature-side override, default off.
     #[must_use]
-    pub fn bend_radius_override(&self) -> &BendRadiusOverride {
-        &self.bend_radius_override
+    pub fn bend_relief_override(&self) -> BendReliefOverride {
+        self.record.borrow().bend_relief_override.clone()
     }
 
-    /// The mutable bend-radius override (see [`Self::bend_radius_override`]).
-    pub fn bend_radius_override_mut(&mut self) -> &mut BendRadiusOverride {
-        &mut self.bend_radius_override
+    /// Edits the bend-relief override (§5.3): needs the roll-back (§1.10).
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) when the feature is not rolled back to.
+    pub fn edit_bend_relief_override<R>(
+        &self,
+        edit: impl FnOnce(&mut BendReliefOverride) -> R,
+    ) -> Result<R, SheetMetalError> {
+        api(|| {
+            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+            let mut candidate = self.bend_relief_override();
+            let result = edit(&mut candidate);
+            self.record.borrow_mut().bend_relief_override = candidate;
+            Ok(result)
+        })
     }
 
-    /// `bendReliefOverride` (§8.3, preview): default off.
-    #[must_use]
-    pub fn bend_relief_override(&self) -> &BendReliefOverride {
-        &self.bend_relief_override
+    /// `twoBendCornerOverride` (§8.3, §5.6): corner relief does not apply to hem
+    /// geometry, so the override is not supported (code 3).
+    ///
+    /// # Errors
+    /// Always [`SheetMetalError::BadApi`] (code 3).
+    pub fn two_bend_corner_override(&self) -> Result<TwoBendCornerOverride, SheetMetalError> {
+        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
     }
 
-    /// The mutable bend-relief override (see [`Self::bend_relief_override`]).
-    pub fn bend_relief_override_mut(&mut self) -> &mut BendReliefOverride {
-        &mut self.bend_relief_override
-    }
-
-    /// `twoBendCornerOverride` (§8.3, preview): default off.
-    #[must_use]
-    pub fn two_bend_corner_override(&self) -> &TwoBendCornerOverride {
-        &self.two_bend_corner_override
-    }
-
-    /// The mutable two-bend corner override (see [`Self::two_bend_corner_override`]).
-    pub fn two_bend_corner_override_mut(&mut self) -> &mut TwoBendCornerOverride {
-        &mut self.two_bend_corner_override
-    }
-
-    /// `threeBendCornerOverride` (§8.3, preview): default off.
-    #[must_use]
-    pub fn three_bend_corner_override(&self) -> &ThreeBendCornerOverride {
-        &self.three_bend_corner_override
-    }
-
-    /// The mutable three-bend corner override (see [`Self::three_bend_corner_override`]).
-    pub fn three_bend_corner_override_mut(&mut self) -> &mut ThreeBendCornerOverride {
-        &mut self.three_bend_corner_override
+    /// `threeBendCornerOverride` (§8.3, §5.6): not supported on a hem (code 3).
+    ///
+    /// # Errors
+    /// Always [`SheetMetalError::BadApi`] (code 3).
+    pub fn three_bend_corner_override(&self) -> Result<ThreeBendCornerOverride, SheetMetalError> {
+        api(|| Err(SheetMetalError::BadApi(CORNER_OVERRIDE_NOT_SUPPORTED_MSG)))
     }
 }
 
@@ -968,37 +1287,79 @@ impl HemFeature {
 /// `Hem{n}`); no measurement exists for hem names (UNCERTAIN SM-28). Fusion's `item`
 /// also fails when the timeline entry at an index is not a hem
 /// (code 3), and `itemByName` fails
-/// when the named timeline entry is not a hem — both are timeline-specific and have
-/// no counterpart in this standalone model.
-#[derive(Clone, Debug, Default)]
+/// when the named timeline entry is not a hem — the collection's timeline holds only
+/// its own features, so those failures have no counterpart here.
+///
+/// `add` runs the compute checks (§8.5) against the rule set with
+/// [`HemFeatures::set_active_rule`], or the fail-safe rule when none is set (§4.4).
+#[derive(Debug, Default)]
 pub struct HemFeatures {
-    features: Vec<HemFeature>,
-    count: u32,
+    shared: Rc<RefCell<HemShared>>,
+    timeline: Timeline,
 }
 
 impl HemFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline` (shared with the other
+    /// collections of the design).
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            shared: Rc::default(),
+            timeline: timeline.clone(),
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
+    /// Sets the rule the compute checks use (the component's active rule); `None` falls
+    /// back to the fail-safe rule (§4.4).
+    pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
+        self.shared.borrow_mut().active_rule = rule;
+    }
+
+    fn handle(&self, record: &Rc<RefCell<HemRecord>>, timeline: TimelineObject) -> HemFeature {
+        HemFeature {
+            record: Rc::clone(record),
+            shared: Rc::clone(&self.shared),
+            timeline,
+        }
+    }
+
     /// `count` (§8.1).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.shared.borrow().records.len()
     }
 
     /// `item` (§8.1): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&HemFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<HemFeature> {
+        let shared = self.shared.borrow();
+        let record = shared.records.get(index)?;
+        let timeline = record.borrow().timeline.clone();
+        Some(self.handle(record, timeline))
     }
 
     /// `itemByName` (§8.1): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&HemFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<HemFeature> {
+        let index = self
+            .shared
+            .borrow()
+            .records
+            .iter()
+            .position(|record| record.borrow().name == name)?;
+        self.item(index)
     }
 
     /// `createHemFeatureInput()` (§8.1): an empty input — its type is Undefined
@@ -1009,46 +1370,60 @@ impl HemFeatures {
     }
 
     /// `add(input)` (§8.1): null on failure, including an input whose type is still
-    /// Undefined (§8.1, expected). The modeled rejections, in order: the Undefined
-    /// type, a missing edge, and the bend-position re-check
-    /// ("Unsupported Bend Location Type" — unreachable through the
-    /// setters, which restrict to StartEdge/TangentToSide). The null-value failures
-    /// of the add path are structurally unreachable: a set input always carries
-    /// every value its type needs.
+    /// Undefined (§8.1, expected). The rejections, in order: the Undefined type, a
+    /// missing edge, the bend-position re-check ("Unsupported Bend Location Type" —
+    /// unreachable through the setters, which restrict to StartEdge/TangentToSide), then the compute checks (§5.6, §8.5): an
+    /// active bend-radius override on Rolled/Rope/Teardrop, a value that does not
+    /// evaluate, and the toolkit value test against the rule's thickness (its failure
+    /// identifier is the message, code 3). The created feature keeps feature-side
+    /// overrides (`isTemporary` false, §1.6) and goes into the timeline at the marker.
     pub fn add(&mut self, input: HemFeatureInput) -> Result<HemFeature, SheetMetalError> {
-        if input.hem_type == HemFeatureDefinitionTypes::Undefined {
-            return Err(SheetMetalError::BadApi(UNSUPPORTED_DEFINITION_MSG));
-        }
-        let edge = input
-            .edge
-            .ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
-        match input.bend_position {
-            Some(BendPositionTypes::StartEdge) | Some(BendPositionTypes::TangentToSide) => {}
-            _ => return Err(SheetMetalError::BadApi(UNSUPPORTED_BEND_LOCATION_MSG)),
-        }
-        self.count += 1;
-        let name = if self.count <= 1 {
-            "Hem".to_owned()
-        } else {
-            format!("Hem{}", self.count)
-        };
-        let feature = HemFeature {
-            id: HemId::new(self.features.len() as u32),
-            name,
-            definition: HemDefinition {
+        api(|| {
+            if input.hem_type == HemFeatureDefinitionTypes::Undefined {
+                return Err(SheetMetalError::BadApi(UNSUPPORTED_DEFINITION_MSG));
+            }
+            let edge = input
+                .edge
+                .ok_or(SheetMetalError::BadApi(INVALID_EDGE_MSG))?;
+            let bend_position = match input.bend_position {
+                Some(
+                    position @ (BendPositionTypes::StartEdge | BendPositionTypes::TangentToSide),
+                ) => position,
+                _ => return Err(SheetMetalError::BadApi(UNSUPPORTED_BEND_LOCATION_MSG)),
+            };
+            let parameters = input
+                .parameters
+                .clone()
+                .ok_or(SheetMetalError::BadApi(UNSUPPORTED_DEFINITION_MSG))?;
+            let definition = DefinitionData {
                 hem_type: input.hem_type,
                 edge,
                 is_flipped: input.is_flipped,
-                bend_position: input.bend_position.unwrap_or(BendPositionTypes::StartEdge),
-                parameters: input.parameters,
-            },
-            bend_radius_override: input.bend_radius_override,
-            bend_relief_override: input.bend_relief_override,
-            two_bend_corner_override: input.two_bend_corner_override,
-            three_bend_corner_override: input.three_bend_corner_override,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+                bend_position,
+                parameters,
+            };
+            let thickness = self.shared.borrow().thickness()?;
+            check_definition(&definition, &input.bend_radius_override, thickness)?;
+            let timeline = self.timeline.insert();
+            let mut shared = self.shared.borrow_mut();
+            shared.count += 1;
+            let name = if shared.count <= 1 {
+                "Hem".to_owned()
+            } else {
+                format!("Hem{}", shared.count)
+            };
+            let record = Rc::new(RefCell::new(HemRecord {
+                id: HemId::new(shared.records.len() as u32),
+                name,
+                definition,
+                bend_radius_override: input.bend_radius_override.materialized(),
+                bend_relief_override: input.bend_relief_override.materialized(),
+                timeline: timeline.clone(),
+            }));
+            shared.records.push(Rc::clone(&record));
+            drop(shared);
+            Ok(self.handle(&record, timeline))
+        })
     }
 }
 
@@ -1133,8 +1508,8 @@ mod tests {
             feature.definition().bend_position_type(),
             BendPositionTypes::TangentToSide
         );
-        assert_eq!(feature.definition().rolled_radius().unwrap(), &real(0.5));
-        assert_eq!(feature.definition().rolled_angle().unwrap(), &real(1.0));
+        assert_eq!(feature.definition().rolled_radius().unwrap(), real(0.5));
+        assert_eq!(feature.definition().rolled_angle().unwrap(), real(1.0));
     }
 
     #[test]
@@ -1258,10 +1633,10 @@ mod tests {
     fn definition_typed_getters_guard_by_type() {
         // §8.4: the per-type members fail with the type-guard message on another type.
         let mut features = HemFeatures::new();
-        let mut feature = features.add(flat_input()).unwrap();
+        let feature = features.add(flat_input()).unwrap();
         {
-            let definition = feature.definition_mut();
-            assert_eq!(definition.flat_length().unwrap(), &real(2.0));
+            let definition = feature.definition();
+            assert_eq!(definition.flat_length().unwrap(), real(2.0));
             assert_eq!(
                 definition.open_gap().unwrap_err().message(),
                 "This hem feature is not an open hem"
@@ -1284,7 +1659,9 @@ mod tests {
             );
         }
 
-        // Redefine to a double hem: the double members read, the flat one throws.
+        // Redefine to a double hem (rolled back to the feature): the double members read,
+        // the flat one throws.
+        assert!(feature.timeline_object().roll_to(true));
         assert!(
             feature
                 .redefine_as_double_hem(
@@ -1297,10 +1674,10 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Double);
-        let definition = feature.definition_mut();
-        assert_eq!(definition.double_gap().unwrap(), &real(0.2));
-        assert_eq!(definition.double_length().unwrap(), &real(3.0));
-        assert_eq!(definition.double_setback().unwrap(), &real(0.5));
+        let definition = feature.definition();
+        assert_eq!(definition.double_gap().unwrap(), real(0.2));
+        assert_eq!(definition.double_length().unwrap(), real(3.0));
+        assert_eq!(definition.double_setback().unwrap(), real(0.5));
         assert_eq!(
             definition.flat_length().unwrap_err().message(),
             "This hem feature is not a flat hem"
@@ -1314,27 +1691,40 @@ mod tests {
         // §8.5: the definition setter stores 4 for TangentToSide and 3 for any other
         // value, without an error; the getter returns the stored normalized value.
         let mut features = HemFeatures::new();
-        let mut feature = features.add(flat_input()).unwrap();
-        let definition = feature.definition_mut();
-        assert!(definition.set_bend_position_type(BendPositionTypes::TangentToSide));
+        let feature = features.add(flat_input()).unwrap();
+        assert!(feature.timeline_object().roll_to(true));
+        let definition = feature.definition();
+        assert!(
+            definition
+                .set_bend_position_type(BendPositionTypes::TangentToSide)
+                .unwrap()
+        );
         assert_eq!(
             definition.bend_position_type(),
             BendPositionTypes::TangentToSide
         );
-        assert!(definition.set_bend_position_type(BendPositionTypes::Legacy));
+        assert!(
+            definition
+                .set_bend_position_type(BendPositionTypes::Legacy)
+                .unwrap()
+        );
         assert_eq!(
             definition.bend_position_type(),
             BendPositionTypes::StartEdge
         );
-        assert!(definition.set_bend_position_type(BendPositionTypes::Outside));
+        assert!(
+            definition
+                .set_bend_position_type(BendPositionTypes::Outside)
+                .unwrap()
+        );
         assert_eq!(
             definition.bend_position_type(),
             BendPositionTypes::StartEdge
         );
         // isFlipped and hemEdge get/set (§8.4).
-        assert!(definition.set_is_flipped(true));
+        assert!(definition.set_is_flipped(true).unwrap());
         assert!(definition.is_flipped());
-        assert!(definition.set_hem_edge(EdgeId::new(3)));
+        assert!(definition.set_hem_edge(EdgeId::new(3)).unwrap());
         assert_eq!(definition.hem_edge(), EdgeId::new(3));
     }
 
@@ -1343,7 +1733,8 @@ mod tests {
         // §1.10: the redefineAs* members build the same request and refuse the same
         // values. A failed call changes nothing (U-70 modeled).
         let mut features = HemFeatures::new();
-        let mut feature = features.add(flat_input()).unwrap();
+        let feature = features.add(flat_input()).unwrap();
+        assert!(feature.timeline_object().roll_to(true));
         let err = feature
             .redefine_as_open_hem(None, Some(real(0.2)), false, BendPositionTypes::StartEdge)
             .unwrap_err();
@@ -1382,9 +1773,9 @@ mod tests {
         );
         assert_eq!(feature.definition().hem_edge(), edge());
         assert!(feature.definition().is_flipped());
-        assert_eq!(feature.definition().teardrop_radius().unwrap(), &real(0.5));
-        assert_eq!(feature.definition().teardrop_length().unwrap(), &real(2.0));
-        assert_eq!(feature.definition().teardrop_gap().unwrap(), &real(0.2));
+        assert_eq!(feature.definition().teardrop_radius().unwrap(), real(0.5));
+        assert_eq!(feature.definition().teardrop_length().unwrap(), real(2.0));
+        assert_eq!(feature.definition().teardrop_gap().unwrap(), real(0.2));
     }
 
     #[test]
@@ -1762,5 +2153,195 @@ mod tests {
             ),
             Some("SM_COMPUTE_FLANGE_PROFILE")
         );
+    }
+    #[test]
+    fn add_runs_the_compute_checks_against_the_rule() {
+        // §8.5 at add: a flat hem of length 0 on the fail-safe 0.25 cm sheet fails with
+        // its toolkit identifier (code 3) and nothing is added.
+        let mut features = HemFeatures::new();
+        let mut input = HemFeatureInput::new();
+        input
+            .set_flat_hem(
+                Some(edge()),
+                Some(real(0.0)),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), failure::SM_HEM_FLAT_INVALID_INPUTS);
+        assert_eq!(features.count(), 0);
+        // A value that does not evaluate as a length fails with its message.
+        let mut input = HemFeatureInput::new();
+        input
+            .set_flat_hem(
+                Some(edge()),
+                Some(ValueInput::Expression("30 deg".to_owned())),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
+        assert_eq!(
+            features.add(input).unwrap_err().message(),
+            INVALID_LENGTH_MSG
+        );
+        // An expression length is evaluated: "5 mm" is 0.5 cm, above the 0.251 floor.
+        let mut input = HemFeatureInput::new();
+        input
+            .set_flat_hem(
+                Some(edge()),
+                Some(ValueInput::Expression("5 mm".to_owned())),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
+        assert!(features.add(input).is_ok());
+    }
+
+    #[test]
+    fn handles_share_one_record() {
+        // The handle add returns, item and itemByName read and edit the same feature.
+        let mut features = HemFeatures::new();
+        let feature = features.add(flat_input()).unwrap();
+        assert!(feature.timeline_object().roll_to(true));
+        assert!(
+            feature
+                .redefine_as_open_hem(
+                    Some(real(2.0)),
+                    Some(real(0.2)),
+                    false,
+                    BendPositionTypes::StartEdge
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            features.item(0).unwrap().definition_type(),
+            HemFeatureDefinitionTypes::Open
+        );
+        let by_name = features.item_by_name("Hem").unwrap();
+        by_name.definition().set_is_flipped(true).unwrap();
+        assert!(feature.definition().is_flipped());
+    }
+
+    #[test]
+    fn edits_need_the_roll_back_and_change_nothing_without_it() {
+        // §1.10: at the timeline end an edit fails with code 3 and the feature is
+        // unchanged; rolled back to it, the edit applies.
+        let mut features = HemFeatures::new();
+        let feature = features.add(flat_input()).unwrap();
+        let err = feature
+            .redefine_as_open_hem(
+                Some(real(2.0)),
+                Some(real(0.2)),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
+        assert!(feature.definition().set_hem_edge(EdgeId::new(1)).is_err());
+        assert_eq!(feature.definition().hem_edge(), edge());
+        assert!(
+            feature
+                .edit_bend_radius_override(|o| o.set_override(Some(real(0.1))))
+                .is_err()
+        );
+        // A second feature added after it puts the first behind the marker.
+        let second = features.add(flat_input()).unwrap();
+        assert!(second.timeline_object().roll_to(true));
+        assert!(feature.definition().set_is_flipped(true).is_err());
+        assert!(second.definition().set_is_flipped(true).unwrap());
+    }
+
+    #[test]
+    fn redefine_runs_the_compute_checks_before_writing() {
+        // A redefine whose values fail the §8.5 test fails with the identifier and keeps
+        // the previous definition.
+        let mut features = HemFeatures::new();
+        let feature = features.add(flat_input()).unwrap();
+        feature.timeline_object().roll_to(true);
+        let err = feature
+            .redefine_as_open_hem(
+                Some(real(0.1)),
+                Some(real(0.2)),
+                true,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), failure::SM_HEM_OPEN_INVALID_INPUTS);
+        assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
+        assert!(!feature.definition().is_flipped());
+        assert_eq!(feature.definition().flat_length().unwrap(), real(2.0));
+    }
+
+    #[test]
+    fn override_support_follows_the_hem_kind() {
+        // §5.6: a bend-radius override is not supported on Rolled/Rope/Teardrop hems and
+        // the corner-relief overrides are not supported on any hem.
+        let mut input = HemFeatureInput::new();
+        input
+            .set_rolled_hem(
+                Some(edge()),
+                Some(real(0.5)),
+                Some(real(1.0)),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap();
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(real(0.1)));
+        let mut features = HemFeatures::new();
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG);
+        assert_eq!(
+            HemFeatureInput::new()
+                .two_bend_corner_override()
+                .unwrap_err()
+                .message(),
+            CORNER_OVERRIDE_NOT_SUPPORTED_MSG
+        );
+        assert!(HemFeatureInput::new().three_bend_corner_override().is_err());
+        // A flat hem takes the override; the created feature keeps a feature-side copy,
+        // and redefining it as rolled with the override active fails.
+        let mut input = flat_input();
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(real(0.1)));
+        let feature = features.add(input).unwrap();
+        let override_ = feature.bend_radius_override().unwrap();
+        assert!(!override_.is_temporary());
+        assert!(override_.is_overridden());
+        assert!(!feature.bend_relief_override().is_temporary());
+        assert!(feature.two_bend_corner_override().is_err());
+        feature.timeline_object().roll_to(true);
+        let err = feature
+            .redefine_as_rolled_hem(
+                Some(real(0.5)),
+                Some(real(1.0)),
+                false,
+                BendPositionTypes::StartEdge,
+            )
+            .unwrap_err();
+        assert_eq!(err.message(), BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG);
+        assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
+    }
+
+    #[test]
+    fn failures_are_recorded_as_the_last_error() {
+        // The public members record their failures at the boundary.
+        cw_features::clear_last_error();
+        let mut input = HemFeatureInput::new();
+        assert!(
+            input
+                .set_flat_hem(None, Some(real(2.0)), false, BendPositionTypes::StartEdge)
+                .is_err()
+        );
+        let last = cw_features::get_last_error();
+        assert_eq!(last.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(last.message(), INVALID_EDGE_MSG);
     }
 }
