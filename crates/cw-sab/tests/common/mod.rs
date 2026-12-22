@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+pub mod history;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
