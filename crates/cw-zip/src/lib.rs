@@ -4,10 +4,11 @@
 //!   copying (Stored members are borrowed; Deflated and zstd ones are inflated on demand, either
 //!   whole or through a streaming [`EntryReader`]). [`SeekArchive`] does the same from any
 //!   seekable source without loading member data. Both accept any entry order, host system and
-//!   Stored/Deflate/zstd mix, and check like Fusion's reader: the local header must agree with
-//!   the central directory, a data descriptor must repeat its CRC-32 and sizes, a zstd member
-//!   is read up to the end of its first frame, and sizes and CRC-32s are always checked.
-//!   [`Entry::decoded_name`] decodes names as Fusion does.
+//!   Stored/Deflate/bzip2/zstd mix, and check like Fusion's reader: the local header must agree
+//!   with the central directory, data descriptors are never read, a zstd member is read up to
+//!   the end of its first frame, and sizes and CRC-32s are always checked.
+//!   [`Entry::decoded_name`] decodes names as Fusion does, and [`Package`] rebuilds the folder
+//!   tree Fusion's package reader makes of an archive.
 //! * Writing: [`ZipWriter`] emits archives byte-identical to Fusion's: Unix host and version 4.6,
 //!   version needed 1.0 for folders and 2.0 for files, no data descriptors, folders Stored,
 //!   files under 5 bytes Stored and the rest compressed with the archive's method — stock zlib
