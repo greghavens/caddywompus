@@ -1,0 +1,253 @@
+//! Regressions through the crate's public entry points only: each test builds its design
+//! the way a caller would (a component profile, a base flange, edge flanges) and checks
+//! the required refusal or the computed result, by error code and observable state.
+
+use cw_features::extrude::{ProfileGeometry, ProfileId, ProfileShape};
+use cw_features::{Component, FeatureErrorCode, ValueInput};
+use cw_math::{Point3, Vector3};
+use cw_sheetmetal::body::{EdgeRef, FaceKind, FaceRef, SheetBody};
+use cw_sheetmetal::enums::{BendPositionTypes, LoftedFlangeFacetControlTypes};
+use cw_sheetmetal::flanges::{FlangeFeatureInput, FlangeFeatures};
+use cw_sheetmetal::flatpattern::ComponentFlatPattern;
+use cw_sheetmetal::lofted::LoftedFlangeFeatures;
+use cw_sheetmetal::rules::SheetMetalRules;
+use cw_sheetmetal::timeline::Timeline;
+use cw_sheetmetal::unfold::UnfoldFeatures;
+
+fn assert_near(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-9, "{got} != {want}");
+}
+
+/// A 10 × 6 cm rectangle at the origin in the XY plane.
+fn rectangle(component: &mut Component) -> ProfileId {
+    component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::ORIGIN,
+        shape: ProfileShape::Polygon {
+            points: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(10.0, 0.0, 0.0),
+                Point3::new(10.0, 6.0, 0.0),
+                Point3::new(0.0, 6.0, 0.0),
+            ],
+            closed: true,
+        },
+    })
+}
+
+/// A design holding the base flange of the rectangle, with the default rule.
+fn plate() -> Timeline {
+    let mut component = Component::new();
+    let rect = rectangle(&mut component);
+    let timeline = Timeline::new();
+    let mut flanges = FlangeFeatures::with_timeline(&timeline);
+    let input = flanges
+        .create_base_flange_input(&component, vec![rect])
+        .unwrap();
+    flanges.add(FlangeFeatureInput::Base(input)).unwrap();
+    timeline
+}
+
+fn body(timeline: &Timeline) -> SheetBody {
+    timeline.bodies().into_iter().next().unwrap()
+}
+
+fn edge(timeline: &Timeline, a: [f64; 3], b: [f64; 3]) -> EdgeRef {
+    body(timeline)
+        .find_edge(Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]))
+        .unwrap()
+}
+
+/// The largest flat face of the first body on the side away from the profile.
+fn top_face(timeline: &Timeline) -> FaceRef {
+    let body = body(timeline);
+    body.faces()
+        .into_iter()
+        .filter(|&f| body.face_kind(f) == Some(FaceKind::Opposite))
+        .max_by(|&a, &b| {
+            let area = |f| body.face_area(f).unwrap_or(0.0);
+            area(a).total_cmp(&area(b))
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_base_flange_builds_the_sheet() {
+    let timeline = plate();
+    let bb = body(&timeline).bounding_box();
+    for (got, want) in [
+        (bb.min.x, 0.0),
+        (bb.min.y, 0.0),
+        (bb.min.z, 0.0),
+        (bb.max.x, 10.0),
+        (bb.max.y, 6.0),
+        (bb.max.z, 0.25),
+    ] {
+        assert_near(got, want);
+    }
+}
+
+#[test]
+fn an_added_edge_flange_keeps_persistent_definitions() {
+    // The definition read back from the created feature is not temporary, and its
+    // input-only value accessor reads nothing, without any test reaching into the
+    // definition's state.
+    let timeline = plate();
+    let mut flanges = FlangeFeatures::with_timeline(&timeline);
+    let mut input = flanges.create_edge_flange_input(Vec::new(), Some(ValueInput::Real(2.0)));
+    input.add_symmetric_edge(
+        edge(&timeline, [0.0, 6.0, 0.0], [10.0, 6.0, 0.0]),
+        ValueInput::Real(2.0),
+    );
+    assert!(input.edge_definitions()[0].is_temporary());
+    assert!(input.edge_definitions()[0].width_value().is_some());
+    let feature = flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+    let FlangeFeatureInput::Edge(kept) = feature.input() else {
+        panic!("an edge flange keeps an edge-flange input");
+    };
+    let definition = &kept.edge_definitions()[0];
+    assert!(!definition.is_temporary());
+    assert!(definition.width_value().is_none());
+}
+
+#[test]
+fn a_flat_pattern_lays_the_bent_sheet_flat() {
+    // The plate with a 2 cm legacy-position flange on its far edge: the flat body runs
+    // 5.5 and 1.5 cm of straight legs plus the quarter-turn allowance.
+    let timeline = plate();
+    let mut flanges = FlangeFeatures::with_timeline(&timeline);
+    let mut input = flanges.create_edge_flange_input(
+        vec![edge(&timeline, [0.0, 6.0, 0.0], [10.0, 6.0, 0.0])],
+        Some(ValueInput::Real(2.0)),
+    );
+    assert!(input.set_bend_position_type(BendPositionTypes::Legacy));
+    flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+    let mut component = ComponentFlatPattern::with_timeline(&timeline);
+    let pattern = component
+        .create_flat_pattern(Some(top_face(&timeline)))
+        .unwrap();
+    let bb = pattern.flat_body().bounding_box();
+    assert_near(bb.min.y, 0.0);
+    assert_near(bb.max.x, 10.0);
+    assert_near(bb.max.y, 7.565486677646163);
+    assert_near(bb.max.z - bb.min.z, 0.25);
+    assert_eq!(pattern.bend_line_edges().len(), 2);
+    // A second flat pattern in the same component is refused.
+    let err = component
+        .create_flat_pattern(Some(top_face(&timeline)))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+#[test]
+fn a_flat_pattern_refuses_a_face_of_another_design() {
+    let timeline = plate();
+    let other = plate();
+    let mut component = ComponentFlatPattern::with_timeline(&timeline);
+    let err = component
+        .create_flat_pattern(Some(top_face(&other)))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert!(component.flat_pattern().is_none());
+}
+
+#[test]
+fn an_unfold_refuses_a_face_that_is_not_on_a_body_of_the_design() {
+    let timeline = plate();
+    let other = plate();
+    let unfolds = UnfoldFeatures::with_timeline(&timeline);
+    let err = unfolds.create_input(Some(top_face(&other))).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+#[test]
+fn a_lofted_flange_refuses_a_mixed_profile_pair() {
+    let mut component = Component::new();
+    let circle = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(15.0, 3.0, 0.0),
+        shape: ProfileShape::Circle {
+            center: Point3::new(15.0, 3.0, 0.0),
+            radius: 2.0,
+        },
+    });
+    let line = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(0.0, 0.0, 5.0),
+        shape: ProfileShape::Polygon {
+            points: vec![Point3::new(14.0, 3.0, 5.0), Point3::new(16.0, 3.0, 5.0)],
+            closed: false,
+        },
+    });
+    let other_circle = component.add_profile(ProfileGeometry {
+        normal: Vector3::new(0.0, 0.0, 1.0),
+        origin: Point3::new(15.0, 3.0, 5.0),
+        shape: ProfileShape::Circle {
+            center: Point3::new(15.0, 3.0, 5.0),
+            radius: 1.0,
+        },
+    });
+    let lofts = LoftedFlangeFeatures::new();
+    let err = lofts.create_input(&component, circle, line).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    // A matching pair is accepted; the setter then refuses the mixed pair and keeps the
+    // stored pair.
+    let mut input = lofts
+        .create_input(&component, circle, other_circle)
+        .unwrap();
+    let err = input
+        .set_profiles(&component, Some(vec![Some(circle), Some(line)]))
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(input.profiles(), [circle, other_circle]);
+    assert_eq!(
+        input.facet_control(),
+        LoftedFlangeFacetControlTypes::ChordTolerance
+    );
+}
+
+#[test]
+fn rule_values_guard_their_expressions() {
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).unwrap();
+    let before = rule.thickness().expression();
+    // The thickness cannot refer to itself; the other values may refer to it.
+    let err = rule
+        .thickness()
+        .set_expression("Thickness / 2")
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    let err = rule
+        .thickness()
+        .set_expression("thickness / 2")
+        .unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(rule.thickness().expression(), before);
+    // A thinner sheet that would push a dependent value below its bound is refused and
+    // changes nothing.
+    rule.bend_radius().set_expression("Thickness / 2").unwrap();
+    let err = rule.thickness().set_value(0.0015).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(rule.thickness().expression(), before);
+    rule.thickness().set_value(0.5).unwrap();
+    assert_near(rule.bend_radius().value().unwrap(), 0.25);
+}
+
+#[test]
+fn renaming_rules() {
+    let library = SheetMetalRules::library();
+    let default_name = library.default_rule().unwrap().name();
+    // The default is kept by name: renaming the default rule leaves no default.
+    library.item(0).unwrap().set_name("Renamed").unwrap();
+    assert_eq!(library.active_rule_name(), Some(default_name));
+    assert!(library.default_rule().is_none());
+    // A rule cannot be renamed to a name its collection already holds, its own included.
+    let design = SheetMetalRules::design("Design");
+    let rule = design.add_by_copy(&library.item(1).unwrap(), "R").unwrap();
+    let err = rule.set_name("R").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(rule.name(), "R");
+    let err = rule.set_name("").unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(rule.name(), "R");
+}
