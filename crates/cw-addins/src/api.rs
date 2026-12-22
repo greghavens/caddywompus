@@ -145,6 +145,15 @@ impl PartialEq for Script {
     }
 }
 
+/// The code-3 error of a `Script` whose program is not in the table (it was unlinked,
+/// unloaded or never re-registered). The object keeps only the entry path, so it works
+/// again once that path is registered again.
+fn missing(entry: &EntryPath) -> AddinError {
+    AddinError::bad_call(format!(
+        "the program at {entry} could not be found; it may have been deleted"
+    ))
+}
+
 impl Script {
     /// The program's entry path.
     #[must_use]
@@ -155,9 +164,9 @@ impl Script {
     fn read<R>(&self, member: impl FnOnce(&ScriptRecord) -> AddinResult<R>) -> AddinResult<R> {
         api(|| {
             let manager = self.manager.borrow();
-            let record = manager.record(&self.entry).ok_or_else(|| {
-                AddinError::bad_call(format!("the program at {} is no longer known", self.entry))
-            })?;
+            let record = manager
+                .record(&self.entry)
+                .ok_or_else(|| missing(&self.entry))?;
             member(record)
         })
     }
@@ -172,9 +181,10 @@ impl Script {
         self.read(|record| Ok(record.manifest.id.clone()))
     }
 
-    /// `folder`: the program folder's full path.
+    /// `folder`: the program folder's full path, the parent of the stored entry path. It
+    /// needs no table lookup, so it keeps working after the program left the table.
     pub fn folder(&self) -> AddinResult<String> {
-        self.read(|record| Ok(record.entry.folder().to_string_lossy().into_owned()))
+        api(|| Ok(self.entry.folder().to_string_lossy().into_owned()))
     }
 
     /// `description`.
@@ -216,10 +226,15 @@ impl Script {
         api(|| Ok(self.manager.borrow().is_running(&self.entry)))
     }
 
-    /// `run(waitForFinish)`: always true (see the module documentation).
+    /// `run(waitForFinish)`: always true (see the module documentation). The table lookup
+    /// comes first, so a program that left the table is a code-3 error even while it
+    /// still runs.
     pub fn run(&self, wait_for_finish: bool) -> AddinResult<bool> {
         api(|| {
             let mut manager = self.manager.borrow_mut();
+            if manager.record(&self.entry).is_none() {
+                return Err(missing(&self.entry));
+            }
             if manager.is_running(&self.entry) {
                 return Ok(true);
             }
@@ -277,14 +292,29 @@ impl Script {
         self.read(|record| Ok(record.location == LocationType::INTERNAL))
     }
 
-    /// `isEditable`: the manifest `editEnabled`.
+    /// `isEditable`: the manifest `editEnabled`; see [`ScriptManager::is_editable`] for a
+    /// program that left the table (never an error).
     pub fn is_editable(&self) -> AddinResult<bool> {
-        self.read(|record| Ok(record.manifest.edit_enabled))
+        api(|| Ok(self.manager.borrow().is_editable(&self.entry)))
     }
 
-    /// `manifestContent`: the manifest text, unchanged.
+    /// `manifestContent`: the text of the `.manifest` file beside the stored entry path,
+    /// read from disk on every call and returned unchanged. It needs no table lookup; a
+    /// missing, unreadable or empty file is a code-3 error.
     pub fn manifest_content(&self) -> AddinResult<String> {
-        self.read(|record| Ok(record.manifest.content.clone()))
+        api(|| {
+            let path = self
+                .entry
+                .folder()
+                .join(format!("{}.manifest", self.entry.name()));
+            match std::fs::read_to_string(&path) {
+                Ok(text) if !text.is_empty() => Ok(text),
+                _ => Err(AddinError::bad_call(format!(
+                    "the manifest {} could not be read",
+                    path.display()
+                ))),
+            }
+        })
     }
 
     /// `isFavorite`.
