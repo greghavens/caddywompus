@@ -37,7 +37,8 @@ use crate::enums::{BendPositionTypes, HemFeatureDefinitionTypes};
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
 use crate::overrides::{
-    BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
+    BendRadiusOverride, BendReliefOverride, OverrideHost, ThreeBendCornerOverride,
+    TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{
@@ -1201,64 +1202,49 @@ impl HemFeature {
         self.redefine(parameters, is_flipped, bend_position)
     }
 
-    /// `bendRadiusOverride` (§8.3, preview): the feature-side override, default off.
-    /// Not supported on Rolled, Rope and Teardrop hems (§5.6), which fail with code 3.
+    /// `bendRadiusOverride` (§8.3, preview): the feature's override, a live view whose
+    /// changes edit the feature (they need the roll-back). Not supported on Rolled, Rope
+    /// and Teardrop hems (§5.6), which fail with code 3.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] (code 3) on a Rolled, Rope or Teardrop hem.
     pub fn bend_radius_override(&self) -> Result<BendRadiusOverride, SheetMetalError> {
         api(|| {
-            let record = self.record.borrow();
-            if supports_bend_radius_override(record.definition.hem_type) {
-                Ok(record.bend_radius_override.clone())
-            } else {
-                Err(SheetMetalError::BadApi(
-                    BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
-                ))
-            }
+            self.radius_override_supported()?;
+            let (read, write) = (self.clone(), self.clone());
+            Ok(BendRadiusOverride::hosted(OverrideHost::new(
+                move || read.record.borrow().bend_radius_override.clone(),
+                move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
+            )))
         })
     }
 
-    /// Edits the bend-radius override (§5.2): needs the roll-back (§1.10) and a hem kind
-    /// that supports the override; the edit is applied to a candidate and stored only
-    /// when it passes.
-    ///
-    /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) for the roll-back gate or an unsupported kind.
-    pub fn edit_bend_radius_override<R>(
-        &self,
-        edit: impl FnOnce(&mut BendRadiusOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| {
-            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
-            let mut candidate = self.bend_radius_override()?;
-            let result = edit(&mut candidate);
-            self.record.borrow_mut().bend_radius_override = candidate;
-            Ok(result)
-        })
+    fn radius_override_supported(&self) -> Result<(), SheetMetalError> {
+        if supports_bend_radius_override(self.record.borrow().definition.hem_type) {
+            Ok(())
+        } else {
+            Err(SheetMetalError::BadApi(
+                BEND_RADIUS_OVERRIDE_NOT_SUPPORTED_MSG,
+            ))
+        }
     }
 
-    /// `bendReliefOverride` (§8.3, preview): the feature-side override, default off.
+    /// An override change: needs the roll-back (§1.10).
+    fn edit_record(&self, change: impl FnOnce(&mut HemRecord)) -> Result<(), SheetMetalError> {
+        self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
+        change(&mut self.record.borrow_mut());
+        Ok(())
+    }
+
+    /// `bendReliefOverride` (§8.3, preview): the feature's override, a live view whose
+    /// changes edit the feature (they need the roll-back).
     #[must_use]
     pub fn bend_relief_override(&self) -> BendReliefOverride {
-        self.record.borrow().bend_relief_override.clone()
-    }
-
-    /// Edits the bend-relief override (§5.3): needs the roll-back (§1.10).
-    ///
-    /// # Errors
-    /// [`SheetMetalError::BadApi`] (code 3) when the feature is not rolled back to.
-    pub fn edit_bend_relief_override<R>(
-        &self,
-        edit: impl FnOnce(&mut BendReliefOverride) -> R,
-    ) -> Result<R, SheetMetalError> {
-        api(|| {
-            self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
-            let mut candidate = self.bend_relief_override();
-            let result = edit(&mut candidate);
-            self.record.borrow_mut().bend_relief_override = candidate;
-            Ok(result)
-        })
+        let (read, write) = (self.clone(), self.clone());
+        BendReliefOverride::hosted(OverrideHost::new(
+            move || read.record.borrow().bend_relief_override.clone(),
+            move |change| write.edit_record(|record| change(&mut record.bend_relief_override)),
+        ))
     }
 
     /// `twoBendCornerOverride` (§8.3, §5.6): corner relief does not apply to hem
@@ -2480,7 +2466,8 @@ mod tests {
         assert_eq!(feature.definition().hem_edge(), hem_edge);
         assert!(
             feature
-                .edit_bend_radius_override(|o| o.set_override(Some(real(0.1))).unwrap())
+                .bend_radius_override()
+                .and_then(|mut o| o.set_override(Some(real(0.1))))
                 .is_err()
         );
         // A second feature added after it puts the first behind the marker.
