@@ -1670,9 +1670,53 @@ impl ComputeStep for FlangeStep {
                 Ok(())
             }
             FlangeFeatureInput::Edge(edge) => edge_flange_step(bodies, edge, &rule),
-            FlangeFeatureInput::Contour(_) => Ok(()),
+            FlangeFeatureInput::Contour(contour) => {
+                contour_flange_step(bodies, contour, &rule, thickness)
+            }
         }
     }
+}
+
+/// The contour flange step (§6.4): one new body per profile, swept over the evaluated
+/// extent with the effective bend radius (rule or override) and the rule's K factor.
+fn contour_flange_step(
+    bodies: &mut BodySet,
+    contour: &ContourFlangeInput,
+    rule: &SheetMetalRule,
+    thickness: f64,
+) -> Result<(), SheetMetalError> {
+    let distance = length_of(contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
+    let (from, to) = match contour.direction() {
+        FlangeDirections::OneSide => (0.0, distance),
+        FlangeDirections::Symmetric => (-distance.abs(), distance.abs()),
+        FlangeDirections::TwoSides => {
+            let two = contour
+                .distance_two()
+                .ok_or(SheetMetalError::BadApi(DISTANCE_NOT_LENGTH_MSG))?;
+            (-length_of(two, DISTANCE_NOT_LENGTH_MSG)?, distance)
+        }
+    };
+    let mut effective = EffectiveRuleValues::from_rule(rule)?;
+    effective
+        .apply_bend_radius(contour.bend_radius_override())
+        .map_err(SheetMetalError::BadApi)?;
+    for profile in &contour.geometry {
+        let key = bodies.new_key();
+        let body = geometry::contour_flange_body(
+            key,
+            profile,
+            contour.orientation(),
+            from,
+            to,
+            thickness,
+            geometry::BendValues {
+                radius: effective.bend_radius,
+                k_factor: rule.k_factor(),
+            },
+        )?;
+        bodies.insert(body)?;
+    }
+    Ok(())
 }
 
 /// The edges do not lie on a sheet-metal body of the design (code 3 at compute).
@@ -2789,6 +2833,81 @@ mod tests {
         // Suppressed, it builds nothing.
         feature.timeline_object().set_suppressed(true);
         assert!(timeline.bodies().is_empty());
+    }
+
+    /// The bounds of the contour flange of the open polyline `points` (in the XY plane).
+    fn contour_bounds(
+        points: &[[f64; 2]],
+        orientation: FlangeOrientations,
+        direction: impl FnOnce(&mut ContourFlangeInput),
+    ) -> [f64; 6] {
+        let mut component = Component::new();
+        let profile = component.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: points
+                    .iter()
+                    .map(|p| Point3::new(p[0], p[1], 0.0))
+                    .collect(),
+                closed: false,
+            },
+        });
+        let timeline = Timeline::new();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let mut input = flanges
+            .create_contour_flange_input(&component, vec![profile], ValueInput::Real(5.0))
+            .unwrap();
+        input.set_orientation(orientation);
+        direction(&mut input);
+        flanges.add(FlangeFeatureInput::Contour(input)).unwrap();
+        crate::testing::bounds(&timeline)
+    }
+
+    fn assert_near(got: [f64; 6], expected: [f64; 6]) {
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() < 1e-9,
+                "bounds {got:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn contour_flanges_sweep_their_profile_and_bend_its_corners() {
+        // §22.1 measured: the segment (12,0)→(12,8) swept ±2 either way, side one puts
+        // the thickness on +x.
+        for d in [2.0, -2.0] {
+            assert_near(
+                contour_bounds(
+                    &[[12.0, 0.0], [12.0, 8.0]],
+                    FlangeOrientations::SideOne,
+                    |i| {
+                        let _ = i.set_symmetric_direction(ValueInput::Real(d));
+                    },
+                ),
+                [12.0, 0.0, -2.0, 12.25, 8.0, 2.0],
+            );
+        }
+        // An L turning away from the thickness: the profile is the bend's inner face
+        // (radius R = 0.25), so the outer face rounds the corner at R + T.
+        let l = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]];
+        assert_near(
+            contour_bounds(&l, FlangeOrientations::SideOne, |_| {}),
+            [0.0, -0.25, 0.0, 4.25, 3.0, 5.0],
+        );
+        // Side two turns toward the thickness: the profile is the outer face.
+        assert_near(
+            contour_bounds(&l, FlangeOrientations::SideTwo, |_| {}),
+            [0.0, 0.0, 0.0, 4.0, 3.0, 5.0],
+        );
+        // A negative one-sided distance sweeps the other way along the normal.
+        assert_near(
+            contour_bounds(&l, FlangeOrientations::SideTwo, |i| {
+                let _ = i.set_one_side_direction(ValueInput::Real(-5.0));
+            }),
+            [0.0, 0.0, -5.0, 4.0, 3.0, 0.0],
+        );
     }
 
     #[test]
