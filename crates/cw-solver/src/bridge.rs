@@ -7,12 +7,12 @@
 //!   excluded bodies, mode 0, redundancy check on, no disturbed-constraint output,
 //!   disturbance tolerance 0.0002, restore on) and the assembly solve with relaxation.
 
+use crate::Constraint2D;
 use crate::rigid::RigidBody;
 use crate::system::{
     AssemblyState, ConstraintHandle, ConstraintStatus, ConstraintSystem, FreedomReport,
     LeastMotionOutcome, SolveReport, SolverError,
 };
-use crate::Constraint2D;
 
 /// The disturbance tolerance the sketch and assembly wrappers pass to the least-motion
 /// solve.
@@ -688,7 +688,10 @@ mod tests {
         assert_eq!(set.error_code(), 0);
         assert_eq!(set.error(), Some(FailureClass::SolvingFailed));
         assert_eq!(
-            (set.system().body(1).unwrap().x, set.system().body(1).unwrap().y),
+            (
+                set.system().body(1).unwrap().x,
+                set.system().body(1).unwrap().y
+            ),
             (3.0, 4.0)
         );
     }
