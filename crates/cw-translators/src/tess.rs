@@ -1,0 +1,1283 @@
+//! The B-Rep faceter behind the mesh writers (`EditableASMTessellationSettings`,
+//! translators-and-derivatives.md §2.6).
+//!
+//! The reference mesher is not specified (its output is compared with geometric
+//! tolerance, not bytes, D-TD-1); this faceter honours the settled controls — chord
+//! deviation (`SurfaceTolerance`), normal deviation (`NormalTolerance`, degrees) and the
+//! maximum edge length — and produces watertight output: every edge is stroked once and
+//! both faces that share it use the same points.
+//!
+//! Per face:
+//!
+//! 1. each loop is collected from its co-edges' strokes and mapped to the surface's
+//!    parameter plane; periodic directions are unwrapped;
+//! 2. the parameter-plane domain is built: loops that close in the parameter plane become
+//!    an outer ring with holes; two loops that wind once around a periodic direction (a
+//!    cylinder or cone band) are joined across the seam; one winding loop is closed
+//!    against the pole it encloses (a cone apex, a sphere cap); a face without loops
+//!    covers the whole periodic domain (sphere, torus);
+//! 3. the domain is ear-clipped (holes bridged to the outer ring);
+//! 4. curved faces are refined: a triangle whose centre or interior edges deviate from
+//!    the surface by more than the chord tolerance, whose interior edges exceed the
+//!    maximum length, or whose corner normals differ by more than the normal tolerance
+//!    gets a point at its centre, and Lawson flips keep the triangulation Delaunay in a
+//!    locally isotropic parameter metric; loop edges are never flipped.
+//!
+//! The face sense follows the outer loop's orientation (counter-clockwise about the
+//! outward normal), so triangles wind counter-clockwise seen from outside.
+
+use std::collections::{HashMap, HashSet};
+
+use cw_brep::BRepBody;
+use cw_geom::Surface;
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Point2, Point3, Vector3};
+use cw_topology::{EdgeId, FaceId};
+
+use crate::atf::model::AtfMesh;
+use crate::atf::settings::TessellationSettings;
+use crate::error::{Result, TranslatorError};
+
+/// The resolved faceting controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacetSettings {
+    /// Maximum chord deviation, cm (strictly positive).
+    pub chord_tolerance: f64,
+    /// Maximum angle between corner normals of one triangle, radians (0 = no limit).
+    pub normal_tolerance: f64,
+    /// Maximum triangle edge length, cm (0 = no limit).
+    pub max_edge_length: f64,
+}
+
+/// The chord tolerance used when the settings leave it unset: this fraction of the body's
+/// bounding-box diagonal (this crate's choice; `UNCERTAIN.md`).
+pub const DEFAULT_CHORD_FRACTION: f64 = 1.0 / 1000.0;
+
+/// The lower bound of any resolved chord tolerance, cm.
+pub const MIN_CHORD_TOLERANCE: f64 = 1e-5;
+
+/// Points inserted per face before refinement stops.
+const MAX_FACE_POINTS: usize = 40_000;
+
+impl FacetSettings {
+    /// Resolves `settings` for a body whose bounding-box diagonal is `diagonal` (cm).
+    #[must_use]
+    pub fn resolve(settings: &TessellationSettings, diagonal: f64) -> Self {
+        let chord = if settings.surface_tolerance > 0.0 && settings.surface_tolerance.is_finite() {
+            settings.surface_tolerance
+        } else {
+            diagonal * DEFAULT_CHORD_FRACTION
+        };
+        Self {
+            chord_tolerance: chord.max(MIN_CHORD_TOLERANCE),
+            normal_tolerance: if settings.normal_tolerance > 0.0 {
+                settings.normal_tolerance.to_radians()
+            } else {
+                0.0
+            },
+            max_edge_length: if settings.use_max_edge_length && settings.max_edge_length > 0.0 {
+                settings.max_edge_length
+            } else {
+                0.0
+            },
+        }
+    }
+}
+
+/// Facets a whole body. The mesh carries per-vertex normals and the source face index of
+/// every triangle (`face_segments`, the body's face order).
+///
+/// # Errors
+/// A face whose surface or edges cannot be evaluated.
+pub fn tessellate_body(body: &BRepBody, settings: &TessellationSettings) -> Result<AtfMesh> {
+    let bb = body.bounding_box();
+    let diagonal = bb.min.distance_to(bb.max);
+    let diagonal = if diagonal.is_finite() && diagonal > 0.0 {
+        diagonal
+    } else {
+        1.0
+    };
+    let s = FacetSettings::resolve(settings, diagonal);
+    let mut strokes: HashMap<EdgeId, Vec<Point3>> = HashMap::new();
+    for e in body.edges() {
+        strokes.insert(e, stroke_edge(body, e, &s)?);
+    }
+    let mut mesh = AtfMesh::default();
+    for (index, f) in body.faces().into_iter().enumerate() {
+        let mut face_mesh = tessellate_face(body, f, &strokes, &s)?;
+        if face_mesh.triangles.is_empty() {
+            continue;
+        }
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        face_mesh.face_segments = vec![index; face_mesh.triangles.len()];
+        mesh.append(&face_mesh);
+    }
+    Ok(mesh)
+}
+
+/// The polyline of one edge from its start vertex to its end vertex.
+fn stroke_edge(body: &BRepBody, id: EdgeId, s: &FacetSettings) -> Result<Vec<Point3>> {
+    let topo = body.topology();
+    let edge = topo
+        .edge(id)
+        .ok_or_else(|| TranslatorError::invalid("dangling edge"))?;
+    let p0 = topo
+        .vertex(edge.start)
+        .map(|v| v.point)
+        .unwrap_or(Point3::new(0.0, 0.0, 0.0));
+    let p1 = topo.vertex(edge.end).map(|v| v.point).unwrap_or(p0);
+    let curve = &edge.curve;
+    let fail = |e| TranslatorError::failed(format!("edge evaluation: {e:?}"));
+    let mut t0 = curve.parameter_at_point(p0).map_err(fail)?;
+    let mut t1 = curve.parameter_at_point(p1).map_err(fail)?;
+    if let Some(period) = curve.period() {
+        let closed = p0.distance_to(p1) <= 1e-9 || edge.start == edge.end;
+        if closed {
+            let r = curve.parameter_range();
+            t0 = r.start;
+            t1 = r.start + period;
+        } else if t1 <= t0 {
+            t1 += period;
+        }
+    } else if t1 < t0 {
+        std::mem::swap(&mut t0, &mut t1);
+    }
+    let mut pts = Vec::new();
+    curve
+        .strokes(t0, t1, s.chord_tolerance, &mut pts)
+        .map_err(fail)?;
+    // `strokes` may run in the opposite direction when the parameters were swapped.
+    if pts.len() >= 2
+        && pts[0].distance_to(p1) < pts[0].distance_to(p0)
+        && p0.distance_to(p1) > 1e-9
+    {
+        pts.reverse();
+    }
+    if pts.len() < 2 {
+        pts = vec![p0, p1];
+    }
+    let last = pts.len() - 1;
+    pts[0] = p0;
+    pts[last] = p1;
+    if s.max_edge_length > 0.0 {
+        pts = split_long_segments(curve, &pts, s.max_edge_length);
+        let last = pts.len() - 1;
+        pts[0] = p0;
+        pts[last] = p1;
+    }
+    Ok(pts)
+}
+
+/// Inserts curve points into segments longer than `max_len`.
+fn split_long_segments(curve: &cw_geom::Curve3D, pts: &[Point3], max_len: f64) -> Vec<Point3> {
+    let mut out = vec![pts[0]];
+    for w in pts.windows(2) {
+        let len = w[0].distance_to(w[1]);
+        let n = (len / max_len).ceil().max(1.0) as usize;
+        for k in 1..n {
+            let lin = w[0] + (w[1] - w[0]) * (k as f64 / n as f64);
+            // Project the linear point back onto the curve.
+            let p = curve
+                .parameter_at_point(lin)
+                .ok()
+                .and_then(|t| curve.evaluate(t, 0).ok())
+                .map_or(lin, |d| d.point);
+            out.push(p);
+        }
+        out.push(w[1]);
+    }
+    out
+}
+
+/// A parameter-plane point with its 3D position.
+#[derive(Clone, Copy, Debug)]
+struct Vtx {
+    uv: Point2,
+    xyz: Point3,
+}
+
+struct Domain {
+    verts: Vec<Vtx>,
+    /// The outer ring and the holes as vertex indices (outer counter-clockwise).
+    outer: Vec<usize>,
+    holes: Vec<Vec<usize>>,
+    /// Boundary edges that must not be flipped (undirected).
+    constrained: HashSet<(usize, usize)>,
+}
+
+fn signed_area(verts: &[Vtx], ring: &[usize]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..ring.len() {
+        let p = verts[ring[i]].uv;
+        let q = verts[ring[(i + 1) % ring.len()]].uv;
+        a += p.x * q.y - q.x * p.y;
+    }
+    a * 0.5
+}
+
+/// Wraps a parameter into the surface's natural range (periodic) or clamps it.
+fn wrap(t: f64, range: cw_math::Interval, period: Option<f64>) -> f64 {
+    match period {
+        Some(p) if range.start.is_finite() => range.start + (t - range.start).rem_euclid(p),
+        _ => {
+            if range.start.is_finite() || range.end.is_finite() {
+                t.clamp(range.start, range.end)
+            } else {
+                t
+            }
+        }
+    }
+}
+
+fn eval_surface(surface: &Surface, uv: Point2) -> Option<(Point3, Vector3)> {
+    let u = wrap(uv.x, surface.u_range(), surface.period_u());
+    let v = wrap(uv.y, surface.v_range(), surface.period_v());
+    let d = surface.evaluate(Point2::new(u, v), 1).ok()?;
+    let n =
+        d.du.cross(d.dv)
+            .try_normalized()
+            .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
+    Some((d.point, n))
+}
+
+/// Unwraps a closed list of parameters in place; returns the total winding (in periods).
+fn unwrap(values: &mut [f64], period: Option<f64>) -> i64 {
+    let Some(p) = period else { return 0 };
+    for i in 1..values.len() {
+        let mut d = values[i] - values[i - 1];
+        while d > p / 2.0 {
+            values[i] -= p;
+            d -= p;
+        }
+        while d < -p / 2.0 {
+            values[i] += p;
+            d += p;
+        }
+    }
+    // The closing step from the last back to the first point.
+    if values.len() < 2 {
+        return 0;
+    }
+    let close = values[0] - values[values.len() - 1];
+    let mut wrapped = close;
+    while wrapped > p / 2.0 {
+        wrapped -= p;
+    }
+    while wrapped < -p / 2.0 {
+        wrapped += p;
+    }
+    -(((close - wrapped) / p).round() as i64)
+}
+
+fn loop_points(
+    body: &BRepBody,
+    l: cw_topology::LoopId,
+    strokes: &HashMap<EdgeId, Vec<Point3>>,
+) -> Vec<Point3> {
+    let topo = body.topology();
+    let mut pts: Vec<Point3> = Vec::new();
+    for &ce in topo.loop_coedges(l) {
+        let Some(co) = topo.coedge(ce) else { continue };
+        let Some(s) = strokes.get(&co.edge) else {
+            continue;
+        };
+        let seq: Vec<Point3> = if co.forward {
+            s.clone()
+        } else {
+            s.iter().rev().copied().collect()
+        };
+        for p in seq {
+            if pts.last().is_none_or(|q: &Point3| q.distance_to(p) > 1e-12) {
+                pts.push(p);
+            }
+        }
+    }
+    if pts.len() > 1 && pts[0].distance_to(pts[pts.len() - 1]) <= 1e-12 {
+        pts.pop();
+    }
+    pts
+}
+
+fn build_domain(
+    body: &BRepBody,
+    face: FaceId,
+    surface: &Surface,
+    strokes: &HashMap<EdgeId, Vec<Point3>>,
+    s: &FacetSettings,
+) -> Result<Option<Domain>> {
+    let topo = body.topology();
+    let (pu, pv) = (surface.period_u(), surface.period_v());
+    let param = |p: Point3| {
+        surface
+            .parameter_at_point(p)
+            .map_err(|e| TranslatorError::failed(format!("surface parameter: {e:?}")))
+    };
+    let mut verts: Vec<Vtx> = Vec::new();
+    // (ring, winding in u, winding in v)
+    let mut rings: Vec<(Vec<usize>, i64, i64)> = Vec::new();
+    // Parameter points of degenerate (single-point) loops: surface poles.
+    let mut poles: Vec<Point2> = Vec::new();
+    let mut constrained = HashSet::new();
+    for &l in topo.face_loops(face) {
+        let pts = loop_points(body, l, strokes);
+        if pts.len() == 1 {
+            poles.push(param(pts[0])?);
+            continue;
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let mut us = Vec::with_capacity(pts.len());
+        let mut vs = Vec::with_capacity(pts.len());
+        for &p in &pts {
+            let uv = param(p)?;
+            us.push(uv.x);
+            vs.push(uv.y);
+        }
+        let wu = unwrap(&mut us, pu);
+        let wv = unwrap(&mut vs, pv);
+        let base = verts.len();
+        for (i, &p) in pts.iter().enumerate() {
+            verts.push(Vtx {
+                uv: Point2::new(us[i], vs[i]),
+                xyz: p,
+            });
+        }
+        rings.push(((base..base + pts.len()).collect(), wu, wv));
+    }
+    let winding: Vec<usize> = (0..rings.len())
+        .filter(|&i| rings[i].1 != 0 || rings[i].2 != 0)
+        .collect();
+    let closed: Vec<usize> = (0..rings.len())
+        .filter(|&i| rings[i].1 == 0 && rings[i].2 == 0)
+        .collect();
+    let eval = |uv: Point2| {
+        eval_surface(surface, uv)
+            .map(|x| x.0)
+            .ok_or_else(|| TranslatorError::failed("surface evaluation"))
+    };
+
+    // The outer boundary as (vertex, the edge to the next vertex is a loop edge).
+    let mut outer: Vec<(usize, bool)> = Vec::new();
+    let mut holes: Vec<Vec<usize>> = Vec::new();
+    // Shifts a closed ring by whole periods so its centre lies near (cu, cv).
+    let shift_near = |verts: &mut [Vtx], ring: &[usize], cu: f64, cv: f64| {
+        let n = ring.len() as f64;
+        let (su, sv) = ring.iter().fold((0.0, 0.0), |(a, b), &i| {
+            (a + verts[i].uv.x, b + verts[i].uv.y)
+        });
+        let du = pu.map_or(0.0, |p| ((cu - su / n) / p).round() * p);
+        let dv = pv.map_or(0.0, |p| ((cv - sv / n) / p).round() * p);
+        for &i in ring {
+            verts[i].uv = Point2::new(verts[i].uv.x + du, verts[i].uv.y + dv);
+        }
+    };
+
+    if rings.is_empty() {
+        // A face without loops covers the whole (periodic) domain.
+        let (ur, vr) = (surface.u_range(), surface.v_range());
+        if !(ur.is_bounded() && vr.is_bounded()) {
+            return Ok(None);
+        }
+        for c in [
+            Point2::new(ur.start, vr.start),
+            Point2::new(ur.end, vr.start),
+            Point2::new(ur.end, vr.end),
+            Point2::new(ur.start, vr.end),
+        ] {
+            verts.push(Vtx {
+                uv: c,
+                xyz: eval(c)?,
+            });
+            outer.push((verts.len() - 1, false));
+        }
+    } else if winding.is_empty() {
+        // An ordinary region: the ring enclosing the largest area is the outer boundary,
+        // every other ring a hole.
+        let main = *closed
+            .iter()
+            .max_by(|&&a, &&b| {
+                signed_area(&verts, &rings[a].0)
+                    .abs()
+                    .total_cmp(&signed_area(&verts, &rings[b].0).abs())
+            })
+            .unwrap_or(&closed[0]);
+        let ring = rings[main].0.clone();
+        let n = ring.len() as f64;
+        let (cu, cv) = ring.iter().fold((0.0, 0.0), |(a, b), &i| {
+            (a + verts[i].uv.x, b + verts[i].uv.y)
+        });
+        let (cu, cv) = (cu / n, cv / n);
+        outer = ring.iter().map(|&i| (i, true)).collect();
+        for &h in &closed {
+            if h != main {
+                shift_near(&mut verts, &rings[h].0, cu, cv);
+                holes.push(rings[h].0.clone());
+            }
+        }
+    } else {
+        // Loops winding around a periodic direction. Work in the winding direction `w`
+        // (u when the first winding loop winds in u, else v); `c` is the cross direction.
+        let in_u = rings[winding[0]].1 != 0;
+        let period = if in_u { pu } else { pv }.unwrap_or(std::f64::consts::TAU);
+        let get = |p: Point2| if in_u { (p.x, p.y) } else { (p.y, p.x) };
+        let put = |w: f64, c: f64| {
+            if in_u {
+                Point2::new(w, c)
+            } else {
+                Point2::new(c, w)
+            }
+        };
+        // A loop as a chain (w, c, vertex) running with increasing (or decreasing) w,
+        // unwrapped so w is continuous.
+        let chain = |verts: &[Vtx], ring: &[usize], increasing: bool| {
+            let mut ch: Vec<(f64, f64, usize)> = ring
+                .iter()
+                .map(|&i| {
+                    let (w, c) = get(verts[i].uv);
+                    (w, c, i)
+                })
+                .collect();
+            for k in 1..ch.len() {
+                while ch[k].0 < ch[k - 1].0 - period / 2.0 {
+                    ch[k].0 += period;
+                }
+                while ch[k].0 > ch[k - 1].0 + period / 2.0 {
+                    ch[k].0 -= period;
+                }
+            }
+            let rising = ch[ch.len() - 1].0 >= ch[0].0;
+            if rising != increasing {
+                ch.reverse();
+            }
+            ch
+        };
+        let dup = |verts: &mut Vec<Vtx>, w: f64, c: f64, src: usize| {
+            let xyz = verts[src].xyz;
+            verts.push(Vtx { uv: put(w, c), xyz });
+            verts.len() - 1
+        };
+        let chain_a = chain(&verts, &rings[winding[0]].0, true);
+        let a_start = chain_a[0].0;
+        let a_cross = chain_a.iter().map(|x| x.1).sum::<f64>() / chain_a.len() as f64;
+        for &(w, c, i) in &chain_a {
+            let id = dup(&mut verts, w, c, i);
+            outer.push((id, true));
+        }
+        let (w0, c0, i0) = chain_a[0];
+        if winding.len() >= 2 {
+            let mut chain_b = chain(&verts, &rings[winding[1]].0, false);
+            // Start B at the point whose w is nearest to a_start + period (mod period).
+            let target = a_start + period;
+            let dist = |w: f64| {
+                let f = ((w - target) / period).rem_euclid(1.0);
+                f.min(1.0 - f)
+            };
+            let k = (0..chain_b.len())
+                .min_by(|&i, &j| dist(chain_b[i].0).total_cmp(&dist(chain_b[j].0)))
+                .unwrap_or(0);
+            chain_b.rotate_left(k);
+            for m in 1..chain_b.len() {
+                while chain_b[m].0 < chain_b[m - 1].0 - period / 2.0 {
+                    chain_b[m].0 += period;
+                }
+                while chain_b[m].0 > chain_b[m - 1].0 + period / 2.0 {
+                    chain_b[m].0 -= period;
+                }
+            }
+            let shift = ((target - chain_b[0].0) / period).round() * period;
+            // The seam crossing from the end of A to the start of B is synthetic.
+            let id = dup(&mut verts, w0 + period, c0, i0);
+            outer.push((id, false));
+            for &(w, c, i) in &chain_b {
+                let id = dup(&mut verts, w + shift, c, i);
+                outer.push((id, true));
+            }
+            let (wb, cb, ib) = chain_b[0];
+            let id = dup(&mut verts, wb + shift - period, cb, ib);
+            outer.push((id, false));
+            // The edge from the last B point to the closing duplicate is a loop edge;
+            // the one from the closing duplicate back to A's start is the seam.
+        } else {
+            // One winding loop: close it against the pole it encloses.
+            let pole = if let Some(p) = poles.first() {
+                get(*p).1
+            } else {
+                let cr = if in_u {
+                    surface.v_range()
+                } else {
+                    surface.u_range()
+                };
+                // A range end where the surface collapses to a point.
+                let collapses = |c: f64| {
+                    c.is_finite()
+                        && eval(put(a_start, c))
+                            .ok()
+                            .zip(eval(put(a_start + period / 2.0, c)).ok())
+                            .is_some_and(|(p, q)| p.distance_to(q) <= s.chord_tolerance * 1e-3)
+                };
+                let ends: Vec<f64> = [cr.start, cr.end]
+                    .into_iter()
+                    .filter(|&c| collapses(c))
+                    .collect();
+                match ends
+                    .iter()
+                    .min_by(|a, b| (*a - a_cross).abs().total_cmp(&(*b - a_cross).abs()))
+                {
+                    Some(&c) => c,
+                    None => return Ok(None),
+                }
+            };
+            let id = dup(&mut verts, w0 + period, c0, i0);
+            outer.push((id, false));
+            for w in [w0 + period, w0] {
+                let uv = put(w, pole);
+                verts.push(Vtx { uv, xyz: eval(uv)? });
+                outer.push((verts.len() - 1, false));
+            }
+        }
+        for &h in &closed {
+            let ring = rings[h].0.clone();
+            let centre = put(a_start + period / 2.0, a_cross);
+            shift_near(&mut verts, &ring, centre.x, centre.y);
+            holes.push(ring);
+        }
+    }
+
+    // Counter-clockwise outer boundary (about the surface normal).
+    let ids: Vec<usize> = outer.iter().map(|x| x.0).collect();
+    if signed_area(&verts, &ids) < 0.0 {
+        // Reverse, keeping each edge flag with its edge.
+        let n = outer.len();
+        let flags: Vec<bool> = outer.iter().map(|x| x.1).collect();
+        let mut rev = Vec::with_capacity(n);
+        for k in 0..n {
+            let v = outer[n - 1 - k].0;
+            // The edge from v to the next reversed vertex is the original edge into v.
+            let into = flags[(2 * n - 2 - k) % n];
+            rev.push((v, into));
+        }
+        outer = rev;
+    }
+    // Refine synthetic boundary edges (seams, domain borders) against the surface.
+    let mut refined: Vec<usize> = Vec::new();
+    for k in 0..outer.len() {
+        let (a, loop_edge) = outer[k];
+        let b = outer[(k + 1) % outer.len()].0;
+        refined.push(a);
+        if loop_edge {
+            constrained.insert((a.min(b), a.max(b)));
+        } else {
+            let mut mids = Vec::new();
+            subdivide(
+                surface,
+                s,
+                verts[a].uv,
+                verts[b].uv,
+                verts[a].xyz,
+                verts[b].xyz,
+                0,
+                &mut mids,
+            );
+            let mut prev = a;
+            for (uv, xyz) in mids {
+                verts.push(Vtx { uv, xyz });
+                let id = verts.len() - 1;
+                constrained.insert((prev.min(id), prev.max(id)));
+                refined.push(id);
+                prev = id;
+            }
+            constrained.insert((prev.min(b), prev.max(b)));
+        }
+    }
+    for h in &holes {
+        for i in 0..h.len() {
+            let (x, y) = (h[i], h[(i + 1) % h.len()]);
+            constrained.insert((x.min(y), x.max(y)));
+        }
+    }
+    Ok(Some(Domain {
+        verts,
+        outer: refined,
+        holes,
+        constrained,
+    }))
+}
+
+/// Splits the parameter segment `a`–`b` at its midpoint while the surface deviates from
+/// the chord by more than the tolerance or the chord exceeds the maximum edge length;
+/// the inserted points are appended to `out` in order.
+#[allow(clippy::too_many_arguments)]
+fn subdivide(
+    surface: &Surface,
+    s: &FacetSettings,
+    a: Point2,
+    b: Point2,
+    pa: Point3,
+    pb: Point3,
+    depth: u32,
+    out: &mut Vec<(Point2, Point3)>,
+) {
+    if depth >= 12 {
+        return;
+    }
+    let mid = Point2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let Some((pm, _)) = eval_surface(surface, mid) else {
+        return;
+    };
+    let chord = pa.distance_to(pb);
+    let too_long = s.max_edge_length > 0.0 && chord > s.max_edge_length;
+    // Sample the quarter points too, so an S-shaped deviation is not missed.
+    let deviates = pm.distance_to(pa.midpoint(pb)) > s.chord_tolerance
+        || [0.25, 0.75].iter().any(|&t| {
+            let q = Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            eval_surface(surface, q)
+                .is_some_and(|(p, _)| p.distance_to(pa + (pb - pa) * t) > s.chord_tolerance)
+        });
+    if too_long || deviates {
+        subdivide(surface, s, a, mid, pa, pm, depth + 1, out);
+        out.push((mid, pm));
+        subdivide(surface, s, mid, b, pm, pb, depth + 1, out);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ear clipping with hole bridging.
+
+fn cross(o: Point2, a: Point2, b: Point2) -> f64 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+fn point_in_triangle(p: Point2, a: Point2, b: Point2, c: Point2) -> bool {
+    cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+}
+
+fn segments_cross(p1: Point2, p2: Point2, q1: Point2, q2: Point2) -> bool {
+    let d1 = cross(q1, q2, p1);
+    let d2 = cross(q1, q2, p2);
+    let d3 = cross(p1, p2, q1);
+    let d4 = cross(p1, p2, q2);
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+/// Joins the holes into the outer ring with bridge edges (holes are made clockwise).
+fn bridge_holes(uv: &[Point2], outer: &[usize], holes: &[Vec<usize>]) -> Vec<usize> {
+    let mut ring = outer.to_vec();
+    let mut hs: Vec<Vec<usize>> = holes
+        .iter()
+        .filter(|h| h.len() >= 3)
+        .map(|h| {
+            let mut h = h.clone();
+            let area: f64 = (0..h.len())
+                .map(|i| {
+                    let (p, q) = (uv[h[i]], uv[h[(i + 1) % h.len()]]);
+                    p.x * q.y - q.x * p.y
+                })
+                .sum();
+            if area > 0.0 {
+                h.reverse();
+            }
+            h
+        })
+        .collect();
+    // Process the hole with the largest maximum x first.
+    hs.sort_by(|a, b| {
+        let ma = a.iter().map(|&i| uv[i].x).fold(f64::MIN, f64::max);
+        let mb = b.iter().map(|&i| uv[i].x).fold(f64::MIN, f64::max);
+        mb.total_cmp(&ma)
+    });
+    for h in hs {
+        let mi = (0..h.len())
+            .max_by(|&a, &b| uv[h[a]].x.total_cmp(&uv[h[b]].x))
+            .unwrap_or(0);
+        let m = uv[h[mi]];
+        // Candidate ring vertices visible from m, nearest first, preferring +x.
+        let mut best: Option<(usize, f64)> = None;
+        for (ri, &v) in ring.iter().enumerate() {
+            let p = uv[v];
+            let d = (p.x - m.x).hypot(p.y - m.y);
+            let penalty = if p.x >= m.x { 0.0 } else { 1e6 };
+            let score = d + penalty;
+            if best.is_some_and(|(_, s)| s <= score) {
+                continue;
+            }
+            // The bridge may not cross any ring or hole edge.
+            let blocked = (0..ring.len()).any(|k| {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                a != v && b != v && segments_cross(m, p, uv[a], uv[b])
+            }) || (0..h.len()).any(|k| {
+                let (a, b) = (h[k], h[(k + 1) % h.len()]);
+                a != h[mi] && b != h[mi] && segments_cross(m, p, uv[a], uv[b])
+            });
+            if !blocked {
+                best = Some((ri, score));
+            }
+        }
+        let Some((ri, _)) = best else { continue };
+        let mut joined = Vec::with_capacity(ring.len() + h.len() + 2);
+        joined.extend_from_slice(&ring[..=ri]);
+        for k in 0..=h.len() {
+            joined.push(h[(mi + k) % h.len()]);
+        }
+        joined.push(ring[ri]);
+        joined.extend_from_slice(&ring[ri + 1..]);
+        ring = joined;
+    }
+    ring
+}
+
+/// Ear-clips a counter-clockwise (weakly) simple ring of vertex indices.
+fn ear_clip(uv: &[Point2], ring: &[usize]) -> Vec<[usize; 3]> {
+    let mut poly: Vec<usize> = ring.to_vec();
+    let mut tris = Vec::new();
+    let mut guard = 0usize;
+    while poly.len() > 3 && guard < 10 * ring.len() * ring.len() + 100 {
+        guard += 1;
+        let n = poly.len();
+        let mut clipped = false;
+        for i in 0..n {
+            let (ia, ib, ic) = (poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]);
+            let (a, b, c) = (uv[ia], uv[ib], uv[ic]);
+            if cross(a, b, c) <= 1e-18 {
+                continue;
+            }
+            let blocked = poly.iter().any(|&j| {
+                j != ia && j != ib && j != ic && {
+                    let p = uv[j];
+                    !(p == a || p == b || p == c) && point_in_triangle(p, a, b, c)
+                }
+            });
+            if blocked {
+                continue;
+            }
+            tris.push([ia, ib, ic]);
+            poly.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            // Degenerate remainder: drop a collinear vertex or fan the rest.
+            if let Some(i) = (0..poly.len()).find(|&i| {
+                let n = poly.len();
+                cross(
+                    uv[poly[(i + n - 1) % n]],
+                    uv[poly[i]],
+                    uv[poly[(i + 1) % n]],
+                )
+                .abs()
+                    <= 1e-18
+            }) {
+                poly.remove(i);
+                continue;
+            }
+            for k in 1..poly.len() - 1 {
+                tris.push([poly[0], poly[k], poly[k + 1]]);
+            }
+            return tris;
+        }
+    }
+    if poly.len() == 3 && cross(uv[poly[0]], uv[poly[1]], uv[poly[2]]) > 0.0 {
+        tris.push([poly[0], poly[1], poly[2]]);
+    }
+    tris
+}
+
+// ---------------------------------------------------------------------------
+// Refinement.
+
+struct Refiner<'a> {
+    surface: &'a Surface,
+    planar: bool,
+    settings: FacetSettings,
+    scale: (f64, f64),
+    verts: Vec<Vtx>,
+    normals: Vec<Vector3>,
+    tris: Vec<[usize; 3]>,
+    owner: HashMap<(usize, usize), usize>,
+    constrained: HashSet<(usize, usize)>,
+}
+
+impl Refiner<'_> {
+    fn suv(&self, i: usize) -> (f64, f64) {
+        let p = self.verts[i].uv;
+        (p.x * self.scale.0, p.y * self.scale.1)
+    }
+
+    fn register(&mut self, t: usize) {
+        let [a, b, c] = self.tris[t];
+        self.owner.insert((a, b), t);
+        self.owner.insert((b, c), t);
+        self.owner.insert((c, a), t);
+    }
+
+    fn unregister(&mut self, t: usize) {
+        let [a, b, c] = self.tris[t];
+        for e in [(a, b), (b, c), (c, a)] {
+            if self.owner.get(&e) == Some(&t) {
+                self.owner.remove(&e);
+            }
+        }
+    }
+
+    fn is_constrained(&self, a: usize, b: usize) -> bool {
+        self.constrained.contains(&(a.min(b), a.max(b)))
+    }
+
+    fn in_circle(&self, a: usize, b: usize, c: usize, d: usize) -> bool {
+        let (ax, ay) = self.suv(a);
+        let (bx, by) = self.suv(b);
+        let (cx, cy) = self.suv(c);
+        let (dx, dy) = self.suv(d);
+        let (adx, ady, bdx, bdy, cdx, cdy) = (ax - dx, ay - dy, bx - dx, by - dy, cx - dx, cy - dy);
+        let det = (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy)
+            - (bdx * bdx + bdy * bdy) * (adx * cdy - cdx * ady)
+            + (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady);
+        det > 1e-24
+    }
+
+    /// Lawson-legalises the edge (a, b) of the triangle whose third vertex is `p`.
+    fn legalize(&mut self, mut stack: Vec<(usize, usize, usize)>, touched: &mut Vec<usize>) {
+        let mut guard = 0;
+        while let Some((a, b, p)) = stack.pop() {
+            guard += 1;
+            if guard > 100_000 || self.is_constrained(a, b) {
+                continue;
+            }
+            let (Some(&t1), Some(&t2)) = (self.owner.get(&(a, b)), self.owner.get(&(b, a))) else {
+                continue;
+            };
+            let d = self.tris[t2]
+                .into_iter()
+                .find(|&x| x != a && x != b)
+                .unwrap_or(a);
+            if d == a || !self.in_circle(a, b, p, d) {
+                continue;
+            }
+            // The flipped pair must stay counter-clockwise in the parameter plane.
+            let (pa, pd, pb, pp) = (
+                self.verts[a].uv,
+                self.verts[d].uv,
+                self.verts[b].uv,
+                self.verts[p].uv,
+            );
+            if cross(pa, pd, pp) <= 0.0 || cross(pd, pb, pp) <= 0.0 {
+                continue;
+            }
+            self.unregister(t1);
+            self.unregister(t2);
+            self.tris[t1] = [a, d, p];
+            self.tris[t2] = [d, b, p];
+            self.register(t1);
+            self.register(t2);
+            touched.push(t1);
+            touched.push(t2);
+            stack.push((a, d, p));
+            stack.push((d, b, p));
+        }
+    }
+
+    fn needs_split(&self, t: usize) -> bool {
+        let [a, b, c] = self.tris[t];
+        let (pa, pb, pc) = (self.verts[a].xyz, self.verts[b].xyz, self.verts[c].xyz);
+        let s = &self.settings;
+        let interior = |x: usize, y: usize| !self.is_constrained(x, y);
+        if s.max_edge_length > 0.0 {
+            for (x, y, px, py) in [(a, b, pa, pb), (b, c, pb, pc), (c, a, pc, pa)] {
+                if interior(x, y) && px.distance_to(py) > s.max_edge_length {
+                    return true;
+                }
+            }
+        }
+        if self.planar {
+            return false;
+        }
+        let (ua, ub, uc) = (self.verts[a].uv, self.verts[b].uv, self.verts[c].uv);
+        let centre_uv = Point2::new((ua.x + ub.x + uc.x) / 3.0, (ua.y + ub.y + uc.y) / 3.0);
+        let lin = Point3::new(
+            (pa.x + pb.x + pc.x) / 3.0,
+            (pa.y + pb.y + pc.y) / 3.0,
+            (pa.z + pb.z + pc.z) / 3.0,
+        );
+        if let Some((q, _)) = eval_surface(self.surface, centre_uv)
+            && q.distance_to(lin) > s.chord_tolerance
+        {
+            return true;
+        }
+        for (x, y, px, py) in [(a, b, pa, pb), (b, c, pb, pc), (c, a, pc, pa)] {
+            if !interior(x, y) {
+                continue;
+            }
+            let (ux, uy) = (self.verts[x].uv, self.verts[y].uv);
+            let mid = Point2::new((ux.x + uy.x) / 2.0, (ux.y + uy.y) / 2.0);
+            if let Some((q, _)) = eval_surface(self.surface, mid)
+                && q.distance_to(px.midpoint(py)) > s.chord_tolerance
+            {
+                return true;
+            }
+        }
+        if s.normal_tolerance > 0.0 {
+            let ns = [self.normals[a], self.normals[b], self.normals[c]];
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                if ns[i].length() > 0.5
+                    && ns[j].length() > 0.5
+                    && ns[i].angle_to(ns[j]) > s.normal_tolerance
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn refine(&mut self) {
+        for t in 0..self.tris.len() {
+            self.register(t);
+        }
+        let mut queue: Vec<usize> = (0..self.tris.len()).collect();
+        while let Some(t) = queue.pop() {
+            if self.verts.len() >= MAX_FACE_POINTS {
+                break;
+            }
+            if !self.needs_split(t) {
+                continue;
+            }
+            let [a, b, c] = self.tris[t];
+            let (ua, ub, uc) = (self.verts[a].uv, self.verts[b].uv, self.verts[c].uv);
+            let uv = Point2::new((ua.x + ub.x + uc.x) / 3.0, (ua.y + ub.y + uc.y) / 3.0);
+            let Some((xyz, n)) = eval_surface(self.surface, uv) else {
+                continue;
+            };
+            // Skip slivers whose centre does not move anything.
+            if cross(ua, ub, uc).abs() < 1e-20 {
+                continue;
+            }
+            let p = self.verts.len();
+            self.verts.push(Vtx { uv, xyz });
+            self.normals.push(n);
+            self.unregister(t);
+            self.tris[t] = [a, b, p];
+            let t2 = self.tris.len();
+            self.tris.push([b, c, p]);
+            let t3 = self.tris.len();
+            self.tris.push([c, a, p]);
+            self.register(t);
+            self.register(t2);
+            self.register(t3);
+            let mut touched = vec![t, t2, t3];
+            self.legalize(vec![(a, b, p), (b, c, p), (c, a, p)], &mut touched);
+            // Re-examine every triangle the insertion changed.
+            touched.sort_unstable();
+            touched.dedup();
+            queue.extend(touched);
+        }
+    }
+}
+
+fn tessellate_face(
+    body: &BRepBody,
+    face: FaceId,
+    strokes: &HashMap<EdgeId, Vec<Point3>>,
+    s: &FacetSettings,
+) -> Result<AtfMesh> {
+    let topo = body.topology();
+    let f = topo
+        .face(face)
+        .ok_or_else(|| TranslatorError::invalid("dangling face"))?;
+    let surface = &f.surface;
+    let Some(domain) = build_domain(body, face, surface, strokes, s)? else {
+        return Ok(AtfMesh::default());
+    };
+    let uv: Vec<Point2> = domain.verts.iter().map(|v| v.uv).collect();
+    let ring = bridge_holes(&uv, &domain.outer, &domain.holes);
+    let tris = ear_clip(&uv, &ring);
+    let planar = matches!(surface, Surface::Plane(_));
+    // Local metric scale at the domain centre.
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in &uv {
+        umin = umin.min(p.x);
+        umax = umax.max(p.x);
+        vmin = vmin.min(p.y);
+        vmax = vmax.max(p.y);
+    }
+    let centre = Point2::new((umin + umax) / 2.0, (vmin + vmax) / 2.0);
+    let wrapped = Point2::new(
+        wrap(centre.x, surface.u_range(), surface.period_u()),
+        wrap(centre.y, surface.v_range(), surface.period_v()),
+    );
+    let scale = surface.evaluate(wrapped, 1).ok().map_or((1.0, 1.0), |d| {
+        (d.du.length().max(1e-9), d.dv.length().max(1e-9))
+    });
+    let normals = domain
+        .verts
+        .iter()
+        .map(|v| eval_surface(surface, v.uv).map_or(Vector3::new(0.0, 0.0, 0.0), |x| x.1))
+        .collect();
+    let mut r = Refiner {
+        surface,
+        planar,
+        settings: *s,
+        scale,
+        verts: domain.verts,
+        normals,
+        tris,
+        owner: HashMap::new(),
+        constrained: domain.constrained,
+    };
+    r.refine();
+    let mut mesh = AtfMesh::default();
+    // Compact the used vertices.
+    let mut remap = vec![u32::MAX; r.verts.len()];
+    for t in &r.tris {
+        for &i in t {
+            if remap[i] == u32::MAX {
+                remap[i] = mesh.positions.len() as u32;
+                mesh.positions.push(r.verts[i].xyz);
+                mesh.normals.push(r.normals[i]);
+            }
+        }
+        let tri = t.map(|i| remap[i]);
+        // Drop triangles that collapse in 3D (pole fans).
+        let [a, b, c] = tri.map(|k| mesh.positions[k as usize]);
+        if (b - a).cross(c - a).length() > 1e-20 {
+            mesh.triangles.push(tri);
+        }
+    }
+    // Fill missing normals (poles) from the triangles.
+    if mesh.normals.iter().any(|n| n.length() < 0.5) {
+        let computed = mesh.computed_normals();
+        for (n, c) in mesh.normals.iter_mut().zip(computed) {
+            if n.length() < 0.5 {
+                *n = c;
+            }
+        }
+    }
+    Ok(mesh)
+}
+
+/// The mesh with bit-identical positions merged (shared vertices across faces), dropping
+/// normals, texture coordinates and face segments are kept per triangle.
+#[must_use]
+pub fn welded(mesh: &AtfMesh) -> AtfMesh {
+    let mut map: HashMap<[u64; 3], u32> = HashMap::new();
+    let mut out = AtfMesh {
+        face_segments: mesh.face_segments.clone(),
+        triangle_colors: mesh.triangle_colors.clone(),
+        ..AtfMesh::default()
+    };
+    let mut remap = Vec::with_capacity(mesh.positions.len());
+    for p in &mesh.positions {
+        let key = [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+        let id = *map.entry(key).or_insert_with(|| {
+            out.positions.push(*p);
+            (out.positions.len() - 1) as u32
+        });
+        remap.push(id);
+    }
+    out.triangles = mesh
+        .triangles
+        .iter()
+        .map(|t| t.map(|i| remap[i as usize]))
+        .collect();
+    out
+}
+
+/// The enclosed volume of a closed, consistently wound mesh (divergence theorem).
+#[must_use]
+pub fn mesh_volume(mesh: &AtfMesh) -> f64 {
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|k| mesh.positions[k as usize]);
+            a.as_vector().dot(b.as_vector().cross(c.as_vector())) / 6.0
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+
+    fn settings(tol: f64) -> TessellationSettings {
+        TessellationSettings {
+            surface_tolerance: tol,
+            ..TessellationSettings::default()
+        }
+    }
+
+    fn edge_count(mesh: &AtfMesh) -> HashMap<(u32, u32), i32> {
+        let mut m = HashMap::new();
+        for t in &mesh.triangles {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *m.entry((a, b)).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+
+    /// Every directed edge of a closed, consistently oriented mesh has its reverse.
+    fn assert_closed(mesh: &AtfMesh) {
+        let w = welded(mesh);
+        let e = edge_count(&w);
+        for (&(a, b), &n) in &e {
+            assert_eq!(n, 1, "edge {a}-{b} used {n} times in one direction");
+            assert_eq!(e.get(&(b, a)), Some(&1), "edge {a}-{b} has no partner");
+        }
+    }
+
+    #[test]
+    fn box_facets_to_twelve_triangles_with_exact_volume() {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(1.0, 1.5, 2.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            2.0,
+            3.0,
+            4.0,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let mesh = tessellate_body(&body, &settings(0.01)).unwrap();
+        assert_eq!(mesh.triangles.len(), 12);
+        assert_eq!(mesh.face_segments.len(), 12);
+        assert!(
+            (mesh_volume(&mesh) - 24.0).abs() < 1e-9,
+            "volume {}",
+            mesh_volume(&mesh)
+        );
+        assert_closed(&mesh);
+    }
+
+    #[test]
+    fn cylinder_is_closed_and_within_tolerance() {
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 2.0),
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+        let tol = 0.001;
+        let mesh = tessellate_body(&body, &settings(tol)).unwrap();
+        assert_closed(&mesh);
+        let exact = std::f64::consts::PI * 2.0;
+        let v = mesh_volume(&mesh);
+        assert!(v > 0.0 && v <= exact + 1e-9, "volume {v}");
+        assert!(exact - v < exact * 0.01, "volume {v} vs {exact}");
+        for p in &mesh.positions {
+            let r = (p.x * p.x + p.y * p.y).sqrt();
+            assert!(r <= 1.0 + 1e-9);
+        }
+    }
+
+    #[test]
+    fn sphere_without_loops_covers_the_whole_surface() {
+        let body = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(1.0, 2.0, 3.0), 2.0)
+            .unwrap();
+        let mesh = tessellate_body(&body, &settings(0.005)).unwrap();
+        let exact = 4.0 / 3.0 * std::f64::consts::PI * 8.0;
+        let v = mesh_volume(&mesh);
+        assert!((v - exact).abs() < exact * 0.02, "volume {v} vs {exact}");
+        for p in &mesh.positions {
+            let d = p.distance_to(Point3::new(1.0, 2.0, 3.0));
+            assert!((d - 2.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn cone_with_apex_is_closed() {
+        let body = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                1.0,
+                Point3::new(0.0, 0.0, 3.0),
+                0.0,
+            )
+            .unwrap()
+            .unwrap();
+        let mesh = tessellate_body(&body, &settings(0.002)).unwrap();
+        let exact = std::f64::consts::PI * 3.0 / 3.0;
+        let v = mesh_volume(&mesh);
+        assert!((v - exact).abs() < exact * 0.02, "volume {v} vs {exact}");
+    }
+
+    #[test]
+    fn max_edge_length_subdivides_planar_faces() {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            10.0,
+            10.0,
+            10.0,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let s = TessellationSettings {
+            surface_tolerance: 0.01,
+            max_edge_length: 3.0,
+            use_max_edge_length: true,
+            ..TessellationSettings::default()
+        };
+        let mesh = tessellate_body(&body, &s).unwrap();
+        assert!(mesh.triangles.len() > 12);
+        assert_closed(&mesh);
+        assert!((mesh_volume(&mesh) - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn torus_is_closed_with_outward_normals_and_chord_tolerance() {
+        let (major, minor) = (3.0, 1.0);
+        let body = TemporaryBRepManager::get()
+            .create_torus(
+                Point3::new(0.0, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                major,
+                minor,
+            )
+            .unwrap();
+        let tol = 0.01;
+        let mesh = tessellate_body(&body, &settings(tol)).unwrap();
+        assert_closed(&mesh);
+        let exact = 2.0 * std::f64::consts::PI.powi(2) * major * minor * minor;
+        let v = mesh_volume(&mesh);
+        assert!(
+            v > 0.0 && (v - exact).abs() < exact * 0.02,
+            "volume {v} vs {exact}"
+        );
+        // Every triangle centre lies within the chord tolerance of the torus.
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|k| mesh.positions[k as usize]);
+            let m = Point3::new(
+                (a.x + b.x + c.x) / 3.0,
+                (a.y + b.y + c.y) / 3.0,
+                (a.z + b.z + c.z) / 3.0,
+            );
+            let ring = (m.x.hypot(m.y) - major).hypot(m.z);
+            assert!(
+                (ring - minor).abs() <= tol * 1.5,
+                "deviation {}",
+                (ring - minor).abs()
+            );
+        }
+        // Normals point away from the tube centre line.
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let r = p.x.hypot(p.y);
+            let centre = Point3::new(p.x / r * major, p.y / r * major, 0.0);
+            assert!((*p - centre).dot(*n) > 0.0);
+        }
+    }
+
+    #[test]
+    fn unwrap_reports_winding() {
+        let tau = std::f64::consts::TAU;
+        let mut v: Vec<f64> = (0..8).map(|k| (k as f64 * tau / 8.0) % tau).collect();
+        assert_eq!(unwrap(&mut v, Some(tau)).abs(), 1);
+        let mut w = vec![0.1, 0.2, 0.3, 0.2];
+        assert_eq!(unwrap(&mut w, Some(tau)), 0);
+    }
+}

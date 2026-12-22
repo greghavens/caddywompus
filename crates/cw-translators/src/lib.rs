@@ -12,6 +12,7 @@
 pub mod atf;
 pub mod error;
 pub mod options;
+pub mod tess;
 pub mod units;
 
 pub use error::{ErrorKind, FileErrorCode, Result, TranslatorError};
