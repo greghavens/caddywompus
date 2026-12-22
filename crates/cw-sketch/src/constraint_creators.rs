@@ -1,15 +1,13 @@
 //! The §11.2 `GeometricConstraints::add*` creators: each method constructs the constraint
-//! record its reference counterpart submits, with the verified validation order — every add*
-//! first rejects each null argument with code 3, in parameter order — and the explicit
-//! kind gates §11.2 records (`addConcentric` rejects an entity that is not a circle, arc,
-//! ellipse or elliptical arc; `addEqual` rejects mismatched kinds; `addPerpendicular2`
-//! rejects an unsupported curve kind).
+//! record its public API counterpart creates, with the validation order that matches the
+//! reference behaviour — every add* first rejects each null argument with code 3, in
+//! parameter order — and the explicit kind gates §11.2 records (`addConcentric` rejects an
+//! entity that is not a circle, arc, ellipse or elliptical arc; `addEqual` rejects mismatched
+//! kinds; `addPerpendicular2` rejects an unsupported curve kind).
 //!
 //! Creating a constraint runs the solver in the reference, so geometry moves to satisfy it;
 //! which entity moves is U-63. The crate's creators only record the constraint — the sketch
-//! layer has no solver (registered divergence, `UNCERTAIN.md` item 20). The internal codes
-//! (§11.2) are `0x10` parallel, `0x20` perpendicular, `0x800` equal, `0x4` concentric,
-//! `0x2` collinear.
+//! layer has no solver (registered divergence, `UNCERTAIN.md` item 20).
 
 use crate::constraints::GeometricConstraint;
 use crate::entity::{CurveKind, EntityId, SketchEntity};
@@ -185,9 +183,8 @@ impl Sketch {
     }
 
     /// The kind of the curve entity `id` must resolve to. An id that names no curve (a
-    /// deleted entity, a point or a text entity) fails the existence gate — the reference's
-    /// "wrong entity types" failure (code 3); its message string is not recorded
-    /// (`UNCERTAIN.md` item 19).
+    /// deleted entity, a point or a text entity) fails the existence gate — Fusion rejects
+    /// entities of the wrong type with code 3 (`UNCERTAIN.md` item 19).
     fn curve_kind(&self, id: EntityId) -> Result<CurveKind, SketchError> {
         match self.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => Ok(c.kind()),
@@ -346,30 +343,39 @@ mod tests {
         for (result, name) in [
             (
                 s.add_collinear(None, Some(line)),
-                "Invalid parameter lineOne",
+                "required argument lineOne was not supplied",
             ),
             (
                 s.add_collinear(Some(line), None),
-                "Invalid parameter lineTwo",
+                "required argument lineTwo was not supplied",
             ),
-            (s.add_parallel(None, None), "Invalid parameter lineOne"),
+            (
+                s.add_parallel(None, None),
+                "required argument lineOne was not supplied",
+            ),
             (
                 s.add_perpendicular2(None, Some(line)),
-                "Invalid parameter line",
+                "required argument line was not supplied",
             ),
             (
                 s.add_perpendicular2(Some(line), None),
-                "Invalid parameter curve",
+                "required argument curve was not supplied",
             ),
-            (s.add_equal(None, Some(line)), "Invalid parameter curveOne"),
-            (s.add_equal(Some(line), None), "Invalid parameter curveTwo"),
+            (
+                s.add_equal(None, Some(line)),
+                "required argument curveOne was not supplied",
+            ),
+            (
+                s.add_equal(Some(line), None),
+                "required argument curveTwo was not supplied",
+            ),
             (
                 s.add_concentric(None, Some(line)),
-                "Invalid parameter entityOne",
+                "required argument entityOne was not supplied",
             ),
             (
                 s.add_concentric(Some(line), None),
-                "Invalid parameter entityTwo",
+                "required argument entityTwo was not supplied",
             ),
         ] {
             let err = result.unwrap_err();
@@ -383,7 +389,7 @@ mod tests {
         // Both null: the first parameter is reported first.
         assert_eq!(
             s.add_collinear(None, None).unwrap_err().message(),
-            "Invalid parameter lineOne"
+            "required argument lineOne was not supplied"
         );
     }
 
@@ -411,10 +417,10 @@ mod tests {
     #[test]
     #[ignore = "needs differential confirmation"]
     fn constraint_rejection_strings_unconfirmed() {
-        // §11.2 records the kind gates as code-3 failures, but the reference message strings
-        // are not in the decompiled bodies. The crate uses the literals above
-        // ("not_a_line", "unsupported_curve_kind", "kind_mismatch", "entity_not_a_curve");
-        // differential confirmation should replace them with the reference strings.
+        // §11.2 records the kind gates as code-3 failures. The crate reports them with its own
+        // keys ("not_a_line", "unsupported_curve_kind", "kind_mismatch",
+        // "entity_not_a_curve"); differential confirmation should check the failing call
+        // and its code.
         let mut s = sketch();
         let line = push_line(
             &mut s,
@@ -427,7 +433,7 @@ mod tests {
         assert_eq!(
             err.code(),
             crate::error::SketchErrorCode::BadApiCallError,
-            "the gate is code 3 (verified); only the string is open"
+            "the gate is code 3 (checked); the failing case is open"
         );
     }
 
