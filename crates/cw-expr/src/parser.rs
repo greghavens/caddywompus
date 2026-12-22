@@ -8,7 +8,7 @@
 //! cmp      := add (('>' | '<' | '>=' | '<=' | '==' | '<>') add)*
 //! add      := mul (('+' | '-') mul)*
 //! mul      := pow (('*' | '/' | '%') pow)*
-//! pow      := unary ('^' pow)?                 right-associative
+//! pow      := unary ('^' unary)*               left-associative
 //! unary    := ('-' | '+') unary | primary
 //! primary  := quantity | constant | 'true' | 'false' | text | name
 //!           | function '(' [expr (';' expr)*] ')' | '(' expr ')'
@@ -251,24 +251,21 @@ impl Parser<'_> {
     }
 
     fn pow(&mut self) -> Result<NodeId, ExprError> {
-        let base = if policy::UNARY_MINUS_ABOVE_POWER {
+        let mut base = if policy::UNARY_MINUS_ABOVE_POWER {
             self.unary()?
         } else {
             self.primary()?
         };
-        if self.peek() == &Tok::Caret {
+        // Fusion's power level (FUN_1801336c0) is a do-while left fold: the accumulator is the
+        // left operand of each new power node, so `2^3^2` is `(2^3)^2`.
+        while self.peek() == &Tok::Caret {
             self.bump();
             self.enter()?;
-            let exp = if policy::UNARY_MINUS_ABOVE_POWER {
-                self.pow()?
-            } else {
-                self.unary()?
-            };
+            let exp = self.unary()?;
             self.depth -= 1;
-            self.binary(BinOp::Pow, base, exp, false)
-        } else {
-            Ok(base)
+            base = self.binary(BinOp::Pow, base, exp, false)?;
         }
+        Ok(base)
     }
 
     fn unary(&mut self) -> Result<NodeId, ExprError> {

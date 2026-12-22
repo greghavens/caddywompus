@@ -43,7 +43,7 @@ fn numeric_details_are_kept() {
 fn precedence_and_associativity() {
     assert_eq!(ev_any("2+3*4"), 14.0);
     assert_eq!(ev_any("(2+3)*4"), 20.0);
-    assert_eq!(ev_any("2^3^2"), 512.0);
+    assert_eq!(ev_any("2^3^2"), 64.0);
     assert_eq!(ev_any("10-4-3"), 3.0);
     assert_eq!(ev_any("8/4/2"), 1.0);
     assert_eq!(ev_any("7%3"), 1.0);

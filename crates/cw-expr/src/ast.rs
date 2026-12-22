@@ -20,7 +20,7 @@ pub enum BinOp {
     Div,
     /// `%` (modulo).
     Mod,
-    /// `^` (right-associative).
+    /// `^` (left-associative; Fusion's power level is a do-while left fold).
     Pow,
     /// `>`.
     Gt,

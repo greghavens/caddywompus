@@ -13,9 +13,9 @@ use crate::error::ErrorKind;
 // Grammar
 // ---------------------------------------------------------------------------------------------
 
-/// Whether unary minus binds tighter than `^`, so `-2^2` is `(-2)^2 = 4`. The expected
-/// precedence, highest first, is: unary minus; `^` (right-associative); `*` `/` `%`; `+` `-`;
-/// comparisons; `and`; `or`.
+/// Whether unary minus binds tighter than `^`, so `-2^2` is `(-2)^2 = 4`. The precedence,
+/// highest first, is: unary minus; `^` (left-associative, folded left by Fusion's power level);
+/// `*` `/` `%`; `+` `-`; comparisons; `and`; `or`.
 pub const UNARY_MINUS_ABOVE_POWER: bool = true;
 
 /// Whether a leading `+` is accepted (and dropped). There is no unary-plus node; when this is

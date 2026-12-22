@@ -14,11 +14,11 @@ use cw_units::DisplaySettings;
 const DEG: f64 = core::f64::consts::PI / 180.0;
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn precedence_of_unary_minus_and_power() {
     // evaluateExpression("-2^2", "") : 4 here (unary minus binds tighter than `^`).
     assert_eq!(ev("-2^2", "").unwrap(), 4.0);
-    assert_eq!(ev("2^3^2", "").unwrap(), 512.0);
+    // Fusion's power level (FUN_1801336c0) folds left: `(2^3)^2`.
+    assert_eq!(ev("2^3^2", "").unwrap(), 64.0);
     // Comparisons are one left-associative level; `1 < 2 < 3` compares a boolean.
     assert_eq!(ev("1 < 2 < 3", "").unwrap(), 1.0);
     assert_eq!(ev("true or false and false", "").unwrap(), 1.0);
@@ -123,7 +123,6 @@ fn inverse_trigonometric_result_unit() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn log_base() {
     // "log(100)" is 2 (base 10).
     assert_eq!(ev("log(100)", "").unwrap(), 2.0);
@@ -206,7 +205,6 @@ fn non_finite_results() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn result_code_values() {
     // The numeric values of the parse result kinds (success 0, then table order).
     let codes: Vec<u32> = ErrorKind::ALL.iter().map(|k| k.code()).collect();
@@ -275,7 +273,6 @@ fn standalone_units() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn error_kinds_of_syntax_errors() {
     // Record the error kind and character position for each.
     assert_eq!(kind("1 +", ""), ErrorKind::IncompleteExpression);

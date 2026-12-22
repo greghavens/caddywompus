@@ -111,9 +111,9 @@ fn constants_exact_values_and_units() {
 
 #[test]
 fn operator_precedence_and_associativity() {
-    // Highest first: unary minus, `^` (right-associative), `* / %`, `+ -`, comparisons,
-    // `and`, `or`.
-    assert_eq!(ev("2 ^ 3 ^ 2", "").unwrap(), 512.0);
+    // Highest first: unary minus, `^` (left-associative), `* / %`, `+ -`, comparisons,
+    // `and`, `or`. Fusion's power level folds left, so `2^3^2` is `(2^3)^2`.
+    assert_eq!(ev("2 ^ 3 ^ 2", "").unwrap(), 64.0);
     assert_eq!(ev("2 ^ -1", "").unwrap(), 0.5);
     assert_eq!(ev("10 - 2 - 3", "").unwrap(), 5.0);
     assert_eq!(ev("12 / 3 / 2", "").unwrap(), 2.0);
