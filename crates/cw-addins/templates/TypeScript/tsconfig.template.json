@@ -1,16 +1,19 @@
 {
 	"compilerOptions":	{
 		"target":	"ES2022",
-		"module":	"ES2022",
-		"moduleResolution":	"node",
+		"module":	"ESNext",
+		"moduleResolution":	"bundler",
 		"strict":	true,
-		"sourceMap":	true,
-		"baseUrl":	".",
+		"esModuleInterop":	true,
+		"skipLibCheck":	true,
+		"forceConsistentCasingInFileNames":	true,
+		"outDir":	"./dist",
 		"paths":	{
-			"@cw/fusion":	["<path-to-api-folder>/fusion"],
-			"@cw/fusion/*":	["<path-to-api-folder>/fusion/*"]
-		},
-		"typeRoots":	["<path-to-api-folder>"]
+			"@cw/*":	["<path-to-api-folder>/@cw/*"],
+			"fs":	["<path-to-api-folder>/fs/index.d.ts"],
+			"fs/promises":	["<path-to-api-folder>/fs/promises.d.ts"]
+		}
 	},
-	"include":	["**/*.ts"]
+	"include":	["**/*.ts"],
+	"exclude":	["node_modules", "dist"]
 }
