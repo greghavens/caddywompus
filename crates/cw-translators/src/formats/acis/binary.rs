@@ -1,6 +1,6 @@
 //! The binary encoding (SAB), through cw-sab's tokenizer and writer.
 
-use cw_sab::{Header as SabHeader, Magic, Str, Token, Tokenizer, Writer};
+use cw_sab::{Format, Header as SabHeader, Magic, Str, Token, Tokenizer, Writer};
 
 use super::model::{Decoded, Field, Header, RawRecord, Record, Tok, bad};
 use crate::error::Result;
@@ -29,6 +29,7 @@ pub fn encode(
 ) -> Result<Vec<u8>> {
     let h = SabHeader {
         magic: if legacy { Magic::Legacy } else { Magic::ASM4 },
+        format: Format::LE4,
         version: header.version,
         record_count: header.records,
         entity_count: header.entities,
@@ -122,8 +123,11 @@ fn decode_records(t: &mut Tokenizer<'_>) -> Result<Vec<RawRecord>> {
         loop {
             let tok = match next(t)? {
                 None => return Err(bad(format!("record {name} cut short"))),
-                Some(Token::EndRecord) => break,
-                Some(Token::Int(v)) => Tok::Int(v),
+                // A byte that is no tag ends the record as the end token does.
+                Some(Token::EndRecord | Token::Unknown(_)) => break,
+                Some(Token::Byte(v) | Token::Char(v)) => Tok::Int(i64::from(v)),
+                Some(Token::Short(v)) => Tok::Int(i64::from(v)),
+                Some(Token::Int(v) | Token::Int64(v)) => Tok::Int(v),
                 Some(Token::Float(v)) => Tok::Real(f64::from(v)),
                 Some(Token::Double(v)) => Tok::Real(v),
                 Some(Token::Str(s)) => Tok::Str(String::from_utf8_lossy(s.bytes).into_owned()),
@@ -137,6 +141,19 @@ fn decode_records(t: &mut Tokenizer<'_>) -> Result<Vec<RawRecord>> {
                 Some(Token::Position(v)) => Tok::Pos(v),
                 Some(Token::Vector(v)) => Tok::Dir(v),
                 Some(Token::Enum(v)) => Tok::Enum(v),
+                Some(Token::ParamPosition([u, v])) => {
+                    toks.push(Tok::Real(u));
+                    Tok::Real(v)
+                }
+                // An embedded text block holds values in their text spelling.
+                Some(Token::Text(b)) => {
+                    let words: Vec<String> = String::from_utf8_lossy(b)
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect();
+                    toks.extend(words.into_iter().map(Tok::Word));
+                    continue;
+                }
             };
             toks.push(tok);
         }
