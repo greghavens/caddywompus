@@ -253,7 +253,7 @@ fn result_code_values() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
+#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: standardization is parse + evaluate + a per-node reconstruction walk configured with general precision 7 and trailing zeroes hidden; the walk's exact output strings for the pin's expressions are not decoded from the tree"]
 fn standardized_layout() {
     // standardizeExpression outputs, mm document.
     let s = |e: &str, units: &str| standardize_expression(e, units, &mm(), &NoVariables).unwrap();

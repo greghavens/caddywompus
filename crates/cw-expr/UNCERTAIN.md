@@ -410,6 +410,18 @@ and each has a test in `tests/uncertain.rs` marked
     unit.
     `policy::binary_operator_spacing`, `policy::STANDARD_ARG_SEPARATOR`,
     `policy::STANDARD_PRECISION`, `policy::EQUATION_SEPARATOR`; test `standardized_layout`.
+    RESOLVED IN PART, PIN STANDS: standardization is not text post-processing of the input.
+    The units-manager entry validates the expression (non-null, non-empty), converts and
+    parses the units string into an expected-unit parse context when one is given (an
+    unparseable units string raises an internal-validation error), parses the expression in
+    that context (a failed parse raises "not a valid expression"), evaluates the parse tree
+    (a failed evaluation raises "does not evaluate"), then rebuilds canonical text by walking
+    the node tree with general precision 7 and trailing zeroes hidden, and converts the
+    result back to the caller's string type. The one-space operators, the argument separator,
+    the implicit-unit placement on the first factor of a product, the equation separator and
+    the re-reading parentheses are emitted by that per-node reconstruction walk, so the
+    layout contract matches the mechanism; the exact strings the walk emits for the pin's six
+    expressions are not decoded from the tree, so the pin stays a differential target.
 
 ## Parameters
 
