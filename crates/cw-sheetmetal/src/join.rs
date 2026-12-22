@@ -29,7 +29,9 @@
 //! parts are the free functions [`join_bend_compute_check`],
 //! [`join_toolkit_relief_depth`], [`join_toolkit_relief_check`] and
 //! [`join_shape_toolkit_kind`]; the geometric steps (context, selection,
-//! extension choice) need the component and are unmodeled (UNCERTAIN SM-39).
+//! extension choice) need the component and are unmodeled (UNCERTAIN SM-39). `add`
+//! runs the radius pass over the effective radius (the collection's active rule, or the
+//! fail-safe rule, with an active override applied).
 //!
 //! The geometry (U-41): the request unites a copy of body two into body one on
 //! the successful distinct-body branch; the original first body survives; the
@@ -43,11 +45,18 @@
 //! The standard feature members (`nativeObject`, `createForAssemblyContext`) are
 //! not modeled, mirroring the crate's other feature types.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cw_topology::EdgeId;
 
 use crate::enums::BendReliefShapes;
 use crate::error::{SheetMetalError, failure};
+use crate::flanges::{EffectiveRuleValues, effective_rule};
 use crate::overrides::{BendRadiusOverride, BendReliefOverride};
+use crate::rules::SheetMetalRule;
+use crate::timeline::{Timeline, TimelineObject};
+use crate::value::api;
 
 /// The `createInput` null-edge message (first edge).
 const INVALID_EDGE_ONE_MSG: &str = "invalid argument edgeOne";
@@ -70,7 +79,6 @@ const DIFFERENT_BODIES_MSG: &str = "edgeOne and edgeTwo must belong to different
 const INPUT_NOT_FROM_CREATE_MSG: &str =
     "input must be created by calling joinByBendFeatures.createInput()";
 /// The feature edge setters' roll-back message.
-#[allow(dead_code)]
 const ROLL_BACK_MSG: &str = "Must roll timeline to immediately before this feature to edit edges";
 /// The create-failure wrapper prefix.
 #[allow(dead_code)]
@@ -271,75 +279,133 @@ impl JoinBendFeatureInput {
 // §11 JoinBendFeature
 // ---------------------------------------------------------------------------
 
-/// §11: the created join feature.
-///
-/// The edge setters need the roll-back in Fusion ("Must roll timeline to
-/// immediately before this feature to edit edges"); the standalone
-/// model applies them immediately (mirroring the hem/corner redefine pattern).
-/// The edit-failure wrapper "Failed to edit Join By Bend edge: "
-/// covers the geometric edit failure — unmodeled (UNCERTAIN SM-39). The null
-/// handling of the edge setters was not captured.
-#[derive(Clone, Debug)]
-pub struct JoinBendFeature {
+/// The one record every handle of a created join shares.
+#[derive(Debug)]
+struct JoinRecord {
     id: JoinBendId,
     name: String,
+    timeline: TimelineObject,
     edge_one: EdgeId,
     edge_two: EdgeId,
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
 }
 
+/// The collection state the feature handles see.
+#[derive(Debug, Default)]
+struct JoinShared {
+    records: Vec<Rc<RefCell<JoinRecord>>>,
+    count: u32,
+    active_rule: Option<SheetMetalRule>,
+}
+
+/// The modelable compute pass of a join (§11): the effective bend radius — the active
+/// override's evaluated value, otherwise the rule's `bendRadius` — through
+/// [`join_bend_compute_check`]. The relief pass depends on the unsettled shape → kind
+/// mapping (UNCERTAIN SM-40) and the geometric passes need real bodies (UNCERTAIN SM-39),
+/// so neither runs here.
+fn join_compute(
+    bend_radius_override: &BendRadiusOverride,
+    rule: &SheetMetalRule,
+) -> Result<(), SheetMetalError> {
+    let mut effective = EffectiveRuleValues::from_rule(rule)?;
+    effective
+        .apply_bend_radius(bend_radius_override)
+        .map_err(|_| SheetMetalError::BadApi(failure::JOIN_BY_BEND_INVALID_BEND_RADIUS))?;
+    let values = JoinBendComputeValues {
+        bend_radius: effective.bend_radius,
+        relief_shape: effective.relief_shape,
+        relief_width: effective.relief_width,
+        relief_depth: effective.relief_depth,
+        relief_remnant: effective.relief_remnant,
+    };
+    match join_bend_compute_check(&values) {
+        Some(failure) => Err(SheetMetalError::BadApi(failure)),
+        None => Ok(()),
+    }
+}
+
+/// §11: the created join feature — a handle onto the one record the collection keeps,
+/// so `add`, `item`, `itemByName` and every clone see the same state.
+///
+/// The edge setters need the timeline marker immediately before the feature
+/// ([`JoinBendFeature::timeline_object`] → `roll_to(true)`); otherwise they fail with
+/// "Must roll timeline to immediately before this feature to edit edges" (code 3) and
+/// change nothing. The edit-failure wrapper "Failed to edit Join By Bend edge: "
+/// covers the geometric edit failure — unmodeled (UNCERTAIN SM-39). The null
+/// handling of the edge setters was not captured.
+#[derive(Clone, Debug)]
+pub struct JoinBendFeature {
+    record: Rc<RefCell<JoinRecord>>,
+}
+
 impl JoinBendFeature {
     /// The feature identity.
     #[must_use]
-    pub const fn id(&self) -> JoinBendId {
-        self.id
+    pub fn id(&self) -> JoinBendId {
+        self.record.borrow().id
     }
 
     /// The timeline name (modeled by convention — UNCERTAIN SM-41).
     #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.record.borrow().name.clone()
+    }
+
+    /// `timelineObject`: the feature's node in its timeline.
+    #[must_use]
+    pub fn timeline_object(&self) -> TimelineObject {
+        self.record.borrow().timeline.clone()
     }
 
     /// `edgeOne` (§11): get.
     #[must_use]
-    pub const fn edge_one(&self) -> EdgeId {
-        self.edge_one
+    pub fn edge_one(&self) -> EdgeId {
+        self.record.borrow().edge_one
     }
 
-    /// `edgeOne(value)` (§11): set — needs the roll-back in Fusion;
-    /// applied immediately here.
-    pub const fn set_edge_one(&mut self, edge: EdgeId) -> bool {
-        self.edge_one = edge;
-        true
+    fn set_edge(&self, set: impl FnOnce(&mut JoinRecord)) -> Result<bool, SheetMetalError> {
+        api(|| {
+            self.record.borrow().timeline.edit_gate(ROLL_BACK_MSG)?;
+            set(&mut self.record.borrow_mut());
+            Ok(true)
+        })
+    }
+
+    /// `edgeOne(value)` (§11): set — needs the roll-back.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
+    pub fn set_edge_one(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+        self.set_edge(|record| record.edge_one = edge)
     }
 
     /// `edgeTwo` (§11): get.
     #[must_use]
-    pub const fn edge_two(&self) -> EdgeId {
-        self.edge_two
+    pub fn edge_two(&self) -> EdgeId {
+        self.record.borrow().edge_two
     }
 
-    /// `edgeTwo(value)` (§11): set — needs the roll-back in Fusion;
-    /// applied immediately here.
-    pub const fn set_edge_two(&mut self, edge: EdgeId) -> bool {
-        self.edge_two = edge;
-        true
+    /// `edgeTwo(value)` (§11): set — needs the roll-back.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::BadApi`] (code 3) with the roll-back message.
+    pub fn set_edge_two(&self, edge: EdgeId) -> Result<bool, SheetMetalError> {
+        self.set_edge(|record| record.edge_two = edge)
     }
 
     /// `bendRadiusOverride` (§11): the feature-side override (not temporary —
     /// §5.2/§1.6); active only when the input override was active at `add`.
     #[must_use]
-    pub const fn bend_radius_override(&self) -> &BendRadiusOverride {
-        &self.bend_radius_override
+    pub fn bend_radius_override(&self) -> BendRadiusOverride {
+        self.record.borrow().bend_radius_override.clone()
     }
 
     /// `bendReliefOverride` (§11): the feature-side override (not temporary —
     /// §5.3/§1.6); active only when the input override was active at `add`.
     #[must_use]
-    pub const fn bend_relief_override(&self) -> &BendReliefOverride {
-        &self.bend_relief_override
+    pub fn bend_relief_override(&self) -> BendReliefOverride {
+        self.record.borrow().bend_relief_override.clone()
     }
 }
 
@@ -349,35 +415,68 @@ impl JoinBendFeature {
 
 /// §11: the join feature collection (`item`, `count`, `itemByName`,
 /// `createInput`, `add`).
-#[derive(Clone, Debug, Default)]
+///
+/// `add` runs the compute's radius pass against the rule set with
+/// [`JoinByBendFeatures::set_active_rule`], or the fail-safe rule when none is set
+/// (§4.4).
+#[derive(Debug, Default)]
 pub struct JoinByBendFeatures {
-    features: Vec<JoinBendFeature>,
-    count: u32,
+    shared: Rc<RefCell<JoinShared>>,
+    timeline: Timeline,
 }
 
 impl JoinByBendFeatures {
-    /// An empty collection.
+    /// An empty collection with a timeline of its own.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty collection whose features go into `timeline`.
+    #[must_use]
+    pub fn with_timeline(timeline: &Timeline) -> Self {
+        Self {
+            shared: Rc::default(),
+            timeline: timeline.clone(),
+        }
+    }
+
+    /// The timeline the collection's features sit in.
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        self.timeline.clone()
+    }
+
+    /// Sets the rule `add` validates against; `None` falls back to the fail-safe rule
+    /// (§4.4).
+    pub fn set_active_rule(&mut self, rule: Option<SheetMetalRule>) {
+        self.shared.borrow_mut().active_rule = rule;
+    }
+
     /// `count` (§11).
     #[must_use]
-    pub const fn count(&self) -> usize {
-        self.features.len()
+    pub fn count(&self) -> usize {
+        self.shared.borrow().records.len()
     }
 
     /// `item` (§11): the feature at `index`, null out of range.
     #[must_use]
-    pub fn item(&self, index: usize) -> Option<&JoinBendFeature> {
-        self.features.get(index)
+    pub fn item(&self, index: usize) -> Option<JoinBendFeature> {
+        let record = Rc::clone(self.shared.borrow().records.get(index)?);
+        Some(JoinBendFeature { record })
     }
 
     /// `itemByName` (§11): exact-name match, null when absent.
     #[must_use]
-    pub fn item_by_name(&self, name: &str) -> Option<&JoinBendFeature> {
-        self.features.iter().find(|feature| feature.name == name)
+    pub fn item_by_name(&self, name: &str) -> Option<JoinBendFeature> {
+        let record = self
+            .shared
+            .borrow()
+            .records
+            .iter()
+            .find(|record| record.borrow().name == name)
+            .cloned()?;
+        Some(JoinBendFeature { record })
     }
 
     /// `createInput(edgeOne, edgeTwo)` (§11): the factory — both edges required
@@ -396,13 +495,15 @@ impl JoinByBendFeatures {
         edge_one: Option<EdgeId>,
         edge_two: Option<EdgeId>,
     ) -> Result<JoinBendFeatureInput, SheetMetalError> {
-        let Some(edge_one) = edge_one else {
-            return Err(SheetMetalError::BadApi(INVALID_EDGE_ONE_MSG));
-        };
-        let Some(edge_two) = edge_two else {
-            return Err(SheetMetalError::BadApi(INVALID_EDGE_TWO_MSG));
-        };
-        Ok(JoinBendFeatureInput::new(edge_one, edge_two))
+        api(|| {
+            let Some(edge_one) = edge_one else {
+                return Err(SheetMetalError::BadApi(INVALID_EDGE_ONE_MSG));
+            };
+            let Some(edge_two) = edge_two else {
+                return Err(SheetMetalError::BadApi(INVALID_EDGE_TWO_MSG));
+            };
+            Ok(JoinBendFeatureInput::new(edge_one, edge_two))
+        })
     }
 
     /// `add(input)` (§11): creates the join feature.
@@ -417,51 +518,42 @@ impl JoinByBendFeatures {
     /// different bodies") — geometric and unmodeled (UNCERTAIN SM-39). The
     /// create-failure wrapper is "Failed to create Join By Bend: ".
     ///
-    /// The feature then copies the input's overrides: an active input override
-    /// activates the feature-side override with the same stored values (the
-    /// getters' gating — the Tear relief carries no visible values — applies).
-    /// An input override that is active but whose shape needs values it does not
-    /// carry (reachable only via `set_shape` after activation) does not
-    /// re-activate on the feature side (`setOverride` returns false); the
-    /// feature's override stays inactive in that state.
+    /// The compute's radius pass then runs over the effective radius (the active
+    /// override's evaluated value, otherwise the rule's): a radius below 0.001 cm, or
+    /// one that does not evaluate, fails with
+    /// `JoinByBendComputeUtil.InvalidBendRadius` (code 3) and nothing is added.
+    ///
+    /// The feature keeps feature-side copies of the input's overrides (`isTemporary`
+    /// false, §1.6) and goes into the timeline at the marker.
     ///
     /// # Errors
-    /// Never — the reachable refusals are the unmodeled geometric checks
-    /// (UNCERTAIN SM-39).
+    /// [`SheetMetalError::BadApi`] with the radius failure identifier.
     pub fn add(&mut self, input: JoinBendFeatureInput) -> Result<JoinBendFeature, SheetMetalError> {
-        let mut bend_radius_override = BendRadiusOverride::feature();
-        if input.bend_radius_override.is_overridden()
-            && let Some(radius) = input.bend_radius_override.bend_radius_value()
-        {
-            bend_radius_override.set_override(Some(radius.clone()));
-        }
-        let mut bend_relief_override = BendReliefOverride::feature();
-        if input.bend_relief_override.is_overridden() {
-            bend_relief_override.set_override(
-                input.bend_relief_override.shape(),
-                input.bend_relief_override.width_value().cloned(),
-                input.bend_relief_override.depth_value().cloned(),
-                input.bend_relief_override.remnant_value().cloned(),
-            );
-        }
-        self.count += 1;
-        // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
-        // — unmeasured for joins (UNCERTAIN SM-41).
-        let name = if self.count <= 1 {
-            "JoinByBend".to_owned()
-        } else {
-            format!("JoinByBend{}", self.count)
-        };
-        let feature = JoinBendFeature {
-            id: JoinBendId::new(self.features.len() as u32),
-            name,
-            edge_one: input.edge_one,
-            edge_two: input.edge_two,
-            bend_radius_override,
-            bend_relief_override,
-        };
-        self.features.push(feature.clone());
-        Ok(feature)
+        api(|| {
+            let rule = effective_rule(self.shared.borrow().active_rule.as_ref());
+            join_compute(&input.bend_radius_override, &rule)?;
+            let timeline = self.timeline.insert();
+            let mut shared = self.shared.borrow_mut();
+            shared.count += 1;
+            // Naming by the flange/hem convention (first plain, nth "JoinByBend{n}")
+            // — unmeasured for joins (UNCERTAIN SM-41).
+            let name = if shared.count <= 1 {
+                "JoinByBend".to_owned()
+            } else {
+                format!("JoinByBend{}", shared.count)
+            };
+            let record = Rc::new(RefCell::new(JoinRecord {
+                id: JoinBendId::new(shared.records.len() as u32),
+                name,
+                timeline,
+                edge_one: input.edge_one,
+                edge_two: input.edge_two,
+                bend_radius_override: input.bend_radius_override.materialized(),
+                bend_relief_override: input.bend_relief_override.materialized(),
+            }));
+            shared.records.push(Rc::clone(&record));
+            Ok(JoinBendFeature { record })
+        })
     }
 }
 
@@ -529,16 +621,21 @@ mod tests {
         assert_eq!(second.name(), "JoinByBend2");
         assert_eq!(features.count(), 2);
         assert!(features.item_by_name("JoinByBend2").is_some());
-        // The edge setters apply immediately (the roll-back is Fusion-side).
-        let mut feature = features
+        // The edge setters need the roll-back.
+        let feature = features
             .add(
                 features
                     .create_join_by_bend_feature_input(Some(EdgeId::new(5)), Some(EdgeId::new(6)))
                     .unwrap(),
             )
             .unwrap();
-        assert!(feature.set_edge_one(EdgeId::new(7)));
-        assert!(feature.set_edge_two(EdgeId::new(8)));
+        let err = feature.set_edge_one(EdgeId::new(7)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), ROLL_BACK_MSG);
+        assert_eq!(feature.edge_one(), EdgeId::new(5));
+        assert!(feature.timeline_object().roll_to(true));
+        assert!(feature.set_edge_one(EdgeId::new(7)).unwrap());
+        assert!(feature.set_edge_two(EdgeId::new(8)).unwrap());
         assert_eq!(feature.edge_one(), EdgeId::new(7));
         assert_eq!(feature.edge_two(), EdgeId::new(8));
     }
@@ -677,5 +774,54 @@ mod tests {
         assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Straight), 0);
         assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Tear), 1);
         assert_eq!(join_shape_toolkit_kind(BendReliefShapes::Round), 2);
+    }
+    #[test]
+    fn add_runs_the_radius_pass() {
+        // §11 at add: an override radius of 0.0005 cm is below the 0.001 cm floor and
+        // fails with the radius identifier (code 3); nothing is added. An expression
+        // radius is evaluated ("0.05 mm" is 0.005 cm, so it passes).
+        let mut features = JoinByBendFeatures::new();
+        let mut input = features
+            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .unwrap();
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(real(0.0005)));
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), failure::JOIN_BY_BEND_INVALID_BEND_RADIUS);
+        assert_eq!(features.count(), 0);
+        let mut input = features
+            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .unwrap();
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(ValueInput::Expression("0.05 mm".to_owned())));
+        assert!(features.add(input).is_ok());
+        // The fail-safe rule's own radius passes.
+        let input = features
+            .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+            .unwrap();
+        assert!(features.add(input).is_ok());
+    }
+
+    #[test]
+    fn handles_share_one_record() {
+        // An edge edited through the handle add returned reads back through item.
+        let mut features = JoinByBendFeatures::new();
+        let feature = features
+            .add(
+                features
+                    .create_join_by_bend_feature_input(Some(EdgeId::new(1)), Some(EdgeId::new(2)))
+                    .unwrap(),
+            )
+            .unwrap();
+        feature.timeline_object().roll_to(true);
+        feature.set_edge_two(EdgeId::new(9)).unwrap();
+        assert_eq!(features.item(0).unwrap().edge_two(), EdgeId::new(9));
+        assert_eq!(
+            features.item_by_name("JoinByBend").unwrap().edge_two(),
+            EdgeId::new(9)
+        );
     }
 }
