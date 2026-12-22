@@ -16,7 +16,8 @@ fn user_parameter_creation() {
     let mut d = Design::new_parametric();
     // A real value is in internal units of the unit's type.
     let a = d.add_user_parameter("a", &ValueInput::Real(5.0), "in", "").unwrap();
-    close(d.parameter_value(a).unwrap(), 5.0);
+    // The value is stored as an expression in the unit with 7 decimals.
+    assert!((d.parameter_value(a).unwrap() - 5.0).abs() < 1e-6);
     // A string's bare numbers are read in the given unit.
     let b = d.add_user_parameter("b", &expr("5"), "in", "").unwrap();
     close(d.parameter_value(b).unwrap(), 12.7);
