@@ -1254,11 +1254,10 @@ impl Sketch {
 
     /// §8.7 `SketchConicCurve::add(Point3D startPoint, Point3D endPoint, Point3D apexPoint,
     /// double rhoValue)`: the conic through the start/end points with the apex and the rho
-    /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the quadratic NURBS
-    /// built from the three control points (matches the reference behaviour).
-    ///
-    /// The §22.5 fixture's knots (√17/√20/5) contradict the committed [0,0,0,1,1,1]: kept as-is,
-    /// registered as a new UNCERTAIN item.
+    /// (the focus ratio). rho outside (0, 1) is code 3; the stored curve is the rational
+    /// quadratic NURBS on the start, apex and end points, its knots running over the length
+    /// of the polyline through the shoulder point (`conic_nurbs`; §22.5: for A(1,1), B(5,1)
+    /// and apex T(3,3) the knots end at √17, √20 and 5 for ρ = .25, .5 and .75).
     pub fn add_conic(
         &mut self,
         start_point: Point3,
@@ -2239,6 +2238,37 @@ mod tests {
             _ => None,
         });
         assert_eq!(polygon, Some((lines, c)));
+    }
+
+    #[test]
+    fn conic_knots_run_over_the_shoulder_polyline_length() {
+        // §22.5: conic A(1,1) → B(5,1) with apex T(3,3).
+        for (rho, length) in [(0.25, 17.0_f64.sqrt()), (0.5, 20.0_f64.sqrt()), (0.75, 5.0)] {
+            let mut s = sketch();
+            let id = s
+                .add_conic(
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(5.0, 1.0, 0.0),
+                    Point3::new(3.0, 3.0, 0.0),
+                    rho,
+                )
+                .expect("conic");
+            let Some(SketchEntity::Curve(c)) = s.entity_by_id(id) else {
+                panic!("conic")
+            };
+            let CurveGeometry::Conic { nurbs, .. } = c.geometry() else {
+                panic!("conic")
+            };
+            assert_eq!(nurbs.degree(), 2);
+            let w = rho / (1.0 - rho);
+            assert_eq!(nurbs.weights(), Some([1.0, w, 1.0].as_slice()));
+            let knots = nurbs.knots();
+            assert_eq!(knots.len(), 6);
+            assert_eq!(&knots[..3], &[0.0, 0.0, 0.0]);
+            for k in &knots[3..] {
+                assert!((k - length).abs() < 1e-12, "rho {rho}: knot {k}, want {length}");
+            }
+        }
     }
 
     #[test]
