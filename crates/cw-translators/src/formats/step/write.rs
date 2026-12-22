@@ -188,7 +188,7 @@ impl Out<'_> {
             Some(wts) => self.w.add(format!(
                 "(BOUNDED_CURVE()B_SPLINE_CURVE({deg},{},.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS({mults},{knots},.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE({})REPRESENTATION_ITEM(''))",
                 refs(&pts),
-                reals(wts)
+                reals(&wts)
             )),
             None => self.w.add(format!(
                 "B_SPLINE_CURVE_WITH_KNOTS('',{deg},{},.UNSPECIFIED.,.F.,.F.,{mults},{knots},.UNSPECIFIED.)",
