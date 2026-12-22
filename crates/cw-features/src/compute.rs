@@ -17,6 +17,7 @@ use crate::error::FeatureError;
 use crate::extent::{ExtentDirection, ExtentId, ExtentKindData, GeometryIdentity, ValueInput};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileShape, ThinExtrudeWallLocation};
 use crate::extrude_solid::{Combine, NO_TOOL, Section, SideTool, build_pair, build_single};
+use crate::parameter::ParamId;
 
 /// The settled result of an extrude.
 #[derive(Clone, Debug)]
@@ -915,4 +916,393 @@ fn role_param_value(
         "hole compute: the parameter is not live",
     ))?;
     param.value(context)
+}
+
+// ---------------------------------------------------------------------------
+// Fillet and chamfer (§7, §8)
+// ---------------------------------------------------------------------------
+
+/// Which blend family a compute runs for: it picks the health keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlendFamily {
+    Fillet,
+    /// A full-round fillet: its missing entities are faces.
+    FullRoundFillet,
+    Chamfer,
+}
+
+/// The cross-section one edge set cuts, by its parameters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BlendProfile {
+    /// A constant-radius fillet.
+    Round(Option<ParamId>),
+    /// A chord-length fillet.
+    Chord(Option<ParamId>),
+    /// An equal-distance chamfer.
+    Equal(Option<ParamId>),
+    /// A two-distances chamfer: `Distance 1` on the left face, `Distance 2` on
+    /// the right face, swapped when flipped.
+    TwoDistances(Option<ParamId>, Option<ParamId>, bool),
+    /// A distance-and-angle chamfer: the distance on the right face, the angle
+    /// leaning toward the left face, swapped when flipped.
+    DistanceAndAngle(Option<ParamId>, Option<ParamId>, bool),
+    /// A blend whose shape this compute does not settle (asymmetric and
+    /// variable fillets, full-round and rule fillets).
+    Unsettled,
+}
+
+/// One edge set of a blend compute: what it selects, its cross-section and
+/// (fillets) its tangency weight.
+#[derive(Clone, Debug)]
+pub(crate) struct BlendSet {
+    pub(crate) entities: Vec<crate::fillet::BlendEntity>,
+    pub(crate) profile: BlendProfile,
+    pub(crate) weight: Option<ParamId>,
+}
+
+/// The health message of a blend failure: the key, a spaced hyphen and our
+/// two-line explanation.
+pub(crate) fn blend_health_message(key: &str) -> String {
+    let explanation = match key {
+        "FILLET_NO_EDGE_FOUND" | "CHAMFER_NO_EDGE_FOUND" => {
+            "An edge the blend refers to no longer exists.\n    Reselect the edges."
+        }
+        "FILLET_NO_FACE_FOUND" => {
+            "A face the full-round fillet refers to no longer exists.\n    Reselect the faces."
+        }
+        "FILLET_TAN_WEIGHT_OUT_OF_RANGE" => {
+            "The tangency weight must lie between 0.1 and 2.0.\n    Change the weight."
+        }
+        "FILLET_BRANCHING_CHAIN_ERROR" | "CHAMFER_BRANCHING_CHAIN_ERROR" => {
+            "The selected edges branch where three or more of them meet.\n    Select edges that form simple chains."
+        }
+        "FILLET_DATA_CORRUPT" => {
+            "The fillet's stored values cannot be read.\n    Edit the fillet and enter its values again."
+        }
+        "CHAMFER_GENERIC_FEATURE_FAILURE" => {
+            "The chamfer could not be built.\n    Adjust the distances or the selected edges."
+        }
+        "ASM_API_FAILED" => return kernel_failure("ASM_API_FAILED").message(),
+        _ => "The blend could not be built.\n    Adjust the values or the selected edges.",
+    };
+    format!("{key} -   {explanation}")
+}
+
+/// One straight edge to blend, with the two planar faces it joins.
+struct BlendEdge {
+    length: f64,
+    /// The perpendicular extent of the face on the left of the edge, then of
+    /// the face on the right.
+    widths: [f64; 2],
+}
+
+/// The result of a blend compute: the settled shape and the health key of a
+/// failure that left the body unchanged.
+pub(crate) type BlendOutcome = (Computed, Option<&'static str>);
+
+/// Settles a fillet or chamfer (§7, §8) on the registered body that owns its
+/// edges. The checks run in this order; each one that fails leaves the body
+/// unchanged and reports its health key:
+///
+/// 1. every entity resolves to an edge of a registered body (a face stands for
+///    its edges): otherwise `FILLET_NO_EDGE_FOUND` / `CHAMFER_NO_EDGE_FOUND`
+///    (`FILLET_NO_FACE_FOUND` for a full-round fillet);
+/// 2. every parameter is live and evaluates: otherwise `FILLET_DATA_CORRUPT` /
+///    `CHAMFER_GENERIC_FEATURE_FAILURE`;
+/// 3. a fillet's tangency weight lies in `[0.1, 2.0]`: otherwise
+///    `FILLET_TAN_WEIGHT_OUT_OF_RANGE`;
+/// 4. no vertex joins three or more blended edges: otherwise
+///    `FILLET_BRANCHING_CHAIN_ERROR` / `CHAMFER_BRANCHING_CHAIN_ERROR`;
+/// 5. the blend fits on both faces of every edge: otherwise the kernel failure
+///    (`ASM_API_FAILED` for a fillet, `CHAMFER_GENERIC_FEATURE_FAILURE` for a
+///    chamfer).
+///
+/// The settled shapes are those of a straight convex 90° edge of length `L`
+/// whose end vertices join no other blended edge; the volume they remove is
+/// `(1 − π/4)·r²·L` for a fillet of radius `r`, `(1 − π/4)·(c²/2)·L` for a
+/// chord-length fillet of chord `c`, `d₁·d₂·L/2` for a chamfer with the
+/// distances `d₁`, `d₂` (an equal-distance chamfer uses `d` twice, a
+/// distance-and-angle chamfer `d` and `d·tan(angle)`).
+///
+/// # Errors
+/// Code 2 when no registered body can be found, when the body's volume cannot
+/// be measured, or when the blend is not one of the settled shapes (another
+/// edge or face shape, another dihedral angle, edges sharing a vertex, an
+/// asymmetric, variable, full-round or rule fillet).
+pub(crate) fn compute_blend(
+    comp: &Component,
+    family: BlendFamily,
+    sets: &[BlendSet],
+    full_round_faces: &[FaceId],
+) -> Result<BlendOutcome, FeatureError> {
+    use crate::fillet::BlendEntity;
+
+    let unsettled = || FeatureError::InternalValidation("the blend shape is not settled here");
+    let chamfer = family == BlendFamily::Chamfer;
+    let missing_key = match family {
+        BlendFamily::Fillet => "FILLET_NO_EDGE_FOUND",
+        BlendFamily::FullRoundFillet => "FILLET_NO_FACE_FOUND",
+        BlendFamily::Chamfer => "CHAMFER_NO_EDGE_FOUND",
+    };
+
+    // The body: the owner of the first entity that resolves, or the only body.
+    let first_owner = sets
+        .iter()
+        .flat_map(|set| set.entities.iter())
+        .find_map(|entity| match entity {
+            BlendEntity::Edge(edge) => comp.edge_owner(*edge),
+            BlendEntity::Face(face) => comp.face_owner(*face),
+            BlendEntity::Feature(_) => None,
+        })
+        .or_else(|| full_round_faces.iter().find_map(|f| comp.face_owner(*f)));
+    let (body_id, body) = match first_owner {
+        Some(owner) => owner,
+        None => {
+            let bodies = comp.resolved_body_geometries();
+            match bodies.as_slice() {
+                [only] => *only,
+                _ => {
+                    return Err(FeatureError::InternalValidation(
+                        "the blend has no body to work on",
+                    ));
+                }
+            }
+        }
+    };
+    let topo = body.topology();
+    let signed = crate::polyhedral::signed_volume(topo)?;
+    let unchanged = |key: &'static str| -> Result<BlendOutcome, FeatureError> {
+        Ok((blend_computed(signed.abs()), Some(key)))
+    };
+
+    // 1. The entities resolve to edges of this body.
+    for face in full_round_faces {
+        if comp.face_owner(*face).map(|(id, _)| id) != Some(body_id) {
+            return unchanged(missing_key);
+        }
+    }
+    let mut set_edges: Vec<Vec<cw_topology::EdgeId>> = Vec::with_capacity(sets.len());
+    for set in sets {
+        let mut edges = Vec::new();
+        for entity in &set.entities {
+            match entity {
+                BlendEntity::Edge(edge) if comp.edge_owner(*edge).map(|o| o.0) == Some(body_id) => {
+                    edges.push(*edge);
+                }
+                BlendEntity::Face(face) if comp.face_owner(*face).map(|o| o.0) == Some(body_id) => {
+                    for &loop_id in topo.face_loops(*face) {
+                        for &coedge in topo.loop_coedges(loop_id) {
+                            if let Some(c) = topo.coedge(coedge) {
+                                edges.push(c.edge);
+                            }
+                        }
+                    }
+                }
+                _ => return unchanged(missing_key),
+            }
+        }
+        if edges.is_empty() {
+            return unchanged(missing_key);
+        }
+        edges.sort_by_key(|e| e.index());
+        edges.dedup();
+        set_edges.push(edges);
+    }
+
+    // 2. The parameters evaluate.
+    let context = UnitContext::for_system(UnitSystem::CentimeterGram);
+    let data_key = if chamfer {
+        "CHAMFER_GENERIC_FEATURE_FAILURE"
+    } else {
+        "FILLET_DATA_CORRUPT"
+    };
+    let value = |pid: Option<ParamId>| -> Option<f64> {
+        let v = comp.param(pid?)?.value(&context).ok()?;
+        v.is_finite().then_some(v)
+    };
+    // Per set: the distances on the left and right faces, or `None` for a
+    // round section with its radius.
+    let mut sections: Vec<BlendSection> = Vec::with_capacity(sets.len());
+    for set in sets {
+        let section = match set.profile {
+            BlendProfile::Round(r) => value(r).map(BlendSection::Round),
+            BlendProfile::Chord(c) => {
+                value(c).map(|c| BlendSection::Round(c / std::f64::consts::SQRT_2))
+            }
+            BlendProfile::Equal(d) => value(d).map(|d| BlendSection::Flat([d, d])),
+            BlendProfile::TwoDistances(one, two, flipped) => value(one)
+                .zip(value(two))
+                .map(|(a, b)| BlendSection::Flat(if flipped { [b, a] } else { [a, b] })),
+            BlendProfile::DistanceAndAngle(d, angle, flipped) => {
+                value(d).zip(value(angle)).map(|(d, a)| {
+                    let lean = d * a.tan();
+                    BlendSection::Flat(if flipped { [d, lean] } else { [lean, d] })
+                })
+            }
+            BlendProfile::Unsettled => Some(BlendSection::Unsettled),
+        };
+        let Some(section) = section else {
+            return unchanged(data_key);
+        };
+        sections.push(section);
+    }
+
+    // 3. The tangency weights.
+    if !chamfer {
+        for set in sets {
+            let Some(pid) = set.weight else {
+                continue;
+            };
+            let Some(weight) = value(Some(pid)) else {
+                return unchanged(data_key);
+            };
+            if !(0.1..=2.0).contains(&weight) {
+                return unchanged("FILLET_TAN_WEIGHT_OUT_OF_RANGE");
+            }
+        }
+    }
+
+    // 4. Branching: no vertex joins three or more blended edges.
+    let all_edges: Vec<cw_topology::EdgeId> = set_edges.iter().flatten().copied().collect();
+    let mut uses: std::collections::HashMap<cw_topology::VertexId, usize> =
+        std::collections::HashMap::new();
+    for edge in &all_edges {
+        let e = topo.edge(*edge).ok_or_else(unsettled)?;
+        for v in [e.start, e.end] {
+            *uses.entry(v).or_insert(0) += 1;
+        }
+    }
+    if uses.values().any(|n| *n >= 3) {
+        return unchanged(if chamfer {
+            "CHAMFER_BRANCHING_CHAIN_ERROR"
+        } else {
+            "FILLET_BRANCHING_CHAIN_ERROR"
+        });
+    }
+    if family == BlendFamily::FullRoundFillet
+        || sections
+            .iter()
+            .any(|s| matches!(s, BlendSection::Unsettled))
+        || uses.values().any(|n| *n >= 2)
+    {
+        return Err(unsettled());
+    }
+
+    // 5. The settled shapes, and whether each fits on its faces.
+    let mut removed = 0.0;
+    for (edges, section) in set_edges.iter().zip(&sections) {
+        for edge in edges {
+            let geometry = blend_edge(topo, *edge, signed > 0.0).ok_or_else(unsettled)?;
+            let (needs, area) = match *section {
+                BlendSection::Round(r) => ([r, r], (1.0 - std::f64::consts::FRAC_PI_4) * r * r),
+                BlendSection::Flat([left, right]) => ([left, right], left * right / 2.0),
+                BlendSection::Unsettled => return Err(unsettled()),
+            };
+            let tol = cw_math::Tolerance::GLOBAL.equal_point;
+            let fits = needs
+                .iter()
+                .zip(geometry.widths)
+                .all(|(need, width)| *need > tol && *need < width - tol);
+            if !fits {
+                if chamfer {
+                    return unchanged("CHAMFER_GENERIC_FEATURE_FAILURE");
+                }
+                return unchanged("ASM_API_FAILED");
+            }
+            removed += area * geometry.length;
+        }
+    }
+    Ok((blend_computed(signed.abs() - removed), None))
+}
+
+/// The cross-section of one set once its parameters are read.
+#[derive(Clone, Copy, Debug)]
+enum BlendSection {
+    /// A round of this radius.
+    Round(f64),
+    /// A flat cut: the distance on the left face, then on the right face.
+    Flat([f64; 2]),
+    Unsettled,
+}
+
+fn blend_computed(volume: f64) -> Computed {
+    Computed {
+        volume,
+        radii: Vec::new(),
+        start_faces: Vec::new(),
+        end_faces: Vec::new(),
+        side_faces: Vec::new(),
+        face_areas: Vec::new(),
+        topology: None,
+    }
+}
+
+/// The settled geometry of one edge: a straight edge between two planar faces
+/// meeting at a convex right angle. `ccw_outward` tells whether the body's loops
+/// run counter-clockwise about the outward normals; the face whose loop runs
+/// along the edge is then on the left of the edge.
+fn blend_edge(topo: &Topology, edge: cw_topology::EdgeId, ccw_outward: bool) -> Option<BlendEdge> {
+    let e = topo.edge(edge)?;
+    if !matches!(e.curve, cw_geom::Curve3D::Line(_)) {
+        return None;
+    }
+    let p0 = topo.vertex(e.start)?.point;
+    let p1 = topo.vertex(e.end)?.point;
+    let along = p1 - p0;
+    let length = along.length();
+    let t = along.try_normalized()?;
+    let faces = topo.edge_faces(edge);
+    let [fa, fb] = faces.as_slice() else {
+        return None;
+    };
+    // Outward normal and loop points of each face.
+    let face_data = |face: FaceId| -> Option<(Vector3, Vec<Point3>, bool)> {
+        let loops = crate::polyhedral::face_loops(topo, face)?;
+        let outer = loops.first()?.clone();
+        let mut newell = Vector3::new(0.0, 0.0, 0.0);
+        for i in 0..outer.len() {
+            let a = outer[i].as_vector();
+            let b = outer[(i + 1) % outer.len()].as_vector();
+            newell = newell + a.cross(b);
+        }
+        let mut normal = newell.try_normalized()?;
+        if !ccw_outward {
+            normal = -normal;
+        }
+        let forward = topo.edge_coedges(edge).iter().find_map(|c| {
+            let coedge = topo.coedge(*c)?;
+            (topo.loop_(coedge.in_loop)?.face == face).then_some(coedge.forward)
+        })?;
+        Some((normal, outer, forward == ccw_outward))
+    };
+    let (na, pa, a_left) = face_data(*fa)?;
+    let (nb, pb, b_left) = face_data(*fb)?;
+    if a_left == b_left || na.dot(nb).abs() > 1e-9 {
+        return None;
+    }
+    let centroid = |points: &[Point3]| {
+        let n = points.len() as f64;
+        let sum = points
+            .iter()
+            .fold(Vector3::new(0.0, 0.0, 0.0), |acc, p| acc + p.as_vector());
+        sum / n
+    };
+    // Convex: each face lies behind the other's outward normal.
+    if (centroid(&pb) - p0.as_vector()).dot(na) >= 0.0
+        || (centroid(&pa) - p0.as_vector()).dot(nb) >= 0.0
+    {
+        return None;
+    }
+    let width = |points: &[Point3]| {
+        points
+            .iter()
+            .map(|q| {
+                let d = *q - p0;
+                (d - t * d.dot(t)).length()
+            })
+            .fold(0.0_f64, f64::max)
+    };
+    let (wa, wb) = (width(&pa), width(&pb));
+    let widths = if a_left { [wa, wb] } else { [wb, wa] };
+    Some(BlendEdge { length, widths })
 }
