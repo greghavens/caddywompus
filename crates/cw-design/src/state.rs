@@ -101,6 +101,13 @@ pub(crate) enum EntryData {
         /// The kind.
         kind: crate::construction::ConstructionKind,
     },
+    /// An assembly object (joint origin, joint, as-built joint, rigid group, motion link,
+    /// tangent relationship or assembly constraint set); its record is in the assembly
+    /// store under the same index.
+    Assembly {
+        /// The kind.
+        kind: crate::assemblies::store::AssemblyKind,
+    },
     /// A timeline group.
     Group {
         /// The group name.
@@ -142,6 +149,7 @@ impl Entry {
             EntryData::Group { .. } => EntryKind::Group,
             EntryData::Construction { kind } => EntryKind::Construction(*kind),
             EntryData::Ucs => EntryKind::UserCoordinateSystem,
+            EntryData::Assembly { kind } => EntryKind::Assembly(*kind),
         }
     }
 
@@ -334,6 +342,9 @@ pub(crate) struct State {
     pub analyses: crate::analyses::AnalysisStore,
     /// The contact sets and contact-analysis flags.
     pub contacts: crate::assemblies::contact::ContactStore,
+    /// The joint origins, joints, rigid groups, motion links, tangent relationships and
+    /// assembly constraint sets.
+    pub assemblies: crate::assemblies::store::AssemblyStore,
 }
 
 /// Interns a role string for the feature layer, which keeps roles as static strings.
@@ -495,6 +506,7 @@ impl State {
             construction: crate::construction::record::ConstructionStore::default(),
             analyses: crate::analyses::AnalysisStore::default(),
             contacts: crate::assemblies::contact::ContactStore::default(),
+            assemblies: crate::assemblies::store::AssemblyStore::default(),
         }
     }
 
@@ -590,6 +602,11 @@ impl State {
                 .records
                 .get(&entry.index)
                 .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            EntryData::Assembly { .. } => self
+                .assemblies
+                .name(entry.index)
+                .map(str::to_owned)
                 .unwrap_or_default(),
         }
     }
@@ -1627,6 +1644,7 @@ impl State {
                     r.name = name.to_owned();
                 }
             }
+            EntryData::Assembly { .. } => self.assemblies.rename(index, name),
             _ => {
                 if let Some(e) = self.entry_mut(index) {
                     match &mut e.data {
@@ -1869,6 +1887,7 @@ impl State {
             EntryData::Sketch { .. } | EntryData::Snapshot { .. } => {}
             EntryData::Construction { .. } => self.forget_construction(index),
             EntryData::Ucs => self.forget_ucs(index),
+            EntryData::Assembly { .. } => self.assemblies.forget(index),
         }
         // Parameters owned by the entry go with it, unless something still references
         // them; the feature layer's mirrors of non-feature owners go too.
