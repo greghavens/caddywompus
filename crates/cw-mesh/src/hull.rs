@@ -17,10 +17,10 @@
 //! `f64` (products exact; the collinear tie-breakers likewise), diverging
 //! from the upstream rational fallback in the same near-degenerate regime.
 //!
-//! Ordering contract (UNCERTAIN-49): this port records hull vertices
+//! Ordering contract (UNCERTAIN.md item 11): this port records hull vertices
 //! under **explicit sparse ids equal to the hull input indices** (gaps where
 //! non-hull vertices are), and triangles under sequential ids; the consumer
-//! emits vertices in ascending sparse-id order (widened to `double`) and
+//! emits vertices in ascending vertex-id order (widened to `double`) and
 //! triangles in hull-mesh triangle-storage order, remapped through a compact
 //! table. The upstream triangle order is implementation-defined;
 //! this port orders triangles by ascending
@@ -47,8 +47,8 @@ pub struct ConvexHull {
     /// single point. Dimension 1: the lexicographic segment endpoints.
     /// Dimension 2: the planar polygon vertices in counterclockwise order
     /// as seen from the positive side of the plane (the upstream
-    /// `GetVertices` contract; the wrapper discards degenerate
-    /// hulls, so the consumer never sees this case).
+    /// `GetVertices` contract; `PolygonMesh::convex_hull` fails on
+    /// degenerate hulls, so its callers never see this case).
     pub vertices: Vec<u32>,
     /// Dimension 3 only: triangle index triples in ascending
     /// rotation-canonicalized key order (see module docs). Empty for
