@@ -662,7 +662,7 @@ pub(crate) fn compute_hole(
     let cone_height = radius / (tip_angle / 2.0).tan();
     let cone = std::f64::consts::PI * radius * radius * cone_height / 3.0;
 
-    // The head geometry (§6, `Na::HoleComputeUtil::buildToolBody`): the tool
+    // The head geometry (§6, the hole tool-body build): the tool
     // body unions the bore frustum with the head frustum — the counterbore
     // cylinder (`CBDepth` x `CBDiameter`, landed only for a positive depth) or
     // the countersink cone frustum (`CSDiameter` tapering to the bore radius at
