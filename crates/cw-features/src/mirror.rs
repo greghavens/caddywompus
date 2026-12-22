@@ -15,9 +15,9 @@
 //!   (capture item, `UNCERTAIN.md`). `mirrorPlane` is **parametric designs
 //!   only**.
 //! - §4.1 `MirrorFeatureInput` defaults: `patternComputeOption`
-//!   **AdjustPatternCompute** (2, shared pattern-input constructor `1804c8050`),
+//!   **AdjustPatternCompute** (2, the shared pattern-input constructor),
 //!   `isCombine` **false**, `stitchTolerance` `ValueInput.createByReal(0.01)`
-//!   (0.01 cm, constructor `1804785e0`); `targetBaseFeature` null. The
+//!   (0.01 cm, the input constructor); `targetBaseFeature` null. The
 //!   `stitchTolerance` setter rejects a null ValueInput with code 3 and performs
 //!   no range or unit check at set time.
 //! - §4.1 `MirrorFeature`: `inputEntities`/`patternComputeOption`/`isCombine`
@@ -25,13 +25,12 @@
 //!   only, setting needs rollTo; `stitchTolerance` is a **ModelParameter**
 //!   (read-only reference; edit its value — there is no feature-side setter).
 //!   `patternElements` is a `PatternElements` (§4.6); `resultFeatures` is
-//!   **null when parametric** (the shared implementation
-//!   `PatternFeatureImp::resultFeatures_raw` returns null for every parametric
-//!   pattern — the Mirror header wording is wrong, resolved round 3).
+//!   **null when parametric** (the shared pattern implementation
+//!   returns null for every parametric pattern — the Mirror header
+//!   wording is wrong, resolved round 3).
 //! - §4.1 storage: every API-created mirror gets a stitch-tolerance model
-//!   parameter (`DcMirrorPatternData::setStitchTolerance` creates a
-//!   length-typed `DcDoubleParameter` named internally `mirrorStitchTolerance`,
-//!   `180c55eb0`) **whether or not `isCombine` is true**. The §24.6 role table
+//!   parameter (the mirror data creates a length-typed
+//!   parameter) **whether or not `isCombine` is true**. The §24.6 role table
 //!   does not confirm a role string for it, so the model allocates the
 //!   parameter with the provisional role `mirrorStitchTolerance` (capture item,
 //!   `UNCERTAIN.md`). The base data is built with a pattern count of 2
@@ -54,8 +53,7 @@ use crate::pattern_elements::{PatternElement, PatternElements};
 use crate::sweep::ConstructionAxisId;
 
 /// The default stitch tolerance the input constructor stores:
-/// `ValueInput.createByReal(0.01)`, i.e. 0.01 cm = 0.1 mm (§4.1, constructor
-/// `1804785e0`).
+/// `ValueInput.createByReal(0.01)`, i.e. 0.01 cm = 0.1 mm (§4.1).
 pub const DEFAULT_STITCH_TOLERANCE: f64 = 0.01;
 
 /// One input entity of a mirror (§4.1): all entities must be one kind —
@@ -514,8 +512,8 @@ pub fn add_mirror(
 
 /// The provisional role of the stitch-tolerance parameter. §24.6 does not
 /// confirm a role string for the mirror families; the model allocates the
-/// parameter the storage note describes (`DcDoubleParameter` named internally
-/// `mirrorStitchTolerance`) with this provisional role (capture item,
+/// parameter the storage note describes (a length-typed parameter)
+/// with this provisional role (capture item,
 /// `UNCERTAIN.md`).
 const MIRROR_ROLES: &[&str] = &["mirrorStitchTolerance"];
 
@@ -651,11 +649,10 @@ impl<'a> MirrorFeature<'a> {
     }
 
     /// `resultFeatures -> ObjectCollection` (§4.1, resolved round 3): **null
-    /// when parametric** — the shared implementation
-    /// (`PatternFeatureImp::resultFeatures_raw`) returns null for every
-    /// parametric pattern; the Mirror header wording is wrong. A
-    /// direct-modeling mirror returns a new collection of every sub-feature
-    /// (`Na::PatternFeature::allSubFeatures`); the sub-features are kernel
+    /// when parametric** — the shared pattern
+    /// implementation returns null for every parametric pattern; the Mirror header wording is wrong. A
+    /// direct-modeling mirror returns a new collection of every sub-feature;
+    /// the sub-features are kernel
     /// output and are not modelled at this layer, so a direct design also reads
     /// `None` here (pin, `UNCERTAIN.md`).
     #[must_use]
