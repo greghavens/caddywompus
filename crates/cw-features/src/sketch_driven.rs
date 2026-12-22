@@ -5,6 +5,7 @@
 //! §6.3 state pattern: parametric features only, cleared on delete); each
 //! family module reads its own variant through typed accessors.
 
+use crate::revolve::RevolveState;
 use crate::ruled_surface::RuledSurfaceState;
 use crate::scale::ScaleState;
 
@@ -15,4 +16,6 @@ pub enum SketchDrivenState {
     RuledSurface(RuledSurfaceState),
     /// A scale feature (M-Z §9.3).
     Scale(ScaleState),
+    /// A revolve feature (M-Z §9.1).
+    Revolve(RevolveState),
 }
