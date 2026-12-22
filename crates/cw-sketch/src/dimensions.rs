@@ -685,7 +685,7 @@ impl Sketch {
             }
             _ => {
                 if curve.kind() == CurveKind::EllipticalArc {
-                    return Err(SketchError::InternalValidation("ellipseRequired"));
+                    return Err(SketchError::InternalValidation("ellipse_required"));
                 }
                 return Err(SketchError::InvalidGeometry("unsupported_curve_kind"));
             }
@@ -1421,7 +1421,7 @@ mod tests {
             "dimensionValue has an unacceptable value"
         );
         assert_eq!(
-            SketchError::InternalValidation("ellipseRequired").message(),
+            SketchError::InternalValidation("ellipse_required").message(),
             "internal check failed: an ellipse is required"
         );
     }
