@@ -103,7 +103,7 @@ impl OffsetConstraintInput {
     }
 
     /// `dimensionPoint` setter (§13.1: get/set, default null). No check runs at set time —
-    /// the on-curve test runs when the input is turned into request data (§13.3).
+    /// the on-curve test runs when the input is applied (§13.3).
     pub fn set_dimension_point(&mut self, point: Option<Point3>) {
         self.dimension_point = point;
     }
