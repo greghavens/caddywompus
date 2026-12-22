@@ -33,6 +33,7 @@ pub mod theme;
 pub mod timeline;
 pub mod toolbars;
 pub mod uitree;
+pub mod units_dialog;
 pub mod values;
 pub mod viewport;
 

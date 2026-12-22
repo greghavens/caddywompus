@@ -529,6 +529,9 @@ impl Shell {
                     crate::grid_dialogs::GridValues::of(&self.app.preferences.grid, unit),
                 ));
             }
+            "FusionChangeActiveUnitsCommand" | "ChangeActiveUnitsCommand" => {
+                self.open_units_dialog();
+            }
             "SetOrbitCenterCommand" => {
                 self.picking_orbit_center = true;
                 self.status = "Click the point to orbit about".to_owned();
@@ -1963,7 +1966,7 @@ pub fn browser_menu(kind: &NodeKind) -> Vec<(&'static str, &'static str)> {
             ("", ""),
             ("Delete", "FusionDeleteCommand"),
         ],
-        NodeKind::Units => vec![("Change Active Units", "ChangeActiveUnitsCommand")],
+        NodeKind::Units => vec![("Change Active Units", "FusionChangeActiveUnitsCommand")],
         _ => Vec::new(),
     }
 }

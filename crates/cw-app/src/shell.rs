@@ -283,6 +283,8 @@ pub struct Shell {
     pub(crate) recovery_dialog: Option<crate::recovery_ui::RecoveryDialog>,
     /// When the last backup round ran.
     pub(crate) last_backup: Option<std::time::Instant>,
+    /// The Change Active Units dialog while open.
+    pub(crate) units_dialog: Option<crate::units_dialog::UnitsDialog>,
     /// The orbit centre set by Set Orbit Center (none: the camera target).
     pub(crate) orbit_center: Option<cw_math::Point3>,
     /// Set Orbit Center waits for a click.
@@ -356,6 +358,7 @@ impl Shell {
             grid_dialog: None,
             close_prompts: crate::save_prompt::ClosePrompts::default(),
             orbit_center: None,
+            units_dialog: None,
             picking_orbit_center: false,
         }
     }
@@ -747,6 +750,7 @@ impl Shell {
             .response
             .rect;
         self.grid_dialog_window(&ctx, canvas);
+        self.units_dialog_window(&ctx, canvas);
         self.rename_dialog(&ctx);
         self.preferences_window(&ctx);
         self.recovery_window(&ctx, &mut DesktopPrompter);
