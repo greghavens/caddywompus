@@ -51,11 +51,11 @@ fn curve_factory_messages() {
     let o3 = Point3::ORIGIN;
     assert_eq!(
         Ellipse2D::create(p2(f64::NAN, 0.0), Vector2::X, 2.0, 1.0).unwrap_err(),
-        bad("invalid argment for center")
+        bad("invalid argument for center")
     );
     assert_eq!(
         Ellipse2D::create(o2, Vector2::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("invalid argment for majorAxis")
+        bad("invalid argument for majorAxis")
     );
     assert_eq!(
         Ellipse2D::create(o2, Vector2::X, -2.0, 1.0).unwrap_err(),
@@ -67,7 +67,7 @@ fn curve_factory_messages() {
     );
     assert_eq!(
         Ellipse3D::create(o3, Vector3::ZERO, Vector3::X, 2.0, 1.0).unwrap_err(),
-        bad("invalid argment for normal")
+        bad("invalid argument for normal")
     );
     assert_eq!(
         InfiniteLine3D::create(o3, Vector3::ZERO).unwrap_err(),
@@ -80,7 +80,7 @@ fn curve_factory_messages() {
     assert_eq!(
         Arc2D::create_by_three_points(o2, p2(1.0, 1.0), p2(2.0, 2.0)).unwrap_err(),
         bad(
-            "invalid argment for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)"
+            "invalid argument for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)"
         )
     );
     assert_eq!(
@@ -91,13 +91,13 @@ fn curve_factory_messages() {
     assert_eq!(
         three,
         bad(
-            "invalid argment for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)"
+            "invalid argument for (pointOne, pointTwo, pointThree) or (center, normal, referenceVector, radius, startAngle, endAngle)"
         )
     );
     let mut a = Arc3D::create_by_center(o3, Vector3::Z, Vector3::X, 1.0, 0.0, 1.0).unwrap();
     assert_eq!(
         a.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-        bad("Invalid argment normal")
+        bad("Invalid argument normal")
     );
     assert!(a.set_axes(Vector3::X, Vector3::X).is_err());
     a.set_axes(Vector3::X, Vector3::Y).unwrap();
@@ -132,17 +132,17 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         Cylinder::create(p3(f64::NAN, 0.0, 0.0), z, 1.0).unwrap_err(),
-        bad("invalid argment origin")
+        bad("invalid argument origin")
     );
     assert_eq!(
         Cylinder::create(o, Vector3::ZERO, 1.0).unwrap_err(),
-        bad("invalid argment axis")
+        bad("invalid argument axis")
     );
     let neg = Cylinder::create(o, z, -1.0).unwrap_err();
     assert_eq!(neg.code(), ErrorCode::InternalValidationError);
     assert_eq!(
         Torus::create(o, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
-        bad("invalid argment axisVector")
+        bad("invalid argument axisVector")
     );
     assert_eq!(
         Torus::create(o, z, 3.0, 0.0).unwrap_err().code(),
@@ -150,7 +150,7 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         EllipticalCylinder::create(o, z, Vector3::ZERO, 2.0, 1.0).unwrap_err(),
-        bad("invalid argment majorAxis")
+        bad("invalid argument majorAxis")
     );
     assert_eq!(
         EllipticalCylinder::create(o, z, x, -2.0, 1.0)
@@ -164,7 +164,7 @@ fn surface_factory_messages() {
     );
     assert_eq!(
         EllipticalCone::create(o, z, x, -2.0, 1.0, 0.3).unwrap_err(),
-        bad("invalid argment majorRadius")
+        bad("invalid argument majorRadius")
     );
     assert_eq!(
         Sphere::create(o, -1.0).unwrap_err(),

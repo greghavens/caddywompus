@@ -41,8 +41,7 @@ needed and remove the `#[ignore]`.
    message of the offending argument. Test: `non_finite_inputs_are_rejected`.
 9. **A failed setter, `set` or `transformBy` leaves the object unchanged.** Test:
    `failed_setter_leaves_object_unchanged`.
-10. **Setter failures report `invalid argument value`** (the setter's parameter name), except
-    where Fusion's own spelling is known (`invalid argment value` for the 2D major axis).
+10. **Setter failures report `invalid argument value`** (the setter's parameter name).
     Test: `setter_messages`.
 
 ## Parameterisation of curves

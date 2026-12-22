@@ -367,14 +367,14 @@ impl Cylinder {
     /// Creates the cylinder.
     ///
     /// # Errors
-    /// `invalid argment origin` (non-finite), `invalid argment axis` (zero-length or
+    /// `invalid argument origin` (non-finite), `invalid argument axis` (zero-length or
     /// non-finite), and an internal validation error for a negative or non-finite radius (a
     /// radius of 0 is accepted).
     pub fn create(origin: Point3, axis: Vector3, radius: f64) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argment origin");
+            return invalid("invalid argument origin");
         }
-        let z = unit3(axis, "invalid argment axis")?;
+        let z = unit3(axis, "invalid argument axis")?;
         if !(radius.is_finite() && radius >= 0.0) {
             return Err(GeomError::InternalValidation(CYLINDER_RADIUS));
         }
@@ -460,8 +460,8 @@ impl Cone {
     /// Creates the cone.
     ///
     /// # Errors
-    /// `invalid argment origin`, `invalid argment axis` (zero-length or non-finite),
-    /// `invalid argment radius` (negative or non-finite; 0 puts the apex at the origin),
+    /// `invalid argument origin`, `invalid argument axis` (zero-length or non-finite),
+    /// `invalid argument radius` (negative or non-finite; 0 puts the apex at the origin),
     /// `invalid argument halfAngle` (see
     /// [`cone_half_angle_is_valid`](crate::conventions::cone_half_angle_is_valid)).
     pub fn create(
@@ -471,11 +471,11 @@ impl Cone {
         half_angle: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argment origin");
+            return invalid("invalid argument origin");
         }
-        let z = unit3(axis, "invalid argment axis")?;
+        let z = unit3(axis, "invalid argument axis")?;
         if !(radius.is_finite() && radius >= 0.0) {
-            return invalid("invalid argment radius");
+            return invalid("invalid argument radius");
         }
         if !cone_half_angle_is_valid(half_angle) {
             return invalid("invalid argument halfAngle");
@@ -611,7 +611,7 @@ impl EllipticalCylinder {
     /// Creates the elliptical cylinder.
     ///
     /// # Errors
-    /// `invalid argment origin`, `invalid argment axis`, `invalid argment majorAxis`
+    /// `invalid argument origin`, `invalid argument axis`, `invalid argument majorAxis`
     /// (zero-length, non-finite or not perpendicular to the axis under the global tolerance),
     /// and an internal validation error for a negative or non-finite radius.
     pub fn create(
@@ -622,13 +622,13 @@ impl EllipticalCylinder {
         minor_radius: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argment origin");
+            return invalid("invalid argument origin");
         }
         let (z, x) = axes(
             axis,
             major_axis,
-            "invalid argment axis",
-            "invalid argment majorAxis",
+            "invalid argument axis",
+            "invalid argument majorAxis",
         )?;
         check_nonnegative_radii(major_radius, minor_radius)?;
         Ok(Self {
@@ -768,10 +768,10 @@ ruled_evaluator!(EllipticalCone);
 
 fn check_cone_radii(major: f64, minor: f64) -> Result<(), GeomError> {
     if !(major.is_finite() && major > 0.0) {
-        return invalid("invalid argment majorRadius");
+        return invalid("invalid argument majorRadius");
     }
     if !(minor.is_finite() && minor > 0.0) {
-        return invalid("invalid argment minorRadius");
+        return invalid("invalid argument minorRadius");
     }
     Ok(())
 }
@@ -780,9 +780,9 @@ impl EllipticalCone {
     /// Creates the elliptical cone.
     ///
     /// # Errors
-    /// `invalid argment origin`, `invalid argment axis`, `invalid argument
+    /// `invalid argument origin`, `invalid argument axis`, `invalid argument
     /// majorAxisDirection` (zero-length, non-finite or not perpendicular to the axis),
-    /// `invalid argment majorRadius` / `invalid argment minorRadius` (not finite and strictly
+    /// `invalid argument majorRadius` / `invalid argument minorRadius` (not finite and strictly
     /// positive), `invalid argument halfAngle`.
     pub fn create(
         origin: Point3,
@@ -793,12 +793,12 @@ impl EllipticalCone {
         half_angle: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p3(origin) {
-            return invalid("invalid argment origin");
+            return invalid("invalid argument origin");
         }
         let (z, x) = axes(
             axis,
             major_axis_direction,
-            "invalid argment axis",
+            "invalid argument axis",
             "invalid argument majorAxisDirection",
         )?;
         check_cone_radii(major_radius, minor_radius)?;
@@ -837,7 +837,7 @@ impl EllipticalCone {
     /// Replaces both axes; they must be perpendicular.
     ///
     /// # Errors
-    /// `invalid argment axis` / `invalid argument majorAxisDirection`; unchanged on error.
+    /// `invalid argument axis` / `invalid argument majorAxisDirection`; unchanged on error.
     pub fn set_axes(
         &mut self,
         axis: Vector3,
@@ -846,7 +846,7 @@ impl EllipticalCone {
         let (z, x) = axes(
             axis,
             major_axis_direction,
-            "invalid argment axis",
+            "invalid argument axis",
             "invalid argument majorAxisDirection",
         )?;
         self.core.frame = Frame::from_axes(self.core.frame.origin, z, x);
@@ -996,7 +996,7 @@ mod tests {
         assert!((k.max_curvature - 0.5).abs() < 1e-15 && k.min_curvature.abs() < 1e-15);
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment axis")
+            GeomError::InvalidArgument("invalid argument axis")
         );
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::Z, -1.0)
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.0).is_ok());
         assert_eq!(
             Cone::create(Point3::ORIGIN, Vector3::Z, -1.0, 0.1).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment radius")
+            GeomError::InvalidArgument("invalid argument radius")
         );
         assert!(c.point_at(Point2::new(0.0, -2.0)).is_err());
     }
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(
             EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::Z, 2.0, 1.0)
                 .unwrap_err(),
-            GeomError::InvalidArgument("invalid argment majorAxis")
+            GeomError::InvalidArgument("invalid argument majorAxis")
         );
         let k = EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0, FRAC_PI_4)
             .unwrap();
@@ -1075,7 +1075,7 @@ mod tests {
         assert_eq!(
             EllipticalCone::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 1.0, 0.1)
                 .unwrap_err(),
-            GeomError::InvalidArgument("invalid argment majorRadius")
+            GeomError::InvalidArgument("invalid argument majorRadius")
         );
     }
 }

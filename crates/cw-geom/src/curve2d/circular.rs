@@ -16,7 +16,7 @@ use crate::util::{MATRIX_MESSAGE, finite_p2, perp, similarity3, unit_scaled2};
 
 /// The message `Arc2D`'s factories report when the arguments match neither overload or
 /// describe no arc.
-pub const ARC2D_OVERLOAD_MESSAGE: &str = "invalid argment for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)";
+pub const ARC2D_OVERLOAD_MESSAGE: &str = "invalid argument for (startPoint, point, endPoint) or (center, radius, startAngle, endAngle, isClockwise)";
 
 /// Centre of the circle through three points, or `None` when two points coincide or the
 /// three are collinear (under the global tolerance).

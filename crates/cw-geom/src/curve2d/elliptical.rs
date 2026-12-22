@@ -92,10 +92,10 @@ macro_rules! elliptical2d_common {
             /// Replaces the major-axis direction (normalised).
             ///
             /// # Errors
-            /// `invalid argment value` (spelled as in Fusion) for a zero-length or non-finite
+            /// `invalid argument value` for a zero-length or non-finite
             /// vector.
             pub fn set_major_axis(&mut self, value: Vector2) -> Result<(), GeomError> {
-                self.major_axis = unit2(value, "invalid argment value")?;
+                self.major_axis = unit2(value, "invalid argument value")?;
                 Ok(())
             }
 
@@ -169,7 +169,7 @@ impl Ellipse2D {
     /// Creates the ellipse. The major axis is normalised.
     ///
     /// # Errors
-    /// `invalid argment for center` (non-finite centre), `invalid argment for majorAxis`
+    /// `invalid argument for center` (non-finite centre), `invalid argument for majorAxis`
     /// (zero-length or non-finite axis), `invalid argument majorRadius` /
     /// `invalid argument minorRadius` (see
     /// [`ellipse_radii_are_valid`](crate::conventions::ellipse_radii_are_valid)).
@@ -180,9 +180,9 @@ impl Ellipse2D {
         minor_radius: f64,
     ) -> Result<Self, GeomError> {
         if !finite_p2(center) {
-            return invalid("invalid argment for center");
+            return invalid("invalid argument for center");
         }
-        let major_axis = unit2(major_axis, "invalid argment for majorAxis")?;
+        let major_axis = unit2(major_axis, "invalid argument for majorAxis")?;
         check_radii(major_radius, minor_radius)?;
         Ok(Self {
             center,
@@ -525,7 +525,7 @@ mod tests {
         assert!((t - FRAC_PI_2).abs() < 1e-15);
         assert_eq!(
             Ellipse2D::create(Point2::ORIGIN, Vector2::ZERO, 2.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment for majorAxis")
+            GeomError::InvalidArgument("invalid argument for majorAxis")
         );
         assert_eq!(
             Ellipse2D::create(Point2::ORIGIN, Vector2::X, 1.0, 2.0).unwrap_err(),
@@ -538,7 +538,7 @@ mod tests {
         let mut e2 = e;
         assert_eq!(
             e2.set_major_axis(Vector2::ZERO).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment value")
+            GeomError::InvalidArgument("invalid argument value")
         );
         assert!(e2.set_minor_radius(4.0).is_err());
         assert_eq!(e2, e);

@@ -23,7 +23,7 @@ fn check_ellipse(
     if !finite_p3(center) {
         return invalid("invalid argument center");
     }
-    let n = unit3(normal, "invalid argment for normal")?;
+    let n = unit3(normal, "invalid argument for normal")?;
     let m = unit3(major_axis, "invalid argument majorAxis")?;
     if !n.is_perpendicular_to_with(m, Tolerance::GLOBAL) {
         return invalid("invalid argument majorAxis");
@@ -184,7 +184,7 @@ impl Ellipse3D {
     /// Creates the ellipse. The normal and major axis are normalised.
     ///
     /// # Errors
-    /// `invalid argument center` (non-finite), `invalid argment for normal` (zero-length or
+    /// `invalid argument center` (non-finite), `invalid argument for normal` (zero-length or
     /// non-finite), `invalid argument majorAxis` (zero-length, non-finite or not perpendicular
     /// to the normal under the global tolerance), `invalid argument majorRadius` /
     /// `invalid argument minorRadius` (see
@@ -434,7 +434,7 @@ mod tests {
         ));
         assert_eq!(
             Ellipse3D::create(Point3::ORIGIN, Vector3::ZERO, Vector3::Y, 2.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment for normal")
+            GeomError::InvalidArgument("invalid argument for normal")
         );
         assert_eq!(
             Ellipse3D::create(

@@ -255,7 +255,7 @@ impl Torus {
     /// Creates the torus.
     ///
     /// # Errors
-    /// `invalid argument origin` (non-finite), `invalid argment axisVector` (zero-length or
+    /// `invalid argument origin` (non-finite), `invalid argument axisVector` (zero-length or
     /// non-finite axis), and an internal validation error when a radius is not finite and
     /// strictly positive. A minor radius above the major radius is accepted (see
     /// [`TORUS_ALLOWS_SPINDLE`](crate::conventions::TORUS_ALLOWS_SPINDLE)).
@@ -268,7 +268,7 @@ impl Torus {
         if !finite_p3(origin) {
             return invalid("invalid argument origin");
         }
-        let z = unit3(axis, "invalid argment axisVector")?;
+        let z = unit3(axis, "invalid argument axisVector")?;
         check_torus_radii(major_radius, minor_radius)?;
         Ok(Self {
             frame: Frame::from_axis(origin, z),
@@ -583,7 +583,7 @@ mod tests {
         assert!((k.max_curvature - 1.0).abs() < 1e-14 && (k.min_curvature - 0.25).abs() < 1e-14);
         assert_eq!(
             Torus::create(Point3::ORIGIN, Vector3::ZERO, 3.0, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("invalid argment axisVector")
+            GeomError::InvalidArgument("invalid argument axisVector")
         );
         assert_eq!(
             Torus::create(Point3::ORIGIN, Vector3::Z, 0.0, 1.0)

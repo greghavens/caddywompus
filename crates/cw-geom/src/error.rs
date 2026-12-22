@@ -37,10 +37,9 @@ pub enum ErrorCode {
 /// false. A failed setter or transform never modifies the object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeomError {
-    /// An argument was rejected. The payload is the complete message, spelled exactly as Fusion
-    /// spells it (including its misspelled `invalid argment ...` variants), for example
-    /// `"invalid argument radius"` or `"invalid argment axisVector"`. Code
-    /// [`ErrorCode::BadApiCallError`].
+    /// An argument was rejected. The payload is the complete message naming the offending
+    /// argument, for example `"invalid argument radius"` or `"invalid argument axisVector"`.
+    /// Code [`ErrorCode::BadApiCallError`].
     InvalidArgument(&'static str),
     /// A vector argument of a plane has zero length. Code [`ErrorCode::BadApiCallError`].
     ZeroLengthVector,
@@ -132,10 +131,10 @@ mod tests {
 
     #[test]
     fn codes_and_messages() {
-        let e = GeomError::InvalidArgument("invalid argment axisVector");
+        let e = GeomError::InvalidArgument("invalid argument axisVector");
         assert_eq!(e.code(), ErrorCode::BadApiCallError);
         assert_eq!(e.code() as i32, 3);
-        assert_eq!(e.to_string(), "invalid argment axisVector");
+        assert_eq!(e.to_string(), "invalid argument axisVector");
         let e = GeomError::InternalValidation("radius >= 0");
         assert_eq!(e.code() as i32, 2);
         assert_eq!(e.to_string(), "InternalValidationError : radius >= 0");

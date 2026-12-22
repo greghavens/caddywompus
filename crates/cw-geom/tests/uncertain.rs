@@ -298,7 +298,7 @@ fn setter_messages() {
     let mut e = Ellipse2D::create(Point2::ORIGIN, Vector2::X, 2.0, 1.0).unwrap();
     assert_eq!(
         e.set_major_axis(Vector2::ZERO).unwrap_err(),
-        bad("invalid argment value")
+        bad("invalid argument value")
     );
     let mut s = Sphere::create(Point3::ORIGIN, 1.0).unwrap();
     assert_eq!(
