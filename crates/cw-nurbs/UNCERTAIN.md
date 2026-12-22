@@ -67,6 +67,19 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
    rational even when all weights are equal. Where:
    `SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL`, `RATIONAL_MEANS_HAS_WEIGHTS`. Test:
    `non_rational_get_data_and_set_weights`.
+   **Checked (2026-12-21, decompiled):** all three behaviours are confirmed. `getData`
+   reports the weights array only when the curve's stored weight count is non-zero, so a
+   non-rational curve comes back with an empty weights array and `isRational = false`. `set`
+   reads the weights argument only when the `isRational` flag is true and the weights array
+   is non-empty; with `isRational = false` the array is never touched, the weights-count
+   check is skipped (so a non-empty or wrong-length array raises no error), and the curve is
+   rebuilt through the non-rational kernel constructor. Rationality is a stored flag bit set
+   from the *presence* of a weights array, never from the weight values — no code path
+   inspects the values — so a curve created with weights is rational even when all weights
+   are equal, which is exactly the `RATIONAL_MEANS_HAS_WEIGHTS` choice; the non-rational
+   `set` ignoring its weights argument is exactly `SET_IGNORES_WEIGHTS_WHEN_NON_RATIONAL`.
+   (One nuance: `set` builds a rational curve only when `isRational` is true *and* the
+   weights array is non-empty; `isRational = true` with an empty array stays non-rational.)
 
 ## Periodic curves and surfaces
 

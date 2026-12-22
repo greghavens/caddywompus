@@ -116,11 +116,11 @@ fn non_finite_control_points_are_rejected() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
 fn non_rational_get_data_and_set_weights() {
-    // Fusion: getData on a non-rational curve (weights expected empty); set with
-    // isRational = false and a non-empty weights array (accepted here, weights ignored);
-    // createRational with all weights 1 (reported rational here).
+    // Confirmed: getData on a non-rational curve reports an empty weights array; set with
+    // isRational = false never reads the weights argument (a wrong-length array is fine, no
+    // error); createRational with all weights 1 is rational because rationality is a stored
+    // flag set from weights presence, not from the weight values.
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let mut c = NurbsCurve3::create_non_rational(&line_pts(), 2, &k, false).unwrap();
     assert!(c.get_data().weights.is_empty());
