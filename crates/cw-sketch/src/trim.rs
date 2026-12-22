@@ -744,8 +744,7 @@ fn fitted_piece(original: &CurveGeometry, t0: f64, t1: f64) -> Option<CurveGeome
     let last_u = params
         .iter()
         .copied()
-        .filter(|u| *u >= t0 - PARAM_TOL && *u <= t1 + PARAM_TOL)
-        .last();
+        .rfind(|u| *u >= t0 - PARAM_TOL && *u <= t1 + PARAM_TOL);
     if last_u.is_none_or(|u| u < t1 - PARAM_TOL) {
         added.push(points.len());
         points.push(at(t1));
