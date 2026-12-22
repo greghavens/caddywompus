@@ -404,6 +404,7 @@ impl<'a> CombineFeature<'a> {
         let Some(body) = body else {
             return Err(FeatureError::NullArgument("targetBody"));
         };
+        comp.check_body_inputs([&body])?;
         if let Some(state) = comp.combine_state_mut(feature) {
             state.set_target_body(body);
         }
@@ -421,6 +422,7 @@ impl<'a> CombineFeature<'a> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("toolBodies"));
         };
+        comp.check_body_inputs(&bodies)?;
         if let Some(state) = comp.combine_state_mut(feature) {
             state.set_tool_bodies(bodies);
         }
@@ -621,6 +623,9 @@ fn create_combine(
     if !comp.is_parametric_component() {
         return Ok(None);
     }
+    // §3.5: a target or tool body an active Remove has removed is absent in
+    // the current timeline state (code 3).
+    comp.check_body_inputs(std::iter::once(&input.target_body).chain(&input.tool_bodies))?;
 
     let id = comp.add_feature_with_roles(FeatureClass::Combine, &[]);
     if comp.feature(id).is_none() {
@@ -815,5 +820,43 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert!(comp.combine_state(id).is_none());
         assert_eq!(CombineFeatures::new(&comp).count(), 0);
+    }
+
+    #[test]
+    fn a_body_a_remove_has_removed_is_refused() {
+        // §3.5: a removed body is absent from the end of its Remove onward.
+        // add refuses it as the target or a tool (code 3, recorded), and the
+        // gated setters refuse it too; rolled back before the Remove it is
+        // consumable again.
+        let mut comp = Component::new();
+        let gone = body(9);
+        let remove = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        for mut input in [
+            CombineFeatures::create_input(gone, vec![body(1)]),
+            CombineFeatures::create_input(body(0), vec![body(1), gone]),
+        ] {
+            crate::error::clear_last_error();
+            let err = add_combine(&mut comp, &mut input).unwrap_err();
+            assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+            assert_eq!(
+                crate::error::get_last_error().code(),
+                FeatureErrorCode::BadApiCallError
+            );
+        }
+        let mut input = CombineFeatures::create_input(body(0), vec![body(1)]);
+        let id = add_combine(&mut comp, &mut input).unwrap().unwrap();
+        comp.roll_to(id).unwrap();
+        let err = CombineFeature::set_target_body(&mut comp, id, Some(gone)).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let err = CombineFeature::set_tool_bodies(&mut comp, id, Some(vec![gone])).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(remove).unwrap();
+        let mut input = CombineFeatures::create_input(gone, vec![body(1)]);
+        assert!(add_combine(&mut comp, &mut input).unwrap().is_some());
     }
 }
