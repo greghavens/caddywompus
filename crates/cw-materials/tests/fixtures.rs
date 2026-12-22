@@ -319,3 +319,38 @@ fn binary_property_values_name_binary_table_entries() {
         eprintln!("{SAMPLE_DIR_VAR}: no samples found, membership test skipped");
     }
 }
+
+#[test]
+fn shipped_libraries_have_unique_asset_names() {
+    // U-AL-28: the native reader enforces uniqueness only for container-index names — a
+    // duplicate `<spdentry>` name throws "<name> is a duplicate entry" with the ThrowInfo of
+    // every other archive error and fails the whole open (enforced by `spd::parse_index_xml`,
+    // so a successful read below already pins TOC-entry uniqueness). No asset-name mechanism
+    // exists in the binaries, and the shipped libraries carry no duplicates to collide: this
+    // test pins the sample-side fact behind that finding.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut tested = 0;
+    for path in &paths {
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        let segment = file
+            .segments
+            .iter()
+            .find(|s| s.name == "__spd_index__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no library segment"));
+        let library_document = document::parse(&segment.payload).unwrap();
+        let (library, _diagnostics) = library_document.to_library();
+        assert!(
+            library.duplicates().is_empty(),
+            "{where_}: duplicate asset names: {:?}",
+            library.duplicates()
+        );
+        tested += 1;
+    }
+    if tested == 0 {
+        eprintln!("{SAMPLE_DIR_VAR}: no samples found, uniqueness test skipped");
+    }
+}

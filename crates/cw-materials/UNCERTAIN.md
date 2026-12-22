@@ -34,12 +34,39 @@ rejects a container whose low 16 version bits are nonzero (`spd::parse_header`);
 for any other version value is unobserved.
 Pin: `only_version_1_0_observed_and_low_bits_rejected`.
 
-## U-AL-28 — duplicate asset names (§3/§4)
+## U-AL-28 — duplicate asset names (§3/§4) — RESOLVED
 
-Fusion's conflict handling for duplicate asset names within a library is unconfirmed; the
-feature map records the provisional rule that the reader fails the whole library until
-settled. The document layer (`document::parse`) currently parses without a duplicate check,
-so the provisional rule is not yet enforced anywhere in this crate.
+Resolved 2026-12-22. The only duplicate-name mechanism in the shipped binaries operates
+on the container index, not on asset names: while walking the `<spdindex>` table of
+contents the reader keeps a map of `<spdentry>` names (reader + 0xd8, default string
+comparator — case-sensitive) and on a collision throws `_CxxThrowException` with the
+message `<name> is a duplicate entry` (string 18007b410; insertion site
+FUN_180067e00, lines 87235–87570; concatenation FUN_180023a20). The throw carries the
+same ThrowInfo (DAT_18008b350) as every other archive error — incomplete spd header, TOC
+hash mismatch, "spd file truncated before the TOC" (lines 88897–88900), missing file —
+so it is fatal at the same level. The insertion runs inside the index walk
+(FUN_180067a60, sole call site line 87187), which runs inside the reader constructor
+(FUN_180069ba0, call at line 88902, sole caller line 36956 of the archive open): a throw
+inside the constructor means the object is never built and the whole open fails — the
+feature map §3.7 whole-library rule, now with its mechanism. RenderProcess.exe carries
+the same concatenation (line 31776, string 1404a9b78); each binary holds exactly one
+duplicate-entry string, so no asset-level check exists anywhere: the reader does not
+enforce uniqueness of asset names inside the library document.
+
+The samples confirm the shape: the TOC holds exactly two entries (`__spd_index__.xml`,
+`__spd_binaries__.xml`), and the documents carry 5,386 (library.spdc) and 1,820
+(prism_library.spdc) assets with zero duplicate asset names — nothing in the shipped
+data can collide.
+
+The crate mirrors the native contract: `spd::parse_index_xml` rejects duplicate entry
+names (`SpdError::DuplicateEntry`, the whole `spd::read` fails), asserted by the active
+unit test `duplicate_index_entry_names_fail_the_whole_read`;
+`shipped_libraries_have_unique_asset_names` pins the sample-side fact. The document
+layer keeps the keep-but-report behaviour of `Library::duplicates()` — the native reader
+has no asset-level check to mirror, so there is nothing to enforce there. The exact
+catch site above the open call is not visible in the decompiled listing (the exception
+tables are not rendered), but a constructor throw fails the open regardless of any
+handler above; the end-to-end UI behaviour stays a Wine confirmation item (T-SPD-4).
 
 ## U-AL-1 — per-record atom encoding (§3)
 

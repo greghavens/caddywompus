@@ -15,8 +15,9 @@
 //! Segments are raw zlib streams (RFC 1950), not ZIP members. The reader follows the
 //! normative algorithm of §3.7: magic/version check, index checksum, inflate and parse the
 //! index, then per segment verify the stored-bytes checksum and inflate (or pass through when
-//! `dsize` is 0). Container or zlib errors fail the whole library; link-level problems are
-//! reported by the document layer instead (U-AL-28).
+//! `dsize` is 0). Container or zlib errors fail the whole library — duplicate index entry
+//! names included, which the native reader also fails the whole open on (U-AL-28);
+//! link-level problems are reported by the document layer instead.
 
 use crate::checksum;
 
@@ -61,6 +62,10 @@ pub enum SpdError {
     Corrupt(&'static str),
     /// The index XML does not have the expected `spdindex` shape.
     BadIndex(&'static str),
+    /// A duplicate `<spdentry>` name in the index: the native reader throws
+    /// "<name> is a duplicate entry" with the ThrowInfo of every other archive error,
+    /// so the whole open fails (U-AL-28).
+    DuplicateEntry(String),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
     /// A decoded member or the whole container exceeds the configured [`ReadLimits`].
@@ -95,6 +100,7 @@ impl std::fmt::Display for SpdError {
             ),
             Self::Corrupt(what) => write!(f, "corrupt SPD data: {what}"),
             Self::BadIndex(what) => write!(f, "bad SPD index: {what}"),
+            Self::DuplicateEntry(name) => write!(f, "duplicate SPD index entry name: {name}"),
             Self::Inconsistent(what) => write!(f, "inconsistent SPD container: {what}"),
             Self::ExceedsReadLimit { what, limit } => {
                 write!(f, "{what} exceeds the read limit of {limit} bytes")
@@ -276,6 +282,10 @@ pub struct IndexEntry {
 /// The document must have an `<spdindex>` root whose children are `<spdentry>` elements;
 /// entries under any other root, nested entries, and entries inside comments or processing
 /// instructions are rejected. Character references in the `name` attribute are decoded.
+/// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the native reader
+/// keeps a name map while walking the entries and throws "<name> is a duplicate entry" on a
+/// collision, failing the whole open (U-AL-28). The native map uses the default string
+/// comparator, so names differing only in case are distinct.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
     let text = std::str::from_utf8(xml).map_err(|_| SpdError::BadIndex("index is not UTF-8"))?;
     let mut s = Scanner { s: text, pos: 0 };
@@ -287,6 +297,7 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         return Err(SpdError::BadIndex("root element is not spdindex"));
     }
     let mut entries = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
     loop {
         s.skip_ws_and_comments()?;
         if s.eat("</spdindex>") {
@@ -298,6 +309,12 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         }
         let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
         let name = decode_entities(&name_attr);
+        // The native reader inserts each entry name into a map (reader + 0xd8) and throws
+        // "<name> is a duplicate entry" on a collision; the throw carries the ThrowInfo of
+        // every other archive error, so the whole open fails (U-AL-28).
+        if !seen_names.insert(name.clone()) {
+            return Err(SpdError::DuplicateEntry(name));
+        }
         let body_start = s.pos;
         let Some(rel) = s.s[body_start..].find("</spdentry>") else {
             return Err(SpdError::BadIndex("spdentry without close tag"));
@@ -1121,6 +1138,40 @@ mod tests {
         );
         let entries = parse_index_xml(escaped.as_bytes()).unwrap();
         assert_eq!(entries[0].name, "a&b");
+    }
+
+    #[test]
+    fn duplicate_index_entry_names_fail_the_whole_read() {
+        // U-AL-28: the native reader keeps a map of <spdentry> names while walking the
+        // index and throws "<name> is a duplicate entry" on a collision — the same
+        // ThrowInfo as every other archive error, raised inside the reader constructor, so
+        // the whole open fails.
+        let entry = "\t<spdentry name=\"dup\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
+        let dup = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{entry}{entry}</spdindex>\n"
+        );
+        // Parser level: the duplicate is reported with its name.
+        assert!(matches!(
+            parse_index_xml(dup.as_bytes()),
+            Err(SpdError::DuplicateEntry(name)) if name == "dup"
+        ));
+        // End to end: the whole container read fails, not just the second entry.
+        let data = container_with_index_xml(dup.as_bytes());
+        assert!(matches!(
+            read(&data),
+            Err(SpdError::DuplicateEntry(name)) if name == "dup"
+        ));
+        // The native map uses the default string comparator: names differing only in case
+        // are distinct and both parse.
+        let mixed = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{}{}</spdindex>\n",
+            entry.replace("name=\"dup\"", "name=\"Dup\""),
+            entry
+        );
+        let entries = parse_index_xml(mixed.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "Dup");
+        assert_eq!(entries[1].name, "dup");
     }
 
     #[test]
