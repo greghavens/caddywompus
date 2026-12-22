@@ -327,9 +327,9 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     boundary span's rows). An iso curve that collapses inside the range is not reported.
     Where: `NurbsSurface::singular_parameters`. Test:
     `singularities_are_reported_only_at_range_ends`.
-    **Checked (2026-12-21):** no confirmation found. The only corpus bodies named
-    "singularity" are legacy surface methods that return a properties-plus-pole-count bitmask
-    (see item 10) — not the crate's rule (boundary iso curve collapses to a point within
+    **Checked (2026-12-21):** no confirmation found. The only singularity queries known are
+    legacy surface methods that return a properties-plus-pole-count bitmask (see item 10) —
+    not the crate's rule (boundary iso curve collapses to a point within
     `closure_tolerance`, reported only at range ends). The crate's end-only reporting stays
     local policy; the pin stays ignored.
 20. **Strokes** bisect each knot piece's Bézier control polygon until every control point is
