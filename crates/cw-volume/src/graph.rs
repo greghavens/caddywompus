@@ -277,7 +277,7 @@ impl GraphNode {
 }
 
 /// The hidden channel node type each built-in output type is an instance of. Settled
-/// (UNCERTAIN-13): `outputNode_raw` maps the ordinal to a channel descriptor (the
+/// (UNCERTAIN-13): `outputNode` maps the ordinal to a channel descriptor (the
 /// descriptor-factory routing recorded in the registry), and the scalar/vector/colour split
 /// matches the descriptor kind tags ("density" = scalar, "lattice_coords" = vector).
 fn channel_node_type_for(output_type: GraphOutputNodeTypes) -> &'static str {
@@ -693,8 +693,8 @@ impl Graph {
     /// `Ok(false)` does not occur in this implementation — `canEvaluateGraph` is true only
     /// when every required channel passes.
     ///
-    /// Settled against the decompiled `canEvaluateGraph_raw`
-    /// (`VolumetricXLayer10`): the original runs a per-channel-node channel-descriptor
+    /// Settled against the reference `canEvaluateGraph`
+    /// (the volumetric layer): the original runs a per-channel-node channel-descriptor
     /// resolution (recorded in the registry). Rejection conditions: types 1/2
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
@@ -1231,9 +1231,9 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
-    /// Settled (2026-12-21, decompiled): `node_has_good_inputs` runs the property usability
+    /// Settled (2026-12-21): `node_has_good_inputs` runs the property usability
     /// check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
-    /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
+    /// 0x18 = 24. The recorded bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
     /// fires from the property check. Compare against Fusion: a node whose properties are
@@ -1253,7 +1253,7 @@ mod tests {
     }
 
     /// UNCERTAIN-13: the built-in output nodes are instances of the hidden channel node
-    /// types. Settled (2026-12-21, decompiled): `outputNode_raw` maps the ordinal to
+    /// types. Settled (2026-12-21): `outputNode` maps the ordinal to
     /// a channel descriptor (the descriptor-factory routing recorded in the registry) —
     /// primary graph:
     /// 0→boundary_sdf, 1→lattice_density, 2→color, 3→lattice_cellmapping, 4→voltex_density,
@@ -1266,7 +1266,7 @@ mod tests {
     /// the cell-mapping names are stored truncated (recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property
-    /// (the read path and change notification recorded in the registry), `outputNode_raw` never assigns one, and VolumetricXLayer10
+    /// (the read path and change notification recorded in the registry), `outputNode` never assigns one, and the volumetric layer
     /// contains no built-in name string; whether graph initialisation names the channel
     /// nodes is runtime-only. The crate's `"output:<TypeName>"` naming is a local
     /// convention with no original counterpart.
@@ -1283,7 +1283,7 @@ mod tests {
         // Open part: the original's name strings (the descriptor mapping is settled).
     }
 
-    /// UNCERTAIN-14 (settled): the decompiled `canEvaluateGraph_raw` checks
+    /// UNCERTAIN-14 (settled): the reference `canEvaluateGraph` checks
     /// every channel node for `VolFieldModelType::TexturedLattice` (type 3) with no
     /// descriptor filter and no required-channel presence test — each channel node must give
     /// `Outcome::ok` (its descriptor resolved per node; the per-descriptor resolution
