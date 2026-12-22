@@ -102,7 +102,7 @@ impl State {
         match target {
             Target::Insert(path) => {
                 let c = self.path_component(path)?;
-                self.configs.reference_rows.get(&c).map(|r| Cell::Row(r.clone()))
+                self.configs.reference_rows.get(&c).map(|r| Cell::Row(plain_row(r).to_owned()))
             }
             Target::InsertStandard(path) => {
                 let c = self.path_component(path)?;
@@ -278,6 +278,11 @@ pub(crate) fn materialise(file: &str, row: Option<&str>) -> DesignResult<Compone
     let mut source = open_design_file(Path::new(file))
         .map_err(|e| DesignError::bad_call(format!("cannot read the design: {}", e.message())))?;
     if let Some(row) = row {
+        // A custom configuration: the row id, then its overrides.
+        let (row, custom) = match row.split_once(CUSTOM_SEP) {
+            Some((r, c)) => (r, Some(c)),
+            None => (row, None),
+        };
         let top = source
             .configuration_top_table()
             .ok_or_else(|| DesignError::bad_call("the design is not a configured design"))?;
@@ -285,6 +290,13 @@ pub(crate) fn materialise(file: &str, row: Option<&str>) -> DesignResult<Compone
             .config_row_by_id(&top, row)?
             .ok_or_else(|| DesignError::bad_call("the row is not a configuration of the design"))?;
         source.activate_config_row(&key)?;
+        if let Some(custom) = custom {
+            let values: Vec<(String, String)> = serde_json::from_str(custom)
+                .map_err(|_| DesignError::internal("the custom values do not decode"))?;
+            for (column, value) in values {
+                source.apply_custom_value(&top, &key, &column, &value)?;
+            }
+        }
     }
     let mut tree = source
         .state()
@@ -295,7 +307,105 @@ pub(crate) fn materialise(file: &str, row: Option<&str>) -> DesignResult<Compone
     Ok(tree)
 }
 
+/// Separates a row id from the overrides of a custom configuration in a reference key.
+pub(crate) const CUSTOM_SEP: char = '\u{1f}';
+
+/// The row id of a reference key (without custom overrides).
+pub(crate) fn plain_row(key: &str) -> &str {
+    key.split_once(CUSTOM_SEP).map_or(key, |(r, _)| r)
+}
+
 impl Design {
+    /// Writes one custom value into a row: a parameter expression, `true` / `false` for
+    /// yes/no columns, a row id for theme and insert columns, the text otherwise.
+    fn apply_custom_value(
+        &mut self,
+        top: &ConfigTableKey,
+        row: &super::api::ConfigRowKey,
+        column: &str,
+        value: &str,
+    ) -> DesignResult<()> {
+        use super::api::ColumnKind as K;
+        let bad = || DesignError::bad_call(format!("the custom value of column {column} cannot be applied"));
+        let col = self.config_column_by_id(top, column)?.ok_or_else(bad)?;
+        let index = self.config_column_index(&col)?;
+        let cell = self.config_row_cell(row, index)?;
+        let flag = || match value {
+            "true" | "True" | "1" => Ok(true),
+            "false" | "False" | "0" => Ok(false),
+            _ => Err(bad()),
+        };
+        match self.config_column_kind(&col)? {
+            K::Parameter => self.set_config_cell_expression(&cell, value),
+            K::Suppress => self.set_config_cell_is_suppressed(&cell, flag()?),
+            K::Visibility => self.set_config_cell_is_visible(&cell, flag()?),
+            K::FeatureAspect => match flag() {
+                Ok(b) => self.set_config_cell_aspect_bool(&cell, b),
+                Err(_) => self.set_config_cell_text_value(&cell, value),
+            },
+            K::Property => self.set_config_cell_property(&cell, value),
+            K::Insert => self.set_config_cell_insert_row(&cell, value),
+            K::Theme => {
+                let theme = self.config_column_referenced_table(&col)?;
+                let r = self.config_row_by_id(&theme, value)?.ok_or_else(bad)?;
+                self.set_config_cell_theme_row(&cell, &r)
+            }
+            _ => Err(bad()),
+        }
+        .map_err(|_| bad())?;
+        Ok(())
+    }
+
+    /// `Occurrence.switchToCustomConfiguration(newRow, customValues)`: shows a
+    /// configuration of the same configured design with column overrides.
+    ///
+    /// # Errors
+    /// Code 3 for an occurrence that is not a configuration, a row of another design or
+    /// an override that cannot be applied.
+    pub fn switch_to_custom_configuration(
+        &mut self,
+        occurrence: &OccurrencePath,
+        row: &str,
+        values: &super::limit::CustomConfigurationValues,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let (path, c, file) = self.reference_occurrence(occurrence)?;
+            if !self.configs().reference_rows.contains_key(&c) || !Self::file_has_row(&file, row)? {
+                return Err(DesignError::bad_call(
+                    "the row must be from the configured design the occurrence shows",
+                ));
+            }
+            let overrides: Vec<(String, String)> = values
+                .values()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let key = if overrides.is_empty() {
+                row.to_owned()
+            } else {
+                format!(
+                    "{row}{CUSTOM_SEP}{}",
+                    serde_json::to_string(&overrides).map_err(|_| DesignError::internal("encode"))?
+                )
+            };
+            let mut ops = Vec::new();
+            if !self.configs().prepared.contains_key(&(file.clone(), Some(key.clone()))) {
+                ops.push(Op::Config(ConfigOp::Reference(ReferenceOp::Prepare {
+                    path: file.clone(),
+                    row: Some(key.clone()),
+                    tree: Box::new(materialise(&file, Some(&key))?),
+                })));
+            }
+            ops.push(Op::Config(ConfigOp::Reference(ReferenceOp::Switch {
+                occurrence: path[path.len() - 1],
+                path: file,
+                row: Some(key),
+            })));
+            self.commit("change configuration", true, ops)?;
+            Ok(true)
+        })
+    }
+
     /// The history steps that record, for every insert column, what each file and
     /// configuration its cells name gives, when not recorded yet.
     pub(crate) fn prepare_references(&self, op: Option<&ConfigOp>) -> DesignResult<Vec<Op>> {
@@ -399,7 +509,7 @@ impl Design {
         api(|| {
             let path = self.path_indices(occurrence)?;
             let c = self.state().occurrences[&path[path.len() - 1]].component;
-            Ok(self.configs().reference_rows.get(&c).cloned())
+            Ok(self.configs().reference_rows.get(&c).map(|r| plain_row(r).to_owned()))
         })
     }
 
