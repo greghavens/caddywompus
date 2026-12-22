@@ -62,8 +62,8 @@ pub enum SpdError {
     Corrupt(&'static str),
     /// The index XML does not have the expected `spdindex` shape.
     BadIndex(&'static str),
-    /// A duplicate `<spdentry>` name in the index: the native reader throws with the
-    /// ThrowInfo of every other archive error, so the whole open fails (U-AL-28).
+    /// A duplicate `<spdentry>` name in the index: the native reader fails at the same
+    /// level as every other archive error, so the whole open fails (U-AL-28).
     DuplicateEntry(String),
     /// A segment offset or size is inconsistent with the file.
     Inconsistent(&'static str),
@@ -283,8 +283,7 @@ pub struct IndexEntry {
 /// instructions are rejected. Character references in the `name` attribute are decoded.
 /// Duplicate entry names are rejected with [`SpdError::DuplicateEntry`]: the native reader
 /// keeps a name map while walking the entries and fails the whole open on a collision
-/// (U-AL-28). The native map uses the default string comparator, so names differing only in
-/// case are distinct.
+/// (U-AL-28). Names differing only in case are distinct.
 pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
     let text = std::str::from_utf8(xml).map_err(|_| SpdError::BadIndex("index is not UTF-8"))?;
     let mut s = Scanner { s: text, pos: 0 };
@@ -309,8 +308,7 @@ pub fn parse_index_xml(xml: &[u8]) -> Result<Vec<IndexEntry>> {
         let name_attr = attr(area, "name").ok_or(SpdError::BadIndex("spdentry without name"))?;
         let name = decode_entities(&name_attr);
         // The native reader inserts each entry name into a map (reader + 0xd8) and fails
-        // the whole open on a collision; the throw carries the ThrowInfo of every other
-        // archive error (U-AL-28).
+        // the whole open on a collision (U-AL-28).
         if !seen_names.insert(name.clone()) {
             return Err(SpdError::DuplicateEntry(name));
         }
@@ -1130,8 +1128,8 @@ mod tests {
     #[test]
     fn duplicate_index_entry_names_fail_the_whole_read() {
         // U-AL-28: the native reader keeps a map of <spdentry> names while walking the
-        // index and fails the whole open on a collision — the same ThrowInfo as every
-        // other archive error, raised inside the reader constructor.
+        // index and fails the whole open on a collision — at the same level as every
+        // other archive error.
         let entry = "\t<spdentry name=\"dup\">\n\t\t<off type=\"integer\">48</off>\n\t\t<csize type=\"integer\">1</csize>\n\t\t<dsize type=\"integer\">0</dsize>\n\t\t<hash type=\"integer\">0</hash>\n\t</spdentry>\n";
         let dup = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{entry}{entry}</spdindex>\n"
@@ -1147,8 +1145,7 @@ mod tests {
             read(&data),
             Err(SpdError::DuplicateEntry(name)) if name == "dup"
         ));
-        // The native map uses the default string comparator: names differing only in case
-        // are distinct and both parse.
+        // Names differing only in case are distinct and both parse.
         let mixed = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<spdindex version=\"0 1\">\n{}{}</spdindex>\n",
             entry.replace("name=\"dup\"", "name=\"Dup\""),

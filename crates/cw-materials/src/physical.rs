@@ -23,7 +23,7 @@
 //! internal units (section 7.3). The multiplications
 //! are performed in double precision in the order written (`x * 0.1 * 1000.0`, not
 //! `x * 100`), which matters for bit-exact output: for `x = 5.0 / 7.0` the two forms differ
-//! by one ulp. The section 7.2 getter-factor layer (the `NsTypes10` structural-aspect getters
+//! by one ulp. The section 7.2 getter-factor layer (the native structural-aspect getters
 //! that scale a stored number before it reaches the producer) is modelled by [`structural_factor`]
 //! and [`structural`]; it feeds the conversions above but is not part of the record itself.
 
@@ -58,7 +58,7 @@ pub mod prop {
     pub const CHANGE_KEY_ORDER: [i32; 8] = [0, 1, 4, 5, 3, 2, 6, 7];
 }
 
-/// Section 7.2: the property names the `NsTypes10` structural getters read (after the
+/// Section 7.2: the property names the native structural getters read (after the
 /// `structural_` prefix) and the factor each getter multiplies the stored number by
 /// before the value reaches the section 7.3 export conversions. Density starts with a
 /// zero result if either the instance or its structural connection is absent.
@@ -125,12 +125,12 @@ impl PhysicalMaterialExtensionData {
     }
 
     /// Inserts `(type → property)` **only if the type is not yet in the map** (ordered-map
-    /// emplace: a second call for the same type is silently ignored, the first value wins).
+    /// insert: a second call for the same type is silently ignored, the first value wins).
     /// Returns whether the insert happened. There is no remove.
     pub fn set_material_property(&mut self, ty: i32, property: PhysicalMaterialProperty) -> bool {
         use std::collections::btree_map::Entry;
         match self.properties.entry(ty) {
-            // An occupied entry keeps the first value: the native emplace ignores the call.
+            // An occupied entry keeps the first value: the native insert ignores the call.
             Entry::Occupied(_) => false,
             Entry::Vacant(vacant) => {
                 vacant.insert(property);
@@ -140,8 +140,8 @@ impl PhysicalMaterialExtensionData {
     }
 
     /// The property the map holds for `ty`, copied out; `None` when the type is absent
-    /// (the caller's output slot is left unchanged in that case, matching the native
-    /// accessor's output-slot semantics).
+    /// (the caller's output slot is left unchanged in that case, as in the native
+    /// accessor).
     pub fn material_property(&self, ty: i32) -> Option<(f64, String)> {
         self.properties.get(&ty).map(|p| (p.value, p.unit.clone()))
     }

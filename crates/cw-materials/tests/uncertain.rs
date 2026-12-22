@@ -514,9 +514,8 @@ fn binary_content_location_environment_dependent() {
 /// U-AL-5 (library identity, OPEN): the schema and identity of the `ProteinLibrary`
 /// library are runtime state, not observable from the shipped artifacts. Current best
 /// understanding, asserted below so a differential run can refute it: the writer side
-/// spells the target library literally `ProteinLibrary` (ProteinToSPD writer path; the
-/// writer's UI labels paraphrase to "protein library parameter" / "external protein
-/// library parameter" / "found in Fusion mat lib, external; not shown in spdc"); every
+/// spells the target library literally `ProteinLibrary` (the writer's UI labels describe
+/// it as an external protein library parameter not shown in the spdc); every
 /// cross-library link in prism_library.spdc carries that prefix
 /// (945/945 — the active fixture test pins the full profile); no shipped file
 /// self-identifies as ProteinLibrary — the literal occurs only inside link-typed values
@@ -527,7 +526,7 @@ fn binary_content_location_environment_dependent() {
 /// exactly, and none of those names exists in library.spdc; 596/601 cross
 /// surface_normal/opaque_albedo targets name `library.spdc` UnifiedBitmap assets, but
 /// that overlap does not establish identity (5 targets name nothing shipped, 0/601 name
-/// any prism asset); and the identifier-lookup accessor thin-delegates to a runtime vtable, so identity lives in runtime state. If a future
+/// any prism asset); and the identifier-lookup accessor resolves at runtime, so identity lives in runtime state. If a future
 /// sample ships the ProteinLibrary library, or a differential run observes the identity
 /// mechanism, this pin fails and the writer can carry the resolved schema.
 #[test]

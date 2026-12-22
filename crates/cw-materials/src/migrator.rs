@@ -23,7 +23,7 @@ pub const LOG_FILE_NAME: &str = "MaterialLibraryMigrator.log";
 /// Log line template (§9.5): `%TimeStamp%`: `%Message%`, with a severity filter.
 pub const LOG_LINE_TEMPLATE: &str = "[%TimeStamp%]: %Message%";
 
-/// The worker's `waitForFinished` timeout (§9.4): 30 minutes.
+/// The worker's wait timeout (§9.4): 30 minutes.
 pub const WORKER_WAIT_MS: u64 = 1_800_000;
 
 /// The history file name (§9.2), loaded from `coreAddInDirectory`.
@@ -273,11 +273,11 @@ fn windows_form(path: &Path) -> String {
 /// A spawned worker, as the worker-launch helper of §9.4 drives it: start, wait up to 30 minutes,
 /// kill on timeout, then read output and exit code.
 pub trait WorkerProcess {
-    /// Start the program with the given arguments (read-write mode).
+    /// Start the program with the given arguments.
     fn start(&mut self, program: &str, args: &[String]) -> std::io::Result<()>;
     /// Set the working directory.
     fn set_working_directory(&mut self, dir: &str);
-    /// `waitForFinished(timeout)`; `false` on timeout.
+    /// Wait up to `timeout_ms` for the process to finish; `false` on timeout.
     fn wait_finished(&mut self, timeout_ms: u64) -> bool;
     /// Kill the process.
     fn kill(&mut self);
@@ -570,8 +570,7 @@ pub enum MigrationState {
 /// a sharing violation passes (its class clears the same threshold). This port's
 /// `Env::stat_ok` bool models that pass/fail outcome.
 ///
-/// The return convention of the original is the low byte of the return value (fail paths
-/// yield 0); this port returns the decoded bool directly.
+/// The original's fail paths yield 0; this port returns the decoded bool directly.
 pub fn texture_probe(working_folder: &Path, env: &mut dyn Env) -> bool {
     if !env.stat_ok(working_folder) {
         return false;
@@ -967,7 +966,7 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 }
 
 /// The gate (§9.6). Every step must succeed; the first
-/// failure returns `None` (the original forces the low byte of the gate result to 0, so
+/// failure returns `None` (the original zeroes the gate result, so
 /// the dispatch exits 1). The steps, in the original's order:
 ///
 /// 1. read + parse the history file;

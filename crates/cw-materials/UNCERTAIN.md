@@ -38,11 +38,11 @@ Pin: `only_version_1_0_observed_and_low_bits_rejected`.
 
 Resolved 2026-12-22. The only duplicate-name mechanism in the shipped binaries operates
 on the container index, not on asset names: while walking the `<spdindex>` table of
-contents the reader keeps a map of `<spdentry>` names (reader + 0xd8, default string
-comparator — case-sensitive) and on a collision throws with the same ThrowInfo as every
+contents the reader keeps a map of `<spdentry>` names (reader + 0xd8, case-sensitive) and
+on a collision throws with the same exception class as every
 other archive error — incomplete spd header, TOC hash mismatch, truncated TOC, missing
-file — so it is fatal at the same level. The insertion runs inside the index walk, which
-runs inside the reader constructor: a throw inside the constructor means the object is
+file — so it is fatal at the same level. The insertion runs during the reader's own
+construction: a throw there means the object is
 never built and the whole open fails — the feature map §3.7 whole-library rule, now with
 its mechanism. Each binary holds exactly one duplicate-entry string, so no asset-level
 check exists anywhere: the reader does not enforce uniqueness of asset names inside the
@@ -126,18 +126,16 @@ merge — an unframed key let `A1` + Poisson `2` collide with `A` + ratio `12` (
 
 Resolved 2026-12-22 from the decompiled encoders. The native key is built by
 the extension-data change-key builder: when the name is non-empty it appends the
-name, then calls a per-type helper for each type in the order 0, 1, 4, 5, 3, 2, 6, 7.
-That helper walks the property map and, for a type whose value is specified (unit
-non-empty, or the type is outside 0-7, or the type is 1 — the exact rule the port's
-`is_value_specified` implements and a test pins), appends the value then the unit (unit
-only when non-empty); otherwise it appends a placeholder, the single character `#`.
-Every append overload concatenates through the
-string type's append operator, so there is **no separator** between the name, the values
-and the units — the only token in the key is the `#` missing-property marker. The value
-itself is spelled by a printf-style formatter into a bounded buffer (350 bytes) —
-**not** the nlohmann shortest round-trip form; a classic `setprecision`-based conversion
-path exists but is not used here. The double-append wrapper compares against `1e-13`
-before formatting (a tiny-value clamp; the decompiler's sign handling is incomplete).
+name, then one section per type in the order 0, 1, 4, 5, 3, 2, 6, 7. A type whose value
+is specified (unit non-empty, or the type is outside 0-7, or the type is 1 — the exact
+rule the port's `is_value_specified` implements and a test pins) contributes its value
+then the unit (unit only when non-empty); otherwise it contributes a placeholder, the
+single character `#`. There is **no separator** between the name, the values and the
+units — the only token in the key is the `#` missing-property marker. The value itself
+is spelled by a printf-style formatter into a bounded buffer (350 bytes) — **not** the
+nlohmann shortest round-trip form; a classic `setprecision`-based conversion path exists
+but is not used here. A tiny-value clamp compares against `1e-13` before formatting (the
+decompiler's sign handling is incomplete).
 
 The port's key is a local change-detection fingerprint (it is not yet compared against a
 native ChangeKey), so three deliberate divergences are documented rather than changed:
@@ -161,14 +159,14 @@ followed by the path) names a table entry in both samples (3,309 / 338 values, z
 missing); the invariant is asserted by the active fixture test
 `binary_property_values_name_binary_table_entries`.
 
-Runtime resolution is settled from AdMaterialUI and NsTypes10: URI-typed property values
+Runtime resolution is settled: URI-typed property values
 are resolved through the platform asset library manager, which is injected externally
-through the UI-layer manager's public initialise entry — the UI layer never builds one.
-The URI-property resolvers call the manager first (two manager vtable calls in that
-order); only values passing a relative-path check fall back to the base-prepend resolver,
+into the UI layer — the UI layer never builds one.
+The URI-property resolvers call the manager first; only values passing a relative-path check
+fall back to the base-prepend resolver,
 which walks up to the `2011` content folder and prepends `<base>/assetlibrary_base.fbm`
-for relative values; the base comes from the UI-layer manager singleton. The content
-root is built in NsTypes10 (texture-library-path getter): `%ALLUSERSPROFILE%` + `Common` +
+for relative values; the base comes from the UI-layer manager. The content
+root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common` +
 `Material Library` + the current material library GUID + an optional `_REDUCEDLIB` suffix,
 joined with `assetlibrary_base.fbm`; a cached-path member defaults to the literal
 `assetlibrary_base.adsklib`. The physical-material schema folder is derived by replacing
@@ -206,17 +204,15 @@ Noise 77 / Tile 12. The crate mirrors this: `to_library()` yields 945 informatio
 `CrossLibraryLink` diagnostics and 0 `UnresolvedLink` for prism and none for
 `library.spdc`; the literal `ProteinLibrary` occurs only inside link-typed values —
 never an element name, attribute key or attribute value — in either sample. The writer
-side spells the target library literally `ProteinLibrary` (the SPD translator's string
-table; the writer path carries labels describing it as an external protein library
-parameter not shown in the spdc). The active fixture regression
+side spells the target library literally `ProteinLibrary`. The active fixture regression
 `protein_library_link_contract_matches_documented_facts` pins all of it.
 
 Open, and where: the identity and schema of `ProteinLibrary` itself. No shipped file
 self-identifies as ProteinLibrary (the prologue root `<spdfile version="0.1">` stores
 no library name and the crate's `Library` has no name field), the 596/601 name
 overlap with `library.spdc` bitmaps does not establish identity (5 targets name
-nothing shipped), and the identifier lookup (NsTypes10) thin-delegates to a runtime
-vtable — the library's identity is runtime state, unanswerable from the binaries.
+nothing shipped), and the identifier lookup resolves at runtime — the library's identity
+is runtime state, unanswerable from the binaries.
 Ignored pin: `protein_library_identity_requires_runtime_observation`.
 
 ## U-AL-6 — shader mode 4 (§6) — RESOLVED
@@ -224,7 +220,7 @@ Ignored pin: `protein_library_identity_requires_runtime_observation`.
 Resolved 2026-12-22. The renderer binary answers this statically. The Prism material dispatch
 reads the stored `interior_model` string and switches on its value: each stored value in
 {0, 1, 2, 3, 4, 5} reaches its lobe-registration case, and any other stored integer
-reaches an "Invalid interior_model" diagnostic. So the valid domain of `interior_model` is
+reaches an invalid-interior-model diagnostic. So the valid domain of `interior_model` is
 exactly 0..5, and stored 4 is a valid domain value. The default lobe registration
 registers a parameter set per lobe: `layered_*`, metal (`metal_f0`), `opaque_*`,
 `transparent_*`, `wood_*` (46 parameters), `glazing_*`; `surface_anisotropy`/
@@ -249,9 +245,7 @@ Resolved 2026-12-22. The favourites fallback search walks a fixed list of older 
 compiled into the program; all 21 entries are recorded verbatim from the
 binary: `15050701` plus 20 forty-hex-digit hashes, and `migrator::default_fallback_ids`
 returns them in binary order. The open loop-bound question is settled: the bound global
-has no write site because its value is a static image initializer — it is
-the first qword of the `.data` section, initialized to 21 (read directly from the program
-image). The loop reads the global twice (an entry guard and the loop condition), so the
+has no write site because its value is a static image initializer, so the
 native loop walks exactly the compiled-in id count; bound == count == 21. The feature map
 §9.4 says 20 identifiers; the binary assigns 21 and bounds the loop at 21 — the binary is
 authoritative and the feature map's count is a recorded divergence. The former ignored pin
@@ -297,10 +291,10 @@ is OPTIONAL (the probe clears the preferred-texture global on a miss and continu
 `ExportedAssetlibrary_base.adsklib` must stat; both must then open for writing, and a
 second-open failure unloads the first and clears the opened-library global.
 
-The stat check is now decoded in full: it is the type-classified Boost.Filesystem Win32 status
+The stat check is now decoded in full: it is a type-classified status
 of the stat hook, not a bare "exists": the status word classifies unknown/error (including
-access-denied on a reparse point), not found (a bitmask-mapped Win32 error family), regular
-file, directory (attribute bit test), symlink/mount point (reparse tag test; the hook
+access-denied on a reparse point), not found (a mapped Win32 error family), regular
+file, directory, symlink/mount point (the hook
 reopens the path following the link, so the final status is the target's) and sharing
 violation. All five probe sites require status >= 2 — three test `< 2` to fail, the two
 export-file sites test `1 < status` to pass. So the original DOES
@@ -309,8 +303,8 @@ file, directory and resolved symlink identically; directory-ness is never requir
 site, and a sharing violation passes (its status clears the same threshold). The port models
 the "stat ≥ 2" outcome with a single `Env::stat_ok` bool, which is faithful to the
 pass/fail result; the finer distinctions
-(sharing violation passes; access-denied falls back to `GetFileAttributesW`; symlinks are
-resolved) are native-only mechanics. The former ignored pin is removed (settled evidence);
+(sharing violation passes; access-denied is classified by a separate attribute query;
+symlinks are resolved) are native-only mechanics. The former ignored pin is removed (settled evidence);
 `texture_probe_decoded_order_holds` is kept as an active regression.
 
 ## U-MIG-5 — fixed log wording beyond the two captured strings (§9.5, T-MIG-1)
@@ -349,7 +343,7 @@ the base⊕current-tag path; read the filter file
 then stat BOTH Mats folders of the current tag — `assetlibrary_base.fbm/1/Mats` and
 `assetlibrary_base.fbm/Mats` — and both are REQUIRED (the preferred-folder stat must pass
 `>= 2` and the fallback-folder stat must pass `1 < status`). Any
-gate failure forces the gate result's low byte to 0, so the dispatch exits 1 with no
+gate failure zeroes the gate result, so the dispatch exits 1 with no
 platform action and no logging (the gate's failure paths are silent — verified in native).
 The texture-probe "preferred optional" rule is a different function over
 working/legacy folders; it does not conflict with the gate. On success the gate threads the
@@ -371,15 +365,15 @@ The ten shader modes are the `legacy_gradient` nodedef `type` enum: 0 Linear Hor
 1 Linear Vert, 2 Four Corners, 3 Box, 4 Diagonal, 5 Pong, 6 Radial, 7 Spiral, 8 Sweep,
 9 Tartan. Decoding the gradient consumers settles the structure but not the conversion:
 
-- The render device evaluates the stored integer without remapping it. `ComputeGradient`
-  switches on the texture's type field, recognising exactly the eight drawable stored
-  codes, and every other value falls through the switch and returns the raw U coordinate,
+- The render device evaluates the stored integer without remapping it: the gradient
+  evaluator recognises exactly the eight drawable stored
+  codes, and every other value returns the raw U coordinate,
   a horizontal-linear gradient. The render path defaults `gradient_type` to 4 and stores the
   integer unchanged, so linear (4), lighting (3), mapped (5) and normal (6) all evaluate
   as horizontal linear on this surface.
 - The converter's baker recognises exactly the eight drawable identifiers (box, 4corner,
-  diagonal, pong, radial, spiral, sweep, tartan) and raises "Unsupported Gradient type"
-  for any other value; it rasterises the gradient into a texture image carrying a
+  diagonal, pong, radial, spiral, sweep, tartan) and raises an unsupported-gradient-type
+  diagnostic for any other value; it rasterises the gradient into a texture image carrying a
   `gradient:type` metadata attribute, and the converter's static strings contain no
   `legacy_gradient` node name.
 
@@ -405,15 +399,15 @@ Resolved 2026-12-22 by a full decode of both migrator payloads in cmenginebuilde
 divergent-record conflict resolution: divergence is handled by hard failure or silent name
 gating, never by comparing or merging versions.
 
-`migratelib`: the old library's `AssetData/AssetTableOfContents.bin` is read through a
-ZipFs/AdpFs stack (InMemory magic "library "); if it cannot be opened the whole operation
-throws `AdpFsErr` (hardcoded source location, via `_CxxThrowException`) and
+`migratelib`: the old library's `AssetData/AssetTableOfContents.bin` is read through an
+in-memory archive stack; if it cannot be opened the whole operation
+throws a fixed archive-error exception (hardcoded source location) and
 the dispatcher's fixed failure path returns 1 (§9.2). The per-record loop reads five fields
-per record (two length-prefixed strings — truncation throws `read_failed`;
-two int32, one string) into a name-keyed red-black map; duplicate names
-inside the source TOC are skipped. A config scan (library list at config+0x110, entry name
-at +0x50) matches the opened library name, keeping the last matching entry's +0x20 field.
-The write phase reads `<dir>/data` into an InMemory VFS built from that field (the archive
+per record (two length-prefixed strings — truncation throws a read-failure exception;
+two int32, one string) into a name-keyed ordered map; duplicate names
+inside the source TOC are skipped. A config scan (config+0x110, +0x50) matches the opened
+library name, keeping the last matching entry's +0x20 field.
+The write phase reads `<dir>/data` into an in-memory VFS built from that field (the archive
 copy runs through a shared copy helper), opens `<dir>/data.temp` for writing, and the
 writer walks that tree — the second merge source is the empty string at this call site —
 recursing into directories (type 3). For each entry named exactly `asset` it looks the name
@@ -424,14 +418,14 @@ destination wholesale: copy `/data.temp` over `/data` (overwrite), then remove `
 
 `migratecache`: the dispatcher passes the current config (argv[2]) then the old one
 (argv[3]); the current `/data` is opened read-write (flag 2), the old `/data` read-only,
-each copied into an InMemory VFS (the copy helper throws `read_failed` on truncation). The
-`schema` children of both VFSes are enumerated into a name map (red-black tree); the
-hardcoded name `UnifiedBitmapSchema` is checked and, if absent, `BumpMapSchema` (both
-inline literals). If neither is present, a per-asset branch
+each copied into an in-memory VFS (the copy helper throws a read-failure exception on
+truncation). The `schema` children of both VFSes are enumerated into a name map (an
+ordered tree); the hardcoded bitmap-schema name is checked and, if absent, the bump-map
+schema name (both inline literals). If neither is present, a per-asset branch
 creates a VFS entry per child under a six-character literal prefix,
 reads a length-prefixed string from it, looks the string up in the
 schema map and collects non-matching assets into a scratch tree that is destroyed unread at
-function end (a recursive red-black destroy). Finally
+function end (a recursive tree destroy). Finally
 both `/slib/resource` and `/user` trees are copied between the two config directories by
 two physical file-copy calls — the physical
 cache migration the usage string conditions on "the schema set is the same".
@@ -439,11 +433,11 @@ cache migration the usage string conditions on "the schema set is the same".
 Decompiler artifacts (do not change the observable contract): which `/data` the writer
 reads versus writes, and what the matched config entry's +0x20 field points at, are lost
 stack-slot assignments at the call site; the two short literals (six chars and one char)
-are below the strings.txt length floor and the extracted PE section is `.text` only (the
-one-char literal is never appended on the migratelib path — its argument there is the
-empty string); the second `create` call inside the neither-bitmap-schema branch is not
-fully resolved; migratecache throw paths are assumed to return 1 via the dispatcher's
-fixed failure line (§9.2) but were not traced per-throw.
+are below the decompiler's string-table length floor and only the code section was
+extracted (the one-char literal is never appended on the migratelib path — its argument
+there is the empty string); the second creation call inside the neither-bitmap-schema
+branch is not fully resolved; migratecache throw paths are assumed to return 1 via the
+dispatcher's fixed failure line (§9.2) but were not traced per-throw.
 
 The migrator side is unchanged: exactly three arguments, a wait of up to 1,800,000 ms, and
 the child's exit code never changes the migrator's own exit code. The pin

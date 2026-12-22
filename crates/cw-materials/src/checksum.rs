@@ -1,7 +1,7 @@
 //! The noncryptographic lookup3-variant checksum used by SPD containers.
 //!
-//! An independent implementation of the algorithm the SPD translator applies to every stored
-//! segment and to the compressed index, pinned by the observable input/output vectors below
+//! The algorithm the SPD translator applies to every stored segment and to the compressed
+//! index, pinned by the observable input/output vectors below
 //! (synthetic lengths covering every tail case, plus the shipped files' recorded checksums).
 //! It is *not* the canonical `hashlittle2` from lookup3.c: the mix is a rotate-based chain over
 //! three accumulators with unusual initialization (`0xdeadbeef + len + seed1`, then `+ seed2`
@@ -11,12 +11,11 @@
 //! Fusion's call sites seed the primary with 33 and the secondary with 0. The result is
 //! combined with the primary output as the high word and the secondary as the low word.
 //!
-//! The native code branches on the data pointer's alignment (aligned loads vs. byte-wise word
-//! assembly, and different tail code shapes), but both branches assemble the same
-//! little-endian words and apply the same accumulator updates, so the result depends only on
-//! the bytes — the single-path implementation below is byte-equivalent. One edge case differs
-//! nowhere observable in practice: a length that is a nonzero multiple of 12 leaves `r == 0`,
-//! and both branches then write the accumulators directly, skipping the finalization chain.
+//! The native code branches on the data pointer's alignment, but both branches assemble the
+//! same little-endian words and apply the same accumulator updates, so the result depends
+//! only on the bytes — the single-path implementation below is byte-equivalent. One edge
+//! case differs nowhere observable in practice: a length that is a nonzero multiple of 12
+//! skips the finalization chain (pinned by the synthetic vectors below).
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;

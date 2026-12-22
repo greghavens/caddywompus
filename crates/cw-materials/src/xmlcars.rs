@@ -381,7 +381,7 @@ fn attr_or(node: &Node, key: &str) -> String {
 
 /// The visual name-to-id lookup precedence (§8): the XML map is checked first; only a
 /// miss falls through to the library map. An explicit empty id is still a hit. A total
-/// miss yields the empty string, like the native getter.
+/// miss yields the empty string.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VisualNameLookup {
     /// The `VisualMaterials.xml` map (checked first).
