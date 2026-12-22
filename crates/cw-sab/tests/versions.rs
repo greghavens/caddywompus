@@ -480,3 +480,21 @@ fn resolutions_other_than_the_kernels_warn() {
     assert!(!old.has_block());
     assert!(!Header { resabs: 1.0, ..old }.tolerance_mismatch());
 }
+
+#[test]
+fn save_dates_take_the_local_time_and_stop_after_the_year_3000() {
+    use cw_sab::header::{LAST_DATED_TIME, save_date};
+    assert_eq!(save_date(0, 0), "Thu Jan 01 00:00:00 1970");
+    assert_eq!(save_date(951_782_400, 0), "Tue Feb 29 00:00:00 2000");
+    assert_eq!(save_date(1_798_000_000, 0), "Wed Dec 23 04:26:40 2026");
+    // Five hours west of UTC: the local time is earlier, the day changes.
+    assert_eq!(
+        save_date(1_798_000_000, -18_000),
+        "Tue Dec 22 23:26:40 2026"
+    );
+    assert_eq!(save_date(LAST_DATED_TIME, 0), "Wed Dec 31 23:59:59 3000");
+    assert_eq!(save_date(LAST_DATED_TIME, 0).len(), 24);
+    // Times that cannot be formatted give an empty date.
+    assert_eq!(save_date(-1, 0), "");
+    assert_eq!(save_date(LAST_DATED_TIME + 1, 0), "");
+}
