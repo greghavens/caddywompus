@@ -36,7 +36,7 @@
 //! - `add` refuses a null input (code 3); a failing feature computation would
 //!   be code 2 — those computations are not reproduced here (the faceter gap).
 //!
-//! Not modelled (documented only): assembly-context proxies
+//! Not modelled (documented only): `nativeObject()`, assembly-context proxies
 //! (`createForAssemblyContext(occurrence)`) and `Feature.bodies`/`faces` returning null on
 //! `MeshFeature`. `MeshConvertFeature` derives from
 //! `Feature` directly (§8.4).
@@ -659,7 +659,7 @@ impl MeshCombineFeatureInput {
 }
 
 /// The existing `MeshCombineFeature` (§8.2). Derives from `MeshFeature`;
-/// assembly-context proxies and `Feature.bodies`/`faces`
+/// `nativeObject()`, assembly-context proxies and `Feature.bodies`/`faces`
 /// returning null are documented, not modelled.
 ///
 /// Every setter calls the §8.1 item 6 marker gate first. `targetBody` and
