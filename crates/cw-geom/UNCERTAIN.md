@@ -238,9 +238,11 @@ ignored pending differential confirmation of that path.
     `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
 
 39. **Tracer fit tolerance**: a traced section is accepted when the largest distance from the
-    true section, measured at fitted-curve span midpoints, is at most `TRACER_FIT_TOLERANCE`
-    (1e-6 cm); refinement targets a quarter of it at the midpoints so the true error stays
-    under the tolerance. Where: `src/intersect/tracer.rs`, `TRACER_FIT_TOLERANCE`. Test:
+    true section is at most `TRACER_FIT_TOLERANCE` (1e-6 cm), measured at the midpoints of the
+    fitted-curve spans and — for a span whose midpoint already sits in the upper half of the
+    tolerance — at that span's quarter points, taken at the quarter parameters of the span
+    itself (not halved); refinement targets a quarter of it at the midpoints so the true error
+    stays under the tolerance. Where: `src/intersect/tracer.rs`, `TRACER_FIT_TOLERANCE`. Test:
     `tracer_fit_tolerance`.
 
 ## Polylines

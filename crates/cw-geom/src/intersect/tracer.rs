@@ -820,7 +820,7 @@ fn validate_fit(
             worst = worst.max(err);
             if err > 0.5 * TRACER_FIT_TOLERANCE {
                 for f in [0.25_f64, 0.75_f64] {
-                    let tq = k0 + (k1 - k0) * 0.5 * (t0 + f * (acc - t0));
+                    let tq = k0 + (k1 - k0) * (t0 + f * (acc - t0));
                     let q = curve.evaluate(tq, 0).map(|d| d.point).map_err(|_| {
                         GeomError::InternalValidation("tracer: fitted curve evaluation failed")
                     })?;
@@ -878,6 +878,46 @@ mod tests {
         // The fitted line drifts to y = 2 at the far end: its midpoint (0.5, 1.5, 0) is
         // 0.5 away from the cylinder surface.
         let curves = vec![line(p(0.0, 1.0, 0.0), p(1.0, 2.0, 0.0))];
+        assert!(matches!(
+            validate_fit(&cylinder_distance, &loops, &curves),
+            Err(GeomError::InternalValidation(_))
+        ));
+    }
+
+    /// The quarter-point re-check samples the quarter points of the span under review, so a
+    /// fit that bulges off the section only at a later span's quarter points is rejected.
+    /// The validator used to halve the quarter-point parameter: on the span [0.5, 1] it
+    /// sampled 0.3125 and 0.4375 instead of 0.625 and 0.875, and this curve — on the
+    /// section at both of the wrong samples — passed the gate.
+    #[test]
+    fn validate_fit_rejects_an_off_section_quarter_point() {
+        // Three collinear points: two equal chords covering the normalised [0, 0.5] and
+        // [0.5, 1], which map to the same parameter spans (the knot range is [0, 1]).
+        let pts = vec![p(0.0, 1.0, 0.0), p(0.5, 1.0, 0.0), p(1.0, 1.0, 0.0)];
+        let uvs = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(0.5, 0.0),
+            Point2::new(1.0, 0.0),
+        ];
+        let loops = vec![(uvs, pts, false)];
+        // Flat on [0, 0.5], then rising to y = 1 + 1.6e-6 at t = 1. The second span's
+        // midpoint (t = 0.75) sits 8e-7 from the cylinder — inside the 1e-6 tolerance but
+        // above its half, so the quarter re-check fires — and the quarter point t = 0.875
+        // sits 1.2e-6 away: over tolerance, while t = 0.625 (4e-7) and the two halved
+        // samples (0 on-section) are not.
+        let curves = vec![
+            NurbsCurve3::create_non_rational(
+                &[
+                    p(0.0, 1.0, 0.0),
+                    p(0.5, 1.0, 0.0),
+                    p(1.0, 1.0 + 1.6e-6, 0.0),
+                ],
+                1,
+                &[0.0, 0.0, 0.5, 1.0, 1.0],
+                false,
+            )
+            .unwrap(),
+        ];
         assert!(matches!(
             validate_fit(&cylinder_distance, &loops, &curves),
             Err(GeomError::InternalValidation(_))
