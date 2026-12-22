@@ -631,14 +631,6 @@ impl View {
         extent_of(&pts)
     }
 
-    pub(crate) fn placement(&self) -> Placement {
-        Placement {
-            anchor: self.anchor,
-            origin: self.center,
-            k: 10.0 * self.effective_scale,
-        }
-    }
-
     pub(crate) fn curve(&self, handle: u64) -> Option<&ViewCurveRecord> {
         self.curves.iter().find(|c| c.handle == handle)
     }
