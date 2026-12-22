@@ -106,7 +106,7 @@ macro_rules! point_common {
             }
 
             /// Equality with an explicit tolerance in cm, as Fusion's
-            /// `isEqualToByTolerance`: `|p − q|² <= tolerance²`, inclusive. A negative
+            /// equal-by-tolerance test: `|p − q|² <= tolerance²`, inclusive. A negative
             /// tolerance behaves like its absolute value; a tolerance of 0 requires the computed
             /// squared distance to be exactly 0.
             #[inline]

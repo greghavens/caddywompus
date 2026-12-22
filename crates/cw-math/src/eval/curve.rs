@@ -159,7 +159,7 @@ pub trait CurveEvaluator {
         }
     }
 
-    /// Fusion's `getParameterExtents`: the parameter range when both ends are finite, `None`
+    /// Fusion's parameter extents: the parameter range when both ends are finite, `None`
     /// for a curve unbounded at either end.
     #[inline]
     fn parameter_extents(&self) -> Option<(f64, f64)> {

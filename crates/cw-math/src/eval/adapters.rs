@@ -18,7 +18,7 @@ pub enum IsoDirection {
     V,
 }
 
-/// Maps Fusion's `isUDirection` flag of `getIsoCurve` to an [`IsoDirection`].
+/// Maps Fusion's iso-curve direction flag to an [`IsoDirection`].
 ///
 /// Reading: `true` means the curve runs in the U direction (V fixed). Confirmed-divergent
 /// (UNCERTAIN.md item 23), geometry evaluators only: Fusion's geometry surface evaluator always

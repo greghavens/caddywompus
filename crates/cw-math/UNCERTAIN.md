@@ -2,8 +2,8 @@
 
 Each item below is a choice this crate made where Fusion's exact behaviour had to be confirmed.
 All 26 items were resolved in a static reading pass (December 2026) against the decompiled
-evidence tree: the API-layer module, the V8 wrapper module, the kernel library, the sphere-
-related modules and the bounding-box type module. Module names, addresses and internal symbol
+evidence tree: the API-layer module, the script wrapper module, the kernel library, the
+sphere-related modules and the bounding-box type module. Module names, addresses and internal symbol
 names live in the review registry; this register keeps the behavioural contracts.
 
 Status vocabulary:
@@ -34,13 +34,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 ## Points and vectors
 
-2. **Vector `transformBy` ignores translation** (linear part only). Where:
+2. **Vector transform ignores translation** (linear part only). Where:
    `Matrix3::transform_vector`, `Matrix4::transform_vector`. Test:
    `vector_transform_ignores_translation`.
    CONFIRMED. The reference vector transform applies the linear part only; the translation
    column never touches a vector.
 
-3. **`setWithArray` with the wrong length is rejected** (including arrays that are too long)
+3. **`set_with_array` with the wrong length is rejected** (including arrays that are too long)
    and leaves the object unchanged. Where: `set_with_array` on points, vectors, matrices. Test:
    `set_with_array_lengths`.
    CONFIRMED-DIVERGENT. Fusion rejects only too-SHORT arrays: the reference matrix setter throws
@@ -60,7 +60,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 ## Matrices
 
-5. **`transformBy` order**: `self = M · self` ("apply self, then M"). Where:
+5. **`transform_by` order**: `self = M · self` ("apply self, then M"). Where:
    `Matrix4::transform_by`, `Matrix3::transform_by`. Test: `matrix_transform_by_order`.
    CONFIRMED (airtight, assembly-verified). The reference transform computes the product
    (argument, self) — pre-multiplication; the kernel matrix product is standard row-major L·R
@@ -72,14 +72,14 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    (byte-offset formula in the review registry); its array export emits the same row-major
    order; translation occupies cells 3/7/11.
 
-7. **`getCell`/`setCell` out of range** fail with an index error. Test:
+7. **`get_cell`/`set_cell` out of range** fail with an index error. Test:
    `matrix_cell_out_of_range`.
    CONFIRMED-DIVERGENT. Fusion never range-checks a cell: neither the argument wrappers nor the
    cell setter performs a bounds check (wrapper behavior and indexing mechanics in the review
    registry). cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
    out-of-range cell indices.
 
-8. **`isEqualTo`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
+8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
    CONFIRMED-DIVERGENT. The reference compares per COLUMN: squared differences summed over rows
    0-2 of each column <= the equal-vector tolerance squared, and the bottom row is skipped —
@@ -100,9 +100,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `|det| <= 1e-12` rejection is stricter; kept (the cw-compute consumers keep compiling
    unchanged).
 
-10. **Non-orthogonal coordinate systems** are accepted as given by `setWithCoordinateSystem`,
-    and `setToAlignCoordinateSystems` uses the general inverse of the "from" frame (it fails
-    only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
+10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
+    setter, and the align-coordinate-systems operation uses the general inverse of the "from"
+    frame (it fails only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
     CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments then
     calls the kernel set-coord-system — no axis validation; the coordinate-system getters
     likewise do no validation; the align-coordinate-systems builder null-checks eight args,
@@ -112,14 +112,14 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     from its general inverse, while cw-math's general inverse rejects linearly dependent frames
     with `SingularMatrix`. Model kept.
 
-11. **2D `setToRotateTo` sign**: the unsigned angle, negated when the turn is clockwise; zero
+11. **2D rotate-to sign**: the unsigned angle, negated when the turn is clockwise; zero
     vectors give the identity. Where: `rotate_to_angle_2d`. Test: `matrix2d_rotate_to_sign`.
     CONFIRMED-DIVERGENT. The reference 2D rotate-to computes the unsigned angle in [0, π],
     negated when cross(from, to) < 0 — cw-math's sign convention matches. Divergence:
     zero-length from/to throw an invalid-argument error in Fusion; cw-math returns the identity.
     Model kept.
 
-12. **3D `setToRotation` with a zero axis** is rejected as an invalid `axis`. Where:
+12. **3D rotation with a zero axis** is rejected as an invalid `axis`. Where:
     `Matrix4::rotation`. Test: `rotation_with_zero_axis`.
     CONFIRMED-DIVERGENT. The reference set-to-rotation has NO zero-axis check: the global
     equal-vector tolerance is confirmed as 1e-12; with a zero axis the quaternion is
@@ -127,7 +127,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     EXACT identity rotation, no error. cw-math's `InvalidArgument("axis")` rejection is
     stricter; kept.
 
-13. **Anti-parallel `setToRotateTo` fallback axis** is the arbitrary perpendicular of `from`
+13. **Anti-parallel rotate-to fallback axis** is the arbitrary perpendicular of `from`
     computed from its raw (unnormalised) components. Where: `Matrix4::rotate_to_raw`. Test:
     `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
@@ -220,7 +220,7 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     kernel's parameter-at-length routine (name and call flag in the review registry) —
     3D overrun behaviour remains unverified; the 2D body DOES clamp:
     when the requested length exceeds the remaining length to a bounded end it returns that end
-    (upper/lowerBound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
+    (upper or lower bound) with success, no error. The 2D clamp structure also implies a DIRECTIONAL
     (signed) length: the lower-bound branch compares the requested length against the signed
     length toward the bound and clamps, which only makes sense if that length is negative when
     the bound lies before the parameter (branch comparison in the review registry).
@@ -255,8 +255,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     unit `du`). EDGE DIVERGENCE: at an umbilic the reference's tangent candidates can both
     degenerate — Fusion skips normalisation there while cw-math falls back to du. Model kept.
 
-23. **Iso curves**: `isUDirection = true` means the curve runs along U with V fixed, and
-    geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
+23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
+    and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
     `IsoCurve`. Test: `iso_curve_flag_and_support`.
     CONFIRMED-DIVERGENT (geometry evaluators only). The reference geometry surface evaluator
     validates the surface and then ALWAYS reports no iso curve (implementation-count evidence,

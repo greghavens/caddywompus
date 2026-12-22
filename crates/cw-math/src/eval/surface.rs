@@ -261,7 +261,7 @@ pub fn surface_normal(du: Vector3, dv: Vector3) -> Result<Vector3, EvalError> {
     Ok(n * (1.0 / len))
 }
 
-/// Fusion's `parametricRange` box from the U and V ranges: X holds U, Y holds V. Per
+/// Fusion's parametric-range box from the U and V ranges: X holds U, Y holds V. Per
 /// direction: both ends finite are reported as is; only an upper end gives
 /// `[−f64::MAX, upper]`; only a lower end gives `[lower, f64::MAX]`; no finite end gives
 /// `[0, 0]`.
@@ -391,20 +391,20 @@ pub trait SurfaceEvaluator {
         }
     }
 
-    /// Fusion's `parametricRange` (see [`fusion_parametric_range`]).
+    /// Fusion's parametric-range box (see [`fusion_parametric_range`]).
     #[inline]
     fn parametric_range(&self) -> BoundingBox2 {
         fusion_parametric_range(self.u_range(), self.v_range())
     }
 
-    /// Fusion's `isParameterOnFace` for a geometry evaluator: `uv` lies inside the U and V
+    /// Fusion's face-membership test for a geometry evaluator: `uv` lies inside the U and V
     /// ranges (inclusive). Face evaluators override this with a trimmed-face test.
     #[inline]
     fn is_parameter_on_face(&self, uv: Point2) -> bool {
         self.u_range().contains(uv.x) && self.v_range().contains(uv.y)
     }
 
-    /// Fusion's `getIsoCurve` pieces: the parameter spans (in the running direction) of the
+    /// Fusion's iso-curve pieces: the parameter spans (in the running direction) of the
     /// iso curve with the other parameter held at `fixed`, written to `out` (cleared first) in
     /// order. Build each piece with [`IsoCurve::with_span`](crate::eval::IsoCurve::with_span).
     ///
@@ -423,7 +423,7 @@ pub trait SurfaceEvaluator {
         untrimmed_iso_curve_span(self, fixed, direction, out)
     }
 
-    /// Fusion's `getModelCurveFromParametricCurve` pieces: the parameter spans of `curve` (a
+    /// Fusion's model-curve pieces: the parameter spans of `curve` (a
     /// curve in this surface's `(u, v)` space) whose images form the model curve, written to
     /// `out` (cleared first) in order. Build each piece with
     /// [`CurveOnSurface::with_span`](crate::eval::CurveOnSurface::with_span).
