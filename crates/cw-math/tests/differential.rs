@@ -436,8 +436,9 @@ fn param_anomaly_array_length() {
 
 #[test]
 fn area_on_geometry_evaluator() {
-    // Confirmed: the reference area export ALWAYS throws that area is only valid when
-    // associated with a BRepFace — same contract as cw-math's Err(NotSupported). Item 25.
+    // Confirmed: the reference area export ALWAYS throws that area is only valid when the
+    // evaluator is associated with a face — same contract as cw-math's Err(NotSupported).
+    // (Verbatim reference wording: review registry.) Item 25.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 1.0,

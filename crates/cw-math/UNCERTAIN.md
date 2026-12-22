@@ -2,9 +2,9 @@
 
 Each item below is a choice this crate made where Fusion's exact behaviour had to be confirmed.
 All 26 items were resolved in a static reading pass (December 2026) against the decompiled
-evidence tree: XLayer10 (the Xl:: API layer), TypeScript_Core10 (V8 wrappers), acge26 / acge232
-(the AcGe kernel), acgex26 / acgex232 (sphere exports), NsTypes10 (Ns::BBox). Addresses and
-internal symbol names live in the review registry; this register keeps the behavioural contracts.
+evidence tree: the API-layer module, the V8 wrapper module, the kernel library, the sphere-
+related modules and the bounding-box type module. Module names, addresses and internal symbol
+names live in the review registry; this register keeps the behavioural contracts.
 
 Status vocabulary:
 
@@ -165,7 +165,7 @@ CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM
     CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
     rejects non-perpendicular width directions under the equal-vector tolerance (each vector
     normalised iff its length > 1e-12 — matches cw-math's thresholds exactly), rejects negative
-    sizes, allows zero sizes; contains is the strict 3-plane test |signedDistance| <= size/2;
+    sizes, allows zero sizes; contains is the strict 3-plane test |signed distance| <= size/2;
     the orientation setter repeats the zero-length and perpendicularity validation. Two concrete
     differences: (1) the reference NORMALISES both directions before storing them, while
     cw-math additionally squares the accepted width up to the length direction — the squaring
@@ -229,23 +229,23 @@ CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM
     Pin stands.
 
 22. **Surface curvature sign and order**: a surface bending away from its normal has positive
-    curvature (a sphere with outward normals reports `+1/r`), and "max" is the algebraically
-    larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
+    curvature (cw-math reports `+1/r` for a sphere with outward normals), and "max" is the
+    algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
     CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
     principal-curvature core evaluates the surface with second derivatives and REQUESTS THE
     NORMAL THROUGH SURFACE EVALUATION, negating the normal-curvature quotient — it does NOT
     build an internal cross product (the earlier derivation from an internally constructed
-    normal and an inferred geographic parametrisation is WITHDRAWN; the sphere exports
-    northAxis / northPole / southPole / refAxis / anglesInU / anglesInV remain unconfirmed as a
-    parametrisation source). Eigenvalues come from the quadratic formula; maxCurvature is the
+    normal and an inferred geographic parametrisation is WITHDRAWN; the six sphere exports
+    remain unconfirmed as a parametrisation source — their names live in the review registry).
+    Eigenvalues come from the quadratic formula; maxCurvature is the
     algebraically larger root (a final compare-and-swap promotes the larger); both curvatures
     are written out; the tangent eigenvector is chosen by the better-conditioned candidate and
     normalised with a zero-length guard. Exact sphere and umbilic parity is OPEN pending a
-    reference fixture — the sphere assertion in the test is kept as a local regression of
-    cw-math's own convention (sign = -1, `+1/r` for an outward-normalled sphere). EDGE
-    DIVERGENCE: at an umbilic both eigenvector candidates can be zero — Fusion skips
-    normalisation there while cw-math falls back to du. Model kept.
+    reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
+    kept as a local regression of it, together with the local umbilic fallback (max tangent =
+    unit `du`). EDGE DIVERGENCE: at an umbilic both eigenvector candidates can be zero — Fusion
+    skips normalisation there while cw-math falls back to du. Model kept.
 
 23. **Iso curves**: `isUDirection = true` means the curve runs along U with V fixed, and
     geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
@@ -272,9 +272,10 @@ CONFIRMED-DIVERGENT ×12 (3, 7, 8, 9, 11, 12, 16, 17, 19, 22, 23, 24); MECHANISM
 
 25. **`area` on a geometry (non-face) evaluator fails**. Where: `SurfaceEvaluator::area`.
     Test: `area_on_geometry_evaluator`.
-    CONFIRMED. The reference area export ALWAYS throws an error stating area is only valid when
-    associated with a BRepFace — area on a generic surface evaluator never succeeds in Fusion.
-    The throw is the same contract as cw-math's `Err(NotSupported)`.
+    CONFIRMED. The reference area export ALWAYS throws an error stating that area is only valid
+    when the evaluator is associated with a face — area on a generic surface evaluator never
+    succeeds in Fusion. The throw is the same contract as cw-math's `Err(NotSupported)`; the
+    verbatim reference wording lives in the review registry.
 
 26. **Default surface normal degeneracy**: `du × dv` normalised, failing only when a partial
     is zero or the partials are parallel within a relative `1e-12` (so the result does not

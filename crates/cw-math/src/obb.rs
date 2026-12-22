@@ -221,7 +221,7 @@ impl OrientedBoundingBox3 {
     /// half the matching size (inclusive, no tolerance).
     ///
     /// Confirmed against Fusion (UNCERTAIN.md item 17): the 3-plane test is strict and
-    /// boundary-inclusive with no tolerance (|signedDistance| <= size/2).
+    /// boundary-inclusive with no tolerance (|signed distance| <= size/2).
     #[inline]
     #[must_use]
     pub fn contains(&self, p: Point3) -> bool {
