@@ -2097,6 +2097,368 @@ pub(crate) fn set_bends_flat(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Flat pattern
+// ---------------------------------------------------------------------------
+
+/// A line of a flat pattern: its two end points in model space.
+pub(crate) type FlatLine = [[f64; 3]; 2];
+
+/// One bend line of a flat pattern: the line, and the bend it marks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FlatBendLine {
+    pub(crate) line: FlatLine,
+    /// True when the bend's inner (concave) side is the flat's front side: the flange
+    /// rises toward +Z of the flat.
+    pub(crate) is_bend_up: bool,
+    /// The angle the bend sweeps (radians, positive).
+    pub(crate) angle: f64,
+}
+
+/// A body laid flat: every bend flattened, the front side on the XY plane facing +Z.
+#[derive(Clone, Debug)]
+pub(crate) struct FlatLayout {
+    /// The flattened body, placed on the XY plane.
+    pub(crate) body: SheetBody,
+    /// The front face (on z = 0) and the back face (on z = −T) the stationary face's
+    /// own face became.
+    pub(crate) front: FaceRef,
+    pub(crate) back: FaceRef,
+    /// The side faces, in the order the front face's loops reach them.
+    pub(crate) sides: Vec<FaceRef>,
+    /// The bend centre lines: per bend, the front line (z = 0) then the back line.
+    pub(crate) bend_lines: Vec<FlatBendLine>,
+    /// The bend extent lines: per bend, where the bend zone starts and ends, on the front
+    /// then on the back.
+    pub(crate) extent_lines: Vec<FlatLine>,
+}
+
+/// The bend zones of `body`, grouped by bend in order of their first piece.
+fn zones_by_bend(body: &SheetBody) -> Vec<Vec<Zone>> {
+    let mut bends: Vec<(u32, Vec<Zone>)> = Vec::new();
+    for piece in &body.pieces {
+        if let Piece::Zone(z) = piece {
+            if z.width <= EPS || z.angle.abs() <= 1e-12 {
+                continue;
+            }
+            match bends.iter_mut().find(|(id, _)| *id == z.bend) {
+                Some((_, zones)) => zones.push(*z),
+                None => bends.push((z.bend, vec![*z])),
+            }
+        }
+    }
+    bends.into_iter().map(|(_, zones)| zones).collect()
+}
+
+/// The flat-space lines of one bend: its centre line pieces and its two extent lines,
+/// with the angle the whole bend sweeps. The zones of a bend share their along and across
+/// directions; zones that follow each other across the bend add up their angles, zones
+/// side by side along it each carry their part of the lines.
+#[allow(clippy::type_complexity)]
+fn bend_flat_lines(zones: &[Zone]) -> (Vec<(P2, P2)>, Vec<(P2, P2)>, f64, f64) {
+    let first = zones[0];
+    let (along, across, origin) = (first.along, first.across, first.start);
+    let offset = |z: &Zone| z.start.sub(origin).dot(across);
+    let lo = zones.iter().map(offset).fold(f64::INFINITY, f64::min);
+    let hi = zones
+        .iter()
+        .map(|z| offset(z) + z.width)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mid = 0.5 * (lo + hi);
+    // The angle: one zone per distinct position across the bend.
+    let mut seen: Vec<f64> = Vec::new();
+    let mut angle = 0.0;
+    for z in zones {
+        let o = offset(z);
+        if !seen.iter().any(|s| (s - o).abs() < EPS * 10.0) {
+            seen.push(o);
+            angle += z.angle.abs();
+        }
+    }
+    let line_at = |z: &Zone, at: f64| -> (P2, P2) {
+        let s = z.start.add(across.scale(at - offset(z)));
+        (s, s.add(along.scale(z.length)))
+    };
+    let mut centre = Vec::new();
+    let mut start_lines = Vec::new();
+    let mut end_lines = Vec::new();
+    for z in zones {
+        let o = offset(z);
+        // The centre line is carried by the first zone that holds it.
+        if mid >= o - EPS && mid <= o + z.width + EPS {
+            let line = line_at(z, mid);
+            if !centre
+                .iter()
+                .any(|&(a, b): &(P2, P2)| a.near(line.0) && b.near(line.1))
+            {
+                centre.push(line);
+            }
+        }
+        if (o - lo).abs() < EPS * 10.0 {
+            start_lines.push(line_at(z, lo));
+        }
+        if (o + z.width - hi).abs() < EPS * 10.0 {
+            end_lines.push(line_at(z, hi));
+        }
+    }
+    let mut extents = start_lines;
+    extents.extend(end_lines);
+    (centre, extents, angle, first.angle.signum())
+}
+
+/// One use of an edge by a face loop: the edge, where the use starts and its unit
+/// direction there, the edge length and whether it is straight.
+#[derive(Clone, Copy, Debug)]
+struct EdgeUse {
+    edge: EdgeRef,
+    start: [f64; 3],
+    dir: [f64; 3],
+    length: f64,
+    straight: bool,
+}
+
+/// The loops of `face` as runs of edge uses. The outer loop starts with the outline of the
+/// most recently added material: at the first use of the longest-numbered piece's run of
+/// outline edges, so the edges of a newer flange come before those of the plate it grew
+/// from. Inner loops keep their own order.
+fn face_loops(body: &SheetBody, face: FaceRef) -> Vec<Vec<EdgeUse>> {
+    use cw_math::eval::CurveEvaluator;
+    let topo = body.brep().topology();
+    let Some(face_entity) = topo.face(face.face()) else {
+        return Vec::new();
+    };
+    let mut loops = Vec::new();
+    for (index, &loop_id) in face_entity.loops.iter().enumerate() {
+        let Some(lp) = topo.loop_(loop_id) else {
+            continue;
+        };
+        let mut uses: Vec<(EdgeUse, Option<usize>)> = Vec::new();
+        for &coedge_id in &lp.coedges {
+            let Some(coedge) = topo.coedge(coedge_id) else {
+                continue;
+            };
+            let Some(edge) = topo.edge(coedge.edge) else {
+                continue;
+            };
+            let range = edge.curve.parameter_range();
+            let (t0, t1) = if coedge.forward {
+                (range.start, range.end)
+            } else {
+                (range.end, range.start)
+            };
+            let (Ok(d0), Ok(d1)) = (edge.curve.evaluate(t0, 1), edge.curve.evaluate(t1, 0)) else {
+                continue;
+            };
+            let sign = if coedge.forward { 1.0 } else { -1.0 };
+            let dir = d0.d1 * sign;
+            let len_dir = dir.length();
+            if len_dir <= 0.0 {
+                continue;
+            }
+            let straight = matches!(edge.curve, cw_geom::Curve3D::Line(_));
+            let length = if straight {
+                (d1.point - d0.point).length()
+            } else {
+                edge.curve
+                    .length_between(range.start, range.end)
+                    .unwrap_or(0.0)
+            };
+            let edge_ref = EdgeRef {
+                body: body.key(),
+                edge: coedge.edge,
+            };
+            let piece = body
+                .edge_info(edge_ref)
+                .and_then(|e| e.flat)
+                .map(|f| f.piece);
+            uses.push((
+                EdgeUse {
+                    edge: edge_ref,
+                    start: [d0.point.x, d0.point.y, d0.point.z],
+                    dir: [dir.x / len_dir, dir.y / len_dir, dir.z / len_dir],
+                    length,
+                    straight,
+                },
+                piece,
+            ));
+        }
+        if index == 0 && !uses.is_empty() {
+            let n = uses.len();
+            if let Some(newest) = uses.iter().filter_map(|(_, p)| *p).max() {
+                // The first use of the newest piece whose predecessor is not on it.
+                let start = (0..n)
+                    .find(|&i| uses[i].1 == Some(newest) && uses[(i + n - 1) % n].1 != Some(newest))
+                    .unwrap_or(0);
+                uses.rotate_left(start);
+            }
+        }
+        loops.push(uses.into_iter().map(|(u, _)| u).collect());
+    }
+    loops
+}
+
+/// The edge use of `loops` the flat pattern aligns to: the longest straight edge in loop
+/// order, a later one replacing it only when longer by more than ten times the kernel's
+/// absolute tolerance; without straight edges, the longest edge by the same rule.
+fn alignment_edge(loops: &[Vec<EdgeUse>]) -> Option<EdgeUse> {
+    let margin = 10.0 * cw_math::tolerance::kernel::resabs();
+    let pick = |straight: bool| {
+        loops
+            .iter()
+            .flatten()
+            .filter(|u| u.straight == straight)
+            .fold(None::<EdgeUse>, |best, &u| match best {
+                Some(b) if u.length <= b.length + margin => Some(b),
+                _ => Some(u),
+            })
+    };
+    pick(true).or_else(|| pick(false))
+}
+
+/// Lays `source` flat about the flat face `stationary`: every bend is flattened with the
+/// stationary face's piece kept in place, then the result is placed so that the front side
+/// (the stationary face's side) lies on the XY plane facing +Z and the sheet fills
+/// `−T ≤ z ≤ 0`. In that plane the flat is aligned to an edge of the largest front face:
+/// the largest by the area of its bounding box when it faces along a coordinate axis (any
+/// other face counts as zero; the first face wins a tie), and on it the longest straight
+/// edge (see [`alignment_edge`]). That edge's start becomes the origin and its direction
+/// the X axis.
+pub(crate) fn flat_layout(
+    source: &SheetBody,
+    stationary: FaceRef,
+) -> Result<FlatLayout, SheetMetalError> {
+    let (piece, w) = flat_face_piece(source, stationary)?;
+    if !matches!(source.pieces[piece], Piece::Panel(_)) {
+        return Err(SheetMetalError::Compute(STATIONARY_NOT_FLAT_MSG));
+    }
+    let front_kind = if w > 0.0 {
+        FaceKind::Opposite
+    } else {
+        FaceKind::Reference
+    };
+    let mut body = source.clone();
+    let bends: Vec<u32> = body
+        .pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Zone(z) => Some(z.bend),
+            Piece::Panel(_) => None,
+        })
+        .collect();
+    set_bends_flat(&mut body, piece, &bends, true)?;
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+
+    // The front face to align to.
+    let axis_parallel =
+        |n: [f64; 3]| -> Option<usize> { (0..3).find(|&i| (n[i].abs() - 1.0).abs() < 1e-9) };
+    let mut best: Option<(FaceRef, f64)> = None;
+    for face in body.faces() {
+        let Some(info) = body.face_info(face) else {
+            continue;
+        };
+        if info.kind != front_kind {
+            continue;
+        }
+        let size = match (info.normal.and_then(axis_parallel), body.face_box(face)) {
+            (Some(axis), Some(bb)) => {
+                let ext = [
+                    bb.max.x - bb.min.x,
+                    bb.max.y - bb.min.y,
+                    bb.max.z - bb.min.z,
+                ];
+                (0..3).filter(|&i| i != axis).map(|i| ext[i]).product()
+            }
+            _ => 0.0,
+        };
+        if best.is_none_or(|(_, b)| size > b) {
+            best = Some((face, size));
+        }
+    }
+    let (front_face, _) = best.ok_or(SheetMetalError::Compute(failure::FLAT_NOT_SOLVED))?;
+    let normal = body
+        .face_info(front_face)
+        .and_then(|f| f.normal)
+        .ok_or(SheetMetalError::Compute(failure::FLAT_NOT_SOLVED))?;
+    let along = alignment_edge(&face_loops(&body, front_face)).ok_or(SheetMetalError::Compute(
+        failure::FLAT_ALIGNMENT_FACE_MISSING,
+    ))?;
+    let align = Frame::from_xz(
+        Point3::new(along.start[0], along.start[1], along.start[2]),
+        Vector3::new(along.dir[0], along.dir[1], along.dir[2]),
+        Vector3::new(normal[0], normal[1], normal[2]),
+    );
+    body.frame = align.inverse().compose(&body.frame);
+    body.invalidate();
+    body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
+
+    // Every piece now shares the root's placement; flat point (u, v, w) lands at
+    // frame(u, v, w). The front side is w = T when the stationary face was on the
+    // opposite side, else w = 0.
+    let frame = body.frame;
+    let t = body.thickness;
+    let back_w = if w > 0.0 { 0.0 } else { t };
+    let place = |p: P2, depth: f64| frame.apply([p.x, p.y, depth]);
+    let mut bend_lines = Vec::new();
+    let mut extent_lines = Vec::new();
+    for zones in zones_by_bend(&body) {
+        let (centre, extents, angle, sign) = bend_flat_lines(&zones);
+        // The inner side of a bend is +w for a positive angle.
+        let is_bend_up = (sign > 0.0) == (w > 0.0);
+        for &(a, b) in &centre {
+            for depth in [w, back_w] {
+                bend_lines.push(FlatBendLine {
+                    line: [place(a, depth), place(b, depth)],
+                    is_bend_up,
+                    angle,
+                });
+            }
+        }
+        for depth in [w, back_w] {
+            for &(a, b) in &extents {
+                extent_lines.push([place(a, depth), place(b, depth)]);
+            }
+        }
+    }
+    // The stationary face's own face on each side after flattening.
+    let side_face = |kind: FaceKind| -> Option<FaceRef> {
+        body.faces().into_iter().find(|&f| {
+            body.face_info(f)
+                .is_some_and(|info| info.kind == kind && info.pieces.contains(&piece))
+        })
+    };
+    let back_kind = if w > 0.0 {
+        FaceKind::Reference
+    } else {
+        FaceKind::Opposite
+    };
+    let front = side_face(front_kind).ok_or(SheetMetalError::Compute(failure::FLAT_NOT_SOLVED))?;
+    let back = side_face(back_kind).ok_or(SheetMetalError::Compute(failure::FLAT_NOT_SOLVED))?;
+    // The side faces in the order the aligned front face's loops reach them, then any
+    // the front face does not touch.
+    let mut sides: Vec<FaceRef> = Vec::new();
+    let is_side = |f: FaceRef| body.face_kind(f) == Some(FaceKind::Side);
+    for edge_use in face_loops(&body, front_face).iter().flatten() {
+        for f in body.edge_faces(edge_use.edge) {
+            if is_side(f) && !sides.contains(&f) {
+                sides.push(f);
+            }
+        }
+    }
+    for f in body.faces() {
+        if is_side(f) && !sides.contains(&f) {
+            sides.push(f);
+        }
+    }
+    Ok(FlatLayout {
+        body,
+        front,
+        back,
+        sides,
+        bend_lines,
+        extent_lines,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
