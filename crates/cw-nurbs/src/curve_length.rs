@@ -168,7 +168,7 @@ fn adaptive_from_end(f: &mut impl FnMut(f64) -> f64, a: f64, b: f64, h: f64) -> 
 }
 
 impl<P: ControlPoint> NurbsCurve<P> {
-    /// Fusion's on-curve parameter check for the length and stroke calls.
+    /// The on-curve parameter check for the length and stroke calls.
     fn check_on_curve(&self, t: f64) -> Result<(), EvalError> {
         if self.accepts_parameter(t) {
             Ok(())
@@ -270,14 +270,14 @@ impl<P: ControlPoint> NurbsCurve<P> {
         (first, last_span, r1)
     }
 
-    /// Fusion's `getLengthAtParameter`-style arc length between two parameters on the curve.
+    /// API `getLengthAtParameter`-style arc length between two parameters on the curve.
     pub(crate) fn arc_length(&self, from: f64, to: f64) -> Result<f64, EvalError> {
         self.check_on_curve(from)?;
         self.check_on_curve(to)?;
         Ok(self.length_with(from, to, POINT_TOLERANCE))
     }
 
-    /// Fusion's `getParameterAtLength`.
+    /// API `getParameterAtLength`.
     ///
     /// A 2D curve returns its end when the length past `from` is shorter than `length`, and
     /// its start when `length` is below the (non-positive) length back to the start; other
@@ -458,7 +458,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Self::sample_rec(ev, m, b, pm, pb, tol, depth + 1, prm, pts);
     }
 
-    /// Fusion's `getStrokes`: a polyline from `from` to `to`.
+    /// API `getStrokes`: a polyline from `from` to `to`.
     ///
     /// The interval is bisected recursively (at most 20 levels, never below a width of
     /// `1e-9`). A part is kept as one chord when the curve point at its middle and at the
