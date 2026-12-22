@@ -11,7 +11,7 @@ use cw_features::hole::{
 };
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
-    FeatureClass, FeatureError, FeatureErrorCode, FeatureId, ModelParameter, ParamId,
+    FeatureClass, FeatureError, FeatureErrorCode, FeatureId, FeatureList, ModelParameter, ParamId,
     ParameterRegistry, ValueInput, clear_last_error, get_last_error, record_feature_error,
     call_member, role_units, unique_name,
 };
@@ -116,23 +116,40 @@ fn param_allocation_beyond_fixtures() {
     );
 }
 
-/// CF-3: linked-feature list iterates in list order. The foundation models one
-/// component, so the multi-component case the entry registers cannot be exercised here
-/// (finding 16); the self-link and the item accessors are the modeled edges.
+/// `linkedFeatures` is computed from the link group: the representative's same-class
+/// members in creation order, then the representative, never the asking feature.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn feature_list_iteration_order() {
     let mut c = Component::new();
     let a = c.add_feature(FeatureClass::Extrude);
-    let b = c.add_feature(FeatureClass::Hole);
-    c.link_features(a, vec![b, a]);
-    let list = c.feature(a).unwrap().linked_feature_list();
+    let b = c.add_feature(FeatureClass::Extrude);
+    let other = c.add_feature(FeatureClass::Hole);
+    let cc = c.add_feature(FeatureClass::Extrude);
+    // Recorded out of order and with a member of another class.
+    c.link_features(a, vec![cc, other, b]);
+    let of_a = c.linked_features(a).unwrap();
+    assert_eq!(of_a, vec![b, cc]);
+    assert_eq!(c.linked_features(b).unwrap(), vec![cc, a]);
+    assert_eq!(c.linked_features(cc).unwrap(), vec![b, a]);
+    // The list accessors: item past the end is null with no error.
+    clear_last_error();
+    let list = FeatureList::new(&of_a);
     assert_eq!(list.count(), 2);
     assert_eq!(list.item(0), Some(b));
-    assert_eq!(list.item(1), Some(a));
     assert_eq!(list.item(2), None);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
     let order: Vec<FeatureId> = list.iter().copied().collect();
-    assert_eq!(order, vec![b, a]);
+    assert_eq!(order, of_a);
+    // A feature with no group gets an empty list.
+    let lone = c.add_feature(FeatureClass::Extrude);
+    assert_eq!(c.linked_features(lone).unwrap(), Vec::<FeatureId>::new());
+    // A deleted member drops out of the others' lists.
+    c.delete_me(b).unwrap();
+    assert_eq!(c.linked_features(a).unwrap(), vec![cc]);
+    // A direct design has no linked features (null).
+    let mut direct = Component::new_direct();
+    let d = direct.add_feature(FeatureClass::Extrude);
+    assert_eq!(direct.linked_features(d), None);
 }
 
 /// CF-4: the inferred role→units mapping (roles §24.6 does not pin are inferred).
