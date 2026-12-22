@@ -67,8 +67,12 @@ needed and remove the `#[ignore]`.
     direction: `(0.02, 0, 2)` gives `+Y` (|x| ≥ 1/64 selects the first branch), while the
     unit direction gives about `+X`. Where: `circle_reference_direction`,
     `three_point_circle3d_reference`. Test: `circle_parameter_origin`.
-14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Where:
-    `AS_INFINITE_LINE_NORMALIZES`. Test: `as_infinite_line_direction`.
+14. **`Line3D.asInfiniteLine` keeps the direction unnormalised** (`end − start`). Confirmed by
+    the public call path: the conversion constructs the infinite line from the two endpoints
+    and its constructor stores `end − start`, which is what makes the pin's parameter-1
+    assertion (the point at 1 is the endpoint) hold; the spec's normalised direction is the
+    unit-vector getter reading. Where: `AS_INFINITE_LINE_NORMALIZES`. Test:
+    `as_infinite_line_direction`.
 15. **`isCircular` compares translated points**: the centre translated along the major axis by
     each radius gives two points, and the arc is circular when they agree within the global
     point tolerance — not when the radii differ by the tolerance, so with a far centre the two

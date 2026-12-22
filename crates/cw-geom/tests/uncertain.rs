@@ -391,7 +391,6 @@ fn circle_parameter_origin() {
 
 /// Item 14.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn as_infinite_line_direction() {
     const { assert!(!AS_INFINITE_LINE_NORMALIZES) };
     let l = Line3D::create(p3(1.0, 1.0, 1.0), p3(3.0, 1.0, 1.0)).unwrap();
