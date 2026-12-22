@@ -84,6 +84,7 @@ pub mod pattern_elements;
 pub mod pipe;
 pub(crate) mod polyhedral;
 pub mod primitives;
+pub(crate) mod ray;
 pub mod rectangular_pattern;
 pub mod revolve;
 pub mod rib;
