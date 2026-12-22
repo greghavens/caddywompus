@@ -367,7 +367,7 @@ impl DrawingManager {
         drawing.automation = input.automation.clone();
         match input.mode {
             DrawingCreationModes::Manual => {
-                drawing.update_placeholders()?;
+                drawing.apply_template()?;
             }
             DrawingCreationModes::Automatic => {
                 drawing.clear_sheets_for_layout();
