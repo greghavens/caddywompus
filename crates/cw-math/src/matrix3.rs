@@ -83,12 +83,14 @@ impl Matrix3 {
         Ok(Self { m })
     }
 
-    /// Replaces all cells from 9 row-major values; unchanged on error.
+    /// Replaces all cells from the first 9 row-major values; any further values are ignored.
+    /// Unchanged on error.
     ///
     /// # Errors
-    /// `InvalidArgument("cells")` unless the slice has exactly 9 values.
+    /// `InvalidArgument("cells")` when the slice has fewer than 9 values.
     pub fn set_with_array(&mut self, cells: &[f64]) -> Result<(), MathError> {
-        *self = Self::from_array(cells)?;
+        let prefix = cells.get(..9).ok_or(MathError::InvalidArgument("cells"))?;
+        *self = Self::from_array(prefix)?;
         Ok(())
     }
 
