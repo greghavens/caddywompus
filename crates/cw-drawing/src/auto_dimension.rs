@@ -1439,13 +1439,13 @@ impl ViewData {
                 start,
                 end,
             },
-        ) = (c.ends, &c.kind)
+        ) = (c.ends, c.kind.clone())
         else {
             return;
         };
-        let length = if *aligned {
+        let length = if aligned {
             p.distance_to(q)
-        } else if *horizontal {
+        } else if horizontal {
             (q.x - p.x).abs()
         } else {
             (q.y - p.y).abs()
@@ -1453,10 +1453,10 @@ impl ViewData {
         if length < SHORT_LINEAR * self.unit - self.tol {
             c.demote(Zone::Yellow);
         }
-        if !modifiers || *aligned {
+        if !modifiers || aligned {
             return;
         }
-        let along_x = *horizontal;
+        let along_x = horizontal;
         let (u, w) = if along_x { (p.x, q.x) } else { (p.y, q.y) };
         let (lo, hi) = (u.min(w), u.max(w));
         // Overall: the dimension spans the view's key points.
