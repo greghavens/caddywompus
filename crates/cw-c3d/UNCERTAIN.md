@@ -7,13 +7,11 @@ marked `#[ignore = "needs differential confirmation"]` that states what to compa
 Items 7, 8 and 10 are settled by the design draft (blob-reference rule §3, verify-on-read
 default §6, non-destructive re-point restore §12.5): their tests are active regressions.
 
-Resolution wave 2026-12-21 (consolidated registry §4; target-specific conclusions, per-hit
-classifications and the full evidence map in the registry's cw-c3d evidence appendix): every
-item was re-examined against the cited reference targets. `.c3d` is this project's
-format — the design draft states it does not need Fusion's parameters — so the product
-never wrote one and no reference behaviour can settle a container question. Items 1–6 and 9 therefore keep their pins (registry §9.3) with the per-item
-annotations below; items 7, 8 and 10 are settled by the design draft (registry §2) and their
-tests are active regressions.
+Review 2026-12-21 (see the private registry, §4): every item was re-checked. `.c3d` is this
+project's format — the design draft states it does not need Fusion's parameters — so Fusion
+never wrote one and no Fusion behaviour can settle a container question. Items 1–6 and 9
+therefore keep their pins (registry §9.3) with the per-item annotations below; items 7, 8
+and 10 are settled by the design draft (registry §2) and their tests are active regressions.
 
 1. **Record groups are sized by bytes, not by N records.** `segment/*/records` sections split
    at [`crate::RECORD_GROUP`] (256 KiB) boundaries. A record-count split ("or N records,
