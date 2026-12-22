@@ -103,7 +103,9 @@ impl ProgramRuntime {
         self.auto_terminate.set(value);
     }
 
-    /// `cw.terminate()`: asks the host to end the program once control returns to it.
+    /// `cw.terminate()`: nothing stops during the call. The manager stops the program at
+    /// its next idle turn, so an add-in that calls it from inside `run` is first entered as
+    /// running and then stopped.
     pub fn request_terminate(&self) {
         self.terminate_requested.set(true);
     }
@@ -386,7 +388,7 @@ impl ScriptHost for InterpretedHost {
             .as_ref()
             .map(|loaded| Rc::clone(&loaded.runtime))
             .expect("module loaded above");
-        if runtime.take_terminate_request() || runtime.auto_terminate() {
+        if runtime.auto_terminate() {
             self.end(context);
             return RunOutcome {
                 success: true,
@@ -501,7 +503,7 @@ impl ScriptHost for NativeHost {
             };
         }
         let runtime = self.runtime().expect("module loaded above");
-        if runtime.take_terminate_request() || runtime.auto_terminate() {
+        if runtime.auto_terminate() {
             self.full_stop(context);
             return RunOutcome {
                 success: true,
@@ -797,7 +799,10 @@ mod tests {
             },
         );
         let mut host = InterpretedHost::new(env);
-        assert!(host.run(&RunStopContext::api_run(), false).ended);
+        let outcome = host.run(&RunStopContext::api_run(), false);
+        assert!(outcome.success && !outcome.ended);
+        assert!(host.is_loaded());
+        assert!(host.runtime().unwrap().is_terminate_requested());
     }
 
     #[test]
