@@ -49,11 +49,11 @@ fn far_line_origins_keep_their_hits() {
     for far in [1e2, 1e4, 1e6] {
         let l = InfiniteLine3D::create(p3(far, 0.0, 0.0), -Vector3::X).unwrap();
         let ends = [p3(1.0, 0.0, 0.0), p3(-1.0, 0.0, 0.0)];
-        hits_are(&l.intersect_with_surface(&sphere), &ends, 1e-10);
-        hits_are(&l.intersect_with_surface(&cyl), &ends, 1e-10);
+        hits_are(&l.intersect_with_surface(&sphere).unwrap(), &ends, 1e-10);
+        hits_are(&l.intersect_with_surface(&cyl).unwrap(), &ends, 1e-10);
         hits_are(&l.intersect_with_curve(&circle), &ends, 1e-10);
         let ring = [4.0, 2.0, -2.0, -4.0].map(|x| p3(x, 0.0, 0.0));
-        hits_are(&l.intersect_with_surface(&torus), &ring, 1e-10);
+        hits_are(&l.intersect_with_surface(&torus).unwrap(), &ring, 1e-10);
     }
 }
 
@@ -71,15 +71,15 @@ fn nearly_coplanar_line_crosses_a_circle_twice() {
 
 #[test]
 fn zero_radius_cylinders() {
-    // Radius 0: there is no major axis to build the cross-section from, so the surface
-    // evaluates to NaN (successfully) and nothing intersects it.
+    // Radius 0: there is no major axis to build the cross-section from, so every point is the
+    // origin and no line meets it.
     let c = Cylinder::create(p3(1.0, 2.0, 0.0), Vector3::Z, 0.0).unwrap();
-    assert!(c.point_at(p2(1.0, 0.0)).unwrap().x.is_nan());
+    assert_eq!(c.point_at(p2(1.0, 0.0)).unwrap(), p3(1.0, 2.0, 0.0));
     let r = c.parametric_range();
     assert_eq!((r.min, r.max), (p2(0.0, -PI), p2(0.0, PI)));
     let axis = Surface::Cylinder(c);
     let l = InfiniteLine3D::create(p3(-5.0, 2.0, 7.0), Vector3::X).unwrap();
-    assert!(l.intersect_with_surface(&axis).is_empty());
+    assert!(l.intersect_with_surface(&axis).unwrap().is_empty());
     let cut = Plane::create(p3(0.0, 0.0, 3.0), Vector3::Z).unwrap();
     assert!(cut.intersect_with_surface(&axis).unwrap().is_empty());
     // Minor radius 0: the strip |x| <= 2, y = 0.
@@ -88,12 +88,12 @@ fn zero_radius_cylinders() {
     );
     let across = InfiniteLine3D::create(p3(1.5, -3.0, 4.0), Vector3::Y).unwrap();
     hits_are(
-        &across.intersect_with_surface(&strip),
+        &across.intersect_with_surface(&strip).unwrap(),
         &[p3(1.5, 0.0, 4.0)],
         1e-12,
     );
     let outside = InfiniteLine3D::create(p3(2.5, -3.0, 4.0), Vector3::Y).unwrap();
-    assert!(outside.intersect_with_surface(&strip).is_empty());
+    assert!(outside.intersect_with_surface(&strip).unwrap().is_empty());
     // A plane perpendicular to the strip's axis cuts it in an ellipse of minor radius 0.
     match cut.intersect_with_surface(&strip).unwrap().as_slice() {
         [SurfaceIntersection::Curve(Curve3D::Ellipse(e))] => {
@@ -115,15 +115,19 @@ fn zero_radius_cone_is_met_only_at_its_apex() {
         Vector3::new(0.5, 0.0, 3f64.sqrt() / 2.0),
     ] {
         let l = InfiniteLine3D::create(p3(1.0, 2.0, 3.0) - dir * 5.0, dir).unwrap();
-        hits_are(&l.intersect_with_surface(&cone), &[p3(1.0, 2.0, 3.0)], 0.0);
+        hits_are(
+            &l.intersect_with_surface(&cone).unwrap(),
+            &[p3(1.0, 2.0, 3.0)],
+            0.0,
+        );
     }
     // A segment that stops short of the apex does not.
     let short = Line3D::create(p3(-4.0, 2.0, 3.0), p3(0.0, 2.0, 3.0)).unwrap();
-    assert!(short.intersect_with_surface(&cone).is_empty());
+    assert!(short.intersect_with_surface(&cone).unwrap().is_empty());
     // A zero-radius cylinder is never met, even along its axis.
     let cyl = Surface::Cylinder(Cylinder::create(p3(1.0, 2.0, 3.0), Vector3::Z, 0.0).unwrap());
     let through = InfiniteLine3D::create(p3(-4.0, 2.0, 3.0), Vector3::X).unwrap();
-    assert!(through.intersect_with_surface(&cyl).is_empty());
+    assert!(through.intersect_with_surface(&cyl).unwrap().is_empty());
 }
 
 #[test]
