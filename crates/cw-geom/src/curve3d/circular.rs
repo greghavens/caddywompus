@@ -1,21 +1,18 @@
 //! 3D circles and circular arcs.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use cw_math::{Interval, Matrix4, Point3, Tolerance, Vector3};
 
 use crate::conic::Conic;
 use crate::conic_eval::conic_evaluator;
 use crate::conventions::{
-    arc_angles_are_valid, arc_sweep, circle_radius, circle_radius_flips_reference,
-    circle_reference_direction, curve_radius_is_valid, degenerate_three_point_circle,
-    three_point_arc3d_reference, three_point_circle3d_reference,
+    arc_end_angle, circle_radius, circle_radius_flips_reference, circle_reference_direction,
+    degenerate_three_point_circle, guarded_unit, normalize_angle,
 };
-use crate::error::{GeomError, invalid};
+use crate::error::GeomError;
 use crate::types::Curve3DType;
-use crate::util::{
-    MATRIX_MESSAGE, finite_p3, finite3, second_axis, similarity4, unit_scaled3, unit3,
-};
+use crate::util::{finite3, map_conic_frame3, unit_scaled3};
 
 /// The message `Arc3D`'s factories report when the arguments match neither overload or
 /// describe no arc.
@@ -41,70 +38,119 @@ pub(crate) fn circumcircle3(p1: Point3, p2: Point3, p3: Point3) -> Option<(Point
     finite3(off).then_some((p1 + off, unit))
 }
 
-/// Applies a similarity to an orthonormal frame `(x, n × x)` and returns the new
-/// `(x', n')`, preserving the parameterisation's image.
+/// True when `(x, y)` is an orthonormal frame (the curve is a true circle, not the image of
+/// one under a non-uniform scale or a shear).
 #[inline]
-pub(crate) fn transform_frame(
-    m: &Matrix4,
-    scale: f64,
-    x: Vector3,
-    n: Vector3,
-) -> (Vector3, Vector3) {
-    let y = n.cross(x);
-    let x2 = (m.transform_vector(x) / scale).normalized();
-    let y2 = m.transform_vector(y) / scale;
-    let n2 = x2.cross(y2).normalized();
-    (x2, n2)
+pub(crate) fn circular_frame3(x: Vector3, y: Vector3) -> bool {
+    let tol = 1e-12;
+    (x.length() - 1.0).abs() <= tol && (y.length() - 1.0).abs() <= tol && x.dot(y).abs() <= tol
+}
+
+/// The frame of an arc or elliptical curve built from a normal and a reference (or major)
+/// axis: the first axis is the reference and the second `normal × reference`, each
+/// normalised only when longer than `1e-12`, and the normal is the first axis crossed with
+/// the second. The reference is kept as given, so a reference that is not perpendicular to
+/// the normal tilts the reported normal to the unit part of the given normal perpendicular
+/// to it. Nothing is rejected: a zero reference gives a zero frame (every point is the
+/// centre and the normal reads zero), and a zero normal, or one parallel to the reference,
+/// gives a zero second axis and a zero normal.
+#[inline]
+pub(crate) fn curve_frame(normal: Vector3, reference: Vector3) -> (Vector3, Vector3, Vector3) {
+    let x = guarded_unit(reference);
+    let y = guarded_unit(normal.cross(reference));
+    (x.cross(y), x, y)
+}
+
+/// The frame of an elliptical cylinder or cone built from an axis and a major axis: the axis
+/// normalised when longer than `1e-12`, the major axis projected onto the plane perpendicular
+/// to it and normalised the same way, and the second axis `axis × major`. Nothing is
+/// rejected: a zero axis or major axis gives a degenerate frame.
+#[inline]
+pub(crate) fn frame_from_axes(normal: Vector3, reference: Vector3) -> (Vector3, Vector3, Vector3) {
+    let n = guarded_unit(normal);
+    let x = guarded_unit(reference - n * reference.dot(n));
+    (n, x, n.cross(x))
 }
 
 /// A full 3D circle (Fusion's `Circle3D`).
 ///
-/// Parameterisation: `C(t) = center + r·(cos t·X + sin t·(N × X))` for `t ∈ [0, 2π]`, where
-/// `N` is the unit normal and `X` the reference direction: the centre-and-normal constructor
-/// passes the supplied normal components to the arbitrary-perpendicular rule rather than the
-/// unit normal, so inputs with different magnitudes can select different branches (see
+/// Parameterisation: `C(t) = center + r·(cos t·X + sin t·Y)` for `t ∈ [0, 2π]`, with
+/// `Y` the normal crossed with `X` (scaled only when longer than `1e-12`) for a circle made by a
+/// factory, `X` the reference direction, and the normal read back `X × Y`: the
+/// centre-and-normal constructor passes the
+/// supplied normal components to the arbitrary-perpendicular rule rather than the unit normal,
+/// so inputs with different magnitudes can select different branches (see
 /// [`circle_reference_direction`](crate::conventions::circle_reference_direction)).
-/// Periodic.
+/// Periodic. A transform maps the frame (see [`transform_by`](Self::transform_by)). A circle
+/// returned by a plane section runs over `[−π, π]` instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Circle3D {
     center: Point3,
     normal: Vector3,
-    reference: Vector3,
+    x: Vector3,
+    y: Vector3,
     radius: f64,
+    /// Start of the parameter range (the range is one turn from it).
+    start: f64,
 }
 
 impl Circle3D {
-    /// Creates the circle with the given centre, normal and radius. The radius is never
-    /// rejected: its absolute value is stored (see
-    /// [`circle_radius`](crate::conventions::circle_radius)), without turning the parameter
-    /// origin.
+    /// Creates the circle with the given centre, normal and radius. Nothing is rejected: the
+    /// absolute value of the radius is stored without turning the parameter origin, and a
+    /// zero normal is kept, giving a degenerate frame.
     ///
     /// # Errors
-    /// `argument center is invalid` (non-finite), `argument normal is invalid` (zero-length under
-    /// the global tolerance or non-finite).
+    /// None; the `Result` keeps the factory shape.
     pub fn create_by_center(
         center: Point3,
         normal: Vector3,
         radius: f64,
     ) -> Result<Self, GeomError> {
-        if !finite_p3(center) {
-            return invalid("argument center is invalid");
-        }
-        let n = unit3(normal, "argument normal is invalid")?;
-        let radius = circle_radius(radius);
+        // The frame of the library: the arbitrary perpendicular of the raw normal, then
+        // `normal × u`, each scaled only above the equal-vector tolerance; the normal read
+        // back is the first axis crossed with the second, not scaled again.
+        let x = circle_reference_direction(normal);
+        let y = guarded_unit(normal.cross(x));
         Ok(Self {
             center,
-            normal: n,
-            reference: circle_reference_direction(normal),
-            radius,
+            normal: x.cross(y),
+            x,
+            y,
+            radius: circle_radius(radius),
+            start: 0.0,
         })
+    }
+
+    /// The circle with the given centre, unit normal, unit reference direction (perpendicular
+    /// to the normal) and radius; the second axis is `normal × reference`.
+    #[inline]
+    pub(crate) fn with_frame(
+        center: Point3,
+        normal: Vector3,
+        reference: Vector3,
+        radius: f64,
+    ) -> Self {
+        Self {
+            center,
+            normal,
+            x: reference,
+            y: normal.cross(reference),
+            radius,
+            start: 0.0,
+        }
+    }
+
+    /// The same circle with its parameter range starting at `start`.
+    #[inline]
+    pub(crate) fn with_range_start(mut self, start: f64) -> Self {
+        self.start = start;
+        self
     }
 
     /// Creates the circle through three points; the normal is `(p2 − p1) × (p3 − p1)`,
     /// normalised, so the points run counter-clockwise about it. The reference direction is
     /// the arbitrary perpendicular of the computed unit normal — normalisation precedes the
-    /// rule, so unlike the centre-and-normal constructor the raw components cannot reach it
-    /// (see [`three_point_circle3d_reference`](crate::conventions::three_point_circle3d_reference)).
+    /// rule, so unlike the centre-and-normal constructor the raw components cannot reach it.
     /// Coincident or collinear points still give a circle, with the centre, radius and normal
     /// of [`degenerate_three_point_circle`](crate::conventions::degenerate_three_point_circle)
     /// (three coincident points give radius 0 at the first point).
@@ -124,9 +170,7 @@ impl Circle3D {
                 (c, c.distance_to(point_one), n)
             }
         };
-        let mut circle = Self::create_by_center(c, n, r)?;
-        circle.reference = three_point_circle3d_reference(circle.normal);
-        Ok(circle)
+        Self::create_by_center(c, n, r)
     }
 
     /// The curve type.
@@ -143,41 +187,39 @@ impl Circle3D {
         self.center
     }
 
-    /// Replaces the centre.
+    /// Replaces the centre (any point is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a non-finite point.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_center(&mut self, value: Point3) -> Result<(), GeomError> {
-        if !finite_p3(value) {
-            return invalid("argument value is invalid");
-        }
         self.center = value;
         Ok(())
     }
 
-    /// Unit normal.
+    /// Normal (unit unless set to a vector of length `1e-12` or less).
     #[inline]
     #[must_use]
     pub fn normal(&self) -> Vector3 {
         self.normal
     }
 
-    /// Replaces the normal; the reference direction (parameter 0) is recomputed from it.
+    /// Replaces the normal; the frame is rebuilt from it as in
+    /// [`create_by_center`](Self::create_by_center). A zero normal is accepted.
     ///
     /// # Errors
-    /// `argument value is invalid` for a zero-length or non-finite vector.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_normal(&mut self, value: Vector3) -> Result<(), GeomError> {
-        let n = unit3(value, "argument value is invalid")?;
-        self.normal = n;
-        self.reference = circle_reference_direction(value);
+        self.x = circle_reference_direction(value);
+        self.y = guarded_unit(value.cross(self.x));
+        self.normal = self.x.cross(self.y);
         Ok(())
     }
 
-    /// Unit reference direction (the direction of parameter 0).
+    /// Reference direction (the direction of parameter 0).
     #[inline]
     #[must_use]
     pub fn reference_vector(&self) -> Vector3 {
-        self.reference
+        self.x
     }
 
     /// Radius.
@@ -192,10 +234,11 @@ impl Circle3D {
     /// ([`circle_radius_flips_reference`](crate::conventions::circle_radius_flips_reference)).
     ///
     /// # Errors
-    /// None in practice; the `Result` keeps the setter shape.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
         if circle_radius_flips_reference(value) {
-            self.reference = -self.reference;
+            self.x = -self.x;
+            self.y = -self.y;
         }
         self.radius = circle_radius(value);
         Ok(())
@@ -211,30 +254,27 @@ impl Circle3D {
     /// Replaces the whole definition (same rules as [`create_by_center`](Self::create_by_center)).
     ///
     /// # Errors
-    /// As [`create_by_center`](Self::create_by_center); unchanged on error.
+    /// None; the `Result` keeps the setter shape.
     pub fn set(&mut self, center: Point3, normal: Vector3, radius: f64) -> Result<(), GeomError> {
         *self = Self::create_by_center(center, normal, radius)?;
         Ok(())
     }
 
-    /// Applies a similarity transform; the parameterisation is carried along (the point at
-    /// parameter `t` maps to the new point at `t`).
+    /// Applies any matrix: the result is the exact image of the circle. The centre is mapped
+    /// as a point (with the perspective divide), the frame through the linear part and divided
+    /// by the length `L` of the mapped first axis, and the radius is multiplied by `L`, so the
+    /// point at parameter `t` maps to the new point at `t`. The normal becomes the unit cross
+    /// product of the mapped axes.
     ///
     /// # Errors
-    /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a shear, or
-    /// one whose result is not finite; unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
-        let s = similarity4(matrix)?;
-        let (x, n) = transform_frame(matrix, s.scale, self.reference, self.normal);
-        let center = matrix.transform_point(self.center);
-        let radius = self.radius * s.scale;
-        if !finite_p3(center) {
-            return invalid(MATRIX_MESSAGE);
-        }
+        let (center, x, y, l) = map_conic_frame3(matrix, self.center, self.x, self.y);
         self.center = center;
-        self.reference = x;
-        self.normal = n;
-        self.radius = radius;
+        self.x = x;
+        self.y = y;
+        self.normal = x.cross(y);
+        self.radius *= l;
         Ok(())
     }
 
@@ -242,14 +282,14 @@ impl Circle3D {
     pub(crate) fn conic(&self) -> Conic<Point3> {
         Conic {
             center: self.center,
-            a: self.reference * self.radius,
-            b: second_axis(self.normal, self.reference) * self.radius,
+            a: self.x * self.radius,
+            b: self.y * self.radius,
         }
     }
 
     #[inline]
     fn param_range(&self) -> Interval {
-        Interval::new(0.0, TAU)
+        Interval::new(self.start, self.start + TAU)
     }
 
     #[inline]
@@ -259,7 +299,7 @@ impl Circle3D {
 
     #[inline]
     fn circle_radius(&self) -> Option<f64> {
-        Some(self.radius)
+        circular_frame3(self.x, self.y).then_some(self.radius)
     }
 }
 
@@ -268,45 +308,33 @@ conic_evaluator!(Circle3D, Point3, Vector3, radius);
 /// A 3D circular arc (Fusion's `Arc3D`).
 ///
 /// The arc lies in the plane through `center` perpendicular to `normal`; angles are measured
-/// from `referenceVector` with a right-hand rotation about the normal, and the arc runs
-/// counter-clockwise about the normal from the start angle to the end angle. The stored angles
-/// are returned as given.
+/// from `referenceVector` (projected onto that plane) with a right-hand rotation about the
+/// normal, and the arc runs counter-clockwise about the normal from the start angle to the end
+/// angle. The start angle is stored as given and the end angle lifted by whole turns to at
+/// least the start (see [`arc_end_angle`](crate::conventions::arc_end_angle)).
 ///
-/// Parameterisation: `C(t) = center + r·(cos t·X + sin t·(N × X))` over
-/// `[start, start + sweep]`.
+/// Parameterisation: `C(t) = center + r·(cos t·X + sin t·Y)` over `[start, end]`, `Y = N × X`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arc3D {
     center: Point3,
     normal: Vector3,
-    reference: Vector3,
+    x: Vector3,
+    y: Vector3,
     radius: f64,
     start_angle: f64,
     end_angle: f64,
 }
 
-/// Validates an arc's axes; returns the unit normal and unit reference vector.
-fn check_axes(
-    normal: Vector3,
-    reference: Vector3,
-    normal_message: &'static str,
-) -> Result<(Vector3, Vector3), GeomError> {
-    let n = unit3(normal, normal_message)?;
-    let r = unit3(reference, "argument referenceVector is invalid")?;
-    if !n.is_perpendicular_to_with(r, Tolerance::GLOBAL) {
-        return invalid("argument referenceVector is invalid");
-    }
-    Ok((n, r))
-}
-
 impl Arc3D {
-    /// Creates the arc.
+    /// Creates the arc. Nothing is rejected: the first axis is the reference vector and the
+    /// second `normal × reference`, each normalised only when longer than `1e-12`, and the
+    /// reported normal is the first crossed with the second (a zero or non-perpendicular axis
+    /// is accepted and tilts or zeroes the frame), the radius is stored
+    /// as its absolute value (a negative radius turns the frame by half a turn) and the end
+    /// angle is lifted to at least the start angle.
     ///
     /// # Errors
-    /// `argument center is invalid` (non-finite), `argument normal is invalid for the arc axes` (zero-length or
-    /// non-finite), `argument referenceVector is invalid` (zero-length, non-finite
-    /// or not perpendicular to the normal under the global tolerance), `argument radius is invalid`,
-    /// and
-    /// [`ARC3D_OVERLOAD_MESSAGE`] when the angles give no sweep.
+    /// None; the `Result` keeps the factory shape.
     pub fn create_by_center(
         center: Point3,
         normal: Vector3,
@@ -315,33 +343,27 @@ impl Arc3D {
         start_angle: f64,
         end_angle: f64,
     ) -> Result<Self, GeomError> {
-        if !finite_p3(center) {
-            return invalid("argument center is invalid");
-        }
-        let (n, r) = check_axes(
-            normal,
-            reference_vector,
-            "argument normal is invalid for the arc axes",
-        )?;
-        if !curve_radius_is_valid(radius) {
-            return invalid("argument radius is invalid");
-        }
-        if !arc_angles_are_valid(start_angle, end_angle) {
-            return invalid(ARC3D_OVERLOAD_MESSAGE);
-        }
+        let (n, x, y) = curve_frame(normal, reference_vector);
+        let (x, y) = if circle_radius_flips_reference(radius) {
+            (-x, -y)
+        } else {
+            (x, y)
+        };
         Ok(Self {
             center,
             normal: n,
-            reference: r,
-            radius,
+            x,
+            y,
+            radius: circle_radius(radius),
             start_angle,
-            end_angle,
+            end_angle: arc_end_angle(start_angle, end_angle),
         })
     }
 
     /// Creates the arc from `point_one` through `point_two` to `point_three`. The normal is
-    /// `(p2 − p1) × (p3 − p1)`, normalised; the reference vector and angles follow
-    /// [`three_point_arc3d_reference`](crate::conventions::three_point_arc3d_reference).
+    /// `(p2 − p1) × (p3 − p1)`, normalised; the reference vector is the unit vector from the
+    /// centre to `point_one`, with a start angle of 0 and an end angle equal to the sweep in
+    /// `[0, 2π)`.
     ///
     /// Coincident or collinear points still give an arc with the centre, radius, normal and
     /// reference vector of
@@ -350,8 +372,7 @@ impl Arc3D {
     /// Three coincident points give radius 0 at `point_one`.
     ///
     /// # Errors
-    /// [`ARC3D_OVERLOAD_MESSAGE`] when a regular triple has no finite circumcircle or the
-    /// result is not finite.
+    /// [`ARC3D_OVERLOAD_MESSAGE`] when a regular triple has no finite circumcircle.
     pub fn create_by_three_points(
         point_one: Point3,
         point_two: Point3,
@@ -359,24 +380,14 @@ impl Arc3D {
     ) -> Result<Self, GeomError> {
         let fail = GeomError::InvalidArgument(ARC3D_OVERLOAD_MESSAGE);
         if let Some(d) = degenerate_three_point_circle(point_one, point_two, point_three) {
-            if !(finite_p3(d.center) && d.radius.is_finite()) {
-                return Err(fail);
-            }
-            return Ok(Self {
-                center: d.center,
-                normal: d.normal,
-                reference: d.reference,
-                radius: d.radius,
-                start_angle: 0.0,
-                end_angle: std::f64::consts::PI,
-            });
+            return Self::create_by_center(d.center, d.normal, d.reference, d.radius, 0.0, PI);
         }
         let (c, n) = circumcircle3(point_one, point_two, point_three).ok_or(fail)?;
-        let x = three_point_arc3d_reference(c, point_one);
+        let x = unit_scaled3(point_one - c);
         let y = n.cross(x);
         let w = point_three - c;
-        let sweep = crate::conventions::normalize_angle(w.dot(y).atan2(w.dot(x)));
-        Self::create_by_center(c, n, x, c.distance_to(point_one), 0.0, sweep).map_err(|_| fail)
+        let sweep = normalize_angle(w.dot(y).atan2(w.dot(x)));
+        Self::create_by_center(c, n, x, c.distance_to(point_one), 0.0, sweep)
     }
 
     /// The curve type.
@@ -393,50 +404,43 @@ impl Arc3D {
         self.center
     }
 
-    /// Replaces the centre.
+    /// Replaces the centre (any point is accepted).
     ///
     /// # Errors
-    /// `argument value is invalid` for a non-finite point.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_center(&mut self, value: Point3) -> Result<(), GeomError> {
-        if !finite_p3(value) {
-            return invalid("argument value is invalid");
-        }
         self.center = value;
         Ok(())
     }
 
-    /// Unit normal.
+    /// Normal (unit unless given with a length of `1e-12` or less).
     #[inline]
     #[must_use]
     pub fn normal(&self) -> Vector3 {
         self.normal
     }
 
-    /// Unit reference vector (the direction of angle 0).
+    /// Reference vector (the direction of angle 0).
     #[inline]
     #[must_use]
     pub fn reference_vector(&self) -> Vector3 {
-        self.reference
+        self.x
     }
 
-    /// Replaces both axes; they must be perpendicular.
+    /// Replaces both axes (as [`create_by_center`](Self::create_by_center); nothing is
+    /// rejected).
     ///
     /// # Errors
-    /// `argument normal is invalid for the arc axes` for a zero-length or non-finite normal,
-    /// `argument referenceVector is invalid` for a bad or non-perpendicular reference vector;
-    /// unchanged on error.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_axes(
         &mut self,
         normal: Vector3,
         reference_vector: Vector3,
     ) -> Result<(), GeomError> {
-        let (n, r) = check_axes(
-            normal,
-            reference_vector,
-            "argument normal is invalid for the arc axes",
-        )?;
+        let (n, x, y) = curve_frame(normal, reference_vector);
         self.normal = n;
-        self.reference = r;
+        self.x = x;
+        self.y = y;
         Ok(())
     }
 
@@ -447,15 +451,17 @@ impl Arc3D {
         self.radius
     }
 
-    /// Replaces the radius.
+    /// Replaces the radius; never rejected (absolute value stored, a negative value turns the
+    /// frame by half a turn).
     ///
     /// # Errors
-    /// `argument value is invalid` for an invalid radius.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_radius(&mut self, value: f64) -> Result<(), GeomError> {
-        if !curve_radius_is_valid(value) {
-            return invalid("argument value is invalid");
+        if circle_radius_flips_reference(value) {
+            self.x = -self.x;
+            self.y = -self.y;
         }
-        self.radius = value;
+        self.radius = circle_radius(value);
         Ok(())
     }
 
@@ -466,15 +472,13 @@ impl Arc3D {
         self.start_angle
     }
 
-    /// Replaces the start angle.
+    /// Replaces the start angle; the end angle is lifted again to at least the new start.
     ///
     /// # Errors
-    /// `argument value is invalid` when the arc would have no sweep.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_start_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_angles_are_valid(value, self.end_angle) {
-            return invalid("argument value is invalid");
-        }
         self.start_angle = value;
+        self.end_angle = arc_end_angle(value, self.end_angle);
         Ok(())
     }
 
@@ -485,23 +489,20 @@ impl Arc3D {
         self.end_angle
     }
 
-    /// Replaces the end angle.
+    /// Replaces the end angle (lifted to at least the start angle).
     ///
     /// # Errors
-    /// `argument value is invalid` when the arc would have no sweep.
+    /// None; the `Result` keeps the setter shape.
     pub fn set_end_angle(&mut self, value: f64) -> Result<(), GeomError> {
-        if !arc_angles_are_valid(self.start_angle, value) {
-            return invalid("argument value is invalid");
-        }
-        self.end_angle = value;
+        self.end_angle = arc_end_angle(self.start_angle, value);
         Ok(())
     }
 
-    /// The swept angle (positive, at most 2π).
+    /// The swept angle (non-negative).
     #[inline]
     #[must_use]
     pub fn sweep(&self) -> f64 {
-        arc_sweep(self.start_angle, self.end_angle)
+        self.end_angle - self.start_angle
     }
 
     /// Point at the start angle.
@@ -515,7 +516,7 @@ impl Arc3D {
     #[inline]
     #[must_use]
     pub fn end_point(&self) -> Point3 {
-        self.conic().point(self.start_angle + self.sweep())
+        self.conic().point(self.end_angle)
     }
 
     /// `(center, normal, referenceVector, radius, startAngle, endAngle)`.
@@ -525,7 +526,7 @@ impl Arc3D {
         (
             self.center,
             self.normal,
-            self.reference,
+            self.x,
             self.radius,
             self.start_angle,
             self.end_angle,
@@ -535,7 +536,7 @@ impl Arc3D {
     /// Replaces the whole definition (same rules as [`create_by_center`](Self::create_by_center)).
     ///
     /// # Errors
-    /// As [`create_by_center`](Self::create_by_center); unchanged on error.
+    /// None; the `Result` keeps the setter shape.
     pub fn set(
         &mut self,
         center: Point3,
@@ -556,24 +557,18 @@ impl Arc3D {
         Ok(())
     }
 
-    /// Applies a similarity transform; the frame is carried along and the angles are kept (a
-    /// mirror flips the normal).
+    /// Applies any matrix, as [`Circle3D::transform_by`]; the angles are kept, so the arc
+    /// becomes the exact image of the original.
     ///
     /// # Errors
-    /// `argument matrix is invalid` for a non-affine matrix, a non-uniform scale or a shear, or
-    /// one whose result is not finite; unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
-        let s = similarity4(matrix)?;
-        let (x, n) = transform_frame(matrix, s.scale, self.reference, self.normal);
-        let center = matrix.transform_point(self.center);
-        let radius = self.radius * s.scale;
-        if !(finite_p3(center) && curve_radius_is_valid(radius)) {
-            return invalid(MATRIX_MESSAGE);
-        }
+        let (center, x, y, l) = map_conic_frame3(matrix, self.center, self.x, self.y);
         self.center = center;
-        self.reference = x;
-        self.normal = n;
-        self.radius = radius;
+        self.x = x;
+        self.y = y;
+        self.normal = x.cross(y);
+        self.radius *= l;
         Ok(())
     }
 
@@ -581,14 +576,14 @@ impl Arc3D {
     pub(crate) fn conic(&self) -> Conic<Point3> {
         Conic {
             center: self.center,
-            a: self.reference * self.radius,
-            b: second_axis(self.normal, self.reference) * self.radius,
+            a: self.x * self.radius,
+            b: self.y * self.radius,
         }
     }
 
     #[inline]
     fn param_range(&self) -> Interval {
-        Interval::new(self.start_angle, self.start_angle + self.sweep())
+        Interval::new(self.start_angle, self.end_angle)
     }
 
     #[inline]
@@ -598,7 +593,7 @@ impl Arc3D {
 
     #[inline]
     fn circle_radius(&self) -> Option<f64> {
-        Some(self.radius)
+        circular_frame3(self.x, self.y).then_some(self.radius)
     }
 }
 
@@ -608,7 +603,7 @@ conic_evaluator!(Arc3D, Point3, Vector3, radius);
 mod tests {
     use super::*;
     use cw_math::eval::CurveEvaluator;
-    use std::f64::consts::{FRAC_PI_2, PI};
+    use std::f64::consts::FRAC_PI_2;
 
     fn close(a: Point3, b: Point3) -> bool {
         a.distance_to(b) < 1e-12
@@ -631,10 +626,12 @@ mod tests {
             c.point_at(FRAC_PI_2).unwrap(),
             Point3::new(0.0, 0.0, 1.0)
         ));
-        assert_eq!(
-            Circle3D::create_by_center(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
-            GeomError::InvalidArgument("argument normal is invalid")
-        );
+        // Normal +Y, radius 2: (−1, 0, 0).
+        let c = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Y, 2.0).unwrap();
+        assert_eq!(c.point_at(0.0).unwrap(), Point3::new(-2.0, 0.0, 0.0));
+        // A zero normal is accepted (degenerate frame).
+        let z = Circle3D::create_by_center(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap();
+        assert_eq!(z.normal(), Vector3::ZERO);
         let inf =
             Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, f64::NEG_INFINITY).unwrap();
         assert_eq!(inf.radius(), f64::INFINITY);
@@ -668,29 +665,31 @@ mod tests {
                 .unwrap();
         assert_eq!(a.start_point(), Point3::new(0.0, 1.0, 0.0));
         assert!(close(a.end_point(), Point3::new(-1.0, 0.0, 0.0)));
-        assert_eq!(
-            Arc3D::create_by_center(
-                Point3::ORIGIN,
-                Vector3::Z,
-                Vector3::new(0.0, 1.0, 0.1),
-                1.0,
-                0.0,
-                1.0
-            )
-            .unwrap_err(),
-            GeomError::InvalidArgument("argument referenceVector is invalid")
+        // A reference vector off the plane is kept; the normal tilts to stay perpendicular.
+        let r = Vector3::new(0.0, 1.0, 0.1);
+        let p = Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, r, 1.0, 0.0, 1.0).unwrap();
+        assert!((p.reference_vector() - r.normalized()).length() < 1e-15);
+        assert!((p.normal() - Vector3::new(0.0, -0.1, 1.0).normalized()).length() < 1e-15);
+        assert!(close(
+            p.point_at(0.0).unwrap(),
+            Point3::ORIGIN + r.normalized()
+        ));
+        // Equal angles give a zero sweep; zero and negative radii are accepted.
+        let z =
+            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 2.0, 2.0).unwrap();
+        assert_eq!(z.sweep(), 0.0);
+        assert!(
+            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 0.0, 0.0, 1.0).is_ok()
         );
-        assert_eq!(
-            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 1.0, 2.0, 2.0)
-                .unwrap_err(),
-            GeomError::InvalidArgument(ARC3D_OVERLOAD_MESSAGE)
-        );
+        let neg = Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, -1.0, 0.0, 1.0)
+            .unwrap();
+        assert!(close(
+            neg.point_at(0.0).unwrap(),
+            Point3::new(-1.0, 0.0, 0.0)
+        ));
         let mut b = a;
-        assert_eq!(
-            b.set_axes(Vector3::ZERO, Vector3::X).unwrap_err(),
-            GeomError::InvalidArgument("argument normal is invalid for the arc axes")
-        );
-        assert_eq!(b, a);
+        b.set_axes(Vector3::ZERO, Vector3::X).unwrap();
+        assert_eq!(b.normal(), Vector3::ZERO);
         let t = Arc3D::create_by_three_points(
             Point3::new(1.0, 0.0, 0.0),
             Point3::new(0.0, -1.0, 0.0),
@@ -729,5 +728,19 @@ mod tests {
         let p = c.point_at(1.0).unwrap();
         c.transform_by(&rot).unwrap();
         assert!(close(c.point_at(1.0).unwrap(), rot.transform_point(p)));
+        // A non-uniform scale gives the exact image: radius r·L, points mapped.
+        let mut u = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 1.0).unwrap();
+        let mut squash = Matrix4::IDENTITY;
+        squash.m[0][0] = 2.0;
+        u.transform_by(&squash).unwrap();
+        assert_eq!(u.radius(), 2.0);
+        assert!(close(
+            u.point_at(FRAC_PI_2).unwrap(),
+            Point3::new(0.0, 1.0, 0.0)
+        ));
+        assert!(close(
+            u.point_at(0.3).unwrap(),
+            Point3::new(2.0 * 0.3f64.cos(), 0.3f64.sin(), 0.0)
+        ));
     }
 }
