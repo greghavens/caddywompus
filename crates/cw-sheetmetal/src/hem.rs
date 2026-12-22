@@ -34,7 +34,10 @@ use crate::overrides::{
     TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot, normalize,
+    parameter_number,
+};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -58,6 +61,8 @@ const INVALID_GAP_MSG: &str = "the hem needs a gap";
 const INVALID_RADIUS_MSG: &str = "the hem needs a radius";
 const INVALID_ANGLE_MSG: &str = "the hem needs an angle";
 /// A hem redefine whose update cannot run: the feature is not rolled back to (code 3).
+/// A created hem value that no parameter holds (an internal inconsistency, code 2).
+const UNHELD_VALUE_MSG: &str = "a value of a created hem has no parameter";
 const HEM_UPDATE_FAILED_MSG: &str =
     "the hem could not be updated: roll the timeline back to just before it";
 /// §8.5: the fixed flat-hem gap the compute writes (not a parameter).
@@ -633,6 +638,89 @@ struct HemRecord {
     bend_radius_override: BendRadiusOverride,
     bend_relief_override: BendReliefOverride,
     timeline: TimelineObject,
+    /// The parameters that hold the hem's values and its override values.
+    numbers: Numbers,
+}
+
+/// The listing places of the hem values: gap, length, setback, radius, angle, whatever the
+/// order the kind creates them in; the overrides follow.
+const GAP_RANK: u32 = 0;
+const LENGTH_RANK: u32 = 1;
+const SETBACK_RANK: u32 = 2;
+const RADIUS_RANK: u32 = 3;
+const ANGLE_RANK: u32 = 4;
+const OVERRIDE_RANK: u32 = 5;
+
+/// One hem value a parameter holds.
+fn hem_slot<'a>(role: &'static str, rank: u32, value: &'a mut ValueInput) -> Slot<'a> {
+    let (quantity, display) = if role == "HemAngle" {
+        (Quantity::Angle, Display::Radians)
+    } else {
+        (Quantity::Length, Display::Millimetres)
+    };
+    Slot {
+        role,
+        ordinal: 0,
+        quantity,
+        display,
+        rank: Some(rank),
+        value,
+    }
+}
+
+/// The hem values parameters hold, in the order the hem's kind creates them.
+fn value_slots(parameters: &mut HemParameters) -> Vec<Slot<'_>> {
+    match parameters {
+            HemParameters::Flat { length } => vec![hem_slot("HemLength", LENGTH_RANK, length)],
+            HemParameters::Open { gap, length } => vec![
+                hem_slot("HemGap", GAP_RANK, gap),
+                hem_slot("HemLength", LENGTH_RANK, length),
+            ],
+            HemParameters::Double {
+                gap,
+                length,
+                setback,
+            } => vec![
+                hem_slot("HemGap", GAP_RANK, gap),
+                hem_slot("HemLength", LENGTH_RANK, length),
+                hem_slot("HemSetback", SETBACK_RANK, setback),
+            ],
+            HemParameters::Rolled { radius, angle } => vec![
+                hem_slot("HemAngle", ANGLE_RANK, angle),
+                hem_slot("HemRadius", RADIUS_RANK, radius),
+            ],
+            HemParameters::Rope {
+                radius,
+                gap,
+                length,
+            } => vec![
+                hem_slot("HemGap", GAP_RANK, gap),
+                hem_slot("HemRadius", RADIUS_RANK, radius),
+                hem_slot("HemLength", LENGTH_RANK, length),
+            ],
+            HemParameters::Teardrop {
+                radius,
+                length,
+                gap,
+            } => vec![
+                hem_slot("HemLength", LENGTH_RANK, length),
+                hem_slot("HemGap", GAP_RANK, gap),
+                hem_slot("HemRadius", RADIUS_RANK, radius),
+            ],
+    }
+}
+
+impl HemRecord {
+    /// Brings the hem's parameters in line with its values: the hem values in the order
+    /// its kind creates them, then the active overrides.
+    fn reconcile(&mut self) {
+        let mut slots = value_slots(&mut self.definition.parameters);
+        let mut rank = OVERRIDE_RANK;
+        slots.extend(self.bend_radius_override.slots(&mut rank));
+        slots.extend(self.bend_relief_override.slots(&mut rank));
+        let timeline = self.timeline.timeline();
+        self.numbers.reconcile(&timeline, self.timeline.entry(), slots);
+    }
 }
 
 /// The collection state the feature handles see: the records and the rule the compute
@@ -659,20 +747,26 @@ impl HemShared {
 /// The value of one hem parameter in its unit context, or `message` (code 3) when it does
 /// not evaluate to a finite value.
 fn resolved(
+    scope: &Scope,
     value: &ValueInput,
     units: &str,
     message: &'static str,
 ) -> Result<f64, SheetMetalError> {
-    value::evaluate(value, units).ok_or(SheetMetalError::BadApi(message))
+    scope
+        .evaluate(value, units)
+        .ok_or(SheetMetalError::BadApi(message))
 }
 
 /// The resolved compute values of a hem definition (§8.5): lengths in cm, the angle in
 /// radians (a string with a bare number reads degrees). A value that does not evaluate
 /// fails with its missing-value message (code 3).
-fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetMetalError> {
-    let length = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_LENGTH_MSG);
-    let gap = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_GAP_MSG);
-    let radius = |v: &ValueInput| resolved(v, value::LENGTH, INVALID_RADIUS_MSG);
+fn compute_values(
+    parameters: &HemParameters,
+    scope: &Scope,
+) -> Result<HemComputeValues, SheetMetalError> {
+    let length = |v: &ValueInput| resolved(scope, v, value::LENGTH, INVALID_LENGTH_MSG);
+    let gap = |v: &ValueInput| resolved(scope, v, value::LENGTH, INVALID_GAP_MSG);
+    let radius = |v: &ValueInput| resolved(scope, v, value::LENGTH, INVALID_RADIUS_MSG);
     let mut values = HemComputeValues {
         length: 0.0,
         gap: 0.0,
@@ -691,7 +785,7 @@ fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetM
             angle: a,
         } => {
             values.radius = radius(r)?;
-            values.angle = resolved(a, value::ANGLE, INVALID_ANGLE_MSG)?;
+            values.angle = resolved(scope, a, value::ANGLE, INVALID_ANGLE_MSG)?;
         }
         HemParameters::Teardrop {
             radius: r,
@@ -718,7 +812,7 @@ fn compute_values(parameters: &HemParameters) -> Result<HemComputeValues, SheetM
         } => {
             values.gap = gap(g)?;
             values.length = length(l)?;
-            values.setback = resolved(s, value::LENGTH, INVALID_LENGTH_MSG)?;
+            values.setback = resolved(scope, s, value::LENGTH, INVALID_LENGTH_MSG)?;
         }
     }
     Ok(values)
@@ -754,8 +848,9 @@ const fn bend_relief_refusal(kind: HemFeatureDefinitionTypes) -> Option<&'static
 fn check_definition(
     definition: &DefinitionData,
     thickness: f64,
+    scope: &Scope,
 ) -> Result<(), SheetMetalError> {
-    let values = compute_values(&definition.parameters)?;
+    let values = compute_values(&definition.parameters, scope)?;
     match hem_compute_check(
         definition.hem_type,
         &values,
@@ -868,23 +963,29 @@ impl HemDefinition {
         })
     }
 
-    /// One per-type member: `pick` reads it from the parameters of its own kind;
-    /// another kind fails with the type-guard `message`.
+    /// One per-type member, the parameter that holds it: `pick` reads it from the values
+    /// of its own kind; another kind fails with the type-guard `message`.
     fn member(
         &self,
         pick: impl FnOnce(&HemParameters) -> Option<&ValueInput>,
         message: &'static str,
-    ) -> Result<ValueInput, SheetMetalError> {
+    ) -> Result<SheetMetalParameter, SheetMetalError> {
         api(|| {
-            pick(&self.data().parameters)
+            let value = pick(&self.data().parameters)
                 .cloned()
-                .ok_or(SheetMetalError::BadApi(message))
+                .ok_or(SheetMetalError::BadApi(message))?;
+            let number = match &value {
+                ValueInput::Expression(name) => parameter_number(name),
+                ValueInput::Real(_) => None,
+            }
+            .ok_or(SheetMetalError::InternalValidation(UNHELD_VALUE_MSG))?;
+            Ok(SheetMetalParameter::new(self.timeline.timeline(), number))
         })
     }
 
     /// FlatHemFeatureDefinition.`length`: fails with the type-guard message when the
     /// feature is not a flat hem.
-    pub fn flat_length(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn flat_length(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Flat { length } => Some(length),
@@ -895,7 +996,7 @@ impl HemDefinition {
     }
 
     /// OpenHemFeatureDefinition.`gap`.
-    pub fn open_gap(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn open_gap(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Open { gap, .. } => Some(gap),
@@ -906,7 +1007,7 @@ impl HemDefinition {
     }
 
     /// OpenHemFeatureDefinition.`length`.
-    pub fn open_length(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn open_length(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Open { length, .. } => Some(length),
@@ -917,7 +1018,7 @@ impl HemDefinition {
     }
 
     /// RolledHemFeatureDefinition.`radius`.
-    pub fn rolled_radius(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn rolled_radius(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Rolled { radius, .. } => Some(radius),
@@ -928,7 +1029,7 @@ impl HemDefinition {
     }
 
     /// RolledHemFeatureDefinition.`angle`.
-    pub fn rolled_angle(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn rolled_angle(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Rolled { angle, .. } => Some(angle),
@@ -939,7 +1040,7 @@ impl HemDefinition {
     }
 
     /// TeardropHemFeatureDefinition.`radius`.
-    pub fn teardrop_radius(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn teardrop_radius(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Teardrop { radius, .. } => Some(radius),
@@ -950,7 +1051,7 @@ impl HemDefinition {
     }
 
     /// TeardropHemFeatureDefinition.`length`.
-    pub fn teardrop_length(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn teardrop_length(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Teardrop { length, .. } => Some(length),
@@ -961,7 +1062,7 @@ impl HemDefinition {
     }
 
     /// TeardropHemFeatureDefinition.`gap`.
-    pub fn teardrop_gap(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn teardrop_gap(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Teardrop { gap, .. } => Some(gap),
@@ -972,7 +1073,7 @@ impl HemDefinition {
     }
 
     /// RopeHemFeatureDefinition.`radius`.
-    pub fn rope_radius(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn rope_radius(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Rope { radius, .. } => Some(radius),
@@ -983,7 +1084,7 @@ impl HemDefinition {
     }
 
     /// RopeHemFeatureDefinition.`gap`.
-    pub fn rope_gap(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn rope_gap(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Rope { gap, .. } => Some(gap),
@@ -994,7 +1095,7 @@ impl HemDefinition {
     }
 
     /// RopeHemFeatureDefinition.`length`.
-    pub fn rope_length(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn rope_length(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Rope { length, .. } => Some(length),
@@ -1005,7 +1106,7 @@ impl HemDefinition {
     }
 
     /// DoubleHemFeatureDefinition.`gap`.
-    pub fn double_gap(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn double_gap(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Double { gap, .. } => Some(gap),
@@ -1016,7 +1117,7 @@ impl HemDefinition {
     }
 
     /// DoubleHemFeatureDefinition.`length`.
-    pub fn double_length(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn double_length(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Double { length, .. } => Some(length),
@@ -1027,7 +1128,7 @@ impl HemDefinition {
     }
 
     /// DoubleHemFeatureDefinition.`setback`.
-    pub fn double_setback(&self) -> Result<ValueInput, SheetMetalError> {
+    pub fn double_setback(&self) -> Result<SheetMetalParameter, SheetMetalError> {
         self.member(
             |p| match p {
                 HemParameters::Double { setback, .. } => Some(setback),
@@ -1103,8 +1204,9 @@ impl HemFeature {
         bend_position: BendPositionTypes,
     ) -> Result<bool, SheetMetalError> {
         api(|| {
-            let parameters = parameters?;
+            let mut parameters = parameters?;
             check_bend_position(bend_position)?;
+            normalize(value_slots(&mut parameters));
             if !self.timeline.can_be_edited() {
                 return Err(SheetMetalError::BadApi(HEM_UPDATE_FAILED_MSG));
             }
@@ -1118,7 +1220,9 @@ impl HemFeature {
                     parameters,
                 }
             };
-            self.record.borrow_mut().definition = candidate;
+            let mut record = self.record.borrow_mut();
+            record.definition = candidate;
+            record.reconcile();
             Ok(true)
         })
     }
@@ -1269,6 +1373,7 @@ impl HemFeature {
     pub fn bend_radius_override(&self) -> BendRadiusOverride {
         let (read, write, kind) = (self.clone(), self.clone(), self.clone());
         BendRadiusOverride::hosted(OverrideHost::new(
+            self.timeline.timeline(),
             move || read.record.borrow().bend_radius_override.clone(),
             move |change| write.edit_record(|record| change(&mut record.bend_radius_override)),
         ))
@@ -1281,7 +1386,9 @@ impl HemFeature {
     /// An override change: needs the roll-back (§1.10).
     fn edit_record(&self, change: impl FnOnce(&mut HemRecord)) -> Result<(), SheetMetalError> {
         self.timeline.edit_gate(CANNOT_BE_EDITED_MSG)?;
-        change(&mut self.record.borrow_mut());
+        let mut record = self.record.borrow_mut();
+        change(&mut record);
+        record.reconcile();
         Ok(())
     }
 
@@ -1293,6 +1400,7 @@ impl HemFeature {
     pub fn bend_relief_override(&self) -> BendReliefOverride {
         let (read, write, kind) = (self.clone(), self.clone(), self.clone());
         BendReliefOverride::hosted(OverrideHost::new(
+            self.timeline.timeline(),
             move || read.record.borrow().bend_relief_override.clone(),
             move |change| write.edit_record(|record| change(&mut record.bend_relief_override)),
         ))
@@ -1350,16 +1458,12 @@ impl ComputeStep for HemStep {
             .shared
             .upgrade()
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
-                shared
-                    .borrow()
-                    .active_rule
-                    .rule()
-                    .cloned()
-                    .unwrap_or_else(SheetMetalRule::fail_safe)
+                shared.borrow().active_rule.effective()
             });
         let thickness = rule.thickness().value()?;
-        check_definition(&definition, thickness)?;
-        let values = compute_values(&definition.parameters)?;
+        let scope = parameters.scope(Some(thickness));
+        check_definition(&definition, thickness, &scope)?;
+        let values = compute_values(&definition.parameters, &scope)?;
         let mut body = bodies
             .take_copy(definition.edge.body())
             .ok_or(SheetMetalError::Compute(HEM_EDGE_BODY_MISSING_MSG))?;
@@ -1507,10 +1611,12 @@ impl HemFeatures {
                 ) => position,
                 _ => return Err(SheetMetalError::BadApi(UNSUPPORTED_BEND_LOCATION_MSG)),
             };
-            let parameters = input
+            let mut parameters = input
                 .parameters
                 .clone()
                 .ok_or(SheetMetalError::BadApi(UNSUPPORTED_DEFINITION_MSG))?;
+            // The hem computes with the values its parameters will hold.
+            normalize(value_slots(&mut parameters));
             let definition = DefinitionData {
                 hem_type: input.hem_type,
                 edge,
@@ -1519,7 +1625,7 @@ impl HemFeatures {
                 parameters,
             };
             let thickness = self.shared.borrow().thickness()?;
-            check_definition(&definition, thickness)?;
+            check_definition(&definition, thickness, &self.timeline.scope(Some(thickness)))?;
             let bend_radius_override = input.bend_radius_override.materialized();
             let step = Rc::new(HemStep {
                 record: OnceCell::new(),
@@ -1536,10 +1642,14 @@ impl HemFeatures {
                 bend_radius_override,
                 bend_relief_override: input.bend_relief_override.materialized(),
                 timeline: timeline.clone(),
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
+            // The rule enters the design before the hem's values become parameters.
+            shared.active_rule.enter_design(&self.timeline)?;
             drop(shared);
+            record.borrow_mut().reconcile();
             Ok(self.handle(&record, timeline))
         })
     }
