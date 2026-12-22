@@ -8,8 +8,8 @@
 //! relief it leaves has two kinds (§10.3) — the two-bend closure (the corner
 //! material becomes a relief shape) and the three-bend closure (the corner
 //! material becomes an additional bend). The closure kind is worked out from
-//! the edge geometry (§10.1/§10.3); the standalone model has no geometry, so
-//! the kind stays Undefined until a modeling hook stores it (UNCERTAIN SM-37).
+//! the edge geometry (§10.1/§10.3): the edge setters work it out again from the
+//! bends the faces pass through between the two edges.
 //!
 //! Set-time checks (§10.1/§10.2):
 //! the edge setters reject a null edge (`INVALID_DOMINANT_EDGE_ARG_MSG` /
@@ -51,8 +51,8 @@
 //! code 3 [`THREE_BEND_RADIUS_REQUIRED_MSG`] for RoundWithRadius without a radius);
 //! without an active override the relief shape, size/radius and placement are the
 //! rule's. The rule is the collection's active rule, or the fail-safe rule (§4.4).
-//! The edge-path resolution and the corner classification are geometric and
-//! unmodeled (UNCERTAIN SM-37); the record then runs [`CornerData::validate`].
+//! The closure kind comes from the edges (see the edge setters); the record then runs
+//! [`CornerData::validate`].
 //!
 //! [`CornerData::validate`] (§10.4) adds **every** failing
 //! check's identifier to the compute status in this order
@@ -103,6 +103,7 @@ use crate::enums::{
 };
 use crate::error::{SheetMetalError, failure};
 use crate::flanges::effective_rule;
+use crate::geometry;
 use crate::overrides::{OverrideHost, ThreeBendCornerOverride, TwoBendCornerOverride};
 use crate::rules::{RuleBinding, SheetMetalRule};
 use crate::timeline::{CANNOT_BE_EDITED_MSG, NameClass, Timeline, TimelineObject};
@@ -441,9 +442,7 @@ impl CornerData {
 /// them), `gap` and `overlap` null, alignment SymmetricGap, `isOverlapFlipped`
 /// false, `isWidthExtentAligned` **true**, bend transition Smooth and closure
 /// type Undefined. The closure kind is reworked from the edge geometry by the
-/// edge setters; the standalone model has no geometry (UNCERTAIN SM-37) — the
-/// kind stays Undefined until [`CornerClosureFeatureInput::set_closure_type`]
-/// (the modeling hook) stores it.
+/// edge setters (it stays Undefined for edges that form no corner).
 #[derive(Clone, Debug)]
 pub struct CornerClosureFeatureInput {
     dominant_edge: Option<EdgeRef>,
@@ -457,12 +456,15 @@ pub struct CornerClosureFeatureInput {
     bend_transition: BendTransitionTypes,
     two_bend_override: TwoBendCornerOverride,
     three_bend_override: ThreeBendCornerOverride,
+    /// The design the edges are looked up in; the closure kind is worked out there.
+    timeline: Option<Timeline>,
 }
 
 impl CornerClosureFeatureInput {
     /// An input with no edges yet; the factory sets both through the setters (§10.1).
     fn empty() -> Self {
         Self {
+            timeline: None,
             dominant_edge: None,
             submissive_edge: None,
             closure_type: CornerClosureTypes::Undefined,
@@ -485,11 +487,12 @@ impl CornerClosureFeatureInput {
 
     /// `dominantEdge(value)` (§10.2): set — a null edge throws "Invalid
     /// dominantEdge argument" (code 3). Setting the edge reworks the
-    /// closure kind from the geometry (unmodeled — UNCERTAIN SM-37).
+    /// closure kind from the geometry.
     pub fn set_dominant_edge(&mut self, edge: Option<EdgeRef>) -> Result<bool, SheetMetalError> {
         api(|| {
             let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_DOMINANT_EDGE_ARG_MSG))?;
             self.dominant_edge = Some(edge);
+            self.reclassify();
             Ok(true)
         })
     }
@@ -506,6 +509,7 @@ impl CornerClosureFeatureInput {
         api(|| {
             let edge = edge.ok_or(SheetMetalError::BadApi(INVALID_SUBMISSIVE_EDGE_ARG_MSG))?;
             self.submissive_edge = Some(edge);
+            self.reclassify();
             Ok(true)
         })
     }
@@ -517,11 +521,42 @@ impl CornerClosureFeatureInput {
         self.closure_type
     }
 
-    /// Modeling hook for the geometric recompute (§10.2): Fusion derives the
-    /// kind from the edge context (UNCERTAIN SM-37), so the standalone input
-    /// stores it directly.
-    pub const fn set_closure_type(&mut self, closure_type: CornerClosureTypes) {
+    /// Stores a closure kind directly (tests of the per-kind checks).
+    #[cfg(test)]
+    pub(crate) fn set_closure_type(&mut self, closure_type: CornerClosureTypes) {
         self.closure_type = closure_type;
+    }
+
+    /// Works the closure kind out again from the edges (§10.2): with one edge missing it
+    /// is Undefined; when an edge does not resolve in the design the kind is left as it
+    /// was; when the corner cannot be analysed it is Undefined. A change of kind drops the
+    /// override of the other kind (it starts again from the defaults); keeping the kind
+    /// keeps its override.
+    fn reclassify(&mut self) {
+        let Some(timeline) = &self.timeline else {
+            return;
+        };
+        let kind = match (self.dominant_edge, self.submissive_edge) {
+            (Some(dominant), Some(submissive)) => {
+                match timeline
+                    .with_bodies(|bodies| geometry::classify_corner(bodies, dominant, submissive))
+                {
+                    Ok(kind) => kind,
+                    Err(geometry::CornerClassifyError::Unresolved) => return,
+                    Err(geometry::CornerClassifyError::NoFacePair) => CornerClosureTypes::Undefined,
+                }
+            }
+            _ => CornerClosureTypes::Undefined,
+        };
+        if kind != self.closure_type {
+            if kind != CornerClosureTypes::TwoBend {
+                self.two_bend_override = TwoBendCornerOverride::input();
+            }
+            if kind != CornerClosureTypes::ThreeBend {
+                self.three_bend_override = ThreeBendCornerOverride::input();
+            }
+            self.closure_type = kind;
+        }
     }
 
     /// `alignmentType` (§10.2): get.
@@ -834,9 +869,8 @@ struct CornerShared {
 /// the corner classification maps the two/three-bend results to
 /// the kinds and 0 otherwise; a kind mismatch with the stored record raises
 /// CORNER_KIND_CHANGED before the write, and a 0 result writes Undefined
-/// and raises CORNER_KIND_UNRESOLVED). The classification is geometric and
-/// unmodeled (UNCERTAIN SM-37) — the standalone setters leave the stored kind
-/// untouched.
+/// and raises CORNER_KIND_UNRESOLVED). The edge setters rework the kind the same
+/// way the input's setters do.
 #[derive(Clone, Debug)]
 pub struct CornerClosureFeature {
     record: Rc<RefCell<CornerRecord>>,
@@ -1205,9 +1239,8 @@ impl CornerClosureFeatures {
     /// (§10.1): the factory rejects a null dominant or submissive edge (through
     /// the input setters' checks — `INVALID_DOMINANT_EDGE_ARG_MSG` first, then
     /// `INVALID_SUBMISSIVE_EDGE_ARG_MSG`, code 3) and a missing parent
-    /// component (unrepresentable standalone), then sets both edges. The
-    /// closure kind recompute from the edge context is geometric (UNCERTAIN
-    /// SM-37).
+    /// component (unrepresentable standalone), then sets both edges, which works the
+    /// closure kind out from the bends between them.
     ///
     /// # Errors
     /// [`SheetMetalError::BadApi`] with the edge message (code 3) when
@@ -1219,6 +1252,7 @@ impl CornerClosureFeatures {
     ) -> Result<CornerClosureFeatureInput, SheetMetalError> {
         api(|| {
             let mut input = CornerClosureFeatureInput::empty();
+            input.timeline = Some(self.timeline.clone());
             input.set_dominant_edge(dominant_edge)?;
             input.set_submissive_edge(submissive_edge)?;
             Ok(input)
@@ -1230,8 +1264,7 @@ impl CornerClosureFeatures {
     /// The execute path runs first the refusals (null edges —
     /// unreachable here, the factory required them; the direct-modeling
     /// environment and the Overlap capability check — entitlement checks that
-    /// are out of scope, this model always accepts Overlap), then the edge-path
-    /// resolution (geometric, unmodeled — UNCERTAIN SM-37), then builds the
+    /// are out of scope, this model always accepts Overlap), then builds the
     /// [`CornerData`] record from the input against the rule (the evaluated values and
     /// the rule defaults, see `build_record`), then [`CornerData::validate`] (§10.4)
     /// and the compute (no compute standalone). The created feature keeps feature-side
@@ -1847,5 +1880,148 @@ mod tests {
         let mut input = three_bend_input();
         assert!(input.two_bend_corner_override_mut().is_err());
         assert!(input.three_bend_corner_override_mut().is_ok());
+    }
+
+    /// The measured plate with a 2 cm flange on its far edge (y = 6) and one on its
+    /// right edge (x = 10), so the two flanges meet at the corner (10, 6).
+    fn flanged_corner() -> (Timeline, CornerClosureFeatures) {
+        use crate::flanges::{FlangeFeatureInput, FlangeFeatures};
+        let timeline = crate::testing::plate();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let far = crate::testing::far_bottom_edge(&timeline);
+        let right = crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 6.0, 0.0]);
+        let input = flanges.create_edge_flange_input(vec![far, right], Some(real(2.0)));
+        flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+        let features = CornerClosureFeatures::with_timeline(&timeline);
+        (timeline, features)
+    }
+
+    /// The side edges of the two flanges at the corner, far flange first.
+    fn corner_edges(timeline: &Timeline) -> (EdgeRef, EdgeRef) {
+        (
+            crate::testing::edge(timeline, [10.0, 6.25, -0.25], [10.0, 6.25, -1.75]),
+            crate::testing::edge(timeline, [10.25, 6.0, -1.75], [10.25, 6.0, -0.25]),
+        )
+    }
+
+    #[test]
+    fn two_flanges_off_one_face_make_a_two_bend_corner() {
+        let (timeline, features) = flanged_corner();
+        let (far, right) = corner_edges(&timeline);
+        let input = features
+            .create_corner_closure_feature_input(Some(far), Some(right))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::TwoBend);
+        // Either edge can lead.
+        let input = features
+            .create_corner_closure_feature_input(Some(right), Some(far))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::TwoBend);
+    }
+
+    #[test]
+    fn edges_that_form_no_corner_are_undefined() {
+        // Two edges of the flat plate, and a flange edge with a plate edge.
+        let timeline = crate::testing::plate();
+        let features = CornerClosureFeatures::with_timeline(&timeline);
+        let far = crate::testing::far_bottom_edge(&timeline);
+        let right = crate::testing::edge(&timeline, [10.0, 0.0, 0.0], [10.0, 6.0, 0.0]);
+        let input = features
+            .create_corner_closure_feature_input(Some(far), Some(right))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::Undefined);
+        let (timeline, features) = flanged_corner();
+        let (far, _) = corner_edges(&timeline);
+        let near = crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        let input = features
+            .create_corner_closure_feature_input(Some(far), Some(near))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::Undefined);
+    }
+
+    #[test]
+    fn a_change_of_kind_drops_the_other_kinds_override() {
+        let (timeline, features) = flanged_corner();
+        let (far, right) = corner_edges(&timeline);
+        let mut input = features
+            .create_corner_closure_feature_input(Some(far), Some(right))
+            .unwrap();
+        input
+            .two_bend_corner_override_mut()
+            .unwrap()
+            .set_override(
+                TwoBendReliefShapes::Round,
+                Some(real(0.5)),
+                TwoBendCornerOverridePlacements::Vertex,
+            )
+            .unwrap();
+        // Setting the same edge again keeps the kind and its override.
+        input.set_submissive_edge(Some(right)).unwrap();
+        assert!(
+            input
+                .two_bend_corner_override_mut()
+                .unwrap()
+                .is_overridden()
+        );
+        // An edge that forms no corner makes the kind Undefined and drops the override.
+        let near = crate::testing::edge(&timeline, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+        input.set_submissive_edge(Some(near)).unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::Undefined);
+        input.set_submissive_edge(Some(right)).unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::TwoBend);
+        assert!(
+            !input
+                .two_bend_corner_override_mut()
+                .unwrap()
+                .is_overridden()
+        );
+        // An edge no body has leaves the kind as it was.
+        input
+            .set_submissive_edge(Some(crate::testing::loose_edge(9)))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::TwoBend);
+    }
+
+    #[test]
+    fn three_bends_about_three_axes_make_a_three_bend_corner() {
+        // The far flange (bent about x), a flange on its x = 10 side (bent about z, it
+        // folds back along the far flange) and a flange on the plate's x = 0 edge (bent
+        // about y): from the side flange to the x = 0 flange the faces run through three
+        // bends about three different axes.
+        use crate::flanges::{FlangeFeatureInput, FlangeFeatures};
+        let timeline = crate::testing::plate();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let far = crate::testing::far_bottom_edge(&timeline);
+        let input = flanges.create_edge_flange_input(vec![far], Some(real(2.0)));
+        flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+        let far_side = crate::testing::edge(&timeline, [10.0, 6.25, -0.25], [10.0, 6.25, -1.75]);
+        let input = flanges.create_edge_flange_input(vec![far_side], Some(real(2.0)));
+        flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+        let left = crate::testing::edge(&timeline, [0.0, 6.0, 0.0], [0.0, 0.0, 0.0]);
+        let input = flanges.create_edge_flange_input(vec![left], Some(real(2.0)));
+        flanges.add(FlangeFeatureInput::Edge(input)).unwrap();
+        let features = CornerClosureFeatures::with_timeline(&timeline);
+        let side_flange_side =
+            crate::testing::edge(&timeline, [10.25, 6.0, -0.25], [10.25, 4.5, -0.25]);
+        let left_flange_side =
+            crate::testing::edge(&timeline, [-0.25, 6.0, -0.25], [-0.25, 6.0, -1.75]);
+        let input = features
+            .create_corner_closure_feature_input(Some(side_flange_side), Some(left_flange_side))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::ThreeBend);
+        // The side flange's free end runs along its own bend: no corner.
+        let side_flange_end =
+            crate::testing::edge(&timeline, [10.25, 4.5, -0.25], [10.25, 4.5, -1.75]);
+        let input = features
+            .create_corner_closure_feature_input(Some(side_flange_end), Some(left_flange_side))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::Undefined);
+        // The far flange and the x = 0 flange meet at (0, 6): two bends.
+        let far_flange_side =
+            crate::testing::edge(&timeline, [0.0, 6.25, -1.75], [0.0, 6.25, -0.25]);
+        let input = features
+            .create_corner_closure_feature_input(Some(far_flange_side), Some(left_flange_side))
+            .unwrap();
+        assert_eq!(input.closure_type(), CornerClosureTypes::TwoBend);
     }
 }
