@@ -24,9 +24,8 @@
 //!   -> bool` (needs rollTo); `entities` RW (needs rollTo on the setter);
 //!   `isChainSelection` read-only; `distance` a `ModelParameter` (ModelParameter
 //!   edits are not gated, §21.1d); `operation` read-only; `offsetType` RW (needs
-//!   rollTo). §21.1d gates exactly three members: the `entities` setter
-//!   (`180496ba0`), the `offsetType` setter (`180497830`) and `setInputEntities`
-//!   (`180497ef0`); the getters run no roll-back check (§21.1d: a member not
+//!   rollTo). §21.1d gates exactly three members: the `entities` setter,
+//!   the `offsetType` setter and `setInputEntities`; the getters run no roll-back check (§21.1d: a member not
 //!   listed runs none, whatever the header says).
 //! - §1.6: the gated setters rebuild an input object from the feature and re-run
 //!   the family's creation helper in edit mode, so they apply the same argument
