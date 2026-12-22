@@ -1223,8 +1223,7 @@ struct FaceLoop {
 }
 
 /// One operand face of the engine: its plane frame, outward normal and its
-/// loops (the first is the outer boundary, the rest are holes — extraction
-/// only ever produces one loop; the rebuild can produce more).
+/// loops (the first is the outer boundary, the rest are holes).
 struct OperandFace {
     plane: Plane,
     normal: Vector3,
@@ -1234,9 +1233,11 @@ struct OperandFace {
     loops: Vec<FaceLoop>,
 }
 
-/// One operand: the faces extracted from it.
+/// One operand: the faces extracted from it, and whether it bounds a volume
+/// (every shell closed).
 struct Operand {
     faces: Vec<OperandFace>,
+    closed: bool,
 }
 
 impl OperandFace {
@@ -1380,10 +1381,11 @@ fn polygons_intersect_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
 }
 
 /// Extracts the operand faces of a topology (§8 preamble: planar faces with
-/// `Line3D` boundary edges). The M1 scope refuses anything else — a non-planar
-/// or curved face, a face with more than one loop, a non-line boundary edge or
-/// a degenerate boundary — as an engine error; the refusals are pinned in
-/// `UNCERTAIN.md`.
+/// `Line3D` boundary edges, any number of loops). The outer loop of each face
+/// (the one of largest area) is put first. A non-planar face, a non-line
+/// boundary edge or a degenerate loop is outside the planar engine's class
+/// and fails as an engine error. The operand is closed when it has faces and
+/// every shell is closed: only a closed operand has an inside.
 fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
     let mut faces = Vec::new();
     for (fi, face) in topo.parts().faces.iter().enumerate() {
@@ -1395,51 +1397,7 @@ fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
                 )));
             }
         };
-        let loop_ids = topo.face_loops(FaceId::new(fi as u32));
-        if loop_ids.len() != 1 {
-            return Err(BRepError::internal(format!(
-                "boolean engine: face {fi} has {} loops; the M1 engine takes one",
-                loop_ids.len()
-            )));
-        }
-        let mut poly = Vec::new();
-        for &coedge_id in topo.loop_coedges(loop_ids[0]) {
-            let coedge = topo.coedge(coedge_id).expect("the co-edge exists");
-            let edge = topo.edge(coedge.edge).expect("the edge exists");
-            if !matches!(edge.curve, Curve3D::Line(_)) {
-                return Err(BRepError::internal(format!(
-                    "boolean engine: face {fi} has a non-line boundary edge"
-                )));
-            }
-            let start = topo.vertex(edge.start).expect("the vertex exists").point;
-            let end = topo.vertex(edge.end).expect("the vertex exists").point;
-            let (a, b) = if coedge.forward {
-                (start, end)
-            } else {
-                (end, start)
-            };
-            // A repeated point (the loop seam or a degenerate step) is skipped;
-            // the polygon stores each vertex once.
-            if poly.last().is_some_and(|last| points_equal(*last, a)) {
-                continue;
-            }
-            poly.push(a);
-            poly.push(b);
-        }
-        if poly.len() >= 2
-            && points_equal(
-                *poly.first().expect("non-empty"),
-                *poly.last().expect("non-empty"),
-            )
-        {
-            poly.pop();
-        }
-        if poly.len() < 3 {
-            return Err(BRepError::internal(format!(
-                "boolean engine: face {fi} has a degenerate boundary"
-            )));
-        }
-        let face_2d = OperandFace {
+        let frame = OperandFace {
             plane,
             normal: plane.unit_normal(),
             origin: plane.origin(),
@@ -1447,39 +1405,66 @@ fn extract_operand(topo: &Topology) -> Result<Operand, BRepError> {
             v: plane.v_direction(),
             loops: Vec::new(),
         };
-        let pts: Vec<(f64, f64)> = poly.iter().map(|&p| face_2d.to2d(p)).collect();
-        faces.push(OperandFace {
-            loops: vec![FaceLoop { poly, pts }],
-            ..face_2d
-        });
-    }
-    Ok(Operand { faces })
-}
-
-/// Refuses coplanar faces whose polygons overlap (§8 preamble): two faces of
-/// one operand on the same plane that intersect, or a face of each operand on
-/// the same plane that intersect, leave the cut ambiguous. Coplanar faces that
-/// do not overlap (the recorded disjoint-box probe shares the y = ±2 and
-/// z = ±3 planes) pass and are handled naturally by the arrangement.
-fn check_coplanar_overlaps(x: &Operand, y: &Operand) -> Result<(), BRepError> {
-    let all: Vec<&OperandFace> = x.faces.iter().chain(y.faces.iter()).collect();
-    for i in 0..all.len() {
-        for j in i + 1..all.len() {
-            let (a, b) = (all[i], all[j]);
-            if !a.plane.is_coplanar_to(&b.plane) {
-                continue;
+        let mut loops: Vec<FaceLoop> = Vec::new();
+        for &loop_id in topo.face_loops(FaceId::new(fi as u32)) {
+            let mut poly: Vec<Point3> = Vec::new();
+            for &coedge_id in topo.loop_coedges(loop_id) {
+                let coedge = topo.coedge(coedge_id).expect("the co-edge exists");
+                let edge = topo.edge(coedge.edge).expect("the edge exists");
+                if !matches!(edge.curve, Curve3D::Line(_)) {
+                    return Err(BRepError::internal(format!(
+                        "boolean engine: face {fi} has a non-line boundary edge"
+                    )));
+                }
+                let start = topo.vertex(edge.start).expect("the vertex exists").point;
+                let end = topo.vertex(edge.end).expect("the vertex exists").point;
+                let (a, b) = if coedge.forward {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                // A repeated point (the loop seam or a degenerate step) is
+                // skipped; the polygon stores each vertex once.
+                if poly.last().is_none_or(|last| !points_equal(*last, a)) {
+                    poly.push(a);
+                }
+                poly.push(b);
             }
-            let b_pts: Vec<(f64, f64)> = b.loops[0].poly.iter().map(|&p| a.to2d(p)).collect();
-            if polygons_intersect_2d(&a.loops[0].pts, &b_pts) {
-                return Err(BRepError::internal(
-                    "boolean engine: coplanar faces overlap",
-                ));
+            if poly.len() >= 2
+                && points_equal(
+                    *poly.first().expect("non-empty"),
+                    *poly.last().expect("non-empty"),
+                )
+            {
+                poly.pop();
             }
+            if poly.len() < 3 {
+                return Err(BRepError::internal(format!(
+                    "boolean engine: face {fi} has a degenerate loop"
+                )));
+            }
+            let pts: Vec<(f64, f64)> = poly.iter().map(|&p| frame.to2d(p)).collect();
+            loops.push(FaceLoop { poly, pts });
         }
+        if loops.is_empty() {
+            return Err(BRepError::internal(format!(
+                "boolean engine: face {fi} has no loops"
+            )));
+        }
+        // The outer boundary is the loop enclosing the largest area.
+        let outer = (0..loops.len())
+            .max_by(|&a, &b| {
+                let aa = cw_topology::planar::signed_area(&loops[a].pts).abs();
+                let ab = cw_topology::planar::signed_area(&loops[b].pts).abs();
+                aa.partial_cmp(&ab).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .expect("at least one loop");
+        loops.swap(0, outer);
+        faces.push(OperandFace { loops, ..frame });
     }
-    Ok(())
+    let closed = !faces.is_empty() && topo.parts().shells.iter().all(|shell| shell.closed);
+    Ok(Operand { faces, closed })
 }
-
 /// The pairwise intersection lines of `planes` that lie in `plane`, as
 /// (origin, unit direction) pairs, deduplicated. These are the lines the
 /// arrangement of `plane` is cut by: the chords from every other plane of
