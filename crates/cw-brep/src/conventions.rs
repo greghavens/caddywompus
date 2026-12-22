@@ -14,6 +14,18 @@ pub const POINT_EQUALITY_TOL: f64 = 1e-10;
 /// their difference is at most `1e-12`.
 pub const VECTOR_EQUALITY_TOL: f64 = 1e-12;
 
+/// The modelling kernel's point tolerance (cm): the value `Application.pointTolerance`
+/// reports. The kernel operations (primitive construction, wire joining, coplanarity,
+/// silhouettes, imprint coincidence) compare lengths and distances against it; the
+/// transient geometry layer keeps the tighter gTol of [`POINT_EQUALITY_TOL`].
+pub const KERNEL_POINT_TOL: f64 = 1e-6;
+
+/// The largest gap the body converter closes when it merges coincident vertices and
+/// absorbs a vertex lying off its edge curve (cm). Gaps up to this size become one
+/// tolerant vertex; a single-co-edge loop whose two ends are farther apart than this is
+/// an open loop.
+pub const CONVERTER_GAP_TOL: f64 = 0.05;
+
 /// Point equality: `‖p − q‖² ≤ (1e-10)²`, boundary inclusive.
 #[must_use]
 pub fn points_equal(p: Point3, q: Point3) -> bool {
