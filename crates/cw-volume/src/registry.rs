@@ -1,44 +1,39 @@
-//! The `avksdk` node-description registry (the AVK core graph library).
+//! The node-description registry.
 //!
 //! The registry holds **53** node descriptions. Each description carries a name, a UUID, a
 //! list of input pins, a list of output pins and a list of property declarations. Lookup by
-//! name hashes the name bytes (the native lookup recorded in the registry), so the match is
-//! exact and case-sensitive.
+//! name is exact and case-sensitive (this crate hashes the name with FNV-1a).
 //!
-//! `Graph::all_possible_node_types` copies the registry names out **unless** they are in a
-//! fixed exclusion set initialised at load time: the nine hidden ids
+//! `Graph::all_possible_node_types` returns the registry names **except** the nine hidden ids
 //! `Texture2dScalar`, `Texture2dVector`, `Texture2dColor`, `Texture3dScalar`, `Texture3dVector`,
 //! `Texture3dColor`, `ScalarChannel`, `VectorChannel`, `ColorChannel`. Removing them leaves
-//! **44** names. The registry **order** of `allPossibleNodeTypes` is the native registry's
-//! iteration order (the map layouts recorded in the registry) (UNCERTAIN-54, narrowed to
-//! the order); this crate keeps registration order and pins the divergence.
+//! **44** names. This crate returns them in registration order; Fusion's order is not yet
+//! confirmed (`UNCERTAIN.md` item 1).
 //!
-//! Pin records hold a value type and an input kind: value type 1 is scalar, 3 is vector (three
-//! doubles) and 4 is colour (RGBA); the input kind is 0 for a required input, 1 for an
-//! optional input and 2 for the optional position input. Output pins carry kind 3, which the
-//! API never reads.
+//! In this crate a pin has a value type (scalar, vector of three doubles, or RGBA colour) and
+//! an input kind (required, optional, or the optional position input); output pins carry
+//! [`PinKind::Output`].
 
 use crate::types::{PinKind, PinValueType};
 
 /// One input or output pin of a node description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinDecl {
-    /// The pin name (identifies the pin's role; settled from the registry).
+    /// The pin name (identifies the pin's role).
     pub name: &'static str,
     /// The pin's value type.
     pub value_type: PinValueType,
-    /// The pin's input kind (output pins carry [`PinKind::Output`], kind 3).
+    /// The pin's input kind (output pins carry [`PinKind::Output`]).
     pub kind: PinKind,
 }
 
 /// A property declaration of a node description.
 ///
-/// The property name is the internal (non-localised) name from the registry table. The value
-/// type and per-property ranges are only recorded where the feature map says so; the rest is
-/// UNCERTAIN-55.
+/// The property name is the non-localised API name. Per-property ranges are not recorded
+/// (`UNCERTAIN.md` item 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyDecl {
-    /// The internal property name.
+    /// The non-localised property name.
     pub name: &'static str,
     /// The declared kind of the property, where settled.
     pub kind: PropertyKind,
@@ -49,11 +44,11 @@ pub struct PropertyDecl {
 pub enum PropertyKind {
     /// A boolean property.
     Bool,
-    /// An integer property (per-property valid ranges are UNCERTAIN-55).
+    /// An integer property (per-property valid ranges are not recorded).
     Int,
     /// A double property.
     Scalar,
-    /// A string property (for example an `avk::Formula` expression).
+    /// A string property (for example a formula expression).
     String,
     /// A vector property.
     Vector,
@@ -74,9 +69,7 @@ pub enum PropertyKind {
 pub struct NodeDescription {
     /// The registry name (exact, case-sensitive).
     pub name: &'static str,
-    /// The description UUID. The exact UUID values live in the binary and are not reproduced
-    /// by the feature map; this crate derives deterministic stand-ins and pins them
-    /// (UNCERTAIN-54).
+    /// The description UUID. This crate derives deterministic UUIDs from the names.
     pub uuid: [u8; 16],
     /// The input pins, in registry order.
     pub inputs: &'static [PinDecl],
@@ -210,10 +203,9 @@ macro_rules! prop {
 
 /// The 53 registered node descriptions, in registration order.
 ///
-/// The table follows the registry table of feature map §10.3: registered names with their
-/// pins (inputs → outputs) and property names as declared. The split of non-`xyz` pins into
-/// inputs and outputs follows the order of the initialiser code; for pins whose value type the
-/// text does not say, the type is inferred from the node name suffix and pinned (UNCERTAIN-55).
+/// Registered names with their pins (inputs → outputs) and property names. Where a pin's
+/// value type is not confirmed it is inferred from the node name suffix (`UNCERTAIN.md`
+/// item 2).
 pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
     // --- SDF primitives ---------------------------------------------------------
     NodeDescription {
@@ -980,8 +972,7 @@ pub const NODE_DESCRIPTIONS: &[NodeDescription] = &[
     },
 ];
 
-/// The nine hidden ids filtered out of `all_possible_node_types` (the load-time exclusion set
-/// initialised at the library's init function (section 13 of the map).
+/// The nine hidden ids filtered out of `all_possible_node_types`.
 pub const HIDDEN_IDS: [&str; 9] = [
     "Texture2dScalar",
     "Texture2dVector",
@@ -994,8 +985,8 @@ pub const HIDDEN_IDS: [&str; 9] = [
     "ColorChannel",
 ];
 
-/// The FNV-1a 64-bit hash of the name bytes — this crate's local lookup hash (the native
-/// lookup recorded in the registry), so the match is exact and case-sensitive.
+/// The FNV-1a 64-bit hash of the name bytes — this crate's lookup hash; the match is exact
+/// and case-sensitive.
 pub fn fnv1a(name: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.as_bytes() {
@@ -1005,8 +996,7 @@ pub fn fnv1a(name: &str) -> u64 {
     hash
 }
 
-/// Derives a deterministic stand-in UUID from the name (the real UUIDs live in the binary and
-/// are not reproduced; pinned with UNCERTAIN-54).
+/// Derives a deterministic UUID from the name.
 const fn uuid_of(name: &str) -> [u8; 16] {
     // A simple deterministic mix of the name bytes into 16 bytes (FNV-1a per 8-byte block).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1040,7 +1030,7 @@ const fn uuid_of(name: &str) -> [u8; 16] {
 pub struct NodeRegistry {
     /// The descriptions in registration order.
     descriptions: Vec<NodeDescription>,
-    /// The name map, keyed by FNV-1a hash (the native name map recorded in the registry).
+    /// The name map, keyed by FNV-1a hash.
     by_name: std::collections::HashMap<u64, &'static str>,
 }
 
@@ -1179,17 +1169,11 @@ mod tests {
         }
     }
 
-    // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
+    // --- UNCERTAIN pins -------------------------------
 
-    /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21): the native registry's map layouts, the lookup structure
-    /// and the per-node registration record contents (recorded in the registry).
-    /// `allPossibleNodeTypes` iterates the collection the lookup returns
-    /// (the traversal and record layout recorded in the registry). The crate
-    /// returns the static registration order.
-    /// Open: the exact sequence is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
-    /// a fresh model and capture the exact order; the membership (44 visible names) is
-    /// settled.
+    /// `UNCERTAIN.md` item 1: the crate returns the static registration order. Compare
+    /// against Fusion: enumerate `allPossibleNodeTypes` on a fresh model and capture the exact
+    /// order; the membership (44 visible names) is settled.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_node_type_order() {
@@ -1200,15 +1184,13 @@ mod tests {
         for hidden in HIDDEN_IDS {
             assert!(!names.contains(&hidden));
         }
-        // Open part: the original's iteration order.
+        // Open part: Fusion's order.
     }
 
-    /// U-55: the tuples are runtime-only; the inferred names stand. Settled
-    /// (2026-12-21): the registration record contents are known, but the pin tuples are
-    /// built at run time, so the ordered tuples cannot be listed without running Fusion.
-    /// The names "sdf_a"/"sdf_b" do not come from the original — the crate's SmoothMinimum
-    /// pin names are a local convention. Compare against Fusion: for each of those node types, the ordered (name, value type, input
-    /// kind) pin tuples and the property ranges as the native registry declares them.
+    /// `UNCERTAIN.md` item 2: the crate infers some pin value types from the node name, and
+    /// the SmoothMinimum pin names "sdf_a"/"sdf_b" are its own convention. Compare against
+    /// Fusion: for each of those node types, read the ordered (name, value type, input kind)
+    /// pin tuples and the property ranges.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_full_pin_tuples() {
@@ -1221,7 +1203,7 @@ mod tests {
         let op = r.get("BinaryOperatorScalar").unwrap();
         assert_eq!(op.inputs[0].name, "a");
         assert_eq!(op.inputs[0].kind, PinKind::Required);
-        // Open part: the original's full ordered tuples and per-property ranges for the
-        // inferred nodes, and whether the inferred value types hold.
+        // Open part: Fusion's full ordered tuples and per-property ranges for the inferred
+        // nodes, and whether the inferred value types hold.
     }
 }
