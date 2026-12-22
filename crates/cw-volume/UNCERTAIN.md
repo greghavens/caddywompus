@@ -35,38 +35,28 @@ the volumetric feature map (section 12) where an item exists there.
    parses binary minus at the `+` precedence level left-associative, makes `^` right-associative,
    and seeds the argument-taking `rnd` from the first generator. Isolated in `formula.rs`; test
    `uncertain_formula_gaps`.
-   **Resolved (2026-12-21):** all six gaps settle. Operator table (the
-   fill source recorded in the
-   registry): `^` →
-   prec 0, `*`/`/`/`%` → prec 1, `+`/`-` → prec 2 — binary minus shares `+` precedence (the
-   node tags are recorded in the registry); the crate
-   matches. Grouping pass (recorded in the
-   registry) → LEFT-associative for every operator including `^`; the crate's
+   **Resolved (2026-12-21):** all six gaps settle. Operator precedence: `^` → prec 0,
+   `*`/`/`/`%` → prec 1, `+`/`-` → prec 2 — binary minus shares `+` precedence; the crate
+   matches. Grouping is LEFT-associative for every operator including `^`; the crate's
    binary minus matches, but the crate's `^` is right-associative — divergence: `2^3^2` is 64
-   on the host, 512 in the crate. AST compiler: a
-   0-operand operator node is accepted without error (recorded in the
-   registry). Tokenizer (recorded in the registry) skips whitespace silently
-   (matches the crate); the parse loop
-   silently skips an unterminated `(`. `"1 +"`: no parse-time error — the trailing
-   operator is silently dropped (recorded in the registry); the
-   only arity errors (too-few/too-many operand failures, recorded in the
-   registry) are rejected (the harness-only route recorded
-   in the registry; harness-only, not production). The crate's parse-time `Err` is a local design; the host surfaces the failure
-   at eval-time (harness) or silently (production) — divergence. `rnd` evaluator (registered as "rnd"): 0 args → 53-bit uniform [0,1) (the generator is runtime-seeded — recorded in the registry; non-reproducible across runs); 1 arg → uniform [min(x,0),
-   max(x,0)]; 2+ args → `(hi−lo)·u + lo` (the same formula as the crate's
-   `lo + u*(hi−lo)`); the seeding is runtime-only and the crate's system random device matches
-   in spirit. Variable names: `FunctionBinaryVectorScalar` (name and signature string
-   "f(xyz, t)" registered; the variable slots are recorded in the
-   registry) — the crate's `t` binding matches; a doc string about using 'x',
-   'y' and 'z' for the 3 components of the input corroborates the vector
-   names, and the x/y/z function properties sit in the same string region. Bonus: the registered name
-   set matches the crate's `Function::from_name` exactly — atan, atan2, exp, log, sqrt, pow,
-   abs, floor, ceil, round, isnan, min, max, mod, rnd, sum, product, norm, norm2, sin, cos,
-   tan, sinh, cosh, tanh, acos, asin, clamp, select, plus constants pi/pi2/e and
-   the single-char aliases "S"=sum / "P"=product; an earlier "sign"
-   reading was a misdecode — the cited function is the `isnan` evaluator (its name bytes
-   decode to "isnan"). The pin is un-ignored with the crate-value
-   assertions kept as active regressions of the documented divergences.
+   on the host, 512 in the crate. A 0-operand operator node is accepted without error. The
+   tokenizer skips whitespace silently (matches the crate); the parser silently skips an
+   unterminated `(`. `"1 +"`: no parse-time error — the trailing operator is silently
+   dropped; too-few/too-many operand errors are raised only on a test-harness route, not in
+   production. The crate's parse-time `Err` is a local design; the host surfaces the failure
+   at eval-time (harness) or silently (production) — divergence. `rnd` (registered as
+   "rnd"): 0 args → 53-bit uniform [0,1) from a runtime-seeded generator (non-reproducible
+   across runs); 1 arg → uniform [min(x,0), max(x,0)]; 2+ args → `(hi−lo)·u + lo` (the same
+   formula as the crate's `lo + u*(hi−lo)`); the seeding is runtime-only and the crate's
+   system random device matches in spirit. Variable names: `FunctionBinaryVectorScalar` is
+   registered with the signature string "f(xyz, t)" — the crate's `t` binding matches, and
+   the node's documentation names 'x', 'y' and 'z' as the 3 components of the input. The
+   registered function name set matches the crate's `Function::from_name` exactly — atan,
+   atan2, exp, log, sqrt, pow, abs, floor, ceil, round, isnan, min, max, mod, rnd, sum,
+   product, norm, norm2, sin, cos, tan, sinh, cosh, tanh, acos, asin, clamp, select, plus
+   constants pi/pi2/e and the single-char aliases "S"=sum / "P"=product; there is no `sign`
+   function. The pin is un-ignored with the crate-value assertions kept as active
+   regressions of the documented divergences.
 4. **U-62 — control-point interpolator maths.** Empty map 0, ends clamp, the left point's
    interpolator is used, and a Hermite segment form with zero end slopes exist (settled); which of
    Cubic and Smooth uses the Hermite form, each one's tangent rule, and Nearest's tie at the
