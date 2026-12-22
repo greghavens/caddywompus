@@ -17,7 +17,6 @@ use crate::curve2d::from_variant;
 use crate::dispatch::dispatch_curve_evaluator;
 use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
-use crate::util::MATRIX_MESSAGE;
 
 /// Any 3D curve (Fusion's abstract `Curve3D`).
 ///
@@ -62,11 +61,10 @@ impl Curve3D {
     }
 
     /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
-    /// any matrix that keeps it valid).
+    /// any matrix).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
-    /// unchanged on error.
+    /// As the variant's `transform_by`; unchanged on error.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
             Curve3D::Line(c) => c.transform_by(matrix),
@@ -76,7 +74,10 @@ impl Curve3D {
             Curve3D::Ellipse(c) => c.transform_by(matrix),
             Curve3D::EllipticalArc(c) => c.transform_by(matrix),
             Curve3D::Polyline(c) => c.transform_by(matrix),
-            Curve3D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Curve3D::Nurbs(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
         }
     }
 
