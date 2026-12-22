@@ -658,6 +658,23 @@ impl State {
     /// The bodies that exist at the current marker, in timeline order (parametric) or
     /// creation order (direct).
     pub fn bodies(&self) -> Vec<BodyRecord> {
+        let mut out = self.history_bodies();
+        for b in &self.fixed_bodies {
+            if self.component_live(b.component) {
+                out.push(BodyRecord {
+                    source: b.source,
+                    ordinal: b.ordinal,
+                    component: b.component,
+                    extent: b.extent,
+                });
+            }
+        }
+        out
+    }
+
+    /// The bodies of the timeline (parametric) or of the direct features, without the
+    /// bodies that have no history.
+    fn history_bodies(&self) -> Vec<BodyRecord> {
         let mut out = Vec::new();
         if !self.parametric() {
             for b in &self.direct_bodies {
@@ -1380,7 +1397,7 @@ impl State {
                     .filter_map(|(_, e)| self.results.get(&e.index).map(|r| r.bodies))
                     .sum();
                 self.baked_bodies += bodies;
-                for b in self.bodies() {
+                for b in self.history_bodies() {
                     self.direct_bodies.push(DirectBody {
                         source: b.source,
                         ordinal: b.ordinal,

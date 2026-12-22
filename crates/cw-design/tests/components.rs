@@ -111,6 +111,7 @@ fn the_root_is_named_after_its_file() {
     let root = doc.design().root_component_key();
     assert_eq!(name(doc.design(), root), "Bracket");
     assert_eq!(doc.design().component_part_number(root).unwrap(), "Bracket");
+    drop(doc);
     let reopened = Document::open(&dir.join("Bracket v3.c3d")).unwrap();
     let root = reopened.design().root_component_key();
     assert_eq!(name(reopened.design(), root), "Bracket");
