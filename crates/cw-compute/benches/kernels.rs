@@ -207,10 +207,10 @@ fn cpu_groups(c: &mut Criterion) {
             g.bench_with_input(BenchmarkId::from_parameter(n), &mats, |bencher, mats| {
                 bencher.iter(|| match cells {
                     9 => {
-                        black_box(cpu::inverse3(black_box(mats), black_box(&mut dst)));
+                        cpu::inverse3(black_box(mats), black_box(&mut dst));
                     }
                     _ => {
-                        black_box(cpu::inverse4(black_box(mats), black_box(&mut dst)));
+                        cpu::inverse4(black_box(mats), black_box(&mut dst));
                     }
                 })
             });
@@ -352,7 +352,7 @@ fn gpu_groups(c: &mut Criterion, backend: Backend) {
         let mut dst = vec![0.0; 16 * n];
         g.bench_with_input(BenchmarkId::from_parameter(n), &mats, |bencher, mats| {
             bencher.iter(|| {
-                black_box(gpu::inverse4(&client, black_box(mats), black_box(&mut dst)).unwrap());
+                gpu::inverse4(&client, black_box(mats), black_box(&mut dst)).unwrap();
             })
         });
     }
