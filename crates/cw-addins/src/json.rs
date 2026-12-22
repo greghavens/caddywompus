@@ -137,6 +137,98 @@ impl JsonObject {
     }
 }
 
+impl JsonValue {
+    /// Parses JSON text, keeping object members in document order (a repeated key keeps
+    /// its first position and its last value). Non-integer numbers are not part of the
+    /// files the host reads and are refused.
+    pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// The object, when this is one.
+    #[must_use]
+    pub const fn as_object(&self) -> Option<&JsonObject> {
+        match self {
+            Self::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// The object, mutable, when this is one.
+    pub fn as_object_mut(&mut self) -> Option<&mut JsonObject> {
+        match self {
+            Self::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// The array, mutable, when this is one.
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Self>> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+struct ValueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+    type Value = JsonValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value with integer numbers")
+    }
+
+    fn visit_unit<E>(self) -> Result<JsonValue, E> {
+        Ok(JsonValue::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<JsonValue, E> {
+        Ok(JsonValue::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<JsonValue, E> {
+        Ok(JsonValue::Int(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<JsonValue, E> {
+        i64::try_from(value)
+            .map(JsonValue::Int)
+            .map_err(|_| E::custom("an integer is too large"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<JsonValue, E> {
+        Ok(JsonValue::Str(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<JsonValue, E> {
+        Ok(JsonValue::Str(value))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<JsonValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<JsonValue>()? {
+            items.push(item);
+        }
+        Ok(JsonValue::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<JsonValue, A::Error> {
+        let mut object = JsonObject::new();
+        while let Some((key, value)) = map.next_entry::<String, JsonValue>()? {
+            object.set(&key, value);
+        }
+        Ok(JsonValue::Object(object))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for JsonValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
 /// Writes a value in the formatted layout.
 #[must_use]
 pub fn to_formatted(value: &JsonValue) -> String {
@@ -266,6 +358,39 @@ mod tests {
             to_formatted(&JsonValue::from(text)),
             "\"q\\\" b\\\\ /é \\b\\f\\n\\r\\t\\u0001\\u001f\""
         );
+    }
+
+    #[test]
+    fn parsing_keeps_member_order() {
+        let text = r#"{"zeta": 1, "alpha": {"b": [true, null, "x"], "a": -2}, "mid": "m"}"#;
+        let value = JsonValue::parse(text).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.keys().collect::<Vec<_>>(), ["zeta", "alpha", "mid"]);
+        let inner = object.get("alpha").unwrap().as_object().unwrap();
+        assert_eq!(inner.keys().collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(inner.get("a"), Some(&JsonValue::Int(-2)));
+        assert_eq!(
+            inner.get("b"),
+            Some(&JsonValue::Array(vec![
+                JsonValue::Bool(true),
+                JsonValue::Null,
+                JsonValue::from("x")
+            ]))
+        );
+        let repeated = JsonValue::parse(r#"{"a": 1, "b": 2, "a": 3}"#).unwrap();
+        let repeated = repeated.as_object().unwrap();
+        assert_eq!(repeated.keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(repeated.get("a"), Some(&JsonValue::Int(3)));
+        assert!(JsonValue::parse("1.5").is_err());
+        assert!(JsonValue::parse("18446744073709551615").is_err());
+        assert!(JsonValue::parse("{").is_err());
+        let mut list = JsonValue::parse("[1]").unwrap();
+        list.as_array_mut().unwrap().push(JsonValue::Int(2));
+        assert_eq!(to_formatted(&list), "[1, 2]");
+        let mut root = JsonValue::parse(r#"{"k": 0}"#).unwrap();
+        root.as_object_mut().unwrap().set("k", 9);
+        assert_eq!(to_formatted(&root), "{\n\t\"k\":\t9\n}");
+        assert!(JsonValue::Null.as_object().is_none());
     }
 
     #[test]

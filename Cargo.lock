@@ -1465,6 +1465,7 @@ name = "cw-addins"
 version = "0.1.0"
 dependencies = [
  "cw-features",
+ "serde",
  "serde_json",
  "tempfile",
  "xml-rs",
