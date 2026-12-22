@@ -7,6 +7,14 @@
 //! * the stored run/stop context, the active-program stack and the event hub;
 //! * the idle task queue (queued runs) and the "last run" list (at most 10 entries).
 //!
+//! **Building the table** scans the roots (see [`crate::discovery`]), keeps the first
+//! registration of each entry path, drops records whose entry file is gone, and then applies
+//! the per-user list (see [`crate::store`]): a listed program the scan found takes the
+//! stored `name`, `isRemoved`, `runOnStartup` and `isFavorite` (each only when stored; the
+//! stored location is ignored); a listed program the scan did not find is read afresh and
+//! added with the token's location, else the stored one, else 0, unless that location is
+//! the internal or the samples one. Linked programs come back this way.
+//!
 //! **Run** (the worker behind every entry point): a program named exactly
 //! `NativeTrackpad` never runs. When the program is not running, a host is made by the
 //! factory for its host type (none registered: the run fails), its `run` is called, and the
@@ -20,6 +28,12 @@
 //! A program not in the table stops trivially (its handlers are released, the result is
 //! true).
 //!
+//! **Start-up** reads and deletes the crash marker, then runs every program with
+//! run-on-startup set in entry-path order. The program named by the marker (the one that
+//! was starting when the application last died) is skipped instead: its flag is cleared
+//! and saved at once and a skip notification is queued. Every other program has its path
+//! written to the marker for the length of its run. The per-user list is saved at the end.
+//!
 //! **Shutdown** stores the closing context, takes the whole running table, calls every
 //! host's `stop` in ascending entry-path order, and reports true only when every `stop`
 //! returned true.
@@ -27,23 +41,30 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::context::RunStopContext;
-use crate::discovery::{BundleInfo, ScanReport};
-use crate::enums::{HostType, LocationType, ScriptKind};
+use crate::discovery::{BundleInfo, ScanContext, ScanReport, ScanScope, scan_all};
+use crate::enums::{ENTRY_EXTENSIONS, HostType, LocationType, ScriptKind};
+use crate::error::{AddinError, AddinResult, ErrorCode};
 use crate::events::{CustomEvents, EventHub};
 use crate::hosts::{
     Console, HostEnvironment, InterpretedHost, ModuleLoader, NativeHost, ProgramSpec, ScriptHost,
 };
-use crate::manifest::Manifest;
+use crate::json::{JsonObject, JsonValue, to_formatted};
+use crate::manifest::{Manifest, ReaderSettings, manifest_path_for, probe_manifest_file};
 use crate::paths::{EntryPath, HostPaths};
+use crate::store::{self, StoreLine};
 
 /// The program name that is never run.
 pub const NEVER_RUN_NAME: &str = "NativeTrackpad";
 
 /// The number of entries the last-run list keeps.
 pub const LAST_RUN_CAPACITY: usize = 10;
+
+/// The Python debugging port used when no preference changed it.
+pub const DEFAULT_DEBUG_PORT: i32 = 9000;
 
 /// What the manager knows about one program.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,12 +75,12 @@ pub struct ScriptRecord {
     pub host_type: HostType,
     /// The manifest.
     pub manifest: Manifest,
-    /// The location type the scan registered it with.
+    /// The internal location type.
     pub location: LocationType,
-    /// Whether it was registered as a linked folder.
-    pub linked: bool,
     /// The store bundle it came from.
     pub bundle: Option<BundleInfo>,
+    /// The stored name: the entry stem, unless the per-user list overrides it.
+    pub name: String,
     /// The run-on-startup flag.
     pub run_on_startup: bool,
     /// The favourite flag.
@@ -80,11 +101,11 @@ impl ScriptRecord {
         let host_type = HostType::from_extension(&entry.extension());
         let run_on_startup = manifest.run_on_startup;
         Self {
+            name: entry.name(),
             entry,
             host_type,
             manifest,
             location,
-            linked: false,
             bundle,
             run_on_startup,
             is_favorite: false,
@@ -98,10 +119,10 @@ impl ScriptRecord {
         self.manifest.kind
     }
 
-    /// The program name (the folder name).
+    /// The program name.
     #[must_use]
-    pub fn name(&self) -> String {
-        self.entry.name()
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// What a host needs to know.
@@ -113,10 +134,31 @@ impl ScriptRecord {
             host_type: self.host_type,
         }
     }
+
+    fn store_line(&self) -> StoreLine {
+        StoreLine {
+            name: self.name.clone(),
+            entry: self.entry.clone(),
+            location: self.location,
+            host_type: self.host_type,
+            is_removed: self.is_removed,
+            is_favorite: self.is_favorite,
+            run_on_startup: self.run_on_startup,
+        }
+    }
 }
 
 /// Makes a host for one program.
 pub type HostFactory = Rc<dyn Fn(HostEnvironment) -> Box<dyn ScriptHost>>;
+
+/// Opens programs for editing.
+pub trait Editor {
+    /// The generic edit: opens the program's entry file in the configured code editor.
+    fn edit(&self, entry: &Path) -> Result<(), String>;
+
+    /// Opens a file with the desktop's default application.
+    fn open_file(&self, file: &Path) -> Result<(), String>;
+}
 
 /// A queued idle task.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +170,7 @@ pub enum IdleTask {
 /// The script manager.
 pub struct ScriptManager {
     paths: HostPaths,
-    language: String,
+    settings: ReaderSettings,
     records: BTreeMap<EntryPath, ScriptRecord>,
     running: BTreeMap<EntryPath, Box<dyn ScriptHost>>,
     factories: HashMap<HostType, HostFactory>,
@@ -140,9 +182,14 @@ pub struct ScriptManager {
     tasks: VecDeque<IdleTask>,
     last_run: VecDeque<EntryPath>,
     stopping: BTreeSet<EntryPath>,
+    unloaded: Vec<EntryPath>,
+    startup_skipped: Vec<EntryPath>,
     running_startup: bool,
     stop_notifications: Rc<Cell<usize>>,
     debug_mode: bool,
+    ui_available: bool,
+    debug_port: i32,
+    editor: Option<Rc<dyn Editor>>,
 }
 
 impl fmt::Debug for ScriptManager {
@@ -157,19 +204,19 @@ impl fmt::Debug for ScriptManager {
 }
 
 impl ScriptManager {
-    /// A manager over these folders for a user whose language id is `language`, with the
-    /// standard hosts registered for every host type that has a loader.
+    /// A manager over these folders reading manifests with `settings`, with the standard
+    /// hosts registered for every host type that has a loader. The session has a UI.
     #[must_use]
     pub fn new(
         paths: HostPaths,
-        language: impl Into<String>,
+        settings: ReaderSettings,
         loaders: HashMap<HostType, Rc<dyn ModuleLoader>>,
     ) -> Self {
         let hub = EventHub::new();
         let stop_notifications = Rc::new(Cell::new(0));
         let mut manager = Self {
             paths,
-            language: language.into(),
+            settings,
             records: BTreeMap::new(),
             running: BTreeMap::new(),
             factories: HashMap::new(),
@@ -181,9 +228,14 @@ impl ScriptManager {
             tasks: VecDeque::new(),
             last_run: VecDeque::new(),
             stopping: BTreeSet::new(),
+            unloaded: Vec::new(),
+            startup_skipped: Vec::new(),
             running_startup: false,
             stop_notifications,
             debug_mode: false,
+            ui_available: true,
+            debug_port: DEFAULT_DEBUG_PORT,
+            editor: None,
         };
         manager.register_standard_factories();
         manager
@@ -220,10 +272,15 @@ impl ScriptManager {
         &self.paths
     }
 
-    /// The user's language id.
+    /// Changes the folders (a new programs preference); the table is not rebuilt.
+    pub fn set_paths(&mut self, paths: HostPaths) {
+        self.paths = paths;
+    }
+
+    /// The manifest reader settings.
     #[must_use]
-    pub fn language(&self) -> &str {
-        &self.language
+    pub fn settings(&self) -> &ReaderSettings {
+        &self.settings
     }
 
     /// The event hub (handler ownership, the active-program stack).
@@ -260,6 +317,33 @@ impl ScriptManager {
         self.debug_mode = debug;
     }
 
+    /// Whether the session has a UI.
+    #[must_use]
+    pub const fn ui_available(&self) -> bool {
+        self.ui_available
+    }
+
+    /// Sets whether the session has a UI.
+    pub fn set_ui_available(&mut self, available: bool) {
+        self.ui_available = available;
+    }
+
+    /// The Python debugging port new launch configurations carry (when a UI exists).
+    #[must_use]
+    pub const fn debug_port(&self) -> i32 {
+        self.debug_port
+    }
+
+    /// Sets the Python debugging port.
+    pub fn set_debug_port(&mut self, port: i32) {
+        self.debug_port = port;
+    }
+
+    /// Installs the editor `edit` uses.
+    pub fn set_editor(&mut self, editor: Rc<dyn Editor>) {
+        self.editor = Some(editor);
+    }
+
     /// How many C++ stop notifications fired.
     #[must_use]
     pub fn stop_notifications(&self) -> usize {
@@ -287,6 +371,74 @@ impl ScriptManager {
             added += 1;
         }
         added
+    }
+
+    /// Builds (`Full`) or refreshes (`Refresh`) the table: records whose entry file is
+    /// gone are dropped, the roots are scanned, then the per-user list is applied.
+    pub fn load(&mut self, scope: ScanScope) {
+        self.records.retain(|entry, _| entry.path().is_file());
+        let report = scan_all(
+            scope,
+            ScanContext {
+                paths: &self.paths,
+                settings: &self.settings,
+            },
+        );
+        self.add_scan(report);
+        self.apply_store();
+    }
+
+    /// Applies the per-user list to the table.
+    pub fn apply_store(&mut self) {
+        for stored in store::read_store(&self.paths) {
+            if !stored.path.is_file() {
+                continue;
+            }
+            let entry = EntryPath::new(&stored.path);
+            if !self.records.contains_key(&entry) {
+                let location = stored.restored_location();
+                if location == LocationType::INTERNAL || location == LocationType::SAMPLES {
+                    continue;
+                }
+                let in_addin_folder = self.paths.is_in_addin_folder(&stored.path);
+                let Ok(manifest) = Manifest::read(&stored.path, &self.settings, in_addin_folder)
+                else {
+                    continue;
+                };
+                self.records.insert(
+                    entry.clone(),
+                    ScriptRecord::new(entry.clone(), manifest, location, None),
+                );
+            }
+            let Some(record) = self.records.get_mut(&entry) else {
+                continue;
+            };
+            if let Some(name) = stored.name {
+                record.name = name;
+            }
+            if let Some(flag) = stored.is_removed {
+                record.is_removed = flag;
+            }
+            if let Some(flag) = stored.run_on_startup {
+                record.run_on_startup = flag;
+            }
+            if let Some(flag) = stored.is_favorite {
+                record.is_favorite = flag;
+            }
+        }
+    }
+
+    /// Writes the per-user list; a failure is reported on the console.
+    pub fn save_state(&self) {
+        let lines: Vec<StoreLine> = self
+            .records
+            .values()
+            .map(ScriptRecord::store_line)
+            .collect();
+        if let Err(error) = store::write_store(&lines, &self.paths) {
+            self.console
+                .write(format!("the program list could not be saved: {error}"));
+        }
     }
 
     /// Inserts a record unless its entry path is known; true when inserted.
@@ -325,6 +477,18 @@ impl ScriptManager {
         self.records.get_mut(entry)
     }
 
+    fn known(&self, entry: &EntryPath) -> AddinResult<&ScriptRecord> {
+        self.records
+            .get(entry)
+            .ok_or_else(|| AddinError::bad_call(format!("there is no program at {entry}")))
+    }
+
+    fn known_mut(&mut self, entry: &EntryPath) -> AddinResult<&mut ScriptRecord> {
+        self.records
+            .get_mut(entry)
+            .ok_or_else(|| AddinError::bad_call(format!("there is no program at {entry}")))
+    }
+
     /// Whether a program is in the running table.
     #[must_use]
     pub fn is_running(&self, entry: &EntryPath) -> bool {
@@ -343,14 +507,22 @@ impl ScriptManager {
         self.last_run.iter().cloned().collect()
     }
 
+    /// The linked programs unlinked in this session.
+    #[must_use]
+    pub fn unloaded(&self) -> &[EntryPath] {
+        &self.unloaded
+    }
+
     /// Whether the start-up pass is running.
     #[must_use]
     pub const fn is_running_startup(&self) -> bool {
         self.running_startup
     }
 
-    pub(crate) fn set_running_startup(&mut self, value: bool) {
-        self.running_startup = value;
+    /// Takes the queued start-up skip notifications (one per program the crash guard
+    /// disabled).
+    pub fn take_startup_skipped(&mut self) -> Vec<EntryPath> {
+        std::mem::take(&mut self.startup_skipped)
     }
 
     /// The pending idle tasks.
@@ -452,6 +624,51 @@ impl ScriptManager {
         all
     }
 
+    /// The start-up pass (see the module documentation). Returns how many programs ran.
+    pub fn run_scripts_on_startup(&mut self) -> usize {
+        let marker = store::take_marker(&self.paths);
+        self.context = RunStopContext::startup();
+        self.running_startup = true;
+        let candidates: Vec<EntryPath> = self
+            .records
+            .values()
+            .filter(|record| record.run_on_startup)
+            .map(|record| record.entry.clone())
+            .collect();
+        let mut ran = 0;
+        for entry in candidates {
+            if !marker.is_empty() && entry.as_str() == marker {
+                if let Some(record) = self.records.get_mut(&entry) {
+                    record.run_on_startup = false;
+                }
+                self.save_state();
+                self.console.write(format!(
+                    "{} was not started: it was starting when the application last closed \
+                     unexpectedly",
+                    entry.name()
+                ));
+                self.startup_skipped.push(entry);
+                continue;
+            }
+            if let Err(error) = store::write_marker(&self.paths, &entry) {
+                self.console
+                    .write(format!("the start-up marker could not be written: {error}"));
+            }
+            let started = std::time::Instant::now();
+            self.run_script(&entry);
+            self.console.write(format!(
+                "{} started in {} ms",
+                entry.name(),
+                started.elapsed().as_millis()
+            ));
+            store::clear_marker(&self.paths);
+            ran += 1;
+        }
+        self.save_state();
+        self.running_startup = false;
+        ran
+    }
+
     /// Runs one idle turn: queued runs in queue order, then custom-event deliveries, then
     /// the programs that asked to terminate. Returns how many tasks ran.
     pub fn process_idle(&mut self) -> usize {
@@ -493,14 +710,240 @@ impl ScriptManager {
     pub fn runtime(&self, entry: &EntryPath) -> Option<Rc<crate::hosts::ProgramRuntime>> {
         self.running.get(entry).and_then(|host| host.runtime())
     }
+
+    /// `Script.isRunOnStartup = value`: add-ins only (code 3 otherwise); the flag is set and
+    /// the per-user list rewritten, also when the value did not change.
+    pub fn set_run_on_startup(&mut self, entry: &EntryPath, value: bool) -> AddinResult<()> {
+        let record = self.known_mut(entry)?;
+        if record.kind() != ScriptKind::AddIn {
+            return Err(AddinError::bad_call(
+                "only add-ins can be set to run on startup",
+            ));
+        }
+        record.run_on_startup = value;
+        self.save_state();
+        Ok(())
+    }
+
+    /// `Script.isFavorite = value`: a change is stored and the per-user list rewritten;
+    /// the same value changes nothing. Always true.
+    pub fn set_favorite(&mut self, entry: &EntryPath, value: bool) -> AddinResult<bool> {
+        let record = self.known_mut(entry)?;
+        if record.is_favorite != value {
+            record.is_favorite = value;
+            self.save_state();
+        }
+        Ok(true)
+    }
+
+    /// `Script.isVisible = value`. The same value changes nothing. Hiding marks the record
+    /// removed, clears an add-in's run-on-startup, stops the program when it runs and
+    /// rewrites the list; showing clears the mark and rewrites the list (run-on-startup is
+    /// not restored and nothing runs).
+    pub fn set_visible(&mut self, entry: &EntryPath, value: bool) -> AddinResult<()> {
+        let record = self.known_mut(entry)?;
+        if record.is_removed != value {
+            return Ok(());
+        }
+        record.is_removed = !value;
+        if !value {
+            if record.kind() == ScriptKind::AddIn {
+                record.run_on_startup = false;
+            }
+            if self.is_running(entry) {
+                self.context = RunStopContext::api_stop();
+                self.stop_script(entry);
+            }
+        }
+        self.save_state();
+        Ok(())
+    }
+
+    /// `Script.unlink()`: linked programs only (code 3 otherwise). The record leaves the
+    /// table (a running program keeps running), and the list is rewritten without it.
+    pub fn unlink(&mut self, entry: &EntryPath) -> AddinResult<bool> {
+        let record = self.known(entry)?;
+        if !record.location.is_linked() {
+            return Err(AddinError::bad_call("only linked programs can be unlinked"));
+        }
+        self.records.remove(entry);
+        self.unloaded.push(entry.clone());
+        self.save_state();
+        Ok(true)
+    }
+
+    /// `Scripts.addExisting(folder)`: registers the program in `folder` as linked and
+    /// returns its entry path (see the steps in the code).
+    pub fn add_existing(&mut self, folder: &Path) -> AddinResult<EntryPath> {
+        // The folder is listed for an entry file whose stem is the folder name and that
+        // has a manifest beside it; a missing folder or a file is a failure of the listing
+        // itself.
+        if folder.as_os_str().is_empty() {
+            return Err(AddinError::bad_call("the program folder path is empty"));
+        }
+        let listing = std::fs::read_dir(folder).map_err(|error| {
+            AddinError::new(
+                ErrorCode::Unexpected,
+                format!(
+                    "the folder {} could not be listed: {error}",
+                    folder.display()
+                ),
+            )
+        })?;
+        let folder_name = folder.file_name().map(|name| name.to_os_string());
+        let mut candidates: Vec<std::path::PathBuf> = listing
+            .filter_map(|item| Some(item.ok()?.path()))
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| ENTRY_EXTENSIONS.contains(&extension))
+                    && path.file_stem().map(std::ffi::OsStr::to_os_string) == folder_name
+                    && manifest_path_for(path).is_file()
+            })
+            .collect();
+        candidates.sort();
+        let Some(entry_file) = candidates.into_iter().next() else {
+            return Err(AddinError::bad_call(format!(
+                "{} holds no program with a manifest",
+                folder.display()
+            )));
+        };
+        let entry = EntryPath::new(&entry_file);
+        let probed = probe_manifest_file(&manifest_path_for(&entry_file)).probe_as_registered();
+        let in_addin_folder = self.paths.is_in_addin_folder(&entry_file);
+        if let Some(record) = self.records.get_mut(&entry) {
+            if record.kind() != probed {
+                return Err(AddinError::bad_call(format!(
+                    "the manifest type of {entry} does not match the program"
+                )));
+            }
+            record.is_removed = false;
+        } else {
+            let manifest = Manifest::read(&entry_file, &self.settings, in_addin_folder)
+                .map_err(|rejection| AddinError::bad_call(rejection.to_string()))?;
+            if manifest.kind != probed {
+                return Err(AddinError::bad_call(format!(
+                    "the manifest type of {entry} does not match the program"
+                )));
+            }
+            self.records.insert(
+                entry.clone(),
+                ScriptRecord::new(entry.clone(), manifest, LocationType::LINKED, None),
+            );
+        }
+        let host_type = match self.records.get_mut(&entry) {
+            Some(record) => {
+                record.location = LocationType::LINKED;
+                record.host_type
+            }
+            None => return Err(AddinError::internal("the linked program was not recorded")),
+        };
+        if host_type == HostType::Python {
+            self.write_launch_config(folder);
+        }
+        self.save_state();
+        Ok(entry)
+    }
+
+    /// The editor launch configuration written into a Python program folder.
+    #[must_use]
+    pub fn launch_config(port: i32) -> JsonObject {
+        let mapping = JsonObject::new()
+            .with("localRoot", "${workspaceFolder}")
+            .with("remoteRoot", "${workspaceFolder}");
+        let configuration = JsonObject::new()
+            .with("name", "Attach to the running program")
+            .with("type", "python")
+            .with("request", "attach")
+            .with("pathMappings", JsonValue::Array(vec![mapping.into()]))
+            .with("osx", JsonObject::new().with("filePath", "${file}"))
+            .with("windows", JsonObject::new().with("filePath", "${file}"))
+            .with("port", port)
+            .with("host", "localhost");
+        JsonObject::new().with("version", "0.2.0").with(
+            "configurations",
+            JsonValue::Array(vec![configuration.into()]),
+        )
+    }
+
+    /// Writes `<folder>/.vscode/launch.json` unless it exists; the port is the debugging
+    /// port when a UI exists, else 0.
+    pub fn write_launch_config(&self, folder: &Path) {
+        let target = folder.join(".vscode").join("launch.json");
+        if target.exists() {
+            return;
+        }
+        let port = if self.ui_available {
+            self.debug_port
+        } else {
+            0
+        };
+        let text = to_formatted(&Self::launch_config(port).into());
+        let written = std::fs::create_dir_all(folder.join(".vscode"))
+            .and_then(|()| std::fs::write(&target, text));
+        if let Err(error) = written {
+            self.console.write(format!(
+                "the launch configuration could not be written: {error}"
+            ));
+        }
+    }
+
+    /// `Script.edit()`: a non-editable program is code 3. Python and TypeScript programs
+    /// open in the code editor; a C++ program tries that first, then opens the first of
+    /// `<Name>.vcxproj`, `<Name>.cpp`, `<Name>.cxx` that exists. A failure is code 3 with
+    /// the editor's text.
+    pub fn edit(&self, entry: &EntryPath) -> AddinResult<bool> {
+        let record = self.known(entry)?;
+        if !record.manifest.edit_enabled {
+            return Err(AddinError::bad_call(format!(
+                "{} is not editable",
+                record.name
+            )));
+        }
+        let Some(editor) = self.editor.as_ref() else {
+            return Err(AddinError::bad_call("no code editor is configured"));
+        };
+        let generic = editor.edit(entry.path());
+        if generic.is_ok() {
+            return Ok(true);
+        }
+        if record.host_type != HostType::Cpp {
+            return Err(AddinError::bad_call(generic.unwrap_err_or_default()));
+        }
+        let folder = entry.folder();
+        let stem = entry.name();
+        let file = ["vcxproj", "cpp", "cxx"]
+            .iter()
+            .map(|extension| folder.join(format!("{stem}.{extension}")))
+            .find(|file| file.is_file());
+        let Some(file) = file else {
+            return Err(AddinError::bad_call(format!(
+                "no project or source file was found for {stem}"
+            )));
+        };
+        editor
+            .open_file(&file)
+            .map(|()| true)
+            .map_err(AddinError::bad_call)
+    }
+}
+
+trait ErrText {
+    fn unwrap_err_or_default(self) -> String;
+}
+
+impl ErrText for Result<(), String> {
+    fn unwrap_err_or_default(self) -> String {
+        self.err().unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
-    use std::path::Path;
 
     use super::*;
+    use crate::discovery::scan_root;
     use crate::hosts::{
         ContextArgument, ProgramFailure, ProgramModule, ProgramRuntime, RegistryLoader,
     };
@@ -587,11 +1030,11 @@ pub(crate) mod tests {
             }
             std::fs::create_dir_all(paths.user_addins()).unwrap();
             std::fs::create_dir_all(paths.user_scripts()).unwrap();
-            for root in &paths.sample_roots {
+            for root in paths.samples.scan_order() {
                 std::fs::create_dir_all(root).unwrap();
             }
             Self {
-                manager: ScriptManager::new(paths, "en-US", loaders),
+                manager: ScriptManager::new(paths, ReaderSettings::default(), loaders),
                 dir,
                 loader,
                 log: Rc::new(RefCell::new(Vec::new())),
@@ -612,8 +1055,13 @@ pub(crate) mod tests {
             std::fs::write(&entry, "# program").unwrap();
             std::fs::write(folder.join(format!("{name}.manifest")), manifest).unwrap();
             let entry = EntryPath::new(entry);
+            self.register_module(&entry, script);
+            entry
+        }
+
+        pub(crate) fn register_module(&self, entry: &EntryPath, script: Script) {
             let log = Rc::clone(&self.log);
-            let name = name.to_owned();
+            let name = entry.name();
             self.loader.register(entry.clone(), move || {
                 Box::new(TestModule {
                     name: name.clone(),
@@ -621,22 +1069,39 @@ pub(crate) mod tests {
                     log: Rc::clone(&log),
                 })
             });
-            entry
+        }
+
+        pub(crate) fn scan(&mut self, root: &Path, location: LocationType) {
+            let report = scan_root(
+                root,
+                location,
+                ScanContext {
+                    paths: self.manager.paths(),
+                    settings: self.manager.settings(),
+                },
+            );
+            self.manager.add_scan(report);
         }
 
         pub(crate) fn add_program(&mut self, name: &str, kind: &str, script: Script) -> EntryPath {
             let root = self.manager.paths().user_addins();
             let manifest = format!(r#"{{"product": "Fusion", "type": "{kind}"}}"#);
             let entry = self.write_program(&root, name, &manifest, script);
-            let report = crate::discovery::scan_root(&root, LocationType::User, "en-US");
-            self.manager.add_scan(report);
+            self.scan(&root, LocationType::USER);
             entry
         }
 
         pub(crate) fn log(&self) -> Vec<String> {
             self.log.borrow().clone()
         }
+
+        pub(crate) fn store_text(&self) -> String {
+            std::fs::read_to_string(store::store_path(self.manager.paths())).unwrap()
+        }
     }
+
+    const STARTUP_ADDIN: &str =
+        r#"{"product": "Fusion", "type": "addin", "runOnStartup": true}"#;
 
     #[test]
     fn scripts_run_and_end_addins_stay_running() {
@@ -694,12 +1159,19 @@ pub(crate) mod tests {
         let trackpad = fixture.add_program(NEVER_RUN_NAME, "addin", Script::default());
         assert!(!fixture.manager.run_script(&trackpad));
         assert!(fixture.log().is_empty());
-        let mut bare = ScriptManager::new(fixture.manager.paths().clone(), "en-US", HashMap::new());
+        let mut bare = ScriptManager::new(
+            fixture.manager.paths().clone(),
+            ReaderSettings::default(),
+            HashMap::new(),
+        );
         let root = fixture.manager.paths().user_addins();
-        bare.add_scan(crate::discovery::scan_root(
+        bare.add_scan(scan_root(
             &root,
-            LocationType::User,
-            "en-US",
+            LocationType::USER,
+            ScanContext {
+                paths: fixture.manager.paths(),
+                settings: fixture.manager.settings(),
+            },
         ));
         assert!(!bare.run_script(&trackpad));
         assert!(!bare.run_script(&EntryPath::new("/nowhere/x.py")));
@@ -777,5 +1249,424 @@ pub(crate) mod tests {
         fixture.manager.process_idle();
         assert!(!fixture.manager.is_running(&addin));
         assert_eq!(fixture.log().last().unwrap(), "stop Panel closing=false");
+    }
+
+    #[test]
+    fn the_store_restores_flags_names_and_linked_programs() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_addins();
+        let found = fixture.write_program(
+            &root,
+            "Found",
+            r#"{"product": "Fusion", "type": "addin", "runOnStartup": true}"#,
+            Script::default(),
+        );
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let linked = fixture.write_program(
+            &elsewhere,
+            "Linked",
+            r#"{"product": "Fusion", "type": "script"}"#,
+            Script::default(),
+        );
+        let gone = elsewhere.join("Gone/Gone.py");
+        let internal = fixture.write_program(
+            &elsewhere,
+            "Inside",
+            r#"{"product": "Fusion"}"#,
+            Script::default(),
+        );
+        let text = format!(
+            r#"{{"loadedScripts": [
+                {{"name": "Renamed", "path": "{found}", "location": 2, "runOnStartup": false,
+                  "isFavorite": true}},
+                {{"path": "{linked}", "location": 6, "isRemoved": true}},
+                {{"path": "{gone}", "location": 6}},
+                {{"path": "_INTERNAL_ADDINS_PATH_/../elsewhere/Inside/Inside.py"}},
+                {{"path": "{internal}", "location": 5}}
+            ]}}"#,
+            gone = gone.display()
+        );
+        std::fs::write(store::store_path(fixture.manager.paths()), text).unwrap();
+        fixture.manager.load(ScanScope::Full);
+        let record = fixture.manager.record(&found).unwrap();
+        assert_eq!(record.name(), "Renamed");
+        assert!(!record.run_on_startup);
+        assert!(record.is_favorite);
+        // The scan's location wins over the stored one.
+        assert_eq!(record.location, LocationType::USER);
+        let restored = fixture.manager.record(&linked).unwrap();
+        assert_eq!(restored.location, LocationType::LINKED);
+        assert!(restored.is_removed);
+        assert_eq!(restored.kind(), ScriptKind::Script);
+        assert!(fixture.manager.record(&EntryPath::new(&gone)).is_none());
+        // Internal and sample locations are never restored from the list alone.
+        assert!(fixture.manager.record(&internal).is_none());
+        assert_eq!(fixture.manager.count(), 2);
+        fixture.manager.save_state();
+        let saved = fixture.store_text();
+        assert!(saved.contains("\"name\":\t\"Renamed\""));
+        assert!(!saved.contains("Gone"));
+    }
+
+    #[test]
+    fn a_restored_record_without_location_reads_as_linked() {
+        let mut fixture = Fixture::new();
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let entry = fixture.write_program(
+            &elsewhere,
+            "Bare",
+            r#"{"product": "Fusion", "type": "script"}"#,
+            Script::default(),
+        );
+        std::fs::write(
+            store::store_path(fixture.manager.paths()),
+            format!(r#"{{"loadedScripts": [{{"path": "{entry}"}}]}}"#),
+        )
+        .unwrap();
+        fixture.manager.load(ScanScope::Refresh);
+        let record = fixture.manager.record(&entry).unwrap();
+        assert_eq!(record.location, LocationType::UNSET);
+        assert!(record.location.is_linked());
+    }
+
+    #[test]
+    fn startup_runs_flagged_programs_in_order_with_the_marker() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_addins();
+        let b = fixture.write_program(&root, "Bravo", STARTUP_ADDIN, Script::default());
+        let a = fixture.write_program(&root, "Alpha", STARTUP_ADDIN, Script::default());
+        fixture.write_program(
+            &root,
+            "Manual",
+            r#"{"product": "Fusion", "type": "addin"}"#,
+            Script::default(),
+        );
+        fixture.manager.load(ScanScope::Full);
+        // The marker holds the entry path while the program runs.
+        let marker = store::marker_path(fixture.manager.paths());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        for entry in [&a, &b] {
+            let seen = Rc::clone(&seen);
+            let marker = marker.clone();
+            let name = entry.name();
+            fixture.loader.register(entry.clone(), move || {
+                seen.borrow_mut()
+                    .push((name.clone(), std::fs::read_to_string(&marker).unwrap()));
+                Box::new(TestModule {
+                    name: name.clone(),
+                    script: Script::default(),
+                    log: Rc::new(RefCell::new(Vec::new())),
+                })
+            });
+        }
+        assert_eq!(fixture.manager.run_scripts_on_startup(), 2);
+        assert_eq!(
+            *seen.borrow(),
+            [
+                ("Alpha".to_owned(), a.as_str().to_owned()),
+                ("Bravo".to_owned(), b.as_str().to_owned())
+            ]
+        );
+        assert!(!marker.exists());
+        assert!(fixture.manager.is_running(&a) && fixture.manager.is_running(&b));
+        assert!(!fixture.manager.is_running_startup());
+        assert!(fixture.store_text().contains("\"runOnStartup\":\ttrue"));
+    }
+
+    #[test]
+    fn the_crash_guard_skips_only_the_marked_program() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_addins();
+        let crashed = fixture.write_program(&root, "Crashy", STARTUP_ADDIN, Script::default());
+        let fine = fixture.write_program(&root, "Fine", STARTUP_ADDIN, Script::default());
+        fixture.manager.load(ScanScope::Full);
+        store::write_marker(fixture.manager.paths(), &crashed).unwrap();
+        assert_eq!(fixture.manager.run_scripts_on_startup(), 1);
+        assert_eq!(fixture.log(), ["run Fine startup=true"]);
+        assert!(!fixture.manager.record(&crashed).unwrap().run_on_startup);
+        assert!(fixture.manager.record(&fine).unwrap().run_on_startup);
+        assert_eq!(fixture.manager.take_startup_skipped(), [crashed.clone()]);
+        // The next launch runs neither the skipped program nor reads a stale marker.
+        let mut next = Fixture::new();
+        next.manager.set_paths(fixture.manager.paths().clone());
+        next.register_module(&crashed, Script::default());
+        next.register_module(&fine, Script::default());
+        next.manager.load(ScanScope::Full);
+        assert!(!next.manager.record(&crashed).unwrap().run_on_startup);
+        assert_eq!(next.manager.run_scripts_on_startup(), 1);
+    }
+
+    #[test]
+    fn run_on_startup_is_for_addins_and_always_saves() {
+        let mut fixture = Fixture::new();
+        let script = fixture.add_program("Tool", "script", Script::default());
+        let addin = fixture.add_program("Panel", "addin", Script::default());
+        let error = fixture
+            .manager
+            .set_run_on_startup(&script, true)
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::BadApiCall);
+        let store_file = store::store_path(fixture.manager.paths());
+        assert!(!store_file.exists());
+        fixture.manager.set_run_on_startup(&addin, false).unwrap();
+        assert!(store_file.exists());
+        std::fs::remove_file(&store_file).unwrap();
+        fixture.manager.set_run_on_startup(&addin, false).unwrap();
+        assert!(store_file.exists());
+        assert!(
+            fixture
+                .manager
+                .set_run_on_startup(&EntryPath::new("/x/X.py"), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn favorite_saves_only_on_change() {
+        let mut fixture = Fixture::new();
+        let addin = fixture.add_program("Panel", "addin", Script::default());
+        let store_file = store::store_path(fixture.manager.paths());
+        assert_eq!(fixture.manager.set_favorite(&addin, false), Ok(true));
+        assert!(!store_file.exists());
+        assert_eq!(fixture.manager.set_favorite(&addin, true), Ok(true));
+        assert!(fixture.store_text().contains("\"isFavorite\":\ttrue"));
+    }
+
+    #[test]
+    fn hiding_stops_clears_startup_and_saves() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_addins();
+        let addin = fixture.write_program(&root, "Panel", STARTUP_ADDIN, Script::default());
+        fixture.manager.load(ScanScope::Full);
+        assert!(fixture.manager.run_script(&addin));
+        let store_file = store::store_path(fixture.manager.paths());
+        fixture.manager.set_visible(&addin, true).unwrap();
+        assert!(!store_file.exists());
+        fixture.manager.set_visible(&addin, false).unwrap();
+        let record = fixture.manager.record(&addin).unwrap();
+        assert!(record.is_removed);
+        assert!(!record.run_on_startup);
+        assert!(!fixture.manager.is_running(&addin));
+        assert!(fixture.store_text().contains("\"isRemoved\":\ttrue"));
+        // Hidden programs stay in the table and can still run.
+        assert_eq!(fixture.manager.count(), 1);
+        fixture.manager.set_visible(&addin, true).unwrap();
+        let record = fixture.manager.record(&addin).unwrap();
+        assert!(!record.is_removed);
+        assert!(!record.run_on_startup);
+        assert!(!fixture.manager.is_running(&addin));
+        assert!(
+            fixture
+                .manager
+                .set_visible(&EntryPath::new("/x/X.py"), false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn add_existing_links_and_unlink_removes() {
+        let mut fixture = Fixture::new();
+        let elsewhere = fixture.dir.path().join("elsewhere");
+        let entry = fixture.write_program(
+            &elsewhere,
+            "Linked",
+            r#"{"product": "Fusion", "type": "addin"}"#,
+            Script::default(),
+        );
+        let folder = entry.folder();
+        assert_eq!(fixture.manager.add_existing(&folder), Ok(entry.clone()));
+        let record = fixture.manager.record(&entry).unwrap();
+        assert_eq!(record.location, LocationType::LINKED);
+        assert_eq!(record.kind(), ScriptKind::AddIn);
+        let launch = std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap();
+        assert!(launch.contains("\"port\":\t9000"));
+        assert!(fixture.store_text().contains("\"location\":\t6"));
+        // The launch file is never overwritten.
+        fixture.manager.set_debug_port(1234);
+        fixture.manager.add_existing(&folder).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap(),
+            launch
+        );
+        // A running linked program keeps running after unlink.
+        fixture.manager.run_script(&entry);
+        assert_eq!(fixture.manager.unlink(&entry), Ok(true));
+        assert!(fixture.manager.record(&entry).is_none());
+        assert!(fixture.manager.is_running(&entry));
+        assert_eq!(fixture.manager.unloaded(), [entry.clone()]);
+        assert!(!fixture.store_text().contains("Linked"));
+    }
+
+    #[test]
+    fn add_existing_relinks_known_programs_and_checks_kind() {
+        let mut fixture = Fixture::new();
+        let user = fixture.add_program("Mine", "addin", Script::default());
+        fixture.manager.set_visible(&user, false).unwrap();
+        fixture.manager.set_ui_available(false);
+        assert_eq!(
+            fixture.manager.add_existing(&user.folder()),
+            Ok(user.clone())
+        );
+        let record = fixture.manager.record(&user).unwrap();
+        assert!(!record.is_removed);
+        assert_eq!(record.location, LocationType::LINKED);
+        let launch = std::fs::read_to_string(user.folder().join(".vscode/launch.json")).unwrap();
+        assert!(launch.contains("\"port\":\t0"));
+        // A user program can now be unlinked.
+        assert_eq!(fixture.manager.unlink(&user), Ok(true));
+        let other = fixture.add_program("Other", "script", Script::default());
+        assert_eq!(
+            fixture.manager.unlink(&other).unwrap_err().code(),
+            ErrorCode::BadApiCall
+        );
+        // A `type` the probe reads as an add-in but the reader as a script fails.
+        let odd = fixture.write_program(
+            &fixture.dir.path().join("odd"),
+            "Odd",
+            r#"{"product": "Fusion", "type": "AddIn"}"#,
+            Script::default(),
+        );
+        assert_eq!(
+            fixture
+                .manager
+                .add_existing(&odd.folder())
+                .unwrap_err()
+                .code(),
+            ErrorCode::BadApiCall
+        );
+    }
+
+    #[test]
+    fn add_existing_failures() {
+        let mut fixture = Fixture::new();
+        assert_eq!(
+            fixture
+                .manager
+                .add_existing(Path::new(""))
+                .unwrap_err()
+                .code(),
+            ErrorCode::BadApiCall
+        );
+        let missing = fixture.dir.path().join("missing");
+        assert_eq!(
+            fixture.manager.add_existing(&missing).unwrap_err().code(),
+            ErrorCode::Unexpected
+        );
+        let empty = fixture.dir.path().join("Empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(
+            fixture.manager.add_existing(&empty).unwrap_err().code(),
+            ErrorCode::BadApiCall
+        );
+        let foreign = fixture.write_program(
+            &fixture.dir.path().join("f"),
+            "Foreign",
+            r#"{"product": "Inventor", "type": "script"}"#,
+            Script::default(),
+        );
+        assert_eq!(
+            fixture
+                .manager
+                .add_existing(&foreign.folder())
+                .unwrap_err()
+                .code(),
+            ErrorCode::BadApiCall
+        );
+        // An entry-file path is not a folder.
+        assert_eq!(
+            fixture
+                .manager
+                .add_existing(foreign.path())
+                .unwrap_err()
+                .code(),
+            ErrorCode::Unexpected
+        );
+    }
+
+    struct RecordingEditor {
+        generic_fails: bool,
+        opened: RefCell<Vec<String>>,
+    }
+
+    impl Editor for RecordingEditor {
+        fn edit(&self, entry: &Path) -> Result<(), String> {
+            self.opened
+                .borrow_mut()
+                .push(format!("edit {}", entry.display()));
+            if self.generic_fails {
+                Err("no editor".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn open_file(&self, file: &Path) -> Result<(), String> {
+            self.opened.borrow_mut().push(format!(
+                "open {}",
+                file.file_name().unwrap().to_string_lossy()
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn edit_rules() {
+        let mut fixture = Fixture::new();
+        let root = fixture.manager.paths().user_scripts();
+        let locked = fixture.write_program(
+            &root,
+            "Locked",
+            r#"{"product": "Fusion", "type": "script", "editEnabled": false}"#,
+            Script::default(),
+        );
+        let open = fixture.write_program(
+            &root,
+            "Open",
+            r#"{"product": "Fusion", "type": "script"}"#,
+            Script::default(),
+        );
+        let native_folder = root.join("Native");
+        std::fs::create_dir_all(&native_folder).unwrap();
+        let native = native_folder.join(format!("Native.{}", HostType::Cpp.entry_extension()));
+        std::fs::write(&native, "binary").unwrap();
+        std::fs::write(
+            native_folder.join("Native.manifest"),
+            r#"{"product": "Fusion", "type": "script"}"#,
+        )
+        .unwrap();
+        std::fs::write(native_folder.join("Native.cxx"), "").unwrap();
+        std::fs::write(native_folder.join("Native.cpp"), "").unwrap();
+        fixture.scan(&root, LocationType::USER);
+        let native = EntryPath::new(native);
+        assert_eq!(
+            fixture.manager.edit(&open).unwrap_err().code(),
+            ErrorCode::BadApiCall
+        );
+        let editor = Rc::new(RecordingEditor {
+            generic_fails: true,
+            opened: RefCell::new(Vec::new()),
+        });
+        fixture.manager.set_editor(editor.clone());
+        assert_eq!(
+            fixture.manager.edit(&locked).unwrap_err().code(),
+            ErrorCode::BadApiCall
+        );
+        assert!(editor.opened.borrow().is_empty());
+        assert_eq!(
+            fixture.manager.edit(&open).unwrap_err().message(),
+            "no editor"
+        );
+        assert_eq!(fixture.manager.edit(&native), Ok(true));
+        assert_eq!(
+            editor.opened.borrow().last().map(String::as_str),
+            Some("open Native.cpp")
+        );
+        let working = Rc::new(RecordingEditor {
+            generic_fails: false,
+            opened: RefCell::new(Vec::new()),
+        });
+        fixture.manager.set_editor(working.clone());
+        assert_eq!(fixture.manager.edit(&native), Ok(true));
+        assert_eq!(working.opened.borrow().len(), 1);
     }
 }
