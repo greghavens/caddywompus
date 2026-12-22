@@ -4288,107 +4288,181 @@ fn emboss_profile_that_misses_the_faces_fails_direct_add() {
     assert_eq!(EmbossFeatures::new(&direct).count(), 1);
 }
 
-/// CF-93: §24.7's extend row lists no `add` failure, but the model's `add`
-/// rejects a missing distance with code 3 (distance has no default).
+/// The blend box with its top face removed: an open body whose four top rim
+/// edges are free and connect end to end. Returns the component and the rim
+/// edges in an order that walks the rim.
+fn open_box() -> (Component, Vec<cw_topology::EdgeId>) {
+    let mut comp = blend_box();
+    let top = top_face(&comp);
+    let mut body = blend_body(&comp).clone();
+    let rim: Vec<cw_topology::EdgeId> = {
+        let topo = body.topology();
+        let mut rim = Vec::new();
+        for l in topo.face_loops(top) {
+            for c in topo.loop_coedges(*l) {
+                rim.push(topo.coedge(*c).unwrap().edge);
+            }
+        }
+        rim
+    };
+    body.remove_faces(&[top]);
+    comp.register_body_geometry(cw_topology::BodyId::new(1), body);
+    (comp, rim)
+}
+
+/// An input without a distance cannot come from the API (`createInput` and
+/// the setter reject a null distance with code 3 and keep the old value); if
+/// it reaches `add`, `add` fails with code 2 and creates nothing.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn extend_add_without_distance() {
-    use cw_features::extend::ExtendFeatureInput;
+fn extend_add_without_distance_fails_with_code_2() {
+    use cw_features::extend::{ExtendFeatureInput, ExtendFeatures, SurfaceExtendTypes};
     use cw_features::{Component, add_extend};
     use cw_topology::EdgeId;
 
     let mut comp = Component::new();
-    // A fresh input carries no distance (it comes from createInput); the
-    // model's add then fails with code 3.
     let mut input = ExtendFeatureInput::new();
     input.set_edges(Some(vec![EdgeId::new(0)])).unwrap();
-    assert!(add_extend(&mut comp, &input).is_err());
+    let err = add_extend(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(ExtendFeatures::new(&comp).count(), 0);
+
+    let mut input = ExtendFeatures::create_input(
+        vec![EdgeId::new(0)],
+        ValueInput::Real(0.3),
+        SurfaceExtendTypes::NaturalSurfaceExtendType,
+    );
+    let err = input.set_distance(None).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(input.distance(), Some(&ValueInput::Real(0.3)));
 }
 
-/// CF-94: §13 does not give the per-member check order for the extend setters;
-/// the model runs the argument checks first, then the gate.
+/// Every extend feature setter runs the roll-back gate before it checks its
+/// argument; once rolled back, the argument checks report their own errors.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn extend_setter_check_order() {
-    use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+fn extend_setters_run_the_gate_first() {
+    use cw_features::extend::{ExtendFeature, ExtendFeatures, SurfaceExtendTypes};
     use cw_features::{Component, add_extend};
     use cw_topology::EdgeId;
 
     let mut comp = Component::new();
     let input = ExtendFeatures::create_input(
         vec![EdgeId::new(0)],
-        cw_features::extent::ValueInput::Real(0.3),
+        ValueInput::Real(0.3),
         SurfaceExtendTypes::NaturalSurfaceExtendType,
     );
     let id = add_extend(&mut comp, &input).unwrap();
-    // The marker is at the end. An out-of-range value fails with EnumOutOfRange
-    // BEFORE the gate would fail (the modelled order).
-    let err =
-        cw_features::extend::ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
+    let err = ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    let err = ExtendFeature::set_extend_alignment_raw(&mut comp, id, 5).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+    let err = ExtendFeature::set_input_entities(&mut comp, id, None, true).unwrap_err();
+    assert!(matches!(err, FeatureError::NotRolledBack));
+
+    comp.roll_to(id).unwrap();
+    let err = ExtendFeature::set_extend_type_raw(&mut comp, id, 3).unwrap_err();
+    assert!(matches!(err, FeatureError::EnumOutOfRange("extendType")));
+    let err = ExtendFeature::set_extend_alignment_raw(&mut comp, id, 5).unwrap_err();
     assert!(matches!(
         err,
-        cw_features::error::FeatureError::EnumOutOfRange("extendType")
+        FeatureError::EnumOutOfRange("extendAlignment")
     ));
-    // A null edge list fails with NullArgument BEFORE the gate (the modelled
-    // order).
-    let err = cw_features::extend::ExtendFeature::set_input_entities(&mut comp, id, None, true)
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        cw_features::error::FeatureError::NullArgument("edges")
-    ));
+    let err = ExtendFeature::set_input_entities(&mut comp, id, None, true).unwrap_err();
+    assert!(matches!(err, FeatureError::NullArgument("edges")));
 }
 
-/// CF-95: §13.3's `setInputEntities -> bool` success value is not settled; the
-/// model returns true.
+/// `setInputEntities` returns true on success and stores the edges and the
+/// chaining flag.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn extend_set_input_entities_bool_return() {
-    use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+fn extend_set_input_entities_returns_true() {
+    use cw_features::extend::{ExtendFeature, ExtendFeatures, SurfaceExtendTypes};
     use cw_features::{Component, add_extend};
     use cw_topology::EdgeId;
 
     let mut comp = Component::new();
     let input = ExtendFeatures::create_input(
         vec![EdgeId::new(0)],
-        cw_features::extent::ValueInput::Real(0.3),
+        ValueInput::Real(0.3),
         SurfaceExtendTypes::NaturalSurfaceExtendType,
     );
     let id = add_extend(&mut comp, &input).unwrap();
     comp.roll_to(id).unwrap();
-    let ok = cw_features::extend::ExtendFeature::set_input_entities(
+    let ok = ExtendFeature::set_input_entities(
         &mut comp,
         id,
         Some(vec![EdgeId::new(0), EdgeId::new(1)]),
         true,
     )
     .unwrap();
-    // The model returns true; the real success value is unsettled.
     assert!(ok);
+    let feature = ExtendFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(
+        feature.edges().unwrap(),
+        &[EdgeId::new(0), EdgeId::new(1)][..]
+    );
+    assert_eq!(feature.is_chaining_enabled(), Some(true));
 }
 
-/// CF-96: §13.1's edge rules (open body, single body, end-point connection,
-/// chaining continuity, positive distance for Natural/Tangent) are kernel
-/// properties this layer cannot read — the model accepts any edge references
-/// and any distance sign.
+/// `createInput` stores any edges and any distance sign. `add` fails with
+/// code 2 for an empty edge list, and with code 3 for registered edges on two
+/// bodies (chaining off), an edge that is not free, a non-positive Natural
+/// distance, or Tangent edges that do not connect end to end. The free rim
+/// edges of an open body extend with a positive Natural distance, and a
+/// Perpendicular extend accepts a negative one.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn extend_edge_rules_unmodelled() {
+fn extend_edge_rules_run_at_add() {
     use cw_features::extend::{ExtendFeatures, SurfaceExtendTypes};
+    use cw_features::{Component, add_extend};
     use cw_topology::EdgeId;
 
-    // A negative distance on a Natural type passes the model's type check; the
-    // positive-distance rule is not modelled.
-    let input = ExtendFeatures::create_input(
-        vec![EdgeId::new(0)],
-        cw_features::extent::ValueInput::Real(-0.3),
-        SurfaceExtendTypes::NaturalSurfaceExtendType,
-    );
+    let natural = SurfaceExtendTypes::NaturalSurfaceExtendType;
+    let input = ExtendFeatures::create_input(vec![EdgeId::new(0)], ValueInput::Real(-0.3), natural);
     assert_eq!(input.edges(), &[EdgeId::new(0)][..]);
-    assert_eq!(
-        input.distance(),
-        Some(&cw_features::extent::ValueInput::Real(-0.3))
+    assert_eq!(input.distance(), Some(&ValueInput::Real(-0.3)));
+
+    let mut comp = Component::new();
+    let input = ExtendFeatures::create_input(vec![], ValueInput::Real(0.3), natural);
+    let err = add_extend(&mut comp, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(ExtendFeatures::new(&comp).count(), 0);
+
+    // A closed box: its edges are not free.
+    let mut closed = blend_box();
+    let edge = vertical_edges(&closed)[0];
+    let input = ExtendFeatures::create_input(vec![edge], ValueInput::Real(0.3), natural);
+    let err = add_extend(&mut closed, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(ExtendFeatures::new(&closed).count(), 0);
+
+    let (mut open, rim) = open_box();
+    let elsewhere = EdgeId::new(90);
+    let mut input =
+        ExtendFeatures::create_input(vec![rim[0], elsewhere], ValueInput::Real(0.3), natural);
+    input.set_is_chaining_enabled(false);
+    let err = add_extend(&mut open, &input).unwrap_err();
+    assert!(matches!(err, FeatureError::InvalidArgument("edges")));
+
+    let input = ExtendFeatures::create_input(vec![rim[0]], ValueInput::Real(-0.3), natural);
+    let err = add_extend(&mut open, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+    let input = ExtendFeatures::create_input(
+        vec![rim[0], rim[2]],
+        ValueInput::Real(0.3),
+        SurfaceExtendTypes::TangentSurfaceExtendType,
     );
+    let err = add_extend(&mut open, &input).unwrap_err();
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    assert_eq!(ExtendFeatures::new(&open).count(), 0);
+
+    let input = ExtendFeatures::create_input(vec![rim[0]], ValueInput::Real(0.3), natural);
+    assert!(add_extend(&mut open, &input).is_ok());
+    let input = ExtendFeatures::create_input(
+        vec![rim[0], rim[1]],
+        ValueInput::Real(-0.3),
+        SurfaceExtendTypes::PerpendicularSurfaceExtendType,
+    );
+    assert!(add_extend(&mut open, &input).is_ok());
+    assert_eq!(ExtendFeatures::new(&open).count(), 2);
 }
 
 /// CF-97: the mirror stitch-tolerance parameter is allocated with the
