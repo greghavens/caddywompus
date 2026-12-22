@@ -1692,34 +1692,39 @@ impl<'a> ExtrudeFeature<'a> {
         self.comp.param(pid)
     }
 
-    /// `startFaces` (get): caps coincident with the sketch plane. For symmetric extrudes,
-    /// the caps on the positive-normal side. **Null if there are none** (also null before
-    /// the compute layer has run).
-    #[must_use]
-    pub fn start_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `startFaces` (get): caps coincident with the sketch plane. For symmetric and
+    /// two-sided extrudes, the caps on the side-one end. Always a collection, possibly
+    /// empty; code 2 when the faces have not been built.
+    pub fn start_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.start_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
-    /// `endFaces` (get): caps opposite the start. Null if there are none.
-    #[must_use]
-    pub fn end_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `endFaces` (get): caps opposite the start. Always a collection, possibly empty;
+    /// code 2 when the faces have not been built.
+    pub fn end_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.end_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
-    /// `sideFaces` (get): every face of the feature that is not a start or end cap (§5.3;
-    /// the geometry fixtures are U-EX9).
-    #[must_use]
-    pub fn side_faces(&self) -> Option<&'a [cw_topology::FaceId]> {
+    /// `sideFaces` (get): every face of the feature that is not a start or end cap (§5.3):
+    /// one cylinder or cone for a circle, both walls of a thin extrude. Always a
+    /// collection, possibly empty; code 2 when the faces have not been built.
+    pub fn side_faces(&self) -> Result<&'a [cw_topology::FaceId], FeatureError> {
         self.comp
             .computed(self.id)
             .map(|c| c.side_faces.as_slice())
-            .filter(|faces| !faces.is_empty())
+            .ok_or(FeatureError::InternalValidation(
+                "the feature's faces have not been built",
+            ))
     }
 
     // ----- internals -----
