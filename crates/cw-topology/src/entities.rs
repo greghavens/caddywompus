@@ -264,10 +264,30 @@ pub struct Face {
     /// True when the face's normal is opposite to its surface's normal
     /// (`BRepFace.isParamReversed`).
     pub reversed: bool,
-    /// True for a double-sided face (material on both sides, as the faces of
-    /// a sheet body are stored); false for a single-sided face bounding a
+    /// Which sides of the face hold material.
+    pub sides: FaceSides,
+}
+
+/// Which sides of a face hold material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum FaceSides {
+    /// Material on one side only, behind the face normal: the face bounds a
     /// solid.
-    pub double_sided: bool,
+    #[default]
+    Single,
+    /// Double-sided with material on neither side: a sheet face, free in
+    /// space.
+    Sheet,
+    /// Double-sided with material on both sides: a face embedded in a solid.
+    Embedded,
+}
+
+impl FaceSides {
+    /// True for a double-sided face (a sheet face or an embedded one).
+    #[must_use]
+    pub fn is_double_sided(self) -> bool {
+        self != Self::Single
+    }
 }
 
 impl Face {
