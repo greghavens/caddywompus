@@ -1011,7 +1011,10 @@ mod tests {
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let first = d.active_sheet();
         // The sheet being named does not count as taken.
-        assert_eq!(d.unique_automatic_sheet_name("Sheet1", Some(first)), "Sheet1");
+        assert_eq!(
+            d.unique_automatic_sheet_name("Sheet1", Some(first)),
+            "Sheet1"
+        );
         d.set_sheet_name(first, "Root").unwrap();
         assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_2");
         assert_eq!(d.unique_automatic_sheet_name("ROOT:2", None), "ROOT_2");
@@ -1021,7 +1024,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_3");
-        assert_eq!(d.unique_automatic_sheet_name("Root", Some(second)), "Root_2");
+        assert_eq!(
+            d.unique_automatic_sheet_name("Root", Some(second)),
+            "Root_2"
+        );
     }
 
     #[test]
