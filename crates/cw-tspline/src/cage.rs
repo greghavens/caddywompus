@@ -1759,6 +1759,29 @@ impl Cage {
         self.edges[edge as usize] = None;
     }
 
+    /// Removes a vertex no edge uses, with its grips; their record numbers
+    /// become free.
+    pub(crate) fn remove_vertex(&mut self, vertex: u32) {
+        let (record, grips) = {
+            let v = self.raw_vertex(vertex).expect("live vertex");
+            debug_assert!(v.edges.is_empty(), "only an unattached vertex is removed");
+            (v.record, v.grips.clone())
+        };
+        self.records.vertices.release(record);
+        for grip in grips {
+            let g = self.raw_grip(grip).expect("live grip").record;
+            self.records.grips.release(g);
+            self.grips[grip as usize] = None;
+        }
+        if let Some(radial) = self.radial.as_mut() {
+            Radial::forget(&mut radial.vertices, vertex);
+        }
+        for mirror in &mut self.mirrors {
+            Mirror::forget(&mut mirror.vertices, vertex);
+        }
+        self.vertices[vertex as usize] = None;
+    }
+
     /// Replaces the T-junction marks of a face (each must be a loop vertex).
     pub(crate) fn set_t_junctions(&mut self, face: u32, t_junctions: Vec<u32>) {
         let f = self.face_mut(face);
