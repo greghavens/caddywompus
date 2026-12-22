@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn offset_faces_feature_class_surface() {
         assert_eq!(FeatureClass::OffsetFaces.index(), 43);
-        assert_eq!(FeatureClass::COUNT, 47);
+        assert_eq!(FeatureClass::COUNT, 49);
         assert_eq!(
             FeatureClass::OffsetFaces.class_type(),
             "adsk::fusion::OffsetFacesFeature"

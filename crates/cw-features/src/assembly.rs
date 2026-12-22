@@ -10,10 +10,11 @@
 //!   object.
 //!
 //! Which classes carry the proxy members is settled (§1.3, m-z §1.3): Box, Cylinder,
-//! Coil, CopyPasteBody, CutPasteBody and FormFeature have none; every other modelled
-//! class carries them, including the m-z classes Thread and Revolve — m-z §1.3 settles
-//! every m-z class's members except SphereFeature, TorusFeature and RuleFilletFeature,
-//! which are not modelled here (see `FeatureClass::is_proxyable`).
+//! Coil, CopyPasteBody, CutPasteBody and FormFeature have none; SphereFeature and
+//! TorusFeature have none either (m-z §1.3: they declare no class-specific members at
+//! all); every other modelled class carries them, including the m-z classes Thread and
+//! Revolve. RuleFilletFeature is the remaining m-z exception and is not modelled here
+//! (see `FeatureClass::is_proxyable`).
 
 use crate::feature::FeatureId;
 

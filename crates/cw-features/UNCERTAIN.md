@@ -2310,3 +2310,25 @@ refuses both with code 3 (the family's only documented rejection code).
 **Needs:** differential confirmation that the API `add` refuses a
 same-design source and a cycle, and of its error code.
 **Pin:** `derive_add_destination_validation`.
+
+### CF-227 — Sphere and Torus dimension exposure
+M-Z §18: `SphereFeature` and `TorusFeature` declare no class-specific
+members (§1.3: they inherit only what `Feature` declares) and their
+collections `SphereFeatures`/`TorusFeatures` are read-only (`item`,
+`itemByName`, `count`, iteration; no `add` — the API cannot create these
+primitives, so the oracle uses fixture files with UI-made primitives). How
+primitive dimensions are exposed is UNCERTAIN (M-Z §18): probably only
+through the feature's model parameters (`Component.modelParameters`
+filtered by `createdBy`). Storage evidence (M-Z §21.2): a sphere persists
+as `DcSpherePrimitive` with one dimension parameter `rRadius` plus a
+placement matrix and a boolean operation; a torus as `DcTorusPrimitive`
+with `rMajor` and `rMinor` plus a placement matrix, a torus-type field and
+a boolean operation (configurable-parameter listings `180985a20` and
+`1809d7ac0`; the enumeration path `1800d0320`/`1800cf7f0`). The
+configurable list alone does not establish the public collection order or
+the API-side role names. The model allocates no initial parameter roles for
+the two classes (the fixture path records the feature with its default name
+and no parameters).
+**Needs:** create each primitive in the UI and list its parameters (the
+resolution M-Z §18 directs), then settle the role names and order.
+**Pin:** `sphere_torus_dimension_exposure_open`.

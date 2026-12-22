@@ -613,13 +613,13 @@ mod tests {
     #[test]
     fn class_index_and_identity() {
         // The paste families keep their settled indices 13/14; COUNT is now
-        // 43 (the Web and volumetric additions). class_type is the settled
-        // §1.10 string; §1.3 lists neither paste class among the proxyable
-        // classes. The name keys are settled (U-NM1), unlike the M-Z surface
-        // utilities.
+        // 49 (the Web, volumetric, direct-edit and Sphere/Torus additions).
+        // class_type is the settled §1.10 string; §1.3 lists neither paste
+        // class among the proxyable classes. The name keys are settled
+        // (U-NM1), unlike the M-Z surface utilities.
         assert_eq!(FeatureClass::CopyPasteBodies.index(), 13);
         assert_eq!(FeatureClass::CutPasteBodies.index(), 14);
-        assert_eq!(FeatureClass::COUNT, 47);
+        assert_eq!(FeatureClass::COUNT, 49);
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
             "adsk::fusion::CopyPasteBody"

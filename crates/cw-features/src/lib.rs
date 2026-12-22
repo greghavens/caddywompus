@@ -80,6 +80,7 @@ pub mod pipe;
 pub mod primitives;
 pub mod rectangular_pattern;
 pub mod rollback;
+pub mod sphere_torus;
 pub mod split;
 pub mod stitch;
 pub mod surface_delete_face;
@@ -224,6 +225,7 @@ pub use rectangular_pattern::{
     add_rectangular_pattern,
 };
 pub use rollback::RollBackState;
+pub use sphere_torus::{SphereFeature, SphereFeatures, TorusFeature, TorusFeatures};
 pub use split::{
     SplitBodyFeature, SplitBodyFeatureInput, SplitBodyFeatures, SplitBodyState, SplitFaceDirection,
     SplitFaceFeature, SplitFaceFeatureInput, SplitFaceFeatures, SplitFaceSplitTypes,

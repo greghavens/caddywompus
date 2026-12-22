@@ -5876,7 +5876,7 @@ fn direct_edit_default_name_keys_provisional() {
     assert_eq!(FeatureClass::ReplaceFace.index(), 44);
     assert_eq!(FeatureClass::ReverseNormal.index(), 45);
     assert_eq!(FeatureClass::Remove.index(), 46);
-    assert_eq!(FeatureClass::COUNT, 47);
+    assert_eq!(FeatureClass::COUNT, 49);
     assert_eq!(
         FeatureClass::OffsetFaces.default_name_key(),
         "FeatureOffsetFaces"
@@ -6587,4 +6587,34 @@ fn derive_add_destination_validation() {
     let input_ca = DeriveFeatures::create_input(&comp_c, comp_a2.design_id()).unwrap();
     let err = add_derive(&mut comp_c, Some(&input_ca)).unwrap_err();
     assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+}
+
+/// CF-227: M-Z §18 leaves the dimension exposure of the Sphere and Torus
+/// primitives UNCERTAIN (probably only through the feature's model
+/// parameters; storage evidence: `DcSpherePrimitive` carries `rRadius`,
+/// `DcTorusPrimitive` carries `rMajor`/`rMinor`). The model allocates no
+/// initial parameter roles for the two classes; the fixture path records
+/// the feature with its default name and no parameters.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn sphere_torus_dimension_exposure_open() {
+    use cw_features::{Component, FeatureClass};
+
+    // The modelled state: no role parameters for either class.
+    assert!(FeatureClass::Sphere.initial_parameter_roles().is_empty());
+    assert!(FeatureClass::Torus.initial_parameter_roles().is_empty());
+
+    let mut comp = Component::new();
+    let sphere = comp.add_feature(FeatureClass::Sphere);
+    let torus = comp.add_feature(FeatureClass::Torus);
+    assert!(comp.feature(sphere).unwrap().parameters().is_empty());
+    assert!(comp.feature(torus).unwrap().parameters().is_empty());
+    assert_eq!(comp.feature(sphere).unwrap().name(), "Sphere1");
+    assert_eq!(comp.feature(torus).unwrap().name(), "Torus1");
+
+    // The open question (differential confirmation): whether the API
+    // exposes the primitive dimensions (the sphere radius; the torus major
+    // and minor radii) as model parameters of the feature, and under which
+    // role names and collection order. M-Z §18 directs creating each
+    // primitive in the UI and listing its parameters.
 }

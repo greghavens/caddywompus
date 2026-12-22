@@ -414,10 +414,10 @@ mod tests {
     #[test]
     fn class_index_and_identity() {
         // SurfaceDeleteFace takes index 34 (the hole the Thicken arm skipped
-        // over); COUNT is now 47 (the Web, volumetric and direct-edit
-        // additions). class_type is the settled §1.10 string.
+        // over); COUNT is now 49 (the Web, volumetric, direct-edit and
+        // Sphere/Torus additions). class_type is the settled §1.10 string.
         assert_eq!(FeatureClass::SurfaceDeleteFace.index(), 34);
-        assert_eq!(FeatureClass::COUNT, 47);
+        assert_eq!(FeatureClass::COUNT, 49);
         assert_eq!(
             FeatureClass::SurfaceDeleteFace.class_type(),
             "adsk::fusion::SurfaceDeleteFaceFeature"

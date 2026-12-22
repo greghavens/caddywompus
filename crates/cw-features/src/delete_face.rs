@@ -460,12 +460,12 @@ mod tests {
 
     #[test]
     fn class_index_and_identity() {
-        // DeleteFace keeps its settled index 15; COUNT is now 47 (the Web,
-        // volumetric and direct-edit additions). class_type is the settled
-        // §1.10 string; §1.3 lists DeleteFaceFeature among the proxyable
-        // classes.
+        // DeleteFace keeps its settled index 15; COUNT is now 49 (the Web,
+        // volumetric, direct-edit and Sphere/Torus additions). class_type is
+        // the settled §1.10 string; §1.3 lists DeleteFaceFeature among the
+        // proxyable classes.
         assert_eq!(FeatureClass::DeleteFace.index(), 15);
-        assert_eq!(FeatureClass::COUNT, 47);
+        assert_eq!(FeatureClass::COUNT, 49);
         assert_eq!(
             FeatureClass::DeleteFace.class_type(),
             "adsk::fusion::DeleteFaceFeature"

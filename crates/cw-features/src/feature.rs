@@ -89,6 +89,11 @@ pub enum FeatureClass {
     ReplaceFace,
     ReverseNormal,
     Remove,
+    // M-Z §18: the two primitives the API cannot create (the UI produces them);
+    // they declare no class-specific members (M-Z §1.3) and their collections
+    // are read-only.
+    Sphere,
+    Torus,
 }
 
 impl FeatureClass {
@@ -146,11 +151,13 @@ impl FeatureClass {
             Self::ReplaceFace => 44,
             Self::ReverseNormal => 45,
             Self::Remove => 46,
+            Self::Sphere => 47,
+            Self::Torus => 48,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 47;
+    pub const COUNT: usize = 49;
 
     /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -204,15 +211,18 @@ impl FeatureClass {
             Self::ReplaceFace => "adsk::fusion::ReplaceFaceFeature",
             Self::ReverseNormal => "adsk::fusion::ReverseNormalFeature",
             Self::Remove => "adsk::fusion::RemoveFeature",
+            Self::Sphere => "adsk::fusion::SphereFeature",
+            Self::Torus => "adsk::fusion::TorusFeature",
         }
     }
 
     /// Whether the class has `nativeObject` and `createForAssemblyContext` (A–L §1.3 and
     /// M–Z §1.3). Box, Cylinder, Coil, CopyPasteBody, CutPasteBody and FormFeature have
-    /// no such members; every other modelled class carries them — including the M–Z
-    /// classes Thread and Revolve, since M–Z §1.3 settles every M–Z class's members
-    /// except SphereFeature, TorusFeature and RuleFilletFeature, which are not modelled
-    /// here.
+    /// no such members; SphereFeature and TorusFeature have none either (M–Z §1.3: they
+    /// declare no class-specific members at all — they inherit only what `Feature`
+    /// declares); every other modelled class carries them — including the M–Z classes
+    /// Thread and Revolve. RuleFilletFeature is the remaining M–Z exception and is not
+    /// modelled here.
     #[must_use]
     pub const fn is_proxyable(self) -> bool {
         !matches!(
@@ -223,6 +233,8 @@ impl FeatureClass {
                 | Self::CopyPasteBodies
                 | Self::CutPasteBodies
                 | Self::Form
+                | Self::Sphere
+                | Self::Torus
         )
     }
 
@@ -327,6 +339,11 @@ impl FeatureClass {
             Self::ReplaceFace => "FeatureReplaceFace",
             Self::ReverseNormal => "FeatureReverseNormal",
             Self::Remove => "FeatureRemove",
+            // Sphere's and Torus's keys are not in the §23.3 table (capture item,
+            // `UNCERTAIN.md`): the API cannot create these primitives, and the keys
+            // below follow the Revolve precedent (provisional).
+            Self::Sphere => "FeatureSphere",
+            Self::Torus => "FeatureTorus",
         }
     }
 
@@ -414,6 +431,10 @@ impl FeatureClass {
             Self::ReplaceFace => "Replace Face",
             Self::ReverseNormal => "Reverse Normal",
             Self::Remove => "Remove",
+            // Provisional display strings for Sphere and Torus (same reason as the
+            // keys above; `UNCERTAIN.md`).
+            Self::Sphere => "Sphere",
+            Self::Torus => "Torus",
         }
     }
 
@@ -843,7 +864,8 @@ mod tests {
         ] {
             assert!(class.is_proxyable(), "{} should be proxyable", class);
         }
-        // Not proxyable: no such members (A–L §1.3 exceptions).
+        // Not proxyable: no such members (A–L §1.3 exceptions, plus the M–Z
+        // §1.3 exceptions SphereFeature and TorusFeature).
         for class in [
             FeatureClass::Box,
             FeatureClass::Cylinder,
@@ -851,18 +873,22 @@ mod tests {
             FeatureClass::CopyPasteBodies,
             FeatureClass::CutPasteBodies,
             FeatureClass::Form,
+            FeatureClass::Sphere,
+            FeatureClass::Torus,
         ] {
             assert!(!class.is_proxyable(), "{} should not be proxyable", class);
         }
-        // The modelled M–Z classes carry the members too (M–Z §1.3: every M–Z class
-        // except SphereFeature, TorusFeature and RuleFilletFeature, none of which is
-        // modelled here).
+        // The modelled M–Z classes carry the members too (M–Z §1.3: every M–Z
+        // class except SphereFeature, TorusFeature and RuleFilletFeature; the
+        // first two are modelled above as non-proxyable, RuleFilletFeature is
+        // not modelled here).
         assert!(FeatureClass::Thread.is_proxyable());
         assert!(FeatureClass::Revolve.is_proxyable());
         assert!(FeatureClass::Sweep.is_proxyable());
         assert!(FeatureClass::Pipe.is_proxyable());
-        // The table covers every modelled class: the six exceptions are the only
-        // non-proxyable classes among the 32 modelled variants (dense indices 0..=31).
+        // The table covers every modelled class: the eight exceptions are the
+        // only non-proxyable classes among the 49 modelled variants (dense
+        // indices 0..=48).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
