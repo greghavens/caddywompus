@@ -11,6 +11,7 @@ use cw_features::hole::{
 };
 use cw_features::{
     BaseMember, Component, ExtentDefinition, ExtentDirection, ExtentEntity, ExtentOwner,
+    ExtentRole,
     FeatureClass, FeatureError, FeatureErrorCode, FeatureId, FeatureList, ModelParameter, ParamId,
     ParameterRegistry, ValueInput, clear_last_error, get_last_error, record_feature_error,
     call_member, role_units, unique_name,
@@ -166,91 +167,174 @@ fn role_units_mapping() {
     assert_eq!(role_units("Revolutions"), "");
 }
 
-/// CF-5: standalone distance getter follows the §1.7 Base pattern, with the −2 → null
-/// fixture exception.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn distance_extent_standalone_getter() {
-    let def = ExtentDefinition::create_distance(Some(ValueInput::Real(5.0))).unwrap();
-    assert_eq!(
-        def.distance(None).unwrap(),
-        BaseMember::Standalone(ValueInput::Real(5.0))
-    );
-    // Fixture G (U-GEN4): standalone created with −2 reads null.
-    let def = ExtentDefinition::create_distance(Some(ValueInput::Real(-2.0))).unwrap();
-    assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
+/// An extent owner of a chosen class with named role parameters.
+struct TestOwner {
+    class: FeatureClass,
+    fid: FeatureId,
+    params: Vec<(&'static str, ParamId)>,
 }
 
-/// CF-6: the getter on a direct design returns the stored flag (no error modeled).
+impl ExtentOwner for TestOwner {
+    fn feature_class(&self) -> FeatureClass {
+        self.class
+    }
+    fn feature_id(&self) -> FeatureId {
+        self.fid
+    }
+    fn extrude_flip(&self) -> bool {
+        false
+    }
+    fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
+        Ok(())
+    }
+    fn mark_recompute_pending(&mut self) {}
+    fn param_by_role(&self, role: &str) -> Option<ParamId> {
+        self.params
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map(|(_, id)| *id)
+    }
+}
+
+/// A standalone distance definition reads null for any value; attached, the side decides
+/// which extrude distance it reads, a hole reads its depth and any other owner is code 2.
 #[test]
-#[ignore = "needs differential confirmation"]
+fn distance_extent_standalone_getter() {
+    for value in [5.0, -2.0, 0.0] {
+        let def = ExtentDefinition::create_distance(Some(ValueInput::Real(value))).unwrap();
+        clear_last_error();
+        assert_eq!(def.distance(None).unwrap(), BaseMember::Null);
+        assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    }
+    let mut c = Component::new();
+    let mut reg = ParameterRegistry::new(c.id());
+    let along = reg.allocate("AlongDistance", "1");
+    let against = reg.allocate("AgainstDistance", "2");
+    let depth = reg.allocate("HoleDepth", "3");
+    let f = c.add_feature(FeatureClass::Extrude);
+    let distance = || ExtentDefinition::create_distance(Some(ValueInput::Real(1.0))).unwrap();
+    let one = c.add_extent(distance());
+    let two = c.add_extent(distance());
+    c.bind_extent(one, f, ExtentRole::SideOne).unwrap();
+    c.bind_extent(two, f, ExtentRole::SideTwo).unwrap();
+    let extrude = TestOwner {
+        class: FeatureClass::Extrude,
+        fid: f,
+        params: vec![("AlongDistance", along), ("AgainstDistance", against)],
+    };
+    assert_eq!(
+        c.extent(one).unwrap().distance(Some(&extrude)).unwrap(),
+        BaseMember::Attached(along)
+    );
+    assert_eq!(
+        c.extent(two).unwrap().distance(Some(&extrude)).unwrap(),
+        BaseMember::Attached(against)
+    );
+    let hole = TestOwner {
+        class: FeatureClass::Hole,
+        fid: f,
+        params: vec![("HoleDepth", depth)],
+    };
+    assert_eq!(
+        c.extent(one).unwrap().distance(Some(&hole)).unwrap(),
+        BaseMember::Attached(depth)
+    );
+    let draft = TestOwner {
+        class: FeatureClass::Draft,
+        fid: f,
+        params: vec![("AlongDistance", along)],
+    };
+    assert_eq!(
+        c.extent(one).unwrap().distance(Some(&draft)).unwrap_err().code(),
+        FeatureErrorCode::InternalValidationError
+    );
+}
+
+/// The suppressed getter reads false with no error on a direct design and on a deleted
+/// feature.
+#[test]
 fn is_suppressed_on_direct_design() {
     let mut c = Component::new_direct();
     let f = c.add_feature(FeatureClass::Extrude);
-    assert_eq!(c.is_suppressed(f), Some(false));
+    clear_last_error();
+    assert!(!c.is_suppressed(f));
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    let mut p = Component::new();
+    let g = p.add_feature(FeatureClass::Extrude);
+    p.set_suppressed(g, true).unwrap();
+    assert!(p.is_suppressed(g));
+    p.delete_me(g).unwrap();
+    assert!(!p.is_suppressed(g));
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
 }
 
-/// CF-7: deleting an already-deleted feature fails with code 2 (the modeled choice).
+/// Deleting an already-deleted feature fails with code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn delete_me_already_deleted() {
     let mut c = Component::new();
     let f = c.add_feature(FeatureClass::Extrude);
-    c.delete_me(f).unwrap();
+    assert!(c.delete_me(f).unwrap());
     let err = c.delete_me(f).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+    clear_last_error();
+    record_feature_error(&err);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
 }
 
-/// CF-8: the attached getter on a non-extrude owner falls back to the stored flag.
+/// Attached to an owner that is not an extrude, the through-all direction reads false and
+/// the setter does nothing and returns false, with no error.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn through_all_attached_non_extrude() {
-    struct HoleOwner {
-        fid: FeatureId,
-    }
-    impl ExtentOwner for HoleOwner {
-        fn feature_class(&self) -> FeatureClass {
-            FeatureClass::Hole
-        }
-        fn feature_id(&self) -> FeatureId {
-            self.fid
-        }
-        fn extrude_flip(&self) -> bool {
-            false
-        }
-        fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
-            Ok(())
-        }
-        fn mark_recompute_pending(&mut self) {}
-        fn param_by_role(&self, _role: &str) -> Option<ParamId> {
-            None
-        }
-    }
     let mut c = Component::new();
     let f = c.add_feature(FeatureClass::Hole);
     let e = c.add_extent(ExtentDefinition::create_through_all());
     c.set_extent_parent(e, f).unwrap();
-    let def = c.extent(e).unwrap();
-    let owner = HoleOwner { fid: f };
-    // Modeled fallback: the stored flag (true), NOT the extrude's inversion.
-    assert!(def.through_all_is_positive(Some(&owner)).unwrap());
+    let mut owner = TestOwner {
+        class: FeatureClass::Hole,
+        fid: f,
+        params: Vec::new(),
+    };
+    clear_last_error();
+    assert!(!c.extent(e).unwrap().through_all_is_positive(Some(&owner)).unwrap());
+    let set = c
+        .extent_mut(e)
+        .unwrap()
+        .set_through_all_is_positive(Some(&mut owner), false)
+        .unwrap();
+    assert!(!set);
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
     let _ = ExtentEntity::Profile;
 }
 
-/// CF-9: the setter is modeled as not roll-back gated; a direct feature fails with code 2.
+/// The suppressed setter is not roll-back gated; direct and deleted features return false
+/// with no error; unsuppressing a feature that is not suppressed is code 3.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn is_suppressed_setter_gating() {
     let mut c = Component::new();
     let f = c.add_feature(FeatureClass::Extrude);
+    let g = c.add_feature(FeatureClass::Extrude);
     c.roll_to(f).unwrap(); // the feature is rolled back now
-    // Modeled: suppression is not gated, so it succeeds while rolled back.
-    assert!(c.set_suppressed(f, true).is_ok());
-    // Direct design: code 2 (modeled).
+    let before = c.rollback_state(g);
+    assert!(c.set_suppressed(f, true).unwrap());
+    // The marker stays where it was: the later feature is still past it.
+    assert_eq!(c.rollback_state(g), before);
+    // Re-suppressing succeeds.
+    assert!(c.set_suppressed(f, true).unwrap());
+    // Unsuppressing a feature that is not suppressed has no target.
+    assert_eq!(
+        c.set_suppressed(g, false).unwrap_err().code(),
+        FeatureErrorCode::BadApiCallError
+    );
+    // Direct design: false, no error, the getter still reads false.
     let mut d = Component::new_direct();
-    let g = d.add_feature(FeatureClass::Extrude);
-    let err = d.set_suppressed(g, true).unwrap_err();
-    assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+    let h = d.add_feature(FeatureClass::Extrude);
+    clear_last_error();
+    assert!(!d.set_suppressed(h, true).unwrap());
+    assert!(!d.is_suppressed(h));
+    assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+    // Deleted feature: false.
+    c.delete_me(g).unwrap();
+    assert!(!c.set_suppressed(g, true).unwrap());
 }
 
 /// CF-10: `Extrude1` confirmed; the other display values are provisional strings.
@@ -301,64 +385,44 @@ fn initial_param_expression_placeholder() {
     }
 }
 
-/// CF-14: the modeled side-flag → side mapping (flag true → Side1Offset, false → Side2Offset;
-/// a fresh definition has the flag false).
+/// The to-entity side flag means "side two": the side-one definition reads `Side1Offset`,
+/// the definition bound to side two reads `Side2Offset`, a non-extrude owner reads null.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn to_entity_side_flag_mapping() {
-    struct ExtrudeOwner {
-        fid: FeatureId,
-        params: Vec<(&'static str, ParamId)>,
-    }
-    impl ExtentOwner for ExtrudeOwner {
-        fn feature_class(&self) -> FeatureClass {
-            FeatureClass::Extrude
-        }
-        fn feature_id(&self) -> FeatureId {
-            self.fid
-        }
-        fn extrude_flip(&self) -> bool {
-            false
-        }
-        fn set_extrude_flip(&mut self, _flip: bool) -> Result<(), FeatureError> {
-            Ok(())
-        }
-        fn mark_recompute_pending(&mut self) {}
-        fn param_by_role(&self, role: &str) -> Option<ParamId> {
-            self.params
-                .iter()
-                .find(|(r, _)| *r == role)
-                .map(|(_, id)| *id)
-        }
-    }
     let mut c = Component::new();
     let mut reg = ParameterRegistry::new(c.id());
     let side1 = reg.allocate("Side1Offset", "1");
     let side2 = reg.allocate("Side2Offset", "2");
     let f = c.add_feature(FeatureClass::Extrude);
-    let e = c.add_extent(
-        ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap(),
-    );
-    c.set_extent_parent(e, f).unwrap();
-    let owner = ExtrudeOwner {
+    let to_face =
+        || ExtentDefinition::create_to_entity(Some(ExtentEntity::BRepFace), true, None).unwrap();
+    let one = c.add_extent(to_face());
+    let two = c.add_extent(to_face());
+    assert!(!c.extent(one).unwrap().is_side_two());
+    c.bind_extent(one, f, ExtentRole::SideOne).unwrap();
+    c.bind_extent(two, f, ExtentRole::SideTwo).unwrap();
+    assert!(c.extent(two).unwrap().is_side_two());
+    let owner = TestOwner {
+        class: FeatureClass::Extrude,
         fid: f,
         params: vec![("Side1Offset", side1), ("Side2Offset", side2)],
     };
-    // Modeled: the fresh (false) flag reads the side-two parameter through the
-    // attachment.
     assert_eq!(
-        c.extent(e).unwrap().to_entity_offset(Some(&owner)).unwrap(),
+        c.extent(one).unwrap().to_entity_offset(Some(&owner)).unwrap(),
+        BaseMember::Attached(side1)
+    );
+    assert_eq!(
+        c.extent(two).unwrap().to_entity_offset(Some(&owner)).unwrap(),
         BaseMember::Attached(side2)
     );
-    // Both sides through actual attachment (finding 17): the stored-state setter flips
-    // the flag, and the same attachment now reads the side-one parameter.
-    c.extent_mut(e)
-        .unwrap()
-        .set_to_entity_side_one(true)
-        .unwrap();
+    let hole = TestOwner {
+        class: FeatureClass::Hole,
+        fid: f,
+        params: Vec::new(),
+    };
     assert_eq!(
-        c.extent(e).unwrap().to_entity_offset(Some(&owner)).unwrap(),
-        BaseMember::Attached(side1)
+        c.extent(one).unwrap().to_entity_offset(Some(&hole)).unwrap(),
+        BaseMember::Null
     );
 }
 
