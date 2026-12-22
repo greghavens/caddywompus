@@ -18,6 +18,26 @@ use crate::token::{MAX_WIDE_LEN, Str, StrForm, tag};
 /// The longest joined type name the kernel reads is one byte shorter than this.
 pub const TYPE_NAME_LIMIT: usize = 255;
 
+/// A unit vector read whose squared length is below this is the zero vector.
+pub const UNIT_VECTOR_MIN_SQUARED: f64 = 1e-20;
+
+/// A transform as a typed read returns it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    /// The rotation part, by rows.
+    pub matrix: [[f64; 3]; 3],
+    /// The translation.
+    pub translation: [f64; 3],
+    /// The scale factor.
+    pub scale: f64,
+    /// Whether the transform rotates.
+    pub rotate: bool,
+    /// Whether the transform reflects.
+    pub reflect: bool,
+    /// Whether the transform shears.
+    pub shear: bool,
+}
+
 /// The C whitespace set the kernel skips in text: space, tab, line feed, vertical tab, form
 /// feed and carriage return.
 pub(crate) const fn is_space(b: u8) -> bool {
@@ -25,7 +45,7 @@ pub(crate) const fn is_space(b: u8) -> bool {
 }
 
 /// The text block a typed read is parsing from. The kernel ends the block's bytes with a zero
-/// byte; a zero byte (that one or one inside the block) ends the text for every parse.
+/// byte; a zero byte (that one or one inside the block) ends a number or word being parsed.
 #[derive(Debug, Clone, Copy)]
 struct Text<'a> {
     block: &'a [u8],
@@ -46,10 +66,12 @@ impl<'a> Text<'a> {
         }
     }
 
-    /// Whether only whitespace is left (a zero byte ends the text).
+    /// Whether the block is used up: after skipping whitespace, the cursor is at or past the
+    /// zero byte appended after the block. A zero byte inside the block does not end it: the
+    /// reads that follow meet it as they meet any other byte.
     fn is_blank(&mut self) -> bool {
         self.skip_space();
-        self.at() == 0
+        self.pos >= self.block.len()
     }
 
     /// Stream offset of the cursor (the appended zero lies one past the block).
@@ -482,10 +504,12 @@ impl<'a> TypedReader<'a> {
 
     /// A logical: tag 0x0A (true), 0x0B (false) or 0x04 (true when not zero). From text: an
     /// integer when the text starts with a digit or `-` (true when not zero), otherwise a
-    /// word that must begin `false_word` or `true_word` (case as written).
+    /// word that must begin `false_word` or `true_word` (case as written); an empty word, at a
+    /// zero byte inside the block, is false.
     ///
     /// # Errors
-    /// [`ErrorKind::MissingLogical`] for any other tag or word;
+    /// [`ErrorKind::MissingLogical`] for any other tag or word; [`ErrorKind::MissingInteger`]
+    /// for a `-` without digits;
     /// [`ErrorKind::IdentifierTooLong`] for a word of 50 bytes or more;
     /// [`ErrorKind::UnexpectedEof`]; [`ErrorKind::IntegerOutOfRange`].
     pub fn logical_with(&mut self, false_word: &[u8], true_word: &[u8]) -> Result<bool> {
@@ -493,7 +517,8 @@ impl<'a> TypedReader<'a> {
             Source::Text => {
                 let text = self.text_mut();
                 if text.at().is_ascii_digit() || text.at() == b'-' {
-                    return Ok(text.long(ErrorKind::MissingLogical)? as i32 != 0);
+                    // Read as an integer: a `-` without digits fails as an integer read does.
+                    return Ok(text.long(ErrorKind::MissingInteger)? as i32 != 0);
                 }
                 let start = text.pos;
                 while text.at() != 0 && !is_space(text.at()) {
@@ -504,7 +529,9 @@ impl<'a> TypedReader<'a> {
                     text.pos = start;
                     return Err(text.error(ErrorKind::IdentifierTooLong));
                 }
-                let prefix = |kw: &[u8]| !word.is_empty() && kw.starts_with(word);
+                // The word must begin one of the two words; the empty word (at a zero byte
+                // inside the block) begins the false word, and the zero byte is consumed.
+                let prefix = |kw: &[u8]| kw.starts_with(word);
                 let value = if prefix(false_word) {
                     false
                 } else if prefix(true_word) {
@@ -513,6 +540,9 @@ impl<'a> TypedReader<'a> {
                     text.pos = start;
                     return Err(text.error(ErrorKind::MissingLogical));
                 };
+                if word.is_empty() {
+                    text.pos += 1;
+                }
                 text.skip_space();
                 Ok(value)
             }
@@ -566,6 +596,12 @@ impl<'a> TypedReader<'a> {
             }
             Source::Binary(_, at) => return Err(SabError::new(ErrorKind::MissingReal, at)),
         };
+        self.finite(v, at)
+    }
+
+    /// A floating value read as a field must be finite: a non-finite one is a problem, an
+    /// error when problems stop the restore and kept as read when it carries on.
+    fn finite(&self, v: f64, at: usize) -> Result<f64> {
         if v.is_finite() || self.t.problems().carry_on() {
             Ok(v)
         } else {
@@ -574,6 +610,183 @@ impl<'a> TypedReader<'a> {
                 at,
             ))
         }
+    }
+
+    /// `N` doubles: tag `want` then `N` doubles, or `N` doubles parsed from the same text
+    /// block (text and binary are never mixed in one value). Each is checked as
+    /// [`TypedReader::double`] checks one.
+    fn doubles<const N: usize>(&mut self, want: u8) -> Result<[f64; N]> {
+        let mut v = [0.0; N];
+        let at = match self.source()? {
+            Source::Text => {
+                let text = self.text_mut();
+                let at = text.offset();
+                for c in &mut v {
+                    *c = text.double()?;
+                }
+                at
+            }
+            Source::Binary(t, at) if t == want => {
+                for c in &mut v {
+                    *c = self.t.take_f64().map_err(|e| self.fix_eof(e, at))?;
+                }
+                at
+            }
+            Source::Binary(_, at) => return Err(SabError::new(ErrorKind::MissingReal, at)),
+        };
+        for c in v {
+            self.finite(c, at)?;
+        }
+        Ok(v)
+    }
+
+    /// A position: tag 0x13 and three doubles, or three numbers from text.
+    ///
+    /// # Errors
+    /// As [`TypedReader::double`], for the tag and for each coordinate.
+    pub fn position(&mut self) -> Result<[f64; 3]> {
+        self.doubles(tag::POSITION)
+    }
+
+    /// A vector: tag 0x14 and three doubles, or three numbers from text.
+    ///
+    /// # Errors
+    /// As [`TypedReader::double`], for the tag and for each component.
+    pub fn vector(&mut self) -> Result<[f64; 3]> {
+        self.doubles(tag::VECTOR)
+    }
+
+    /// A parameter-space position: tag 0x16 and two doubles, or two numbers from text.
+    ///
+    /// # Errors
+    /// As [`TypedReader::double`], for the tag and for each coordinate.
+    pub fn param_position(&mut self) -> Result<[f64; 2]> {
+        self.doubles(tag::PARAM_POSITION)
+    }
+
+    /// A unit vector: read as a [`TypedReader::vector`], then scaled to unit length when the
+    /// sum of the squared components (added in order) is at least [`UNIT_VECTOR_MIN_SQUARED`];
+    /// otherwise (a NaN sum too) it is the zero vector. An infinite component (kept when the
+    /// restore carries on) makes the finite ones zero and the infinite ones NaN.
+    ///
+    /// # Errors
+    /// As [`TypedReader::vector`].
+    pub fn unit_vector(&mut self) -> Result<[f64; 3]> {
+        let [x, y, z] = self.vector()?;
+        let s = x * x + y * y + z * z;
+        if s >= UNIT_VECTOR_MIN_SQUARED {
+            let l = s.sqrt();
+            Ok([x / l, y / l, z / l])
+        } else {
+            Ok([0.0; 3])
+        }
+    }
+
+    /// A matrix: three [`TypedReader::vector`]s, its rows.
+    ///
+    /// # Errors
+    /// As [`TypedReader::vector`].
+    pub fn matrix(&mut self) -> Result<[[f64; 3]; 3]> {
+        Ok([self.vector()?, self.vector()?, self.vector()?])
+    }
+
+    /// A transform: a [`TypedReader::matrix`], a translation [`TypedReader::vector`], a scale
+    /// [`TypedReader::double`], then three logicals with the words `no_rotate`/`rotate`,
+    /// `no_reflect`/`reflect` and `no_shear`/`shear`.
+    ///
+    /// # Errors
+    /// As the reads it is made of.
+    pub fn transform(&mut self) -> Result<Transform> {
+        Ok(Transform {
+            matrix: self.matrix()?,
+            translation: self.vector()?,
+            scale: self.double()?,
+            rotate: self.logical_with(b"no_rotate", b"rotate")?,
+            reflect: self.logical_with(b"no_reflect", b"reflect")?,
+            shear: self.logical_with(b"no_shear", b"shear")?,
+        })
+    }
+
+    /// A single-precision value: tag 0x05 and four bytes, or a number from text rounded to
+    /// single precision. Not checked for finiteness.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingReal`] for any other tag or text that is not a number;
+    /// [`ErrorKind::UnexpectedEof`].
+    pub fn float(&mut self) -> Result<f32> {
+        match self.source()? {
+            Source::Text => Ok(self.text_mut().double()? as f32),
+            Source::Binary(tag::FLOAT, at) => self.t.take_f32().map_err(|e| self.fix_eof(e, at)),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingReal, at)),
+        }
+    }
+
+    /// A 64-bit integer: tag 0x17 and eight bytes, or tag 0x04 and a value of the stream's
+    /// width (which must fit 32 bits on an 8-byte stream). From text: a decimal integer,
+    /// clamped to the 64-bit range.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingInt64`] for any other tag or text that does not start with a
+    /// number; [`ErrorKind::UnexpectedEof`]; [`ErrorKind::IntegerOutOfRange`].
+    pub fn int64(&mut self) -> Result<i64> {
+        match self.source()? {
+            Source::Text => self.text_mut().long(ErrorKind::MissingInt64),
+            Source::Binary(tag::INT64, at) => self.t.take_i64().map_err(|e| self.fix_eof(e, at)),
+            Source::Binary(tag::INT, at) => self.width_int(at),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingInt64, at)),
+        }
+    }
+
+    /// A short integer: tag 0x03 and a signed 2-byte value. From text: a decimal integer, its
+    /// low 16 bits.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingInteger`] for any other tag (0x04 and the string tags too) or text
+    /// that does not start with a number; [`ErrorKind::UnexpectedEof`].
+    pub fn short(&mut self) -> Result<i16> {
+        match self.source()? {
+            Source::Text => Ok(self.text_mut().long(ErrorKind::MissingInteger)? as i16),
+            Source::Binary(tag::SHORT, at) => self.t.take_i16().map_err(|e| self.fix_eof(e, at)),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingInteger, at)),
+        }
+    }
+
+    /// A character: tag 0x02 and one byte of any value. From text: the byte at the cursor,
+    /// consumed.
+    ///
+    /// # Errors
+    /// [`ErrorKind::MissingInteger`] for any other tag (0x01 too);
+    /// [`ErrorKind::UnexpectedEof`] at the end of the data, or from text at a zero byte or a
+    /// 0xFF byte.
+    pub fn character(&mut self) -> Result<u8> {
+        match self.source()? {
+            Source::Text => {
+                let text = self.text_mut();
+                let b = text.at();
+                if b == 0 || b == 0xFF {
+                    return Err(text.error(ErrorKind::UnexpectedEof));
+                }
+                text.pos += 1;
+                Ok(b)
+            }
+            Source::Binary(tag::CHAR, at) => self.t.take_u8().map_err(|e| self.fix_eof(e, at)),
+            Source::Binary(_, at) => Err(SabError::new(ErrorKind::MissingInteger, at)),
+        }
+    }
+
+    /// The byte that opens or closes a subtype where a typed restore expects one: one byte of
+    /// any value, consumed. With text pending in the active block nothing is consumed (a
+    /// block holding only whitespace is dropped first).
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnexpectedEof`] at the end of the data.
+    pub fn subtype_mark(&mut self) -> Result<()> {
+        if self.settle_text() {
+            return Ok(());
+        }
+        let at = self.t.offset();
+        self.t.take_u8().map_err(|e| self.fix_eof(e, at))?;
+        Ok(())
     }
 
     /// A string: tag 0x07, 0x08 or 0x09 with its length and bytes. From text: a decimal
@@ -649,8 +862,8 @@ impl<'a> TypedReader<'a> {
     }
 
     /// A type name: sub-identifier tokens (0x0E) then an identifier token (0x0D); returns the
-    /// encoded name tokens. Text blocks holding only whitespace before it are skipped; text
-    /// cannot supply a name.
+    /// encoded name tokens, with any text blocks between them. Text blocks holding only
+    /// whitespace before it and between its parts are skipped; text cannot supply a name.
     ///
     /// # Errors
     /// [`ErrorKind::MissingTypeName`] for pending text, a block with text in it, or a token
@@ -673,11 +886,21 @@ impl<'a> TypedReader<'a> {
         };
         let data = self.t.data();
         let mut joined = 0usize;
+        let mut parts = 0usize;
         loop {
             let at = self.t.offset();
             let Some(t) = self.t.peek_tag() else {
                 return Err(SabError::new(ErrorKind::UnexpectedEof, at));
             };
+            if t == tag::TEXT {
+                // A block between the parts must hold only whitespace.
+                self.t.advance(1);
+                self.open_block(at)?;
+                if self.settle_text() {
+                    return Err(self.text_mut().error(ErrorKind::MissingTypeName));
+                }
+                continue;
+            }
             if t != tag::SUB_IDENT && t != tag::IDENT {
                 return Err(SabError::new(ErrorKind::MissingTypeName, at));
             }
@@ -687,7 +910,8 @@ impl<'a> TypedReader<'a> {
                 .take_bytes(len)
                 .map_err(|e| SabError::new(e.kind, at))?;
             // A `-` joins each part after the first.
-            joined += len + usize::from(at > start);
+            joined += len + usize::from(parts > 0);
+            parts += 1;
             if joined >= TYPE_NAME_LIMIT {
                 return Err(SabError::new(ErrorKind::IdentifierTooLong, start));
             }
