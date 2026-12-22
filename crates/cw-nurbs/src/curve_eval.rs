@@ -1,22 +1,12 @@
 //! [`CurveEvaluator`] implementation for NURBS curves: evaluation, batch evaluation,
 //! closest-point parameters, arc length and stroking.
 
-use cw_compute::{Compute, Target};
 use cw_math::Interval;
 use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError, check_batch};
 
-use crate::basis::curve_span_parameter;
 use crate::curve::{NurbsCurve, POINT_TOLERANCE};
 use crate::curve_length::EvalCache;
-use crate::eval::MAX_DERIVATIVE_ORDER;
-use crate::point::{ControlPoint, axpy};
-
-/// Batch size at or above which evaluation routes through cw-compute (the GPU backend when
-/// selected and available, the CPU reference otherwise). Below it, small operations stay on the
-/// serial scalar path: cw-compute's own CPU kernel runs serially under this size anyway, and
-/// with the GPU features compiled in every routed call pays device selection and launch
-/// overhead that only large batches amortize.
-pub(crate) const COMPUTE_BATCH_MIN: usize = 4096;
+use crate::point::ControlPoint;
 
 /// Number of stroke-tolerance steps per knot span in the closest-point search: the span is
 /// sampled with a chord tolerance of its width divided by this.
@@ -61,7 +51,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
         }
     }
 
-    /// Batch evaluation of one derivative row.
+    /// Batch evaluation of one derivative row: each parameter is checked and evaluated in
+    /// turn through the curve's own evaluator, writing up to the first refused parameter.
     fn batch_row<T>(
         &self,
         params: &[f64],
@@ -70,76 +61,11 @@ impl<P: ControlPoint> NurbsCurve<P> {
         pick: impl Fn([[f64; 3]; 4]) -> T,
     ) -> Result<(), EvalError> {
         check_batch(params.len(), out.len())?;
-        // Large, fully valid batches route through cw-compute; validating every parameter
-        // first lets the routed path compute the whole batch before writing anything. Any
-        // failure falls through to the serial loop below, which writes up to the first
-        // refused parameter.
-        if params.len() >= COMPUTE_BATCH_MIN
-            && params.iter().all(|&t| self.accepts_parameter(t))
-            && let Ok(ders) = self.compute_derivatives(params, order)
-        {
-            crate::routing::note_routed_batch();
-            for (o, c) in out.iter_mut().zip(ders) {
-                *o = pick(c);
-            }
-            return Ok(());
-        }
         for (o, &t) in out.iter_mut().zip(params) {
             self.check(t)?;
             *o = pick(self.eval_at(t, order));
         }
         Ok(())
-    }
-
-    /// Batch knot spans and basis derivatives through cw-compute (GPU backend when selected
-    /// and available, CPU reference otherwise), then the homogeneous assembly and the quotient
-    /// rule per element. The backend is selected once for the whole batch.
-    ///
-    /// Bit-identical to the serial path: the span kernel runs on the same span-selection
-    /// parameters, the basis kernels mirror the basis dispatch of the serial kernel cell for
-    /// cell, the homogeneous accumulation repeats it operation for operation, and
-    /// [`rational_curve_ders`](crate::eval::rational_curve_ders) is the serial quotient rule
-    /// itself.
-    fn compute_derivatives(
-        &self,
-        params: &[f64],
-        order: usize,
-    ) -> Result<Vec<[[f64; 3]; 4]>, cw_compute::ComputeError> {
-        let order = order.min(MAX_DERIVATIVE_ORDER);
-        let degree = self.degree();
-        let n = self.ev_count();
-        let knots = self.ev_knots();
-        let hw = self.ev_points();
-        let rational = self.ev_rational();
-        let count = params.len();
-        let row = (order + 1) * (degree + 1);
-        let ts: Vec<f64> = params.iter().map(|&p| self.wrap(p)).collect();
-        let sel: Vec<f64> = ts
-            .iter()
-            .map(|&t| curve_span_parameter(degree, knots, t))
-            .collect();
-        let selected = cw_compute::select(Target::Auto)?;
-        let mut spans = vec![0.0; count];
-        Compute::find_spans_selected(&selected, degree, knots, n, &sel, &mut spans)?;
-        let mut ders = vec![0.0; count * row];
-        Compute::basis_derivatives_selected(
-            &selected, degree, knots, &spans, &ts, order, &mut ders,
-        )?;
-        let top = if order == 0 { 0 } else { order.min(degree) };
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            let base = spans[i] as usize - degree;
-            let mut h = [[0.0; 4]; 4];
-            for k in 0..=top {
-                let mut acc = [0.0; 4];
-                for j in 0..=degree {
-                    acc = axpy(acc, ders[i * row + k * (degree + 1) + j], hw[base + j]);
-                }
-                h[k] = acc;
-            }
-            out.push(crate::eval::rational_curve_ders(&h, order, rational));
-        }
-        Ok(out)
     }
 
     /// Fusion's curvature at `t`: for `d1 = C′`, `d2 = C″`, the vector
@@ -285,6 +211,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
     pub fn closest_parameter(&self, q: P) -> f64 {
         let q = q.xyz();
         let tol = POINT_TOLERANCE;
+        self.use_power_form();
         let r = self.parameter_range();
         let start = self.eval_at(r.start, 0)[0];
         let mut best_dist = {
