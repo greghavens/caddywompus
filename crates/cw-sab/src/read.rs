@@ -257,7 +257,10 @@ impl<'a> Tokenizer<'a> {
         if v.is_finite() {
             Ok(v)
         } else {
-            Err(SabError::new(ErrorKind::Inconsistent("non-finite number"), at))
+            Err(SabError::new(
+                ErrorKind::Inconsistent("non-finite number"),
+                at,
+            ))
         }
     }
 
@@ -284,7 +287,10 @@ impl<'a> Tokenizer<'a> {
                     if v.is_finite() {
                         Ok(Token::Float(v))
                     } else {
-                        Err(SabError::new(ErrorKind::Inconsistent("non-finite number"), at))
+                        Err(SabError::new(
+                            ErrorKind::Inconsistent("non-finite number"),
+                            at,
+                        ))
                     }
                 })
             }
