@@ -82,9 +82,11 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
-   CONFIRMED-DIVERGENT. The recorded reference outcomes are that a bottom-row-only change
-   leaves equality unchanged, and that same-column perturbations which each compare equal on
-   their own compare unequal together — not a per-cell rule.
+   CONFIRMED-DIVERGENT. The recorded reference outcomes are that the regression's single
+   bottom-row edit (cell `m[3][2]`, delta `5.0e-12`) leaves equality unchanged, and that
+   the regression's paired same-column deltas (+`0.9e-12` and −`0.9e-12` in column 1) each
+   compare equal on their own yet compare unequal together — outcomes of those particular
+   edits, not per-cell rules.
    The tested single-cell perturbations agree under both rules; cw-math's per-cell rule
    diverges in the tested bottom-row-only and paired same-column cases (the test covers
    both). Model kept.
@@ -140,8 +142,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `Matrix4::transform_point`, `Matrix3::transform_point`. Test:
     `projective_point_transform`.
     CONFIRMED. The reference point transform returns the transformed point divided by its
-    resulting w component (details in the review registry) — cw-math's `w != 1` guard is the same
-    behaviour (dividing by 1 is identity).
+    resulting w component (details in the review registry) — cw-math returns the same
+    divided coordinates. The `w != 1` guard is a cw-math implementation choice (dividing by
+    1 is identity).
 
 ## Bounding boxes
 
@@ -168,11 +171,12 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     width direction squared up to the length direction; `contains` is exact and
     boundary-inclusive. Test: `oriented_box_rules`.
     CONFIRMED-DIVERGENT. The reference constructor rejects zero-length length/width directions,
-    accepts the tested perpendicular and near-perpendicular width pairs and rejects the width
-    direction off a right angle by more than the equal-vector tolerance (details in the review
-    registry), rejects negative sizes, allows zero sizes; contains is boundary-inclusive — the
-    tested points exactly on a face were contained and the tested point just beyond the bound
-    was not, with no tolerance applied (details in the review registry). cw-math's local checks
+    accepts the tested perpendicular pair and the tested near-perpendicular width direction,
+    rejects the tested width direction further off a right angle than the accepted
+    near-perpendicular one (details in the review registry), rejects negative sizes, allows
+    zero sizes; the recorded contains outcomes are that the tested point exactly on a face was
+    contained and the tested point just beyond the bound was not (details in the review
+    registry). cw-math's local checks
     are a dot-product test (`|dot| <= 1e-12`) and |signed distance| <= size/2; the orientation
     setter rejects zero-length and non-perpendicular directions again. Two concrete differences:
     (1) the reference's direction read-back is
@@ -243,15 +247,14 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     curvature (cw-math reports `+1/r` for a sphere with outward normals), and "max" is the
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
-    CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The reference
-    principal-curvature details are recorded in the review registry. The maximum-curvature
-    output is the algebraically larger of the two curvatures and both curvatures are written
-    out. Exact sphere and
+    CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The
+    maximum-curvature output is the algebraically larger of the two curvatures and both
+    curvatures are written out (details in the review registry). Exact sphere and
     umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
-    unit `du`). EDGE DIVERGENCE: at an umbilic Fusion diverges (details in the review
-    registry) while cw-math falls back to du. Model kept.
+    unit `du`). EDGE DIVERGENCE: at an umbilic the reference skips the tangent normalisation
+    (details in the review registry) while cw-math falls back to du. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,
@@ -278,9 +281,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 25. **`area` on a geometry (non-face) evaluator fails**. Where: `SurfaceEvaluator::area`.
     Test: `area_on_geometry_evaluator`.
     CONFIRMED. The reference area export ALWAYS throws an error stating that area is only valid
-    when the evaluator is associated with a face — area on a generic surface evaluator never
-    succeeds in Fusion. The throw is the same contract as cw-math's `Err(NotSupported)`
-    (details in the review registry).
+    when the evaluator is associated with a face (details in the review registry) — area on a
+    generic surface evaluator never succeeds in Fusion. The throw is the same contract as
+    cw-math's `Err(NotSupported)`.
 
 26. **Default surface normal degeneracy**: `du × dv` normalised, failing only when a partial
     is zero or the partials are parallel within a relative `1e-12` (so the result does not

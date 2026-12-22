@@ -83,10 +83,11 @@ fn matrix_cell_out_of_range() {
 
 #[test]
 fn matrix_is_equal_tolerance() {
-    // Divergent: in the reference, a bottom-row-only change leaves equality unchanged, and
-    // two same-column perturbations that each compare equal on their own compare unequal
-    // together; cw-math's per-cell rule agrees on the tested single-cell perturbations and
-    // diverges in the tested bottom-row and paired same-column cases. Item 8.
+    // Divergent: in the reference, the regression's single bottom-row edit leaves equality
+    // unchanged, and the regression's paired same-column deltas (+0.9e-12 and -0.9e-12 in
+    // column 1) each compare equal on their own yet compare unequal together; cw-math's
+    // per-cell rule agrees on the tested single-cell perturbations and diverges in the tested
+    // bottom-row and paired same-column cases. Item 8.
     let mut b = Matrix4::IDENTITY;
     b.m[0][1] = 0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&b));
@@ -99,7 +100,7 @@ fn matrix_is_equal_tolerance() {
     c.m[2][1] = -0.9e-12;
     assert!(Matrix4::IDENTITY.is_equal_to(&c));
     // Bottom-row delta: cw-math's per-cell rule includes the bottom row and rejects this
-    // delta; the recorded reference outcome is that a bottom-row-only change leaves
+    // delta; the recorded reference outcome is that this exact bottom-row-only edit leaves
     // equality unchanged.
     let mut d = Matrix4::IDENTITY;
     d.m[3][2] = 5.0e-12;
@@ -257,12 +258,12 @@ fn bounding_box_3d_boundaries() {
 fn oriented_box_rules() {
     // Confirmed-divergent: the tested acceptance outcomes match the reference constructor —
     // the perpendicular and near-perpendicular width directions were accepted, the direction
-    // off a right angle by more than the equal-vector tolerance was rejected — and so do the
-    // tested containment outcomes: the face point was contained, the point beyond the bound
-    // was not (details in the review registry). Two differences remain — the reference's
-    // direction read-back is normalised (cw-math also squares the width up, which can affect
-    // containment), and it accepts positive infinite dimensions while cw-math rejects every
-    // non-finite size. Item 17.
+    // further off a right angle than the accepted near-perpendicular one was rejected — and
+    // so do the tested containment outcomes: the face point was contained, the point beyond
+    // the bound was not (details in the review registry). Two differences remain — the
+    // reference's direction read-back is normalised (cw-math also squares the width up, which
+    // can affect containment), and it accepts positive infinite dimensions while cw-math
+    // rejects every non-finite size. Item 17.
     let c = Point3::ORIGIN;
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
@@ -292,8 +293,9 @@ fn oriented_box_rules() {
 
 #[test]
 fn projective_point_transform() {
-    // Confirmed: the reference point transform returns projective coordinates (the result
-    // divided by the resulting w); cw-math's `w != 1` guard is the same behaviour. Item 14.
+    // Confirmed: the reference point transform returns the transformed point divided by its
+    // resulting w component; cw-math returns the same divided coordinates. The `w != 1` guard
+    // is a cw-math implementation choice (dividing by 1 is identity). Item 14.
     let mut m = Matrix4::IDENTITY;
     m.m[3][3] = 2.0;
     assert_eq!(
@@ -390,9 +392,9 @@ fn strokes_point_counts() {
 
 #[test]
 fn surface_curvature_sign() {
-    // Confirmed-divergent (mechanism): the reference's details are recorded in the
-    // review registry; exact sphere/umbilic parity is OPEN
-    // pending a reference fixture. These sphere assertions are local regressions of cw-math's
+    // Confirmed-divergent (mechanism): exact sphere/umbilic parity is OPEN pending a
+    // reference fixture (the open parity question and the recorded curvature observations
+    // are in the review registry). These sphere assertions are local regressions of cw-math's
     // own convention: the +1/r value AND the umbilic max-tangent fallback (a sphere is umbilic
     // everywhere, so the max tangent must be the unit du). Item 22.
     let s = Sphere {
@@ -460,8 +462,8 @@ fn param_anomaly_array_length() {
 #[test]
 fn area_on_geometry_evaluator() {
     // Confirmed: the reference area export ALWAYS throws that area is only valid when the
-    // evaluator is associated with a face — same contract as cw-math's Err(NotSupported).
-    // (Details in the review registry.) Item 25.
+    // evaluator is associated with a face (details in the review registry) — the same
+    // contract as cw-math's Err(NotSupported). Item 25.
     let s = Sphere {
         center: Point3::ORIGIN,
         radius: 1.0,

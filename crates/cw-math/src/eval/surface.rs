@@ -158,9 +158,9 @@ pub struct PrincipalCurvatures {
 /// positive curvature, so cw-math reports `+1/r` in both directions for a sphere with
 /// outward normals — cw-math's own result, not a reference read-back.
 ///
-/// The reference's exact sphere parity stays OPEN pending a fixture; the reference's
-/// principal-curvature details are recorded in the review registry — see `UNCERTAIN.md`
-/// item 22. This function is the single place that decides the sign.
+/// The reference's exact sphere parity stays OPEN pending a fixture — the open parity
+/// question and the recorded curvature observations are in the review registry, see
+/// `UNCERTAIN.md` item 22. This function is the single place that decides the sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {
@@ -172,8 +172,8 @@ pub const fn surface_curvature_sign() -> f64 {
 /// Uses the first fundamental form `E, F, G` and the second `L, M, N` (taken against
 /// `normal`, then multiplied by [`surface_curvature_sign`]). `max_curvature >= min_curvature`
 /// algebraically. At an umbilic point (equal curvatures) the max tangent is the unit `du`;
-/// Fusion diverges there instead (mechanism in the review registry; a read-back
-/// difference at umbilics only, see `UNCERTAIN.md` item 22).
+/// the reference skips the tangent normalisation there instead (recorded in the review
+/// registry; a read-back difference at umbilics only, see `UNCERTAIN.md` item 22).
 ///
 /// # Errors
 /// [`EvalError::Degenerate`] when `du` and `dv` are parallel or zero (`EG − F² <= 0`).

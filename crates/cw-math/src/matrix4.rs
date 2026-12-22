@@ -39,9 +39,10 @@ pub fn is_singular_determinant(det: f64) -> bool {
 /// Cell-wise matrix comparison used by `is_equal_to` on both matrix types: every pair of cells
 /// differs by at most `tol.equal_vector` (inclusive).
 ///
-/// Confirmed-divergent (UNCERTAIN.md item 8): the recorded reference outcomes are that a
-/// bottom-row-only change leaves equality unchanged, and that same-column perturbations
-/// which each compare equal on their own compare unequal together — not a per-cell rule;
+/// Confirmed-divergent (UNCERTAIN.md item 8): the recorded reference outcomes are that the
+/// regression's single bottom-row edit (cell `m[3][2]`, delta `5.0e-12`) leaves equality
+/// unchanged, and that the regression's paired same-column deltas (+`0.9e-12` and
+/// −`0.9e-12` in column 1) each compare equal on their own yet compare unequal together;
 /// the rules agree on the tested single-cell perturbations and diverge in the tested
 /// bottom-row and paired same-column cases. This function
 /// is the single place that decides cw-math's rule.
