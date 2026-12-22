@@ -16,6 +16,7 @@ use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{BoundingBox3, Point2, Point3, Vector3};
 use cw_topology::{FaceId, Topology};
 
+use crate::body::BRepBody;
 use crate::kernel::curve_extent;
 
 /// The axis directions, in the order +X, −X, +Y, −Y, +Z, −Z.
@@ -34,9 +35,15 @@ const NURBS_GRID: usize = 24;
 /// Samples per coedge when mapping a loop into the surface's parameter plane.
 const LOOP_SAMPLES: usize = 48;
 
+/// The exact extent of a body, its reversed faces taken into account.
+pub(crate) fn body_extent(body: &BRepBody) -> BoundingBox3 {
+    topology_extent(body.topology(), &|f| body.slot_is_param_reversed(f))
+}
+
 /// The exact extent of every vertex, edge and face of `topo`; the empty box for a
-/// topology with no geometry.
-pub(crate) fn topology_extent(topo: &Topology) -> BoundingBox3 {
+/// topology with no geometry. `reversed` names the faces whose normal runs opposite
+/// their surface's normal, which puts their material on the other side of their loops.
+pub(crate) fn topology_extent(topo: &Topology, reversed: &dyn Fn(FaceId) -> bool) -> BoundingBox3 {
     let parts = topo.parts();
     let mut points: Vec<Point3> = parts.vertices.iter().map(|v| v.point).collect();
     let mut extent = BoundingBox3::from_points(&points).unwrap_or(BoundingBox3::EMPTY);
@@ -49,7 +56,7 @@ pub(crate) fn topology_extent(topo: &Topology) -> BoundingBox3 {
     points.clear();
     for index in 0..parts.faces.len() {
         let face_id = FaceId::new(index as u32);
-        points.extend(face_interior_extremes(topo, face_id));
+        points.extend(face_interior_extremes(topo, face_id, reversed(face_id)));
     }
     if let Some(faces) = BoundingBox3::from_points(&points) {
         extent.combine(&faces);
@@ -59,7 +66,7 @@ pub(crate) fn topology_extent(topo: &Topology) -> BoundingBox3 {
 
 /// The interior critical points of a face in the six axis directions that lie within
 /// the face, plus the domain-boundary extremes of a loop-less open NURBS face.
-fn face_interior_extremes(topo: &Topology, face_id: FaceId) -> Vec<Point3> {
+fn face_interior_extremes(topo: &Topology, face_id: FaceId, reversed: bool) -> Vec<Point3> {
     let Some(face) = topo.face(face_id) else {
         return Vec::new();
     };
@@ -86,7 +93,7 @@ fn face_interior_extremes(topo: &Topology, face_id: FaceId) -> Vec<Point3> {
     if face.loops.is_empty() {
         return candidates;
     }
-    let Some(region) = FaceRegion::new(topo, face_id) else {
+    let Some(region) = FaceRegion::new(topo, face_id, reversed) else {
         return Vec::new();
     };
     candidates
@@ -276,13 +283,13 @@ struct FaceRegion<'a> {
     loops: Vec<ParamLoop>,
     period_u: Option<f64>,
     period_v: Option<f64>,
-    /// +1 when the parameter plane's orientation (`S_u × S_v`) agrees with the surface
-    /// normal, −1 when it is reversed.
+    /// +1 when the parameter plane's orientation (`S_u × S_v`) agrees with the face
+    /// normal, −1 when it is opposite.
     orientation: f64,
 }
 
 impl<'a> FaceRegion<'a> {
-    fn new(topo: &'a Topology, face_id: FaceId) -> Option<Self> {
+    fn new(topo: &'a Topology, face_id: FaceId, reversed: bool) -> Option<Self> {
         let face = topo.face(face_id)?;
         let surface = &face.surface;
         let period_u = surface.period_u();
@@ -357,7 +364,8 @@ impl<'a> FaceRegion<'a> {
                     1.0
                 })
             })
-            .unwrap_or(1.0);
+            .unwrap_or(1.0)
+            * if reversed { -1.0 } else { 1.0 };
         Some(Self {
             surface,
             loops,
@@ -520,7 +528,7 @@ mod tests {
             shell,
         )
         .expect("face");
-        let ext = topology_extent(&topo);
+        let ext = topology_extent(&topo, &|_| false);
         assert!(ext.min.distance_to(Point3::new(-1.0, 0.0, 1.0)) < 1e-12);
         assert!(ext.max.distance_to(Point3::new(3.0, 4.0, 5.0)) < 1e-12);
 
@@ -534,7 +542,7 @@ mod tests {
             shell,
         )
         .expect("face");
-        let ext = topology_extent(&topo);
+        let ext = topology_extent(&topo, &|_| false);
         // Along X the torus reaches R + r; along Y and Z (45° to the axis) it reaches
         // R·cos45° + r.
         assert!((ext.max.x - 2.5).abs() < 1e-12);
@@ -561,7 +569,7 @@ mod tests {
             .add_edge(Curve3D::Circle(circle), seam, seam)
             .expect("edge");
         topo.add_coedge(edge, lp, true).expect("coedge");
-        let ext = topology_extent(&topo);
+        let ext = topology_extent(&topo, &|_| false);
         assert!(ext.min.distance_to(Point3::new(-1.0, -1.0, 0.0)) < 1e-9);
         assert!(ext.max.distance_to(Point3::new(1.0, 1.0, 0.0)) < 1e-9);
     }
@@ -590,7 +598,7 @@ mod tests {
                 .add_edge(Curve3D::Circle(circle), seam, seam)
                 .expect("edge");
             topo.add_coedge(edge, lp, forward).expect("coedge");
-            let ext = topology_extent(&topo);
+            let ext = topology_extent(&topo, &|_| false);
             assert!((ext.max.z - top).abs() < 1e-9, "max z {}", ext.max.z);
             assert!((ext.min.z - bottom).abs() < 1e-9, "min z {}", ext.min.z);
         }
