@@ -42,8 +42,8 @@ fn check_external_attributes(
     }
 }
 use cw_zip::{
-    ArchiveBuilder, Clock, Deflater, Inflater, Method, SeekArchive, WriterOptions, ZipArchive,
-    ZipWriter, ZstdDeflater, member_order, method_for,
+    ArchiveBuilder, Clock, Deflater, FileData, Inflater, Method, Package, SeekArchive,
+    WriterOptions, ZipArchive, ZipWriter, ZstdDeflater, member_order, method_for,
 };
 
 /// The options shared by every entry of `archive`, or a description of the first entry that
@@ -166,6 +166,44 @@ fn every_sample_rewrites_byte_identically() {
         eprintln!("  {f}");
     }
     assert!(failures.is_empty(), "{} samples differ", failures.len());
+}
+
+#[test]
+fn every_sample_opens_as_a_package_with_nothing_lost() {
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    for path in &paths {
+        let at = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let archive = ZipArchive::new(&bytes).unwrap();
+        let package = Package::open(&archive).unwrap();
+        let mut ours: Vec<(String, Option<Vec<u8>>)> = package
+            .members()
+            .iter()
+            .map(|m| {
+                let data = m.file.map(|f| match f.data() {
+                    FileData::Bytes(b) => b.to_vec(),
+                    FileData::Zeros(_) => panic!("{at}: a member Fusion cannot read"),
+                });
+                (
+                    String::from_utf16(&m.path).unwrap().replace('\\', "/"),
+                    data,
+                )
+            })
+            .collect();
+        let mut theirs: Vec<(String, Option<Vec<u8>>)> = archive
+            .entries()
+            .iter()
+            .map(|e| {
+                let data = (!e.is_dir()).then(|| archive.read(e).unwrap().into_owned());
+                (e.name().unwrap().to_owned(), data)
+            })
+            .collect();
+        ours.sort();
+        theirs.sort();
+        assert_eq!(ours, theirs, "{at}");
+    }
 }
 
 #[test]
