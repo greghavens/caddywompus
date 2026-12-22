@@ -325,13 +325,11 @@ impl Shell {
             }
             (SketchTool::Rectangle, [a, b]) => {
                 session.points.clear();
-                let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
-                (0..4)
-                    .map(|i| SketchCurve::Line {
-                        start: c[i],
-                        end: c[(i + 1) % 4],
-                    })
-                    .collect()
+                let (a, b, key) = (*a, *b, session.sketch);
+                if let Err(e) = doc.design_mut().add_sketch_two_point_rectangle(key, a, b) {
+                    self.status = e.message().to_owned();
+                }
+                return true;
             }
             (SketchTool::Circle, [c, e]) => {
                 session.points.clear();
