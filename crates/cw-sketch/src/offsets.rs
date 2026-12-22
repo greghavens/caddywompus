@@ -232,6 +232,30 @@ impl OffsetConstraint {
             || self.child_curve_ids.is_empty()
     }
 
+    /// A copy of this relation with `from` replaced by `to` among its parents and children,
+    /// carrying no dimension: the relation a split line's new piece takes over.
+    pub(crate) fn copied_onto(&self, from: EntityId, to: EntityId) -> Self {
+        let swap = |ids: &[EntityId]| {
+            ids.iter()
+                .map(|i| if *i == from { to } else { *i })
+                .collect()
+        };
+        Self {
+            parent_curve_ids: swap(&self.parent_curve_ids),
+            child_curve_ids: swap(&self.child_curve_ids),
+            distance: self.distance,
+            is_topology_matched: self.is_topology_matched,
+            is_linked: self.is_linked,
+            dimension: None,
+            reference_curve: None,
+        }
+    }
+
+    /// True when `id` is one of the relation's parents or children.
+    pub(crate) fn relates(&self, id: EntityId) -> bool {
+        self.parent_curve_ids.contains(&id) || self.child_curve_ids.contains(&id)
+    }
+
     /// `childCurves` getter: the created children's ids.
     #[must_use]
     pub fn child_curve_ids(&self) -> &[EntityId] {

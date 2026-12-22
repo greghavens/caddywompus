@@ -3781,6 +3781,150 @@ mod tests {
         );
     }
 
+    /// The line L (0,0)→(4,0) split at (3,0): L becomes (0,0)→(3,0) and the new piece N
+    /// (3,0)→(4,0).
+    fn split_l(s: &mut Sketch) -> EntityId {
+        s.add_line_by_two_points(Some(raw(0.0, 0.0)), Some(raw(4.0, 0.0)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_split_line_hands_its_relations_to_the_new_piece() {
+        use crate::dimensions::{DimensionKind, DimensionOrientations};
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let m = s
+            .add_line_by_two_points(Some(raw(0.0, 2.0)), Some(raw(4.0, 2.0)))
+            .unwrap();
+        let q = s.add_raw_point(Point3::new(2.0, 0.0, 0.0));
+        s.constraints
+            .push(GeometricConstraint::Horizontal { line: l });
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: q,
+            second: l,
+        });
+        s.constraints.push(GeometricConstraint::Equal {
+            first: l,
+            second: m,
+        });
+        if let Some(i) = s.entity_index(l)
+            && let SketchEntity::Curve(c) = &mut s.entities[i]
+        {
+            c.is_fixed = true;
+        }
+        let ends = point_refs_of(&s, l);
+        s.add_distance_dimension(
+            ends[0],
+            ends[1],
+            DimensionOrientations::Aligned,
+            Point3::new(2.0, -1.0, 0.0),
+            false,
+        )
+        .unwrap();
+        s.add_offset_dimension(l, m, Point3::new(1.0, 1.0, 0.0), true)
+            .unwrap();
+        s.add_angular_dimension(l, m, Point3::new(1.0, 1.0, 0.0), false)
+            .unwrap();
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), true).unwrap();
+        let n = parts[1];
+        assert_eq!(parts[0], l);
+        assert!(
+            curve_line(&s, l)
+                .end()
+                .is_equal_to(Point3::new(3.0, 0.0, 0.0))
+        );
+        assert!(
+            curve_line(&s, n)
+                .end()
+                .is_equal_to(Point3::new(4.0, 0.0, 0.0))
+        );
+        // Horizontal on both, the point-on-line coincidence on both, no equal, no
+        // relation between the pieces.
+        let c = s.constraints();
+        assert!(c.contains(&GeometricConstraint::Horizontal { line: l }));
+        assert!(c.contains(&GeometricConstraint::Horizontal { line: n }));
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: q,
+            second: l
+        }));
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: q,
+            second: n
+        }));
+        assert!(
+            !c.iter()
+                .any(|c| matches!(c, GeometricConstraint::Equal { .. }))
+        );
+        assert!(
+            !c.iter()
+                .any(|c| matches!(c, GeometricConstraint::Collinear { .. }))
+        );
+        // Fixed carries over; M did not move.
+        assert!(curve_of(&s, n).is_fixed());
+        assert!(
+            curve_line(&s, m)
+                .start()
+                .is_equal_to(Point3::new(0.0, 2.0, 0.0))
+        );
+        // The point-to-point dimension still spans the original ends: 4.
+        let linear: Vec<f64> = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Linear { .. }))
+            .map(|d| d.value)
+            .collect();
+        assert_eq!(linear, vec![4.0]);
+        // The offset and angular dimensions are copied onto the new piece.
+        let offsets = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Offset { line, .. } if line == n))
+            .count();
+        let angles = s
+            .dimensions()
+            .iter()
+            .filter(|d| matches!(d.kind, DimensionKind::Angular { line_one, .. } if line_one == n))
+            .count();
+        assert_eq!((offsets, angles), (1, 1));
+        assert_eq!(s.dimensions().len(), 5);
+    }
+
+    #[test]
+    fn a_split_line_turns_its_midpoint_into_a_point_on_line() {
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let p = s.add_raw_point(Point3::new(2.0, 0.0, 0.0));
+        s.constraints
+            .push(GeometricConstraint::MidPoint { line: l, point: p });
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), false).unwrap();
+        let n = parts[1];
+        let c = s.constraints();
+        assert!(c.contains(&GeometricConstraint::Coincident {
+            first: p,
+            second: l
+        }));
+        assert!(!c.contains(&GeometricConstraint::MidPoint { line: l, point: p }));
+        // The midpoint on the new piece holds: the point slid along the line to (3.5, 0).
+        assert!(c.contains(&GeometricConstraint::MidPoint { line: n, point: p }));
+        assert!(point_at(&s, p).is_equal_to(Point3::new(3.5, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_reused_junction_loses_its_relations_with_the_split_line() {
+        let mut s = sketch();
+        let l = split_l(&mut s);
+        let r = s.add_raw_point(Point3::new(3.0, 0.0, 0.0));
+        s.constraints.push(GeometricConstraint::Coincident {
+            first: r,
+            second: l,
+        });
+        let count = s.entity_count();
+        let parts = s.split(l, Point3::new(3.0, 0.0, 0.0), true).unwrap();
+        assert_eq!(s.entity_count(), count + 1);
+        assert_eq!(point_refs_of(&s, parts[0])[1], r);
+        assert!(s.constraints().is_empty());
+    }
+
     #[test]
     fn trim_start_portion_keeps_the_end_reference() {
         let mut s = sketch();

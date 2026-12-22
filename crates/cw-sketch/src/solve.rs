@@ -251,6 +251,11 @@ impl Sketch {
                 let b = centre_of(&self.planned_curve(plan, *second)?.curve)?;
                 Some(a.distance_to(b) <= SOLVE_TOL)
             }
+            GeometricConstraint::MidPoint { line, point } => {
+                let l = self.planned_line(plan, *line)?;
+                let p = self.planned_point(plan, *point)?;
+                Some(p.distance_to(l.start() + l.direction() * 0.5) <= SOLVE_TOL)
+            }
             GeometricConstraint::Coincident { first, second } => {
                 let p = self.planned_point(plan, *first)?;
                 match plan.current(self, *second)? {
@@ -474,6 +479,11 @@ impl Sketch {
                     }
                     _ => Err(conflict()),
                 }
+            }
+            GeometricConstraint::MidPoint { line, point } => {
+                // The point moves to the line's middle.
+                let l = self.planned_line(plan, *line).ok_or(conflict())?;
+                self.plan_point(plan, *point, l.start() + l.direction() * 0.5)
             }
             _ => Ok(()),
         }

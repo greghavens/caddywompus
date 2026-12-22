@@ -446,6 +446,19 @@ impl RectangularPatternConstraint {
         self.entities.is_empty()
     }
 
+    /// Hand the pattern's references to `from` over to `to` (a split line's new piece).
+    pub(crate) fn hand_over(&mut self, from: EntityId, to: EntityId) {
+        for id in self
+            .entities
+            .iter_mut()
+            .chain(self.created_entities.iter_mut())
+        {
+            if *id == from {
+                *id = to;
+            }
+        }
+    }
+
     /// `createdEntities` getter (§12.2): the instance copies only.
     #[must_use]
     pub fn created_entities(&self) -> &[EntityId] {

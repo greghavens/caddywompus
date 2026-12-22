@@ -880,6 +880,139 @@ impl Sketch {
         self.constraints.extend(moved);
     }
 
+    /// The relations a split line hands to its new piece `new_id`. Copied, each solved at
+    /// once and dropped when it cannot hold: horizontal, vertical, parallel, perpendicular,
+    /// collinear, tangent, smooth and polygon constraints, a symmetry about the line, a
+    /// point-on-line coincidence (other than the junction's), the offset relations and the
+    /// dimensions between the line and another entity (offset, angle, tangent distance,
+    /// linear diameter). Moved: the pattern records. A midpoint on the line becomes a
+    /// point-on-line coincidence on the original, and a midpoint on the new piece is tried.
+    /// The new piece is fixed when the line is.
+    fn carry_line_relations(
+        &mut self,
+        curve_id: EntityId,
+        new_id: EntityId,
+        junction_id: EntityId,
+        is_fixed: bool,
+    ) {
+        use crate::dimensions::DimensionKind;
+        if is_fixed
+            && let Some(index) = self.entity_index(new_id)
+            && let SketchEntity::Curve(c) = &mut self.entities[index]
+        {
+            c.is_fixed = true;
+        }
+        let swap = |e: EntityId| if e == curve_id { new_id } else { e };
+        let mut copies: Vec<GeometricConstraint> = Vec::new();
+        let mut midpoints: Vec<EntityId> = Vec::new();
+        for c in &mut self.constraints {
+            if !c.entities().contains(&curve_id) {
+                continue;
+            }
+            match c {
+                GeometricConstraint::Horizontal { .. }
+                | GeometricConstraint::Vertical { .. }
+                | GeometricConstraint::Parallel { .. }
+                | GeometricConstraint::Perpendicular { .. }
+                | GeometricConstraint::Collinear { .. }
+                | GeometricConstraint::Tangent { .. }
+                | GeometricConstraint::Smooth { .. }
+                | GeometricConstraint::Polygon { .. } => copies.push(c.map_entities(swap)),
+                GeometricConstraint::Symmetry { line, .. } if *line == curve_id => {
+                    copies.push(c.map_entities(swap));
+                }
+                GeometricConstraint::Coincident { first, second }
+                    if *second == curve_id && *first != junction_id =>
+                {
+                    copies.push(c.map_entities(swap));
+                }
+                GeometricConstraint::MidPoint { line, point } if *line == curve_id => {
+                    midpoints.push(*point);
+                    *c = GeometricConstraint::Coincident {
+                        first: *point,
+                        second: curve_id,
+                    };
+                }
+                _ => {}
+            }
+        }
+        for c in copies {
+            let _ = self.add_solved_constraint(c);
+        }
+        for point in midpoints {
+            let _ = self.add_solved_constraint(GeometricConstraint::MidPoint {
+                line: new_id,
+                point,
+            });
+        }
+        let dims: Vec<(DimensionKind, f64, Point3, bool)> = self
+            .dimensions
+            .iter()
+            .filter_map(|d| {
+                let swapped = match d.kind {
+                    DimensionKind::Offset { line, entity_two }
+                        if line == curve_id || entity_two == curve_id =>
+                    {
+                        DimensionKind::Offset {
+                            line: swap(line),
+                            entity_two: swap(entity_two),
+                        }
+                    }
+                    DimensionKind::Angular {
+                        line_one,
+                        line_two,
+                        supplementary,
+                    } if line_one == curve_id || line_two == curve_id => DimensionKind::Angular {
+                        line_one: swap(line_one),
+                        line_two: swap(line_two),
+                        supplementary,
+                    },
+                    DimensionKind::TangentDistance {
+                        entity_one,
+                        entity_two,
+                    } if entity_one == curve_id => DimensionKind::TangentDistance {
+                        entity_one: new_id,
+                        entity_two,
+                    },
+                    DimensionKind::LinearDiameter { line, entity_two }
+                        if line == curve_id || entity_two == curve_id =>
+                    {
+                        DimensionKind::LinearDiameter {
+                            line: swap(line),
+                            entity_two: swap(entity_two),
+                        }
+                    }
+                    _ => return None,
+                };
+                Some((swapped, d.value, d.text_position, d.is_driving))
+            })
+            .collect();
+        for (kind, value, text, driving) in dims {
+            let plan = crate::edit_plan::EditPlan::default();
+            let Some(measured) = self.measure_dimension(&plan, &kind, text) else {
+                continue;
+            };
+            let holds = (measured - value).abs() <= 1e-9 * value.abs().max(1.0);
+            let initial = if driving { value } else { measured };
+            let Ok(dim) = self.commit_dimension(kind.clone(), initial, text, driving) else {
+                continue;
+            };
+            if driving && !holds && self.drive_dimension(dim.id(), &kind, value).is_err() {
+                self.dimensions.retain(|d| d.id() != dim.id());
+            }
+        }
+        let offsets: Vec<crate::offsets::OffsetConstraint> = self
+            .offsets
+            .iter()
+            .filter(|o| o.relates(curve_id))
+            .map(|o| o.copied_onto(curve_id, new_id))
+            .collect();
+        self.offsets.extend(offsets);
+        for pattern in &mut self.patterns {
+            pattern.hand_over(curve_id, new_id);
+        }
+    }
+
     /// The boundaries every other curve of the sketch makes on `shape`.
     fn trim_boundaries(&self, curve_id: EntityId, shape: &Shape) -> Vec<(f64, EntityId)> {
         let mut boundaries = Vec::new();
@@ -1128,26 +1261,29 @@ impl Sketch {
         let kind = original.kind;
         let head = cut_piece(&original.curve, &shape, lo, t)?;
         let tail = cut_piece(&original.curve, &shape, t, hi)?;
-        // The junction: reused (its coincident with the curve removed) or new.
+        // The junction: reused (its relations with the curve removed) or new.
         let (junction_id, _) = self.boundary_point(on);
-        self.constraints.retain(|c| {
-            !matches!(c, GeometricConstraint::Coincident { first, second }
-                if (*first == junction_id && *second == curve_id)
-                    || (*first == curve_id && *second == junction_id))
-        });
-        let ends = [(on, junction_id)];
-        // Length-related records of a split line go.
         if kind == CurveKind::Line {
-            let line_ends = original.point_refs.clone();
+            // A reused junction loses every constraint and dimension it shares with the line
+            // except an offset dimension; the line's equal constraints go.
             self.constraints.retain(|c| {
-                !matches!(c, GeometricConstraint::Equal { first, second }
-                    if *first == curve_id || *second == curve_id)
+                let e = c.entities();
+                !(e.contains(&junction_id) && e.contains(&curve_id))
+                    && !matches!(c, GeometricConstraint::Equal { first, second }
+                        if *first == curve_id || *second == curve_id)
             });
             self.dimensions.retain(|d| {
-                !matches!(&d.kind, crate::dimensions::DimensionKind::Linear { entity_one, entity_two, .. }
-                    if line_ends.contains(entity_one) && line_ends.contains(entity_two))
+                matches!(d.kind, crate::dimensions::DimensionKind::Offset { .. })
+                    || !(d.kind.references(junction_id) && d.kind.references(curve_id))
+            });
+        } else {
+            self.constraints.retain(|c| {
+                !matches!(c, GeometricConstraint::Coincident { first, second }
+                    if (*first == junction_id && *second == curve_id)
+                        || (*first == curve_id && *second == junction_id))
             });
         }
+        let ends = [(on, junction_id)];
         if is_spline(kind) {
             let first = {
                 let refs = self.piece_refs(&original, &head, &ends, true);
@@ -1179,27 +1315,7 @@ impl Sketch {
         }
         let new_id = self.push_piece(&original, kind, new, new_refs);
         if kind == CurveKind::Line {
-            let carried: Vec<GeometricConstraint> = self
-                .constraints
-                .iter()
-                .filter_map(|c| match c {
-                    GeometricConstraint::Horizontal { line } if *line == curve_id => {
-                        Some(GeometricConstraint::Horizontal { line: new_id })
-                    }
-                    GeometricConstraint::Vertical { line } if *line == curve_id => {
-                        Some(GeometricConstraint::Vertical { line: new_id })
-                    }
-                    GeometricConstraint::Parallel { .. }
-                    | GeometricConstraint::Perpendicular { .. }
-                    | GeometricConstraint::Collinear { .. }
-                        if c.entities().contains(&curve_id) =>
-                    {
-                        Some(c.map_entities(|e| if e == curve_id { new_id } else { e }))
-                    }
-                    _ => None,
-                })
-                .collect();
-            self.constraints.extend(carried);
+            self.carry_line_relations(curve_id, new_id, junction_id, original.is_fixed);
         }
         if create_constraints && kind == CurveKind::Arc {
             self.constraints.push(GeometricConstraint::Concentric {
