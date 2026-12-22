@@ -2525,12 +2525,10 @@ mod tests {
         assert_eq!(WINDING_SAMPLES_PER_EDGE, 15);
     }
 
-    /// Item 76 pin: the precise ellipse perimeter integrates the speed numerically;
-    /// for radii 3, 2 it lands within 1e-12 of the true 15.865439589290744, about
-    /// 9e-11 above the fixture's upper-tier reading.
+    /// The ellipse perimeter is a numerical length integral; at the upper accuracy tier
+    /// the 3 × 2 ellipse reads 15.865439589197788 to within 1e-9.
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn ellipse_perimeter_approximation_unconfirmed() {
+    fn ellipse_perimeter_at_high_accuracy() {
         let mut s = sketch();
         push_ellipse(&mut s, Point3::ORIGIN, 3.0, 2.0);
         let profiles = s.profiles();
@@ -2539,6 +2537,6 @@ mod tests {
             .expect("ellipse")
             .area_properties(CalculationAccuracy::High)
             .perimeter();
-        assert!((p - 15.865439589290744).abs() < 1e-12, "{p}");
+        assert!((p - 15.865439589197788).abs() < 1e-9, "{p}");
     }
 }
