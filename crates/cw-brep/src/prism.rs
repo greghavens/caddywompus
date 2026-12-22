@@ -412,7 +412,7 @@ impl Arr2 {
 
     fn from(&self, h: usize) -> usize {
         let (u, v, _) = self.pieces[h / 2];
-        if h % 2 == 0 { u } else { v }
+        if h.is_multiple_of(2) { u } else { v }
     }
 
     fn to(&self, h: usize) -> usize {
@@ -421,7 +421,7 @@ impl Arr2 {
 
     fn curve(&self, h: usize) -> Curve2 {
         let c = self.pieces[h / 2].2;
-        if h % 2 == 0 { c } else { c.reversed() }
+        if h.is_multiple_of(2) { c } else { c.reversed() }
     }
 
     /// The next half-edge after `h` around the face on its left, among the half-edges
@@ -508,7 +508,7 @@ fn region_point(rings: &[Vec<Curve2>]) -> Option<P2> {
         let y = 0.5 * (w[0] + w[1]);
         let mut xs: Vec<f64> = pieces.iter().filter_map(|p| p.crossing_x(y)).collect();
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             let score = (pair[1] - pair[0]).min(gap);
             if score > TOL && best.is_none_or(|(s, _)| score > s) {
                 best = Some((score, (0.5 * (pair[0] + pair[1]), y)));
@@ -871,20 +871,71 @@ impl Carrier {
 }
 
 /// One group of side pieces: a carrier, which side of it (in the carrier's increasing
-/// sense) holds the material, the angle origin of a circle, and the pieces as
-/// rectangles (s0, s1, h0, h1).
+/// sense) holds the material, and the pieces with the slab each stands in.
 struct SideGroup {
     carrier: Carrier,
     material_left: bool,
-    theta0: f64,
-    rects: Vec<(f64, f64, f64, f64)>,
+    pieces: Vec<(Curve2, f64, f64)>,
+}
+
+impl SideGroup {
+    /// The angle origin of a circle carrier: an arrangement vertex where no slab has
+    /// pieces on both sides, so no face is cut there (any vertex when every one is
+    /// crossed — a band all the way round).
+    fn theta0(&self) -> f64 {
+        let Carrier::Circle { c, .. } = self.carrier else {
+            return 0.0;
+        };
+        let angle = |p: P2| (p.1 - c.1).atan2(p.0 - c.0);
+        let same = |a: f64, b: f64| {
+            let d = (a - b).rem_euclid(TAU);
+            d <= 1e-9 || TAU - d <= 1e-9
+        };
+        let ends: Vec<(f64, f64, f64, f64)> = self
+            .pieces
+            .iter()
+            .map(|(curve, h0, h1)| {
+                let (a, b) = (angle(curve.start()), angle(curve.end()));
+                let (lo, hi) = if matches!(curve, Curve2::Arc { sweep, .. } if *sweep < 0.0) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                (lo, hi, *h0, *h1)
+            })
+            .collect();
+        ends.iter()
+            .map(|e| e.0)
+            .find(|&theta| {
+                !ends.iter().any(|a| {
+                    same(a.1, theta)
+                        && ends
+                            .iter()
+                            .any(|b| same(b.0, theta) && (a.2 - b.2).abs() <= TOL)
+                })
+            })
+            .unwrap_or(ends[0].0)
+    }
+
+    /// The pieces as rectangles (s0, s1, h0, h1) in the carrier's (length or angle,
+    /// height) plane.
+    fn rects(&self, theta0: f64) -> Vec<(f64, f64, f64, f64)> {
+        self.pieces
+            .iter()
+            .map(|(curve, h0, h1)| {
+                let (s0, s1) = self.carrier.span_of(curve, theta0);
+                (s0, s1, *h0, *h1)
+            })
+            .collect()
+    }
 }
 
 /// The faces of one side group: the rectangles merged in the (s, h) plane, each merged
 /// region lifted onto the carrier.
 fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError> {
+    let rects = group.rects(group.theta0());
     let mut curves = Vec::new();
-    for &(s0, s1, h0, h1) in &group.rects {
+    for &(s0, s1, h0, h1) in &rects {
         let corners = [(s0, h0), (s1, h0), (s1, h1), (s0, h1)];
         for i in 0..4 {
             curves.push(Curve2::Line {
@@ -899,8 +950,7 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
         .points
         .iter()
         .map(|&(s, h)| {
-            group
-                .rects
+            rects
                 .iter()
                 .any(|&(s0, s1, h0, h1)| s > s0 && s < s1 && h > h0 && h < h1)
         })
@@ -1185,26 +1235,17 @@ pub(crate) fn boolean(target: &BRepBody, tool: &BRepBody, op: Op) -> Result<Outc
             {
                 Some(i) => i,
                 None => {
-                    let theta0 = match (carrier, *curve) {
-                        (Carrier::Circle { c, .. }, _) => {
-                            // A vertex of the arrangement on the circle: no piece crosses
-                            // it.
-                            let p = curve.start();
-                            (p.1 - c.1).atan2(p.0 - c.0)
-                        }
-                        _ => 0.0,
-                    };
                     groups.push(SideGroup {
                         carrier,
                         material_left,
-                        theta0,
-                        rects: Vec::new(),
+                        pieces: Vec::new(),
                     });
                     groups.len() - 1
                 }
             };
-            let (s0, s1) = carrier.span_of(curve, groups[index].theta0);
-            groups[index].rects.push((s0, s1, levels[k], levels[k + 1]));
+            groups[index]
+                .pieces
+                .push((*curve, levels[k], levels[k + 1]));
         }
     }
     for group in &groups {
@@ -1391,8 +1432,10 @@ fn edge_curve(p: Point3, span: Span, end: Point3, frame: &Frame) -> Result<Curve
             let w = p - center;
             let radius = w.length();
             let normal = if sweep >= 0.0 { frame.d } else { -frame.d };
+            // A whole circle always runs counter-clockwise about the direction, from its
+            // parameter-0 point; the co-edges give the sense.
             if sweep.abs() >= TAU - 1e-9 {
-                Curve3D::Circle(Circle3D::create_by_center(center, normal, radius)?)
+                Curve3D::Circle(Circle3D::create_by_center(center, frame.d, radius)?)
             } else {
                 Curve3D::Arc(Arc3D::create_by_center(
                     center,
@@ -1429,13 +1472,12 @@ fn assemble(
     let mut faces = faces;
     for face in &mut faces {
         for lp in &mut face.loops {
-            if lp.len() == 1 {
-                if let Span::Arc { center, sweep } = lp[0].1 {
-                    let normal = if sweep >= 0.0 { frame.d } else { -frame.d };
+            if lp.len() == 1
+                && let Span::Arc { center, .. } = lp[0].1 {
+                    let normal = frame.d; // every whole circle runs about +d
                     let r = lp[0].0.distance_to(center);
                     lp[0].0 = center + cw_geom::conventions::circle_reference_direction(normal) * r;
                 }
-            }
         }
     }
     let mut points: Vec<Point3> = Vec::new();
@@ -1461,7 +1503,13 @@ fn assemble(
                     continue; // a zero-length step
                 }
                 let key = EdgeKey::new(a, b, span_mid(p, span, next, frame));
+                // A whole circle's edge runs counter-clockwise about +d.
+                let (whole, counter_clockwise) = match span {
+                    Span::Arc { sweep, .. } => (sweep.abs() >= TAU - 1e-9, sweep > 0.0),
+                    Span::Line => (false, true),
+                };
                 let (edge, forward) = match edges.iter().find(|(k, _, _)| k.same(&key)) {
+                    Some(&(_, edge, _)) if whole => (edge, counter_clockwise),
                     Some(&(_, edge, start)) => (edge, start == a),
                     None => {
                         let curve = edge_curve(points[a], span, points[b], frame)?;
@@ -1469,7 +1517,7 @@ fn assemble(
                             .add_edge(curve, vids[a], vids[b])
                             .map_err(|_| BRepError::internal("prism engine: add_edge"))?;
                         edges.push((key, edge, a));
-                        (edge, true)
+                        (edge, !whole || counter_clockwise)
                     }
                 };
                 loop_uses.push((edge, forward));
@@ -1508,12 +1556,13 @@ fn assemble(
         shells[si].push(fi);
     }
 
-    // Each shell bounds one piece of material: on its inside for an outer shell, on its
-    // outside for a void. Probe a little way to either side of its first face, next to
-    // the middle of the face's first edge (the loop runs counter-clockwise about the
-    // outward normal, so the face lies on the edge's left).
-    let mut void = vec![false; shells.len()];
+    // Each shell bounds one piece of material, on the side its faces' normals point away
+    // from: probe a little way into the face next to the middle of its first edge (the
+    // loop runs counter-clockwise about the outward normal, so the face lies on the
+    // edge's left), then against the normal. Of the shells around one piece, the outer
+    // one holds the others inside its extent; the rest are voids.
     let mut piece: Vec<usize> = vec![usize::MAX; shells.len()];
+    let mut size: Vec<f64> = vec![0.0; shells.len()];
     for (si, members) in shells.iter().enumerate() {
         let face = &faces[members[0]];
         let lp = &face.loops[0];
@@ -1522,23 +1571,26 @@ fn assemble(
         let mid = span_mid(p, span, next, frame);
         let normal = face_normal(face, mid);
         let into_face = normal.cross(span_tangent(p, span, next, frame));
-        let base = mid + into_face * 1e-5;
-        match (
-            component_at(base - normal * 1e-5),
-            component_at(base + normal * 1e-5),
-        ) {
-            (Some(inside), None) => piece[si] = inside,
-            (None, Some(outside)) => {
-                void[si] = true;
-                piece[si] = outside;
-            }
-            _ => {
-                return Err(BRepError::internal(
-                    "prism engine: a shell with material on both sides or neither",
-                ));
-            }
+        piece[si] = component_at(mid + into_face * 1e-5 - normal * 1e-5).ok_or_else(|| {
+            BRepError::internal("prism engine: a shell with no material behind it")
+        })?;
+        let pts: Vec<Point3> = members
+            .iter()
+            .flat_map(|&f| faces[f].loops.iter().flatten().map(|(q, _)| *q))
+            .collect();
+        size[si] =
+            cw_math::BoundingBox3::from_points(&pts).map_or(0.0, |b| (b.max - b.min).length());
+    }
+    let mut outer_of: HashMap<usize, usize> = HashMap::new();
+    for si in 0..shells.len() {
+        let best = outer_of.entry(piece[si]).or_insert(si);
+        if size[si] > size[*best] {
+            *best = si;
         }
     }
+    let void: Vec<bool> = (0..shells.len())
+        .map(|si| outer_of[&piece[si]] != si)
+        .collect();
     // One lump per outer shell; each void joins the lump of the outer shell around the
     // same piece of material.
     let mut lumps: HashMap<usize, cw_topology::LumpId> = HashMap::new();

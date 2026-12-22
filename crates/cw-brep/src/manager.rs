@@ -2491,8 +2491,7 @@ mod tests {
         let topo = body.topology();
         let mut volume = 0.0;
         for face in body.faces() {
-            let Surface::Plane(plane) = &body.face(face).expect("the face resolves").surface
-            else {
+            let Surface::Plane(plane) = &body.face(face).expect("the face resolves").surface else {
                 continue;
             };
             if plane.unit_normal().z.abs() < 0.5 {
@@ -2581,7 +2580,12 @@ mod tests {
         let wall: Vec<FaceId> = target
             .faces()
             .into_iter()
-            .filter(|&f| matches!(target.face(f).expect("resolves").surface, Surface::Cylinder(_)))
+            .filter(|&f| {
+                matches!(
+                    target.face(f).expect("resolves").surface,
+                    Surface::Cylinder(_)
+                )
+            })
             .collect();
         assert_eq!(wall.len(), 1);
         assert!(target.is_param_reversed(wall[0]));
