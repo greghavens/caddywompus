@@ -285,6 +285,9 @@ fn check_full_version(full: i64) -> Result<(), ErrorKind> {
     }
 }
 
+/// The reason given when the data ends inside the magic or the header integers.
+const HEADER_CUT_SHORT: &str = "data ends inside the header";
+
 /// The four header integers and the format they were read in.
 struct HeaderInts {
     format: Format,
@@ -300,7 +303,7 @@ struct HeaderInts {
 fn words<const N: usize>(data: &[u8], at: usize) -> Result<[u32; N]> {
     let bytes = data
         .get(at..at + 4 * N)
-        .ok_or(SabError::new(ErrorKind::UnexpectedEof, at))?;
+        .ok_or(SabError::new(ErrorKind::BadHeader(HEADER_CUT_SHORT), at))?;
     let mut out = [0; N];
     for (w, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
         *w = u32::from_le_bytes(*b);
@@ -385,13 +388,23 @@ fn detect(data: &[u8]) -> Result<HeaderInts> {
     ))
 }
 
-/// Reads the four header integers in the format `magic` fixes.
+/// Reads the four header integers in the format `magic` fixes. Data that ends inside them, or
+/// an 8-byte value outside the signed 32-bit range, fails the header like the checks do.
 fn fixed(data: &[u8], format: Format) -> Result<HeaderInts> {
     let mut t = Tokenizer::at(data, MAGIC_LEN, format);
-    let version = t.raw_int()?;
-    let records = t.raw_int()?;
-    let entities = t.raw_int()?;
-    let flags = t.raw_int()?;
+    let mut int = || {
+        t.raw_int().map_err(|e| {
+            let why = match e.kind {
+                ErrorKind::IntegerOutOfRange(_) => "header integer outside the 32-bit range",
+                _ => HEADER_CUT_SHORT,
+            };
+            SabError::new(ErrorKind::BadHeader(why), e.offset)
+        })
+    };
+    let version = int()?;
+    let records = int()?;
+    let entities = int()?;
+    let flags = int()?;
     check_header_ints(version, records, entities, flags)
         .map_err(|why| SabError::new(ErrorKind::BadHeader(why), MAGIC_LEN))?;
     Ok(HeaderInts {
@@ -544,7 +557,7 @@ impl<'a> Header<'a> {
     /// version must be one the kernel reads.
     pub fn parse(data: &'a [u8]) -> Result<(Self, usize)> {
         let magic = Magic::parse(data).ok_or(if data.len() < MAGIC_LEN {
-            SabError::new(ErrorKind::UnexpectedEof, 0)
+            SabError::new(ErrorKind::BadHeader(HEADER_CUT_SHORT), 0)
         } else {
             SabError::new(ErrorKind::BadMagic, 0)
         })?;
