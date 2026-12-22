@@ -210,8 +210,8 @@ the volumetric feature map (section 12) where an item exists there.
     map only describes the lattice (type 1) and textured (type 2) sets. The crate checks every
     channel node for type 3. Isolated in `graph::can_evaluate_graph`; test
     `uncertain_can_evaluate_textured_lattice`.
-    **Resolved (2026-12-21):** `canEvaluateGraph` runs a per-channel-node channel-descriptor resolution
-    (recorded in the registry). Type 1 scans the lattice set {lattice_density,
+    **Resolved (2026-12-21):** `canEvaluateGraph` resolves each channel node's channel
+    descriptor. Type 1 scans the lattice set {lattice_density,
     lattice_cellmapping, lattice_cellshape}, type 2 the voltex set {voltex_density,
     voltex_cellmapping, voltex_cellshape}; descriptors outside the set are skipped, and a hit
     must give `Outcome::ok` with a non-null payload. Type 3 has no filter — every channel node
