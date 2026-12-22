@@ -24,6 +24,7 @@ pub mod projection;
 pub mod render;
 pub mod serde_util;
 pub mod settings;
+pub mod sketch;
 pub mod text;
 pub mod title_block;
 pub mod units;
