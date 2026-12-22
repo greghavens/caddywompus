@@ -107,7 +107,11 @@ impl AutoScaleSource {
 pub fn auto_scale_uses_ansi_list(size: SheetSizes) -> bool {
     !matches!(
         size,
-        SheetSizes::A0Iso | SheetSizes::A1Iso | SheetSizes::A2Iso | SheetSizes::A3Iso | SheetSizes::A4Iso
+        SheetSizes::A0Iso
+            | SheetSizes::A1Iso
+            | SheetSizes::A2Iso
+            | SheetSizes::A3Iso
+            | SheetSizes::A4Iso
     )
 }
 
@@ -1331,7 +1335,7 @@ impl Drawing {
         Ok(self.effective_style(v))
     }
 
-    fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
+    pub(crate) fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
         if view.kind == ViewTypes::FlatPattern {
             return self
                 .reference
