@@ -110,13 +110,35 @@ pub fn default_layer_style(name: &str) -> (&'static str, i32) {
         "Smart Centers" | "Bend Center" => ("CENTER2", 25),
         "Reference" | "Tweak Trail" => ("PHANTOM2", 25),
         "Crop Outlines" => ("ZIGZAG", 25),
-        "Visible Narrow" | "Hatching" | "Breakout Section" | "Annotations" | "HoleIds"
-        | "View Labels" | "Notes" | "Leaders" | "Bend Notes" | "Hole Notes"
-        | "Detail Boundary" | "Section Lines" | "Break Lines" | "Custom Tables"
-        | "Hole Tables" | "Origin Marker" | "Revision Tables" | "Revision Markers"
-        | "Revision Clouds" | "BendIds" | "Parts Lists" | "Balloons" | "Bend Tables"
-        | "FD_Dimensions" | "Edge Extensions" | "Crop Window" | "Crop Preview"
-        | "Configuration Tables" | "GD&T Symbols" => ("Continuous", 25),
+        "Visible Narrow"
+        | "Hatching"
+        | "Breakout Section"
+        | "Annotations"
+        | "HoleIds"
+        | "View Labels"
+        | "Notes"
+        | "Leaders"
+        | "Bend Notes"
+        | "Hole Notes"
+        | "Detail Boundary"
+        | "Section Lines"
+        | "Break Lines"
+        | "Custom Tables"
+        | "Hole Tables"
+        | "Origin Marker"
+        | "Revision Tables"
+        | "Revision Markers"
+        | "Revision Clouds"
+        | "BendIds"
+        | "Parts Lists"
+        | "Balloons"
+        | "Bend Tables"
+        | "FD_Dimensions"
+        | "Edge Extensions"
+        | "Crop Window"
+        | "Crop Preview"
+        | "Configuration Tables"
+        | "GD&T Symbols" => ("Continuous", 25),
         // Exact spellings only: the templates' BORDER, TITLEBLOCK and Titleblock keep the
         // default weight.
         "Border" => ("Continuous", 25),
@@ -332,7 +354,13 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         let n_images = placed.len();
         for (name, class, flags, count, entity) in [
             ("IMAGE", "AcDbRasterImage", 127, n_images, 1),
-            ("IMAGEDEF", "AcDbRasterImageDef", 0, fixed.image_defs.len(), 0),
+            (
+                "IMAGEDEF",
+                "AcDbRasterImageDef",
+                0,
+                fixed.image_defs.len(),
+                0,
+            ),
             (
                 "IMAGEDEF_REACTOR",
                 "AcDbRasterImageDefReactor",
@@ -855,8 +883,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
         Primitive::Image {
             origin, u, v, name, ..
         } => {
-            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == name)
-            else {
+            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == name) else {
                 return;
             };
             let (pw, ph) = (f64::from(*pw), f64::from(*ph));
@@ -993,7 +1020,9 @@ mod tests {
         assert!(text.contains("$LIMMAX\n 10\n16.535433\n 20\n11.692913\n"));
         let mm = write_dxf(&pic(), &DxfOptions::default());
         assert!(mm.contains("$INSUNITS\n 70\n4\n") && mm.contains("$MEASUREMENT\n 70\n1\n"));
-        assert!(mm.contains("$LUNITS\n 70\n2\n$LUPREC") || mm.contains("$LUNITS\n 70\n2\n  9\n$LUPREC"));
+        assert!(
+            mm.contains("$LUNITS\n 70\n2\n$LUPREC") || mm.contains("$LUNITS\n 70\n2\n  9\n$LUPREC")
+        );
         assert!(mm.contains("$TILEMODE\n 70\n1\n"));
         assert_eq!(format_real(1.0), "1.0");
         assert_eq!(format_real(0.1234567), "0.123457");
