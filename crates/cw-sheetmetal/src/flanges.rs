@@ -1024,6 +1024,9 @@ impl EdgeFlangeInput {
 /// §6.2 FlangeFeatureInput: the abstract base the collection `add` accepts. The concrete
 /// subclasses are [`BaseFlangeInput`], [`ContourFlangeInput`] and [`EdgeFlangeInput`].
 #[derive(Clone, Debug)]
+// An input is built once per add and moved into it, so the edge input's size costs
+// nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum FlangeFeatureInput {
     /// A base flange input (§6.3).
     Base(BaseFlangeInput),
