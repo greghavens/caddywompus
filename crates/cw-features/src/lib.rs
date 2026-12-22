@@ -61,6 +61,7 @@ pub mod extrude;
 pub mod extrude_add;
 pub mod feature;
 pub mod fillet;
+pub mod form;
 pub mod hole;
 pub mod hole_add;
 pub mod hole_tables;
@@ -145,6 +146,7 @@ pub use fillet::{
     RuleFilletTopologyTypes, SurfaceContinuityTypes, add_fillet, add_full_round_fillet,
     add_rule_fillet,
 };
+pub use form::{FormFeature, FormFeatures, FormState, add_form};
 pub use hole::{
     HOLE_DEFAULT_TIP_ANGLE, HoleEdgePositions, HoleFeature, HoleFeatureInput, HoleFeatures,
     HolePositionDefinition, HoleState, HoleTapType, HoleTypes, PlanarEntity, PositionPoint,

@@ -4837,3 +4837,55 @@ fn base_body_copies_compute_layer() {
     // Unknown handles fail.
     assert!(!feature.update_body(BodyId::new(7), BodyId::new(1)));
 }
+
+/// CF-175: §17's `tSplineBodies` (TSplineBodies collection) and PREVIEW
+/// `tSplineManager` are the T-Spline map's scope (tspline-mesh-volume.md;
+/// cw-tspline models the collection with `BodiesOwner::FormFeature`). The
+/// state layer stores the form edit mode only; the bridge is a later
+/// integration step.
+#[test]
+#[ignore = "needs differential confirmation"]
+fn form_tspline_members_unmodelled() {
+    use cw_features::{Component, FormFeature, FormFeatures, add_form};
+
+    let mut comp = Component::new();
+    let id = add_form(&mut comp).unwrap();
+    comp.roll_to(id).unwrap();
+
+    // The state layer stores the edit mode only — no T-Spline bodies and no
+    // manipulation manager (the Dc class is DcTSplineFeature 1809c4460 with
+    // subDSurfaces/rTSplineToolBody; the kernel is tspline-mesh-volume.md).
+    let state = comp.form_state(id).unwrap();
+    assert!(!state.is_editing());
+    FormFeature::start_edit(&mut comp, id);
+    assert!(comp.form_state(id).unwrap().is_editing());
+    let feature = FormFeatures::new(&comp).item(0).unwrap();
+    assert_eq!(feature.feature().unwrap().name(), "Form1");
+}
+
+/// CF-176: §17 finding B settles the finishEdit behaviour (code 3 outside
+/// edit mode) but not the status text; the model reports
+/// RequestFailed("no form in edit mode").
+#[test]
+#[ignore = "needs differential confirmation"]
+fn form_finish_edit_outside_edit_mode() {
+    use cw_features::error::FeatureError;
+    use cw_features::{Component, FormFeature, add_form};
+
+    let mut comp = Component::new();
+    let id = add_form(&mut comp).unwrap();
+    comp.roll_to(id).unwrap();
+
+    // Both attempts on the new form fail with code 3 (finding B).
+    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+    assert_eq!(
+        err.code(),
+        cw_features::error::FeatureErrorCode::BadApiCallError
+    );
+    assert!(matches!(err, FeatureError::RequestFailed(_)));
+    let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
+    assert_eq!(
+        err.code(),
+        cw_features::error::FeatureErrorCode::BadApiCallError
+    );
+}

@@ -46,6 +46,7 @@ use crate::extent::{ExtentDefinition, ExtentId};
 use crate::extrude::{ExtrudeState, ProfileGeometry, ProfileId};
 use crate::feature::{ExtentBindings, ExtentRole, Feature, FeatureClass, FeatureId};
 use crate::fillet::FilletState;
+use crate::form::FormState;
 use crate::hole::HoleState;
 use crate::loft::LoftState;
 use crate::mirror::MirrorState;
@@ -305,6 +306,10 @@ pub struct Component {
     /// for features that are not base features or that have been deleted. Stored
     /// on parametric designs only (§6.3 state pattern).
     base_feature_states: Vec<Option<BaseFeatureState>>,
+    /// The stored form state (A-L §17), indexed by [`FeatureId`]; `None` for
+    /// features that are not form features or that have been deleted. Stored on
+    /// parametric designs only (§6.3 state pattern).
+    form_states: Vec<Option<FormState>>,
     /// The settled compute results of the extrude family, indexed by [`FeatureId`];
     /// `None` until the compute layer has run for that feature.
     computed: Vec<Option<Computed>>,
@@ -363,6 +368,7 @@ impl Component {
             cut_paste_states: Vec::new(),
             derive_states: Vec::new(),
             base_feature_states: Vec::new(),
+            form_states: Vec::new(),
             thread_states: Vec::new(),
             computed: Vec::new(),
             occurrences_allocated: 0,
@@ -1772,6 +1778,43 @@ impl Component {
         self.base_feature_states[idx] = Some(state);
     }
 
+    /// The stored form state of a live form feature (§17), when it has one.
+    /// Foreign handles resolve to nothing here (finding 2).
+    #[must_use]
+    pub fn form_state(&self, id: FeatureId) -> Option<&FormState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.form_states
+            .get(id.index() as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Mutably borrows the stored form state of a live form feature. Foreign
+    /// handles resolve to nothing here (finding 2).
+    pub fn form_state_mut(&mut self, id: FeatureId) -> Option<&mut FormState> {
+        if id.component() != self.id {
+            return None;
+        }
+        self.form_states
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+    }
+
+    /// Stores the form state of a form feature (the family `add` path allocates
+    /// the state; the table is parallel to the feature arena, `None` for
+    /// non-members). A foreign handle stores nothing here (finding 2).
+    pub fn set_form_state(&mut self, id: FeatureId, state: FormState) {
+        if id.component() != self.id {
+            return;
+        }
+        let idx = id.index() as usize;
+        if self.form_states.len() <= idx {
+            self.form_states.resize(idx + 1, None);
+        }
+        self.form_states[idx] = Some(state);
+    }
+
     /// The stored thread state of a live thread feature (§14.3), when it has one.
     /// Foreign handles resolve to nothing here (finding 2).
     #[must_use]
@@ -2126,6 +2169,10 @@ impl Component {
         }
         // The base feature table loses the feature with it too (A-L §16).
         if let Some(slot) = self.base_feature_states.get_mut(id.index() as usize) {
+            *slot = None;
+        }
+        // The form table loses the feature with it too (A-L §17).
+        if let Some(slot) = self.form_states.get_mut(id.index() as usize) {
             *slot = None;
         }
         if let Some(slot) = self.computed.get_mut(id.index() as usize) {

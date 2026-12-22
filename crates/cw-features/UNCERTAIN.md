@@ -1705,3 +1705,24 @@ list and the edit mode only.
 **Needs:** differential confirmation of the result-body copy semantics
 and the `bodies` switching rule.
 **Pin:** `base_body_copies_compute_layer`.
+
+### CF-175 — Form T-Spline members are the T-Spline map's scope
+§17: `FormFeature.tSplineBodies` returns the `TSplineBodies` collection
+("see the T-Spline map") and PREVIEW `tSplineManager` gives the T-Spline
+manipulation API. Both are the T-Spline map's scope
+(tspline-mesh-volume.md; the `cw-tspline` crate models the collection with
+`BodiesOwner::FormFeature` support), not this state layer's. The model
+stores the form edit mode only; the bridge (a cw-features → cw-tspline
+dependency, the feature-owned collection) is a later integration step.
+**Needs:** differential confirmation of the bridge shape (who owns the
+`TSplineBodies` collection and how the view hands it out).
+**Pin:** `form_tspline_members_unmodelled`.
+
+### CF-176 — finishEdit not-in-edit failure text
+§17 finding B settles the behaviour (on a new form outside edit mode, both
+finish attempts fail with code 3; §24.7: "finishEdit when no form is in
+edit") but not the status text. The model reports
+`RequestFailed("no form in edit mode")`; the exact XLayer text is the
+capture item.
+**Needs:** differential confirmation of the failure text.
+**Pin:** `form_finish_edit_outside_edit_mode`.
