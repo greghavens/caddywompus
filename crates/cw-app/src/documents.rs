@@ -82,6 +82,20 @@ pub trait Prompter {
     fn save_changes(&mut self, name: &str) -> SaveChoice;
     /// The file for a first save; `None` when the dialog is cancelled.
     fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf>;
+    /// The save prompt for a modified recovered document (not saving deletes its recovery
+    /// copy).
+    fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
+        self.save_changes(name)
+    }
+    /// Asked when a file being opened has a recovered document: true opens the recovered
+    /// document instead; false deletes it and opens the file.
+    fn open_recovered_instead(&mut self, _name: &str) -> bool {
+        false
+    }
+    /// Asked before recovered documents are deleted.
+    fn confirm_delete_recovered(&mut self, _names: &[String]) -> bool {
+        true
+    }
 }
 
 /// One undo step of a command: its label and how many design transactions it spans, with
@@ -110,6 +124,8 @@ pub struct OpenDocument {
     pub scene: SceneOrientation,
     /// The active selection.
     pub selection: Selections,
+    /// Opened from a recovery backup and not saved since.
+    pub recovered: bool,
     steps: Vec<Step>,
     redo_steps: Vec<Step>,
 }
@@ -147,6 +163,7 @@ impl OpenDocument {
             home: camera,
             scene,
             selection: Selections::new(),
+            recovered: false,
             steps: Vec::new(),
             redo_steps: Vec::new(),
         }
@@ -464,6 +481,20 @@ impl Documents {
         id
     }
 
+    /// A document opened from a recovery backup: unsaved, named as it was, made active.
+    pub fn add_recovered(&mut self, doc: Document, name: &str) -> DocId {
+        let id = self.push(doc);
+        if let Some(d) = self.get_mut(id) {
+            if !name.is_empty() {
+                name.clone_into(&mut d.name);
+            }
+            d.recovered = true;
+        }
+        self.notices.push(DocumentNotice::Created(id));
+        self.switch_to(Some(id));
+        id
+    }
+
     /// `Document.activate`.
     ///
     /// # Errors
@@ -551,6 +582,7 @@ impl Documents {
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
             d.doc.save(description)?;
+            d.recovered = false;
             self.notices.push(DocumentNotice::Saved(id));
             Ok(true)
         })
@@ -584,6 +616,7 @@ impl Documents {
             }
             d.doc.save_as(path, description)?;
             d.name = file_name(path);
+            d.recovered = false;
             self.notices.push(DocumentNotice::Saved(id));
             Ok(true)
         })
@@ -611,8 +644,16 @@ impl Documents {
             if save_changes && d.is_modified() {
                 // The document is brought to the front before the prompt.
                 self.switch_to(Some(id));
-                let name = self.get(id).map(|d| d.name.clone()).unwrap_or_default();
-                match prompter.save_changes(&name) {
+                let (name, recovered) = self
+                    .get(id)
+                    .map(|d| (d.name.clone(), d.recovered))
+                    .unwrap_or_default();
+                let choice = if recovered {
+                    prompter.save_recovered_changes(&name)
+                } else {
+                    prompter.save_changes(&name)
+                };
+                match choice {
                     SaveChoice::Cancel => {
                         return Err(AppError::bad_call("the user cancelled the close"));
                     }
