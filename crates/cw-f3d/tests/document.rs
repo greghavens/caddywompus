@@ -14,7 +14,7 @@ use cw_f3d::{
     Design, DocumentRule, F3dDocument, MetaHeader, MetaStream, RecordData, SaveOptions, Segment,
     TypeEntry,
 };
-use cw_zip::{DosDateTime, Method, ZipArchive};
+use cw_zip::{DosDateTime, Method, WriterOptions, ZipArchive, ZipWriter};
 
 #[test]
 fn a_built_document_is_well_formed_and_saved_in_fusion_order() {
@@ -636,14 +636,26 @@ fn removing_a_stream_is_reported() {
 
 #[test]
 fn the_active_sub_asset_is_the_one_the_manifest_names() {
-    let mut doc = document(&[BODY]);
-    // A second folder with the suffix, listed first in the archive.
+    // A second folder with the suffix, listed first in the archive: the saved document is
+    // copied behind a leading decoy folder entry, and opened as it is.
+    let original = saved(&document(&[BODY]));
+    let archive = ZipArchive::new(&original).unwrap();
+    let mut writer = ZipWriter::new(Vec::new(), WriterOptions::default());
+    writer.add_directory("Decoy[Active]/").unwrap();
+    for e in archive.entries() {
+        let name = e.name().unwrap();
+        if e.is_dir() {
+            writer.add_directory(name).unwrap();
+        } else {
+            let raw = archive.raw_data(e).unwrap();
+            writer
+                .add_raw_file(name, e.method().unwrap(), e.crc32(), e.size(), raw)
+                .unwrap();
+        }
+    }
+    let bytes = writer.finish().unwrap();
     let mut other = F3dDocument::new();
     other.add_folder("Decoy[Active]/");
-    doc.add_folder("Decoy[Active]/");
-    assert!(doc.remove_member(&format!("{FOLDER}/")).unwrap());
-    doc.add_folder(&format!("{FOLDER}/"));
-    let bytes = saved(&doc);
     let doc = F3dDocument::open(&bytes).unwrap();
     assert_eq!(doc.sub_assets()[0].folder(), "Decoy[Active]");
     assert_eq!(doc.active_sub_asset().unwrap().folder(), FOLDER);
