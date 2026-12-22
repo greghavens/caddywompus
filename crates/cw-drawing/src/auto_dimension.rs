@@ -2699,14 +2699,22 @@ mod tests {
             "{:?}",
             values(&d, s)
         );
-        // With ordinates: one per group with zero on the centre line.
+        // With ordinates: one per group (five per axis) with zero on the centre line; they
+        // come before the diameter and fill the slider of 10.
         run(&mut d, s, v, DimensionStrategyTypes::SymmetricWithOrdinate);
         let dims = d.sheet(s).unwrap().content.dimensions();
-        let ords = dims
+        let ords: Vec<f64> = dims
             .iter()
             .filter(|x| x.dimension_type() == DrawingDimensionTypes::Ordinate)
-            .count();
-        assert_eq!(ords, 9);
+            .map(|x| d.dimension_value_of(x))
+            .collect();
+        assert_eq!(dims.len(), 10);
+        let mut sorted = ords.clone();
+        sorted.sort_by(f64::total_cmp);
+        assert!(approx(
+            &sorted,
+            &[0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 30.0, 30.0, 50.0, 50.0]
+        ));
         // A view symmetric about neither axis gets no symmetric dimensions.
         set_shapes(
             &mut d,
