@@ -1041,6 +1041,32 @@ mod tests {
         assert!(dist.is_nan());
     }
 
+    /// UNCERTAIN register item 5: the noise, falloff, sine-wave, coordinate-mapper,
+    /// smooth-minimum, function, operator and referenced-geometry nodes. Settled
+    /// (2026-12-21, decompiled) for four families, all diverging from the crate's
+    /// reference maths: Perlin is gradient noise (normalised sin-hash gradients
+    /// 0x1803_00ad0, cubic fade 3t^2-2t^3 in 0x1802_ff3d0, cell = stride·2^−i, octave
+    /// weight (2·persistence)^i, evaluator 0x1802_ff7e0; defaults stride 0.5,
+    /// persistence 0.35) where the crate runs value noise with a quintic fade, weight
+    /// persistence^d and defaults stride 1, persistence 0.5; Voronoi returns raw
+    /// n-th-closest distances (FNumber = selection index over the 27-cell neighbourhood,
+    /// sqrt after selection, Manhattan = L1 without sqrt, weight (2p)^i, evaluator
+    /// 0x1803_01870; persistence default 0.35) where the crate maps distances onto
+    /// [-1, 1] and reads FNumber as features per axis; SmoothMinimum hashes `type` into
+    /// a six-entry registry (root default; unknown → first entry; 0x1800_930c0) and
+    /// implements `maximum` as a sign flip (sign·f(sign·a, sign·b, tol); tolerance
+    /// default 0.05; evaluator 0x1800_a1610) where the crate ignores the kind and
+    /// clamps at `maximum`; SineWave is amplitude·sin(2π·(dot(direction, p) −
+    /// shift)/wavelength) with the direction used raw and `cosine` never consumed on
+    /// the evaluate path (0x1800_a17a0; a zero wavelength or zero-length direction
+    /// evaluates to nothing via 0x1800_922b0) where the crate normalises, applies
+    /// +shift and switches to cos — the pin's values use unit directions and shift 0,
+    /// so they hold under both conventions. Open: the six smooth-min bodies (located,
+    /// not transcribed; the "root" lambda unlocated), SphereUVW, TransformCoords/
+    /// HomogenousTransformCoords, FalloffMapping and BinaryOperatorScalar (bodies not
+    /// traced), and ReferencedGeometrySDF (resolves in the geometry kernel). The crate
+    /// implements the reference maths pinned by the tests above; compare each value
+    /// below against Fusion for the same inputs and properties.
     #[test]
     #[ignore = "needs differential confirmation"]
     fn uncertain_node_maths() {

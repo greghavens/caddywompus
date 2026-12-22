@@ -110,6 +110,39 @@ feature map (section 12) where an item exists there.
    coordinate-mapper, smooth-minimum, function, operator and referenced-geometry nodes have no
    settled defaults or formulas (the five SDF primitives do). The crate implements reference
    maths for each and flags them in `eval/`; tests `uncertain_node_maths`.
+   **Checked (2026-12-21, decompiled): four node families decoded, all diverging from the
+   crate's reference maths; the rest stands open.** Perlin: the original is gradient noise —
+   per octave, cell = stride·2^−i, corner = trunc(p/cell)·cell, eight gradients are
+   normalised sin-hash vectors (180300ad0), each corner distance is a dot product,
+   trilinearly interpolated with a cubic fade (3t^2−2t^3, 1802ff3d0), octave weight
+   (2·persistence)^i, output amplitude·sum (evaluator 1802ff7e0); defaults: amplitude 1,
+   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (seed inferred — Ghidra
+   shift artifact). The crate runs value noise with a quintic fade, weight persistence^d,
+   frequency 2^d/stride and defaults stride 1, persistence 0.5. Voronoi: the original scans
+   the 27-cell neighbourhood for jittered feature points, selects the n-th smallest distance
+   by introselect (FNumber = distance to the n-th closest feature point; 18030f930),
+   Euclidean mode accumulates squared distances and sqrts after selection, Manhattan mode
+   returns the raw L1 sum (1803010f0), octave weight (2p)^i, output amplitude·sum of
+   distances with no range mapping (180301870); persistence default 0.35. The crate maps the
+   distance onto [-1, 1] via 1 − 2·min(1, dist/cell), reads FNumber as features per axis
+   (cell side Stride/2^d/FNumber) and defaults persistence 0.5. SmoothMinimum: the original
+   FNV-1a-hashes the `type` property into a six-entry registry (root default, exponential,
+   quadratic_polynomial, circular, circular_geometrical, sigmoid; a non-matching string falls
+   back to the first entry; 1800930c0), evaluates f(±a, ±b, tol) with an int sign taken from
+   `maximum` (result = sign·f(sign·a, sign·b, tol) — a smooth-max via negation, not a clamp)
+   and requires tolerance ≥ 0 with a resolvable type (evaluator 1800a1610, validity gate
+   180093b70); tolerance default 0.05. The six bodies are located (dump lines 55–303; the
+   "root" lambda is below 1800a34a0, in the first dump file, unlocated) but not transcribed.
+   The crate ignores the kind and clamps r at `maximum`. SineWave: the original computes
+   amplitude·sin(2π·(dot(direction, p) − shift)/wavelength) with the stored direction used
+   raw (no normalisation) and the `cosine` property never consumed on the evaluate path
+   (1800a17a0); a validity gate (1800922b0) makes a zero wavelength or zero-length direction
+   evaluate to nothing; the crate normalises the direction, applies +shift and switches to
+   cos — with the pin's unit direction and shift 0 the values agree. Open: the six smooth-min
+   bodies, SphereUVW (registration region 1801860e0), TransformCoords/HomogenousTransformCoords
+   (no class symbols found), FalloffMapping (builder 18008c870 located, body not traced) and
+   BinaryOperatorScalar (builder 180340750 located, body not traced); ReferencedGeometrySDF
+   resolves its references in the geometry kernel, outside this crate. The pin stands.
 6. **U-56/U-84 — per-node property usability.** What makes a node's own properties unusable in
    `node_has_good_inputs` (outcome 22) is per node type and open; the crate treats every stored
    property value as usable. Isolated in `graph::has_good_inputs`; test
