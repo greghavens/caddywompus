@@ -1848,11 +1848,22 @@ impl Schematic {
         Ok(id)
     }
 
-    /// `Bus.name` (rw): a valid bus specification.
+    /// `Bus.name` (rw): parsed as a bus specification and stored canonically; the
+    /// same canonical text is a no-op; a canonical name another bus uses is refused.
     pub fn set_bus_name(&mut self, id: BusId, name: &str) -> Result<(), EcadError> {
-        let spec = BusSpec::parse(name)?;
-        let bus = find_mut(&mut self.busses, id).ok_or_else(|| no_object("bus"))?;
-        bus.name = spec.text();
+        let text = BusSpec::parse(name)?.text();
+        let current = find(&self.busses, id).ok_or_else(|| no_object("bus"))?;
+        if current.name == text {
+            return Ok(());
+        }
+        if self.busses.iter().any(|b| b.id != id && b.name == text) {
+            return Err(EcadError::caller(format!(
+                "the bus name {text:?} is already in use"
+            )));
+        }
+        if let Some(bus) = find_mut(&mut self.busses, id) {
+            bus.name = text;
+        }
         Ok(())
     }
 
@@ -1914,8 +1925,9 @@ impl Schematic {
         Ok(id)
     }
 
-    /// `BusDefinition.alias` (rw): empty for anonymous; otherwise a valid alias that no
-    /// other definition of the scope uses.
+    /// `BusDefinition.alias` (rw): refused on an anonymous definition and for an
+    /// empty alias; no character rules apply; refused when another definition of the
+    /// scope uses the alias (case-insensitive).
     pub fn set_bus_definition_alias(
         &mut self,
         id: BusDefinitionId,
@@ -1924,10 +1936,15 @@ impl Schematic {
         let def = self
             .bus_definition(id)
             .ok_or_else(|| no_object("bus definition"))?;
-        let alias = alias.to_ascii_uppercase();
-        if !alias.is_empty() {
-            BusSpec::parse(&format!("{alias}:{}", def.members))?;
+        if def.alias.is_empty() {
+            return Err(EcadError::caller(
+                "an anonymous bus definition cannot be given an alias",
+            ));
         }
+        if alias.is_empty() {
+            return Err(EcadError::caller("the bus alias must not be empty"));
+        }
+        let alias = alias.to_uppercase();
         if self.alias_taken(def.owner, &alias, Some(id)) {
             return Err(EcadError::caller(format!(
                 "the bus alias {alias:?} is already in use"
@@ -1939,8 +1956,10 @@ impl Schematic {
         Ok(())
     }
 
-    /// `BusDefinition.spec` (rw): a full specification; an alias prefix in it also
-    /// sets the alias.
+    /// `BusDefinition.spec` (rw): refused when empty; the same text is a no-op;
+    /// otherwise the text is stored as given, without checking the grammar. The
+    /// alias is taken from it: the upper-cased alias when the text parses with one,
+    /// else the definition becomes anonymous.
     pub fn set_bus_definition_spec(
         &mut self,
         id: BusDefinitionId,
@@ -1949,18 +1968,25 @@ impl Schematic {
         let def = self
             .bus_definition(id)
             .ok_or_else(|| no_object("bus definition"))?;
-        let parsed = BusSpec::parse(spec)?;
-        let alias = parsed
-            .alias()
-            .map_or_else(|| def.alias.clone(), str::to_owned);
-        if self.alias_taken(def.owner, &alias, Some(id)) {
-            return Err(EcadError::caller(format!(
-                "the bus alias {alias:?} is already in use"
-            )));
+        if spec.is_empty() {
+            return Err(EcadError::caller("the bus specification must not be empty"));
         }
+        if def.spec() == spec {
+            return Ok(());
+        }
+        let (alias, members) = match BusSpec::parse(spec)
+            .ok()
+            .and_then(|p| p.alias().map(str::to_owned))
+        {
+            Some(alias) => {
+                let rest = spec.split_once(':').map_or(spec, |(_, r)| r);
+                (alias, rest.to_owned())
+            }
+            None => (String::new(), spec.to_owned()),
+        };
         if let Some(d) = find_mut(&mut self.bus_definitions, id) {
             d.alias = alias;
-            d.members = parsed.member_text();
+            d.members = members;
         }
         Ok(())
     }
@@ -2896,21 +2922,39 @@ mod tests {
         let (mut sch, s) = sch1();
         let d1 = sch.insert_bus_definition(None, "data:d[0..7]").unwrap();
         let d2 = sch.insert_bus_definition(None, "A,B").unwrap();
+        let d3 = sch.insert_bus_definition(None, "ctl:a,b").unwrap();
         assert_eq!(sch.bus_definition(d1).unwrap().spec(), "DATA:D[0..7]");
-        assert!(sch.set_bus_definition_alias(d2, "data").is_err());
+        // Alias setter: anonymous definitions and empty aliases refused, no
+        // character rules, taken aliases refused.
+        assert!(sch.set_bus_definition_alias(d2, "x").is_err());
         assert_eq!(sch.bus_definition(d2).unwrap().alias(), "");
-        sch.set_bus_definition_alias(d2, "ctl").unwrap();
-        assert_eq!(sch.bus_definition(d2).unwrap().spec(), "CTL:A,B");
-        assert!(sch.set_bus_definition_spec(d1, "CTL:X").is_err());
-        sch.set_bus_definition_spec(d1, "D[0..3]").unwrap();
-        assert_eq!(sch.bus_definition(d1).unwrap().spec(), "DATA:D[0..3]");
+        assert!(sch.set_bus_definition_alias(d1, "").is_err());
+        assert!(sch.set_bus_definition_alias(d1, "ctl").is_err());
+        sch.set_bus_definition_alias(d1, "x y;").unwrap();
+        assert_eq!(sch.bus_definition(d1).unwrap().alias(), "X Y;");
+        // Spec setter: empty refused; stored as given; alias re-derived.
+        assert!(sch.set_bus_definition_spec(d1, "").is_err());
+        sch.set_bus_definition_spec(d1, "d[0..3]").unwrap();
+        assert_eq!(sch.bus_definition(d1).unwrap().alias(), "");
+        assert_eq!(sch.bus_definition(d1).unwrap().spec(), "d[0..3]");
+        sch.set_bus_definition_spec(d1, "bus:q").unwrap();
+        assert_eq!(sch.bus_definition(d1).unwrap().spec(), "BUS:q");
+        sch.set_bus_definition_spec(d1, "D[3..1]").unwrap();
+        assert_eq!(sch.bus_definition(d1).unwrap().spec(), "D[3..1]");
         assert!(sch.insert_bus_definition(None, "ctl:Q").is_err());
         let b = sch
             .insert_bus(s, "ctl:a,b", &[(p(0, 0), p(IN, 0))])
             .unwrap();
-        assert_eq!(find(&sch.busses, b).unwrap().definition(), Some(d2));
+        assert_eq!(find(&sch.busses, b).unwrap().definition(), Some(d3));
         assert!(sch.set_bus_name(b, "D[3..1]").is_err());
-        assert_eq!(sch.sheet_busses(s).len(), 1);
+        let b2 = sch
+            .insert_bus(s, "E[0..1]", &[(p(0, IN), p(IN, IN))])
+            .unwrap();
+        assert!(sch.set_bus_name(b2, "ctl:b,a").is_err(), "taken");
+        sch.set_bus_name(b2, "e[0..1]").unwrap();
+        sch.set_bus_name(b2, "f[0..1]").unwrap();
+        assert_eq!(find(&sch.busses, b2).unwrap().name(), "F[0..1]");
+        assert_eq!(sch.sheet_busses(s).len(), 2);
     }
 
     #[test]
