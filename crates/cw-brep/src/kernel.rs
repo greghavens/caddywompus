@@ -2553,107 +2553,144 @@ pub(crate) fn curve_extent(curve: &Curve3D) -> BoundingBox3 {
 // plane section (§8 `planeIntersection`)
 
 /// The plane section of §8 `planeIntersection`: the section curves of `body`
-/// with `plane`, as a wire body (free edges, no faces). A planar face is cut
-/// along the line where the two planes meet: the crossings of its loop edges
-/// with the section plane are projected onto that line, sorted, deduplicated
-/// and paired into consecutive segments — the pairing convention is open
-/// (`UNCERTAIN.md` item 10). A non-planar face keeps the geometry library's
-/// surface-intersection curves as edges (their trimming is open). Hits that
-/// cannot become bounded edges — a tangency point, a line along a cylinder
-/// axis — are skipped. The separation boundary from the unit-box records: the
-/// section succeeds iff the distance from the plane to the body's extent is
-/// below [`POINT_EQUALITY_TOL`] (strict).
+/// with `plane`, as a wire body (free edges, no faces). The kernel slices the
+/// body with a planar disk centred on the plane point nearest the centre of the
+/// body's box and as wide as the box's whole diagonal, so the disk always covers
+/// the body's cross-section and the result is the section by the infinite plane.
+///
+/// Per face, in the body's face order: a planar face crossing the plane is cut
+/// along the line where the two planes meet — the crossings of its loop edges
+/// with the section plane, sorted along that line and paired into consecutive
+/// segments; a planar face lying in the plane contributes its boundary edges; a
+/// curved face contributes the surface-intersection curves. A section edge
+/// already produced by an earlier face is not repeated. Every edge runs along
+/// `plane normal × outward face normal`, so the section loops run
+/// counter-clockwise about the plane normal around the material.
+///
+/// Contact is judged at the global point tolerance, strictly: on the recorded
+/// unit box the plane x = −9e−11 still sections the face at x = 0 while
+/// x = −1e−10 is separated.
 ///
 /// # Errors
-/// Code 2 ([`BRepError::internal`]) when the plane is separated from the
-/// body's extent; code 3 ([`BRepError::validation`]) for `plane` when its
-/// normal has zero length; internal errors when a section curve cannot
-/// become an edge.
+/// A validation failure for `body` (code 3) for a body with no geometry at all
+/// and for `plane` when its normal has zero length; an internal error (code 2)
+/// when the section has no edges — a plane separated from the body or touching
+/// it only at a point (the recorded separated-plane case).
 pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BRepError> {
-    if body.bounding_box().is_empty() {
-        // No extent to section: the wire body comes back empty.
-        return Ok(BRepBody::new_empty());
+    use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+    if body.faces().is_empty() && body.edges().is_empty() {
+        return Err(BRepError::validation("body"));
     }
     let n = plane.normal();
     if n.is_zero_length() {
         return Err(BRepError::validation("plane"));
     }
     let n = n / n.length();
-    // The extent's projection interval along the unit normal, relative to the
-    // plane origin: the section succeeds iff the interval comes within the
-    // point tolerance of the plane (the unit-box records, strict below).
-    let extent = body.bounding_box();
-    let support = 0.5
-        * ((extent.max.x - extent.min.x).abs() * n.x.abs()
-            + (extent.max.y - extent.min.y).abs() * n.y.abs()
-            + (extent.max.z - extent.min.z).abs() * n.z.abs());
-    let mid = (extent.center() - plane.origin()).dot(n);
-    let dmin = mid - support;
-    let dmax = mid + support;
-    let distance = if dmax < 0.0 {
-        -dmax
-    } else if dmin > 0.0 {
-        dmin
-    } else {
-        0.0
-    };
-    if distance >= POINT_EQUALITY_TOL {
-        return Err(BRepError::internal("plane separated from the body"));
+    // The body's extent along the unit normal, relative to the plane origin: a
+    // plane at or beyond the global point tolerance from it is separated.
+    let bbox = body.bounding_box();
+    if !bbox.is_empty() {
+        let support = 0.5
+            * ((bbox.max.x - bbox.min.x).abs() * n.x.abs()
+                + (bbox.max.y - bbox.min.y).abs() * n.y.abs()
+                + (bbox.max.z - bbox.min.z).abs() * n.z.abs());
+        let mid = (bbox.center() - plane.origin()).dot(n);
+        let distance = (mid.abs() - support).max(0.0);
+        if distance >= POINT_EQUALITY_TOL {
+            return Err(BRepError::internal("the plane does not section the body"));
+        }
     }
     let mut topo = Topology::new();
     // The wire body owns the free edges; it has no lumps, but the body must
     // exist (the topology's first body is the one a `BRepBody` refers to).
     topo.add_body();
-    let mut section_points: Vec<Point3> = Vec::new();
+    let mut extent = BoundingBox3::EMPTY;
+    let mut emitted: Vec<(Point3, Point3, Point3)> = Vec::new();
+    let mut emit = |topo: &mut Topology, curve: Curve3D| -> Result<(), BRepError> {
+        let (start, end) = curve_endpoints(&curve)?;
+        let Some(mid) = curve_midpoint(&curve) else {
+            return Ok(());
+        };
+        let same = |p: Point3, q: Point3| p.distance_to(q) <= KERNEL_POINT_TOL;
+        if emitted.iter().any(|&(s, e, m)| {
+            same(m, mid) && ((same(s, start) && same(e, end)) || (same(s, end) && same(e, start)))
+        }) {
+            return Ok(());
+        }
+        emitted.push((start, end, mid));
+        extent.combine(&curve_extent(&curve));
+        add_curve_edge(topo, &curve)
+    };
     for face_id in body.faces() {
         let Some(face) = body.face(face_id) else {
             continue;
         };
-        match &face.surface {
-            Surface::Plane(face_plane) => {
-                let Some(line) = plane.intersect_with_plane(face_plane) else {
-                    // Parallel (or coplanar): the face gives no section line.
+        let face_edges = || -> Vec<(Curve3D, bool)> {
+            let mut out = Vec::new();
+            for &loop_id in &face.loops {
+                let Some(loop_rec) = body.topology().loop_(loop_id) else {
                     continue;
                 };
+                for &coedge_id in &loop_rec.coedges {
+                    let Some(coedge) = body.topology().coedge(coedge_id) else {
+                        continue;
+                    };
+                    let Some(edge) = body.topology().edge(coedge.edge) else {
+                        continue;
+                    };
+                    if !edge.is_degenerate() {
+                        out.push((edge.curve.clone(), coedge.forward));
+                    }
+                }
+            }
+            out
+        };
+        match &face.surface {
+            Surface::Plane(face_plane) => {
+                let m = face_plane.unit_normal();
+                let Some(line) = plane.intersect_with_plane(face_plane) else {
+                    // Parallel: a face lying in the plane gives its boundary,
+                    // each edge run so the loop turns counter-clockwise about the
+                    // section normal.
+                    if (face_plane.origin() - plane.origin()).dot(n).abs() < POINT_EQUALITY_TOL {
+                        let along = m.dot(n) > 0.0;
+                        for (curve, forward) in face_edges() {
+                            let curve = if forward == along {
+                                curve
+                            } else {
+                                reverse_curve(&curve)?
+                            };
+                            emit(&mut topo, curve)?;
+                        }
+                    }
+                    continue;
+                };
+                let dir = n.cross(m);
                 // The loop edges' crossings with the section plane, projected
                 // onto the section line's parameter.
                 let mut params: Vec<(f64, Point3)> = Vec::new();
-                for &loop_id in &face.loops {
-                    let Some(loop_rec) = body.topology().loop_(loop_id) else {
-                        continue;
-                    };
-                    for &coedge_id in &loop_rec.coedges {
-                        let Some(coedge) = body.topology().coedge(coedge_id) else {
-                            continue;
-                        };
-                        let Some(edge) = body.topology().edge(coedge.edge) else {
-                            continue;
-                        };
-                        for &p in plane.intersect_with_curve(&edge.curve).as_slice() {
-                            let t = (p - line.origin()).dot(line.direction());
-                            params.push((t, p));
-                        }
+                for (curve, _) in face_edges() {
+                    for &p in plane.intersect_with_curve(&curve).as_slice() {
+                        let t = (p - line.origin()).dot(dir);
+                        params.push((t, p));
                     }
                 }
                 params.sort_by(|a, b| a.0.total_cmp(&b.0));
-                params.dedup_by(|a, b| points_equal(a.1, b.1));
-                // Pair consecutive points into segments (item 10).
-                for pair in params.windows(2) {
-                    let (a, b) = (pair[0].1, pair[1].1);
-                    if points_equal(a, b) {
+                params.dedup_by(|a, b| a.1.distance_to(b.1) <= KERNEL_POINT_TOL);
+                // Pair consecutive crossings into segments that run along `dir`.
+                for pair in params.chunks(2) {
+                    let [a, b] = pair else { continue };
+                    if a.1.distance_to(b.1) <= KERNEL_POINT_TOL {
                         continue;
                     }
-                    let segment =
-                        Line3D::create(a, b).map_err(|_| BRepError::internal("section segment"))?;
-                    add_curve_edge(&mut topo, &Curve3D::Line(segment))?;
-                    section_points.push(a);
-                    section_points.push(b);
+                    let segment = Line3D::create(a.1, b.1)
+                        .map_err(|_| BRepError::internal("section segment"))?;
+                    emit(&mut topo, Curve3D::Line(segment))?;
                 }
             }
-            _ => {
-                // A non-planar face: the surface-intersection curves.
-                let Ok(hits) = plane.intersect_with_surface(&face.surface) else {
-                    // Parallel planes fail here, as in Fusion.
+            surface => {
+                // A curved face: the surface-intersection curves.
+                let Ok(hits) = plane.intersect_with_surface(surface) else {
                     continue;
                 };
                 for hit in hits.as_slice() {
@@ -2661,17 +2698,65 @@ pub fn plane_intersection(body: &BRepBody, plane: &Plane) -> Result<BRepBody, BR
                         // A tangency point: not an edge.
                         continue;
                     };
-                    if let Ok((start, end)) = curve_endpoints(curve) {
-                        add_curve_edge(&mut topo, curve)?;
-                        section_points.push(start);
-                        section_points.push(end);
+                    if curve_endpoints(curve).is_err() {
+                        continue;
                     }
+                    // Orient along n × outward normal at the curve's midpoint.
+                    let range = curve.parameter_range();
+                    let mid = 0.5 * (range.start + range.end);
+                    let mut oriented = curve.clone();
+                    if let Ok(d) = curve.evaluate(mid, 1) {
+                        if let Ok(m) = surface.normal_at_point(d.point) {
+                            if d.d1.dot(n.cross(m)) < 0.0 {
+                                oriented = reverse_curve(curve)?;
+                            }
+                        }
+                    }
+                    emit(&mut topo, oriented)?;
                 }
             }
         }
     }
-    let extent = BoundingBox3::from_points(&section_points).unwrap_or(BoundingBox3::EMPTY);
+    if topo.parts().edges.is_empty() {
+        return Err(BRepError::internal("the plane does not section the body"));
+    }
     Ok(BRepBody::from_topology(topo, extent))
+}
+
+/// The same point set traced the other way: a line swaps its ends, circles,
+/// ellipses and their arcs flip their normal (the angles mirror), a NURBS curve
+/// reverses its control polygon.
+fn reverse_curve(curve: &Curve3D) -> Result<Curve3D, BRepError> {
+    let failed = || BRepError::internal("curve reversal failed");
+    Ok(match curve {
+        Curve3D::Line(l) => Curve3D::Line(Line3D::create(l.end_point(), l.start_point())?),
+        Curve3D::Circle(c) => {
+            let (center, normal, radius) = c.get_data();
+            Curve3D::Circle(Circle3D::create_by_center(center, -normal, radius)?)
+        }
+        Curve3D::Arc(a) => {
+            let (center, normal, reference, radius, start, end) = a.get_data();
+            Curve3D::Arc(cw_geom::Arc3D::create_by_center(
+                center, -normal, reference, radius, -end, -start,
+            )?)
+        }
+        Curve3D::Ellipse(e) => {
+            let (center, normal, major, a, b) = e.get_data();
+            Curve3D::Ellipse(Ellipse3D::create(center, -normal, major, a, b)?)
+        }
+        Curve3D::EllipticalArc(e) => {
+            let (center, normal, major, a, b, start, end) = e.get_data();
+            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::create(
+                center, -normal, major, a, b, -end, -start,
+            )?)
+        }
+        Curve3D::Nurbs(nc) => {
+            let mut r = nc.clone();
+            r.reverse().map_err(|_| failed())?;
+            Curve3D::Nurbs(r)
+        }
+        _ => return Err(failed()),
+    })
 }
 
 /// One edge from a curve: its parameter-range ends become its end vertices (a
