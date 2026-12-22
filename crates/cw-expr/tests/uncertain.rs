@@ -95,6 +95,14 @@ fn parameter_name_rules() {
     assert!(!cw_expr::is_valid_parameter_name("1x"));
     assert!(!cw_expr::is_valid_parameter_name("mm"));
     assert!(!cw_expr::is_valid_parameter_name("min"));
+    // Fusion's function table holds `not` but no and/or/xor, and the booleans sit outside the
+    // constant range the validator checks, so Fusion admits these as names; cw refuses them
+    // (item 8 divergence — cw side pinned here, native side confirmed by decompiling).
+    assert!(!cw_expr::is_valid_parameter_name("not"));
+    assert!(!cw_expr::is_valid_parameter_name("and"));
+    assert!(!cw_expr::is_valid_parameter_name("or"));
+    assert!(!cw_expr::is_valid_parameter_name("true"));
+    assert!(!cw_expr::is_valid_parameter_name("false"));
 }
 
 #[test]

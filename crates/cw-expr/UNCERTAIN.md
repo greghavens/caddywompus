@@ -62,16 +62,19 @@ and each has a test in `tests/uncertain.rs` marked
    `policy::is_name_continue`, `params::is_valid_parameter_name`; test `parameter_name_rules`.
    RESOLVED: the validator tokenizes the candidate name and requires the token chain
    [start, name, end] with no unit match — otherwise the name is refused (result 2, which also
-   catches unit spellings and the word operators `and`/`or`); a function-name match refuses
-   with its own code, a numeric-constant match with another, and an existing parameter with a
-   third. The name scanner itself rejects a first character that is punctuation, whitespace or
+   catches unit spellings); a function-name match refuses with its own code — the function
+   table holds `not` but no `and`/`or`/`xor`, and the booleans `true`/`false` sit outside the
+   numeric-constant range the validator checks, so Fusion admits `and`, `or`, `true` and
+   `false` as names — a numeric-constant match refuses with another code, and an existing
+   parameter with a third. The name scanner itself rejects a first character that is punctuation, whitespace or
    a digit, and a continuation character that is punctuation or whitespace — digits are allowed
    after the first character — where "punctuation" is `iswpunct` minus a lazily built whitelist
    of unit-notation characters (`°`, `$`, `µ`, `"`, `.`, and `_`), each whitelist entry gated
    by a caller flag; the name scanner's flags enable the `_` entry. So `_x1` is a valid name
-   and every assertion of the pin is confirmed; the test is active. One untested divergence
-   remains: the native whitelist would also admit `°$µ"` inside a name, while cw allows only
-   letters, digits and `_`.
+   and every assertion of the pin is confirmed; the test is active. Two divergences remain:
+   the native whitelist would also admit `°$µ"` inside a name, while cw allows only letters,
+   digits and `_` (untested by the pin); and native admits `and`/`or`/`true`/`false` as names,
+   which cw refuses as keywords (the pin asserts cw's side).
 9. **Number literals.** `.5`, `5.`, exponents (`1e3`, `1E-3`); an `E` not followed by digits
    starts a unit (`1Em` is one exametre). Lexer `scan_number`; test `number_literal_forms`.
 10. **A unit power binds to the unit**: `10 mm^2` is ten square millimetres; `^` followed by an
