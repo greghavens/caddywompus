@@ -55,8 +55,7 @@ fn create_box_sub_tolerance_dimension() {
 fn create_cylinder_or_cone_pointed_cone_apex_pole() {
     let body = TemporaryBRepManager::get()
         .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 0.0)
-        .expect("the pointed cone builds")
-        .expect("distinct points give a body");
+        .expect("the pointed cone builds");
     assert_eq!(body.faces().len(), 2);
     assert_eq!(body.edges().len(), 2);
     assert_eq!(body.vertices().len(), 2);
@@ -488,8 +487,7 @@ fn silhouette_tolerance_and_order() {
             Point3::new(0.0, 0.0, 2.0),
             1.0,
         )
-        .expect("the cylinder builds")
-        .expect("a cylinder is not degenerate");
+        .expect("the cylinder builds");
     let out = mgr
         .create_silhouette_curves(&cyl, cyl.faces()[0], Vector3::X, true)
         .expect("the silhouette builds");
@@ -515,8 +513,7 @@ fn silhouette_tolerance_and_order() {
     // Cone and torus: no analytic silhouette at this layer — no curves.
     let cone = mgr
         .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
-        .expect("the cone builds")
-        .expect("a cone is not degenerate");
+        .expect("the cone builds");
     let cone_out = mgr
         .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
         .expect("the cone call builds");
