@@ -274,7 +274,7 @@ impl ConstraintSystem {
         else {
             return Ok(None);
         };
-        let ang_tol = self.tol.angular_tolerance();
+        let angular_tol = self.tol.angular_tolerance();
         let current = {
             let probe = Constraint2D::DirectionAngle {
                 geom,
@@ -292,13 +292,13 @@ impl ConstraintSystem {
         }
         let target = target.abs();
         let change = target - current;
-        if change.abs() < MAX_ANGLE_STEP + ang_tol {
+        if change.abs() < MAX_ANGLE_STEP + angular_tol {
             return Ok(None);
         }
         let steps = ((change.abs() / MAX_ANGLE_STEP).floor() as usize + 1).min(MAX_ANGLE_STEPS);
         for i in 1..=steps {
             let mut step_target = current + change * i as f64 / steps as f64;
-            if step_target.abs() < ang_tol {
+            if step_target.abs() < angular_tol {
                 step_target += ANGLE_NUDGE;
             }
             self.write_value(new, if i == steps { value } else { step_target });
@@ -684,7 +684,7 @@ impl ConstraintSystem {
     /// every pending constraint is put back and one full solve of the clusters runs. On
     /// failure the poses go back to where they were, the failed constraints are marked
     /// [`ConstraintStatus::Inconsistent`] and recorded in
-    /// [`Self::failed_constraints`] — all the pending ones after the full solve, otherwise
+    /// [`Self::rejected_constraints`] — all the pending ones after the full solve, otherwise
     /// the pending one plus every other unmet constraint of the clusters.
     pub fn solve_constraint_set(&mut self, cons: &[usize]) -> Result<super::SolveReport, SolverError> {
         self.begin(
