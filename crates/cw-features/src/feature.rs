@@ -358,10 +358,10 @@ impl FeatureClass {
             // below follow the Revolve precedent (provisional).
             Self::Sphere => "FeatureSphere",
             Self::Torus => "FeatureTorus",
-            // The four sketch-driven keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the Revolve
-            // precedent (provisional).
-            Self::RuledSurface => "FeatureRuledSurface",
+            // The four sketch-driven keys: the ruled surface's base name is
+            // "SurfaceRuled" (so the first one reads `SurfaceRuled1`); the other
+            // three are named after their class.
+            Self::RuledSurface => "FeatureSurfaceRuled",
             Self::Scale => "FeatureScale",
             Self::Rib => "FeatureRib",
             Self::Shell => "FeatureShell",
@@ -456,9 +456,9 @@ impl FeatureClass {
             // keys above; `UNCERTAIN.md`).
             Self::Sphere => "Sphere",
             Self::Torus => "Torus",
-            // Provisional display strings for the four sketch-driven classes
-            // (same reason as the keys above; `UNCERTAIN.md`).
-            Self::RuledSurface => "Ruled Surface",
+            // The four sketch-driven display strings (the first features read
+            // `SurfaceRuled1`, `Scale1`, `Rib1`, `Shell1`).
+            Self::RuledSurface => "SurfaceRuled",
             Self::Scale => "Scale",
             Self::Rib => "Rib",
             Self::Shell => "Shell",
@@ -977,6 +977,17 @@ mod tests {
             FeatureClass::BoundaryFill.default_name_key(),
             "SculptFeatureName"
         );
+        // The sketch-driven families: the ruled surface's base name is
+        // "SurfaceRuled", the others are named after their class.
+        assert_eq!(
+            FeatureClass::RuledSurface.default_name_key(),
+            "FeatureSurfaceRuled"
+        );
+        assert_eq!(FeatureClass::RuledSurface.default_name(), "SurfaceRuled");
+        assert_eq!(FeatureClass::Scale.default_name(), "Scale");
+        assert_eq!(FeatureClass::Rib.default_name(), "Rib");
+        assert_eq!(FeatureClass::Shell.default_name(), "Shell");
+        assert_eq!(FeatureClass::Revolve.default_name(), "Revolve");
     }
 
     #[test]
