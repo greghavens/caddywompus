@@ -451,3 +451,105 @@ mod joints {
         assert!(d.joint_is_flipped(&j).unwrap());
     }
 }
+
+mod builtin {
+    use super::{code, feature};
+    use cw_design::configurations::builtin::AssetEntity;
+    use cw_design::configurations::table::TableKind;
+    use cw_design::Design;
+    use cw_features::FeatureClass;
+
+    #[test]
+    fn material_and_appearance_tables_start_with_a_root_column() {
+        let mut d = Design::new_parametric();
+        feature(&mut d, FeatureClass::Box, &[]);
+        let root = d.root_component_key();
+        let body = d.component_bodies(root).unwrap()[0];
+        let top = d.create_configured_design().unwrap();
+        let mat = d.config_builtin_table(TableKind::Material).unwrap();
+        // An empty built-in table reads as having no columns or rows.
+        assert!(d.config_columns(&mat).unwrap().is_empty());
+        assert_eq!(code(d.clear_builtin_table(&mat)), 2);
+        assert_eq!(d.config_table_name(&mat).unwrap(), "Physical Material Themes");
+        let col = d.add_config_material_column(&AssetEntity::Body(body)).unwrap();
+        // The root column comes first, then the body; one row "Theme 1".
+        let cols = d.config_columns(&mat).unwrap();
+        assert_eq!(cols.len(), 2);
+        assert_eq!(cols[1], col);
+        assert_eq!(
+            d.config_column_asset_entity(&cols[0]).unwrap(),
+            AssetEntity::Component(root)
+        );
+        assert_eq!(code(d.delete_config_column(&cols[0])), 3);
+        assert_eq!(code(d.set_config_column_title(&cols[0], "X")), 3);
+        let theme_rows = d.config_rows(&mat).unwrap();
+        assert_eq!(theme_rows.len(), 1);
+        assert_eq!(d.config_row_name(&theme_rows[0]).unwrap(), "Theme 1");
+        // The top table gained a theme column named after the table.
+        let top_cols = d.config_columns(&top).unwrap();
+        let theme_col = top_cols.last().unwrap();
+        assert_eq!(d.config_column_title(theme_col).unwrap(), "Physical Material Themes");
+        assert_eq!(code(d.set_config_column_title(theme_col, "X")), 3);
+        // Cells start with the current material; editing the active theme row's cell
+        // assigns it.
+        let cell = d.config_row_cell(&theme_rows[0], 1).unwrap();
+        assert_eq!(d.config_cell_asset(&cell).unwrap().as_deref(), Some("Steel"));
+        assert_eq!(code(d.set_config_cell_asset(&cell, None)), 3);
+        d.set_config_cell_asset(&cell, Some("Aluminum")).unwrap();
+        assert_eq!(d.body_material(body).unwrap(), "Aluminum");
+        assert!(d.design_materials().contains(&"Aluminum".to_owned()));
+        // A second theme row selected by a second configuration.
+        let t2 = d.add_config_row(&mat, "").unwrap();
+        assert_eq!(d.config_row_name(&t2).unwrap(), "Theme 2");
+        let c2 = d.config_row_cell(&t2, 1).unwrap();
+        d.set_config_cell_asset(&c2, Some("Brass")).unwrap();
+        assert_eq!(d.body_material(body).unwrap(), "Aluminum");
+        let r2 = d.add_config_row(&top, "").unwrap();
+        let pick = d.config_row_cell_by_id(&r2, &d.config_column_id(theme_col).unwrap()).unwrap().unwrap();
+        d.set_config_cell_theme_row(&pick, &t2).unwrap();
+        assert_eq!(d.body_material(body).unwrap(), "Brass");
+        // Clearing removes the table and its theme column.
+        d.clear_builtin_table(&mat).unwrap();
+        assert_eq!(d.config_columns(&top).unwrap().len(), top_cols.len() - 1);
+        assert!(d.config_columns(&mat).unwrap().is_empty());
+
+        // Appearances: null inherits; an occurrence of a non-root component is fine.
+        let app = d.add_config_appearance_column(&AssetEntity::Body(body)).unwrap();
+        let at = d.config_builtin_table(TableKind::Appearance).unwrap();
+        assert_eq!(d.config_columns(&at).unwrap().len(), 2);
+        let row = d.config_rows(&at).unwrap()[0].clone();
+        let cell = d
+            .config_row_cell_by_id(&row, &d.config_column_id(&app).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.config_cell_asset(&cell).unwrap(), None);
+        d.set_config_cell_asset(&cell, Some("Paint - Red")).unwrap();
+        let owner = cw_design::assets::AppearanceOwner::Body(body.source(), body.ordinal());
+        assert_eq!(d.appearance(&owner).unwrap().as_deref(), Some("Paint - Red"));
+        d.set_config_cell_asset(&cell, None).unwrap();
+        assert_eq!(d.appearance(&owner).unwrap(), None);
+    }
+
+    #[test]
+    fn rule_columns_need_a_component_with_that_rule() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        d.create_configured_design().unwrap();
+        assert_eq!(code(d.add_config_rule_column(TableKind::SheetMetalRule, root)), 3);
+        d.set_component_sheet_metal_rule(root, "Steel (mm)").unwrap();
+        let col = d.add_config_rule_column(TableKind::SheetMetalRule, root).unwrap();
+        let t = d.config_builtin_table(TableKind::SheetMetalRule).unwrap();
+        let row = d.config_rows(&t).unwrap()[0].clone();
+        let cell = d
+            .config_row_cell_by_id(&row, &d.config_column_id(&col).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.config_cell_asset(&cell).unwrap().as_deref(), Some("Steel (mm)"));
+        d.set_config_cell_asset(&cell, Some("Aluminum (mm)")).unwrap();
+        assert_eq!(
+            d.component_sheet_metal_rule(root).unwrap().as_deref(),
+            Some("Aluminum (mm)")
+        );
+        assert_eq!(code(d.add_config_rule_column(TableKind::PlasticRule, root)), 3);
+    }
+}
