@@ -25,9 +25,10 @@
 //   classifier, which tests, in order: ConstructionPlane, BRepBody (solid
 //   or open), SketchCurve of any kind, BRepFace; any other object —
 //   including Profile and ConstructionAxis — fails with code 3 ("the
-//   splitting tool cannot be used"). So the entry points share one acceptance rule: the header's
-//   "Profile" in createInput is accepted by the input layer and rejected at
-//   `add`, and the "sketch curve" of setSplittingTool is right.
+//   splitting tool cannot be used"). So the entry points share one
+//   acceptance rule: the header's "Profile" in createInput is accepted by
+//   the input layer and rejected at `add`, and the "sketch curve" of
+//   setSplittingTool is right.
 // - §10.3 (SplitFace): `createInput(facesToSplit, splittingTool,
 //   isSplittingToolExtended)` starts in surface-intersection mode; only the
 //   `set*SplitType` methods change the mode. `splitType` is read-only on both
