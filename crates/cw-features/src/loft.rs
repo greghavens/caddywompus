@@ -640,8 +640,9 @@ pub struct LoftState {
     participant_bodies: Vec<BodyId>,
     /// `targetBaseFeature` (§14.2): null by default.
     target_base_feature: Option<FeatureId>,
-    /// The §24.6 role parameters, in the fixed source order
-    /// (Start Weight, Start TakeOff Angle, End Weight, End TakeOff Angle).
+    /// The role parameters the end conditions need, in the order Start Weight,
+    /// Start TakeOff Angle, End Weight, End TakeOff Angle, skipping those the
+    /// conditions do not use.
     param_ids: Vec<ParamId>,
 }
 
@@ -653,7 +654,11 @@ impl LoftState {
                 .loft_sections
                 .sections
                 .iter()
-                .map(|s| LoftSectionState::new(s.entity().clone()))
+                .map(|s| {
+                    let mut section = LoftSectionState::new(s.entity().clone());
+                    section.set_end_condition(s.end_condition().clone());
+                    section
+                })
                 .collect(),
             rails: input
                 .center_line_or_rails
@@ -863,6 +868,91 @@ impl LoftSectionsInput {
         }
         self.sections.push(LoftSectionInput::new(entity));
         Ok(self.sections.len() - 1)
+    }
+
+    /// `setFreeEndCondition()` on an input section: first or last section
+    /// only.
+    pub fn set_free_end_condition(&mut self, index: i32) -> Result<(), FeatureError> {
+        self.set_end_condition(index, LoftEndCondition::Free)
+    }
+
+    /// `setDirectionEndCondition(angle, weight)` on an input section: a sketch
+    /// curve or profile section, first or last; angle default 0, weight
+    /// default 1 and positive.
+    pub fn set_direction_end_condition(
+        &mut self,
+        index: i32,
+        angle: Option<ValueInput>,
+        weight: Option<ValueInput>,
+    ) -> Result<(), FeatureError> {
+        self.set_end_condition(
+            index,
+            LoftEndCondition::Direction {
+                angle: angle.unwrap_or(ValueInput::Real(0.0)),
+                weight: weight.unwrap_or(ValueInput::Real(1.0)),
+            },
+        )
+    }
+
+    /// `setTangentEndCondition(weight)` on an input section: a non-empty path
+    /// of BRep edges, first or last; weight default 1 and positive.
+    pub fn set_tangent_end_condition(
+        &mut self,
+        index: i32,
+        weight: Option<ValueInput>,
+    ) -> Result<(), FeatureError> {
+        self.set_end_condition(
+            index,
+            LoftEndCondition::Tangent {
+                weight: weight.unwrap_or(ValueInput::Real(1.0)),
+            },
+        )
+    }
+
+    /// `setSmoothEndCondition(weight)` on an input section: the tangent rules.
+    pub fn set_smooth_end_condition(
+        &mut self,
+        index: i32,
+        weight: Option<ValueInput>,
+    ) -> Result<(), FeatureError> {
+        self.set_end_condition(
+            index,
+            LoftEndCondition::Smooth {
+                weight: weight.unwrap_or(ValueInput::Real(1.0)),
+            },
+        )
+    }
+
+    /// `setPointSharpEndCondition()` on an input section: a point section,
+    /// first or last.
+    pub fn set_point_sharp_end_condition(&mut self, index: i32) -> Result<(), FeatureError> {
+        self.set_end_condition(index, LoftEndCondition::PointSharp)
+    }
+
+    /// `setPointTangentEndCondition(weight)` on an input section: a point
+    /// section, first or last; weight default 1 and positive.
+    pub fn set_point_tangent_end_condition(
+        &mut self,
+        index: i32,
+        weight: Option<ValueInput>,
+    ) -> Result<(), FeatureError> {
+        self.set_end_condition(
+            index,
+            LoftEndCondition::PointTangent {
+                weight: weight.unwrap_or(ValueInput::Real(1.0)),
+            },
+        )
+    }
+
+    fn set_end_condition(
+        &mut self,
+        index: i32,
+        condition: LoftEndCondition,
+    ) -> Result<(), FeatureError> {
+        let idx = end_condition_index(self.sections.len(), index)?;
+        check_end_condition(&self.sections[idx].entity, &condition)?;
+        self.sections[idx].end_condition = condition;
+        Ok(())
     }
 }
 
@@ -1184,22 +1274,24 @@ impl<'a> LoftSection<'a> {
             .map(|s| s.entity())
     }
 
-    /// `endCondition` (§14.3): valid only for the **first and last** sections
-    /// of an **open** loft; otherwise null.
-    #[must_use]
-    pub fn end_condition(&self) -> Option<&'a LoftEndCondition> {
-        let state = self.comp.loft_state(self.feature)?;
-        if state.is_closed() {
-            return None;
-        }
+    /// `endCondition` (§14.3), not gated: the first section reads the stored
+    /// start condition and the last the stored end condition, on open and
+    /// closed lofts alike; a middle section fails with code 3. A feature
+    /// without stored loft state (a direct design) reads null.
+    pub fn end_condition(&self) -> Result<Option<&'a LoftEndCondition>, FeatureError> {
+        let Some(state) = self.comp.loft_state(self.feature) else {
+            return Ok(None);
+        };
         let last = state.sections.len().wrapping_sub(1);
         if self.index != 0 && self.index != last {
-            return None;
+            return Err(FeatureError::RequestFailed(
+                "only the first and last sections have an end condition",
+            ));
         }
-        state
+        Ok(state
             .sections
             .get(self.index)
-            .map(LoftSectionState::end_condition)
+            .map(LoftSectionState::end_condition))
     }
 }
 
@@ -1353,26 +1445,13 @@ impl<'a> LoftSections<'a> {
     }
 
     /// `setFreeEndCondition()` (§14.3) **[RB]**: the default for new sections;
-    /// valid for all curve types (no kind check), but the U-LO1 first/last gate
-    /// applies like every other end-condition setter.
+    /// valid for all curve types, but only on the first or last section.
     pub fn set_free_end_condition(
         comp: &mut Component,
         feature: FeatureId,
         index: i32,
     ) -> Result<(), FeatureError> {
-        let state = comp.loft_state(feature).ok_or(FeatureError::RequestFailed(
-            "the loft section list was not found",
-        ))?;
-        checked_end_condition_section(state, index)?;
-        comp.rollback_state(feature).check()?;
-        let Some(state) = comp.loft_state_mut(feature) else {
-            return Err(FeatureError::RequestFailed(
-                "the loft section list was not found",
-            ));
-        };
-        checked_section_mut(state, index)?.set_end_condition(LoftEndCondition::Free);
-        mark_recompute(comp, feature);
-        Ok(())
+        set_feature_end_condition(comp, feature, index, LoftEndCondition::Free)
     }
 
     /// `setDirectionEndCondition(angle, weight)` (§14.3, U-LO1) **[RB]**:
@@ -1387,31 +1466,11 @@ impl<'a> LoftSections<'a> {
         angle: Option<ValueInput>,
         weight: Option<ValueInput>,
     ) -> Result<(), FeatureError> {
-        let state = comp.loft_state(feature).ok_or(FeatureError::RequestFailed(
-            "the loft section list was not found",
-        ))?;
-        let section = checked_end_condition_section(state, index)?;
-        match section.entity() {
-            LoftSectionEntity::SketchCurve(_) | LoftSectionEntity::Profile(_) => {}
-            _ => {
-                return Err(FeatureError::InvalidArgument(
-                    "a direction end condition needs a sketch curve or a profile section",
-                ));
-            }
-        }
-        let angle = angle.unwrap_or(ValueInput::Real(0.0));
-        let weight = weight.unwrap_or(ValueInput::Real(1.0));
-        check_positive_weight(&weight)?;
-        comp.rollback_state(feature).check()?;
-        let Some(state) = comp.loft_state_mut(feature) else {
-            return Err(FeatureError::RequestFailed(
-                "the loft section list was not found",
-            ));
+        let condition = LoftEndCondition::Direction {
+            angle: angle.unwrap_or(ValueInput::Real(0.0)),
+            weight: weight.unwrap_or(ValueInput::Real(1.0)),
         };
-        checked_section_mut(state, index)?
-            .set_end_condition(LoftEndCondition::Direction { angle, weight });
-        mark_recompute(comp, feature);
-        Ok(())
+        set_feature_end_condition(comp, feature, index, condition)
     }
 
     /// `setTangentEndCondition(weight)` (§14.3, U-LO1) **[RB]**: valid only on
@@ -1424,7 +1483,10 @@ impl<'a> LoftSections<'a> {
         index: i32,
         weight: Option<ValueInput>,
     ) -> Result<(), FeatureError> {
-        set_path_end_condition(comp, feature, index, weight, false)
+        let condition = LoftEndCondition::Tangent {
+            weight: weight.unwrap_or(ValueInput::Real(1.0)),
+        };
+        set_feature_end_condition(comp, feature, index, condition)
     }
 
     /// `setSmoothEndCondition(weight)` (§14.3, U-LO1) **[RB]**: curvature-
@@ -1436,7 +1498,10 @@ impl<'a> LoftSections<'a> {
         index: i32,
         weight: Option<ValueInput>,
     ) -> Result<(), FeatureError> {
-        set_path_end_condition(comp, feature, index, weight, true)
+        let condition = LoftEndCondition::Smooth {
+            weight: weight.unwrap_or(ValueInput::Real(1.0)),
+        };
+        set_feature_end_condition(comp, feature, index, condition)
     }
 
     /// `setPointSharpEndCondition()` (§14.3, U-LO1) **[RB]**: only meaningful
@@ -1446,24 +1511,7 @@ impl<'a> LoftSections<'a> {
         feature: FeatureId,
         index: i32,
     ) -> Result<(), FeatureError> {
-        let state = comp.loft_state(feature).ok_or(FeatureError::RequestFailed(
-            "the loft section list was not found",
-        ))?;
-        let section = checked_end_condition_section(state, index)?;
-        if !section.entity().is_point() {
-            return Err(FeatureError::InvalidArgument(
-                "a point-sharp end condition needs a point section",
-            ));
-        }
-        comp.rollback_state(feature).check()?;
-        let Some(state) = comp.loft_state_mut(feature) else {
-            return Err(FeatureError::RequestFailed(
-                "the loft section list was not found",
-            ));
-        };
-        checked_section_mut(state, index)?.set_end_condition(LoftEndCondition::PointSharp);
-        mark_recompute(comp, feature);
-        Ok(())
+        set_feature_end_condition(comp, feature, index, LoftEndCondition::PointSharp)
     }
 
     /// `setPointTangentEndCondition(weight)` (§14.3, U-LO1) **[RB]**: for
@@ -1474,105 +1522,104 @@ impl<'a> LoftSections<'a> {
         index: i32,
         weight: Option<ValueInput>,
     ) -> Result<(), FeatureError> {
-        let state = comp.loft_state(feature).ok_or(FeatureError::RequestFailed(
-            "the loft section list was not found",
-        ))?;
-        let section = checked_end_condition_section(state, index)?;
-        if !section.entity().is_point() {
-            return Err(FeatureError::InvalidArgument(
-                "a point-tangent end condition needs a point section",
-            ));
-        }
-        let weight = weight.unwrap_or(ValueInput::Real(1.0));
-        check_positive_weight(&weight)?;
-        comp.rollback_state(feature).check()?;
-        let Some(state) = comp.loft_state_mut(feature) else {
-            return Err(FeatureError::RequestFailed(
-                "the loft section list was not found",
-            ));
+        let condition = LoftEndCondition::PointTangent {
+            weight: weight.unwrap_or(ValueInput::Real(1.0)),
         };
-        checked_section_mut(state, index)?
-            .set_end_condition(LoftEndCondition::PointTangent { weight });
-        mark_recompute(comp, feature);
-        Ok(())
+        set_feature_end_condition(comp, feature, index, condition)
     }
 }
 
-/// The shared tangent/smooth setter (U-LO1): first/last gate, non-empty
-/// all-BRepEdge Path check, positive weight.
-fn set_path_end_condition(
+/// The feature-side end-condition setter: the first/last check, the section
+/// kind and weight checks, then the roll-back gate.
+fn set_feature_end_condition(
     comp: &mut Component,
     feature: FeatureId,
     index: i32,
-    weight: Option<ValueInput>,
-    smooth: bool,
+    condition: LoftEndCondition,
 ) -> Result<(), FeatureError> {
     let state = comp.loft_state(feature).ok_or(FeatureError::RequestFailed(
         "the loft section list was not found",
     ))?;
-    let section = checked_end_condition_section(state, index)?;
-    let is_path = match section.entity() {
-        LoftSectionEntity::Path(path) => !path.is_empty() && path.all_brep_edges(),
-        _ => false,
-    };
-    if !is_path {
-        return Err(FeatureError::InvalidArgument(
-            "a tangent or smooth end condition needs a non-empty path of BRep edges",
-        ));
-    }
-    let weight = weight.unwrap_or(ValueInput::Real(1.0));
-    check_positive_weight(&weight)?;
+    let idx = end_condition_index(state.sections.len(), index)?;
+    check_end_condition(state.sections[idx].entity(), &condition)?;
     comp.rollback_state(feature).check()?;
     let Some(state) = comp.loft_state_mut(feature) else {
         return Err(FeatureError::RequestFailed(
             "the loft section list was not found",
         ));
     };
-    let condition = if smooth {
-        LoftEndCondition::Smooth { weight }
-    } else {
-        LoftEndCondition::Tangent { weight }
-    };
-    checked_section_mut(state, index)?.set_end_condition(condition);
+    state.sections[idx].set_end_condition(condition);
     mark_recompute(comp, feature);
     Ok(())
 }
 
-/// The U-LO1 first/last gate: a section that is neither first nor last fails
-/// with code 3 (run E: the middle section fails even on a closed loft).
-fn checked_end_condition_section(
-    state: &LoftState,
-    index: i32,
-) -> Result<&LoftSectionState, FeatureError> {
-    let count = state.sections.len();
+/// The first/last check: a section index out of range fails with code 3, and
+/// so does a section that is neither first nor last (a middle section fails
+/// even on a closed loft).
+fn end_condition_index(count: usize, index: i32) -> Result<usize, FeatureError> {
     let idx = usize::try_from(index).map_err(|_| FeatureError::BadIndex)?;
     if idx >= count {
         return Err(FeatureError::BadIndex);
     }
-    let last = count - 1;
-    if idx != 0 && idx != last {
+    if idx != 0 && idx != count - 1 {
         return Err(FeatureError::RequestFailed(
             "an end condition is only valid on the first or last section",
         ));
     }
-    Ok(&state.sections[idx])
+    Ok(idx)
 }
 
-/// The index lookup after the gate passed.
-fn checked_section_mut(
-    state: &mut LoftState,
-    index: i32,
-) -> Result<&mut LoftSectionState, FeatureError> {
-    let idx = usize::try_from(index).map_err(|_| FeatureError::BadIndex)?;
-    state.sections.get_mut(idx).ok_or(FeatureError::BadIndex)
-}
-
-/// The settled weight check (the `check_positive_radius_at_add` precedent): a
-/// Real value ≤ 0 fails code 3; an Expression is accepted at the setter and
-/// evaluated at compute.
-fn check_positive_weight(weight: &ValueInput) -> Result<(), FeatureError> {
-    match weight {
-        ValueInput::Real(value) if *value <= 0.0 => Err(FeatureError::InvalidArgument("weight")),
+/// The section-kind and weight checks of an end condition (U-LO1), each code
+/// 3: a direction needs a sketch curve or profile section, tangent and smooth
+/// a non-empty path of BRep edges, the point conditions a point section; a
+/// weight that is a real must be positive (an expression is evaluated at
+/// compute).
+fn check_end_condition(
+    entity: &LoftSectionEntity,
+    condition: &LoftEndCondition,
+) -> Result<(), FeatureError> {
+    match condition {
+        LoftEndCondition::Free => {}
+        LoftEndCondition::Direction { .. } => {
+            if !matches!(
+                entity,
+                LoftSectionEntity::SketchCurve(_) | LoftSectionEntity::Profile(_)
+            ) {
+                return Err(FeatureError::InvalidArgument(
+                    "a direction end condition needs a sketch curve or a profile section",
+                ));
+            }
+        }
+        LoftEndCondition::Tangent { .. } | LoftEndCondition::Smooth { .. } => {
+            let is_path = match entity {
+                LoftSectionEntity::Path(path) => !path.is_empty() && path.all_brep_edges(),
+                _ => false,
+            };
+            if !is_path {
+                return Err(FeatureError::InvalidArgument(
+                    "a tangent or smooth end condition needs a non-empty path of BRep edges",
+                ));
+            }
+        }
+        LoftEndCondition::PointSharp => {
+            if !entity.is_point() {
+                return Err(FeatureError::InvalidArgument(
+                    "a point-sharp end condition needs a point section",
+                ));
+            }
+        }
+        LoftEndCondition::PointTangent { .. } => {
+            if !entity.is_point() {
+                return Err(FeatureError::InvalidArgument(
+                    "a point-tangent end condition needs a point section",
+                ));
+            }
+        }
+    }
+    match condition.weight() {
+        Some(ValueInput::Real(value)) if *value <= 0.0 => {
+            Err(FeatureError::InvalidArgument("weight"))
+        }
         _ => Ok(()),
     }
 }
@@ -2074,14 +2121,23 @@ pub fn add_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Featur
     }
 }
 
-/// The loft §24.6 role parameters, in the fixed source order the
-/// loft creation uses.
-const LOFT_ROLES: &[&str] = &[
-    "Start Weight",
-    "Start TakeOff Angle",
-    "End Weight",
-    "End TakeOff Angle",
-];
+/// The role parameters an end condition needs: a weight for the conditions
+/// that carry one, and a take-off angle for a direction condition. Free and
+/// point-sharp conditions need none.
+fn end_condition_params<'c>(
+    condition: &'c LoftEndCondition,
+    weight_role: &'static str,
+    angle_role: &'static str,
+) -> Vec<(&'static str, &'c ValueInput)> {
+    let mut params = Vec::new();
+    if let Some(weight) = condition.weight() {
+        params.push((weight_role, weight));
+    }
+    if let LoftEndCondition::Direction { angle, .. } = condition {
+        params.push((angle_role, angle));
+    }
+    params
+}
 
 /// The loft creation checks and the feature creation (§14.2): fewer than two
 /// sections fails with code 3 before any request runs.
@@ -2097,20 +2153,36 @@ fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Feature
     // §3.5: a creation occurrence an active Remove has removed is absent
     // (code 3).
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
-    // The request executes: the §24.6 role parameters are allocated with the
-    // "0" placeholders; the loft settles no initial expressions for them at
-    // this layer (the map settles the roles, not the values).
-    let id = comp.add_feature_with_roles(FeatureClass::Loft, LOFT_ROLES);
+    let sections = input.loft_sections.items();
+    let (Some(first), Some(last)) = (sections.first(), sections.last()) else {
+        return Err(FeatureError::RequestFailed(
+            "a loft needs at least two sections",
+        ));
+    };
+    // The parameters follow the end conditions: the start condition's weight
+    // and angle, then the end condition's, each holding the input value.
+    let mut wanted =
+        end_condition_params(first.end_condition(), "Start Weight", "Start TakeOff Angle");
+    wanted.extend(end_condition_params(
+        last.end_condition(),
+        "End Weight",
+        "End TakeOff Angle",
+    ));
+    let id = comp.add_feature_with_roles(FeatureClass::Loft, &[]);
+    let mut param_ids = Vec::with_capacity(wanted.len());
+    for (role, value) in wanted {
+        let pid = comp.allocate_param(role, "0");
+        comp.write_value(pid, value);
+        param_ids.push(pid);
+    }
+    let Some(feature) = comp.feature_mut(id) else {
+        return Err(FeatureError::InternalValidation(
+            "the fresh loft feature is not live",
+        ));
+    };
+    feature.param_ids.extend(param_ids.iter().copied());
     // The state is stored on parametric designs only (the §6.3 state pattern).
     if comp.is_parametric_component() {
-        let param_ids: Vec<ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh loft feature is not live",
-                ));
-            }
-        };
         let mut state = LoftState::new(input);
         state.set_param_ids(param_ids);
         comp.set_loft_state(id, state);
@@ -2238,9 +2310,8 @@ mod tests {
         assert_eq!(input.count(), 6);
     }
 
-    /// §14.2/§24.6: the add builds the state with the settled role parameters
-    /// (Start Weight, Start TakeOff Angle, End Weight, End TakeOff Angle) and
-    /// stores the sections with their U-LO4 defaults.
+    /// The add builds the state with the sections and their end conditions,
+    /// and creates only the role parameters the end conditions need.
     #[test]
     fn add_builds_state_and_roles() {
         let mut comp = Component::new();
@@ -2270,15 +2341,25 @@ mod tests {
             .iter()
             .map(|pid| comp.param(*pid).unwrap().role().to_owned())
             .collect();
-        assert_eq!(
-            roles,
-            vec![
-                "Start Weight",
-                "Start TakeOff Angle",
-                "End Weight",
-                "End TakeOff Angle"
-            ]
-        );
+        // A free start and a point-sharp end need no parameter.
+        assert!(roles.is_empty());
+
+        // A point-tangent end with weight 2 gives one End Weight.
+        let mut input = two_profile_input();
+        input.loft_sections_mut().sections.pop();
+        input
+            .loft_sections_mut()
+            .add(LoftSectionEntity::SketchPoint(point(0)))
+            .unwrap();
+        input
+            .loft_sections_mut()
+            .set_point_tangent_end_condition(1, Some(ValueInput::Real(2.0)))
+            .unwrap();
+        let id = LoftFeatures::add(&mut comp, &input).unwrap();
+        let params = comp.feature(id).unwrap().parameters().to_vec();
+        assert_eq!(params.len(), 1);
+        assert_eq!(comp.param(params[0]).unwrap().role(), "End Weight");
+        assert_eq!(comp.param(params[0]).unwrap().expression(), "2");
     }
 
     /// U-LO1: a direction condition runs on sketch-curve/profile sections only;
@@ -2309,6 +2390,7 @@ mod tests {
             .item(0)
             .unwrap()
             .end_condition()
+            .unwrap()
             .cloned()
             .unwrap();
         assert_eq!(condition.kind(), "Direction");
@@ -2373,6 +2455,7 @@ mod tests {
             .item(0)
             .unwrap()
             .end_condition()
+            .unwrap()
             .cloned()
             .unwrap();
         assert_eq!(condition.kind(), "Smooth");
@@ -2418,8 +2501,9 @@ mod tests {
     }
 
     /// §14.3/run E: the end-condition setters are first/last only — a middle
-    /// section fails code 3 even on a closed loft; the `endCondition` getter is
-    /// valid only for the first and last sections of an open loft.
+    /// section fails code 3 even on a closed loft. The `endCondition` getter
+    /// reads the first and last sections on open and closed lofts and fails
+    /// with code 3 on a middle section.
     #[test]
     fn end_condition_first_last_gate() {
         let mut comp = Component::new();
@@ -2439,34 +2523,21 @@ mod tests {
         LoftSections::set_free_end_condition(&mut comp, id, 0).unwrap();
         LoftSections::set_free_end_condition(&mut comp, id, 2).unwrap();
 
-        // A closed loft: the getter is null everywhere (§14.3).
-        let sections = LoftSections::new(&comp, id);
-        assert!(sections.item(0).unwrap().end_condition().is_none());
-        assert!(sections.item(2).unwrap().end_condition().is_none());
-
-        // An open loft: the getter works on first and last only.
-        LoftFeature::set_is_closed(&mut comp, id, false).unwrap();
-        assert!(
-            LoftSections::new(&comp, id)
-                .item(0)
-                .unwrap()
-                .end_condition()
-                .is_some()
-        );
-        assert!(
-            LoftSections::new(&comp, id)
-                .item(1)
-                .unwrap()
-                .end_condition()
-                .is_none()
-        );
-        assert!(
-            LoftSections::new(&comp, id)
-                .item(2)
-                .unwrap()
-                .end_condition()
-                .is_some()
-        );
+        for closed in [true, false] {
+            LoftFeature::set_is_closed(&mut comp, id, closed).unwrap();
+            let sections = LoftSections::new(&comp, id);
+            assert!(sections.item(0).unwrap().end_condition().unwrap().is_some());
+            assert!(sections.item(2).unwrap().end_condition().unwrap().is_some());
+            assert_eq!(
+                sections
+                    .item(1)
+                    .unwrap()
+                    .end_condition()
+                    .unwrap_err()
+                    .code(),
+                FeatureErrorCode::BadApiCallError
+            );
+        }
     }
 
     /// U-LO6: `reorder` bounds-checks the current index and rejects a
@@ -2704,6 +2775,7 @@ mod tests {
                 .item(0)
                 .unwrap()
                 .end_condition()
+                .unwrap()
                 .map(|c| c.kind()),
             Some("PointSharp")
         );
