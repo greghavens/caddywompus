@@ -3491,6 +3491,7 @@ impl Component {
         }
         if let Some(def) = self.extents.get_mut(extent.index() as usize) {
             def.parent = Some(feature);
+            def.set_side_two(role == ExtentRole::SideTwo);
         }
         if let Some(f) = self.feature_mut(feature) {
             match role {
