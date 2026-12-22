@@ -1,0 +1,303 @@
+# Preferences pages described by data. See src/pref_pages.rs for the format.
+
+# Feature Rule: one string option holding the rule set.
+page Design/Feature Rule
+text FeatRules - Feature Rules
+
+# Preview Features: the preview feature packs, each feature a check box. Cloud-only
+# features are left out.
+page Preview Features
+heading Design
+bool enable-pmi-dimension 0 Fusion PMI Dimension (Future Extension Capability)
+bool enable-pmi-gdt 0 Fusion PMI Geometric Tolerance (Future Extension Capability)
+bool browser-organization 1 Organize Browser
+bool show-component-constrained-state 1 Show Constrained State
+bool design-pmi-generalnote 0 Fusion PMI General Note (Future Extension Capability)
+heading General
+bool new-one-fusion-global-ui 0 One Fusion Experience
+bool command-shortcuts-manager 0 Command Shortcuts Manager
+heading Manufacture
+bool machine-configurations 0 Machine Configurations
+bool additive 0 Additive Manufacturing
+heading Weave
+bool legacy-toolbar 1 Application Toolbar (Legacy)
+bool qml-toolbar 0 Application Toolbar (QML)
+bool legacy-command-dialogs 1 Command Dialogs (Legacy)
+bool qml-command-dialogs 0 Command Dialogs (QML)
+bool qml-modal-dialogs 0 Modal Dialogs
+
+# Render: the default scene settings of new designs.
+page General/Render
+heading Environment
+choice Environment Sharp_Highlights Environment
+item Sharp_Highlights Sharp Highlights
+item Rim_Highlights Rim Highlights
+item Grid_Light Grid Light
+item Cool_Light Cool Light
+item Warm_Light Warm Light
+item Soft_Light Soft Light
+double Brightness 1000 0 100000 1 Brightness (lx)
+choice Background SolidColor Background
+item Environment Environment
+item SolidColor Solid Color
+text Color 178,_178,_178 Color (R, G, B)
+heading Ground Plane
+bool GroundPlane 1 Ground Plane
+bool FlattenGround 0 Flatten Ground
+bool Reflections 0 Reflections
+double Roughness 0.1 0 1 0.1 Roughness
+heading Camera
+int FocalLength 90 10 200 Focal Length (mm)
+double Exposure 9.5 -15 25 0.1 Exposure (EV)
+choice AspectRatio Viewport_aspect_ratio Aspect Ratio
+item Viewport_aspect_ratio Viewport aspect ratio
+item 1:1_Square 1:1 Square
+item 4:3_Presentation 4:3 Presentation
+item 16:9_Widescreen 16:9 Widescreen
+item 5:4_Landscape 5:4 Landscape
+item 4:5_Portrait 4:5 Portrait
+item Custom_Aspect_Ratio Custom Aspect Ratio
+int AspectRatioWidth 0 0 100000 Width
+int AspectRatioHeight 0 0 100000 Height
+int DefaultCameraProjection 2 1 3 Camera Projection
+bool PerspWithOrthoFaces 0 Perspective with Ortho Faces
+bool DepthFieldEnabled 0 Depth of Field Enabled
+double LensRadius 0 0 2 0.1 Lens Radius
+
+# Drawing: the defaults of drawings created from scratch.
+page General/Drawing
+choice FusionDocAnnotationFormat IFD Standard
+item IFD Inherit From Design
+item ANSI ASME
+item ISO ISO
+choice FusionDocDrawingUnits IFD Units
+item IFD Inherit From Design
+item in in
+item mm mm
+unless FusionDocAnnotationFormat IFD
+choice FusionDocDefaultSheetSize B_Landscape Sheet Size
+itemif FusionDocAnnotationFormat=ISO A0_Landscape A0 (1189mm x 841mm)
+itemif FusionDocAnnotationFormat=ISO A1_Landscape A1 (841mm x 594mm)
+itemif FusionDocAnnotationFormat=ISO A2_Landscape A2 (594mm x 420mm)
+itemif FusionDocAnnotationFormat=ISO A3_Landscape A3 (420mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Portrait A4 (210mm x 297mm)
+itemif FusionDocAnnotationFormat=ISO A4_Landscape A4 (297mm x 210mm)
+itemif FusionDocAnnotationFormat=ANSI A_Portrait A (8.5in x 11in)
+itemif FusionDocAnnotationFormat=ANSI A_Landscape A (11in x 8.5in)
+itemif FusionDocAnnotationFormat=ANSI B_Landscape B (17in x 11in)
+itemif FusionDocAnnotationFormat=ANSI C_Landscape C (22in x 17in)
+itemif FusionDocAnnotationFormat=ANSI D_Landscape D (34in x 22in)
+itemif FusionDocAnnotationFormat=ANSI E_Landscape E (44in x 34in)
+when FusionDocAnnotationFormat IFD
+label FusionDocDefaultSheetSizeIFDOnly Based_on_Standard Sheet Size
+choice FusionDocDefaultDelimiter Decimal Delimiter
+item Decimal Decimal
+item Comma Comma
+choice EdgeMajoritySymbolType FullList Edge
+item Full_List FullList
+item Simplified_List SimplifiedList
+choice SurfTextMajoritySymbolType FullList Surface texture
+item Full_List FullList
+item Simplified_List SimplifiedList
+bool FusionDocOverrideFormatDefaults 0 Override or Restore Format Defaults Below
+> bool FusionDocIncludeMesh 1 Include Mesh Bodies
+> bool FusionDocIncludeSurface 1 Include Surface Bodies
+> choice FusionDocViewProjectionDir 3rd_Angle Projection Angle
+item 1st_Angle First Angle
+item 3rd_Angle Third Angle
+> choice FusionDocTextHeightGroup Medium Text Height Group
+item Small Small
+item Medium Medium
+item Large Large
+item Custom Custom
+unless FusionDocTextHeightGroup Custom
+> label FusionDocSmallTextHeight 0.1in Small Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocMediumTextHeight 0.12in Medium Text Height
+unless FusionDocTextHeightGroup Custom
+> label FusionDocLargeTextHeight 0.24in Large Text Height
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomSmallTextHeight 0.1in Small Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomMediumTextHeight 0.12in Medium Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+when FusionDocTextHeightGroup Custom
+> choice FusionDocCustomLargeTextHeight 0.24in Large Text Height
+item 0.07in 0.07in
+item 0.1in 0.1in
+item 0.12in 0.12in
+item 0.24in 0.24in
+item 0.35in 0.35in
+item 0.5in 0.5in
+item 0.75in 0.75in
+> choice FusionDocFont Arial Font
+item Arial Arial
+> choice FusionDocLinearUnitFormat Decimal Dimension Format
+item Decimal Decimal
+item Fractional Fractional
+item Engineering Engineering
+item Architectural Architectural
+> choice FusionDocLinearDimensionPrecision 2 Linear Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> choice FusionDocAngularDimensionPrecision 2 Angular Dimension Precision
+item 0 0
+item 1 0.1
+item 2 0.12
+item 3 0.123
+item 4 0.1234
+item 5 0.12345
+item 6 0.123456
+item 7 0.1234567
+item 8 0.12345678
+> bool FusionDocUnitDisplay 0 Display Dimension Units
+> bool FusionDocTrailingZero 0 Display Trailing Zeros
+> bool FusionDocLeadingZero 0 Display Leading Zeros
+> choice FusionDocLineWidthGroup Medium Line Width Group
+item VeryThin Very Thin
+item Thin Thin
+item Medium Medium
+item Thick Thick
+item VeryThick Very Thick
+item Custom Custom
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThinLineWidth 0.25mm Thin Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocMediumLineWidth 0.35mm Medium Line Width
+unless FusionDocLineWidthGroup Custom
+> label FusionDocThickLineWidth 0.50mm Thick Line Width
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThin 0.25 Thin Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthMedium 0.35 Medium Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+when FusionDocLineWidthGroup Custom
+> choice FusionDocCustomLineWidthThick 0.50 Thick Line Width
+item 0.00 0.00mm
+item 0.05 0.05mm
+item 0.09 0.09mm
+item 0.13 0.13mm
+item 0.15 0.15mm
+item 0.18 0.18mm
+item 0.20 0.20mm
+item 0.25 0.25mm
+item 0.30 0.30mm
+item 0.35 0.35mm
+item 0.40 0.40mm
+item 0.50 0.50mm
+item 0.53 0.53mm
+item 0.60 0.60mm
+item 0.70 0.70mm
+item 0.80 0.80mm
+item 0.90 0.90mm
+item 1.00 1.00mm
+item 1.06 1.06mm
+item 1.20 1.20mm
+item 1.40 1.40mm
+item 1.58 1.58mm
+item 2.00 2.00mm
+item 2.11 2.11mm
+bool FusionDocDisplayLineWidth 0 Display Line Widths
+
+# Material: the default physical material and appearance of new designs. The categories
+# and names are listed from the material libraries.
+page Material
+choice PhysicalMaterialLibraryID Fusion_Material_Library Physical Material Library
+item Fusion_Material_Library Fusion Material Library
+item Fusion_Nonlinear_Material_Library Fusion Nonlinear Material Library
+text PhysicalMaterialCategoryID - Physical Material Category
+text PhysicalMaterialIDID PrismMaterial-018 Physical Material Name
+bool VisualNotAsMaterialID 0 Apply a different appearance
+> choice VisualMaterialLibraryID Fusion_Appearance_Library Appearance Material Library
+item Fusion_Appearance_Library Fusion Appearance Library
+> text VisualMaterialCategoryID - Appearance Category
+> text VisualMaterialIDID Prism-256 Material Name
+double VisualMaterialToneMappingExposureBiasID 0 -1 1 0.1 Exposure
+
+# Simulation. The study type lists hold the study types the Simulation workspace registers;
+# without it only Prompt is offered.
+page General/Simulation
+choice SimDefaultSimStudyType PromptSimStudyType Default Simulation Study Type
+item PromptSimStudyType Prompt
+choice SimDefaultGenStudyType PromptGenStudyType Default Generative Design Study Type
+item PromptGenStudyType Prompt
+choice SimDefaultLoadSymbolStyle SimLoadScreenSize Load Glyph Graphics
+item SimLoadScreenSize Screen Size
+item SimLoadModelSize Model Size
+int SimDefaultLoadSymbolRelativeSize 100 20 300 Load Glyph Relative Size Scale (%)
+bool SimWarnInvisibleGeometry 1 Warn before solving a model with hidden bodies or components
+bool SimWarnInvisibleSettings 1 Warn before solving a model with hidden settings
+
+# Default units for Simulation and Generative Design.
+page Default Units/Simulation and Generative Design
+choice SimUnitId CustomUnitSystem Default units
+item SIMetric Metric (SI)
+item InchImperial English (in)
+item CustomUnitSystem Custom
