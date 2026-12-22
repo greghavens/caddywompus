@@ -2152,26 +2152,53 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs differential confirmation"]
-    fn offset_dimension_defaults_unconfirmed() {
-        // Item 64: the auto OffsetCurves dimension is driving with the signed offset as
-        // its value; the text position is the input's dimensionPoint (or the origin when
-        // absent); the retired addOffset path records no dimension (§13.2's null arm).
+    fn offset_dimension_defaults() {
+        let offset = |s: &mut Sketch, ids: &[EntityId], d: f64, point: Option<Point3>| {
+            let curves = ids.iter().map(|id| curve_of(s, *id)).collect();
+            let mut input = s
+                .create_offset_input(curves, crate::patterns::ValueInput::Real(d))
+                .expect("input");
+            input.set_dimension_point(point);
+            s.add_offset2(&input)
+        };
+        // The dimension point anchors a driving dimension with the signed distance.
         let mut s = sketch();
         let l = push_line(&mut s, ORIGIN, Point3::new(10.0, 0.0, 0.0));
-        let owned = curve_of(&s, l);
-        let mut input = crate::offsets::OffsetConstraintInput::new(
-            vec![owned],
-            crate::patterns::ValueInput::Real(-0.3),
-        )
-        .expect("input");
-        input.set_dimension_point(Some(Point3::new(1.0, 0.0, 0.0)));
-        let constraint = s.add_offset2(&input).expect("offset");
-        let d = dimension_of(&s, constraint.dimension().expect("dimension"));
+        let c = offset(&mut s, &[l], -0.3, Some(Point3::new(1.0, 0.0, 0.0))).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
         assert!(d.is_driving());
         assert_eq!(d.value(), -0.3);
         assert_eq!(d.text_position(), Point3::new(1.0, 0.0, 0.0));
-        // The retired path: no dimension (§13.2 null).
+        // Without one, the middle of the first curve's parameter range.
+        let c = offset(&mut s, &[l], -0.3, None).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
+        assert_eq!(d.text_position(), Point3::new(5.0, 0.0, 0.0));
+        let circle = s
+            .add_circle_by_center_radius(Some(crate::sketch::PointArg::Raw(ORIGIN)), 2.0)
+            .expect("circle");
+        let c = offset(&mut s, &[circle], 0.3, None).expect("offset");
+        let d = dimension_of(&s, c.dimension().expect("dimension"));
+        assert!(d.text_position().distance_to(Point3::new(-2.0, 0.0, 0.0)) < 1e-12);
+        // A dimension point off the curves.
+        let err = offset(&mut s, &[l], 0.3, Some(Point3::new(3.0, 5.0, 0.0))).unwrap_err();
+        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        // Two sides: two driving dimensions, the second negated.
+        let input = s
+            .create_offset_input(
+                vec![curve_of(&s, l)],
+                crate::patterns::ValueInput::Real(0.3),
+            )
+            .expect("input");
+        let sides = s.add_two_sides_offset(&input, false).expect("two sides");
+        let values: Vec<(f64, bool)> = sides
+            .iter()
+            .map(|c| {
+                let d = dimension_of(&s, c.dimension().expect("dimension"));
+                (d.value(), d.is_driving())
+            })
+            .collect();
+        assert_eq!(values, vec![(0.3, true), (-0.3, true)]);
+        // The retired path records no dimension.
         let mut s2 = sketch();
         let l2 = push_line(&mut s2, ORIGIN, Point3::new(10.0, 0.0, 0.0));
         let owned2 = curve_of(&s2, l2);

@@ -914,6 +914,13 @@ fn plan(chain: &Chain, d: f64, matched: bool) -> Result<Plan, SketchError> {
     }
 }
 
+/// The dimension anchor of an input without a dimension point: the point at the middle of
+/// the first curve's parameter range.
+fn default_anchor(chain: &Chain) -> Point3 {
+    let first = &chain.links[0];
+    first.shape.point(0.5 * (first.lo + first.hi))
+}
+
 /// True when `p` lies on one of `chain`'s curves within the offset tolerance.
 fn on_chain(chain: &Chain, p: Point3) -> bool {
     chain
@@ -1041,8 +1048,9 @@ impl Sketch {
     }
 
     /// `addOffset2(input) → OffsetConstraint`: creates the child curves, the offset
-    /// constraint and its SketchOffsetCurvesDimension, whose text position is the input's
-    /// dimension point, or the origin when unset. Fails with code 3 on the input checks
+    /// constraint and its driving SketchOffsetCurvesDimension, valued at the signed distance,
+    /// whose text position is the input's dimension point, or when unset the point at the
+    /// middle of the first input curve's parameter range. Fails with code 3 on the input checks
     /// (see [`Sketch::create_offset_input`]), a chain that is not simple
     /// (`OffsetInput("not_simple_chain")`) or does not connect in order
     /// (`OffsetInput("could_not_offset")`), a dimension point off the curves, a vanishing
@@ -1060,7 +1068,11 @@ impl Sketch {
             input.distance(),
             input.is_topology_matched(),
             false,
-            Some(input.dimension_point().unwrap_or(Point3::ORIGIN)),
+            Some(
+                input
+                    .dimension_point()
+                    .unwrap_or_else(|| default_anchor(&chain)),
+            ),
         ))
     }
 
@@ -1080,7 +1092,11 @@ impl Sketch {
         let matched = input.is_topology_matched();
         let first = plan(&chain, distance, matched)?;
         let second = plan(&chain, -distance, matched)?;
-        let text_position = Some(input.dimension_point().unwrap_or(Point3::ORIGIN));
+        let text_position = Some(
+            input
+                .dimension_point()
+                .unwrap_or_else(|| default_anchor(&chain)),
+        );
         let first = self.commit_offset(&curves, first, distance, matched, false, text_position);
         let second = self.commit_offset(
             &curves,
