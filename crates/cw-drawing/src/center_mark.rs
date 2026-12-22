@@ -1,0 +1,328 @@
+//! Center marks (drawing spec §14): crosses on circular view curves, placed by the API or
+//! automatically from a view's center-mark options.
+
+use cw_math::Point2;
+
+use crate::drawing::{Drawing, EntityId, SheetId, ViewId};
+use crate::enums::ViewCurveTypes;
+use crate::error::{DrawingError, DrawingResult, EngineStatus, check_status, rejected_index};
+use crate::geometry2d::ViewGeometry;
+use crate::view::{CurveRef, DrawingPoint, RoundKind};
+
+/// One center mark.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CenterMark {
+    pub(crate) id: EntityId,
+    pub(crate) curve: CurveRef,
+    /// Centre when created (paper mm).
+    #[serde(with = "crate::serde_util::p2")]
+    pub(crate) center: Point2,
+    /// Mark half-size (paper mm): the curve radius.
+    pub(crate) radius: f64,
+    pub(crate) automatic: bool,
+}
+
+impl CenterMark {
+    /// The id.
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+
+    /// The attachment curve.
+    #[must_use]
+    pub fn curve(&self) -> CurveRef {
+        self.curve
+    }
+
+    /// The centre (paper mm).
+    #[must_use]
+    pub fn center_mm(&self) -> Point2 {
+        self.center
+    }
+
+    /// The radius of the marked curve (paper mm).
+    #[must_use]
+    pub fn radius_mm(&self) -> f64 {
+        self.radius
+    }
+
+    /// True for a mark generated from the view's options.
+    #[must_use]
+    pub fn is_automatic(&self) -> bool {
+        self.automatic
+    }
+}
+
+/// Centres closer than this (paper mm) are the same mark.
+const SAME_CENTER_MM: f64 = 1e-6;
+
+impl Drawing {
+    /// Number of center marks on a sheet (placed and automatic).
+    pub fn center_mark_count(&self, sheet: SheetId) -> DrawingResult<usize> {
+        Ok(self.sheet(sheet)?.content.center_marks.len())
+    }
+
+    /// The center mark at a position.
+    pub fn center_mark_item(&self, sheet: SheetId, index: usize) -> DrawingResult<EntityId> {
+        self.sheet(sheet)?
+            .content
+            .center_marks
+            .get(index)
+            .map(|m| m.id)
+            .ok_or_else(rejected_index)
+    }
+
+    pub(crate) fn center_mark(&self, id: EntityId) -> DrawingResult<(SheetId, &CenterMark)> {
+        self.sheets
+            .iter()
+            .find_map(|s| {
+                s.content
+                    .center_marks
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|m| (s.id, m))
+            })
+            .ok_or_else(DrawingError::deleted)
+    }
+
+    /// Adds a center mark to a circular curve (arc, circle or arc-like spline).
+    pub fn add_center_mark(&mut self, sheet: SheetId, curve: CurveRef) -> DrawingResult<EntityId> {
+        let circular = || DrawingError::bad_call("the attachment curve must be circular");
+        let record = self
+            .view(curve.view)
+            .ok()
+            .and_then(|v| v.curve(curve.handle));
+        let Some(record) = record else {
+            return Err(DrawingError::bad_call("the attachment curve is not valid"));
+        };
+        let kind = record.geometry.curve_type();
+        if !matches!(
+            kind,
+            ViewCurveTypes::Arc | ViewCurveTypes::Circle | ViewCurveTypes::Spline
+        ) {
+            return Err(circular());
+        }
+        let center = match &record.geometry {
+            ViewGeometry::Spline { center, .. } => *center,
+            g => g.center(),
+        }
+        .ok_or_else(circular)?;
+        let radius = record
+            .geometry
+            .radius()
+            .or_else(|| record.geometry.start_point().map(|p| p.distance_to(center)))
+            .unwrap_or(0.0);
+        self.sheet(sheet)?;
+        if self.view_sheet(curve.view)? != sheet {
+            return Err(circular());
+        }
+        let taken = self
+            .sheet(sheet)?
+            .content
+            .center_marks
+            .iter()
+            .any(|m| m.curve == curve);
+        if taken {
+            check_status(EngineStatus::Failed, "center mark creation")?;
+        }
+        let id = EntityId(self.next());
+        self.sheet_mut(sheet)?
+            .content
+            .center_marks
+            .push(CenterMark {
+                id,
+                curve,
+                center,
+                radius,
+                automatic: false,
+            });
+        Ok(id)
+    }
+
+    /// The curve a center mark is attached to.
+    pub fn center_mark_attachment_curve(&self, id: EntityId) -> DrawingResult<CurveRef> {
+        let (_, m) = self.center_mark(id)?;
+        if self.view(m.curve.view).is_err() {
+            return Err(DrawingError::bad_call(
+                "the view of the attachment curve cannot be found",
+            ));
+        }
+        Ok(m.curve)
+    }
+
+    /// The centre recorded when the mark was created (document unit).
+    pub fn center_mark_center_point(&self, id: EntityId) -> DrawingResult<DrawingPoint> {
+        let (_, m) = self.center_mark(id)?;
+        Ok(DrawingPoint::create(self.from_paper(m.center)))
+    }
+
+    /// Replaces a view's automatic center marks with those its options ask for: one per
+    /// visible circular curve of a qualifying kind (coincident circles share one mark; a hole
+    /// wins over a boss at the same place).
+    pub(crate) fn refresh_automatic_center_marks(&mut self, view: ViewId) -> DrawingResult<()> {
+        let sheet = self.view_sheet(view)?;
+        let v = self.view(view)?;
+        let options = v.center_marks;
+        let mut wanted: Vec<(CurveRef, Point2, f64, RoundKind)> = Vec::new();
+        for c in v.curves.iter().filter(|c| c.visible) {
+            let Some((kind, radius_cm)) = c.round else {
+                continue;
+            };
+            let Some(center) = c.geometry.center() else {
+                continue;
+            };
+            let r = CurveRef {
+                view,
+                handle: c.handle,
+            };
+            let radius = c.geometry.radius().unwrap_or(0.0);
+            match wanted
+                .iter_mut()
+                .find(|w| w.1.distance_to(center) <= SAME_CENTER_MM)
+            {
+                Some(w) => {
+                    if kind == RoundKind::Hole && w.3 != RoundKind::Hole {
+                        *w = (r, center, radius, kind);
+                    }
+                }
+                None => {
+                    let _ = radius_cm;
+                    wanted.push((r, center, radius, kind));
+                }
+            }
+        }
+        let rounds: Vec<(CurveRef, f64)> = v
+            .curves
+            .iter()
+            .filter_map(|c| {
+                c.round.map(|(_, r)| {
+                    (
+                        CurveRef {
+                            view,
+                            handle: c.handle,
+                        },
+                        r,
+                    )
+                })
+            })
+            .collect();
+        let radius_cm = |r: CurveRef| {
+            rounds
+                .iter()
+                .find(|(c, _)| *c == r)
+                .map_or(0.0, |(_, v)| *v)
+        };
+        let keep: Vec<(CurveRef, Point2, f64)> = wanted
+            .into_iter()
+            .filter(|(r, _, _, kind)| match kind {
+                RoundKind::Hole => options.is_applied_to_holes || options.is_applied_to_round_cuts,
+                RoundKind::Boss => options.is_applied_to_round_extrudes,
+                RoundKind::Fillet => options.fillet_in_range(radius_cm(*r)),
+            })
+            .map(|(r, c, rad, _)| (r, c, rad))
+            .collect();
+        let ids: Vec<EntityId> = keep.iter().map(|_| EntityId(self.next())).collect();
+        let content = &mut self.sheet_mut(sheet)?.content;
+        content
+            .center_marks
+            .retain(|m| !(m.automatic && m.curve.view == view));
+        for ((curve, center, radius), id) in keep.into_iter().zip(ids) {
+            if content.center_marks.iter().any(|m| m.curve == curve) {
+                continue;
+            }
+            content.center_marks.push(CenterMark {
+                id,
+                curve,
+                center,
+                radius,
+                automatic: true,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, ViewOrientationTypes};
+    use crate::model::{ModelBody, StaticModel};
+    use crate::settings::CenterMarkOptions;
+    use cw_brep::TemporaryBRepManager;
+    use cw_math::Point3;
+
+    fn drawing_with_cylinder() -> (Drawing, ViewId) {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let cyl = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, 0.0),
+                2.0,
+                Point3::new(0.0, 0.0, 3.0),
+                2.0,
+            )
+            .unwrap()
+            .unwrap();
+        let model = StaticModel::new("Pin")
+            .with_body(ModelBody::new("Body1", "Pin", cyl))
+            .into_ref();
+        d.set_model_reference(model, None);
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(100.0, 100.0)));
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        let sheet = d.active_sheet();
+        let v = d.add_base_view(sheet, &input).unwrap();
+        (d, v)
+    }
+
+    #[test]
+    fn marks_attach_to_circles_only() {
+        let (mut d, v) = drawing_with_cylinder();
+        let sheet = d.active_sheet();
+        let curves = d.view_curves(v).unwrap();
+        let circle = *curves
+            .iter()
+            .find(|c| d.curve_type(**c).unwrap() == ViewCurveTypes::Circle)
+            .unwrap();
+        let m = d.add_center_mark(sheet, circle).unwrap();
+        assert_eq!(d.center_mark_count(sheet).unwrap(), 1);
+        assert_eq!(d.center_mark_attachment_curve(m).unwrap(), circle);
+        let c = d.center_mark_center_point(m).unwrap().coordinate();
+        assert!((c.x - 100.0).abs() < 1e-6 && (c.y - 100.0).abs() < 1e-6);
+        assert!(d.add_center_mark(sheet, circle).is_err());
+        assert!(d.center_mark_item(sheet, 1).is_err());
+        let bogus = CurveRef {
+            view: v,
+            handle: 999_999,
+        };
+        assert!(
+            d.add_center_mark(sheet, bogus)
+                .unwrap_err()
+                .message()
+                .contains("not valid")
+        );
+    }
+
+    #[test]
+    fn automatic_marks_follow_the_options() {
+        let (mut d, v) = drawing_with_cylinder();
+        let sheet = d.active_sheet();
+        // The cylinder's end disk is a boss.
+        let mut o = CenterMarkOptions::default();
+        o.is_applied_to_holes = true;
+        d.set_view_center_mark_options(v, o).unwrap();
+        assert_eq!(d.center_mark_count(sheet).unwrap(), 0);
+        o.is_applied_to_round_extrudes = true;
+        d.set_view_center_mark_options(v, o).unwrap();
+        assert_eq!(d.center_mark_count(sheet).unwrap(), 1);
+        let m = d.center_mark_item(sheet, 0).unwrap();
+        assert!(d.center_mark(m).unwrap().1.is_automatic());
+        d.set_view_center_mark_options(v, CenterMarkOptions::default())
+            .unwrap();
+        assert_eq!(d.center_mark_count(sheet).unwrap(), 0);
+    }
+}
