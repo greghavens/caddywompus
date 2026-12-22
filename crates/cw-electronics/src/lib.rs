@@ -19,9 +19,6 @@
 //! - [`board`]: elements, board wires and the outline;
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
 //! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
-//!
-//! Every creator and setter validates before it changes anything, so a failed call
-//! leaves the document as it was.
 
 #![warn(missing_docs)]
 
