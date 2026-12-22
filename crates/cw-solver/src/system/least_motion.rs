@@ -1,0 +1,975 @@
+//! The least-motion solve (one or two new constraints moved in with as little motion as
+//! possible) and the assembly solve with relaxation.
+//!
+//! The least-motion solve, in order:
+//!
+//! 1. With the redundancy check off, a new angle constraint whose target is at least 89°
+//!    (plus the angular tolerance) away from the current angle is reached in at most six
+//!    equal steps of under 89° each (a step landing within the tolerance of 0 is nudged by
+//!    0.5°); the walk stops at the first step that cannot be solved and puts the target
+//!    back.
+//! 2. With the redundancy check off, when exactly one side of the new constraint lies in a
+//!    free cluster (bodies tied together by the other active constraints, none of them
+//!    grounded), only that cluster moves — every other body is held, and the radii of the
+//!    new constraint's bodies stay fixed.
+//! 3. Otherwise the main path: a constraint between bodies that cannot move and that is
+//!    unmet ends the call as inconsistent with nothing moved; with the check on a new
+//!    constraint already marked redundant returns redundant, and new constraints that are
+//!    already met are tested for redundancy (implied by the others: redundant; independent:
+//!    solved with nothing moved; met only at a singular configuration: the disturbance test
+//!    perturbs the target by the disturbance tolerance both ways and reports redundant when
+//!    both perturbed solves are inconsistent). Then the movable region grows from the new
+//!    constraint's bodies — excluded bodies are skipped — trying, in order, the side not
+//!    attached to ground, the other side, the bodies one and two constraints away, and
+//!    the whole system. The first region whose solve meets every active constraint wins
+//!    ([`ConstraintStatus::Solved`]); every failed attempt puts the poses back whatever
+//!    the restore flag says, and when every region fails the result is
+//!    [`ConstraintStatus::Inconsistent`].
+//!
+//! The restore flag only matters after a disturbance test: on, the poses from before the
+//! test come back; off, the perturbed solution stays. The constraints a successful solve
+//! processed (those touching the moved region) are marked solved; a redundancy finding
+//! marks the new (or perturbed) constraints [`ConstraintStatus::Redundant`]; nothing else
+//! changes a status.
+
+use super::{ConstraintStatus, ConstraintSystem, JournalArg, SolverError, sorted_unique};
+use crate::constraints::Constraint2D;
+
+/// The outcome of a least-motion solve: the status and, when the caller asked for them,
+/// the constraints the disturbance test perturbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeastMotionOutcome {
+    pub status: ConstraintStatus,
+    pub disturbed: [Option<usize>; 2],
+}
+
+/// The assembly state after an assembly solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AssemblyState {
+    /// No system.
+    Null = 0,
+    /// Still inconsistent after relaxation (or retry not allowed); a warning.
+    Inconsistent = 1,
+    /// Every other outcome.
+    Solved = 2,
+}
+
+impl AssemblyState {
+    /// The assembly state a solve status maps to: no system → `Null`, inconsistent →
+    /// `Inconsistent`, anything else → `Solved`.
+    #[must_use]
+    pub fn from_status(status: ConstraintStatus) -> Self {
+        match status {
+            ConstraintStatus::Null => Self::Null,
+            ConstraintStatus::Inconsistent => Self::Inconsistent,
+            _ => Self::Solved,
+        }
+    }
+}
+
+/// The largest angle one stepping step may turn (89°).
+const MAX_ANGLE_STEP: f64 = 89.0 * std::f64::consts::PI / 180.0;
+
+/// Steps the angle stepping may take.
+const MAX_ANGLE_STEPS: usize = 6;
+
+/// The nudge for a stepping target within the tolerance of 0 (0.5°).
+const ANGLE_NUDGE: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// The priority below which a constraint may be relaxed.
+const RELAXABLE_BELOW: u8 = 4;
+
+impl ConstraintSystem {
+    /// Least-motion solve of one new constraint with the crate defaults: no excluded
+    /// bodies, the current solve mode, redundancy check on, no disturbed-constraint
+    /// output.
+    pub fn least_motion_solve(
+        &mut self,
+        new_con: Option<usize>,
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> ConstraintStatus {
+        let mode = self.solve_mode;
+        self.least_motion_solve_with(new_con, &[], mode, true, false, disturbance_tolerance, restore)
+            .status
+    }
+
+    /// Least-motion solve of one new constraint (see the module docs). The begin record
+    /// carries, in order: the new constraint, the excluded bodies, the mode word, the
+    /// redundancy-check flag, the disturbed-constraint output slot (null when not wanted),
+    /// the disturbance tolerance and the restore flag. `mode` replaces the solve mode for
+    /// the call.
+    #[allow(clippy::too_many_arguments)]
+    pub fn least_motion_solve_with(
+        &mut self,
+        new_con: Option<usize>,
+        excluded_bodies: &[usize],
+        mode: u32,
+        check_redundancy: bool,
+        want_disturbed: bool,
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> LeastMotionOutcome {
+        let mut args = vec![new_con.map_or(JournalArg::Null, JournalArg::Handle)];
+        args.extend(excluded_bodies.iter().map(|&b| JournalArg::Body(b)));
+        args.push(JournalArg::Integer(i64::from(mode)));
+        args.push(JournalArg::Flag(check_redundancy));
+        args.push(slot(want_disturbed));
+        args.push(JournalArg::Number(disturbance_tolerance));
+        args.push(JournalArg::Flag(restore));
+        let rendered = format!(
+            "least_motion_solve(new_constraint={new_con:?}, excluded_bodies={excluded_bodies:?}, mode={mode}, check_redundancy={check_redundancy}, disturbed={want_disturbed}, disturbance_tolerance={disturbance_tolerance}, restore={restore})"
+        );
+        self.least_motion_entry(
+            "least_motion_solve",
+            args,
+            rendered,
+            &[new_con],
+            excluded_bodies,
+            mode,
+            check_redundancy,
+            want_disturbed,
+            disturbance_tolerance,
+            restore,
+        )
+    }
+
+    /// Least-motion solve of two new constraints together with the crate defaults.
+    pub fn least_motion_solve_equal(
+        &mut self,
+        new_cons: [Option<usize>; 2],
+        disturbance_tolerance: f64,
+    ) -> ConstraintStatus {
+        let mode = self.solve_mode;
+        self.least_motion_solve_equal_with(
+            new_cons,
+            &[],
+            mode,
+            true,
+            false,
+            disturbance_tolerance,
+            true,
+        )
+        .status
+    }
+
+    /// Least-motion solve of two new constraints together. The begin record carries the
+    /// two new constraints, the excluded bodies, the mode word, the redundancy-check flag,
+    /// two output slots, the disturbance tolerance and the restore flag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn least_motion_solve_equal_with(
+        &mut self,
+        new_cons: [Option<usize>; 2],
+        excluded_bodies: &[usize],
+        mode: u32,
+        check_redundancy: bool,
+        want_disturbed: bool,
+        disturbance_tolerance: f64,
+        restore: bool,
+    ) -> LeastMotionOutcome {
+        let mut args: Vec<JournalArg> = new_cons
+            .iter()
+            .map(|c| c.map_or(JournalArg::Null, JournalArg::Handle))
+            .collect();
+        args.extend(excluded_bodies.iter().map(|&b| JournalArg::Body(b)));
+        args.push(JournalArg::Integer(i64::from(mode)));
+        args.push(JournalArg::Flag(check_redundancy));
+        args.push(slot(want_disturbed));
+        args.push(slot(want_disturbed));
+        args.push(JournalArg::Number(disturbance_tolerance));
+        args.push(JournalArg::Flag(restore));
+        let rendered = format!(
+            "least_motion_solve_equal(new_constraints={new_cons:?}, excluded_bodies={excluded_bodies:?}, mode={mode}, check_redundancy={check_redundancy}, disturbed={want_disturbed}, disturbance_tolerance={disturbance_tolerance}, restore={restore})"
+        );
+        self.least_motion_entry(
+            "least_motion_solve_equal",
+            args,
+            rendered,
+            &new_cons,
+            excluded_bodies,
+            mode,
+            check_redundancy,
+            want_disturbed,
+            disturbance_tolerance,
+            restore,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn least_motion_entry(
+        &mut self,
+        call: &'static str,
+        args: Vec<JournalArg>,
+        rendered: String,
+        new_cons: &[Option<usize>],
+        excluded: &[usize],
+        mode: u32,
+        check: bool,
+        want_disturbed: bool,
+        tol: f64,
+        restore: bool,
+    ) -> LeastMotionOutcome {
+        self.begin(call, args, rendered);
+        let saved_mode = self.solve_mode;
+        self.solve_mode = mode;
+        self.solve_count += 1;
+        let before = self.poses();
+        let news: Vec<usize> = new_cons.iter().flatten().copied().collect();
+        let mut outcome = if news.iter().any(|&id| self.handle(id).is_none()) {
+            LeastMotionOutcome {
+                status: ConstraintStatus::Failed,
+                disturbed: [None, None],
+            }
+        } else {
+            match self.least_motion_run(&news, excluded, check, tol, restore) {
+                Ok(o) => o,
+                Err(e) => LeastMotionOutcome {
+                    status: e.status(),
+                    disturbed: [None, None],
+                },
+            }
+        };
+        if !want_disturbed {
+            outcome.disturbed = [None, None];
+        }
+        self.solve_mode = saved_mode;
+        self.track_changes(&before);
+        self.end(call, outcome.status.as_i32());
+        outcome
+    }
+
+    fn least_motion_run(
+        &mut self,
+        news: &[usize],
+        excluded: &[usize],
+        check: bool,
+        tol: f64,
+        restore: bool,
+    ) -> Result<LeastMotionOutcome, SolverError> {
+        self.validate_poses(None)?;
+        let plain = |status| LeastMotionOutcome {
+            status,
+            disturbed: [None, None],
+        };
+        if !check && news.len() == 1 {
+            if let Some(status) = self.angle_stepping(news[0], excluded)? {
+                return Ok(plain(status));
+            }
+            if let Some(status) = self.free_cluster_path(news, excluded)? {
+                return Ok(plain(status));
+            }
+        }
+        self.main_path(news, excluded, check, tol, restore)
+    }
+
+    /// Step 1 of the module docs. `None` when the new constraint needs no stepping.
+    fn angle_stepping(
+        &mut self,
+        new: usize,
+        excluded: &[usize],
+    ) -> Result<Option<ConstraintStatus>, SolverError> {
+        let Some(Constraint2D::DirectionAngle { geom, dir1, dir2, value }) =
+            self.constraint(new).cloned()
+        else {
+            return Ok(None);
+        };
+        let ang_tol = self.tol.angular_tolerance();
+        let current = {
+            let probe = Constraint2D::DirectionAngle {
+                geom,
+                dir1,
+                dir2,
+                value: 0.0,
+            };
+            // With a zero target the residual is the unsigned angle itself.
+            self.residual_rows_at_pose(&probe)[0]
+        };
+        let pi = std::f64::consts::PI;
+        let mut target = (value + pi).rem_euclid(2.0 * pi) - pi;
+        if target == -pi {
+            target = pi;
+        }
+        let target = target.abs();
+        let change = target - current;
+        if change.abs() < MAX_ANGLE_STEP + ang_tol {
+            return Ok(None);
+        }
+        let steps = ((change.abs() / MAX_ANGLE_STEP).floor() as usize + 1).min(MAX_ANGLE_STEPS);
+        for i in 1..=steps {
+            let mut step_target = current + change * i as f64 / steps as f64;
+            if step_target.abs() < ang_tol {
+                step_target += ANGLE_NUDGE;
+            }
+            self.write_value(new, if i == steps { value } else { step_target });
+            let status = match self.free_cluster_path(&[new], excluded)? {
+                Some(s) => s,
+                None => self.main_path(&[new], excluded, false, 0.0, true)?.status,
+            };
+            if !status.is_success() {
+                self.write_value(new, value);
+                return Ok(Some(status));
+            }
+        }
+        Ok(Some(ConstraintStatus::Solved))
+    }
+
+    /// Writes a constraint's target value without journaling it.
+    fn write_value(&mut self, id: usize, value: f64) {
+        for (h, c) in self.constraints.iter_mut() {
+            if h.id != id {
+                continue;
+            }
+            if let Constraint2D::PointPointDistance { value: v, .. }
+            | Constraint2D::PointLineDistance { value: v, .. }
+            | Constraint2D::DirectionAngle { value: v, .. } = c
+            {
+                *v = value;
+            }
+        }
+    }
+
+    /// The clusters of the bodies over the active constraints other than `news`.
+    fn side_clusters(&self, news: &[usize]) -> Vec<Vec<usize>> {
+        self.clusters_where(|h| h.active && !news.contains(&h.id))
+    }
+
+    /// Whether a body may move in a least-motion solve.
+    fn movable_body(&self, b: usize) -> bool {
+        let body = &self.bodies[b];
+        !body.grounded && !body.externally_driven && body.state().dof > 0
+    }
+
+    /// The clusters holding each side of the new constraints, in body order.
+    fn sides(&self, news: &[usize]) -> Vec<Vec<usize>> {
+        let clusters = self.side_clusters(news);
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for &id in news {
+            if let Some(c) = self.constraint(id) {
+                for b in c.bodies() {
+                    if let Some(cl) = clusters.iter().find(|cl| cl.contains(&b))
+                        && !out.contains(cl)
+                    {
+                        out.push(cl.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Step 2 of the module docs. `None` when the path does not apply.
+    fn free_cluster_path(
+        &mut self,
+        news: &[usize],
+        excluded: &[usize],
+    ) -> Result<Option<ConstraintStatus>, SolverError> {
+        let sides = self.sides(news);
+        let free: Vec<&Vec<usize>> = sides
+            .iter()
+            .filter(|cl| cl.iter().all(|&b| self.movable_body(b)))
+            .collect();
+        if sides.len() < 2 || free.len() != 1 {
+            return Ok(None);
+        }
+        let region: Vec<usize> = free[0]
+            .iter()
+            .copied()
+            .filter(|b| !excluded.contains(b))
+            .collect();
+        // The radii of the new constraint's bodies stay fixed on this path.
+        let new_bodies: Vec<usize> = news
+            .iter()
+            .filter_map(|&id| self.constraint(id).map(Constraint2D::bodies))
+            .flatten()
+            .collect();
+        let saved: Vec<(usize, bool)> = new_bodies
+            .iter()
+            .map(|&b| (b, self.radius_variable[b]))
+            .collect();
+        for &b in &new_bodies {
+            self.radius_variable[b] = false;
+        }
+        let cons = self.active_constraints();
+        let result = self.newton_solve_with(&cons, Some(&region), None);
+        for (b, v) in saved {
+            self.radius_variable[b] = v;
+        }
+        match result {
+            Ok(_) if self.all_constraints_met() => {
+                self.mark_region(&region);
+                Ok(Some(ConstraintStatus::Solved))
+            }
+            Ok(_) | Err(SolverError::Inconsistent { .. }) => {
+                Ok(Some(ConstraintStatus::Inconsistent))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Marks the active constraints touching `region` with their outcome.
+    fn mark_region(&mut self, region: &[usize]) {
+        let ids: Vec<usize> = self
+            .active_iter(&[])
+            .filter(|(_, c)| c.bodies().iter().any(|b| region.contains(b)))
+            .map(|(h, _)| h.id)
+            .collect();
+        self.mark_processed(&ids);
+    }
+
+    /// Step 3 of the module docs.
+    fn main_path(
+        &mut self,
+        news: &[usize],
+        excluded: &[usize],
+        check: bool,
+        tol: f64,
+        restore: bool,
+    ) -> Result<LeastMotionOutcome, SolverError> {
+        let plain = |status| LeastMotionOutcome {
+            status,
+            disturbed: [None, None],
+        };
+        // The preparation check: an unmet constraint no body of which can move.
+        let stuck = self.active_iter(&[]).any(|(_, c)| {
+            c.bodies().iter().all(|&b| !self.movable_body(b)) && !self.constraint_met(c)
+        });
+        if stuck {
+            return Ok(plain(ConstraintStatus::Inconsistent));
+        }
+        if check
+            && news
+                .iter()
+                .any(|&id| self.handle(id).is_some_and(|h| h.status == ConstraintStatus::Redundant))
+        {
+            return Ok(plain(ConstraintStatus::Redundant));
+        }
+        let all_met = !news.is_empty()
+            && news
+                .iter()
+                .all(|&id| self.constraint(id).is_some_and(|c| self.constraint_met(c)));
+        if all_met {
+            if let Some(outcome) = self.redundancy_check(news, check, tol, restore)? {
+                return Ok(outcome);
+            }
+        }
+        let regions = self.regions(news, excluded);
+        let start = self.poses();
+        let cons = self.active_constraints();
+        for region in regions {
+            let movable: Option<&[usize]> = region.as_deref();
+            match self.newton_solve_with(&cons, movable, None) {
+                Ok(_) if self.all_constraints_met() => {
+                    let moved: Vec<usize> = match &region {
+                        Some(r) => r.clone(),
+                        None => (0..self.bodies.len()).collect(),
+                    };
+                    self.mark_region(&moved);
+                    return Ok(plain(ConstraintStatus::Solved));
+                }
+                Ok(_) | Err(SolverError::Inconsistent { .. }) => self.restore_poses(&start),
+                Err(e) => {
+                    self.restore_poses(&start);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(plain(ConstraintStatus::Inconsistent))
+    }
+
+    /// The movable regions the main path tries, in order (`None` = the whole system).
+    fn regions(&self, news: &[usize], excluded: &[usize]) -> Vec<Option<Vec<usize>>> {
+        let keep = |bodies: &[usize]| -> Vec<usize> {
+            sorted_unique(
+                bodies
+                    .iter()
+                    .copied()
+                    .filter(|b| !excluded.contains(b) && self.movable_body(*b))
+                    .collect(),
+            )
+        };
+        let mut out: Vec<Option<Vec<usize>>> = Vec::new();
+        let push = |r: Vec<usize>, out: &mut Vec<Option<Vec<usize>>>| {
+            if !r.is_empty() && !out.contains(&Some(r.clone())) {
+                out.push(Some(r));
+            }
+        };
+        let sides = self.sides(news);
+        let grounded_side = |cl: &Vec<usize>| cl.iter().any(|&b| !self.movable_body(b));
+        let free: Vec<&Vec<usize>> = sides.iter().filter(|cl| !grounded_side(cl)).collect();
+        let attached: Vec<&Vec<usize>> = sides.iter().filter(|cl| grounded_side(cl)).collect();
+        if let Some(side) = free.first() {
+            push(keep(side), &mut out);
+        }
+        if let Some(side) = attached.first() {
+            push(keep(side), &mut out);
+        }
+        let seed: Vec<usize> = news
+            .iter()
+            .filter_map(|&id| self.constraint(id).map(Constraint2D::bodies))
+            .flatten()
+            .collect();
+        let mut hood = sorted_unique(seed);
+        for _ in 0..2 {
+            let mut grown = hood.clone();
+            for (_, c) in self.active_iter(&[]) {
+                let bs = c.bodies();
+                if bs.iter().any(|b| hood.contains(b)) {
+                    grown.extend(bs);
+                }
+            }
+            hood = sorted_unique(grown);
+            push(keep(&hood), &mut out);
+        }
+        out.push(None);
+        out
+    }
+
+    /// The redundancy check of new constraints that are already met. `None` when the
+    /// main path must go on (the check is off).
+    fn redundancy_check(
+        &mut self,
+        news: &[usize],
+        check: bool,
+        tol: f64,
+        restore: bool,
+    ) -> Result<Option<LeastMotionOutcome>, SolverError> {
+        let all: Vec<Constraint2D> = self.active_constraints();
+        let without = |sys: &Self, drop: &[usize]| -> Vec<Constraint2D> {
+            sys.active_iter(drop).map(|(_, c)| c.clone()).collect()
+        };
+        let full_rank = self.rank_of(&all)?;
+        if news.len() == 2 {
+            let r0 = self.rank_of(&without(self, &[news[0]]))?;
+            let r1 = self.rank_of(&without(self, &[news[1]]))?;
+            if r0 == full_rank || r1 == full_rank {
+                // One of the pair adds nothing the other does not: mutually redundant.
+                let mutual = self.rank_of(&without(self, news))? == r0.min(r1);
+                if mutual {
+                    self.mark_redundant(news);
+                    return Ok(Some(LeastMotionOutcome {
+                        status: ConstraintStatus::Redundant,
+                        disturbed: [None, None],
+                    }));
+                }
+            }
+            if !check {
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Solved,
+                    disturbed: [None, None],
+                }));
+            }
+            let both = self.disturbance_test(news[0], tol, restore)?
+                && self.disturbance_test(news[1], tol, restore)?;
+            if both {
+                self.mark_redundant(news);
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Redundant,
+                    disturbed: [Some(news[0]), Some(news[1])],
+                }));
+            }
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Solved,
+                disturbed: [Some(news[0]), Some(news[1])],
+            }));
+        }
+        if !check {
+            return Ok(None);
+        }
+        let new = news[0];
+        let rest_rank = self.rank_of(&without(self, &[new]))?;
+        if rest_rank < full_rank {
+            // Independent: already met, nothing moves.
+            self.mark_processed(&[new]);
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Solved,
+                disturbed: [None, None],
+            }));
+        }
+        if self.value(new).is_none() {
+            // Implied by the other constraints.
+            self.mark_redundant(&[new]);
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Redundant,
+                disturbed: [None, None],
+            }));
+        }
+        // Met at a configuration where the rows are dependent: perturb the target.
+        if self.disturbance_test(new, tol, restore)? {
+            self.mark_redundant(&[new]);
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Redundant,
+                disturbed: [Some(new), None],
+            }));
+        }
+        Ok(Some(LeastMotionOutcome {
+            status: ConstraintStatus::Solved,
+            disturbed: [Some(new), None],
+        }))
+    }
+
+    /// The disturbance test of a value constraint: its target is tried at `+tol`, then at
+    /// `-tol`; true when both perturbed solves are inconsistent (the constraint is
+    /// implied). The target is put back; the poses come back when `restore` is on (off,
+    /// the last perturbed solution stays).
+    fn disturbance_test(&mut self, id: usize, tol: f64, restore: bool) -> Result<bool, SolverError> {
+        let Some(value) = self.value(id) else {
+            return Ok(true);
+        };
+        let start = self.poses();
+        let cons_with = |sys: &Self| sys.active_constraints();
+        let mut inconsistent = 0;
+        for delta in [tol, -tol] {
+            self.write_value(id, value + delta);
+            let cons = cons_with(self);
+            match self.newton_solve_with(&cons, None, None) {
+                Ok(_) => {}
+                Err(SolverError::Inconsistent { .. }) => inconsistent += 1,
+                Err(e) => {
+                    self.write_value(id, value);
+                    self.restore_poses(&start);
+                    return Err(e);
+                }
+            }
+            if inconsistent == 0 {
+                break;
+            }
+        }
+        self.write_value(id, value);
+        if restore {
+            self.restore_poses(&start);
+        }
+        Ok(inconsistent == 2)
+    }
+
+    fn mark_redundant(&mut self, ids: &[usize]) {
+        for (h, _) in self.constraints.iter_mut() {
+            if ids.contains(&h.id) {
+                h.status = if h.allow_redundant {
+                    ConstraintStatus::Solved
+                } else {
+                    ConstraintStatus::Redundant
+                };
+            }
+        }
+    }
+
+    /// Whether the constraint behind `id` is implied by the other active constraints:
+    /// leaving it out does not lower the rank of the constraint equations at the current
+    /// pose.
+    pub fn is_implied(&self, id: usize) -> Result<bool, SolverError> {
+        let with: Vec<Constraint2D> = self
+            .active_iter(&[])
+            .map(|(_, c)| c.clone())
+            .chain(
+                self.handle(id)
+                    .filter(|h| !h.active)
+                    .and_then(|_| self.constraint(id).cloned()),
+            )
+            .collect();
+        let without: Vec<Constraint2D> = self.active_iter(&[id]).map(|(_, c)| c.clone()).collect();
+        Ok(self.rank_of(&without)? == self.rank_of(&with)?)
+    }
+
+    /// Solves the parts of the system the constraints `cons` touch: every cluster of
+    /// bodies (tied together by active constraints) that holds a body of one of them, with
+    /// all of that cluster's constraints; the other clusters are left alone — their bodies
+    /// do not move and their statuses stay. An empty `cons` means the whole system. An
+    /// unknown handle fails the call before anything changes.
+    ///
+    /// The constraints in those clusters that are not met yet are set aside and then put
+    /// back one at a time, in creation order, each through the least-motion solve
+    /// (disturbance tolerance 0.0002, restore on, redundancy check off); the first one that
+    /// fails stops the pass. When more than one constraint is still pending at that point,
+    /// every pending constraint is put back and one full solve of the clusters runs. On
+    /// failure the poses go back to where they were, the failed constraints are marked
+    /// [`ConstraintStatus::Inconsistent`] and recorded in
+    /// [`Self::failed_constraints`] — all the pending ones after the full solve, otherwise
+    /// the pending one plus every other unmet constraint of the clusters.
+    pub fn solve_constraint_set(&mut self, cons: &[usize]) -> Result<super::SolveReport, SolverError> {
+        self.begin(
+            "solve_constraint_set",
+            cons.iter().map(|&h| JournalArg::Handle(h)).collect(),
+            format!("solve_constraint_set({cons:?})"),
+        );
+        let result = self.solve_constraint_set_inner(cons);
+        self.end(
+            "solve_constraint_set",
+            match &result {
+                Ok(r) => r.status.as_i32(),
+                Err(e) => e.status().as_i32(),
+            },
+        );
+        result
+    }
+
+    fn solve_constraint_set_inner(&mut self, cons: &[usize]) -> Result<super::SolveReport, SolverError> {
+        if cons.iter().any(|&id| self.handle(id).is_none()) {
+            return Err(SolverError::InvalidHandle);
+        }
+        self.validate_poses(None)?;
+        self.solve_count += 1;
+        let before = self.poses();
+        // The clusters in scope.
+        let scope: Vec<usize> = if cons.is_empty() {
+            (0..self.bodies.len()).collect()
+        } else {
+            let seeds: Vec<usize> = cons
+                .iter()
+                .filter_map(|&id| self.constraint(id).map(Constraint2D::bodies))
+                .flatten()
+                .collect();
+            sorted_unique(
+                self.clusters_where(|h| h.active)
+                    .into_iter()
+                    .filter(|cl| cl.iter().any(|b| seeds.contains(b)))
+                    .flatten()
+                    .collect(),
+            )
+        };
+        let in_scope: Vec<usize> = self
+            .active_iter(&[])
+            .filter(|(_, c)| c.bodies().iter().all(|b| scope.contains(b)))
+            .map(|(h, _)| h.id)
+            .collect();
+        // Bodies outside the scope are not part of the problem.
+        let outside: Vec<(usize, bool)> = (0..self.bodies.len())
+            .filter(|b| !scope.contains(b))
+            .map(|b| (b, self.bodies[b].externally_driven))
+            .collect();
+        for &(b, _) in &outside {
+            self.bodies[b].externally_driven = true;
+        }
+        let pending: Vec<usize> = in_scope
+            .iter()
+            .copied()
+            .filter(|&id| self.constraint(id).is_some_and(|c| !self.constraint_met(c)))
+            .collect();
+        for (h, _) in self.constraints.iter_mut() {
+            if pending.contains(&h.id) {
+                h.active = false;
+            }
+        }
+        let mut left = pending.len();
+        let mut iterations = 0;
+        for (i, &id) in pending.iter().enumerate() {
+            if let Ok(h) = self.handle_mut(id) {
+                h.active = true;
+            }
+            let outcome = self.least_motion_solve_with(
+                Some(id),
+                &[],
+                self.solve_mode,
+                false,
+                false,
+                0.0002,
+                true,
+            );
+            if !outcome.status.is_success() {
+                left = pending.len() - i;
+                break;
+            }
+            left = pending.len() - i - 1;
+            iterations += 1;
+        }
+        for (h, _) in self.constraints.iter_mut() {
+            if pending.contains(&h.id) {
+                h.active = true;
+            }
+        }
+        let mut result = if left == 0 {
+            Ok(())
+        } else {
+            Err(pending[pending.len() - left..].to_vec())
+        };
+        if let Err(waiting) = &result
+            && waiting.len() > 1
+        {
+            let waiting = waiting.clone();
+            let problem: Vec<Constraint2D> = in_scope
+                .iter()
+                .filter_map(|&id| self.constraint(id).cloned())
+                .collect();
+            match self.newton_solve_with(&problem, Some(&scope), None) {
+                Ok(_) if problem.iter().all(|c| self.constraint_met(c)) => result = Ok(()),
+                Ok(_) | Err(SolverError::Inconsistent { .. }) => {
+                    self.restore_poses(&before);
+                    for (h, _) in self.constraints.iter_mut() {
+                        if waiting.contains(&h.id) {
+                            h.status = ConstraintStatus::Inconsistent;
+                        }
+                    }
+                    self.set_failed(waiting);
+                    result = Err(Vec::new());
+                }
+                Err(e) => {
+                    self.restore_poses(&before);
+                    for &(b, flag) in &outside {
+                        self.bodies[b].externally_driven = flag;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        for &(b, flag) in &outside {
+            self.bodies[b].externally_driven = flag;
+        }
+        self.track_changes(&before);
+        match result {
+            Ok(()) => {
+                self.mark_processed(&in_scope);
+                self.failed.clear();
+                Ok(super::SolveReport {
+                    iterations,
+                    converged: true,
+                    final_residual: 0.0,
+                    attempts: 0,
+                    status: self.success_status(),
+                })
+            }
+            Err(waiting) => {
+                if !waiting.is_empty() {
+                    self.restore_poses(&before);
+                    self.track_changes(&before);
+                    let mut failed = waiting.clone();
+                    failed.extend(
+                        in_scope
+                            .iter()
+                            .copied()
+                            .filter(|&id| self.constraint(id).is_some_and(|c| !self.constraint_met(c))),
+                    );
+                    for (h, _) in self.constraints.iter_mut() {
+                        if failed.contains(&h.id) {
+                            h.status = ConstraintStatus::Inconsistent;
+                        }
+                    }
+                    self.set_failed(failed);
+                }
+                Err(SolverError::Inconsistent { iterations })
+            }
+        }
+    }
+
+    /// The assembly solve: one full solve of every active constraint (joints and assembly
+    /// constraints together). When it is inconsistent and `retry` is on, constraints are
+    /// relaxed (deactivated) and the solve repeats: first, for each unmet value
+    /// constraint, every other relaxable value constraint of the same kind; when that
+    /// relaxes nothing, the whole lowest occupied priority level among the relaxable
+    /// constraints. Only active constraints below priority 4 are relaxable. Once the
+    /// solve is consistent the relaxed constraints are deleted; when nothing is left to
+    /// relax the state is [`AssemblyState::Inconsistent`]. With `remove` the alternate
+    /// mode runs instead: the constraints the inconsistency analysis flags are deleted in
+    /// ascending priority, up to the first one above the last deleted priority, and the
+    /// solve runs once more.
+    pub fn solve_assembly(&mut self, retry: bool, remove: bool) -> (ConstraintStatus, AssemblyState) {
+        let mut status = status_of_solve(self.solve());
+        if status != ConstraintStatus::Inconsistent {
+            return (status, AssemblyState::from_status(status));
+        }
+        if !retry {
+            return (status, AssemblyState::Inconsistent);
+        }
+        if remove {
+            let mut flagged: Vec<(u8, usize)> = self
+                .inconsistent_constraints()
+                .iter()
+                .map(|h| (h.priority, h.id))
+                .collect();
+            flagged.sort_by_key(|&(p, _)| p);
+            let mut last: Option<u8> = None;
+            for (p, id) in flagged {
+                if last.is_some_and(|l| p > l) {
+                    break;
+                }
+                let _ = self.remove_constraint(id);
+                last = Some(p);
+            }
+            status = status_of_solve(self.solve());
+            return (status, AssemblyState::from_status(status));
+        }
+        let mut relaxed: Vec<usize> = Vec::new();
+        while status == ConstraintStatus::Inconsistent {
+            let round = self.relax_round();
+            if round.is_empty() {
+                // Nothing left to relax: put the relaxed constraints back.
+                for &id in &relaxed {
+                    let _ = self.set_handle_active(id, true);
+                }
+                return (status, AssemblyState::Inconsistent);
+            }
+            relaxed.extend(round);
+            status = status_of_solve(self.solve());
+        }
+        for id in relaxed {
+            let _ = self.remove_constraint(id);
+        }
+        (status, AssemblyState::from_status(status))
+    }
+
+    /// One relaxation round; returns the constraints it deactivated.
+    fn relax_round(&mut self) -> Vec<usize> {
+        let relaxable = |h: &super::ConstraintHandle| h.active && h.priority < RELAXABLE_BELOW;
+        let failing: Vec<(usize, &'static str)> = self
+            .constraints
+            .iter()
+            .filter(|(h, c)| {
+                h.active && h.status == ConstraintStatus::Inconsistent && c.has_value()
+            })
+            .map(|(h, c)| (h.id, c.kind_name()))
+            .collect();
+        let mut picked: Vec<usize> = Vec::new();
+        for (id, kind) in &failing {
+            for (h, c) in &self.constraints {
+                if h.id != *id
+                    && relaxable(h)
+                    && c.has_value()
+                    && c.kind_name() == *kind
+                    && !picked.contains(&h.id)
+                {
+                    picked.push(h.id);
+                }
+            }
+        }
+        if picked.is_empty() {
+            let mut order: Vec<(u8, usize, bool)> = self
+                .constraints
+                .iter()
+                .map(|(h, _)| (h.priority, h.id, relaxable(h)))
+                .collect();
+            order.sort_by_key(|&(p, _, _)| p);
+            let mut last: Option<u8> = None;
+            for (p, id, can) in order {
+                match last {
+                    None if p >= RELAXABLE_BELOW => break,
+                    Some(l) if p > l => break,
+                    _ => {}
+                }
+                if can {
+                    picked.push(id);
+                    last = Some(p);
+                }
+            }
+        }
+        for &id in &picked {
+            let _ = self.set_handle_active(id, false);
+        }
+        picked
+    }
+}
+
+/// The status of a solve result.
+fn status_of_solve(result: Result<super::SolveReport, SolverError>) -> ConstraintStatus {
+    match result {
+        Ok(r) => r.status,
+        Err(e) => e.status(),
+    }
+}
+
+/// The journal argument of an output slot: null when the caller does not want it.
+fn slot(wanted: bool) -> JournalArg {
+    if wanted {
+        JournalArg::Output
+    } else {
+        JournalArg::Null
+    }
+}
