@@ -1,0 +1,16 @@
+{
+	"compilerOptions":	{
+		"target":	"ES2022",
+		"module":	"ES2022",
+		"moduleResolution":	"node",
+		"strict":	true,
+		"sourceMap":	true,
+		"baseUrl":	".",
+		"paths":	{
+			"@cw/fusion":	["<path-to-api-folder>/fusion"],
+			"@cw/fusion/*":	["<path-to-api-folder>/fusion/*"]
+		},
+		"typeRoots":	["<path-to-api-folder>"]
+	},
+	"include":	["**/*.ts"]
+}
