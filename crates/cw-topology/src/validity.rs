@@ -25,8 +25,8 @@
 //!   crossing or touching), every inner loop must lie strictly inside the
 //!   outer loop and must not cross or touch it, and holes must be disjoint
 //!   from each other. The winding direction of an inner loop is not a rule:
-//!   the kernel derives a hole's orientation from the face and validates
-//!   containment alone, so a hole wound like its outer loop is valid.
+//!   only containment is checked, so a hole wound like its outer loop is
+//!   valid.
 //!   Boundaries are sampled from the edge curves with an error-bounded
 //!   adaptive tessellation (curved edges); the containment rules need
 //!   p-curves on non-planar faces and are skipped there (deferred to the
