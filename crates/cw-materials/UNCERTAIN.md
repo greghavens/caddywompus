@@ -101,10 +101,10 @@ What stays open, and where:
 - The writer-side rules — how the original orders the atom and property tables when it
   writes them — are the feature map's own U-AL-3 (ordering of newly authored tables), a
   different register item outside this crate; the crate never authors atom tables.
-- The per-record encoding of the §7.4 `.adsklib` streams and the asset writer's
-  blobs is the feature map's own U-AL-1. This crate keeps those streams opaque — `adsklib`
+- The per-record encoding of the §7.4 `.matlib` streams and the asset writer's
+  blobs is the feature map's own U-AL-1. This crate keeps those streams opaque — `matlib`
   reads and writes member bytes without interpreting them — and the `U-AL-1` citations in
-  `adsklib.rs` pointed at the feature map's numbering; they are corrected so the crate
+  `matlib.rs` pointed at the feature map's numbering; they are corrected so the crate
   register stays unambiguous.
 - A re-encode path for atom documents is not implemented — a feature gap, not an
   uncertainty: the observable contract (verbatim payload preservation) is what round-trip
@@ -164,7 +164,7 @@ in the private registry). The content
 root is built by the texture-library-path getter: `%ALLUSERSPROFILE%` + `Common` +
 `Material Library` + the current material library GUID + an optional `_REDUCEDLIB` suffix,
 joined with `assetlibrary_base.fbm`; the base member defaults to the literal
-`assetlibrary_base.adsklib` (the native member storage and defaulting are recorded in
+`assetlibrary_base.matlib` (the native member storage and defaulting are recorded in
 the private registry). The physical-material schema folder is `PhysicalMaterial.fbm/schema_files`;
 the pairing is fixed: the folder resolves for the material library GUID
 `D121259-C03E-4A1D-92D8-59A22B4807AD` (the registration mechanics and the
@@ -173,7 +173,7 @@ registry).
 
 Open: the exact on-disk location of the texture content. The golden runtime prefix has a
 material library content root (`%ALLUSERSPROFILE%\Common\Material Library\5.0.0\`, with
-`Favorites.adsklib`, `Additive.adsklib`, `Nonlinear Material Library.adsklib` and
+`Favorites.matlib`, `Additive.matlib`, `Nonlinear Material Library.matlib` and
 `ReducedLibraryContent.xml`), but no `assetlibrary_base.fbm` and no image files anywhere
 in the prefix — the content package is installed or downloaded separately, so the location
 is environment-dependent. Ignored pin: `binary_content_location_environment_dependent`.
@@ -283,8 +283,8 @@ a length check, e.g. a nine-character compare for `terminate`).
 Resolved 2026-12-22. The texture/export probe is fully
 decoded: the working folder must stat; the preferred texture folder `assetlibrary_base.fbm/1/Mats`
 is OPTIONAL (the probe clears the preferred-texture state on a miss and continues); the fallback
-`assetlibrary_base.fbm/Mats` is REQUIRED; both `ExportedPhysicalMaterial.adsklib` and
-`ExportedAssetlibrary_base.adsklib` must stat; both must then open for writing, and a
+`assetlibrary_base.fbm/Mats` is REQUIRED; both `ExportedPhysicalMaterial.matlib` and
+`ExportedAssetlibrary_base.matlib` must stat; both must then open for writing, and a
 second-open failure unloads the first and clears the opened-library state.
 
 The stat check is now decoded in full: it is a type-classified status
@@ -441,12 +441,13 @@ settled behaviour.
 ## U-AL-32 — empty-sample member list and fourth stream (§7.4) — RESOLVED
 
 Resolved 2026-12-21 by direct listing of the three installed material-library files: the
-empty `Favorites.adsklib` has exactly 13 members (four top-level XML members including a
+empty `Favorites.matlib` has exactly 13 members (four top-level XML members including a
 top-level `core.xml`; `core.xml` and `cnx.xml` in the GUID directory; `Schemas/core.xml`;
 and six AssetData members: `core.xml`, `cnx.xml`, the version member, the two property
 streams and the table of contents). Every member is deflated and there are zero directory
 entries — the folders exist only implicitly through the member names.
-`adsklib::reference_layout` now reproduces this shape exactly, and its tests pin the member
+`matlib::reference_layout` now reproduces this shape, with the design-package member under
+our own name, and its tests pin the member
 names, the ZIP methods and the 104-byte version file. The fourth entry named in the version
 member is `AssetLibVersion` (version 1.0), and no observed container carries a stream for
 it: the three `.bin` streams correspond to the other three entries. The version member is
