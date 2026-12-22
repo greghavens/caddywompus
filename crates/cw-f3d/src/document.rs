@@ -84,6 +84,9 @@ struct Member<'a> {
     /// The bytes [`F3dDocument::save`] would write for a member with a pending typed edit,
     /// once asked for; cleared by every edit.
     encoded: OnceCell<Vec<u8>>,
+    /// The compression method to write the member with instead of Fusion's rule, when set
+    /// with [`F3dDocument::set_member_method`].
+    method: Option<Method>,
 }
 
 impl<'a> Member<'a> {
@@ -96,6 +99,7 @@ impl<'a> Member<'a> {
             dirty: entry.is_none(),
             removed: false,
             encoded: OnceCell::new(),
+            method: None,
         }
     }
 
@@ -340,14 +344,6 @@ impl<'a> F3dDocument<'a> {
         }
         let d = self.read_member(i)?;
         Ok(m.data.get_or_init(|| d))
-    }
-
-    /// The compression method of member `name` in the opened archive (`None` for members
-    /// that were added or replaced, and for unknown methods).
-    #[must_use]
-    pub fn member_method(&self, name: &str) -> Option<Method> {
-        let i = self.index_of(name)?;
-        self.entry(&self.members[i])?.method()
     }
 
     /// The uncompressed data of member `name` (read on first access, then kept): the bytes
@@ -789,7 +785,37 @@ impl<'a> F3dDocument<'a> {
         m.data = OnceCell::from(Cow::Owned(data));
         m.part = OnceCell::new();
         m.dirty = false;
+        m.method = None;
         Ok(())
+    }
+
+    /// The compression method member `name` is written with: the one set with
+    /// [`Self::set_member_method`], else the opened archive's for a member read from it.
+    /// `None` for a folder, a missing member, an unknown stored method, or a member
+    /// [`Self::save`] compresses by Fusion's rule ([`Self::method_2707`]).
+    #[must_use]
+    pub fn member_method(&self, name: &str) -> Option<Method> {
+        let m = &self.members[self.index_of(name)?];
+        if m.is_dir() {
+            return None;
+        }
+        m.method.or_else(|| self.entry(m).and_then(Entry::method))
+    }
+
+    /// Write member `name` with `method` instead of Fusion's rule (`None` restores the rule).
+    /// Used to reproduce an archive whose members were compressed otherwise, such as the
+    /// Deflated members of documents older builds saved. Returns whether the member exists
+    /// (folders are never compressed and are left alone). Replacing the member's content with
+    /// [`Self::set_member`] clears the setting.
+    pub fn set_member_method(&mut self, name: &str, method: Option<Method>) -> bool {
+        let Some(i) = self.index_of(name) else {
+            return false;
+        };
+        let m = &mut self.members[i];
+        if !m.is_dir() {
+            m.method = method;
+        }
+        !m.is_dir()
     }
 
     /// Add a folder entry (`name` must end with `/`), with its missing parents.
@@ -1011,11 +1037,14 @@ impl<'a> F3dDocument<'a> {
                 continue;
             }
             if let Some(bytes) = self.encoded_part(i, options.reencode)? {
-                writer.add_file_with_method(&m.name, &bytes, method_of(bytes.len() as u64))?;
+                let method = m.method.unwrap_or_else(|| method_of(bytes.len() as u64));
+                writer.add_file_with_method(&m.name, &bytes, method)?;
                 continue;
             }
             match (self.entry(m), self.archive.as_ref()) {
-                (Some(e), Some(archive)) if !options.reencode => {
+                (Some(e), Some(archive))
+                    if !options.reencode && m.method.is_none_or(|k| e.method() == Some(k)) =>
+                {
                     let method = e
                         .method()
                         .ok_or(F3dError::Zip(cw_zip::ZipError::Unsupported(
@@ -1031,7 +1060,8 @@ impl<'a> F3dDocument<'a> {
                         Some(d) => Cow::Borrowed(&**d),
                         None => self.read_member(i)?,
                     };
-                    writer.add_file_with_method(&m.name, &data, method_of(data.len() as u64))?;
+                    let method = m.method.unwrap_or_else(|| method_of(data.len() as u64));
+                    writer.add_file_with_method(&m.name, &data, method)?;
                 }
             }
         }

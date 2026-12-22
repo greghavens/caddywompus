@@ -662,6 +662,10 @@ fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Save `bytes` again with the kept stamp. A 2707 sample, and any sample saved without
+/// re-encoding, comes back byte for byte. Re-encoding an older sample recompresses its
+/// Deflated members with zstd, as Fusion 2707 does, so for those the same members must come
+/// back in the same order with the same contents, each compressed by the 2707 rule.
 fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
     let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
     let saved = doc
@@ -670,10 +674,33 @@ fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
             reencode,
         })
         .map_err(|e| e.to_string())?;
-    match first_difference(bytes, &saved) {
-        None => Ok(()),
-        Some(diff) => Err(diff),
+    let is_2707 =
+        doc.manifest().map_err(|e| e.to_string())?.format_constant == FORMAT_CONSTANT_2707;
+    if !reencode || is_2707 {
+        return first_difference(bytes, &saved).map_or(Ok(()), Err);
     }
+    let (a, b) = (
+        ZipArchive::new(bytes).map_err(|e| e.to_string())?,
+        ZipArchive::new(&saved).map_err(|e| e.to_string())?,
+    );
+    if a.len() != b.len() {
+        return Err(format!("{} members became {}", a.len(), b.len()));
+    }
+    for (x, y) in a.entries().iter().zip(b.entries()) {
+        let name = x.decoded_name();
+        if name != y.decoded_name() {
+            return Err(format!("member {name} became {}", y.decoded_name()));
+        }
+        if !x.is_dir() {
+            if y.method() != Some(F3dDocument::method_2707(y.size())) {
+                return Err(format!("{name}: method {:?}", y.method()));
+            }
+            if a.read(x).map_err(|e| e.to_string())? != b.read(y).map_err(|e| e.to_string())? {
+                return Err(format!("{name}: contents differ"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> usize {
@@ -729,7 +756,7 @@ fn every_sample_reencodes_byte_identically() {
         identical += 1;
         Ok(())
     });
-    eprintln!("saved byte-identically (every part re-encoded and recompressed): {identical} / {n}");
+    eprintln!("re-encoded and recompressed (2707 samples byte-identically): {identical} / {n}");
 }
 
 #[test]
