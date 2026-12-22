@@ -130,7 +130,7 @@ fn modelled_reps() -> Vec<(&'static str, Constraint2D)> {
     ]
 }
 
-/// The implemented partition of the family-to-implementation mapping (P-F11):
+/// The implemented partition of the family-to-implementation mapping:
 /// the seven reference constraint families the crate implements, described in
 /// geometry terms and paired with the Rust variant label that implements them.
 /// Comparing family descriptions with Rust labels through this explicit
@@ -181,7 +181,7 @@ const PALETTE_SIDE_VARIANTS: &[&str] = &[
 
 /// U-CRT-1: every recorded gap family is still absent from the modelled
 /// creator inventory. The check runs through the explicit family-to-
-/// implementation mapping (P-F11), checked 2026-12-21. The partition check is
+/// implementation mapping, checked 2026-12-21. The partition check is
 /// the tripwire: every modelled variant must be accounted for by the mapping
 /// or the palette-side list, so a gap family landing under a new Rust label
 /// fails the pin even when its description differs from the label (the
