@@ -32,5 +32,5 @@ pub use events::{DesignEvent, SubscriptionId};
 pub use recompute::{ComputeInput, ComputeOutput, DefaultComputer, FeatureComputer};
 pub use types::{
     DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
-    ParameterValueType, Transform, ValueInput, VisibilityFlag,
+    ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
 };
