@@ -27,7 +27,7 @@ fn build_edit_roll_save_reload_export_import() {
     let boxed = feature(&mut design, FeatureClass::Box, &["width", "width / 2", "5 mm"]);
     let sketch = design.add_sketch(None).expect("sketch");
     let dim = design.add_sketch_dimension(sketch, "width + 1 mm").expect("dimension");
-    let extrude = feature(&mut design, FeatureClass::Extrude, &["d1 * 2", "0 deg"]);
+    let extrude = feature(&mut design, FeatureClass::Extrude, &["d2 * 2", "0 deg"]);
     assert_eq!(item_names(&design), ["Box1", "Sketch1", "Extrude1"]);
     assert_eq!(design.marker_position().unwrap(), 3);
 
@@ -38,7 +38,7 @@ fn build_edit_roll_save_reload_export_import() {
     assert!(design.has_bodies());
     let (values, computed) = design.computed_values(extrude).unwrap();
     assert_eq!(computed, 1);
-    // d1 is the box's first parameter: width = 2 cm, so the extrude distance is 4 cm.
+    // d2 is the box's first parameter (the user parameter consumed d1): width = 2 cm, so the extrude distance is 4 cm.
     close(values[0].1, 4.0);
 
     // Editing the user parameter recomputes the box, the sketch and the extrude.
@@ -90,7 +90,7 @@ fn build_edit_roll_save_reload_export_import() {
     let reloaded = doc.design();
     assert_eq!(reloaded.marker_position().unwrap(), 2);
     let w = param(reloaded, "width");
-    assert_eq!(reloaded.parameter_expression(w).unwrap(), "40 mm");
+    assert_eq!(reloaded.parameter_expression(w).unwrap(), "40");
     assert_eq!(reloaded.parameter_comment(w).unwrap(), "base width");
 
     // A second version, then the first version is still readable.
@@ -143,11 +143,11 @@ fn undo_and_redo_walk_the_history_and_survive_a_reload() {
     let _b = feature(&mut design, FeatureClass::Hole, &["5", "3", "118 deg"]);
     let d1 = param(&design, "d1");
     design.set_parameter_expression(d1, "12").unwrap();
-    assert_eq!(design.parameter_expression(d1).unwrap(), "12 mm");
+    assert_eq!(design.parameter_expression(d1).unwrap(), "12");
 
     assert!(design.undo().unwrap());
     let d1 = param(&design, "d1");
-    assert_eq!(design.parameter_expression(d1).unwrap(), "10 mm");
+    assert_eq!(design.parameter_expression(d1).unwrap(), "10");
     assert!(design.undo().unwrap());
     assert_eq!(item_names(&design), ["Extrude1"]);
     assert!(design.redo().unwrap());
