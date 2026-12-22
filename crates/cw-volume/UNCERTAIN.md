@@ -79,8 +79,8 @@ the volumetric feature map (section 12) where an item exists there.
    the per-octave cell, corner and gradient construction recorded in the
    registry, trilinearly interpolated with a cubic fade (3t^2−2t^3), octave weight
    (2·persistence)^i, output amplitude·sum; defaults: amplitude 1,
-   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (seed inferred — analysis
-   shift artifact). The crate runs value noise with a quintic fade, weight persistence^d,
+   stride (0.5,0.5,0.5), fractal depth 1, persistence 0.35, seed 0 (the seed default is not
+   confirmed). The crate runs value noise with a quintic fade, weight persistence^d,
    frequency 2^d/stride and defaults stride 1, persistence 0.5. Voronoi: the original gathers
    jittered feature points from the cell neighbourhood (the neighbourhood scan
    recorded in the registry) and selects the n-th smallest distance
