@@ -6,7 +6,7 @@
 //!
 //! The CPU is noisy on this machine (shared background job): numbers recorded here were only
 //! taken on a quiet machine, and the threshold constants below are **provisional and
-//! unmeasured** until then (see README, "Benchmarks").
+//! unmeasured** until then.
 //!
 //! GPU benches reuse one selected client per group (the [`Compute`] facade re-selects per call,
 //! which would measure device opening instead of the kernel).
@@ -27,7 +27,7 @@ const MULTI_SIZE_MAX: usize = 1_000_000;
 /// Fixed square shapes for `gemm` (a full 1e2..1e7 sweep would be minutes per sample).
 const GEMM_SHAPES: &[(usize, usize, usize)] = &[(64, 64, 64), (256, 256, 256), (1024, 1024, 1024)];
 
-/// Provisional, **unmeasured** routing thresholds (see README, "Benchmarks").
+/// Provisional, **unmeasured** routing thresholds.
 ///
 /// Below this batch size the CPU reference runs serially (matches `cpu::SERIAL_MAX`); above
 /// it, work is split across rayon workers.
