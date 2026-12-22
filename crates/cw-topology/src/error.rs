@@ -86,6 +86,16 @@ pub enum FaceLoopProblem {
     AllHoles,
     /// Two loops of the face share a vertex.
     SharedVertex,
+    /// The co-edges ending at a vertex turn through sectors that overlap, or
+    /// whose total exceeds a full turn: the boundary touches or crosses
+    /// itself there.
+    SectorOverlap,
+    /// A co-edge is followed by another use of the same edge: the boundary
+    /// doubles back on itself.
+    DoublesBack,
+    /// A loop of one curve-less co-edge sits on the boundary of another
+    /// loop.
+    PointLoopOnLoop,
 }
 
 impl FaceLoopProblem {
@@ -101,6 +111,9 @@ impl FaceLoopProblem {
             Self::TooManySeparationLoops => "more than two separating loops",
             Self::AllHoles => "every loop is a hole on an open surface",
             Self::SharedVertex => "two loops share a vertex",
+            Self::SectorOverlap => "the boundary overlaps itself at a vertex",
+            Self::DoublesBack => "the boundary doubles back along an edge",
+            Self::PointLoopOnLoop => "a point loop lies on another loop",
         }
     }
 }
@@ -140,14 +153,6 @@ pub enum TopologyError {
         /// Raw index of the edge.
         index: u32,
     },
-    /// The co-edges incident to a vertex do not form one fan: two
-    /// disconnected fans (faces meeting at the vertex without sharing an
-    /// edge) or a branching fan. An ordinary manifold vertex has one cycle
-    /// (interior) or one path (sheet boundary).
-    BrokenVertexFan {
-        /// Raw index of the vertex.
-        index: u32,
-    },
     /// A shell marked closed has a boundary edge (an edge with a single
     /// co-edge reachable from its faces). Crate-owned slug
     /// `closed-shell-with-boundary`.
@@ -180,13 +185,59 @@ pub enum TopologyError {
         /// Raw index of the loop.
         index: u32,
     },
-    /// An edge repeated on one face through different loops (B-Rep body
-    /// definition outcome code 41).
-    RepeatedEdgeOnFace {
+    /// A vertex farther from the ends of its edges' curves, or from the
+    /// surfaces of its faces, than the modelling resolution
+    /// ([`validity::RESOLUTION`](crate::validity::RESOLUTION)): its tolerance
+    /// is too small for its neighbours. Crate-owned slug
+    /// `vertex-tolerance-too-small`.
+    VertexToleranceTooSmall {
+        /// Raw index of the vertex.
+        vertex: u32,
+    },
+    /// Two vertices of the body's edges closer than the modelling
+    /// resolution. Crate-owned slug `duplicate-vertices`.
+    DuplicateVertices {
+        /// Raw index of the first vertex.
+        first: u32,
+        /// Raw index of the second vertex.
+        second: u32,
+    },
+    /// A lump without shells. Crate-owned slug `lump-without-shells`.
+    LumpWithoutShells {
+        /// Raw index of the lump.
+        index: u32,
+    },
+    /// A shell with neither a face nor a wire. Crate-owned slug
+    /// `empty-shell`.
+    EmptyShell {
+        /// Raw index of the shell.
+        index: u32,
+    },
+    /// A body holding both faces and wires. Crate-owned slug
+    /// `body-with-faces-and-wires`.
+    BodyWithFacesAndWires {
+        /// Raw index of the body.
+        index: u32,
+    },
+    /// A planar face, none of whose loops is an outer loop, encloses no area
+    /// (under the square of the modelling resolution). Crate-owned slug
+    /// `face-zero-area`.
+    FaceZeroArea {
         /// Raw index of the face.
         face: u32,
-        /// Raw index of the edge.
-        edge: u32,
+    },
+    /// A planar face, none of whose loops is an outer loop, encloses a
+    /// negative area. Crate-owned slug `face-negative-area`.
+    FaceNegativeArea {
+        /// Raw index of the face.
+        face: u32,
+    },
+    /// A loop of a torus face from which no step into the face lands inside
+    /// the face: the loop runs the wrong way round. Crate-owned slug
+    /// `torus-loop-orientation`.
+    TorusLoopOrientation {
+        /// Raw index of the loop.
+        index: u32,
     },
     /// A degenerate edge (one without a curve) whose two ends are different
     /// vertices. Crate-owned slug `edge-without-geometry`.
@@ -244,14 +295,11 @@ pub enum TopologyError {
         /// Raw index of the wire.
         index: u32,
     },
-    /// An edge whose curve is not valid bounded edge geometry, or whose curve
-    /// ends disagree with the end vertices. Valid curve types are arc,
-    /// circle, ellipse, elliptical arc, line and NURBS — not an infinite line
-    /// or a polyline; a closed curve must carry the same vertex at both ends;
-    /// and the curve's parameter-range ends must agree with the vertex points
-    /// under the global point tolerance. Checked at body-definition time,
-    /// outcome code 37. Degenerate edges have no curve and are exempt.
-    EdgeGeometryMismatch {
+    /// An edge whose curve no product edge can carry: a polyline, or a curve
+    /// with no bounded parameter range (an infinite line used over its whole
+    /// range). Crate-owned slug `unsupported-edge-curve`. Degenerate edges
+    /// have no curve and are exempt.
+    UnsupportedEdgeCurve {
         /// Raw index of the edge.
         index: u32,
     },
@@ -339,17 +387,21 @@ impl TopologyError {
             Self::ConeApexMissing { .. } => Some("cone-apex-missing"),
             Self::WireWithoutCoedges { .. } => Some("wire-without-coedges"),
             Self::InnerLoopOutsideOuter { .. } => Some("inner-loop-outside-outer"),
-            Self::FaceWithoutLoops { .. } => Some("outcome code 33: face has no loops"),
-            Self::LoopWithoutEdges { .. } => Some("outcome code 43: loop has no edges"),
-            Self::RepeatedEdgeOnFace { .. } => Some("outcome code 41: edge repeated on face"),
-            Self::EdgeGeometryMismatch { .. } => {
-                Some("outcome code 37: edge curve disagrees with its vertices")
-            }
+            Self::FaceWithoutLoops { .. } => Some("face-without-loops"),
+            Self::LoopWithoutEdges { .. } => Some("loop-without-edges"),
+            Self::UnsupportedEdgeCurve { .. } => Some("unsupported-edge-curve"),
+            Self::VertexToleranceTooSmall { .. } => Some("vertex-tolerance-too-small"),
+            Self::DuplicateVertices { .. } => Some("duplicate-vertices"),
+            Self::LumpWithoutShells { .. } => Some("lump-without-shells"),
+            Self::EmptyShell { .. } => Some("empty-shell"),
+            Self::BodyWithFacesAndWires { .. } => Some("body-with-faces-and-wires"),
+            Self::FaceZeroArea { .. } => Some("face-zero-area"),
+            Self::FaceNegativeArea { .. } => Some("face-negative-area"),
+            Self::TorusLoopOrientation { .. } => Some("torus-loop-orientation"),
             Self::MissingReference { .. }
             | Self::MissingOrEmptyBody { .. }
             | Self::DanglingReference { .. }
             | Self::HierarchyMismatch { .. }
-            | Self::BrokenVertexFan { .. }
             | Self::SelfIntersectingLoop { .. }
             | Self::HolesIntersecting { .. }
             | Self::ArenaCapacityExceeded { .. } => None,
@@ -369,12 +421,6 @@ impl fmt::Display for TopologyError {
             Self::MisorientedFaces { index } => {
                 write!(f, "the co-edges around edge {index} are out of order")
             }
-            Self::BrokenVertexFan { index } => {
-                write!(
-                    f,
-                    "non-manifold vertex {index}: its incident faces do not form one fan"
-                )
-            }
             Self::ClosedShellWithBoundary { index } => {
                 write!(f, "shell {index} is marked closed but has a boundary edge")
             }
@@ -390,8 +436,21 @@ impl fmt::Display for TopologyError {
             Self::LoopWithoutEdges { index } => {
                 write!(f, "loop {index} has no edges")
             }
-            Self::RepeatedEdgeOnFace { face, edge } => {
-                write!(f, "edge {edge} repeated on face {face}")
+            Self::VertexToleranceTooSmall { vertex } => {
+                write!(f, "vertex {vertex} lies off the ends of its edges or off its faces")
+            }
+            Self::DuplicateVertices { first, second } => {
+                write!(f, "vertices {first} and {second} coincide")
+            }
+            Self::LumpWithoutShells { index } => write!(f, "lump {index} has no shells"),
+            Self::EmptyShell { index } => write!(f, "shell {index} has no faces or wires"),
+            Self::BodyWithFacesAndWires { index } => {
+                write!(f, "body {index} has both faces and wires")
+            }
+            Self::FaceZeroArea { face } => write!(f, "face {face} has zero area"),
+            Self::FaceNegativeArea { face } => write!(f, "face {face} has negative area"),
+            Self::TorusLoopOrientation { index } => {
+                write!(f, "torus loop {index} runs the wrong way round")
             }
             Self::EdgeWithoutGeometry { index } => {
                 write!(
@@ -427,11 +486,8 @@ impl fmt::Display for TopologyError {
             Self::WireWithoutCoedges { index } => {
                 write!(f, "wire {index} has no co-edges")
             }
-            Self::EdgeGeometryMismatch { index } => {
-                write!(
-                    f,
-                    "edge {index}: curve geometry disagrees with its end vertices"
-                )
+            Self::UnsupportedEdgeCurve { index } => {
+                write!(f, "edge {index}: no edge can carry its curve")
             }
             Self::InnerLoopOutsideOuter { inner, outer } => {
                 write!(f, "loop {inner} lies outside loop {outer}")
