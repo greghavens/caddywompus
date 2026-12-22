@@ -175,8 +175,9 @@ impl Matrix3 {
         Ok(())
     }
 
-    /// Composes in place: `self = matrix · self` (apply `self`, then `matrix`). Same confirmed
-    /// order as [`Matrix4::transform_by`](crate::Matrix4::transform_by) (UNCERTAIN.md item 5).
+    /// Composes in place: `self = matrix · self` (apply `self`, then `matrix`). cw-math's
+    /// contract: the same order as the confirmed 3D order of
+    /// [`Matrix4::transform_by`](crate::Matrix4::transform_by) (UNCERTAIN.md item 5).
     #[inline]
     pub fn transform_by(&mut self, matrix: &Matrix3) {
         *self = *matrix * *self;

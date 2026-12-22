@@ -36,8 +36,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 2. **Vector transform ignores translation** (linear part only). Where:
    `Matrix3::transform_vector`, `Matrix4::transform_vector`. Test:
    `vector_transform_ignores_translation`.
-   CONFIRMED. The reference vector transform applies the linear part only; the translation
-   column never touches a vector.
+   CONFIRMED for 3D: the reference 3D vector transform applies the linear part only; the
+   translation column never touches a vector (details in the review registry). The 2D behaviour
+   is cw-math's contract: `Vector2` transforms apply the linear part only, kept as a local
+   regression of the same shape in the same test.
 
 3. **`set_with_array` with the wrong length is rejected** (including arrays that are too long)
    and leaves the object unchanged. Where: `set_with_array` on points, vectors, matrices. Test:
@@ -62,9 +64,10 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
 
 5. **`transform_by` order**: `self = M · self` ("apply self, then M"). Where:
    `Matrix4::transform_by`, `Matrix3::transform_by`. Test: `matrix_transform_by_order`.
-   CONFIRMED. The reference transform returns the composition in the same order — `self`
-   applies first, the argument second (details in the review registry); cw-math computes the
-   product (argument, self) — pre-multiplication.
+   CONFIRMED for 3D: the reference 3D transform returns the composition in the same order —
+   `self` applies first, the argument second (details in the review registry); cw-math computes
+   the product (argument, self) — pre-multiplication. The 2D `Matrix3::transform_by` order is
+   cw-math's contract: the same pre-multiplication, chosen to match the confirmed 3D order.
 
 6. **Array layout**: row-major, column vectors, translation in the last column. Where:
    `as_array` / `from_array`. Test: `matrix_array_layout`.
@@ -77,8 +80,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `matrix_cell_out_of_range`.
    CONFIRMED-DIVERGENT. Fusion reports no error for an out-of-range cell index (details in the
    review registry).
-   cw-math keeps `IndexOutOfRange` as the safe-Rust equivalent — it rejects
-   out-of-range cell indices.
+   cw-math rejects out-of-range cell indices with `IndexOutOfRange` — cw-math's own rejection,
+   with no reference counterpart.
 
 8. **`matrix_cells_equal`** compares cell by cell with the equal-vector tolerance (`|Δ| <= 1e-12`).
    Where: `matrix_cells_equal`. Test: `matrix_is_equal_tolerance`.
@@ -161,9 +164,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     true for touching boxes (both dimensions). Test: `bounding_box_3d_boundaries`.
     CONFIRMED-DIVERGENT (partially unrecoverable). The reference 3D box contains is
     boundary-inclusive and admits points slightly beyond the exact bounds (details in the review
-    registry). The reference's intersects rule is recorded in the review registry.
-    cw-math's exact boundary-inclusive rule corresponds to tolerance 0; kept, with
-    the unrecovered tolerance noted.
+    registry). cw-math's exact boundary-inclusive rule corresponds to tolerance 0; kept, with
+    the unrecovered tolerance noted. The touching-box `intersects` outcome is cw-math's local
+    contract (exact rule, tolerance 0); no reference intersects outcome is recorded.
 
 17. **Oriented box**: zero sizes allowed, negative or non-finite rejected
     (`is_valid_obb_size`); length and width directions must be perpendicular under the global
@@ -245,14 +248,15 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     curvature (cw-math reports `+1/r` for a sphere with outward normals), and "max" is the
     algebraically larger value. Where: `surface_curvature_sign`, `principal_curvatures`. Test:
     `surface_curvature_sign`.
-    CONFIRMED-DIVERGENT (mechanism confirmed; parity open; one edge divergence). The
+    CONFIRMED-DIVERGENT (mechanism confirmed; parity open). The
     maximum-curvature output is the algebraically larger of the two curvatures and both
     curvatures are written out (details in the review registry). Exact sphere and
     umbilic parity is OPEN pending a
     reference fixture — `+1/r` is cw-math's own convention (sign = -1), and the sphere test is
     kept as a local regression of it, together with the local umbilic fallback (max tangent =
-    unit `du`). EDGE DIVERGENCE: at an umbilic cw-math falls back to the unit `du` rather than
-    the reference umbilic handling recorded in the review registry. Model kept.
+    unit `du`): whether the reference produces the same outputs at a sphere or an umbilic is the
+    open parity question stated above, so the fallback is cw-math's contract pending that
+    answer. Model kept.
 
 23. **Iso curves**: the U-direction flag set to true means the curve runs along U with V fixed,
     and geometry evaluators do return an (untrimmed) curve. Where: `iso_direction_from_flag`,

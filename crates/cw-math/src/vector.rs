@@ -1,8 +1,10 @@
 //! 2D and 3D vectors.
 //!
 //! Predicates share the global geometric tolerance ([`Tolerance::GLOBAL`]) — the shared
-//! dependency is cw-math's own. The implementation rules below are cw-math's; parity with
-//! Fusion is confirmed at the outcome level (`UNCERTAIN.md` item 1):
+//! dependency is cw-math's own. The implementation rules below are cw-math's: the recorded
+//! reference outcomes (`UNCERTAIN.md` item 1) confirm the equality boundary and the tolerance
+//! values at the outcome level — the **Equality** bullet states that recorded outcome — and
+//! the remaining bullets are cw-math's local edge-case policies:
 //!
 //! - **Equality** compares components: the length of the difference vector is at most the
 //!   equal-vector tolerance (`1e-12`), inclusive. Vectors with the same direction and different

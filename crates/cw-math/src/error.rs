@@ -4,8 +4,11 @@ use std::fmt;
 
 /// Failure of a point, vector, matrix or bounding-box operation.
 ///
-/// The variants mirror the failure classes Fusion reports for its transient geometry, so an API
-/// layer can map them to Fusion's error codes and messages:
+/// The variants cover this crate's failure classes; the two documented below mirror the
+/// documented shared failure classes Fusion reports for its transient geometry, so an API
+/// layer can map them to Fusion's error codes and messages. The remaining variants
+/// (`SingularMatrix`, `IndexOutOfRange`) are cw-math's own rejections — the reference reports
+/// no error in those cases (`UNCERTAIN.md` items 7 and 9):
 ///
 /// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
 ///   message naming the offending argument, reported with Fusion's generic error code (details

@@ -32,7 +32,9 @@ fn global_tolerance_is_never_changed() {
 
 #[test]
 fn vector_transform_ignores_translation() {
-    // Confirmed: the reference vector transform applies the linear part only. Item 2.
+    // Confirmed for 3D: the reference 3D vector transform applies the linear part only. The
+    // Vector2 assertions below are cw-math's contract — the 2D transform applies the linear
+    // part only — kept as a local regression. Item 2.
     let mut v = Vector3::X;
     v.transform_by(&Matrix4::from_translation(Vector3::new(5.0, 6.0, 7.0)));
     assert_eq!(v, Vector3::X);
@@ -69,8 +71,8 @@ fn matrix_array_layout() {
 
 #[test]
 fn matrix_cell_out_of_range() {
-    // Divergent: Fusion never rejects an out-of-range cell; IndexOutOfRange is cw-math's
-    // safe-Rust equivalent. Item 7.
+    // Divergent: Fusion never rejects an out-of-range cell; cw-math rejects it with
+    // IndexOutOfRange — cw-math's own rejection, no reference counterpart. Item 7.
     assert!(matches!(
         Matrix4::IDENTITY.get_cell(4, 0),
         Err(MathError::IndexOutOfRange { .. })
@@ -241,7 +243,8 @@ fn bounding_box_corner_order() {
 fn bounding_box_3d_boundaries() {
     // Confirmed-divergent: contains is boundary-inclusive and admits points slightly beyond
     // the exact bounds (details in the review registry); cw-math's exact rule = tol 0. The
-    // reference intersects rule is recorded in the review registry. Item 16.
+    // touching-box intersects assertions below are cw-math's local contract — no reference
+    // intersects outcome is recorded. Item 16.
     let b = BoundingBox3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0));
     assert!(b.contains(Point3::new(1.0, 1.0, 1.0)));
     assert!(!b.contains(Point3::new(1.0 + 1e-12, 0.0, 0.0)));
