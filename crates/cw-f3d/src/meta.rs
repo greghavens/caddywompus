@@ -85,9 +85,9 @@ pub struct MetaHeader {
     pub reserved_c: u32,
     /// The segment's previously saved version ids, which the 2707 grammar stores between the
     /// segment number and the type table: a `u32` count followed by that many `WStr` UUIDs
-    /// (empty in every known stream). The reader accepts the forms [`canonical_uuid`] accepts
-    /// and keeps each id in its canonical form; the writer stores the canonical form. The 2707
-    /// grammar always stores the list; the old grammar never does, and the reader produces
+    /// (empty in every known stream). The reader keeps each id in its canonical form
+    /// ([`uuid_or_nil`]: one that is not a UUID becomes [`NIL_GUID`]); the writer stores the
+    /// canonical form the same way. The 2707 grammar always stores the list; the old grammar never does, and the reader produces
     /// `None` for it.
     pub uuids: Option<Vec<WideString>>,
 }
@@ -223,6 +223,13 @@ pub struct MetaStream {
     pub trailer: Option<MetaTrailer>,
 }
 
+/// [`canonical_uuid`] of `text`, or [`NIL_GUID`] when `text` is not a UUID: a malformed
+/// version id does not make a stream unreadable, it reads (and saves) as the all-zero UUID.
+#[must_use]
+pub fn uuid_or_nil(text: &str) -> String {
+    canonical_uuid(text).unwrap_or_else(|| NIL_GUID.to_owned())
+}
+
 /// The canonical form of a version id in the 2707 header's UUID list: 36 lowercase characters
 /// in the 8-4-4-4-12 dashed layout, or `None` when `text` is not a UUID.
 ///
@@ -337,20 +344,12 @@ impl MetaStream {
                 let segment_number = r.u32()?;
                 // The word after the segment number counts the segment's previously saved
                 // version ids that follow, before the type table (none in every known stream).
-                // Each must be a UUID and is kept in its canonical form.
+                // Each is kept in its canonical form; one that is not a UUID becomes the nil UUID.
                 let uuid_count = r.count(4)?;
                 let mut uuids = Vec::with_capacity(capacity_for::<WideString>(uuid_count));
                 for _ in 0..uuid_count {
-                    let at = r.pos();
                     let text = r.wide()?.to_string_lossy();
-                    let canonical = canonical_uuid(&text).ok_or_else(|| {
-                        F3dError::invalid(
-                            META,
-                            Some(at),
-                            format!("version id {text:?} is not a UUID"),
-                        )
-                    })?;
-                    uuids.push(WideString::from(canonical.as_str()));
+                    uuids.push(WideString::from(uuid_or_nil(&text).as_str()));
                 }
                 (
                     Some([w0, w1]),
@@ -576,14 +575,7 @@ impl MetaStream {
                 Some(uuids) => {
                     put_count(out, uuids.len(), META)?;
                     for u in uuids {
-                        let text = u.to_string_lossy();
-                        let canonical = canonical_uuid(&text).ok_or_else(|| {
-                            F3dError::invalid(
-                                META,
-                                None,
-                                format!("version id {text:?} is not a UUID"),
-                            )
-                        })?;
+                        let canonical = uuid_or_nil(&u.to_string_lossy());
                         put_wide(out, &WideString::from(canonical.as_str()), META)?;
                     }
                 }
