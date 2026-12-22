@@ -34,18 +34,23 @@
 //!   Setting the operation to NewComponent on an existing feature fails with
 //!   code 3. Direct designs have a direct branch: no timeline node, no state.
 //!
-//! The compute ([`compute_revolve`]) is the swept solid of a planar profile
-//! turning about a line: its volume is the angle times the first moment of
-//! the profile about the axis taken through the profile normal, which is
-//! Pappus' rule for a co-planar axis and the exact swept volume for an
-//! inclined one (§22.1: the disk of radius 1 at (2, 0) about the inclined
-//! axis gives 8.82764254 unprojected and π² projected at a quarter turn). A
-//! profile whose sweep would cross itself (one that straddles the axis) is
-//! refused. To-entity stops are settled for vertices, points and planes
-//! that contain the axis; other stops are not settled here
-//! (`UNCERTAIN.md`).
+//! The compute ([`compute_revolve`]) builds the swept body of a planar
+//! profile turning about a line: each profile edge off the axis sweeps one
+//! side face (a plane, cylinder, cone, sphere or torus for edges in one plane
+//! with the axis, an exact rational surface of revolution otherwise), a
+//! partial turn adds the start and end caps, and a full turn has none. Its
+//! volume is the angle times the first moment of the profile about the axis
+//! taken through the profile normal, which is Pappus' rule for a co-planar
+//! axis and the exact swept volume for an inclined one (§22.1: the disk of
+//! radius 1 at (2, 0) about the inclined axis gives 8.82764254 unprojected
+//! and π² projected at a quarter turn). A profile whose sweep would cross
+//! itself (one that straddles the axis) fails the request. To-entity stops
+//! on vertices, points and planes that contain the axis end the sweep at the
+//! first half-plane reached in the turning direction (the direction hint
+//! picks the direction); a stop on a plane off the axis or on a body fails
+//! the request.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cw_geom::Surface;
 use cw_math::{Point3, Vector3};
@@ -60,7 +65,7 @@ use crate::extent::{
 use crate::extrude::{FeatureOperations, ProfileId, ProfileShape, value_text};
 use crate::feature::{Feature, FeatureClass, FeatureId};
 use crate::parameter::{ModelParameter, ParamId};
-use crate::polyhedral::{POINT_TOL, newell, polygon_centroid};
+use crate::polyhedral::{POINT_TOL, newell, polygon_centroid, same_point};
 use crate::ruled_surface::BRepEdgeRef;
 use crate::sketch_driven::SketchDrivenState;
 use crate::sweep::ConstructionAxisId;
@@ -585,6 +590,9 @@ struct Region {
     radius: Option<f64>,
     /// The boundary segments of a polygon region.
     segments: Vec<(Point3, Point3)>,
+    /// The boundary loops of a polygon region, counter-clockwise about
+    /// `normal` (holes clockwise); an open profile's one chain.
+    loops: Vec<Vec<Point3>>,
     closed: bool,
 }
 
@@ -634,6 +642,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                     points: Vec::new(),
                     radius: Some(*radius),
                     segments: Vec::new(),
+                    loops: Vec::new(),
                     closed: true,
                 }),
                 ProfileShape::Polygon { points, closed } => {
@@ -650,6 +659,10 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                     } else {
                         (0.0, *points.first()?)
                     };
+                    let mut ring = points.clone();
+                    if *closed && newell(&ring).dot(normal) < 0.0 {
+                        ring.reverse();
+                    }
                     Some(Region {
                         normal,
                         origin: *points.first()?,
@@ -658,6 +671,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                         points: points.clone(),
                         radius: None,
                         segments,
+                        loops: vec![ring],
                         closed: *closed,
                     })
                 }
@@ -700,6 +714,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                 points,
                 radius: None,
                 segments,
+                loops: loops.clone(),
                 closed: true,
             })
         }
@@ -764,6 +779,8 @@ pub struct RevolveComputed {
     pub start_faces: usize,
     /// The end faces (opposite the start caps).
     pub end_faces: usize,
+    /// The swept body.
+    pub topology: Option<cw_topology::Topology>,
 }
 
 /// An extent with its angles evaluated (rad).
@@ -1066,6 +1083,8 @@ fn compute_from(
     } else {
         regions.len()
     };
+    let (from, to) = if full_turn { (0.0, TAU) } else { (-two, one) };
+    let topology = build_swept(regions, axis, from, to, full_turn, solid)?;
     Ok(RevolveComputed {
         sweep,
         full_turn,
@@ -1073,7 +1092,447 @@ fn compute_from(
         side_faces,
         start_faces: caps,
         end_faces: caps,
+        topology,
     })
+}
+
+// ---------------------------------------------------------------------------
+// The swept body
+// ---------------------------------------------------------------------------
+
+/// The axial coordinate and radius of `p` about the axis.
+fn axial_radius(axis: &AxisLine, p: Point3) -> (f64, f64) {
+    let v = p - axis.origin;
+    let h = v.dot(axis.direction);
+    (h, (v - axis.direction * h).length())
+}
+
+/// The loops of the swept regions: polygon boundaries counter-clockwise about
+/// the common normal (holes clockwise), segments shared by two regions
+/// cancelled so adjacent regions sweep as one. Circles stay separate.
+fn merged_loops(regions: &[Region], normal: Vector3) -> Vec<Vec<Point3>> {
+    let mut segments: Vec<(Point3, Point3)> = Vec::new();
+    for r in regions.iter().filter(|r| r.radius.is_none()) {
+        let flip = r.normal.dot(normal) < 0.0;
+        for l in &r.loops {
+            let n = l.len();
+            let count = if r.closed { n } else { n.saturating_sub(1) };
+            for i in 0..count {
+                let (a, b) = (l[i], l[(i + 1) % n]);
+                let (a, b) = if flip { (b, a) } else { (a, b) };
+                if let Some(k) = segments
+                    .iter()
+                    .position(|(x, y)| same_point(*x, b) && same_point(*y, a))
+                {
+                    segments.remove(k);
+                } else {
+                    segments.push((a, b));
+                }
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    while let Some((a, b)) = segments.first().copied() {
+        segments.remove(0);
+        let mut ring = vec![a];
+        let mut tail = b;
+        // Extend backwards too, for open chains.
+        loop {
+            match segments.iter().position(|(x, _)| same_point(*x, tail)) {
+                Some(k) if !same_point(tail, ring[0]) => {
+                    ring.push(tail);
+                    tail = segments[k].1;
+                    segments.remove(k);
+                }
+                _ => break,
+            }
+        }
+        if !same_point(tail, ring[0]) {
+            ring.push(tail);
+            // An open chain: also prepend what leads into its start.
+            while let Some(k) = segments.iter().position(|(_, y)| same_point(*y, ring[0])) {
+                ring.insert(0, segments[k].0);
+                segments.remove(k);
+            }
+        }
+        loops.push(ring);
+    }
+    loops
+}
+
+/// A profile curve as a NURBS: degree, control points, weights, knots.
+struct ProfileCurve {
+    degree: usize,
+    points: Vec<Point3>,
+    weights: Vec<f64>,
+    knots: Vec<f64>,
+}
+
+impl ProfileCurve {
+    fn segment(a: Point3, b: Point3) -> Self {
+        Self {
+            degree: 1,
+            points: vec![a, b],
+            weights: vec![1.0, 1.0],
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+        }
+    }
+
+    /// The full circle about `center` in the plane of unit normal `n`.
+    fn circle(center: Point3, n: Vector3, radius: f64) -> Self {
+        let e1 = {
+            let seed = if n.x.abs() < 0.9 {
+                Vector3::new(1.0, 0.0, 0.0)
+            } else {
+                Vector3::new(0.0, 1.0, 0.0)
+            };
+            (seed - n * seed.dot(n)).normalized()
+        };
+        let e2 = n.cross(e1);
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let dirs = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        Self {
+            degree: 2,
+            points: dirs
+                .iter()
+                .map(|(x, y)| center + e1 * (x * radius) + e2 * (y * radius))
+                .collect(),
+            weights: (0..9).map(|i| if i % 2 == 1 { w } else { 1.0 }).collect(),
+            knots: vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        }
+    }
+}
+
+/// The exact rational surface swept by `curve` turning about the axis from
+/// `from` to `to` (U the turn, V the curve).
+fn revolution_surface(
+    curve: &ProfileCurve,
+    axis: &AxisLine,
+    from: f64,
+    to: f64,
+) -> Result<Surface, FeatureError> {
+    use crate::brep_build::rotate_about;
+    let sweep = to - from;
+    let arcs = ((sweep.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
+    let delta = sweep / arcs as f64;
+    let wm = (delta / 2.0).cos();
+    let count_u = 2 * arcs + 1;
+    let count_v = curve.points.len();
+    let mut points = vec![Point3::new(0.0, 0.0, 0.0); count_u * count_v];
+    let mut weights = vec![0.0; count_u * count_v];
+    for (j, (q, wq)) in curve.points.iter().zip(&curve.weights).enumerate() {
+        let (h, _) = axial_radius(axis, *q);
+        let o = axis.origin + axis.direction * h;
+        for i in 0..count_u {
+            let k = i / 2;
+            let (p, w) = if i % 2 == 0 {
+                (
+                    rotate_about(*q, axis.origin, axis.direction, from + delta * k as f64),
+                    1.0,
+                )
+            } else {
+                let mid = rotate_about(
+                    *q,
+                    axis.origin,
+                    axis.direction,
+                    from + delta * (k as f64 + 0.5),
+                );
+                (o + (mid - o) * (1.0 / wm), wm)
+            };
+            points[i * count_v + j] = p;
+            weights[i * count_v + j] = w * wq;
+        }
+    }
+    let mut knots_u = vec![0.0; 3];
+    for k in 1..arcs {
+        let t = k as f64 / arcs as f64;
+        knots_u.push(t);
+        knots_u.push(t);
+    }
+    knots_u.extend([1.0; 3]);
+    let props = cw_nurbs::NurbsSurfaceProperties::NONE;
+    cw_nurbs::NurbsSurface::create(
+        2,
+        curve.degree,
+        count_u,
+        count_v,
+        &points,
+        &knots_u,
+        &curve.knots,
+        &weights,
+        props,
+        props,
+    )
+    .map(Surface::Nurbs)
+    .map_err(|_| FeatureError::InternalValidation("a revolve surface failed"))
+}
+
+/// Whether the segment `a`–`b` lies in one plane with the axis.
+fn coplanar_with_axis(axis: &AxisLine, a: Point3, b: Point3) -> bool {
+    let w = b - a;
+    let m = w.cross(axis.direction);
+    if m.length() <= 1e-12 {
+        return true; // parallel to the axis
+    }
+    (a - axis.origin).dot(m.normalized()).abs() <= POINT_TOL
+}
+
+/// Builds the swept body of the regions about the axis, turning from
+/// `from` to `to` (rad, right-handed about the axis direction); a full turn
+/// has no caps. Profile edges in one plane with the axis sweep planes,
+/// cylinders, cones, spheres and tori; the rest sweep exact rational
+/// surfaces of revolution.
+fn build_swept(
+    regions: &[Region],
+    axis: &AxisLine,
+    from: f64,
+    to: f64,
+    full: bool,
+    solid: bool,
+) -> Result<Option<cw_topology::Topology>, FeatureError> {
+    use crate::brep_build::{BodyBuilder, rotate_about};
+    use cw_geom::{Cone, Cylinder, Plane, Sphere, Torus};
+    let Some(first) = regions.first() else {
+        return Ok(None);
+    };
+    let n = first.normal;
+    let d = axis.direction;
+    let rot = |p: Point3, a: f64| rotate_about(p, axis.origin, d, a);
+    let fail =
+        |what: &'static str| move |_: cw_geom::GeomError| FeatureError::InternalValidation(what);
+    // The motion of the region under a positive turn: along +n or −n.
+    let s = {
+        let r = radial(axis, first.centroid);
+        if n.dot(d.cross(r)) >= 0.0 { 1.0 } else { -1.0 }
+    };
+    let mut b = BodyBuilder::new()?;
+    let shell = b.shell(solid && regions.iter().all(|r| r.closed), false)?;
+    // Every face is built for the motion along +n; for −n each loop is
+    // reversed.
+    let orient = |mut uses: Vec<(cw_topology::EdgeId, bool)>| {
+        if s < 0.0 {
+            uses.reverse();
+            for u in &mut uses {
+                u.1 = !u.1;
+            }
+        }
+        uses
+    };
+    let mut lines: Vec<(Point3, Point3, cw_topology::EdgeId)> = Vec::new();
+    let mut line = |b: &mut BodyBuilder,
+                    p: Point3,
+                    q: Point3|
+     -> Result<(cw_topology::EdgeId, bool), FeatureError> {
+        for &(x, y, e) in &lines {
+            if same_point(x, p) && same_point(y, q) {
+                return Ok((e, true));
+            }
+            if same_point(x, q) && same_point(y, p) {
+                return Ok((e, false));
+            }
+        }
+        let e = b.line(p, q)?;
+        lines.push((p, q, e));
+        Ok((e, true))
+    };
+    // The arc (or circle) every profile vertex off the axis traces.
+    let mut traces: Vec<(Point3, cw_topology::EdgeId)> = Vec::new();
+    let mut trace =
+        |b: &mut BodyBuilder, p: Point3| -> Result<Option<cw_topology::EdgeId>, FeatureError> {
+            let (h, r) = axial_radius(axis, p);
+            if r <= POINT_TOL {
+                return Ok(None);
+            }
+            if let Some((_, e)) = traces.iter().find(|(q, _)| same_point(*q, p)) {
+                return Ok(Some(*e));
+            }
+            let center = axis.origin + d * h;
+            let e = if full {
+                b.circle_through(center, d, rot(p, from))?
+            } else {
+                b.arc(center, d, rot(p, from), rot(p, to))?
+            };
+            traces.push((p, e));
+            Ok(Some(e))
+        };
+    let loops = merged_loops(regions, n);
+    let closed_loops = regions.iter().all(|r| r.closed);
+    // Side faces: one per segment off the axis.
+    let mut cap_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
+    let mut end_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
+    for l in &loops {
+        let m = l.len();
+        let count = if closed_loops { m } else { m.saturating_sub(1) };
+        let mut start_loop = Vec::new();
+        let mut end_loop = Vec::new();
+        for i in 0..count {
+            let (a, bp) = (l[i], l[(i + 1) % m]);
+            let ((ha, ra), (hb, rb)) = (axial_radius(axis, a), axial_radius(axis, bp));
+            if !full {
+                start_loop.push(line(&mut b, rot(a, from), rot(bp, from))?);
+                end_loop.push(line(&mut b, rot(a, to), rot(bp, to))?);
+            }
+            if ra <= POINT_TOL && rb <= POINT_TOL {
+                continue;
+            }
+            let surface = if !coplanar_with_axis(axis, a, bp) {
+                revolution_surface(&ProfileCurve::segment(a, bp), axis, from, to)?
+            } else if (ha - hb).abs() <= POINT_TOL {
+                // Perpendicular to the axis: the outward side of the segment.
+                let out = (bp - a).cross(n);
+                let normal = if out.dot(d) >= 0.0 { d } else { -d };
+                Surface::Plane(
+                    Plane::create(axis.origin + d * ha, normal)
+                        .map_err(fail("a revolve plane failed"))?,
+                )
+            } else if (ra - rb).abs() <= POINT_TOL {
+                Surface::Cylinder(
+                    Cylinder::create(axis.origin + d * ha, d, ra)
+                        .map_err(fail("a revolve cylinder failed"))?,
+                )
+            } else {
+                Surface::Cone(
+                    Cone::create(axis.origin + d * ha, d, ra, ((rb - ra) / (hb - ha)).atan())
+                        .map_err(fail("a revolve cone failed"))?,
+                )
+            };
+            let ta = trace(&mut b, a)?;
+            let tb = trace(&mut b, bp)?;
+            if full {
+                let mut face_loops = Vec::new();
+                if let Some(e) = tb {
+                    face_loops.push(orient(vec![(e, true)]));
+                }
+                if let Some(e) = ta {
+                    face_loops.push(orient(vec![(e, false)]));
+                }
+                // On a plane the larger circle bounds the face.
+                if matches!(surface, Surface::Plane(_)) && ra > rb && face_loops.len() == 2 {
+                    face_loops.swap(0, 1);
+                }
+                b.face(shell, surface, &face_loops)?;
+            } else {
+                let mut uses = vec![line(&mut b, rot(a, from), rot(bp, from))?];
+                if let Some(e) = tb {
+                    uses.push((e, true));
+                }
+                uses.push(line(&mut b, rot(bp, to), rot(a, to))?);
+                if let Some(e) = ta {
+                    uses.push((e, false));
+                }
+                b.face(shell, surface, &[orient(uses)])?;
+            }
+        }
+        cap_uses.push(start_loop);
+        end_uses.push(end_loop);
+    }
+    // Circle regions: a torus (or a sphere when centred on the axis) side.
+    let mut circle_caps: Vec<(Point3, f64, cw_topology::EdgeId, cw_topology::EdgeId)> = Vec::new();
+    for r in regions {
+        let Some(rho) = r.radius else { continue };
+        let (h, big) = axial_radius(axis, r.centroid);
+        let center = axis.origin + d * h;
+        let in_plane = r.normal.dot(d).abs() <= 1e-9
+            && (r.centroid - axis.origin).dot(r.normal).abs() <= POINT_TOL;
+        let surface = if !in_plane {
+            revolution_surface(
+                &ProfileCurve::circle(r.centroid, r.normal, rho),
+                axis,
+                from,
+                to,
+            )?
+        } else if big <= POINT_TOL {
+            Surface::Sphere(Sphere::create(center, rho).map_err(fail("a revolve sphere failed"))?)
+        } else {
+            Surface::Torus(
+                Torus::create(center, d, big, rho).map_err(fail("a revolve torus failed"))?,
+            )
+        };
+        if full {
+            b.closed_face(shell, surface)?;
+        } else {
+            let start_pt = rot(
+                r.centroid + radial(axis, r.centroid).normalized() * rho,
+                from,
+            );
+            let c0 = b.circle_through(rot(r.centroid, from), rot_vec(n, d, from), start_pt)?;
+            let end_pt = rot(r.centroid + radial(axis, r.centroid).normalized() * rho, to);
+            let c1 = b.circle_through(rot(r.centroid, to), rot_vec(n, d, to), end_pt)?;
+            b.face(
+                shell,
+                surface,
+                &[orient(vec![(c0, true)]), orient(vec![(c1, false)])],
+            )?;
+            circle_caps.push((r.centroid, rho, c0, c1));
+        }
+    }
+    if !full && solid {
+        let n0 = rot_vec(n, d, from);
+        let n1 = rot_vec(n, d, to);
+        // The start cap faces against the motion, the end cap with it.
+        if !loops.is_empty() {
+            let start: Vec<_> = cap_uses
+                .iter()
+                .map(|l| {
+                    let mut l = l.clone();
+                    l.reverse();
+                    for u in &mut l {
+                        u.1 = !u.1;
+                    }
+                    orient(l)
+                })
+                .collect();
+            let p0 = rot(loops[0][0], from);
+            b.face(
+                shell,
+                Surface::Plane(Plane::create(p0, -n0 * s).map_err(fail("a revolve cap failed"))?),
+                &start,
+            )?;
+            let end: Vec<_> = end_uses.iter().map(|l| orient(l.clone())).collect();
+            let p1 = rot(loops[0][0], to);
+            b.face(
+                shell,
+                Surface::Plane(Plane::create(p1, n1 * s).map_err(fail("a revolve cap failed"))?),
+                &end,
+            )?;
+        }
+        for &(c, _, c0, c1) in &circle_caps {
+            b.face(
+                shell,
+                Surface::Plane(
+                    Plane::create(rot(c, from), -n0 * s).map_err(fail("a revolve cap failed"))?,
+                ),
+                &[orient(vec![(c0, false)])],
+            )?;
+            b.face(
+                shell,
+                Surface::Plane(
+                    Plane::create(rot(c, to), n1 * s).map_err(fail("a revolve cap failed"))?,
+                ),
+                &[orient(vec![(c1, true)])],
+            )?;
+        }
+    }
+    Ok(Some(b.finish()?))
+}
+
+/// Rotates a vector about the unit axis `d`.
+fn rot_vec(v: Vector3, d: Vector3, angle: f64) -> Vector3 {
+    let (s, c) = angle.sin_cos();
+    let along = d * v.dot(d);
+    along + (v - along) * c + d.cross(v) * s
 }
 
 /// Computes a parametric revolve.
@@ -1182,8 +1641,8 @@ pub fn create_revolve_input(
 // The add path
 // ---------------------------------------------------------------------------
 
-/// Whether a surface revolve allows the operation (NewBody and NewComponent;
-/// the rest of the surface rule is open, `UNCERTAIN.md`).
+/// Whether a surface revolve allows the operation: NewBody and NewComponent;
+/// Join, Cut and Intersect fail with code 3.
 const fn surface_allows(operation: FeatureOperations) -> bool {
     matches!(
         operation,
@@ -1193,13 +1652,16 @@ const fn surface_allows(operation: FeatureOperations) -> bool {
 }
 
 /// Whether an angle value evaluates to exactly 360° (the full-revolve flag
-/// rule, read through degrees).
+/// rule: the value in degrees compared with 360 by exact equality, no
+/// tolerance; 2π entered as a real converts to exactly 360).
 fn is_exactly_full(radians: f64) -> bool {
-    (radians.abs().to_degrees() - 360.0).abs() <= 1e-9
+    #[allow(clippy::float_cmp)]
+    let full = radians.to_degrees() == 360.0;
+    full
 }
 
 /// Converts an input extent into stored form, allocating the angle
-/// parameters (`rAlongAngle`, then `rAgainstAngle`).
+/// parameters (`AlongAngle`, then `AgainstAngle`).
 fn store_extent(
     comp: &mut Component,
     extent: &RevolveExtentInput,
@@ -1208,8 +1670,8 @@ fn store_extent(
         RevolveExtentInput::Unset => (RevolveExtentState::Unset, Vec::new()),
         RevolveExtentInput::Angle { symmetric, angle } => {
             let text = value_text(angle);
-            let along = comp.allocate_param("rAlongAngle", &text);
-            let against = symmetric.then(|| comp.allocate_param("rAgainstAngle", &text));
+            let along = comp.allocate_param("AlongAngle", &text);
+            let against = symmetric.then(|| comp.allocate_param("AgainstAngle", &text));
             let mut params = vec![along];
             params.extend(against);
             (
@@ -1222,8 +1684,8 @@ fn store_extent(
             )
         }
         RevolveExtentInput::TwoSidesAngle { one, two } => {
-            let one = comp.allocate_param("rAlongAngle", &value_text(one));
-            let two = comp.allocate_param("rAgainstAngle", &value_text(two));
+            let one = comp.allocate_param("AlongAngle", &value_text(one));
+            let two = comp.allocate_param("AgainstAngle", &value_text(two));
             (
                 RevolveExtentState::TwoSidesAngle { one, two },
                 vec![one, two],
@@ -1892,8 +2354,8 @@ mod tests {
         let id = add_revolve(&mut comp, &input).unwrap();
         let params = RevolveFeature::new(&comp, id).angle_parameters();
         assert_eq!(params.len(), 2);
-        assert_eq!(params[0].role(), "rAlongAngle");
-        assert_eq!(params[1].role(), "rAgainstAngle");
+        assert_eq!(params[0].role(), "AlongAngle");
+        assert_eq!(params[1].role(), "AgainstAngle");
         assert_eq!(params[0].expression(), params[1].expression());
         assert_eq!(params[0].name(), "d1");
         assert_eq!(params[1].name(), "d2");
@@ -1979,6 +2441,106 @@ mod tests {
         let computed = revolve_volume(&mut comp, &input);
         assert!((computed.volume.unwrap() - 2.0 * PI).abs() < 1e-9);
         assert_eq!(computed.side_faces, 3);
+    }
+
+    /// The surface kinds of a built revolve's faces, in build order.
+    fn surface_kinds(computed: &RevolveComputed) -> Vec<&'static str> {
+        computed
+            .topology
+            .as_ref()
+            .unwrap()
+            .parts()
+            .faces
+            .iter()
+            .map(|f| match f.surface {
+                Surface::Plane(_) => "plane",
+                Surface::Cylinder(_) => "cylinder",
+                Surface::Cone(_) => "cone",
+                Surface::Sphere(_) => "sphere",
+                Surface::Torus(_) => "torus",
+                Surface::Nurbs(_) => "nurbs",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_swept_body_carries_the_surfaces_of_revolution() {
+        // A trapezoid off the Y axis: its bottom and top edges sweep planes,
+        // the outer edge a cylinder and the slanted inner edge a cone; a
+        // quarter turn adds the two caps.
+        let mut comp = Component::new();
+        let trap = RevolveProfileItem::Profile(comp.add_profile(ProfileGeometry {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            origin: p(1.0, 0.0, 0.0),
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    p(1.0, 0.0, 0.0),
+                    p(3.0, 0.0, 0.0),
+                    p(3.0, 2.0, 0.0),
+                    p(2.0, 2.0, 0.0),
+                ],
+                closed: true,
+            },
+        }));
+        let mut input = RevolveFeatures::create_input(Some(vec![trap]), Some(y_axis()), 3).unwrap();
+        input.set_angle_extent(false, Some(deg(90.0))).unwrap();
+        let computed = revolve_volume(&mut comp, &input);
+        assert_eq!(
+            surface_kinds(&computed),
+            ["plane", "cylinder", "plane", "cone", "plane", "plane"]
+        );
+        // A full turn has the four side faces and no caps.
+        let mut input = RevolveFeatures::create_input(Some(vec![trap]), Some(y_axis()), 3).unwrap();
+        input.set_angle_extent(false, Some(deg(360.0))).unwrap();
+        let computed = revolve_volume(&mut comp, &input);
+        assert_eq!(
+            surface_kinds(&computed),
+            ["plane", "cylinder", "plane", "cone"]
+        );
+    }
+
+    #[test]
+    fn a_disk_sweeps_a_torus_and_a_skew_axis_a_rational_surface() {
+        let mut comp = Component::new();
+        let mut input = disk_input(&mut comp);
+        input.set_angle_extent(false, Some(deg(90.0))).unwrap();
+        let computed = revolve_volume(&mut comp, &input);
+        assert_eq!(surface_kinds(&computed), ["torus", "plane", "plane"]);
+        input.set_angle_extent(false, Some(deg(360.0))).unwrap();
+        let computed = revolve_volume(&mut comp, &input);
+        assert_eq!(surface_kinds(&computed), ["torus"]);
+        // About the inclined axis without projection the disk sweeps an
+        // exact rational surface: every point of it keeps its distance from
+        // the axis.
+        let d = disk(&mut comp);
+        let mut input =
+            RevolveFeatures::create_input(Some(vec![d]), Some(inclined_axis()), 3).unwrap();
+        input
+            .set_angle_extent(false, Some(ValueInput::Real(FRAC_PI_2)))
+            .unwrap();
+        let computed = revolve_volume(&mut comp, &input);
+        assert_eq!(surface_kinds(&computed), ["nurbs", "plane", "plane"]);
+        let topo = computed.topology.as_ref().unwrap();
+        let Surface::Nurbs(surface) = &topo.parts().faces[0].surface else {
+            unreachable!()
+        };
+        let RevolveAxis::SketchLine { start, end, .. } = inclined_axis() else {
+            unreachable!()
+        };
+        let axis = AxisLine {
+            origin: start,
+            direction: (end - start).normalized(),
+        };
+        use cw_math::eval::SurfaceEvaluator;
+        let start = surface.point_at(cw_math::Point2::new(0.0, 0.3)).unwrap();
+        let end = surface.point_at(cw_math::Point2::new(1.0, 0.3)).unwrap();
+        let mid = surface.point_at(cw_math::Point2::new(0.37, 0.3)).unwrap();
+        let r = distance_to_axis(&axis, start);
+        assert!((distance_to_axis(&axis, mid) - r).abs() < 1e-9);
+        assert!((distance_to_axis(&axis, end) - r).abs() < 1e-9);
+        let turned = crate::brep_build::rotate_about(start, axis.origin, axis.direction, FRAC_PI_2);
+        assert!((turned - end).length() < 1e-9);
     }
 
     #[test]
