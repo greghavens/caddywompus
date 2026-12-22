@@ -279,11 +279,11 @@ impl<'a> Geo<'a> {
             return Matrix4::IDENTITY;
         }
         let mut m = Matrix4::IDENTITY;
-        for row in 0..3 {
-            for col in 0..3 {
-                m.m[row][col] = Self::real(e, 4 * row + col);
+        for (row, line) in m.m.iter_mut().enumerate().take(3) {
+            for (col, cell) in line.iter_mut().enumerate().take(3) {
+                *cell = Self::real(e, 4 * row + col);
             }
-            m.m[row][3] = Self::real(e, 4 * row + 3) * s;
+            line[3] = Self::real(e, 4 * row + 3) * s;
         }
         match e.transform {
             Some(p) if depth < 16 && p != t => self.m124(p, s, depth + 1) * m,
@@ -556,10 +556,11 @@ impl<'a> Geo<'a> {
             )));
         }
         let mut pts = self.copious_points(e, s)?;
-        if e.form == 63 && pts.first() != pts.last() {
-            if let Some(p) = pts.first().copied() {
-                pts.push(p);
-            }
+        if e.form == 63
+            && pts.first() != pts.last()
+            && let Some(p) = pts.first().copied()
+        {
+            pts.push(p);
         }
         pts.dedup_by(|a, b| a.distance_to(*b) == 0.0);
         if pts.len() < 2 {
@@ -846,10 +847,10 @@ impl<'a> Geo<'a> {
                 let (h, g) = (tu[i + 1] - tu[i], tv[j + 1] - tv[j]);
                 let mut coeffs = [[[0.0f64; 3]; 4]; 4];
                 for (d, block) in (0..3).zip([0usize, 16, 32]) {
-                    for kv in 0..4 {
-                        for ku in 0..4 {
+                    for (ku, column) in coeffs.iter_mut().enumerate() {
+                        for (kv, cell) in column.iter_mut().enumerate() {
                             let v = Self::real(e, at + block + ku + 4 * kv);
-                            coeffs[ku][kv][d] = v
+                            cell[d] = v
                                 * h.powi(i32::try_from(ku).unwrap_or(0))
                                 * g.powi(i32::try_from(kv).unwrap_or(0));
                         }
