@@ -850,7 +850,7 @@ fn user_parameters(design: &Design, args: &Value) -> Value {
             "isFavorite".to_owned(),
             json!(design.parameter_is_favorite(key).unwrap_or(false)),
         );
-        // entityToken: the design layer exposes tokens for features only (pin).
+        // The design layer gives parameters no entity token, so none is reported.
         parameters.push(Value::Object(object));
     }
     json!({"success": true, "parameters": parameters})
@@ -1091,11 +1091,28 @@ fn feature_summary(
         summary.insert("entityToken".to_owned(), json!(tokens.encode(&token)));
     }
     summary.insert("timelineIndex".to_owned(), json!(index));
-    // detailed: the per-family content is not documented (U-27 pin).
+    let health = design
+        .health_state(key)
+        .unwrap_or(cw_features::FeatureHealthState::UnknownFeatureHealthState);
+    summary.insert("healthState".to_owned(), json!(health_state_string(health)));
+    summary.insert(
+        "isSuppressed".to_owned(),
+        json!(design.is_suppressed(key).unwrap_or(false)),
+    );
+    let message = design.error_or_warning_message(key).unwrap_or_default();
+    if !message.is_empty() {
+        summary.insert("errorOrWarningMessage".to_owned(), json!(message));
+    }
     let mut object = Map::new();
     object.insert("summary".to_owned(), Value::Object(summary));
-    object.insert("detailed".to_owned(), json!({}));
-    // componentName/componentToken: no component API (pin).
+    object.insert(
+        "componentName".to_owned(),
+        json!(design
+            .component_name(design.root_component_key())
+            .unwrap_or_default()),
+    );
+    // Only fillets and chamfers carry a detailed record; every other type reports null.
+    object.insert("detailed".to_owned(), Value::Null);
     Value::Object(object)
 }
 
@@ -1124,8 +1141,7 @@ fn feature_page(mut features: Vec<Value>, args: &Value) -> Value {
         });
     }
     let count = features.len();
-    // Sort and paginate like the list queries (§3.4); the timeline path is a separate
-    // fixture (U-23).
+    // Sort and paginate like the list queries (§3.4).
     match paginate(features, args, None, None) {
         Ok((page, pagination)) => {
             let mut object = Map::new();
@@ -1292,8 +1308,8 @@ fn sketches(design: &Design, args: &Value) -> Value {
             "name".to_owned(),
             json!(design.entry_name(key).unwrap_or_default()),
         );
-        // entityToken/componentName/componentToken/profileCount: the design layer has
-        // no sketch token, component or profile API (pin).
+        // The design layer gives sketches no token, owning component or profiles, so
+        // only the name is reported.
         items.push(Value::Object(object));
     }
     let count = items.len();
