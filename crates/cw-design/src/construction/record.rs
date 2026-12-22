@@ -325,9 +325,7 @@ impl State {
                     }
                     _ => return Err(DesignError::internal("edit state of a non-editable feature")),
                 }
-                events.push(DesignEvent::EntryChanged {
-                    entry: self.entry_key(*entry),
-                });
+                events.push(DesignEvent::DisplayChanged);
                 Ok(())
             }
         }
@@ -594,9 +592,7 @@ impl State {
         }
         self.write_through();
         self.edited.insert(Node::Entry(index));
-        events.push(DesignEvent::EntryChanged {
-            entry: self.entry_key(index),
-        });
+        let _ = events;
         Ok(())
     }
 
