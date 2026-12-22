@@ -1,600 +1,804 @@
-//! Differential-confirmation pins for the open choices of `UNCERTAIN.md`.
+//! Regressions and reference pins for the items of `UNCERTAIN.md`.
 //!
-//! Unconfirmed tests here are `#[ignore = "needs differential confirmation"]`:
-//! they pin the behaviour the crate implements today, and their doc comments
-//! state what to compare against Fusion (the register row of the area feature
-//! map). Confirmed tests stand as active regressions. Run the open ones with
-//! `cargo test -p cw-tspline -- --ignored`.
+//! The active tests below are regressions: they hold the settled behaviour
+//! and the model choices the crate makes for the open items, through the
+//! public API.
+//!
+//! The ignored tests are **reference pins**: each compares the crate with a
+//! capture taken from Fusion and is ignored until the capture exists. The
+//! captures live outside the repository in the directory named by
+//! `CW_TSPLINE_REFERENCE_DIR`; each pin's doc comment names its file and
+//! format. Record files are plain text: one record per line, fields
+//! separated by whitespace, lists comma-separated, blank lines and lines
+//! starting with `#` skipped. Run the pins with
+//! `CW_TSPLINE_REFERENCE_DIR=… cargo test -p cw-tspline -- --ignored`.
 
 use cw_math::{Matrix4, Point3, Vector3};
-use cw_tspline::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
 use cw_tspline::error::GenericErrorCode;
-use cw_tspline::tsm::{OUTCOME_REFUSED, read_tsm, write_tsm};
+use cw_tspline::tsm::{OUTCOME_REFUSED, decode_cage, read_tsm, write_tsm};
 use cw_tspline::{
-    BodiesOwner, BoxInput, Entity, FaceCorner, FormEdgeInsertionSide, FormFeatureHandle,
-    FormInsertionMode, Manager, ManagerOwner, RelationshipType, ShapeInput, TsplineBodies,
+    BodiesOwner, BoxInput, Cage, CageVertexId, Design, EditFormInput, Entity, EntityTarget,
+    FaceCorner, FormAddFaceInput, FormEdgeInsertionSide, FormFeatureHandle, FormInsertEdgeInput,
+    FormInsertionMode, FormSubdivideInput, KERNEL_REFUSAL_TEXT, PlaneInput, RelationshipType,
+    ShapeInput, SphereInput, TorusInput, TsplineBodies,
 };
 
 fn frame() -> (Option<Point3>, Option<Vector3>, Option<Vector3>) {
     (Some(Point3::ORIGIN), Some(Vector3::X), Some(Vector3::Y))
 }
 
+/// The default box of the pins: sizes 2 × 3 × 4 cm, face counts 2, 2, 2, at
+/// the identity frame.
 fn box_input() -> BoxInput {
     let (origin, x, y) = frame();
     BoxInput::new(origin, x, y, 2.0, 3.0, 4.0).expect("valid")
 }
 
+/// The default plane of the pins: 1 × 1 cm with one face, at the identity
+/// frame.
+fn plane_input() -> PlaneInput {
+    let (origin, x, y) = frame();
+    let mut input = PlaneInput::new(origin, x, y, 1.0, 1.0).expect("valid");
+    input.x_face_count = 1;
+    input.y_face_count = 1;
+    input
+}
+
 fn collection() -> TsplineBodies {
-    TsplineBodies::new(BodiesOwner::FormFeature, true)
+    TsplineBodies::new(
+        Design::new(true),
+        BodiesOwner::FormFeature(FormFeatureHandle::new(1)),
+    )
+}
+
+fn create(collection: &mut TsplineBodies, input: ShapeInput) {
+    collection.add_by_shape_input(Some(&input)).expect("created");
 }
 
 fn create_box(collection: &mut TsplineBodies) {
-    collection
-        .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
-        .expect("box created");
+    create(collection, ShapeInput::Box(box_input()));
 }
 
-/// Register 01 (open): the error codes are settled (3 caller mistakes, 2
-/// internal), the binding message strings are not. Compare `getLastError`
-/// under Wine for each failing case; if a code differs, fix the factory.
+fn code<T: std::fmt::Debug>(result: Result<T, cw_tspline::TsplineError>) -> GenericErrorCode {
+    result.expect_err("an error").code()
+}
+
+/// The vertex of the cage at a position.
+fn vertex_at(cage: &Cage, p: Point3) -> CageVertexId {
+    cage.vertices()
+        .find(|v| v.position().distance_to(p) < 1e-9)
+        .expect("a vertex at the position")
+        .id()
+}
+
+// ---------------------------------------------------------------------------
+// Active regressions
+// ---------------------------------------------------------------------------
+
+/// Item 1: caller mistakes are code 3, internal failures code 2; the message
+/// text is this crate's own.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn error_strings_are_model_choices() {
+fn error_codes_are_settled() {
     let (origin, x, y) = frame();
-    // A null frame argument at input construction is code 3.
     let error = BoxInput::new(None, x, y, 1.0, 1.0, 1.0).unwrap_err();
     assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
-    // A size ≤ 0 at set time is refused (false).
     let mut input = BoxInput::new(origin, x, y, 1.0, 1.0, 1.0).expect("valid");
     assert!(!input.set_x_size(0.0));
-    // A null shape input to addByShapeInput is code 3.
     let mut collection = collection();
-    let error = collection.add_by_shape_input(None).unwrap_err();
-    assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
-    // An out-of-range collection index is code 3.
+    assert_eq!(
+        code(collection.add_by_shape_input(None)),
+        GenericErrorCode::BadApiCallError
+    );
     let error = collection.item(99).unwrap_err();
     assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
-    // The crate's message text is descriptive; the binding's text is open.
     assert!(!error.message().is_empty());
+    // A missing kernel surface is internal: code 2.
+    create_box(&mut collection);
+    let body = &mut collection.bodies_mut()[0];
+    body.clear_kernel_surface();
+    assert_eq!(
+        code(body.get_tsm_description()),
+        GenericErrorCode::InternalValidationError
+    );
 }
 
-/// Register 04 (open): null and empty names are code 3; what the body's
-/// `IRenameTarget` accepts (duplicates, whitespace-only) and when the derived
-/// B-Rep body shows the name are open. Compare the rename outcomes under
-/// Wine; if duplicates are refused, add the check to `set_name`.
+/// Item 2: null and empty names are code 3; a failed rename request is code
+/// 2. Model choices: whitespace-only and duplicate names are accepted, and
+/// the derived body follows the name in the same undo step.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn rename_target_rules() {
+fn rename_rules() {
     let mut collection = collection();
+    create_box(&mut collection);
     create_box(&mut collection);
     {
         let body = &mut collection.bodies_mut()[0];
-        // Null and empty names are code 3.
         let (ok, error) = body.set_name(None);
         assert!(!ok);
-        assert_eq!(
-            error.expect("error").code(),
-            GenericErrorCode::BadApiCallError
-        );
+        assert_eq!(error.unwrap().code(), GenericErrorCode::BadApiCallError);
         let (ok, error) = body.set_name(Some(""));
         assert!(!ok);
-        assert_eq!(
-            error.expect("error").code(),
-            GenericErrorCode::BadApiCallError
-        );
-        // Whitespace-only names are accepted (the crate does not check the
-        // target's rules).
+        assert_eq!(error.unwrap().code(), GenericErrorCode::BadApiCallError);
         assert!(body.set_name(Some("  ")).0);
-        // A failed rename request is code 2 carrying its text.
         body.set_rename_request(Err("the request failed".to_string()));
         let (ok, error) = body.set_name(Some("X"));
         assert!(!ok);
         assert_eq!(
-            error.expect("error").code(),
+            error.unwrap().code(),
             GenericErrorCode::InternalValidationError
         );
         body.set_rename_request(Ok(()));
+        body.set_b_rep_body(Some(cw_brep::BRepBody::new_empty()));
+        assert_eq!(body.b_rep_body().unwrap().name(), "  ");
     }
-    // Duplicate names across bodies: both keep the name, lookup finds the
-    // first. Compare with Fusion's browser behaviour under Wine.
-    create_box(&mut collection);
     assert!(collection.bodies_mut()[1].set_name(Some("Dup")).0);
     assert!(collection.bodies_mut()[0].set_name(Some("Dup")).0);
-    assert!(collection.item_by_name("Dup").is_some());
-}
-
-/// Register 06 (open): the ordering of `TSplineFace.edges` and `vertices`
-/// (winding, start) is not recorded. The crate stores builder insertion
-/// order. Dump a known primitive against Fusion and compare the lists; if
-/// the order differs, reorder the builders.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn face_edge_vertex_ordering() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = collection.item(0).expect("body");
-    let cage = body.cage();
-    // Every cage face is a quad in the boundary-grid box; its edge list has
-    // one edge per side and its vertex list matches the sides.
-    for face in cage.faces() {
-        assert_eq!(face.side_count(), face.edges().len());
-        assert_eq!(face.vertices().len(), 4);
-        // Ids are 0-based collection indices (register 09): every id in a
-        // face's lists is in range of its own cage.
-        assert!(
-            face.edges()
-                .iter()
-                .all(|id| id.index() < (cage.edges().len() as u32))
-        );
-        assert!(
-            face.vertices()
-                .iter()
-                .all(|id| id.index() < (cage.vertices().len() as u32))
-        );
-    }
-}
-
-/// Register 07 (open): whether `sideCount` includes T-junction vertices is
-/// open. The crate has no limit-surface layer: `sideCount` is the cage
-/// face's edge count and the cage carries no T-junctions. Test a face with a
-/// T-point under Wine; if the limit surface counts them, the model needs a
-/// side-count offset.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn side_count_without_t_junctions() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = collection.item(0).expect("body");
-    // The cage model has no T-junctions: every side count equals the cage
-    // face's edge count, and every cage edge joins two vertices.
-    for face in body.cage().faces() {
-        assert_eq!(face.side_count(), face.edges().len());
-        assert_eq!(face.side_count(), 4);
-    }
-    for edge in body.cage().edges() {
-        assert_ne!(edge.start(), edge.end());
-    }
-}
-
-/// Register 09 (open): the collection index order is not compared with the
-/// TSM order. The crate's ids are 0-based insertion indices and the body
-/// collection is in creation order. Compare a TSM dump's record order with
-/// the collection order under Wine.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn collection_index_order() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    create_box(&mut collection);
-    create_box(&mut collection);
-    assert_eq!(collection.count(), 3);
-    // Bodies are in creation order; out-of-range indices are code 3.
-    assert_eq!(collection.item(0).expect("0").name(), "T-Spline1");
-    assert_eq!(collection.item(1).expect("1").name(), "T-Spline2");
-    assert_eq!(collection.item(2).expect("2").name(), "T-Spline3");
     assert_eq!(
-        collection.item(3).unwrap_err().code(),
+        collection.bodies()[0].b_rep_body().unwrap().name(),
+        "Dup"
+    );
+    assert_eq!(
+        collection.item_by_name("Dup").unwrap().serial(),
+        collection.item(0).unwrap().serial()
+    );
+    assert!(collection.undo());
+    assert_eq!(collection.item(0).unwrap().name(), "  ");
+    assert_eq!(collection.bodies()[0].b_rep_body().unwrap().name(), "  ");
+}
+
+/// Items 3 and 5: face lists hold ids of their own cage, the box faces are
+/// wound outward, and ids are cage-scoped: one body's ids never resolve on
+/// another body.
+#[test]
+fn face_lists_resolve_on_their_own_cage() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    create_box(&mut collection);
+    let (a, b) = (collection.item(0).unwrap(), collection.item(1).unwrap());
+    for face in a.cage().faces() {
+        assert_eq!(face.vertices().len(), 4);
+        assert!(face.edges().iter().all(|&e| a.edge(e).is_some()));
+        assert!(face.vertices().iter().all(|&v| a.vertex(v).is_some()));
+        assert!(face.edges().iter().all(|&e| b.edge(e).is_none()));
+        // Outward winding: the loop normal points away from the centre.
+        let p: Vec<Point3> = face
+            .vertices()
+            .iter()
+            .map(|&v| a.vertex(v).unwrap().position())
+            .collect();
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        let centre = Point3::new(1.0, 1.5, 2.0);
+        assert!(normal.dot(p[0] - centre) > 0.0);
+    }
+}
+
+/// Item 4 (model choice): `sideCount` counts the corners of the face, not
+/// the T-junction vertices on its sides.
+#[test]
+fn side_count_excludes_t_junctions() {
+    let mut collection = collection();
+    let (origin, x, y) = frame();
+    let mut plane = PlaneInput::new(origin, x, y, 2.0, 1.0).expect("valid");
+    plane.x_face_count = 2;
+    plane.y_face_count = 1;
+    create(&mut collection, ShapeInput::Plane(plane));
+    let left = {
+        let cage = collection.item(0).unwrap().cage();
+        let left = vertex_at(cage, Point3::new(0.0, 0.0, 0.0));
+        cage.vertex_faces(left)[0]
+    };
+    let mut manager = collection.manager();
+    let input = FormSubdivideInput::new(vec![Entity::face(left)], 2, 1).unwrap();
+    let (ok, error) = manager.subdivide(&input);
+    assert!(ok, "{error:?}");
+    drop(manager);
+    let cage = collection.item(0).unwrap().cage();
+    let right = cage
+        .faces()
+        .find(|f| f.t_junctions().len() == 1)
+        .expect("the neighbour carries the new side vertex as a T-junction");
+    assert_eq!(right.vertices().len(), 5);
+    assert_eq!(right.side_count(), 4);
+}
+
+/// Item 5: bodies are in creation order; out-of-range indices are code 3;
+/// every body's cage numbers its own entities from 0.
+#[test]
+fn collection_and_cage_index_order() {
+    let mut collection = collection();
+    for _ in 0..3 {
+        create_box(&mut collection);
+    }
+    assert_eq!(collection.count(), 3);
+    for (i, name) in ["T-Spline1", "T-Spline2", "T-Spline3"].iter().enumerate() {
+        assert_eq!(collection.item(i).unwrap().name(), *name);
+    }
+    assert_eq!(code(collection.item(3)), GenericErrorCode::BadApiCallError);
+    for body in collection.bodies() {
+        let cage = body.cage();
+        let face = cage.face_id(0).expect("face 0");
+        assert!(body.face(face).is_some());
+        assert_eq!(cage.faces().next().unwrap().id().index(), 0);
+    }
+}
+
+/// Item 6: the owner gate is the only refusal channel ahead of the input
+/// checks; there is no edit-state check, and the derived body stays null
+/// until it is associated.
+#[test]
+fn owner_gates_without_edit_state_checks() {
+    let mut parametric = TsplineBodies::new(Design::new(false), BodiesOwner::Component);
+    assert_eq!(
+        code(parametric.add_by_shape_input(Some(&ShapeInput::Box(box_input())))),
         GenericErrorCode::BadApiCallError
     );
-    // Cage ids are per-cage 0-based collection indices: every body owns its
-    // face 0, edge 0 and vertex 0.
-    for index in 0..3 {
-        let body = collection.item(index).expect("body");
-        assert!(body.face(CageFaceId::new(0)).is_some());
-        assert!(body.edge(CageEdgeId::new(0)).is_some());
-        assert!(body.vertex(CageVertexId::new(0)).is_some());
-    }
+    let mut direct = TsplineBodies::new(Design::new(true), BodiesOwner::Component);
+    create_box(&mut direct);
+    let face = Entity::face(direct.item(0).unwrap().cage().face_id(0).unwrap());
+    let input = EditFormInput::new(vec![face], Matrix4::IDENTITY).unwrap();
+    assert!(direct.manager().edit_form(&input).0);
+    assert!(direct.item(0).unwrap().b_rep_body().is_none());
+    // A parametric design's FormFeature collection creates and edits.
+    let mut feature = TsplineBodies::new(
+        Design::new(false),
+        BodiesOwner::FormFeature(FormFeatureHandle::new(2)),
+    );
+    create_box(&mut feature);
+    let face = Entity::face(feature.item(0).unwrap().cage().face_id(0).unwrap());
+    let input = EditFormInput::new(vec![face], Matrix4::IDENTITY).unwrap();
+    assert!(feature.manager().edit_form(&input).0);
 }
 
-/// Register 10 (partly resolved): the API layer makes no edit-state check;
-/// which states make the `NaFusion10` requests fail and whether
-/// `bRepBody` is stale until `updateBRep` are open. The crate mirrors the API
-/// layer (owner/direct-modeling gates only) and keeps `bRepBody` null until
-/// set. Compare the request failures under Wine per edit state.
+/// Item 7: the settled TSM items — the tag, forced G1 caps, byte-exact round
+/// trips, outcome 6 for a wrong tag — and an import that rebuilds the cage.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn edit_state_gating() {
-    // A non-direct-modeling Component collection refuses every creating
-    // method with code 3 (§5.1); direct modeling allows them.
-    let mut parametric = TsplineBodies::new(BodiesOwner::Component, false);
-    let error = parametric
-        .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
-        .unwrap_err();
-    assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
-    let mut direct = TsplineBodies::new(BodiesOwner::Component, true);
-    create_box(&mut direct);
-    assert_eq!(direct.count(), 1);
-    // The manager's mutators: the Component owner in a non-direct-modeling
-    // design is refused (§6); the FormFeature owner always passes the gate.
+fn tsm_settled_items_and_nonempty_import() {
     let mut collection = collection();
     create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    let input = cw_tspline::EditFormInput {
-        entities: vec![Entity::Face(CageFaceId::new(0))],
-        transform: Matrix4::IDENTITY,
-        ..cw_tspline::EditFormInput::default()
-    };
-    {
-        let mut manager = Manager::new(ManagerOwner::Component, false, vec![&mut *body]);
-        let (ok, error) = manager.edit_form(&input);
-        assert!(!ok);
-        assert_eq!(
-            error.expect("error").code(),
-            GenericErrorCode::BadApiCallError
-        );
-    }
-    {
-        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut *body]);
-        assert!(manager.edit_form(&input).0);
-    }
-    // `bRepBody` is null until explicitly set (the staleness question is
-    // open; the crate models no implicit derivation).
-    assert!(body.b_rep_body().is_none());
-}
-
-/// Register 13 (narrowed): settled and covered by active tests — the tag,
-/// record order, `%.18g` reals, `0g` lines, the trailing version lines, the
-/// forced G1 caps in the description and byte-exact round trips. Open: the
-/// body-record field meanings, the per-entry and optional blocks, the `ver`
-/// value, `units` values, reader tolerance, the final LF of the description
-/// and partial files on a failed save. Compare `getTSMDescription` and the
-/// reader's edge cases under Wine.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn tsm_open_items() {
-    let mut with_box = collection();
-    create_box(&mut with_box);
-    let body = with_box.item(0).expect("body");
-    // The description forces G1 caps unconditionally (§4.1).
+    let body = collection.item(0).unwrap();
     let description = body.get_tsm_description().expect("description");
+    assert!(description.starts_with("#TS0200"));
     assert!(description.contains("G1CAPS"));
-    // Round trip: write → read → write is byte-identical.
     let surface = read_tsm(&description).expect("read");
     assert_eq!(write_tsm(&surface), description);
-    // The reader reads exactly the seven-byte tag and refuses anything else
-    // with kernel outcome 6.
-    let error = read_tsm("not a tsm file at all").unwrap_err();
-    assert_eq!(error.outcome(), OUTCOME_REFUSED);
-    // TSM body records carry no positional data: an imported body's cage is
-    // empty (the field-meaning question is open).
-    let surface = cw_tspline::tsm::TsmSurface::new();
-    let mut imported = collection();
-    imported
-        .add_by_tsm_description(Some(&write_tsm(&surface)))
+    assert_eq!(
+        read_tsm("not a tsm file at all").unwrap_err().outcome(),
+        OUTCOME_REFUSED
+    );
+    let source = decode_cage(&surface).expect("decode");
+    assert_eq!(source, *body.cage());
+    let imported = collection
+        .add_by_tsm_description(Some(&description))
         .expect("import");
-    assert!(imported.item(0).expect("body").cage().vertices().is_empty());
+    assert_eq!(*imported.cage(), source);
+    assert!(imported.cage().vertex_count() > 0);
 }
 
-/// Register 16 (partly resolved): the API rules and kernel limits are
-/// settled; the geometry the kernel builds for infinite box/plane sizes and
-/// `minorRadius ≥ majorRadius` is open. The crate accepts both without a
-/// check. Sweep the inputs under Wine and compare cages.
+/// Item 10: the kernel bounds refuse with code 3 and create nothing; a
+/// torus with `minorRadius ≥ majorRadius` builds; an infinite box or plane
+/// size cannot be built and is refused (model choice).
 #[test]
-#[ignore = "needs differential confirmation"]
-fn unusual_inputs_accepted() {
+fn kernel_limits_and_unusual_inputs() {
     let (origin, x, y) = frame();
     let mut collection = collection();
-    // minorRadius ≥ majorRadius is accepted: no such check exists anywhere
-    // in the API layer (§5.1), and the kernel limit only bounds each radius.
-    let torus = cw_tspline::TorusInput::new(origin, x, y, 1.0, 5.0).expect("valid");
-    let body = collection
-        .add_by_shape_input(Some(&ShapeInput::Torus(torus)))
-        .expect("torus with minor > major");
-    assert!(!body.cage().vertices().is_empty());
-    // Infinite box and plane sizes pass the API layer (only `> 0` is
-    // checked); the kernel does not range-check size either.
-    let input = BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).expect("valid");
-    assert!(
-        collection
-            .add_by_shape_input(Some(&ShapeInput::Box(input)))
-            .is_ok()
-    );
-    let plane = cw_tspline::PlaneInput::new(origin, x, y, f64::INFINITY, 2.0).expect("valid");
-    assert!(
-        collection
-            .add_by_shape_input(Some(&ShapeInput::Plane(plane)))
-            .is_ok()
-    );
-    // The kernel radius bounds: radii below 0.001 cm or above 1e8 cm are
-    // refused (outcomes 22/21 → code 3).
-    let sphere = cw_tspline::SphereInput::new(origin, x, y, 0.0005).expect("valid");
-    assert_eq!(
-        collection
-            .add_by_shape_input(Some(&ShapeInput::Sphere(sphere)))
-            .unwrap_err()
-            .code(),
-        GenericErrorCode::BadApiCallError
-    );
-    let sphere = cw_tspline::SphereInput::new(origin, x, y, 1.0e8 + 1.0).expect("valid");
-    assert!(
-        collection
-            .add_by_shape_input(Some(&ShapeInput::Sphere(sphere)))
-            .is_err()
-    );
-}
-
-/// Register 17 (open): the exact include/exclude rules of each
-/// `TSplineRelationshipTypes` value are not recorded. The crate models the
-/// structural part and returns the inputs unchanged for directional types.
-/// Run on a reference cage and dump the results; if the rules differ, extend
-/// `get_related_entities`.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn relationship_rules() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    let manager = Manager::new(ManagerOwner::FormFeature, true, vec![body]);
-    // A single face resolves; directional types return the inputs unchanged
-    // (the step cannot be validated without the kernel topology).
-    let face = Entity::Face(CageFaceId::new(0));
-    let result = manager
-        .get_related_entities(&[face], RelationshipType::Grow, 1)
-        .expect("resolved");
-    assert_eq!(result, vec![face]);
-    // Empty input and mixed entity kinds are code 3 (§6.2).
-    assert_eq!(
-        manager
-            .get_related_entities(&[], RelationshipType::Grow, 1)
-            .unwrap_err()
-            .code(),
-        GenericErrorCode::BadApiCallError
-    );
-    let mixed = [
-        Entity::Face(CageFaceId::new(0)),
-        Entity::Edge(CageEdgeId::new(0)),
+    let torus = TorusInput::new(origin, x, y, 1.0, 5.0).expect("valid");
+    create(&mut collection, ShapeInput::Torus(torus));
+    assert!(collection.item(0).unwrap().cage().vertex_count() > 0);
+    let refused = [
+        ShapeInput::Box(BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).unwrap()),
+        ShapeInput::Plane(PlaneInput::new(origin, x, y, f64::INFINITY, 2.0).unwrap()),
+        ShapeInput::Sphere(SphereInput::new(origin, x, y, 0.0005).unwrap()),
+        ShapeInput::Sphere(SphereInput::new(origin, x, y, 1.0e8 + 1.0).unwrap()),
     ];
-    assert_eq!(
-        manager
-            .get_related_entities(&mixed, RelationshipType::Grow, 1)
-            .unwrap_err()
-            .code(),
-        GenericErrorCode::BadApiCallError
-    );
+    for input in refused {
+        let error = collection.add_by_shape_input(Some(&input)).unwrap_err();
+        assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        assert_eq!(error.message(), KERNEL_REFUSAL_TEXT);
+        assert_eq!(collection.count(), 1);
+    }
 }
 
-/// Registers 17b and 31b: the real API is
-/// `insertEdge(FormInsertEdgeInput)` with `edges`, `distance`,
-/// `insertionMode`, `insertionSide`, `isObjectSnap` and `offset`, and it
-/// returns the newly created edges (their order is 17b); with the exact flag
-/// the host refuses distance ≤ −1 or ≥ 1 before the kernel runs (31b; the API
-/// code and text are open). The crate's `insert_edge(locations, mode)` is a
-/// structural stand-in without distance or created-edge list. Compare the
-/// refusal text and the edge order under Wine.
+/// Item 11 (model choice): the relationship types walk the cage. Grow adds
+/// the neighbours (it does not return the input unchanged), Invert is the
+/// complement, a Ring is closed under Ring, and a directional step that
+/// cannot be made returns the inputs.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn insert_edge_structural_rules() {
+fn relationships_walk_the_cage() {
     let mut collection = collection();
     create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![body]);
-    // An empty location array is code 3.
-    let (ok, error) = manager.insert_edge(&[], FormInsertionMode::Simple);
-    assert!(!ok);
-    assert_eq!(
-        error.expect("error").code(),
-        GenericErrorCode::BadApiCallError
-    );
-    // A location that is neither an edge nor a vertex is code 3.
-    let (ok, error) = manager.insert_edge(
-        &[Entity::Face(CageFaceId::new(0))],
-        FormInsertionMode::Simple,
-    );
-    assert!(!ok);
-    assert_eq!(
-        error.expect("error").code(),
-        GenericErrorCode::BadApiCallError
-    );
-    // Exact mode accepts a single edge location: a second one is code 3.
-    let (ok, error) = manager.insert_edge(
-        &[
-            Entity::Edge(CageEdgeId::new(0)),
-            Entity::Edge(CageEdgeId::new(1)),
-        ],
-        FormInsertionMode::Exact,
-    );
-    assert!(!ok);
-    assert_eq!(
-        error.expect("error").code(),
-        GenericErrorCode::BadApiCallError
-    );
-    // A single edge location succeeds — and returns no edge list: the
-    // `TSplineEdge[]` result (order UNCERTAIN-17b) is not modelled.
-    let (ok, error) = manager.insert_edge(
-        &[Entity::Edge(CageEdgeId::new(0))],
-        FormInsertionMode::Exact,
-    );
-    assert!(ok);
-    assert!(error.is_none());
-}
-
-/// Register 21 (open): the kernel's face-normal convention after `addFace`
-/// is not recorded. The crate builds the new cage face from the corners in
-/// the given order. Check the normals after adding under Wine; if the
-/// winding convention differs, reverse the corner order.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn add_face_orientation() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    // Fewer than three corners is code 3.
-    let corners = [
-        FaceCorner::Vertex(CageVertexId::new(0)),
-        FaceCorner::Vertex(CageVertexId::new(1)),
-    ];
-    let face_id = {
-        let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut *body]);
-        let (face, error) = manager.add_face(&corners, FormEdgeInsertionSide::Single);
-        assert!(face.is_none());
+    let (face, edge, corner) = {
+        let cage = collection.item(0).unwrap().cage();
+        (
+            Entity::face(cage.face_id(0).unwrap()),
+            Entity::edge(cage.edge_id(0).unwrap()),
+            Entity::vertex(vertex_at(cage, Point3::new(2.0, 3.0, 4.0))),
+        )
+    };
+    let manager = collection.manager();
+    let grown = manager
+        .get_related_entities(&[face], RelationshipType::Grow, None)
+        .unwrap();
+    assert_eq!(grown.len(), 5);
+    assert_eq!(grown[0], face);
+    let inverted = manager
+        .get_related_entities(&[face], RelationshipType::Invert, None)
+        .unwrap();
+    assert_eq!(inverted.len(), 23);
+    assert!(!inverted.contains(&face));
+    let ring = manager
+        .get_related_entities(&[edge], RelationshipType::Ring, None)
+        .unwrap();
+    assert!(ring.len() >= 4 && ring.contains(&edge));
+    for member in &ring {
+        let again = manager
+            .get_related_entities(&[*member], RelationshipType::Ring, None)
+            .unwrap();
+        let mut a: Vec<_> = again.iter().map(|e| format!("{e:?}")).collect();
+        let mut b: Vec<_> = ring.iter().map(|e| format!("{e:?}")).collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+    }
+    let stuck = manager
+        .get_related_entities(&[corner], RelationshipType::NextX, None)
+        .unwrap();
+    assert_eq!(stuck, vec![corner]);
+    // Input checks (§6.2): empty, mixed and body inputs are code 3.
+    let serial = manager.bodies().next().unwrap().serial();
+    for entities in [vec![], vec![face, edge], vec![Entity::body(serial)]] {
         assert_eq!(
-            error.expect("error").code(),
+            code(manager.get_related_entities(&entities, RelationshipType::Grow, None)),
             GenericErrorCode::BadApiCallError
         );
-        // Three vertex corners build the face; the winding follows the input
-        // order (the normal convention is open).
-        let corners = [
-            FaceCorner::Vertex(CageVertexId::new(0)),
-            FaceCorner::Vertex(CageVertexId::new(1)),
-            FaceCorner::Vertex(CageVertexId::new(2)),
-        ];
-        let (face, error) = manager.add_face(&corners, FormEdgeInsertionSide::Single);
-        let face = face.expect("face created");
-        assert!(error.is_none());
-        face
+    }
+}
+
+/// Item 12: `insertEdge` takes the input object, refuses an exact distance
+/// outside (−1, 1) before anything changes and returns the new edges; the
+/// whole insertion is one undo step.
+#[test]
+fn insert_edge_returns_the_new_edges() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    let (edge, faces) = {
+        let cage = collection.item(0).unwrap().cage();
+        (Entity::edge(cage.edge_id(0).unwrap()), cage.face_count())
     };
-    let face = body.face(face_id).expect("face registered");
+    let before = collection.item(0).unwrap().cage().clone();
+    let mut manager = collection.manager();
+    let mut exact = FormInsertEdgeInput::new(vec![edge], 1.0).unwrap();
+    exact.insertion_mode = FormInsertionMode::Exact;
+    let (edges, error) = manager.insert_edge(&exact);
+    assert!(edges.is_empty());
+    assert_eq!(error.unwrap().code(), GenericErrorCode::BadApiCallError);
+    let mut input = FormInsertEdgeInput::new(vec![edge], 0.5).unwrap();
+    input.insertion_side = FormEdgeInsertionSide::Single;
+    let (edges, error) = manager.insert_edge(&input);
+    assert!(error.is_none(), "{error:?}");
+    assert!(!edges.is_empty());
+    assert!(!edges.contains(&edge));
+    drop(manager);
+    assert!(collection.item(0).unwrap().cage().face_count() > faces);
+    assert!(collection.undo());
+    assert_eq!(collection.item(0).unwrap().cage().clone(), before);
+}
+
+/// Item 13 (model choice): a face added beside an existing face is wound
+/// opposite to it along the shared edge, whatever order the corners come in.
+#[test]
+fn add_face_orients_against_its_neighbours() {
+    let mut collection = collection();
+    create(&mut collection, ShapeInput::Plane(plane_input()));
+    let (a, b) = {
+        let cage = collection.item(0).unwrap().cage();
+        (
+            vertex_at(cage, Point3::new(0.0, 0.0, 0.0)),
+            vertex_at(cage, Point3::new(1.0, 0.0, 0.0)),
+        )
+    };
+    // The plane face walks a → b; these corners walk a → b too.
+    let input = FormAddFaceInput::new(vec![
+        FaceCorner::Vertex(a),
+        FaceCorner::Vertex(b),
+        FaceCorner::Point(Point3::new(1.0, -1.0, 0.0)),
+        FaceCorner::Point(Point3::new(0.0, -1.0, 0.0)),
+    ])
+    .unwrap();
+    let (face, error) = collection.manager().add_face(&input);
+    assert!(error.is_none(), "{error:?}");
+    let EntityTarget::Face(face) = face.unwrap().target else {
+        panic!("a face");
+    };
+    let body = collection.item(0).unwrap();
+    let loop_ = body.face(face).unwrap().vertices();
+    let i = loop_.iter().position(|&v| v == b).unwrap();
+    assert_eq!(loop_[(i + 1) % loop_.len()], a);
+    assert!(body.cage().edges().all(|e| e.faces().len() <= 2));
+}
+
+/// Item 14 (model choice): every body gets a token from its design that
+/// resolves back to it; a proxy has its own token.
+#[test]
+fn entity_tokens_resolve() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    create_box(&mut collection);
+    let design = collection.design().clone();
+    let (a, b) = (collection.item(0).unwrap(), collection.item(1).unwrap());
+    assert_ne!(a.entity_token(), b.entity_token());
     assert_eq!(
-        face.vertices(),
-        &[
-            CageVertexId::new(0),
-            CageVertexId::new(1),
-            CageVertexId::new(2)
-        ]
+        design.find_entity_by_token(a.entity_token()),
+        Some(Entity::body(a.serial()))
     );
-    // A grip corner returns null without an error: the kernel's topology
-    // (T-junctions, edge-insertion sides) is not modelled.
-    let corners = [
-        FaceCorner::Vertex(CageVertexId::new(0)),
-        FaceCorner::Vertex(CageVertexId::new(1)),
-        FaceCorner::Grip(CageGripId::new(0)),
-    ];
-    let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut *body]);
-    let (face, error) = manager.add_face(&corners, FormEdgeInsertionSide::Both);
-    assert!(face.is_none());
-    assert!(error.is_none());
-}
-
-/// Registers 71 and 72 (open): whether entity tokens are written into .f3d
-/// and how they stay valid across delete, rollback, save/reopen and
-/// proxy/native lookup are open. The crate stores the token as the empty
-/// string and models no token generation or persistence;
-/// `FormFeatureHandle` carries a raw index only. Inspect an .f3d archive and
-/// run the token-validity differential test.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn entity_token_empty() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    // No token generation is modelled: the browser token is empty.
-    assert_eq!(body.entity_token(), "");
-    // The form-feature handle carries identity only.
-    let handle = FormFeatureHandle::new(7);
-    assert_eq!(handle.index(), 7);
-    body.set_parent_form_feature(Some(handle));
-    assert_eq!(body.parent_form_feature().0, Some(handle));
-    // The serial is a process-wide index, stable for the body's lifetime.
-    let serial = body.serial();
-    assert!(serial < usize::MAX);
-}
-
-/// Register 74 (open): whether existing `TSpline*` handles stay valid after
-/// an edit is open. The crate's handles are identity values (serials, raw
-/// feature indices) that edits never invalidate. Hold handles across
-/// `move`/`insertEdge` under Wine.
-#[test]
-#[ignore = "needs differential confirmation"]
-fn handles_stay_valid_after_edit() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    let serial = body.serial();
-    let handle = FormFeatureHandle::new(3);
-    body.set_parent_form_feature(Some(handle));
-    // Edit the body: a translation and a grip move leave every identity
-    // value untouched.
-    assert!(body.move_by(Vector3::new(1.0, 2.0, 3.0)).0);
-    let grip = body.cage().grips().first().expect("a grip").id();
-    assert!(body.move_grip(grip, Point3::new(9.0, 9.0, 9.0)));
-    assert_eq!(body.serial(), serial);
-    assert_eq!(body.parent_form_feature().0, Some(handle));
-    // The entity ids survive too: face 0 still resolves after the edits.
-    assert!(body.face(CageFaceId::new(0)).is_some());
-}
-
-/// Register 87 (open): whether every direct-modeling T-Spline body lacks a
-/// feature reference — so that `parentFormFeature` always fails with code 2
-/// for them — is open. The crate raises code 2 when the stored reference has
-/// no target. Query it in a direct design under Wine.
-#[test]
-fn parent_form_feature_code_2() {
-    let mut collection = collection();
-    create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    // No stored reference: null with a code-2 error, not a quiet null.
-    let (handle, error) = body.parent_form_feature();
-    assert!(handle.is_none());
+    let occurrence = design.add_occurrence(Matrix4::IDENTITY).unwrap();
+    let proxy = a.proxy_entity_token(occurrence);
+    assert_ne!(proxy, a.entity_token());
     assert_eq!(
-        error.expect("error").code(),
+        design.find_entity_by_token(&proxy),
+        Some(Entity::body(a.serial()).in_occurrence(occurrence))
+    );
+}
+
+/// Item 16 (model choice): handles of entities an edit keeps stay valid;
+/// handles of entities an undo removes no longer resolve (code 2).
+#[test]
+fn handles_after_edit_and_undo() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    let (serial, edge) = {
+        let body = collection.item(0).unwrap();
+        (body.serial(), Entity::edge(body.cage().edge_id(0).unwrap()))
+    };
+    assert!(
+        collection.bodies_mut()[0]
+            .move_by(Vector3::new(1.0, 2.0, 3.0))
+            .0
+    );
+    let input = FormInsertEdgeInput::new(vec![edge], 0.5).unwrap();
+    let (new_edges, _) = collection.manager().insert_edge(&input);
+    assert!(!new_edges.is_empty());
+    let body = collection.item(0).unwrap();
+    assert_eq!(body.serial(), serial);
+    let EntityTarget::Edge(id) = edge.target else {
+        unreachable!()
+    };
+    assert!(body.edge(id).is_some());
+    assert!(collection.undo());
+    let manager = collection.manager();
+    assert_eq!(
+        code(manager.get_related_entities(&new_edges[..1], RelationshipType::Grow, None)),
         GenericErrorCode::InternalValidationError
     );
-    // A stored reference resolves.
-    let handle = FormFeatureHandle::new(1);
-    body.set_parent_form_feature(Some(handle));
-    let (resolved, error) = body.parent_form_feature();
-    assert_eq!(resolved, Some(handle));
-    assert!(error.is_none());
-    // Clearing the reference restores the code-2 failure.
-    body.set_parent_form_feature(None);
-    assert!(body.parent_form_feature().1.is_some());
+    assert!(
+        manager
+            .get_related_entities(&[edge], RelationshipType::Grow, None)
+            .is_ok()
+    );
 }
 
-/// Register 88 (narrowed): the search order, tie handling and `offset`
-/// displacement are settled; the remaining open items (self-exclusion,
-/// occurrence and face/curve order, the sketch vector, the displacement
-/// formula, the insert-edge/insert-point snap path, the off-edge projection
-/// and the returned entity identity) are listed in `UNCERTAIN.md`. The crate
-/// validates a non-null `snapDirection` as a valid unscaled transform even
-/// when object snap is off, and models no snap search. Read
-/// `TSplineUtil::getBodiesinRootComponent` and run the Wine fixtures.
+/// Item 15: the edge's smooth geometry runs from its start vertex to its
+/// end vertex on the limit surface.
 #[test]
-#[ignore = "needs differential confirmation"]
+fn smooth_geometry_runs_start_to_end() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    let body = collection.item(0).unwrap();
+    for edge in body.cage().edges() {
+        let curve = body.edge_smooth_geometry(edge.id()).unwrap();
+        let points = curve.control_points();
+        assert_eq!(
+            points[0],
+            body.vertex_smooth_geometry(edge.start()).unwrap()
+        );
+        assert_eq!(
+            *points.last().unwrap(),
+            body.vertex_smooth_geometry(edge.end()).unwrap()
+        );
+    }
+}
+
+/// Item 17: `parentFormFeature` follows the collection's owner; a
+/// Component-owned body has no feature reference (code 2).
+#[test]
+fn parent_form_feature_follows_the_owner() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    let (feature, error) = collection.item(0).unwrap().parent_form_feature();
+    assert_eq!(feature, Some(FormFeatureHandle::new(1)));
+    assert!(error.is_none());
+    let mut direct = TsplineBodies::new(Design::new(true), BodiesOwner::Component);
+    create_box(&mut direct);
+    let (feature, error) = direct.item(0).unwrap().parent_form_feature();
+    assert!(feature.is_none());
+    assert_eq!(
+        error.unwrap().code(),
+        GenericErrorCode::InternalValidationError
+    );
+}
+
+/// Item 18: a non-null `snapDirection` must be a transform without scaling,
+/// even when object snap is off.
+#[test]
 fn snap_direction_validation() {
     let mut collection = collection();
     create_box(&mut collection);
-    let body = &mut collection.bodies_mut()[0];
-    let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![body]);
-    let (origin, x, y) = frame();
-    let z = x.expect("x").cross(y.expect("y"));
-    // A non-null snap direction is validated even when object snap is off:
-    // a valid coordinate system passes.
-    let mut input = cw_tspline::EditFormInput {
-        entities: vec![Entity::Face(CageFaceId::new(0))],
-        transform: Matrix4::IDENTITY,
-        snap_direction: Some(Matrix4::from_coordinate_system(
-            origin.expect("origin"),
-            x.expect("x"),
-            y.expect("y"),
-            z,
-        )),
-        ..cw_tspline::EditFormInput::default()
-    };
-    assert!(manager.edit_form(&input).0);
-    // A singular direction (a zero axis) is code 3.
-    input.snap_direction = Some(Matrix4::from_coordinate_system(
-        Point3::ORIGIN,
-        Vector3::ZERO,
-        Vector3::Y,
-        Vector3::Z,
-    ));
-    let (ok, error) = manager.edit_form(&input);
-    assert!(!ok);
-    assert_eq!(
-        error.expect("error").code(),
-        GenericErrorCode::BadApiCallError
-    );
-    // A non-perpendicular direction is code 3.
+    let face = Entity::face(collection.item(0).unwrap().cage().face_id(0).unwrap());
+    let mut manager = collection.manager();
+    let mut input = EditFormInput::new(vec![face], Matrix4::IDENTITY).unwrap();
     input.snap_direction = Some(Matrix4::from_coordinate_system(
         Point3::ORIGIN,
         Vector3::X,
-        Vector3::new(1.0, 1.0, 0.0),
+        Vector3::Y,
         Vector3::Z,
     ));
-    let (ok, error) = manager.edit_form(&input);
-    assert!(!ok);
-    assert_eq!(
-        error.expect("error").code(),
-        GenericErrorCode::BadApiCallError
-    );
+    assert!(manager.edit_form(&input).0);
+    for (x, y) in [
+        (Vector3::ZERO, Vector3::Y),
+        (Vector3::X, Vector3::new(1.0, 1.0, 0.0)),
+        (Vector3::X * 2.0, Vector3::Y * 2.0),
+    ] {
+        input.snap_direction = Some(Matrix4::from_coordinate_system(
+            Point3::ORIGIN,
+            x,
+            y,
+            x.cross(y),
+        ));
+        let (ok, error) = manager.edit_form(&input);
+        assert!(!ok);
+        assert_eq!(error.unwrap().code(), GenericErrorCode::BadApiCallError);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reference pins (ignored until the captures exist)
+// ---------------------------------------------------------------------------
+
+fn reference(name: &str) -> String {
+    let dir = std::env::var_os("CW_TSPLINE_REFERENCE_DIR")
+        .expect("CW_TSPLINE_REFERENCE_DIR names the directory of reference captures");
+    let path = std::path::Path::new(&dir).join(name);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("reference capture {}: {err}", path.display()))
+}
+
+fn records(name: &str) -> Vec<Vec<String>> {
+    reference(name)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.split_whitespace().map(str::to_string).collect())
+        .collect()
+}
+
+fn indices(field: &str) -> Vec<u32> {
+    if field == "-" {
+        return Vec::new();
+    }
+    field
+        .split(',')
+        .map(|s| s.parse().expect("an index"))
+        .collect()
+}
+
+fn flag(field: &str) -> bool {
+    match field {
+        "0" => false,
+        "1" => true,
+        other => panic!("a 0/1 flag, not {other}"),
+    }
+}
+
+/// Items 3, 5 and 7. Capture `box-default.tsm`: `getTSMDescription` of the
+/// default box (2 × 3 × 4 cm, counts 2, 2, 2, identity frame). The pin
+/// checks that the capture decodes to the crate's cage — same entity counts,
+/// the same face loops in the same order and start — and then that the
+/// crate's description is byte-identical.
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_box_description() {
+    let text = reference("box-default.tsm");
+    let mut collection = collection();
+    create_box(&mut collection);
+    let body = collection.item(0).unwrap();
+    let theirs = decode_cage(&read_tsm(&text).expect("the capture parses")).expect("decodes");
+    let ours = body.cage();
+    assert_eq!(theirs.vertex_count(), ours.vertex_count());
+    assert_eq!(theirs.edge_count(), ours.edge_count());
+    assert_eq!(theirs.face_count(), ours.face_count());
+    for (a, b) in theirs.faces().zip(ours.faces()) {
+        let pa: Vec<Point3> = a
+            .vertices()
+            .iter()
+            .map(|&v| theirs.vertex(v).unwrap().position())
+            .collect();
+        let pb: Vec<Point3> = b
+            .vertices()
+            .iter()
+            .map(|&v| ours.vertex(v).unwrap().position())
+            .collect();
+        assert_eq!(pa, pb);
+    }
+    assert_eq!(body.get_tsm_description().unwrap(), text);
+}
+
+/// Item 1. Capture `error-codes.txt`: records `<case> <code>` with the code
+/// `getLastError` reports for each case below.
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_error_codes() {
+    let (_, x, y) = frame();
+    for record in records("error-codes.txt") {
+        let mut collection = collection();
+        create_box(&mut collection);
+        let ours = match record[0].as_str() {
+            "box-input-null-origin" => code(BoxInput::new(None, x, y, 1.0, 1.0, 1.0)),
+            "add-by-shape-input-null" => code(collection.add_by_shape_input(None)),
+            "item-out-of-range" => code(collection.item(99)),
+            "related-entities-empty" => code(collection.manager().get_related_entities(
+                &[],
+                RelationshipType::Grow,
+                None,
+            )),
+            "set-name-empty" => collection.bodies_mut()[0]
+                .set_name(Some(""))
+                .1
+                .unwrap()
+                .code(),
+            other => panic!("unknown case {other}"),
+        };
+        let theirs: i32 = record[1].parse().expect("a code");
+        assert_eq!(ours as i32, theirs, "{}", record[0]);
+    }
+}
+
+/// Item 2. Capture `rename-rules.txt`: records `<case> <accepted 0|1>` for
+/// the cases `whitespace` (the name "  ") and `duplicate` (the name of
+/// another body of the collection).
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_rename_rules() {
+    for record in records("rename-rules.txt") {
+        let mut collection = collection();
+        create_box(&mut collection);
+        create_box(&mut collection);
+        let name = match record[0].as_str() {
+            "whitespace" => "  ".to_string(),
+            "duplicate" => collection.item(1).unwrap().name().to_string(),
+            other => panic!("unknown case {other}"),
+        };
+        let (ok, _) = collection.bodies_mut()[0].set_name(Some(&name));
+        assert_eq!(ok, flag(&record[1]), "{}", record[0]);
+    }
+}
+
+/// Item 4. Captures `t-point.tsm` (a description whose cage has a T-point)
+/// and `t-point-side-counts.txt` (one record per face, in face order: its
+/// `sideCount`).
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_side_counts() {
+    let mut collection = collection();
+    let body = collection
+        .add_by_tsm_description(Some(&reference("t-point.tsm")))
+        .expect("the capture imports");
+    let ours: Vec<usize> = body.cage().faces().map(|f| f.side_count()).collect();
+    let theirs: Vec<usize> = records("t-point-side-counts.txt")
+        .iter()
+        .map(|r| r[0].parse().expect("a count"))
+        .collect();
+    assert_eq!(ours, theirs);
+}
+
+/// Item 10. Capture `unusual-inputs.txt`: records `<case> <created 0|1>` for
+/// `infinite-box` (xSize +∞), `infinite-plane` (xSize +∞) and
+/// `crossed-torus` (major 1 cm, minor 5 cm).
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_unusual_inputs() {
+    let (origin, x, y) = frame();
+    for record in records("unusual-inputs.txt") {
+        let input = match record[0].as_str() {
+            "infinite-box" => {
+                ShapeInput::Box(BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).unwrap())
+            }
+            "infinite-plane" => {
+                ShapeInput::Plane(PlaneInput::new(origin, x, y, f64::INFINITY, 1.0).unwrap())
+            }
+            "crossed-torus" => ShapeInput::Torus(TorusInput::new(origin, x, y, 1.0, 5.0).unwrap()),
+            other => panic!("unknown case {other}"),
+        };
+        let mut collection = collection();
+        let created = collection.add_by_shape_input(Some(&input)).is_ok();
+        assert_eq!(created, flag(&record[1]), "{}", record[0]);
+    }
+}
+
+/// Item 11. Capture `box-relationships.txt` on the default box: records
+/// `<type value> <f|e|v> <input indices> <output indices>` (collection
+/// indices; `-` for an empty list), with null `transform`.
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_relationships() {
+    let mut collection = collection();
+    create_box(&mut collection);
+    for record in records("box-relationships.txt") {
+        let value: i32 = record[0].parse().expect("a type value");
+        let cage = collection.item(0).unwrap().cage();
+        let entity = |i: u32| match record[1].as_str() {
+            "f" => Entity::face(cage.face_id(i).unwrap()),
+            "e" => Entity::edge(cage.edge_id(i).unwrap()),
+            "v" => Entity::vertex(cage.vertex_id(i).unwrap()),
+            other => panic!("unknown kind {other}"),
+        };
+        let inputs: Vec<Entity> = indices(&record[2]).into_iter().map(entity).collect();
+        let theirs: Vec<Entity> = indices(&record[3]).into_iter().map(entity).collect();
+        let manager = collection.manager();
+        let ours = manager
+            .get_related_entities_by_value(&inputs, value, None)
+            .expect("related");
+        assert_eq!(ours, theirs, "{record:?}");
+    }
+}
+
+/// Item 12. Capture `box-insert-edge.txt` on the default box: records
+/// `<edge index> <distance> <mode 0|1> <side 0|1> <new edge indices>`, each
+/// run on a fresh box.
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_insert_edge() {
+    for record in records("box-insert-edge.txt") {
+        let mut collection = collection();
+        create_box(&mut collection);
+        let cage = collection.item(0).unwrap().cage();
+        let edge = Entity::edge(cage.edge_id(record[0].parse().unwrap()).unwrap());
+        let mut input = FormInsertEdgeInput::new(vec![edge], record[1].parse().unwrap()).unwrap();
+        assert!(input.set_insertion_mode_value(record[2].parse().unwrap()));
+        assert!(input.set_insertion_side_value(record[3].parse().unwrap()));
+        let (edges, error) = collection.manager().insert_edge(&input);
+        assert!(error.is_none(), "{error:?}");
+        let ours: Vec<u32> = edges
+            .iter()
+            .map(|e| match e.target {
+                EntityTarget::Edge(id) => id.index(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(ours, indices(&record[4]), "{record:?}");
+    }
+}
+
+/// Item 13. Capture `plane-add-face.tsm`: `getTSMDescription` after
+/// `addFace` on the default plane with the corners of
+/// `add_face_orients_against_its_neighbours`. The pin compares the loop of
+/// the added face (positions, order and start).
+#[test]
+#[ignore = "needs a reference capture"]
+fn reference_add_face() {
+    let text = reference("plane-add-face.tsm");
+    let theirs = decode_cage(&read_tsm(&text).expect("parses")).expect("decodes");
+    let mut collection = collection();
+    create(&mut collection, ShapeInput::Plane(plane_input()));
+    let (a, b) = {
+        let cage = collection.item(0).unwrap().cage();
+        (
+            vertex_at(cage, Point3::new(0.0, 0.0, 0.0)),
+            vertex_at(cage, Point3::new(1.0, 0.0, 0.0)),
+        )
+    };
+    let input = FormAddFaceInput::new(vec![
+        FaceCorner::Vertex(a),
+        FaceCorner::Vertex(b),
+        FaceCorner::Point(Point3::new(1.0, -1.0, 0.0)),
+        FaceCorner::Point(Point3::new(0.0, -1.0, 0.0)),
+    ])
+    .unwrap();
+    assert!(collection.manager().add_face(&input).1.is_none());
+    let ours = collection.item(0).unwrap().cage();
+    let loop_of = |cage: &Cage| -> Vec<Point3> {
+        let face = cage.faces().last().unwrap();
+        face.vertices()
+            .iter()
+            .map(|&v| cage.vertex(v).unwrap().position())
+            .collect()
+    };
+    assert_eq!(loop_of(ours), loop_of(&theirs));
 }
