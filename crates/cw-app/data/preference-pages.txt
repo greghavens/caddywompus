@@ -429,3 +429,88 @@ item 0.000001 0.000001
 item 0.0000001 0.0000001
 item 0.00000001 0.00000001
 > bool UnitDisplayHideTrailingZeroesId 1 Hide trailing zeroes
+
+# Manufacture: the general manufacturing settings, then each group in the product's order.
+# Options the product hides, and its cloud library switch, are left out.
+page General/Manufacture
+text CAMExternalEditorId - Post processor editor
+text CAMExternalNCEditorId - NC file editor
+choice DefaultWorkspaceTab LastUsed Default workspace tab
+item LastUsed Last Used
+item MillingTab Milling
+item TurningTab Turning
+item AdditiveTab Additive
+item ProbingTab Inspection
+item FabricationTab Fabrication
+choice DefaultOperationType FromActiveTab Default operation type
+item FromActiveTab From Active Tab
+item LastUsed Last Used
+item Milling Milling
+item Turning Turning
+item Cutting Cutting
+item Additive Additive
+choice DefaultOperationTool LastToolInSetup Default operation tool
+item LastToolInSetup From previous operation
+item MostRecentlyUsedTool From last used operation
+heading Browser Display Properties
+bool ShowToolNumber 1 Show tool number
+bool ShowToolCompensationOffsets 0 Show tool compensation offsets
+bool ShowMachiningTime 0 Show operation machining time
+bool ShowToolDescription 0 Show tool description
+bool ShowSetupWorkOffsetsAndSpindle 0 Show setup work offset and spindle
+bool ShowCycleType 1 Show cycle type
+bool ShowManualNC 1 Show manual NC
+bool ShowPatternType 1 Show pattern type
+bool ToolpathHighlighting 1 Highlight toolpaths in canvas
+bool ShowToolpathWhenEditing 0 Show toolpath when editing
+bool ShowNcProgramToolpaths 0 Show toolpaths in NC Program
+heading Prompts
+bool AskBeforeGeneratingValid 1 Confirm generation when already valid
+bool GenerateOnChange 1 Automatically generate toolpath on operation change
+bool ShowXRefOverrideParameterObjects 1 Show overridden parameters after reference document update
+bool EnableSaveAs 0 Show the Save As dialog when posting from NC Programs
+heading Additive
+bool GenerateAdditiveArrangeOnChange 1 Generate Additive Arrange on creation or edit
+bool GenerateSupportsOnChange 1 Generate Supports on creation or edit
+bool GenerateAdditiveToolpathsOnChange 1 Generate Additive Toolpaths on print setting edit
+bool GenerateOrientationOnChange 1 Generate Optimized Orientations on creation or edit
+bool GenerateAdditiveToolpathsOnSetupCreation 0 Generate Additive Toolpath on Setup creation
+bool GenerateInterferenceAnalysisOnChange 1 Generate Interference Analysis on creation or edit
+heading Inspection Results
+bool UseInspectionProjection 1 Use project-to-CAD calculation
+double ProjectionSearchDistance 1 -1e300 1e300 0.1 Projection search distance (mm)
+choice ResultsDisplayType cylinder Results display type
+item confetti Confetti
+item cylinder Cylinder
+heading Colors
+choice ToleranceColors manufacturingColors Tolerance Colors (above upper tolerance / below lower tolerance)
+item manufacturingColors Blue (above) / Red (below) Default
+item inspectionColors Red (above) / Blue (below)
+heading Tool Library
+bool EnableLogging 0 Enable logging
+bool EnableSnapToHome 0 Reset 3D tool preview
+bool EnableToolValidationErrors 0 Show validation errors and warnings in tool list
+heading Manufacturing Model
+bool EnableComponentSources 0 Enable component sources
+heading Turning
+bool DiameterProgramming 0 Diameter Programming
+heading IPS and Remaining Stock
+choice IpsGenerationMode MachineWorksGeneration Processing Mode
+item MachineWorksGeneration Standard (computer processor)
+item GpuGeneration Faster (graphics processor)
+when IpsGenerationMode MachineWorksGeneration
+bool TurningIpsAndRestSafeMode 0 Safe mode for turning
+bool MeshCheckSafety 1 In-Process Stock - Mesh Check Safety
+choice IpsGenerationGpuMode GpuRefineOff GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+choice RestGenerationGpuMode GpuRefineEdge GPU Processing Mode
+item GpuRefineOff Faster (graphics processor)
+item GpuRefineEdge Faster (graphics processor)
+item GpuRefineEnhance Faster (graphics processor)
+bool UseMachineWorksGpuForIpsAndRest 0 Use MachineWorks GPU for IPS and rest stock generation
+heading Simulation
+bool SimulationStockSafeMode 0 Stock safe mode
+heading CAM Data
+bool ImportLinkedCAMData 1 Enable CAM data import
