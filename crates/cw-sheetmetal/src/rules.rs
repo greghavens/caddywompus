@@ -1,5 +1,5 @@
 //! §4 Sheet-metal rules: the two collections, the rules, the value objects with the §4.3
-//! set-time checks, the built-in library (ADSKRule1–6 with their fixed GUIDs) and the
+//! set-time checks, the built-in library (BuiltInRule1–6 with their fixed GUIDs) and the
 //! fail-safe rule.
 //!
 //! Ownership model: a collection owns its rules (`Rc<RefCell<RuleData>>`); a [`SheetMetalRule`]
@@ -437,7 +437,7 @@ impl SheetMetalRules {
 
     /// The local rule library with the six built-in rules (§4.4) in file order. The
     /// clean-profile end state is modelled directly: the active-rule preference is filled
-    /// with the first rule read successfully, ADSKRule1 (§4.4, U-19).
+    /// with the first rule read successfully, BuiltInRule1 (§4.4, U-19).
     #[must_use]
     pub fn library() -> Self {
         Self {
@@ -585,7 +585,7 @@ pub struct SheetMetalRule {
 }
 
 impl SheetMetalRule {
-    /// The fail-safe rule (§4.4 `getFailSafeExampleRule`): equals ADSKRule1 — the same name
+    /// The fail-safe rule (§4.4 `getFailSafeExampleRule`): equals BuiltInRule1 — the same name
     /// and GUID, Steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
     /// library cannot supply a rule; detached from any collection here.
     #[must_use]
@@ -1109,17 +1109,16 @@ impl SheetMetalRuleValue {
     }
 }
 
-/// The six built-in library rules (§4.4, `SheetMetalADSKRules.xml`, schema version 2), in
-/// file order. The display names are the LOCID keys here: the localized texts are not in
-/// the dumped resources (§4.4: "The Rust library must read it from those resources at run
-/// time").
+/// The six built-in library rules (§4.4, the built-in rule file, schema version 2), in file
+/// order. The display names are our own: the rules are identified by their fixed GUIDs, and
+/// localized names, when present, come from resources read at run time (§4.4).
 const BUILT_IN_NAMES: [&str; 6] = [
-    "ADSKRule1",
-    "ADSKRule2",
-    "ADSKRule3",
-    "ADSKRule4",
-    "ADSKRule5",
-    "ADSKRule6",
+    "BuiltInRule1",
+    "BuiltInRule2",
+    "BuiltInRule3",
+    "BuiltInRule4",
+    "BuiltInRule5",
+    "BuiltInRule6",
 ];
 
 /// The fixed GUIDs of the built-in rules (§4.4), in the same order as [`BUILT_IN_NAMES`].
@@ -1187,8 +1186,8 @@ mod tests {
     fn built_in_library_shape() {
         let library = SheetMetalRules::library();
         assert_eq!(library.count(), 6);
-        let rule1 = library.item(0).expect("ADSKRule1");
-        assert_eq!(rule1.name(), "ADSKRule1");
+        let rule1 = library.item(0).expect("BuiltInRule1");
+        assert_eq!(rule1.name(), "BuiltInRule1");
         assert_eq!(rule1.units(), "mm");
         assert_eq!(
             rule1.guid().as_deref(),
@@ -1198,7 +1197,7 @@ mod tests {
         // Thickness 2.50 mm = 0.25 cm.
         assert!((rule1.thickness().value().expect("evaluates") - 0.25).abs() < 1e-12);
         // Round rules read back their placement as Intersection; Straight/Tear shapes mask.
-        let rule4 = library.item(3).expect("ADSKRule4");
+        let rule4 = library.item(3).expect("BuiltInRule4");
         assert_eq!(rule4.units(), "in");
         assert_eq!(rule4.relief_shape(), BendReliefShapes::Round);
         assert_eq!(rule4.two_bend_relief_shape(), TwoBendReliefShapes::Round);
@@ -1206,20 +1205,20 @@ mod tests {
             rule4.two_bend_relief_placement(),
             TwoBendReliefPlacements::Intersection
         );
-        let rule3 = library.item(2).expect("ADSKRule3");
+        let rule3 = library.item(2).expect("BuiltInRule3");
         assert_eq!(
             rule3.two_bend_relief_placement(),
             TwoBendReliefPlacements::No
         );
-        // The clean-profile default is ADSKRule1 (§4.4, U-19).
-        assert_eq!(library.active_rule_name().as_deref(), Some("ADSKRule1"));
-        assert_eq!(library.default_rule().expect("default").name(), "ADSKRule1");
+        // The clean-profile default is BuiltInRule1 (§4.4, U-19).
+        assert_eq!(library.active_rule_name().as_deref(), Some("BuiltInRule1"));
+        assert_eq!(library.default_rule().expect("default").name(), "BuiltInRule1");
     }
 
     #[test]
     fn value_set_roundtrip_and_formatting() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("BuiltInRule1");
         let thickness = rule.thickness();
         // §22.1: 0.1234567891234 reads back 0.123457 cm and 0.123457.
         thickness.set_value(0.1234567891234).expect("in range");
@@ -1233,7 +1232,7 @@ mod tests {
     #[test]
     fn thickness_self_reference_is_rejected() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("BuiltInRule1");
         let err = rule
             .thickness()
             .set_expression("Thickness / 2")
@@ -1255,7 +1254,7 @@ mod tests {
     #[test]
     fn bound_failures_carry_the_verbatim_messages() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("BuiltInRule1");
         let err = rule.bend_radius().set_value(0.0).expect_err("below min");
         assert_eq!(err.message(), "Bend Radius set failed: 0 < 0.001 min");
         // 0.001 cm itself is accepted (within 1e-6 of the bound).
@@ -1277,7 +1276,7 @@ mod tests {
     #[test]
     fn round_relief_whole_rule_check() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("ADSKRule4: Round relief");
+        let rule = library.item(3).expect("BuiltInRule4: Round relief");
         // Width Thickness, depth Thickness * 0.5: equality passes (0.127 >= 0.5 * 0.254).
         // Raise the depth so a later width increase trips the check.
         rule.relief_depth().set_value(1.0).expect("depth raised");
@@ -1301,7 +1300,7 @@ mod tests {
     #[test]
     fn two_bend_placement_rules() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("ADSKRule4: Round two-bend");
+        let rule = library.item(3).expect("BuiltInRule4: Round two-bend");
         // Round accepts Intersection/Tangent/Vertex; No throws.
         rule.set_two_bend_relief_placement(TwoBendReliefPlacements::Vertex)
             .expect("Vertex accepted");
@@ -1351,7 +1350,7 @@ mod tests {
     #[test]
     fn k_factor_bounds() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("BuiltInRule1");
         rule.set_k_factor(0.0).expect("lower bound allowed");
         rule.set_k_factor(1.0).expect("upper bound allowed");
         let err = rule.set_k_factor(1.5).expect_err("above range");
@@ -1361,7 +1360,7 @@ mod tests {
         );
         assert!(rule.set_k_factor(f64::NAN).is_err(), "NaN rejected");
         assert_eq!(rule.k_factor(), 1.0, "the failed sets changed nothing");
-        // The fail-safe rule carries a copy of the ADSKRule1 record (K 0.44), not a
+        // The fail-safe rule carries a copy of the BuiltInRule1 record (K 0.44), not a
         // record-less rule; a record-less rule reads DEFAULT_K_FACTOR (§4.2 getter).
         let detached = SheetMetalRule::fail_safe();
         assert_eq!(detached.k_factor(), DEFAULT_K_FACTOR);
@@ -1386,7 +1385,7 @@ mod tests {
             "Invalid index, greater than number of design rules"
         );
 
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("BuiltInRule1");
         let copy = design.add_by_copy(&rule1, "MyRule").expect("unique name");
         assert_eq!(copy.name(), "MyRule");
         assert_eq!(copy.units(), "mm");
@@ -1411,10 +1410,10 @@ mod tests {
     #[test]
     fn default_and_used_and_delete() {
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("BuiltInRule1");
         assert!(rule1.is_default().expect("library getter"));
         // Setting a new default clears the previous one (single preference slot, U-14).
-        let rule2 = library.item(1).expect("ADSKRule2");
+        let rule2 = library.item(1).expect("BuiltInRule2");
         assert!(rule2.set_is_default(true).expect("library setter"));
         assert!(!rule1.is_default().expect("library getter"));
         assert!(rule2.is_default().expect("library getter"));
@@ -1458,7 +1457,7 @@ mod tests {
     fn name_setter_rules() {
         let design = SheetMetalRules::design("TestDesign");
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("ADSKRule1");
+        let rule1 = library.item(0).expect("BuiltInRule1");
         let rule = design.add_by_copy(&rule1, "R").expect("added");
         let other = design.add_by_copy(&rule1, "R2").expect("added");
         // A name taken by another rule of the collection fails.
@@ -1480,7 +1479,7 @@ mod tests {
     #[test]
     fn thickness_refresh_runs_on_thickness_sets() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("ADSKRule1");
+        let rule = library.item(0).expect("BuiltInRule1");
         // A dependent expression survives a thickness change.
         rule.bend_radius()
             .set_expression("Thickness / 2")
@@ -1492,9 +1491,9 @@ mod tests {
     }
 
     #[test]
-    fn fail_safe_rule_equals_adsk_rule1() {
+    fn fail_safe_rule_equals_built_in_rule1() {
         let fail_safe = SheetMetalRule::fail_safe();
-        assert_eq!(fail_safe.name(), "ADSKRule1");
+        assert_eq!(fail_safe.name(), "BuiltInRule1");
         assert_eq!(fail_safe.units(), "mm");
         assert_eq!(
             fail_safe.guid().as_deref(),
