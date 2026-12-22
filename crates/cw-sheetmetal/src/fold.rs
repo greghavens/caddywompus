@@ -330,7 +330,7 @@ impl FoldBendLineDefinition {
     /// `bendAngleValue` (§12.4): set — works in both contexts. The setter
     /// null-checks the value (`INVALID_BEND_ANGLE_VALUE_ARG_MSG`); the typed
     /// `ValueInput` cannot be null, so that check is unrepresentable. On a
-    /// feature it needs the roll-back ("The feature cannot be edited", code 3) and the
+    /// feature it needs the roll-back (`CANNOT_BE_EDITED_MSG`, code 3) and the
     /// edited fold must pass the `add` validation (§12.6) before it is written.
     ///
     /// # Errors
@@ -390,9 +390,9 @@ impl FoldBendLineDefinition {
     /// The member has two paths:
     ///
     /// - **Input path** (temporary): the definition is removed from its input's
-    ///   collection; when it is no longer there the call fails with "deleteMe is only
-    ///   supported for temporary (input) bend line definitions" (code 3).
-    /// - **Feature path**: the roll-back guard ("The feature cannot be edited", code 3),
+    ///   collection; when it is no longer there the call fails with
+    ///   `DELETE_NOT_ATTACHED_MSG` (code 3).
+    /// - **Feature path**: the roll-back guard (`CANNOT_BE_EDITED_MSG`, code 3),
     ///   then the line is found in the feature (`BEND_LINE_NOT_FOUND_MSG` when
     ///   absent), then the deletion goes through the fold request — which refuses zero
     ///   bend lines, so deleting the **last** line of an existing fold fails with code 3
@@ -756,7 +756,7 @@ struct FoldShared {
 ///
 /// The setters edit an existing feature (§1.10): they need the timeline marker
 /// immediately before the feature ([`FoldFeature::timeline_object`] → `roll_to(true)`),
-/// otherwise they fail with code 3 ("The feature cannot be edited") and change nothing;
+/// otherwise they fail with code 3 (`CANNOT_BE_EDITED_MSG`) and change nothing;
 /// the edited fold must then pass the `add` validation before it is written.
 #[derive(Clone, Debug)]
 pub struct FoldFeature {
