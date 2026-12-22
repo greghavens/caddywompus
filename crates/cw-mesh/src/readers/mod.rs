@@ -1,5 +1,5 @@
 //! The §7.1 import readers: STL (§7.1 step 7), OBJ (§7.1 step 6) and 3MF
-//! (§7.1 step 8), and the [`add_mesh_file`] dispatch they hang off.
+//! (§7.1 step 8), and [`add_mesh_file`], which picks the reader by format.
 //!
 //! The unit scaling settled by §7.1: STL and OBJ are unitless files whose
 //! coordinates the `units` argument scales into cm (cm ×1, mm ×0.1, m ×100,
@@ -37,7 +37,7 @@ pub enum ImportFormat {
 /// Code 2 (`InternalValidationError`) for any import failure: an unreadable
 /// file, an unrecognised STL (§7.1 step 7: "a file that passes neither test is
 /// not recognised"), or any parser failure. The settled error **texts** are not
-/// recorded (UNCERTAIN-01); the texts here are this crate's own.
+/// recorded (UNCERTAIN.md item 1); the texts here are this crate's own.
 pub fn add_mesh_file(
     filename: &str,
     format: ImportFormat,
