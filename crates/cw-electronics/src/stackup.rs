@@ -266,6 +266,32 @@ pub enum ViaKind {
     Micro,
 }
 
+impl ViaKind {
+    /// The kind's stored code: 1 through, 2 blind, 3 buried, 4 micro.
+    #[must_use]
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Through => 1,
+            Self::Blind => 2,
+            Self::Buried => 3,
+            Self::Micro => 4,
+        }
+    }
+
+    /// The kind a stored code names; `None` for any other code, which is no kind
+    /// (none of the four kind tests holds).
+    #[must_use]
+    pub fn from_code(code: i32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Through),
+            2 => Some(Self::Blind),
+            3 => Some(Self::Buried),
+            4 => Some(Self::Micro),
+            _ => None,
+        }
+    }
+}
+
 impl LayerStackup {
     /// Builds a stack-up from layer definitions `(number, name, type, thickness)` in
     /// order; definitions whose type is not `signal`, `core` or `prepreg` are skipped.
@@ -425,6 +451,21 @@ pub fn chain_outline(segments: &[OutlineSegment]) -> Vec<OutlineSegment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn via_kind_codes_are_fixed() {
+        for (c, k) in [
+            (1, ViaKind::Through),
+            (2, ViaKind::Blind),
+            (3, ViaKind::Buried),
+            (4, ViaKind::Micro),
+        ] {
+            assert_eq!(ViaKind::from_code(c), Some(k));
+            assert_eq!(k.code(), c);
+        }
+        assert_eq!(ViaKind::from_code(0), None);
+        assert_eq!(ViaKind::from_code(5), None);
+    }
 
     #[test]
     fn via_types_feed_the_scope_rules_in_order() {
