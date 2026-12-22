@@ -111,12 +111,9 @@ fn rational_derivatives_match_finite_differences() {
 }
 
 #[test]
-fn rescued_cache_keeps_the_derivative_finite() {
-    // Re-review finding 3: the cache-scale rescue doubles the homogeneous X components to
-    // 2.4e308, which overflows the first span's homogeneous derivative accumulation while
-    // the Cartesian quotient — the actual derivative — is finite (1.2e308). Evaluation
-    // retries on the cache scaled by exact powers of two, so the derivative stays finite
-    // and exact instead of turning Inf.
+fn near_overflow_control_points_keep_the_derivative_finite() {
+    // Control points of ±6e307 differ by 1.2e308 across the first span: its power expansion
+    // keeps the difference finite, so the derivative is 1.2e308 rather than Inf.
     let sub = f64::from_bits(1);
     let c = NurbsCurve3::create_rational(
         &[p3(-6e307, 0.0, 0.0), p3(6e307, 0.0, 0.0), p3(0.0, 0.0, sub)],
@@ -625,11 +622,10 @@ fn bezier_extraction_keeps_a_far_out_control_point() {
 
 #[test]
 fn bezier_extraction_of_f64_max_control_points_stays_finite() {
-    // Re-review finding 1 (a regression the round-1 blend_pair fix introduced): with all
-    // four X coords equal to f64::MAX, the two independently rounded blossom coefficients
-    // overflow the direct blend at the shared knot, turning a previously finite polygon into
-    // Inf, and the 0 * Inf of the next triangle then produces NaN. The overflow-safe convex
-    // blend keeps the extracted polygons finite and next to the constant control point.
+    // With all four X coords equal to f64::MAX, a direct blend of two independently rounded
+    // coefficients would overflow at the shared knot (and a later 0 · Inf give NaN). The
+    // overflow-safe convex blend keeps the extracted polygons finite and next to the
+    // constant control point.
     let m = f64::MAX;
     let c = NurbsCurve3::create_non_rational(
         &[
