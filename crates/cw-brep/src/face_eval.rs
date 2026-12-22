@@ -24,7 +24,7 @@ use cw_topology::{EdgeId, FaceId, Topology};
 
 use crate::body::BRepBody;
 use crate::conventions::KERNEL_POINT_TOL;
-use crate::extent::{FaceRegion, finite_mid, unwrap_near};
+use crate::extent::{FaceRegion, ParamLoop, finite_mid, unwrap_near};
 
 /// Eight-point Gauss–Legendre nodes on `[-1, 1]`.
 const GL8_NODES: [f64; 8] = [
@@ -184,8 +184,11 @@ fn polygon_area(points: &[Point2]) -> f64 {
 enum Form {
     /// `F(u, v) = ∫ J du` from `base`; the area is `∮ F dv`.
     AlongU { base: f64 },
-    /// `G(u, v) = ∫ J dv` from `base`; the area is `−∮ G du`.
-    AlongV { base: f64 },
+    /// `G(u, v) = ∫ J dv` from `base + slope·u`; the area is `−∮ G du`. The sloped base
+    /// follows loops that wrap both periodic directions (a band winding around a torus
+    /// both ways): `G` then repeats with the loops' period, so the region between them
+    /// integrates like a strip.
+    AlongV { base: f64, slope: f64 },
 }
 
 impl<'a> FaceEvaluator<'a> {
@@ -356,7 +359,7 @@ impl<'a> FaceEvaluator<'a> {
         let potential = |q: Point2| -> Result<f64, EvalError> {
             let (from, to, along_u) = match form {
                 Form::AlongU { base } => (base, q.x, true),
-                Form::AlongV { base } => (base, q.y, false),
+                Form::AlongV { base, slope } => (base + slope * q.x, q.y, false),
             };
             if from == to {
                 return Ok(0.0);
@@ -448,12 +451,31 @@ impl<'a> FaceEvaluator<'a> {
         let (pu, pv) = (self.surface.period_u(), self.surface.period_v());
         let wraps_u = region.loops.iter().any(|l| wraps(l.wrap_u, pu));
         let wraps_v = region.loops.iter().any(|l| wraps(l.wrap_v, pv));
-        if wraps_u && wraps_v {
-            return Err(EvalError::NotSupported);
-        }
+        let slope = if wraps_u && wraps_v {
+            // Loops winding both ways bound a band only when every wrapping loop winds
+            // along the same direction of the period lattice; loops wrapping different
+            // directions cross each other and bound no face.
+            let winding = |l: &&ParamLoop| wraps(l.wrap_u, pu) || wraps(l.wrap_v, pv);
+            let mut ratio: Option<f64> = None;
+            for l in region.loops.iter().filter(winding) {
+                if !(wraps(l.wrap_u, pu) && wraps(l.wrap_v, pv)) {
+                    return Err(EvalError::NotSupported);
+                }
+                let r = l.wrap_v / l.wrap_u;
+                match ratio {
+                    None => ratio = Some(r),
+                    Some(first) if (first - r).abs() <= 1e-6 * first.abs().max(1.0) => {}
+                    Some(_) => return Err(EvalError::NotSupported),
+                }
+            }
+            ratio.unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let form = if wraps_u {
             Form::AlongV {
                 base: self.base(region, false),
+                slope,
             }
         } else {
             Form::AlongU {
@@ -860,11 +882,13 @@ impl SurfaceEvaluator for FaceEvaluator<'_> {
     /// The face's area in cm²: holes subtracted, a face without loops the whole surface,
     /// positive whichever way the face runs, a double-sided face counted once. The area is
     /// the native face's (an occurrence transform does not apply). A computed area just
-    /// below zero (above −1e-12 cm²) is zero.
+    /// below zero (above −1e-12 cm²) is zero. On a doubly periodic surface every valid
+    /// face gets its exact area, whichever way its loops wrap.
     ///
     /// # Errors
     /// An unbounded face (an infinite surface with no boundary, or only holes in an open
-    /// surface), a face with loops wrapping both periodic directions, an evaluation
+    /// surface), loops that wrap different directions of a doubly periodic surface (they
+    /// cross and bound no face), an evaluation
     /// failure along the boundary, or a computed area at or below −1e-12 cm². Each is an
     /// internal failure (code 2) at the API.
     fn area(&self) -> Result<f64, EvalError> {
