@@ -995,8 +995,8 @@ pub const HIDDEN_IDS: [&str; 9] = [
     "ColorChannel",
 ];
 
-/// The FNV-1a 64-bit hash of the name bytes — the hash the registry lookup uses, so the match
-/// is exact and case-sensitive.
+/// The FNV-1a 64-bit hash of the name bytes — the hash the native registry lookup uses
+/// (recorded in the registry), so the match is exact and case-sensitive.
 pub fn fnv1a(name: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in name.as_bytes() {
@@ -1183,12 +1183,10 @@ mod tests {
     // --- UNCERTAIN pins (ignored; differential confirmation) -------------------------------
 
     /// U-54: the order mechanism is settled; the exact sequence stands open. Settled
-    /// (2026-12-21, decompiled): the native registry is a name-keyed map (hash constants,
-    /// growth guard, the uuid-map seed and the chain-node layout recorded in the registry); a
-    /// parallel uuid-keyed map backs a uuid-keyed lookup helper (map layouts recorded in the
-    /// registry). Per-node registration record contents (recorded in the registry).
-    /// `allPossibleNodeTypes_raw` iterates the description collection returned by the name lookup
-    /// (chain traversal recorded in the registry). The crate
+    /// (2026-12-21, decompiled): the native registry's map layouts, the parallel uuid-keyed
+    /// lookup and the per-node registration record contents (recorded in the registry).
+    /// `allPossibleNodeTypes_raw` iterates the collection the name lookup returns
+    /// (chain traversal and chain-node layout recorded in the registry). The crate
     /// returns the static registration order.
     /// Open: the exact chain order is runtime-only. Compare against Fusion: enumerate `allPossibleNodeTypes` on
     /// a fresh model and capture the exact order; the membership (44 visible names) is

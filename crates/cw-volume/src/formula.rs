@@ -212,7 +212,7 @@ impl Function {
 pub struct FormulaEnv {
     variables: Vec<(&'static str, f64)>,
     /// The `rnd` state: a 64-bit LCG stream, seeded from the system random device by default
-    /// (the original seeds a per-thread native RNG from the system random device — the RNG
+    /// (the original seeds a per-thread native RNG — the seeding and RNG
     /// family recorded in the registry — so
     /// results differ between runs; the exact seeding of the argument-taking `rnd` is
     /// UNCERTAIN-59).

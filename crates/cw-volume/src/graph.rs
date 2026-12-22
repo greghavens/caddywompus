@@ -7,10 +7,10 @@
 //! node types, are named `output:<TypeName>` and cannot be added or deleted; the exact
 //! channel-descriptor mapping is pinned in UNCERTAIN-13.
 //!
-//! Edit flow per section 10: every mutating method first runs the shared edit preconditions
-//! (code 3), then the API-layer checks, then the undoable request (modelled in
-//! [`crate::requests`]) runs its own re-checks. AVK's `add_connector` outcome codes are
-//! reproduced as rejection conditions (each condition's native check position recorded in
+//! Edit flow per section 10: every mutating method runs the shared edit preconditions
+//! (code 3), the API-layer checks and the undoable request (modelled in
+//! [`crate::requests`]) with its own re-checks (the stage order recorded in the registry).
+//! AVK's `add_connector` outcome codes are reproduced as rejection conditions (each condition's native check position recorded in
 //! the registry): missing source/destination node → 6; self-join or closed cycle → 24;
 //! pin index out of range → 9; value types differ → 10; destination input already
 //! connected → 11 (unreachable through the API, recorded in the registry); connector
@@ -509,7 +509,7 @@ impl Graph {
     /// handle that does not resolve here); both pins the same direction (argument order
     /// does not matter); the pins belong to different graph types. The undoable
     /// `VolFieldGraphConnectRequest` performs the connection replacement: the input pin's
-    /// existing connector is removed and the new one replaces it (the request sequence
+    /// existing connector is replaced by the new one (the request sequence
     /// recorded in the registry); if AVK refuses the new connector the request fails and
     /// the earlier connector comes back (inferred: the undoable transaction rolls back).
     pub fn connect(&mut self, a: PinRef, b: PinRef, ctx: &EditContext) -> Result<(), VolumeError> {
@@ -525,7 +525,7 @@ impl Graph {
         }
         let (source, target) = if pa.is_input { (b, a) } else { (a, b) };
         self.log.push(GraphRequest::Connect { source, target });
-        // The request removes the input pin's existing connector first.
+        // The request replaces the input pin's existing connector.
         let removed = match self.connectors.iter().position(|c| c.target == target) {
             Some(pos) => Some(self.connectors.remove(pos)),
             None => None,
@@ -693,8 +693,8 @@ impl Graph {
     /// when every required channel passes.
     ///
     /// Settled against the decompiled `canEvaluateGraph_raw`
-    /// (`VolumetricXLayer10`): the original resolves each channel node's channel descriptor
-    /// (the per-descriptor resolution recorded in the registry). Rejection conditions: types 1/2
+    /// (`VolumetricXLayer10`): the original runs a per-channel-node channel-descriptor
+    /// resolution (recorded in the registry). Rejection conditions: types 1/2
     /// check nodes whose descriptor is in the required set (others are skipped) and require
     /// `Outcome::ok` with a non-null payload; type 3 checks every channel node and requires
     /// `Outcome::ok` alone; any other model type breaks (the first-channel-node early exit
@@ -1232,7 +1232,7 @@ mod tests {
 
     /// U-56 (item 6): the gate mechanism is settled; the per-node rules stand open.
     /// Settled (2026-12-21, decompiled): `node_has_good_inputs` gates on the property usability
-    /// check (the fetch + check gate sequence recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
+    /// check (recorded in the registry); false throws code 0x16 = 22, an input UUID absent from the graph throws code
     /// 0x18 = 24. The dumped bodies do not enumerate each node type's rule, and the
     /// outcome-22 message literal is not pinned. The crate treats every stored property
     /// value as usable, so `has_valid_properties` is always true and outcome 22 never
@@ -1261,7 +1261,7 @@ mod tests {
     /// crate's cell graph creates only 6/7). Outside the graph's set → null without an
     /// exception; a missing channel node throws code 2 with the node validation diagnostic
     /// (recorded in the registry). Each descriptor carries a kind tag ("density" = scalar,
-    /// "lattice_coords" = vector) — the factory tag-assignment mechanism recorded in the registry;
+    /// "lattice_coords" = vector) — the tag-assignment mechanism recorded in the registry;
     /// the cell-mapping names are stored truncated (the truncation mechanism recorded in the registry). The scalar/vector/colour
     /// split matches the kind tags and the output-channel type assertions. Open part: the
     /// original's name strings — in Fusion a node's name is the optional "name" property

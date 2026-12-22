@@ -3,9 +3,8 @@
 //!
 //! `registerCustomSDFCallback(id, callback)` registers a client-implemented SDF provider
 //! under a string id, referenced by `GeometryGraphNodeProperty.customSDFCallbackID`. The
-//! id lookup and **existing-entry reuse** are recorded in the registry: the new handler
-//! replaces the old one on that entry, so a duplicate id silently rebinds and the call
-//! returns true (UNCERTAIN-51 resolved). Registration is per model (per reference store),
+//! id lookup and **existing-entry reuse** are recorded in the registry: a duplicate id
+//! silently rebinds and the call returns true (UNCERTAIN-51 resolved). Registration is per model (per reference store),
 //! not global, and the call has **no timeline-marker precondition**. The raw API stores a
 //! non-owning raw pointer (storage layout recorded in the registry), so the client must
 //! keep the handler alive until it is unregistered — modelled here with the `'store`
@@ -42,7 +41,7 @@ pub trait CustomSDFCallbackEventHandler: Send + Sync {
 }
 
 /// The box object the host passes to `boundingBox` (§10.2). The box adapter's
-/// create-call-readback sequence and the readback layout are recorded in the registry; a
+/// call sequence and the readback layout are recorded in the registry; a
 /// handler that never writes the box yields a degenerate box at the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoundingBoxOut {
@@ -79,8 +78,9 @@ impl Default for BoundingBoxOut {
 }
 
 /// One reference-store entry: the id the client registered under and the handler the
-/// entry currently points at (the raw API's non-owning pointer, modelled as a shared
-/// reference so the entry can replace it on re-registration).
+/// entry currently points at (the raw API's non-owning pointer, storage layout recorded
+/// in the registry, modelled as a shared reference so the entry can replace it on
+/// re-registration).
 #[derive(Clone)]
 struct Entry {
     id: String,
@@ -359,7 +359,7 @@ mod tests {
     /// `NaVF::CustomCallbackSDF` (NaVolField10; dump-line locator and member layout
     /// recorded in the registry) carries a box
     /// callback `()→SDFBBox` plus an SDF callback `(double,double,double)→double`.
-    /// `AvkRefSDFCustom`'s get/set accessors wrap/unwrap it
+    /// `AvkRefSDFCustom`'s get/set accessors apply the wrap/unwrap
     /// (the accessor names recorded in the registry). Callbacks receive bare
     /// (x, y, z) triples; the coordinate frame, box clipping, throw behaviour and call
     /// count/order/batching/threading are kernel-side and runtime-only. The crate

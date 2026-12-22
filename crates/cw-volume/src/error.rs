@@ -62,16 +62,16 @@ pub enum VolumeError {
     /// The argument pin is null or not a pin of this implementation: code 3.
     NotAVolumePin,
     /// The connection was refused by AVK because the source or destination node is not
-    /// present in the graph (outcome 6 of `add_connector`; unreachable through the API —
-    /// the pin-resolution gate covers it, recorded in the registry): code 3 carrying the request's status text.
+    /// present in the graph (outcome 6 of `add_connector`; unreachable through the API,
+    /// recorded in the registry): code 3 carrying the request's status text.
     NodeNotPresent,
     /// The connection was refused because the connector is already present (outcome 8 of
-    /// `add_connector`; never reached through the API — the connection replacement removes
-    /// the old connector, recorded in the registry): code 3 carrying the request's status text.
+    /// `add_connector`; never reached through the API — the connection replacement covers
+    /// it, recorded in the registry): code 3 carrying the request's status text.
     DuplicateConnector,
     /// The connection was refused because the destination input already has a connector
     /// (outcome 11 of `add_connector`; never reached through the API — the connection
-    /// replacement removes the old connector, recorded in the registry): code 3 carrying the request's status text.
+    /// replacement covers it, recorded in the registry): code 3 carrying the request's status text.
     TargetAlreadyConnected,
     /// No connector currently joins the two pins (`disconnect` returns `false`): code 3.
     NoConnector,

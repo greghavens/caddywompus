@@ -807,8 +807,8 @@ mod tests {
         // UNCERTAIN item 12 (U-64b): a NaN element size is not refused by the `≤ 0` check
         // (`NaN <= 0` is false); the resulting counts satisfy the unsigned count test;
         // the fill ends in an escaping std::bad_alloc that
-        // `setBoundingBoxSampling_raw` does not catch (the NaN count conversion, guard and
-        // allocation path — the full trace recorded in the registry). The crate's code-2
+        // `setBoundingBoxSampling_raw` does not catch (the guard-to-allocation path
+        // recorded in the registry). The crate's code-2
         // allocation failure is a local model (POINT_BUDGET); what code the host logs for
         // the escaping allocation exception (its bridge model suggests 1, UnexpectedError)
         // is runtime-only. Isolated in `sampler::set_bounding_box_sampling`; the same
@@ -936,11 +936,11 @@ mod tests {
         // UNCERTAIN item 11 (U-86, settled): a zero-length `primaryAxis` reaches the core
         // `isPerpendicularTo` test and its code 100 propagates out of
         // `setPlaneSampling_raw` unwrapped — the call site (`isPerpendicularTo_raw`,
-        // vtable slot recorded in the registry) has no try/catch. The host copies and
-        // normalises the axis (the copy + normalization path recorded in the registry),
+        // vtable slot recorded in the registry) has no try/catch. The host runs an axis
+        // copy-and-normalisation (the copy + normalization path recorded in the registry),
         // so a zero-length copy stays zero-length; the null/proxy-state guards pass a
-        // zero-length axis: the validity guard is the proxy-state check, not a magnitude
-        // check (recorded in the registry), so the test runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
+        // zero-length axis (the guard branching recorded in the registry), so the test
+        // runs on the zero vector. The host's code-3 non-orthogonal-axis branch is only reached for
         // non-zero non-perpendicular axes. Isolated in `sampler::set_plane_sampling`.
         let model = VolFieldModel::new(VolFieldModelType::Lattice);
         let mut s = VolumetricSampler::new(&model);

@@ -4,8 +4,8 @@
 //! The original runs every mutating graph operation through a document request — the
 //! undoable `NaVF::VolFieldGraphAddNodeRequest`, `…DeleteNodeRequest` and
 //! `…ConnectRequest` classes (dispatch structure recorded in the registry). This crate models that flow
-//! locally: each mutator of [`crate::graph::Graph`] first runs the API-layer checks, then
-//! appends the request to the log and executes its own re-checks inside the request body.
+//! locally: each mutator of [`crate::graph::Graph`] runs the API-layer checks, appends the
+//! request to the log and executes its own re-checks inside the request body.
 //! The log is the local model of the request stack: it records what ran, in order, and is
 //! the surface a real undo/redo implementation would replay. The request *logic* itself is
 //! the same code the mutators run — there is no separate document store.
@@ -29,8 +29,8 @@ pub enum GraphRequest {
         /// The node's stable id.
         node: crate::graph::NodeId,
     },
-    /// `VolFieldGraphConnectRequest`: connect two pins; the connection replacement removes
-    /// the input pin's existing connector and the new connector takes its place (the request
+    /// `VolFieldGraphConnectRequest`: connect two pins; the connection replacement puts
+    /// the new connector in place of the input pin's existing one (the request
     /// sequence recorded in the registry). The request runs the AVK `add_connector` checks (section 10.6); if
     /// AVK refuses the new connector the request fails and the removed connector comes
     /// back (inferred: the undoable transaction rolls back).
