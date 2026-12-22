@@ -105,7 +105,7 @@ fn check_vertices(topo: &Topology) -> Vec<TopologyError> {
 /// (placed at the edge's end vertex), so a self-loop keeps both ends as
 /// distinct nodes. Neighbours are linked two ways: across a shared
 /// edge-end — the uses of one end of one edge; an end with more than two
-/// uses over-uses the edge and is rejected before any expansion — and
+/// uses belongs to a non-manifold edge, where the fan rule does not apply — and
 /// across consecutive co-edges of one face's loop that meet at the vertex
 /// (a single-co-edge loop wraps its own exit onto its entry). The fan must
 /// be one connected component in which every occurrence has degree two (an
@@ -140,6 +140,9 @@ impl FanIndex {
         let vertex_count = parts.vertices.len();
         let mut occurrences: Vec<Vec<(usize, u8)>> = vec![Vec::new(); vertex_count];
         for (slot, coedge) in parts.coedges.iter().enumerate() {
+            if coedge.in_loop().is_none() {
+                continue; // wire co-edges bound no face and join no fan
+            }
             let Some(edge) = parts.edges.get(coedge.edge.index() as usize) else {
                 continue; // dangling edge; reported elsewhere
             };
@@ -173,7 +176,7 @@ impl FanIndex {
                     continue;
                 };
                 // Only co-edges that genuinely belong to the loop count.
-                if a.in_loop != id || b.in_loop != id {
+                if a.in_loop() != Some(id) || b.in_loop() != Some(id) {
                     continue;
                 }
                 let Some(a_edge) = parts.edges.get(a.edge.index() as usize) else {
@@ -224,12 +227,12 @@ impl FanIndex {
         let mut linked_any = false;
 
         // Edge links. The uses of one end of a non-self-loop edge are
-        // neighbours; an end with more than two uses over-uses the edge and is
-        // rejected before any expansion. A self-loop edge (start == end) has
+        // neighbours; an end with more than two uses belongs to a non-manifold
+        // edge, where the fan rule does not apply. A self-loop edge (start == end) has
         // both ends at this vertex: its two uses are paired cross-wise — each
         // use's start occurrence with the other's end occurrence — which keeps
         // the closed edge's occurrences in a single fan instead of two; more
-        // than two uses over-use the edge as well.
+        // than two uses make the edge non-manifold as well.
         let mut end_groups: std::collections::BTreeMap<(u32, u8), Vec<usize>> =
             std::collections::BTreeMap::new();
         let mut selfloop_slots: std::collections::BTreeMap<u32, Vec<usize>> =
@@ -253,7 +256,7 @@ impl FanIndex {
         }
         for members in end_groups.values() {
             if members.len() > 2 {
-                return false; // over-used edge, rejected before expansion
+                return true; // a non-manifold edge: no fan rule here
             }
             if members.len() == 2 {
                 adjacency[members[0]].push(members[1]);
@@ -263,7 +266,7 @@ impl FanIndex {
         }
         for slots in selfloop_slots.values() {
             if slots.len() > 2 {
-                return false; // over-used self-loop edge
+                return true; // a non-manifold self-loop edge
             }
             if slots.len() == 2 {
                 let (a, b) = (slots[0], slots[1]);
