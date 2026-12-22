@@ -26,8 +26,8 @@ statuses reset" is the VCS-level observable the model records.
 records the multi-cons entry's ordered trace `(1,0,0)` → `(1,1,0)` → `(0,0,0)`;
 the abort-site presence for this entry: registry §11 — a failure
 ends at `(0,0,0)` with no status re-set; the entry returns false
-with a non-zero error code and the failure text (the native status-object routing,
-symbols and source lines: registry §11). What a non-empty
+with a non-zero error code and the failure text (the native failure route:
+registry §11). What a non-empty
 constraint set does to the solved subset at the VCS level is still
 unverified (the reference's set handling: registry §11).
 **Modelled (recorded transition shapes):** the single-constraint path enters
@@ -87,24 +87,21 @@ rank-wise reading stays open (Unknown above).
 records (`JournalRecord`) carry the call name plus the complete argument
 list (`JournalArg`) — the DOF records carry named arguments (body handle,
 grounded body, constraint handles). The record shape (name + arguments) is
-the crate's journaling convention. The native record sourcing — native replay
-function names, the read mechanism and the field offset: registry §11. The
+the crate's journaling convention. The native record sourcing: registry §11. The
 wire format / binary serialization of the typed records remains unverified
 (P-F8).
 **Checked 2026-12-21 — status enum (revised on review):** the status
 formatter maps the status enum to strings, with a fixed
-fallback string for unrecognized values (the dispatch mechanism and case
-structure: registry §11). One shared status enum (`ConStatus`) covers both status
+fallback string for unrecognized values (the dispatch mechanism: registry §11). One shared status enum (`ConStatus`) covers both status
 roles — return type and argument type in the crate's API (the shared-type
 relationship across the status consumers: registry §11), so the earlier
-"per-constraint vs system-level" framing was a false choice. The crate's four states are a projection of the native
-enum; the full enum stays unverified against crate behaviour, and the
+"per-constraint vs system-level" framing was a false choice. The crate's API exposes four status states;
+the full enum stays unverified against crate behaviour, and the
 pin below remains ignored.
 **Checked 2026-12-21 — DOF-mode encoding (stands):** the crate models the DOF
 entry points as separate per-DOF-kind operations whose removals accumulate
 (removing translation after rotation fixes the body), but the exact DOF-mode
-encoding behind `setDOFMode` is not captured. The native sourcing — four
-separate replay calls: registry §11.
+encoding behind `setDOFMode` is not captured. The native sourcing: registry §11.
 **Checked 2026-12-21 — error codes (stands):** the crate's 0–4 code
 strings are crate-assigned and not verified against the native error-code
 container (its location and component: registry §11).
@@ -129,18 +126,16 @@ classes.
 ## U-SOL-4 — Assembly-side min-movement rule
 
 **Checked 2026-12-21 — replay shape (stands; restore mechanism refined on
-review):** both replays take the modelled input lists below —
+review):** both crate replay entries take the modelled input lists below —
 the crate models the min-movement replay as taking the constraint handles,
 excluded bodies, the additional-option input, the redundancy-check flag, the
 disturbance tolerance and the restore flag (restore-on is the crate convenience
 wrapper's default); the native read list and the call destination are
-internal (argument shape and ABI position: registry §11). The crate models the equal-cons replay as taking the two
+internal (registry §11). The crate models the equal-cons replay as taking the two
 constraint-handle groups plus the excluded bodies, the option, the redundancy
-flag, the disturbance tolerance and the restore field (native replay names, slot offsets and read lists:
-registry §11). The crate models both replays as taking the restore value from
+flag, the disturbance tolerance and the restore field (registry §11). The crate models both replays as taking the restore value from
 the transcript's restore record, so the
-equal variant uses the recorded flag — the native restore-flag routing
-(init/overwrite order, the override behaviour and the replay read order: registry §11). What the slot calls do internally — which constraint set the
+equal variant uses the recorded flag — the native restore-flag routing (registry §11). What the slot calls do internally — which constraint set the
 redundancy check covers, what the option slot selects, what the equal-cons slot
 does with the restore flag — is not visible from the replay bodies.
 **Unknown:** the exact solve order of joints versus assembly constraints, which
@@ -158,8 +153,7 @@ flag) and the begin journal record writes them in the order new constraint
 handles, excluded bodies, disturbed constraint handles, redundancy-check
 flag, disturbance tolerance, restore flag (the journal write order; native
 read order: registry §11). The option input is the
-crate's model of the additional-option slot (the `disturbed_cons` field-to-slot
-correspondence: registry §11); the crate
+crate's model of the additional-option slot (the field-to-slot correspondence: registry §11); the crate
 models it as disturbed constraint handles. The crate models the
 assembly-side path as passing the option as 0 (the assembly wrapper's native
 argument list: registry §11), and the slot call's argument shape
@@ -206,13 +200,9 @@ crate convention; further binary version-string evidence: registry §11.
 ## U-TOL-1 — Tolerance defaults
 
 **Resolved (2026-12-21):** the linear tolerance starts at `1e-5`, the angular
-tolerance at `1e-4` (native storage, field identity and slot
-offsets: registry §11). The `linTol` / `angTol` getters return the current
+tolerance at `1e-4` (native storage: registry §11). The `linTol` / `angTol` getters return the current
 tolerance values and `setTol` updates them — the observable update behavior:
-the getters and `setTol` share one pair of fields (the getter read order
-and `setTol` write order: registry §11). The native transcript
-field order and read order, the native tolerance access and the
-internal writer path: registry §11 (read timing, mechanism and provenance).
+the getters and `setTol` share one pair of fields (the getter read order: registry §11). The native transcript sourcing: registry §11.
 **Modelled:** `lin = 1e-5`, `ang = 1e-4` (corrected from the earlier kernel-typical
 1e-7 pair, which the verified defaults contradict).
 **Pins:** `pin_default_tolerances` (active).

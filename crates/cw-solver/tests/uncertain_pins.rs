@@ -123,8 +123,8 @@ fn pin_abort_resets_phase_and_keeps_system() {
 /// `solve_transitions` records the ordered trace
 /// `(1,0,0)` → `(1,1,0)` → `(0,0,0)`; the abort-site presence for
 /// this entry: registry §11 —
-/// failure returns false with the error code and the failure text (native symbols
-/// and source lines: registry §11). Modelled: a valid
+/// failure returns false, exposing the error code and the failure text through
+/// the accessors (the native failure route: registry §11). Modelled: a valid
 /// set produces the same outcome as the empty set — the VCS-level subset effect
 /// is unverified (the reference's set handling: registry §11) — and an unknown handle fails the entry closed before
 /// the solve (the crate's handle-validation convention).
@@ -229,9 +229,8 @@ fn pin_light_status_analysis_is_projected_motion() {
 /// constraint Met. Checked 2026-12-21 (revised on review): one shared status
 /// enum (`ConStatus`) covers both status roles — return and argument type in
 /// the crate's API — not two candidates (the shared-type
-/// relationship: the dispatch mechanism, case structure, return type, argument
-/// type and vtable index: registry §11) — so the
-/// crate's four states are a projection of the native enum; the full enum
+/// relationship: registry §11) — so the
+/// crate's API exposes four status states; the full enum
 /// stays unverified against crate behaviour.
 #[test]
 #[ignore = "U-SOL-3: complete status enum unverified"]
@@ -288,8 +287,8 @@ fn pin_status_enum_observable_states() {
 /// U-SOL-3: freedom removals accumulate — removing translation after rotation
 /// fixes the body completely. Checked 2026-12-21: the crate models the DOF
 /// entry points as separate per-DOF-kind operations; the exact
-/// DOF-mode encoding behind `setDOFMode` is not captured (the native sourcing —
-/// separate replay calls: registry §11).
+/// DOF-mode encoding behind `setDOFMode` is not captured (the native sourcing:
+/// registry §11).
 #[test]
 #[ignore = "U-SOL-3: DOF-mode encoding unverified"]
 fn pin_dof_mode_removals_accumulate() {
@@ -307,9 +306,8 @@ fn pin_dof_mode_removals_accumulate() {
 /// U-SOL-3 (resolved): the transcript journals structured calls — the crate's
 /// journal records carry the call name plus the arguments/mutations (handles,
 /// counts). The record shape
-/// is the crate's journaling convention; the native record sourcing (native
-/// replay function names, the read mechanism and the field offset: registry
-/// §11). The wire
+/// is the crate's journaling convention; the native record sourcing: registry
+/// §11. The wire
 /// format of
 /// the typed records stays unverified (P-F8); the pin checks the record shape.
 #[test]
@@ -349,10 +347,9 @@ fn pin_error_code_mapping() {
 /// equal-constraint convenience wrapper forwards with restore on as its default (native
 /// delegation routing: registry §11). Checked 2026-12-21 (refined on review): the
 /// crate's replay entries take the modelled input lists — the crate models the first replay as carrying its six Rust inputs
-/// (the native read list and the slot call's argument shape — registry §11); the crate models the equal-cons replay as
-/// using the transcript's recorded restore value (native restore-flag routing —
-/// init/overwrite order, override behaviour and native slot offsets:
-/// registry §11);
+/// (registry §11); the crate models the equal-cons replay as
+/// using the transcript's recorded restore value (the native restore-flag
+/// routing: registry §11);
 /// the internal semantics of the slot calls stay unverified.
 #[test]
 #[ignore = "U-SOL-4: assembly min-movement rule unverified"]

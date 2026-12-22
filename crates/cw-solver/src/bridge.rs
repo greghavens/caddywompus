@@ -218,9 +218,9 @@ impl SketchConstraintSolver {
     /// the outcome with the error code and message (the native abort-site structure —
     /// actions and placement: registry §11). The moved poses are not rolled back here —
     /// the bodies stay at the VCS layer (the native rollback placement: registry §11),
-    /// and the multi-constraint entry reports failure through its returned
-    /// outcome — the error code and the message (its abort-site presence and the native
-    /// status-object routing: registry §11; UNCERTAIN U-SOL-1).
+    /// and the multi-constraint entry reports failure by returning `false` and
+    /// exposing the recorded error code and message through its accessors (the
+    /// native failure route: registry §11; UNCERTAIN U-SOL-1).
     pub fn solve(&mut self) -> bool {
         self.transitions.clear();
         self.set_phase(SolvePhase::ENTRY);
