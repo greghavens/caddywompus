@@ -647,6 +647,7 @@ impl<'a> BoundaryFillFeature<'a> {
         tools: Vec<BoundaryFillTool>,
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
+        comp.check_body_inputs(&tool_bodies(&tools))?;
         if let Some(state) = comp.boundary_fill_state_mut(feature) {
             state.set_tools(tools);
         }
@@ -855,6 +856,10 @@ fn create_boundary_fill(
     comp: &mut Component,
     input: &mut BoundaryFillFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
+    // §3.5: a tool body or creation occurrence an active Remove has removed
+    // is absent in the current timeline state (code 3).
+    comp.check_body_inputs(&tool_bodies(&input.tools))?;
+    comp.check_occurrence_inputs(&input.creation_occurrence)?;
     if input.cells.is_none() {
         input.generate_cells()?;
     }
@@ -873,6 +878,18 @@ fn create_boundary_fill(
 // ---------------------------------------------------------------------------
 // Local helpers (the loft.rs pattern)
 // ---------------------------------------------------------------------------
+
+/// The BRep bodies among boundary-fill tools (§3.5: the removed-body check
+/// reads them).
+fn tool_bodies(tools: &[BoundaryFillTool]) -> Vec<BodyId> {
+    tools
+        .iter()
+        .filter_map(|tool| match tool {
+            BoundaryFillTool::BRepBody(body) => Some(*body),
+            BoundaryFillTool::ConstructionPlane(_) => None,
+        })
+        .collect()
+}
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
@@ -1251,5 +1268,47 @@ mod tests {
         assert!(comp.delete_me(id).unwrap());
         assert_eq!(BoundaryFillFeatures::new(&comp).count(), 0);
         assert!(comp.boundary_fill_state(id).is_none());
+    }
+
+    #[test]
+    fn a_removed_tool_body_or_creation_occurrence_is_refused() {
+        // §3.5: a tool body or creation occurrence an active Remove has
+        // removed is absent from the end of the Remove onward: add and the
+        // gated setter refuse it (code 3); rolled back before the Removes it
+        // is an input again.
+        let mut comp = Component::new();
+        let gone = body(9);
+        let occurrence = comp.allocate_occurrence();
+        let first = crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Body(gone)),
+        )
+        .unwrap();
+        crate::direct_edit::add_remove(
+            &mut comp,
+            Some(crate::direct_edit::RemoveItem::Occurrence(occurrence)),
+        )
+        .unwrap();
+        let mut gone_tool = BoundaryFillFeatures::create_input(
+            vec![BoundaryFillTool::BRepBody(gone)],
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        let err = add_boundary_fill(&mut comp, &mut gone_tool).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        let mut gone_context = new_body_input();
+        gone_context.set_creation_occurrence(Some(occurrence));
+        let err = add_boundary_fill(&mut comp, &mut gone_context).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        let id = added(&mut comp);
+        comp.roll_to(id).unwrap();
+        let err =
+            BoundaryFillFeature::set_tools(&mut comp, id, vec![BoundaryFillTool::BRepBody(gone)])
+                .unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+
+        comp.roll_to(first).unwrap();
+        assert!(add_boundary_fill(&mut comp, &mut gone_tool).is_ok());
+        assert!(add_boundary_fill(&mut comp, &mut gone_context).is_ok());
     }
 }
