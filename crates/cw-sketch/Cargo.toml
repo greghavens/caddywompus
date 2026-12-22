@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 cw-math = { path = "../cw-math" }
 cw-geom = { path = "../cw-geom" }
+cw-nurbs = { path = "../cw-nurbs" }
 
 [lints]
 workspace = true

@@ -2266,6 +2266,7 @@ version = "0.1.0"
 dependencies = [
  "cw-geom",
  "cw-math",
+ "cw-nurbs",
 ]
 
 [[package]]
