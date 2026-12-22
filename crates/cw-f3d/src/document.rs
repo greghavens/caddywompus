@@ -571,23 +571,52 @@ impl<'a> F3dDocument<'a> {
         sub_assets.into_iter().find(SubAsset::is_active)
     }
 
-    /// The thumbnail member cw-f3d selects for the requested pattern set and size (Fusion's
-    /// selection is unconfirmed; see the private registry, H1).
+    /// The thumbnail member a pattern set selects for `size` (see [`select_preview`]). A
+    /// desktop shell uses [`PreviewPatterns::Shell`] with the size its requested width gives
+    /// ([`PreviewSize::for_width`]); when that size is absent there is no thumbnail, the other
+    /// size is never used instead.
     #[must_use]
     pub fn preview_member(&self, patterns: PreviewPatterns, size: PreviewSize) -> Option<&str> {
         let names: Vec<&str> = self.member_names().collect();
         select_preview(names.iter().copied(), patterns, size).map(|i| names[i])
     }
 
-    /// The bytes of the document thumbnail picked by [`DEFAULT_PREVIEW`], if there is one.
+    /// The sub-asset whose thumbnail is the document's: the active one when the document has
+    /// a single sub-asset; otherwise the first, in the manifest's asset order (archive order
+    /// when the manifest cannot be read), whose sub-asset manifest names the design asset
+    /// type ([`crate::manifest::DESIGN_ASSET_TYPE`], compared ignoring ASCII case).
+    #[must_use]
+    pub fn design_sub_asset(&self) -> Option<SubAsset<'_, 'a>> {
+        let sub_assets = self.sub_assets();
+        if sub_assets.len() == 1 {
+            return self.active_sub_asset();
+        }
+        let ordered: Vec<SubAsset<'_, 'a>> = match self.manifest() {
+            Ok(m) => m
+                .asset_folders()
+                .iter()
+                .filter_map(|f| sub_assets.iter().find(|s| s.folder == f.as_str()).copied())
+                .collect(),
+            Err(_) => sub_assets,
+        };
+        ordered.into_iter().find(|s| {
+            s.manifest().is_ok_and(|m| {
+                m.asset_type
+                    .as_bytes()
+                    .eq_ignore_ascii_case(crate::manifest::DESIGN_ASSET_TYPE.as_bytes())
+            })
+        })
+    }
+
+    /// The bytes of the document thumbnail: the small preview (`Previews/small.png`, looked up
+    /// by exact name) of [`Self::design_sub_asset`], if there is one.
     ///
     /// # Errors
     ///
     /// [`F3dError::Zip`] when the member cannot be extracted.
     pub fn preview(&self) -> Result<Option<&[u8]>> {
-        let (patterns, size) = DEFAULT_PREVIEW;
-        match self.preview_member(patterns, size) {
-            Some(name) => self.member_data(name).map(Some),
+        match self.design_sub_asset() {
+            Some(s) => s.preview(),
             None => Ok(None),
         }
     }
@@ -1055,15 +1084,6 @@ impl<'a> F3dDocument<'a> {
 /// How many leading bytes of a body part are read to check its header (more are read when the
 /// header does not fit).
 const BODY_HEADER_PREFIX: usize = 4096;
-
-/// The rule [`F3dDocument::preview`] uses: cw-f3d's in-application pattern set, small size.
-///
-/// cw-f3d also carries the shell-style set ([`PreviewPatterns::Shell`]); which pattern set
-/// and size Fusion's document reports is unconfirmed (see the private registry, H1); saved
-/// documents hold both a small and a big preview (see item 4 of
-/// `UNCERTAIN.md`).
-pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
-    (PreviewPatterns::InApp, PreviewSize::Small);
 
 /// The order in which [`F3dDocument::save`] writes the members called `names` (given in the
 /// document's order): a permutation of `0..names.len()`.

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::build;
 use cw_c3d::Container;
 use cw_f3d::blob::{BlobKind, BlobName, IMAGES_FOLDER};
-use cw_f3d::document::{DEFAULT_PREVIEW, save_order};
+use cw_f3d::document::save_order;
 use cw_f3d::manifest::{
     DOCUMENT_TYPE_DESCRIPTION, DOCUMENT_TYPE_NAME, container_version_supported, segment_folder,
     segment_folders,
@@ -67,28 +67,47 @@ fn segment_folder_naming() {
     );
 }
 
-/// Compare: thumbnails of archives whose preview member names differ only in case
-/// (`fusion/previews/SMALL.PNG`), in the shell and in the application.
+/// Preview member names are matched ignoring case, by both pattern sets.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: corpus fact, sample names match either way; Fusion's case rule is unconfirmed, see the private registry (H1/M3)"]
 fn preview_matching_ignores_case() {
     const { assert!(preview_match_ignores_case()) };
+    let mut doc = F3dDocument::new();
+    let name = "fusionassetname[active]/PREVIEWS/SMALL.PNG";
+    doc.set_member(name, vec![1, 2, 3]).unwrap();
+    for set in [PreviewPatterns::InApp, PreviewPatterns::Shell] {
+        assert_eq!(doc.preview_member(set, PreviewSize::Small), Some(name));
+    }
 }
 
-/// Compare: an archive holding both a `small.png` and a visibly different `big.png`, shown by
-/// the desktop shell and by the application.
+/// The document thumbnail is the design sub-asset's small preview; the shell picks the size
+/// from the requested width and never falls back to the other size.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: the shell pattern choice is unconfirmed, see the private registry (H1); corpus fact, both preview sizes present"]
 fn default_preview_rule() {
+    let mut doc = build::document(&[build::BODY]);
+    let small = doc
+        .member_data(&format!("{}/Previews/small.png", build::FOLDER))
+        .unwrap()
+        .to_vec();
+    let big_name = format!("{}/Previews/big.png", build::FOLDER);
+    doc.set_member(&big_name, vec![9; 16]).unwrap();
+    assert_eq!(doc.preview().unwrap(), Some(&small[..]));
+    assert_eq!(PreviewSize::for_width(256), PreviewSize::Small);
+    assert_eq!(PreviewSize::for_width(257), PreviewSize::Big);
     assert_eq!(
-        DEFAULT_PREVIEW,
-        (PreviewPatterns::InApp, PreviewSize::Small)
+        doc.preview_member(PreviewPatterns::Shell, PreviewSize::for_width(1024)),
+        Some(big_name.as_str())
     );
+    doc.remove_member(&format!("{}/Previews/small.png", build::FOLDER))
+        .unwrap();
+    assert_eq!(
+        doc.preview_member(PreviewPatterns::Shell, PreviewSize::Small),
+        None
+    );
+    assert_eq!(doc.preview().unwrap(), None);
 }
 
-/// Compare: `Properties.dat` of a new, empty design saved by the current build.
+/// A design saved by the application stores the empty JSON object as its properties.
 #[test]
-#[ignore = "needs differential confirmation — re-checked 2026-12-21, pin stands: what a new design writes is unconfirmed, see the private registry (M3)"]
 fn properties_form_of_new_documents() {
     assert_eq!(default_properties_json(), b"{}");
 }

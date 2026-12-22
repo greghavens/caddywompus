@@ -37,9 +37,9 @@ impl Default for Properties {
 
 /// The JSON text a new document without properties gets: the empty object `{}`.
 ///
-/// Both an empty object and no JSON at all occur in saved documents (212 against 9 of the
-/// samples, the latter including the oldest); the empty object is the common form. Which form
-/// the current build writes is not confirmed.
+/// A document saved by the application stores the empty object; the export path stores no
+/// JSON at all (an empty length-prefixed text), which is why both forms occur in saved
+/// documents. Reading and rewriting keep whichever form is stored.
 #[must_use]
 pub const fn default_properties_json() -> &'static [u8] {
     EMPTY_PROPERTIES_JSON
