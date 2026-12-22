@@ -643,7 +643,7 @@ mod tests {
     use super::*;
     use crate::error::VolumeErrorCode;
     use crate::graph::{Graph, NodeId};
-    use crate::properties::{NodePropertyInstance, NodePropertyValue};
+    use crate::properties::NodePropertyValue;
     use crate::timeline::EditContext;
 
     /// An editable context (the default model marker is editable).
