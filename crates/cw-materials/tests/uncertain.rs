@@ -614,17 +614,14 @@ fn protein_library_identity_requires_runtime_observation() {
                     if asset.class != "MaterialAsset" || !asset.name.starts_with("Protein-") {
                         continue;
                     }
-                    protein_assets.insert(asset.name.as_str());
+                    let asset_name = asset.name.as_str();
+                    protein_assets.insert(asset_name);
                     let (_, target) = asset
                         .all_of("protein_implementation")
                         .next()
                         .and_then(|p| p.link_target())
                         .expect("protein_implementation is a link");
-                    assert_eq!(
-                        target,
-                        asset.name.as_str(),
-                        "{where_}: {asset.name}: self-reference"
-                    );
+                    assert_eq!(target, asset_name, "{where_}: {asset_name}: self-reference");
                     targets.insert(target);
                 }
                 assert_eq!(protein_assets.len(), 344, "{where_}: Protein-… assets");
@@ -671,8 +668,7 @@ fn protein_library_identity_requires_runtime_observation() {
         .filter(|a| a.class == "UnifiedBitmap")
         .map(|a| a.name.as_str())
         .collect();
-    let prism_names: HashSet<&str> =
-        prism_lib.assets().iter().map(|a| a.name.as_str()).collect();
+    let prism_names: HashSet<&str> = prism_lib.assets().iter().map(|a| a.name.as_str()).collect();
     let mut hits = 0usize;
     let mut total = 0usize;
     let mut in_prism = 0usize;
@@ -697,6 +693,12 @@ fn protein_library_identity_requires_runtime_observation() {
         }
     }
     assert_eq!(total, 601, "prism_library.spdc: cross texture targets");
-    assert_eq!(hits, 596, "prism_library.spdc: targets naming library.spdc bitmaps");
-    assert_eq!(in_prism, 0, "prism_library.spdc: targets naming a prism asset");
+    assert_eq!(
+        hits, 596,
+        "prism_library.spdc: targets naming library.spdc bitmaps"
+    );
+    assert_eq!(
+        in_prism, 0,
+        "prism_library.spdc: targets naming a prism asset"
+    );
 }

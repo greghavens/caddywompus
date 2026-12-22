@@ -473,3 +473,425 @@ fn shipped_libraries_have_unique_asset_names() {
         eprintln!("{SAMPLE_DIR_VAR}: no samples found, uniqueness test skipped");
     }
 }
+
+#[test]
+fn protein_library_link_contract_matches_documented_facts() {
+    // U-AL-5 (§5, §2.1): the observable link contract prism_library.spdc carries toward
+    // the `ProteinLibrary` library. ProteinLibrary itself ships in neither sample
+    // (UNCERTAIN.md U-AL-5 keeps its identity open), so this test pins every fact the
+    // documents DO carry:
+    // - the four record classes and their counts (741 MaterialAsset / 741 Microfacet /
+    //   190 UnifiedBitmap / 148 BumpMap = 1,820 assets);
+    // - the 2,208 link values split 1,263 local + 945 cross-library, every local target
+    //   resolving, 69 local targets multi-targeted with 184 duplicate references;
+    // - every cross-library link naming `ProteinLibrary`, by property:
+    //   protein_implementation 344, surface_normal 326, opaque_albedo 275;
+    // - the 397/344 MaterialAsset split: 397 records carry swatch+UUID+category+type and
+    //   no protein_implementation, 344 carry protein_implementation and none of the four,
+    //   no third shape;
+    // - all 344 protein_implementation links self-reference: the owner is a MaterialAsset
+    //   named `Protein-…`, the target part equals the owner's own name, the target set
+    //   equals the `Protein-…` asset-name set exactly, and none of those names exists in
+    //   library.spdc; exactly three of them are category-only (`Protein-Hardwood`,
+    //   `Protein-MasonryCMU`, `Protein-Stone`, each also carrying `prism_implementation`);
+    // - the 601 cross `surface_normal`/`opaque_albedo` targets: 596 name `library.spdc`
+    //   UnifiedBitmap assets (323/326 + 273/275), 0 name any prism asset, and the 5
+    //   misses are exactly the recorded names, present in neither sample;
+    // - library.spdc carries no cross-library link: all 3,447 local link values resolve,
+    //   targeting UnifiedBitmap 2,959 / BumpMap 399 / Noise 77 / Tile 12;
+    // - the crate diagnostics mirror this: prism yields 945 CrossLibraryLink and 0
+    //   UnresolvedLink, library.spdc yields none.
+    let Some((root, paths)) = samples() else {
+        return;
+    };
+    let mut prism: Option<(cw_materials::model::Library, Vec<document::Diagnostic>)> = None;
+    let mut library: Option<(cw_materials::model::Library, Vec<document::Diagnostic>)> = None;
+    for path in &paths {
+        let base = path.file_name().unwrap().to_string_lossy().into_owned();
+        let where_ = short(&root, path);
+        let bytes = fs::read(path).unwrap();
+        let file = spd::read(&bytes).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        let segment = file
+            .segments
+            .iter()
+            .find(|s| s.name == "__spd_index__.xml")
+            .unwrap_or_else(|| panic!("{where_}: no library segment"));
+        let doc = document::parse(&segment.payload).unwrap_or_else(|e| panic!("{where_}: {e}"));
+        match base.as_str() {
+            "prism_library.spdc" => prism = Some(doc.to_library()),
+            "library.spdc" => library = Some(doc.to_library()),
+            _ => {}
+        }
+    }
+    let (prism, prism_diags) = prism.expect("prism_library.spdc is required for this test");
+    let (library, library_diags) = library.expect("library.spdc is required for this test");
+    let where_ = format!(
+        "{} + {}",
+        short(&root, &paths[0]),
+        short(&root, &paths[paths.len() - 1])
+    );
+
+    // §5 record table: exactly four classes in prism, with the documented counts.
+    let class_counts = prism.class_counts();
+    let counts: HashMap<&str, usize> = class_counts
+        .iter()
+        .map(|(class, count)| (class.as_str(), *count))
+        .collect();
+    assert_eq!(counts.len(), 4, "{where_}: prism record classes");
+    assert_eq!(
+        counts["MaterialAsset"], 741,
+        "{where_}: MaterialAsset count"
+    );
+    assert_eq!(counts["Microfacet"], 741, "{where_}: Microfacet count");
+    assert_eq!(
+        counts["UnifiedBitmap"], 190,
+        "{where_}: UnifiedBitmap count"
+    );
+    assert_eq!(counts["BumpMap"], 148, "{where_}: BumpMap count");
+    assert_eq!(prism.assets().len(), 1_820, "{where_}: prism asset count");
+
+    // §2.1 link grammar: local `#<name>` vs cross `<library>#<name>`, split at the first
+    // `#` (model::Property::link_target). The prism link profile.
+    let prism_names: HashSet<&str> = prism
+        .assets()
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .collect();
+    let mut local = 0usize;
+    let mut local_targets: Vec<&str> = Vec::new();
+    let mut unresolved_local: Vec<(&str, &str)> = Vec::new();
+    let mut cross_by_property: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut microfacet_slots: HashMap<&str, usize> = HashMap::new();
+    for asset in prism.assets() {
+        for property in &asset.properties {
+            let Some((library_part, target)) = property.link_target() else {
+                continue;
+            };
+            if library_part.is_empty() {
+                local += 1;
+                local_targets.push(target);
+                if !prism_names.contains(target) {
+                    unresolved_local.push((asset.name.as_str(), target));
+                }
+                if asset.class == "Microfacet" {
+                    *microfacet_slots.entry(property.id.as_str()).or_default() += 1;
+                }
+            } else {
+                *cross_by_property
+                    .entry((library_part, property.id.as_str()))
+                    .or_default() += 1;
+            }
+        }
+    }
+    let cross_total: usize = cross_by_property.values().sum();
+    assert_eq!(local, 1_263, "{where_}: prism local links");
+    assert_eq!(cross_total, 945, "{where_}: prism cross-library links");
+    assert_eq!(local + cross_total, 2_208, "{where_}: prism total links");
+    assert!(
+        unresolved_local.is_empty(),
+        "{where_}: unresolved local links: {unresolved_local:?}"
+    );
+    // Every cross-library link names ProteinLibrary, and the per-property split matches §5.
+    assert!(
+        cross_by_property
+            .keys()
+            .all(|&(library_part, _)| library_part == "ProteinLibrary"),
+        "{where_}: cross-library link targets: {cross_by_property:?}"
+    );
+    assert_eq!(
+        cross_by_property[&("ProteinLibrary", "protein_implementation")],
+        344,
+        "{where_}: protein_implementation cross links"
+    );
+    assert_eq!(
+        cross_by_property[&("ProteinLibrary", "surface_normal")],
+        326,
+        "{where_}: surface_normal cross links"
+    );
+    assert_eq!(
+        cross_by_property[&("ProteinLibrary", "opaque_albedo")],
+        275,
+        "{where_}: opaque_albedo cross links"
+    );
+    // Local targets: 69 multi-targeted names carrying 184 duplicate references.
+    let mut target_counts: HashMap<&str, usize> = HashMap::new();
+    for target in &local_targets {
+        *target_counts.entry(*target).or_default() += 1;
+    }
+    let multi_targets = target_counts.values().filter(|count| **count > 1).count();
+    let duplicate_refs: usize = target_counts
+        .values()
+        .filter(|count| **count > 1)
+        .map(|count| count - 1)
+        .sum();
+    assert_eq!(multi_targets, 69, "{where_}: multi-targeted local names");
+    assert_eq!(duplicate_refs, 184, "{where_}: duplicate local references");
+    // The local Microfacet slots (§5): the exact per-property tally.
+    let expected_slots: &[(&str, usize)] = &[
+        ("surface_normal", 229),
+        ("opaque_albedo", 94),
+        ("surface_roughness", 77),
+        ("surface_cutout", 43),
+        ("surface_albedo", 37),
+        ("opaque_luminance_modifier", 16),
+        ("layered_normal", 9),
+        ("surface_rotation", 9),
+        ("metal_f0", 4),
+        ("layered_rotation", 2),
+        ("layered_bottom_f0", 2),
+    ];
+    assert_eq!(
+        microfacet_slots.len(),
+        expected_slots.len(),
+        "{where_}: Microfacet local slot count: {microfacet_slots:?}"
+    );
+    for &(id, count) in expected_slots {
+        assert_eq!(
+            microfacet_slots.get(id).copied(),
+            Some(count),
+            "{where_}: Microfacet local slot {id}"
+        );
+    }
+
+    // The 397/344 MaterialAsset split (§5): the four-property records vs the
+    // protein_implementation records, with no third shape and no overlap.
+    let mut four_only = 0usize;
+    let mut protein_only = 0usize;
+    let mut other = 0usize;
+    for asset in prism.assets() {
+        if asset.class != "MaterialAsset" {
+            continue;
+        }
+        let has = |id: &str| asset.all_of(id).next().is_some();
+        let four = has("swatch") && has("UUID") && has("category") && has("type");
+        let protein = has("protein_implementation");
+        if four && !protein {
+            four_only += 1;
+        } else if protein && !four {
+            protein_only += 1;
+        } else {
+            other += 1;
+        }
+    }
+    assert_eq!(four_only, 397, "{where_}: four-property MaterialAssets");
+    assert_eq!(
+        protein_only, 344,
+        "{where_}: protein_implementation MaterialAssets"
+    );
+    assert_eq!(other, 0, "{where_}: other MaterialAsset shapes");
+
+    // All 344 protein_implementation links are self-references owned by `Protein-…`
+    // MaterialAssets; the target set equals the Protein-… asset-name set exactly; none of
+    // the names exists in library.spdc; exactly three records are category-only.
+    let library_names: HashSet<&str> = library
+        .assets()
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .collect();
+    let mut protein_assets: HashSet<&str> = HashSet::new();
+    let mut protein_targets: HashSet<&str> = HashSet::new();
+    let mut category_only: Vec<&str> = Vec::new();
+    for asset in prism.assets() {
+        if asset.class != "MaterialAsset" || !asset.name.starts_with("Protein-") {
+            continue;
+        }
+        let asset_name = asset.name.as_str();
+        protein_assets.insert(asset_name);
+        let links = asset.all_of("protein_implementation").count();
+        assert_eq!(
+            links, 1,
+            "{where_}: {asset_name}: protein_implementation count"
+        );
+        let (library_part, target) = asset
+            .all_of("protein_implementation")
+            .next()
+            .and_then(|property| property.link_target())
+            .expect("protein_implementation is a link");
+        assert_eq!(
+            library_part, "ProteinLibrary",
+            "{where_}: {asset_name}: link library"
+        );
+        assert_eq!(target, asset_name, "{where_}: {asset_name}: self-reference");
+        protein_targets.insert(target);
+        if asset.name.split('-').count() < 3 {
+            category_only.push(asset_name);
+            assert!(
+                asset.all_of("prism_implementation").next().is_some(),
+                "{where_}: {asset_name}: category-only records carry prism_implementation"
+            );
+        }
+    }
+    assert_eq!(
+        protein_assets.len(),
+        344,
+        "{where_}: Protein-… MaterialAssets"
+    );
+    assert_eq!(
+        protein_targets.len(),
+        344,
+        "{where_}: protein_implementation targets"
+    );
+    assert_eq!(
+        protein_targets, protein_assets,
+        "{where_}: target set vs Protein-… asset-name set"
+    );
+    category_only.sort_unstable();
+    assert_eq!(
+        category_only,
+        ["Protein-Hardwood", "Protein-MasonryCMU", "Protein-Stone"],
+        "{where_}: category-only Protein-… records"
+    );
+    assert!(
+        protein_assets
+            .iter()
+            .all(|name| !library_names.contains(name)),
+        "{where_}: Protein-… names must not exist in library.spdc"
+    );
+
+    // The 601 cross surface_normal/opaque_albedo targets: 596 name library.spdc
+    // UnifiedBitmap assets, 0 name any prism asset, and the 5 misses are exactly the
+    // recorded names (present in neither sample).
+    let bitmap_names: HashSet<&str> = library
+        .assets()
+        .iter()
+        .filter(|asset| asset.class == "UnifiedBitmap")
+        .map(|asset| asset.name.as_str())
+        .collect();
+    let mut hits = 0usize;
+    let mut misses: Vec<(&str, &str)> = Vec::new();
+    let mut in_prism = 0usize;
+    let mut surface_normal = (0usize, 0usize); // (hits, total)
+    let mut opaque_albedo = (0usize, 0usize);
+    for asset in prism.assets() {
+        for property in &asset.properties {
+            if property.id != "surface_normal" && property.id != "opaque_albedo" {
+                continue;
+            }
+            let Some((library_part, target)) = property.link_target() else {
+                continue;
+            };
+            if library_part != "ProteinLibrary" {
+                continue;
+            }
+            let tally = if property.id == "surface_normal" {
+                &mut surface_normal
+            } else {
+                &mut opaque_albedo
+            };
+            tally.1 += 1;
+            if prism_names.contains(target) {
+                in_prism += 1;
+            }
+            if bitmap_names.contains(target) {
+                hits += 1;
+                tally.0 += 1;
+            } else {
+                misses.push((property.id.as_str(), target));
+            }
+        }
+    }
+    assert_eq!(in_prism, 0, "{where_}: cross targets naming a prism asset");
+    assert_eq!(
+        hits, 596,
+        "{where_}: cross targets naming library.spdc bitmaps"
+    );
+    assert_eq!(
+        surface_normal,
+        (323, 326),
+        "{where_}: surface_normal overlap"
+    );
+    assert_eq!(opaque_albedo, (273, 275), "{where_}: opaque_albedo overlap");
+    misses.sort_unstable();
+    assert_eq!(
+        misses,
+        [
+            ("opaque_albedo", "Hardwood_hardwood_color"),
+            ("opaque_albedo", "Stone_stone_color"),
+            ("surface_normal", "Hardwood_hardwood_color"),
+            ("surface_normal", "MasonryCMU_masonrycmu_pattern_map"),
+            ("surface_normal", "Stone_stone_pattern_map"),
+        ],
+        "{where_}: cross targets missed by every shipped sample"
+    );
+    let miss_names: HashSet<&str> = misses.iter().map(|(_, name)| *name).collect();
+    assert!(
+        miss_names
+            .iter()
+            .all(|name| !prism_names.contains(name) && !library_names.contains(name)),
+        "{where_}: missed names must not exist in either sample: {miss_names:?}"
+    );
+
+    // library.spdc's own profile: no cross-library link, every local target resolving.
+    assert!(
+        library_diags.is_empty(),
+        "{where_}: library.spdc link diagnostics: {library_diags:?}"
+    );
+    let library_class: HashMap<&str, &str> = library
+        .assets()
+        .iter()
+        .map(|asset| (asset.name.as_str(), asset.class.as_str()))
+        .collect();
+    let mut library_links = 0usize;
+    let mut target_classes: HashMap<&str, usize> = HashMap::new();
+    for asset in library.assets() {
+        for property in &asset.properties {
+            let Some((library_part, target)) = property.link_target() else {
+                continue;
+            };
+            assert!(
+                library_part.is_empty(),
+                "{where_}: library.spdc cross-library link {}#{}",
+                library_part,
+                target
+            );
+            library_links += 1;
+            match library_class.get(target) {
+                Some(class) => *target_classes.entry(*class).or_default() += 1,
+                None => panic!(
+                    "{where_}: unresolved library.spdc link {} -> {target}",
+                    asset.name
+                ),
+            }
+        }
+    }
+    assert_eq!(library_links, 3_447, "{where_}: library.spdc local links");
+    let expected_target_classes: &[(&str, usize)] = &[
+        ("UnifiedBitmap", 2_959),
+        ("BumpMap", 399),
+        ("Noise", 77),
+        ("Tile", 12),
+    ];
+    assert_eq!(
+        target_classes.len(),
+        expected_target_classes.len(),
+        "{where_}: library.spdc target classes: {target_classes:?}"
+    );
+    for &(class, count) in expected_target_classes {
+        assert_eq!(
+            target_classes.get(class).copied(),
+            Some(count),
+            "{where_}: library.spdc targets of class {class}"
+        );
+    }
+
+    // The crate diagnostics mirror the raw profile: every prefixed link yields an
+    // informational CrossLibraryLink (never an error), and every missing local target
+    // would yield UnresolvedLink — prism carries 945 + 0, library.spdc 0 + 0.
+    let prism_cross = prism_diags
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic, document::Diagnostic::CrossLibraryLink { .. }))
+        .count();
+    let prism_unresolved = prism_diags
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic, document::Diagnostic::UnresolvedLink { .. }))
+        .count();
+    assert_eq!(prism_cross, 945, "{where_}: CrossLibraryLink diagnostics");
+    assert_eq!(prism_unresolved, 0, "{where_}: UnresolvedLink diagnostics");
+    assert!(
+        prism_diags.iter().all(|diagnostic| matches!(
+            diagnostic,
+            document::Diagnostic::CrossLibraryLink { library, .. } if library == "ProteinLibrary"
+        )),
+        "{where_}: diagnostic link libraries: {prism_diags:?}"
+    );
+}
