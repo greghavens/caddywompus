@@ -434,8 +434,9 @@ fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
     assert_eq!(err.code().value(), 3);
     assert_eq!(d.user_parameters().len(), count);
     let p = d
-        .add_user_parameter("p", &ValueInput::Expression("2".into()), "", "")
+        .add_user_parameter("p", &ValueInput::Real(2.0), "", "")
         .unwrap();
+    let expression = d.parameter_expression(p).unwrap();
     let q = d
         .add_user_parameter("q", &ValueInput::Expression("10 mm / p".into()), "mm", "")
         .unwrap();
@@ -448,7 +449,7 @@ fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
             .value(),
         3
     );
-    assert_eq!(d.parameter_expression(p).unwrap(), "2");
+    assert_eq!(d.parameter_expression(p).unwrap(), expression);
     let e = feature(&mut d, FeatureClass::Extrude, &["q"]);
     // An edit that leaves a dependent without a finite value succeeds; the dependent
     // keeps its last value and the feature stays healthy.
