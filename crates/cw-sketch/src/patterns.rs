@@ -140,7 +140,7 @@ impl RectangularPatternConstraintInput {
             symmetric_one: false,
             symmetric_two: false,
             distance_type,
-            suppressed: Vec::new(),
+            suppressed: None,
         }
     }
 
