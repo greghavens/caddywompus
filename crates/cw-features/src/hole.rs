@@ -1423,6 +1423,27 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// A simple-hole input with a single sketch point at `x` (z = 2) and no extent.
+    /// A component holding a 4 × 4 × 2 box under the sketch plane z = 2 (sketch 0,
+    /// normal +Z): a through-all hole drilled into it finds the box.
+    fn box_component() -> Component {
+        let mut comp = Component::new();
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 1.0),
+            cw_math::Vector3::new(1.0, 0.0, 0.0),
+            cw_math::Vector3::new(0.0, 1.0, 0.0),
+            4.0,
+            4.0,
+            2.0,
+        )
+        .unwrap();
+        let body = cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap();
+        comp.register_body_geometry(cw_topology::BodyId::new(1), body);
+        comp.register_sketch_normal(SketchRef::new(0), cw_math::Vector3::new(0.0, 0.0, 1.0));
+        comp
+    }
+
     fn sketch_point_input(x: f64) -> HoleFeatureInput {
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         input
@@ -1464,9 +1485,9 @@ mod tests {
 
     #[test]
     fn a_multi_point_hole_with_a_negative_all_extent_fails_with_code_2() {
-        // U-HO2 C: three points from one sketch with a negative all-extent fail
-        // with code 2 at creation — the through-all search cannot terminate.
-        let mut comp = Component::new();
+        // U-HO2 C: three points on the box top with a negative all-extent drill
+        // out of the material: the search finds no body, code 2 at creation.
+        let mut comp = box_component();
         let mut input = sketch_point_input(-1.0);
         input
             .set_position(HolePositionDefinition::SketchPoints {
@@ -1490,7 +1511,7 @@ mod tests {
         // U-HO2 D: a single point with a positive through extent reads back a
         // healthy AllExtentDefinition (§6.3), and the HoleDepth parameter carries
         // the 1.0 cm placeholder (§6.2).
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(-1.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1506,10 +1527,9 @@ mod tests {
             "a point-positioned through hole carries an AllExtentDefinition"
         );
         let params = param_texts(&comp, id);
-        assert_eq!(params.len(), 3, "HoleDepth, HoleDiameter, TipAngle");
-        assert_eq!(params[0], "1.00 cm", "the through-hole depth placeholder");
-        assert_eq!(params[1], "1.00 cm", "HoleDiameter");
-        assert_eq!(params[2], "118.0 deg", "the 118° tip-angle default (§6.2)");
+        assert_eq!(params.len(), 2, "a through-all hole has no HoleDepth");
+        assert_eq!(params[0], "1.00 cm", "HoleDiameter");
+        assert_eq!(params[1], "118.0 deg", "the 118° tip-angle default (§6.2)");
     }
 
     #[test]
@@ -1535,7 +1555,7 @@ mod tests {
     fn the_feature_position_setter_mixed_sketch_is_code_3() {
         // U-HO3: on a rolled-back feature the mixed-sketch check fails with code
         // 3 ("one sketch required").
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1555,7 +1575,7 @@ mod tests {
     fn the_clearance_key_does_not_resize_the_hole() {
         // U-HO4: `createSimpleInput(1 cm)` + any valid clearance key stays 1 cm —
         // the API path records the key and the tap type only, never a table lookup.
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let info = ClearanceHoleInfo::create(
@@ -1569,7 +1589,7 @@ mod tests {
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
         let params = param_texts(&comp, id);
         assert_eq!(
-            params[1], "1.00 cm",
+            params[0], "1.00 cm",
             "the diameter stays the create*Input value"
         );
         // The tap type and the key are recorded (§6.7).
@@ -1616,7 +1636,7 @@ mod tests {
         assert_eq!(input.thread_offset(), Some(&ValueInput::Real(0.0)));
 
         // The same gate on the feature side: a simple hole refuses it.
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1637,7 +1657,7 @@ mod tests {
         // thread has no timeline node (§14.3) and the compute seam reads its
         // minor diameter through it. "M6x1" internal 6H: minor 5.035 mm →
         // 0.5035 cm (the empty class resolves via the gender-bit fallback).
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
@@ -1711,7 +1731,7 @@ mod tests {
     fn the_multi_point_position_reports_the_first_world_point() {
         // U-HO1: points x=−1, 0, 1 → the feature position is the first world
         // point (−1, 0, 2).
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         input
             .set_position(HolePositionDefinition::SketchPoints {
