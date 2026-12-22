@@ -1,16 +1,16 @@
-//! `requests`: the undoable graph edit requests of `NaVF::VolFieldGraph*Request` and the
+//! `requests`: the undoable graph edit requests of `VolFieldGraph*Request` and the
 //! per-graph request log (section 10.4).
 //!
 //! The original runs every mutating graph operation through a document request — the
-//! undoable `NaVF::VolFieldGraphAddNodeRequest`, `…DeleteNodeRequest` and
-//! `…ConnectRequest` classes (dispatch structure recorded in the registry). This crate models that flow
+//! undoable `VolFieldGraphAddNodeRequest`, `…DeleteNodeRequest` and
+//! `…ConnectRequest` classes. This crate models that flow
 //! locally: each mutator of [`crate::graph::Graph`] runs the API-layer checks, appends the
 //! request to the log and executes its own re-checks inside the request body.
 //! The log is the local model of the request stack: it records what ran, in order, and is
 //! the surface a real undo/redo implementation would replay. The request *logic* itself is
 //! the same code the mutators run — there is no separate document store.
 
-/// One undoable graph edit request (`NaVF::VolFieldGraph*Request`).
+/// One undoable graph edit request (`VolFieldGraph*Request`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GraphRequest {
     /// `VolFieldGraphAddNodeRequest`: add a node of the given type under the given name.
