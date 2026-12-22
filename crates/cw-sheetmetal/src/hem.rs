@@ -192,7 +192,7 @@ pub struct HemComputeValues {
 /// The base test (§8.5), applied by Open, Rolled, Teardrop and Double **after** their
 /// own test but **not** by Rope: the bend position must be 3 (StartEdge) or 4
 /// (TangentToSide) and the thickness must be at least ε. On failure the option's
-/// result code becomes 125 (`SM_COMPUTE_FLANGE_PROFILE`), overwriting the per-type
+/// result becomes `FLANGE_PROFILE_REJECTED`, overwriting the per-type
 /// code. A comparison written "≥ ε" passes when equal.
 fn base_test_fails(bend_position: BendPositionTypes, thickness: f64, resabs: f64) -> bool {
     !matches!(
@@ -202,7 +202,7 @@ fn base_test_fails(bend_position: BendPositionTypes, thickness: f64, resabs: f64
 }
 
 /// The per-type toolkit validity test (§8.5), before the base test overwrites a
-/// failure with code 125. `T` is the sheet thickness, ε is `resabs`.
+/// failure with `FLANGE_PROFILE_REJECTED`. `T` is the sheet thickness, ε is `resabs`.
 fn per_type_failure(
     kind: HemFeatureDefinitionTypes,
     values: &HemComputeValues,
@@ -214,19 +214,19 @@ fn per_type_failure(
             // Fixed gap 0.002 cm; length − (T + gap/2) ≥ ε. No base test.
             (values.length - (thickness + FLAT_HEM_GAP_CM / 2.0) >= resabs)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_FLAT_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_FLAT_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Open => {
             // length − (T + gap/2) ≥ ε; no lower bound on gap.
             (values.length - (thickness + values.gap / 2.0) >= resabs)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_OPEN_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_OPEN_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Rolled => {
             // radius ≥ ε and angle ≥ ε; no upper bound on the angle.
             (values.radius >= resabs && values.angle >= resabs)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_ROLLED_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_ROLLED_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Teardrop => {
             // radius ≥ ε, gap ≥ ε, 2r − gap ≥ ε, then the length branches on the gap
@@ -243,7 +243,7 @@ fn per_type_failure(
             };
             (radius >= resabs && gap >= resabs && 2.0 * radius - gap >= resabs && length_ok)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_TEARDROP_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_TEARDROP_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Rope => {
             // gap ≥ ε, length ≥ ε, gap ≤ 2 × radius, T + radius < length, and the curl
@@ -258,7 +258,7 @@ fn per_type_failure(
                 && thickness + radius < values.length
                 && clear)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_ROPE_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_ROPE_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Double => {
             // With L = length − gap − 2T: L ≥ ε, gap ≥ ε and
@@ -266,21 +266,21 @@ fn per_type_failure(
             let l = values.length - values.gap - 2.0 * thickness;
             (l >= resabs && values.gap >= resabs && values.setback <= l + values.gap / 2.0 - resabs)
                 .then_some(())
-                .map_or(Some(failure::SM_HEM_DOUBLE_INVALID_INPUTS), |()| None)
+                .map_or(Some(failure::HEM_DOUBLE_VALUES_REJECTED), |()| None)
         }
         HemFeatureDefinitionTypes::Undefined => None,
     }
 }
 
 /// §8.5: the hem compute-time validity check. Returns the toolkit diagnostic for a
-/// failing input — `SM_COMPUTE_FLANGE_PROFILE` (code 125) when the base test fails,
-/// otherwise the per-type `SM_HEM_*_INVALID_INPUTS` (126 flat, 127 open, 128
-/// teardrop, 129 rope, 130 double, 131 rolled) — or `None` when the input passes.
+/// failing input — `FLANGE_PROFILE_REJECTED` when the base test fails,
+/// otherwise the per-type `HEM_*_VALUES_REJECTED`
+/// — or `None` when the input passes.
 /// Passing these tests does not guarantee success: the flange geometry built
 /// afterwards can still fail.
 ///
 /// The base test applies to Open, Rolled, Teardrop and Double only; Rope skips it,
-/// so a non-{3,4} bend position never fails a rope hem through code 125.
+/// so a non-{3,4} bend position never fails a rope hem through `FLANGE_PROFILE_REJECTED`.
 #[must_use]
 pub fn hem_compute_check(
     kind: HemFeatureDefinitionTypes,
@@ -298,8 +298,8 @@ pub fn hem_compute_check(
             | HemFeatureDefinitionTypes::Double
     ) && base_test_fails(bend_position, thickness, resabs)
     {
-        // The base-test failure overwrites the per-type code with 125.
-        return Some(failure::SM_COMPUTE_FLANGE_PROFILE);
+        // The base-test failure overwrites the per-type failure with `FLANGE_PROFILE_REJECTED`.
+        return Some(failure::FLANGE_PROFILE_REJECTED);
     }
     per_type
 }
@@ -2075,7 +2075,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_FLAT_INVALID_INPUTS")
+            Some("HEM_FLAT_VALUES_REJECTED")
         );
         // Equal passes ("≥ ε" passes when equal).
         assert_eq!(
@@ -2093,7 +2093,7 @@ mod tests {
     #[test]
     fn compute_open_and_base_test() {
         // §8.5: open — length − (T + gap/2) ≥ ε, no lower bound on gap; the base
-        // test (bend 3/4 and T ≥ ε) applies and overwrites with 125.
+        // test (bend 3/4 and T ≥ ε) applies and overwrites with `FLANGE_PROFILE_REJECTED`.
         let eps = 1e-7;
         let thickness = 0.1;
         let open_values = vals(2.0, 0.2, 0.0, 0.0, 0.0);
@@ -2127,7 +2127,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_OPEN_INVALID_INPUTS")
+            Some("HEM_OPEN_VALUES_REJECTED")
         );
         // Base test failure overwrites the per-type code with 125.
         assert_eq!(
@@ -2138,7 +2138,7 @@ mod tests {
                 BendPositionTypes::Legacy,
                 eps
             ),
-            Some("SM_COMPUTE_FLANGE_PROFILE")
+            Some("FLANGE_PROFILE_REJECTED")
         );
         // Near-zero thickness fails the base test.
         assert_eq!(
@@ -2149,7 +2149,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_COMPUTE_FLANGE_PROFILE")
+            Some("FLANGE_PROFILE_REJECTED")
         );
     }
 
@@ -2176,7 +2176,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_ROLLED_INVALID_INPUTS")
+            Some("HEM_ROLLED_VALUES_REJECTED")
         );
         assert_eq!(
             hem_compute_check(
@@ -2186,7 +2186,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_ROLLED_INVALID_INPUTS")
+            Some("HEM_ROLLED_VALUES_REJECTED")
         );
         // The base test applies to rolled as well.
         assert_eq!(
@@ -2197,7 +2197,7 @@ mod tests {
                 BendPositionTypes::Inside,
                 eps
             ),
-            Some("SM_COMPUTE_FLANGE_PROFILE")
+            Some("FLANGE_PROFILE_REJECTED")
         );
     }
 
@@ -2231,7 +2231,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_ROPE_INVALID_INPUTS")
+            Some("HEM_ROPE_VALUES_REJECTED")
         );
         // T + radius < length violated.
         assert_eq!(
@@ -2242,7 +2242,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_ROPE_INVALID_INPUTS")
+            Some("HEM_ROPE_VALUES_REJECTED")
         );
         // curl-clear violated: length large enough that (T + r − length)² shrinks.
         assert_eq!(
@@ -2253,7 +2253,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_ROPE_INVALID_INPUTS")
+            Some("HEM_ROPE_VALUES_REJECTED")
         );
     }
 
@@ -2285,7 +2285,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_TEARDROP_INVALID_INPUTS")
+            Some("HEM_TEARDROP_VALUES_REJECTED")
         );
         // gap == radius (within ε of the radius): length ≥ 2A + ε fails.
         assert_eq!(
@@ -2296,7 +2296,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_TEARDROP_INVALID_INPUTS")
+            Some("HEM_TEARDROP_VALUES_REJECTED")
         );
         // gap − radius ≥ ε branch: length ≥ A + ε passes. (The gap uses 10ε:
         // radius + ε rounds so that gap − radius falls just below ε.)
@@ -2330,7 +2330,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_TEARDROP_INVALID_INPUTS")
+            Some("HEM_TEARDROP_VALUES_REJECTED")
         );
     }
 
@@ -2362,7 +2362,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_DOUBLE_INVALID_INPUTS")
+            Some("HEM_DOUBLE_VALUES_REJECTED")
         );
         // L ≥ ε violated.
         assert_eq!(
@@ -2373,7 +2373,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
                 eps
             ),
-            Some("SM_HEM_DOUBLE_INVALID_INPUTS")
+            Some("HEM_DOUBLE_VALUES_REJECTED")
         );
         // The base test applies to double.
         assert_eq!(
@@ -2384,7 +2384,7 @@ mod tests {
                 BendPositionTypes::Outside,
                 eps
             ),
-            Some("SM_COMPUTE_FLANGE_PROFILE")
+            Some("FLANGE_PROFILE_REJECTED")
         );
     }
     #[test]
@@ -2403,7 +2403,7 @@ mod tests {
             .unwrap();
         let err = features.add(input).unwrap_err();
         assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-        assert_eq!(err.message(), failure::SM_HEM_FLAT_INVALID_INPUTS);
+        assert_eq!(err.message(), failure::HEM_FLAT_VALUES_REJECTED);
         assert_eq!(features.count(), 0);
         // A value that does not evaluate as a length fails with its message.
         let mut input = HemFeatureInput::new();
@@ -2509,7 +2509,7 @@ mod tests {
                 BendPositionTypes::StartEdge,
             )
             .unwrap_err();
-        assert_eq!(err.message(), failure::SM_HEM_OPEN_INVALID_INPUTS);
+        assert_eq!(err.message(), failure::HEM_OPEN_VALUES_REJECTED);
         assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
         assert!(!feature.definition().is_flipped());
         assert_eq!(feature.definition().flat_length().unwrap(), real(2.0));
