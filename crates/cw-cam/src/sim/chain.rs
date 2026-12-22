@@ -4,16 +4,20 @@
 //!
 //! Events that never reach the text stream (TCP and tilted-work-plane changes, compensation,
 //! retract to limit, tool changes) travel as [`Event`] variants next to the stream records.
-//! The issue codes of the mode checks and of overtravel are not known (UNCERTAIN.md item 19);
-//! [`ISSUE_MODE_CHANGE`] and [`ISSUE_OVERTRAVEL`] are placeholders of error severity.
+//! Issue codes: 14 for a tilted work plane started while TCP is active, 16 and 17 for a TCP or
+//! tilted-work-plane change while radius compensation is active, 8 for a failed solve and 23
+//! for a retract to limit without linear limits. Overtravel is not an issue: the solver stage
+//! collects it separately.
 
 use super::{ISSUE_RETRACT_WITHOUT_LIMITS, ISSUE_SOLVE_FAILED, Record, SectionType, severity_of_issue};
 use crate::machine::solver::MachineSolver;
 
-/// Issue code used for invalid controller mode changes (error severity).
-pub const ISSUE_MODE_CHANGE: i32 = 1;
-/// Issue code used for axis overtravel (error severity).
-pub const ISSUE_OVERTRAVEL: i32 = 2;
+/// A tilted work plane started while TCP is active.
+pub const ISSUE_TWP_WITH_TCP: i32 = 14;
+/// TCP mode changed while radius compensation is active.
+pub const ISSUE_TCP_DURING_COMPENSATION: i32 = 16;
+/// Tilted-work-plane mode changed while radius compensation is active.
+pub const ISSUE_TWP_DURING_COMPENSATION: i32 = 17;
 
 /// Tilted work plane mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,7 +88,7 @@ impl Stage for CatchErrors {
             Event::TcpMode(on) => self.tcp = *on,
             Event::TiltedWorkPlane(t) if *t != TiltedWorkPlane::Off && self.tcp => {
                 out.push(issue(
-                    ISSUE_MODE_CHANGE,
+                    ISSUE_TWP_WITH_TCP,
                     "a tilted work plane cannot start while TCP is active; fix the post configuration",
                 ));
                 return;
@@ -205,10 +209,16 @@ impl Stage for RadiusCompensation {
                 self.radius = radius;
                 out.push(Event::Compensation(side, radius));
             }
-            Event::TcpMode(_) | Event::TiltedWorkPlane(_) if self.side != Compensation::Off => {
+            Event::TcpMode(_) if self.side != Compensation::Off => {
                 out.push(issue(
-                    ISSUE_MODE_CHANGE,
-                    "TCP or tilted work plane mode cannot change while radius compensation is active",
+                    ISSUE_TCP_DURING_COMPENSATION,
+                    "TCP mode cannot change while radius compensation is active",
+                ));
+            }
+            Event::TiltedWorkPlane(_) if self.side != Compensation::Off => {
+                out.push(issue(
+                    ISSUE_TWP_DURING_COMPENSATION,
+                    "the tilted work plane cannot change while radius compensation is active",
                 ));
             }
             Event::Record(r @ Record::Linear { .. }) if self.side != Compensation::Off => {
@@ -325,26 +335,33 @@ impl Stage for NcToolInsertion {
 }
 
 /// Solves each Cartesian motion into machine axis values (an `AxisOrdering` once, then
-/// `AxisValues` before each motion), reporting solve failures (code 8), overtravel and a
-/// retract to limit on a machine without linear limits (code 23).
+/// `AxisValues` before each motion), reporting solve failures (code 8) and a retract to limit
+/// on a machine without linear limits (code 23), and collecting overtravel separately. The
+/// rotary values are the ones the post supplied in its last `AxisValues` record, or the
+/// current pose.
 #[derive(Debug)]
 pub struct SolverStage {
     solver: MachineSolver,
     ordering_sent: bool,
-    direction: [f64; 3],
-    /// The tool reference frame (set by a `ToolReference` frame based on `ToolCS`).
+    rotary: Vec<f64>,
+    /// The tool reference frame (set by a `ToolReference` frame based on `ToolCS`); its origin
+    /// is the solved tool tip.
     pub tool_reference: Option<super::Frame>,
+    /// Overtravel of the solved poses, in stream order.
+    pub overtravels: Vec<crate::machine::overtravel::Violation>,
 }
 
 impl SolverStage {
     /// A stage for a solver.
     #[must_use]
     pub fn new(solver: MachineSolver) -> Self {
+        let rotary = vec![0.0; solver.rotary_count()];
         SolverStage {
             solver,
             ordering_sent: false,
-            direction: [0.0, 0.0, 1.0],
+            rotary,
             tool_reference: None,
+            overtravels: Vec::new(),
         }
     }
 }
@@ -355,6 +372,7 @@ impl Stage for SolverStage {
             Event::Record(Record::TaggedFrame { tag, base, frame }) => {
                 if tag == "ToolReference" && base == "ToolCS" {
                     self.tool_reference = Some(*frame);
+                    self.solver.set_tool_tip(frame.origin);
                 }
             }
             Event::RetractAlongToolAxisToLimit => {
@@ -365,20 +383,22 @@ impl Stage for SolverStage {
                     ));
                 }
             }
+            Event::Record(Record::AxisValues(v)) => {
+                // Post-supplied values: their rotary part drives the next solves.
+                let n = self.rotary.len();
+                if v.len() >= n {
+                    self.rotary.copy_from_slice(&v[v.len() - n..]);
+                }
+            }
             Event::Record(r) => {
-                if let (Some(target), Some(dir)) = (target_of(r), motion_direction(r)) {
-                    if let Some(d) = dir {
-                        self.direction = d;
-                    }
+                if let (Some(target), Some(_)) = (target_of(r), motion_direction(r)) {
                     if !self.ordering_sent {
                         self.ordering_sent = true;
                         out.push(Event::Record(Record::AxisOrdering(self.solver.axis_ordering())));
                     }
-                    match self.solver.solve(target, self.direction) {
+                    match self.solver.solve(target, &self.rotary) {
                         Ok(pose) => {
-                            for v in &pose.violations {
-                                out.push(issue(ISSUE_OVERTRAVEL, &v.format("")));
-                            }
+                            self.overtravels.extend(pose.violations);
                             out.push(Event::Record(Record::AxisValues(pose.values)));
                         }
                         Err(e) => out.push(issue(ISSUE_SOLVE_FAILED, &e.to_string())),
@@ -640,8 +660,25 @@ mod tests {
         c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByEulerAngles([0.0; 3])));
         let out = c.finish();
         assert_eq!(c.issues.simulation_error_range().len(), 1);
-        assert!(matches!(out[0], Record::Issue { code: ISSUE_MODE_CHANGE, .. }));
+        assert!(matches!(out[0], Record::Issue { code: 14, .. }));
         assert_eq!(c.controller.tilted_work_plane, TiltedWorkPlane::Off);
+    }
+
+    #[test]
+    fn mode_changes_under_compensation_have_their_own_codes() {
+        let mut c = ProcessingChain::new(None, "C");
+        c.push(Event::Compensation(Compensation::Left, 1.0));
+        c.push(Event::TcpMode(false));
+        c.push(Event::TiltedWorkPlane(TiltedWorkPlane::ByAlignToPose));
+        let codes: Vec<i32> = c
+            .finish()
+            .iter()
+            .filter_map(|r| match r {
+                Record::Issue { code, .. } => Some(*code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(codes, vec![ISSUE_TCP_DURING_COMPENSATION, ISSUE_TWP_DURING_COMPENSATION]);
     }
 
     #[test]
@@ -708,7 +745,9 @@ mod tests {
         assert!(out.contains(&Record::Command(9)));
         assert!(out.iter().any(|r| matches!(r, Record::AxisOrdering(l) if l.len() == 3)));
         assert!(out.contains(&Record::AxisValues(vec![1.0, 2.0, 3.0])));
-        assert_eq!(c.issues.simulation_error_range().len(), 1);
+        // Overtravel is collected by the solver stage, not reported as an issue.
+        assert!(c.issues.simulation_error_range().is_empty());
+        assert_eq!(c.solver.as_ref().unwrap().overtravels.len(), 1);
         let motions = c.motions.motion_range(7);
         assert_eq!(motions.len(), 2);
         assert_eq!(motions[0].axis_values, vec![1.0, 2.0, 3.0]);
