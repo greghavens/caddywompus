@@ -322,7 +322,7 @@ impl Panel {
         };
         Self { loops: vec![outer] }
     }
-    fn area(&self) -> f64 {
+    pub(crate) fn area(&self) -> f64 {
         self.loops.iter().map(|l| loop_area(l)).sum()
     }
     /// Whether `p` lies inside the outer loop and outside every hole.
@@ -1127,6 +1127,90 @@ impl SheetBody {
                 .abs()
                 > 0.5
         })
+    }
+
+    /// The model frame of every piece (a zone's is its start side's).
+    pub(crate) fn piece_frames(&mut self) -> Result<Vec<Frame>, BuildError> {
+        self.build()?;
+        Ok(self.built().frames.clone())
+    }
+
+    /// Splits the body into its connected parts after pieces were cut away. `frames`
+    /// gives each remaining piece's model frame (a zone's start side). The part holding
+    /// the most material keeps this body's key; the others take keys from `new_key`, in
+    /// the order of their first piece. Every part is rooted at its first panel (or its
+    /// first piece) with that piece's frame.
+    pub(crate) fn into_components(
+        self,
+        frames: &[Frame],
+        mut new_key: impl FnMut() -> BodyKey,
+    ) -> Vec<SheetBody> {
+        let n = self.pieces.len();
+        let adj = piece_adjacency(&self.pieces);
+        let mut part = vec![usize::MAX; n];
+        let mut parts: Vec<Vec<usize>> = Vec::new();
+        for start in 0..n {
+            if part[start] != usize::MAX {
+                continue;
+            }
+            let id = parts.len();
+            let mut members = vec![start];
+            part[start] = id;
+            let mut k = 0;
+            while k < members.len() {
+                for &(j, _) in &adj[members[k]] {
+                    if part[j] == usize::MAX {
+                        part[j] = id;
+                        members.push(j);
+                    }
+                }
+                k += 1;
+            }
+            members.sort_unstable();
+            parts.push(members);
+        }
+        let area = |members: &[usize]| -> f64 {
+            members
+                .iter()
+                .map(|&i| match &self.pieces[i] {
+                    Piece::Panel(p) => p.area(),
+                    Piece::Zone(z) => z.length * z.width,
+                })
+                .sum()
+        };
+        let keeper = (0..parts.len())
+            .fold(None::<(usize, f64)>, |best, i| {
+                let a = area(&parts[i]);
+                match best {
+                    Some((_, b)) if b >= a - 1e-12 => best,
+                    _ => Some((i, a)),
+                }
+            })
+            .map_or(0, |(i, _)| i);
+        parts
+            .iter()
+            .enumerate()
+            .map(|(id, members)| {
+                let root_old = members
+                    .iter()
+                    .copied()
+                    .find(|&i| matches!(self.pieces[i], Piece::Panel(_)))
+                    .unwrap_or(members[0]);
+                let root = members
+                    .iter()
+                    .position(|&i| i == root_old)
+                    .expect("the root is a member");
+                SheetBody {
+                    key: if id == keeper { self.key } else { new_key() },
+                    thickness: self.thickness,
+                    pieces: members.iter().map(|&i| self.pieces[i].clone()).collect(),
+                    root,
+                    frame: frames[root_old],
+                    next_bend: self.next_bend,
+                    built: None,
+                }
+            })
+            .collect()
     }
 
     /// Makes piece `i` the root while keeping every piece where it is.
