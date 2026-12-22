@@ -8,9 +8,10 @@
 //! counter is part of the design's history, so undo rolls it back.
 //!
 //! The table enforces the expression rules: valid names, unique names, unit dimensions,
-//! no cycles (a cyclic reference is code 200), and every edit is all-or-nothing. A model
-//! parameter whose owner is deleted while other parameters still reference it stays in
-//! the table without an owner; it becomes deletable once nothing references it.
+//! no cycles (a cyclic reference is code 3 like every other failure), and every edit is
+//! all-or-nothing. A model parameter whose owner is deleted while other parameters still
+//! reference it stays in the table without an owner; it becomes deletable once nothing
+//! references it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,7 +21,7 @@ use cw_expr::{
 };
 use cw_units::UnitContext;
 
-use crate::error::{DesignError, ErrorCode};
+use crate::error::DesignError;
 use crate::journal::{ParamEdit, UserParamSource};
 
 /// Who owns a design parameter.
@@ -49,6 +50,10 @@ pub(crate) struct ParamRecord {
     pub owner: ParamOwner,
     /// The parameter number the name allocation consumed.
     pub number: u64,
+    /// The unit the parameter was created with when it differs from the unit its value
+    /// is kept in: a user parameter created with empty units from an expression with a
+    /// unit reports empty units while its value keeps the expression's unit.
+    pub declared_unit: Option<String>,
 }
 
 /// The parameter table plus the design's records, keyed by parameter index (creation
@@ -60,15 +65,9 @@ pub(crate) struct ParamStore {
     by_table: HashMap<TableId, u64>,
 }
 
-/// Maps a parameter-table failure to the design error the setters report: a cyclic
-/// reference (a self reference included) and a deletion blocked by references are code
-/// 200, other expression failures code 6, the rest code 3.
-pub(crate) fn setter_error(e: &ParameterError) -> DesignError {
-    DesignError::new(ErrorCode::from_value(e.api_code()), e.to_string())
-}
-
-/// Maps a parameter-table failure inside a creation or batch request: always code 3 with
-/// the request's text.
+/// Maps a parameter-table failure to the design error the API reports: always code 3
+/// with the failure's text, for the setters (a cyclic reference included) as for the
+/// creation and batch requests.
 pub(crate) fn request_error(e: &ParameterError) -> DesignError {
     DesignError::bad_call(e.to_string())
 }
@@ -170,8 +169,18 @@ impl ParamStore {
                 table_id,
                 owner,
                 number,
+                declared_unit: None,
             },
         );
+    }
+
+    /// The unit text a parameter reports: the unit it was created with.
+    pub fn unit_text(&self, index: u64) -> Option<String> {
+        let r = self.records.get(&index)?;
+        if let Some(declared) = &r.declared_unit {
+            return Some(declared.clone());
+        }
+        self.table.get(r.table_id).map(|p| p.unit_text().to_owned())
     }
 
     /// Adds a user parameter.
@@ -184,11 +193,28 @@ impl ParamStore {
         unit: &str,
         comment: &str,
     ) -> Result<(), ParameterError> {
-        let id = match source {
-            UserParamSource::Expression(e) => self.table.add(name, e, unit, comment)?,
-            UserParamSource::Value(v) => self.table.add_value(name, *v, unit, comment)?,
+        let (id, declared) = match source {
+            UserParamSource::Expression(e) => match self.table.add(name, e, unit, comment) {
+                Ok(id) => (id, None),
+                // Empty units set no unit expectation: an expression with a length unit
+                // (a bare number standardized with the default length unit) is kept as a
+                // length while the parameter reports empty units.
+                Err(ParameterError::Expression(err)) if unit.is_empty() => {
+                    let mut length = String::new();
+                    let _ = self.table.context().length.write_canonical(&mut length);
+                    match self.table.add(name, e, &length, comment) {
+                        Ok(id) => (id, Some(String::new())),
+                        Err(_) => return Err(ParameterError::Expression(err)),
+                    }
+                }
+                Err(err) => return Err(err),
+            },
+            UserParamSource::Value(v) => (self.table.add_value(name, *v, unit, comment)?, None),
         };
         self.insert(index, id, ParamOwner::User, number);
+        if let Some(r) = self.records.get_mut(&index) {
+            r.declared_unit = declared;
+        }
         Ok(())
     }
 
@@ -421,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn error_codes_follow_the_setter_and_request_paths() {
+    fn every_parameter_failure_is_code_3() {
         let mut s = store();
         s.add_user(
             1,
@@ -435,7 +461,7 @@ mod tests {
         let e = s
             .modify(&[(1, ParamEdit::Expression("a + 1".into()))])
             .unwrap_err();
-        assert_eq!(setter_error(&e).code(), ErrorCode::CyclicParameterReference);
-        assert_eq!(request_error(&e).code(), ErrorCode::BadApiCall);
+        // A cyclic reference is code 3 like every other parameter failure.
+        assert_eq!(request_error(&e).code(), crate::error::ErrorCode::BadApiCall);
     }
 }
