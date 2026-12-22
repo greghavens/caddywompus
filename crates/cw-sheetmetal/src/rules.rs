@@ -16,6 +16,7 @@
 //! layer (`cw-f3d`), which this crate does not depend on (§4.1 marks the member hidden).
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use cw_expr::{Variable, VariableKind, VariableResolver, VariableValues, evaluate_expression};
@@ -406,8 +407,124 @@ struct CollectionShared {
     design_name: Option<String>,
     rules: Vec<Rc<RefCell<RuleData>>>,
     /// The library default: a single preference string holding the rule **name** (§4.2).
-    /// Per user profile in Fusion; one slot per library instance in this model.
     active_rule_name: Option<String>,
+    /// The profile file a library is kept in, and the text last written to it.
+    file: Option<(PathBuf, String)>,
+}
+
+impl CollectionShared {
+    /// Writes the library to its profile file when it changed since the last write.
+    fn persist(&mut self) -> Result<(), SheetMetalError> {
+        let text = library_text(self);
+        let Some((path, saved)) = &mut self.file else {
+            return Ok(());
+        };
+        if *saved == text {
+            return Ok(());
+        }
+        let partial = path.with_extension("partial");
+        std::fs::write(&partial, &text)
+            .and_then(|()| std::fs::rename(&partial, &*path))
+            .map_err(|error| SheetMetalError::Storage(error.to_string()))?;
+        *saved = text;
+        Ok(())
+    }
+}
+
+/// The first line of a rule-library profile file.
+const LIBRARY_FILE_HEADER: &str = "caddywompus sheet-metal rule library 1";
+
+/// The profile-file text of a library: the header, the default rule's name, then each rule
+/// as `key value` lines between `rule` and `end`.
+fn library_text(shared: &CollectionShared) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("{LIBRARY_FILE_HEADER}\n");
+    let _ = writeln!(
+        text,
+        "default {}",
+        shared.active_rule_name.as_deref().unwrap_or("")
+    );
+    for rule in &shared.rules {
+        let rule = rule.borrow();
+        let _ = writeln!(text, "rule\nname {}\nunits {}", rule.name, rule.units);
+        if let Some(guid) = &rule.guid {
+            let _ = writeln!(text, "guid {guid}");
+        }
+        for (index, value) in rule.values.iter().enumerate() {
+            let _ = writeln!(text, "value{index} {value}");
+        }
+        let _ = writeln!(
+            text,
+            "relief {}\ntwo_bend {}\nplacement {}\nthree_bend {}",
+            rule.relief_shape as i32,
+            rule.two_bend_shape as i32,
+            rule.two_bend_placement,
+            rule.three_bend_shape as i32
+        );
+        if let Some(method) = &rule.unfold_method {
+            let _ = writeln!(
+                text,
+                "unfold {} {:?} {:?}",
+                method.method_type, method.k_factor, method.spline_factor
+            );
+        }
+        text.push_str("end\n");
+    }
+    text
+}
+
+/// Reads a library profile file's text: the rules and the default name.
+fn parse_library(text: &str) -> Option<(Vec<Rc<RefCell<RuleData>>>, Option<String>)> {
+    let mut lines = text.lines();
+    if lines.next()? != LIBRARY_FILE_HEADER {
+        return None;
+    }
+    let default = lines.next()?.strip_prefix("default ")?;
+    let default = (!default.is_empty()).then(|| default.to_owned());
+    let mut rules = Vec::new();
+    while let Some(line) = lines.next() {
+        if line != "rule" {
+            return None;
+        }
+        let mut data = RuleData::new("", "", "");
+        loop {
+            let line = lines.next()?;
+            if line == "end" {
+                break;
+            }
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "name" => data.name = value.to_owned(),
+                "units" => data.units = value.to_owned(),
+                "guid" => data.guid = Some(value.to_owned()),
+                "relief" => data.relief_shape = BendReliefShapes::from_i32(value.parse().ok()?)?,
+                "two_bend" => {
+                    data.two_bend_shape = TwoBendReliefShapes::from_i32(value.parse().ok()?)?;
+                }
+                "placement" => data.two_bend_placement = value.parse().ok()?,
+                "three_bend" => {
+                    data.three_bend_shape = ThreeBendReliefShapes::from_i32(value.parse().ok()?)?;
+                }
+                "unfold" => {
+                    let mut parts = value.split(' ');
+                    data.unfold_method = Some(UnfoldMethod {
+                        method_type: parts.next()?.parse().ok()?,
+                        k_factor: parts.next()?.parse().ok()?,
+                        spline_factor: parts.next()?.parse().ok()?,
+                    });
+                }
+                _ => {
+                    let index: usize = key.strip_prefix("value")?.parse().ok()?;
+                    *data.values.get_mut(index)? = value.to_owned();
+                }
+            }
+        }
+        if data.name.is_empty() || !matches!(data.units.as_str(), "mm" | "in") {
+            return None;
+        }
+        rules.push(Rc::new(RefCell::new(data)));
+    }
+    Some((rules, default))
 }
 
 /// A sheet-metal rule collection: `Design.designSheetMetalRules` or
@@ -420,9 +537,11 @@ pub struct SheetMetalRules {
 /// The user's local rule library as stored (§4.1, §4.4): the rules and the active-rule
 /// preference. Every collection opened on the same store with
 /// [`SheetMetalRules::open_library`] reads and edits the same rules, so an edit made through
-/// one opened collection — a rename, a value, a new default, a deletion — is there when the
-/// library is opened again. A new store holds the clean-profile state: the six built-in
-/// rules with ADSKRule1 as the default (§4.4, U-19).
+/// one opened collection — a rename, a value, a new default, a copy, a deletion — is there
+/// when the library is opened again. A store opened on a profile file
+/// ([`RuleLibraryStore::open`]) writes every change to that file, so the library and its
+/// default survive the process. A new store holds the clean-profile state: the six built-in
+/// rules with the first as the default (§4.4, U-19).
 #[derive(Clone, Debug)]
 pub struct RuleLibraryStore {
     shared: Rc<RefCell<CollectionShared>>,
@@ -444,8 +563,42 @@ impl RuleLibraryStore {
                 design_name: None,
                 rules: built_in_rules(),
                 active_rule_name: Some(BUILT_IN_NAMES[0].to_owned()),
+                file: None,
             })),
         }
+    }
+
+    /// The library kept in the profile file at `path`: the rules and the default as the
+    /// file holds them, or the clean-profile state (written there) when there is no file
+    /// yet. Every later change made through a collection opened on the store is written
+    /// back to the file.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::Storage`] when the file cannot be read or written, or does not
+    /// hold a rule library.
+    pub fn open(path: &Path) -> Result<Self, SheetMetalError> {
+        let store = Self::new();
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let (rules, default) = parse_library(&text).ok_or_else(|| {
+                    SheetMetalError::Storage(format!(
+                        "{} does not hold a sheet-metal rule library",
+                        path.display()
+                    ))
+                })?;
+                let mut shared = store.shared.borrow_mut();
+                shared.rules = rules;
+                shared.active_rule_name = default;
+                shared.file = Some((path.to_owned(), text));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut shared = store.shared.borrow_mut();
+                shared.file = Some((path.to_owned(), String::new()));
+                shared.persist()?;
+            }
+            Err(error) => return Err(SheetMetalError::Storage(error.to_string())),
+        }
+        Ok(store)
     }
 }
 
@@ -459,6 +612,7 @@ impl SheetMetalRules {
                 design_name: Some(design_name.to_owned()),
                 rules: Vec::new(),
                 active_rule_name: None,
+                file: None,
             })),
         }
     }
@@ -553,6 +707,7 @@ impl SheetMetalRules {
             copy.change_version += 1;
             let data = Rc::new(RefCell::new(copy));
             shared.rules.push(Rc::clone(&data));
+            shared.persist()?;
             Ok(self.handle(data))
         })
     }
@@ -622,7 +777,8 @@ pub struct SheetMetalRule {
 impl SheetMetalRule {
     /// The API boundary of a rule member: a rule deleted from its collection fails with
     /// the deleted-object error before the member runs, so a stale handle cannot edit the
-    /// detached rule.
+    /// detached rule; after a member that succeeds, a library kept in a profile file is
+    /// written back when it changed.
     fn api<R>(
         &self,
         member: impl FnOnce() -> Result<R, SheetMetalError>,
@@ -631,7 +787,11 @@ impl SheetMetalRule {
             if self.data.borrow().deleted {
                 return Err(SheetMetalError::Deleted);
             }
-            member()
+            let result = member()?;
+            if let Some(shared) = self.collection.upgrade() {
+                shared.borrow_mut().persist()?;
+            }
+            Ok(result)
         })
     }
 
@@ -1666,6 +1826,63 @@ mod tests {
         assert!(reopened.item_by_name("ADSKRule6").is_none());
         // A fresh store is the clean profile again.
         assert_eq!(SheetMetalRules::library().count(), 6);
+    }
+
+    #[test]
+    fn a_library_kept_in_a_profile_file_survives_the_process() {
+        let dir = std::env::temp_dir().join(format!(
+            "cw-sheetmetal-rules-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let path = dir.join("rules.txt");
+        let _ = std::fs::remove_file(&path);
+        {
+            // No file yet: the clean profile, written out at once.
+            let store = RuleLibraryStore::open(&path).expect("opened");
+            assert!(path.exists());
+            let library = SheetMetalRules::open_library(&store);
+            assert_eq!(library.count(), 6);
+            let rule = library.item(1).expect("second built-in");
+            rule.set_name("Mine").expect("renamed");
+            rule.bend_radius()
+                .set_expression("Thickness * 2")
+                .expect("radius");
+            rule.set_k_factor(0.3).expect("k");
+            rule.set_relief_shape(BendReliefShapes::Tear)
+                .expect("shape");
+            assert!(rule.set_is_default(true).expect("default"));
+            let copy = library.add_by_copy(&rule, "Mine copy").expect("copy");
+            copy.thickness().set_value(0.3).expect("thickness");
+            library
+                .item(5)
+                .expect("last built-in")
+                .delete_me()
+                .expect("deleted");
+        }
+        // A new process opens the same file.
+        let store = RuleLibraryStore::open(&path).expect("reopened");
+        let library = SheetMetalRules::open_library(&store);
+        assert_eq!(library.count(), 6);
+        assert_eq!(library.active_rule_name().as_deref(), Some("Mine"));
+        let rule = library.default_rule().expect("the default survives");
+        assert_eq!(rule.name(), "Mine");
+        assert_eq!(rule.bend_radius().expression(), "Thickness * 2");
+        assert_eq!(rule.k_factor(), 0.3);
+        assert_eq!(rule.relief_shape(), BendReliefShapes::Tear);
+        assert_eq!(rule.guid(), library.item(1).unwrap().guid());
+        let copy = library
+            .item_by_name("Mine copy")
+            .expect("the copy survives");
+        assert_eq!(copy.thickness().expression(), "0.3 cm");
+        assert!(copy.guid().is_some());
+        assert!(library.item_by_name(BUILT_IN_NAMES[5]).is_none());
+        // A file that does not hold a library is refused.
+        std::fs::write(&path, "something else").expect("overwritten");
+        let err = RuleLibraryStore::open(&path).expect_err("not a library");
+        assert_eq!(err.code(), FeatureErrorCode::OperationFailed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
