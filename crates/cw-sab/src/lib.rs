@@ -7,13 +7,15 @@
 //!
 //! * [`Tokenizer`] reads tokens from a byte slice without copying or allocating: strings and
 //!   names borrow from the input, numbers are decoded with their exact bit patterns.
-//! * [`SabFile`] checks a whole stream and gives the entity-level view: [`Record`]s with their
-//!   type names, index and field tokens, and a [`RecordIndex`] to resolve pointers.
+//! * [`SabFile`] checks a whole stream as the kernel restores it with the given [`Restore`]
+//!   choices (with or without history, stopping on problems or carrying on past them) and
+//!   gives the entity-level view: [`Record`]s with their type names, index and field tokens,
+//!   and a [`RecordIndex`] to resolve pointers.
 //! * [`Writer`] encodes headers, tokens and records. Writing back what was read reproduces the
 //!   input byte for byte.
 //!
 //! ```
-//! use cw_sab::{Header, SabFile, Token, Writer};
+//! use cw_sab::{Header, Restore, SabFile, Token, Writer};
 //!
 //! let header = Header::fusion("ASM 227.3.1.65535 NT", "", 1, false).unwrap();
 //! let mut w = Writer::for_header(&header).unwrap();
@@ -26,7 +28,7 @@
 //! w.end_marker(header.marker_word()).unwrap();
 //! let bytes = w.into_inner();
 //!
-//! let file = SabFile::parse(&bytes).unwrap();
+//! let file = SabFile::parse(&bytes, Restore::FUSION_BODY).unwrap();
 //! assert!(!file.header().has_history());
 //! let names: Vec<String> = file.records().map(|r| r.type_name().to_string()).collect();
 //! assert_eq!(names, ["asmheader", "body"]);
