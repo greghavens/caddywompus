@@ -1768,7 +1768,7 @@ mod tests {
     #[test]
     fn shortened_tangent_pieces_lose_a_twentieth_at_each_end() {
         assert_eq!(SHORTENED_TANGENT_FRACTION, 0.5 * (1.0 - 0.9));
-        assert!(SHORTENED_TANGENT_FRACTION < 0.05);
+        const { assert!(SHORTENED_TANGENT_FRACTION < 0.05) };
         let close = |x: (f64, f64), y: (f64, f64)| {
             assert!((x.0 - y.0).abs() < 1e-12 && (x.1 - y.1).abs() < 1e-12, "{x:?}");
         };
