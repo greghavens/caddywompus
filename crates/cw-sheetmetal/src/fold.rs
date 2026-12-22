@@ -85,6 +85,43 @@ fn check_stationary_face(timeline: &Timeline, face: FaceRef) -> Result<(), Sheet
         }
     })
 }
+/// §5.6: a two-bend corner override on a fold whose bend lines meet at no corner.
+const NO_CORNER_MSG: &str =
+    "a two-bend corner override needs two bend lines that share an endpoint";
+
+/// Whether two of `lines` share an endpoint, the corner a two-bend corner override acts
+/// on.
+fn lines_form_a_corner(lines: &[LineData]) -> bool {
+    let tolerance = kernel::resabs();
+    let meet = |a: Point3, b: Point3| (a - b).length() <= tolerance;
+    lines.iter().enumerate().any(|(i, a)| {
+        lines[i + 1..].iter().any(|b| {
+            let (a, b) = (a.bend_line, b.bend_line);
+            [a.start(), a.end()]
+                .into_iter()
+                .any(|p| meet(p, b.start()) || meet(p, b.end()))
+        })
+    })
+}
+
+/// The two-bend corner override's support check when it is turned on (§5.6): with at
+/// least two bend lines and a stationary face that resolves in the design, the lines must
+/// meet at a corner; with fewer lines, or no face to resolve, turning it on is allowed.
+fn corner_support(
+    timeline: &Timeline,
+    face: Option<FaceRef>,
+    lines: &[LineData],
+) -> Result<(), SheetMetalError> {
+    let face_resolves = face.is_some_and(|face| {
+        timeline.with_bodies(|bodies| bodies.body_of_face(face).is_some())
+    });
+    if lines.len() < 2 || !face_resolves || lines_form_a_corner(lines) {
+        Ok(())
+    } else {
+        Err(SheetMetalError::BadApi(NO_CORNER_MSG))
+    }
+}
+
 /// The fold request's zero-bend-lines message (also surfaces from the
 /// feature-side `deleteMe` of the last line, §1.10).
 const AT_LEAST_ONE_BEND_LINE_MSG: &str = "a fold needs at least one bend line";
@@ -600,9 +637,21 @@ impl FoldFeatureInput {
     }
 
     /// The mutable two-bend corner override, for setting the values before
-    /// `add`.
+    /// `add`. Its `setOverride` checks the bend lines as they stand then: two or more
+    /// lines that meet at no corner refuse it (code 3).
     #[must_use]
     pub fn two_bend_corner_override_mut(&mut self) -> &mut TwoBendCornerOverride {
+        let (timeline, face, lines) = (
+            self.timeline.clone(),
+            self.stationary_face,
+            Rc::clone(&self.bend_lines),
+        );
+        let override_ = std::mem::replace(
+            &mut self.two_bend_corner_override,
+            TwoBendCornerOverride::input(),
+        );
+        self.two_bend_corner_override = override_
+            .with_support(move || corner_support(&timeline, face, &lines.borrow().lines));
         &mut self.two_bend_corner_override
     }
 }
@@ -892,10 +941,12 @@ impl FoldFeature {
         ))
     }
 
-    /// `twoBendCornerOverride` (§12.5): the feature's override, a live view.
+    /// `twoBendCornerOverride` (§12.5): the feature's override, a live view. Its
+    /// `setOverride` checks the stored bend lines before the roll-back: two or more lines
+    /// that meet at no corner refuse it (code 3).
     #[must_use]
     pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
-        let (read, write) = (self.clone(), self.clone());
+        let (read, write, check) = (self.clone(), self.clone(), self.clone());
         TwoBendCornerOverride::hosted(OverrideHost::new(
             move || read.record.borrow().state.two_bend_corner_override.clone(),
             move |change| {
@@ -907,6 +958,14 @@ impl FoldFeature {
                 })
             },
         ))
+        .with_support(move || {
+            let record = check.record.borrow();
+            corner_support(
+                &record.timeline.timeline(),
+                record.state.stationary_face,
+                &record.state.lines.lines,
+            )
+        })
     }
 }
 
@@ -1031,6 +1090,13 @@ impl FoldFeatures {
                 bend_relief_override: input.bend_relief_override.materialized(),
                 two_bend_corner_override: input.two_bend_corner_override.materialized(),
             };
+            // A new fold with the two-bend corner override on needs its corner, whatever
+            // the number of lines.
+            if state.two_bend_corner_override.is_overridden()
+                && !lines_form_a_corner(&state.lines.lines)
+            {
+                return Err(SheetMetalError::BadApi(NO_CORNER_MSG));
+            }
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
             validate_fold(&state, &rule)?;
             let step = Rc::new(FoldStep {
@@ -1491,16 +1557,6 @@ mod tests {
                 )
                 .unwrap()
         );
-        assert!(
-            input
-                .two_bend_corner_override_mut()
-                .set_override(
-                    TwoBendReliefShapes::Square,
-                    Some(real(0.7)),
-                    crate::enums::TwoBendCornerOverridePlacements::Intersection
-                )
-                .unwrap()
-        );
         input.set_is_use_corner_relief(false);
         let feature = features.add(input).unwrap();
         assert_eq!(feature.name(), "Fold1");
@@ -1519,11 +1575,7 @@ mod tests {
             feature.bend_relief_override().shape(),
             BendReliefShapes::Straight
         );
-        assert!(feature.two_bend_corner_override().is_overridden());
-        assert_eq!(
-            feature.two_bend_corner_override().shape(),
-            TwoBendReliefShapes::Square
-        );
+        assert!(!feature.two_bend_corner_override().is_overridden());
         // The second fold is named Fold2.
         let second = features.add(one_line_input_at(&features, 2)).unwrap();
         assert_eq!(second.name(), "Fold2");
@@ -1533,6 +1585,76 @@ mod tests {
         let feature = features.add(one_line_input_at(&features, 5)).unwrap();
         assert!(!feature.bend_radius_override().is_overridden());
         assert!(!feature.bend_relief_override().is_overridden());
+        assert!(!feature.two_bend_corner_override().is_overridden());
+    }
+
+    #[test]
+    fn the_two_bend_corner_override_needs_bend_lines_that_meet() {
+        use crate::enums::TwoBendCornerOverridePlacements::Intersection;
+        let square = |o: &mut TwoBendCornerOverride| {
+            o.set_override(TwoBendReliefShapes::Square, Some(real(0.7)), Intersection)
+        };
+        let mut features = plate_folds();
+        // One line: turning it on is allowed, but add needs the corner (code 3) and
+        // creates nothing.
+        let mut input = one_line_input(&features);
+        assert!(square(input.two_bend_corner_override_mut()).unwrap());
+        let err = features.add(input).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(err.message(), NO_CORNER_MSG);
+        assert_eq!(features.count(), 0);
+        // Two parallel lines meet at no corner: turning it on is refused and nothing is
+        // stored.
+        let mut input = one_line_input_at(&features, 3);
+        input
+            .bend_lines()
+            .add(
+                Some(line(7)),
+                Some(real(-std::f64::consts::FRAC_PI_2)),
+                FoldBendLinePositionTypes::Start,
+                true,
+            )
+            .unwrap();
+        let err = square(input.two_bend_corner_override_mut()).unwrap_err();
+        assert_eq!(err.message(), NO_CORNER_MSG);
+        assert!(!input.two_bend_corner_override().is_overridden());
+        // Two lines that share an endpoint form the corner.
+        let mut input = features.create_fold_feature_input(Some(face(1))).unwrap();
+        for bend_line in [
+            FoldSketchLine::new(Point3::new(3.0, 0.0, 0.25), Point3::new(3.0, 3.0, 0.25)),
+            FoldSketchLine::new(Point3::new(3.0, 3.0, 0.25), Point3::new(10.0, 3.0, 0.25)),
+        ] {
+            input
+                .bend_lines()
+                .add(
+                    Some(bend_line),
+                    Some(real(-std::f64::consts::FRAC_PI_2)),
+                    FoldBendLinePositionTypes::Start,
+                    true,
+                )
+                .unwrap();
+        }
+        assert!(square(input.two_bend_corner_override_mut()).unwrap());
+        // On a created fold the check reads the stored lines and comes before the
+        // roll-back: a one-line fold at the end of the timeline gets the roll-back
+        // refusal instead.
+        let feature = features.add(one_line_input(&features)).unwrap();
+        let err = square(&mut feature.two_bend_corner_override()).unwrap_err();
+        assert_eq!(err.message(), CANNOT_BE_EDITED_MSG);
+        // Rolled back, a second parallel line is stored on the fold; then the fold has
+        // two lines that meet at no corner and turning the override on is refused.
+        assert!(feature.timeline_object().roll_to(true));
+        feature
+            .bend_lines()
+            .add(
+                Some(line(3)),
+                Some(real(-std::f64::consts::FRAC_PI_2)),
+                FoldBendLinePositionTypes::Start,
+                true,
+            )
+            .unwrap();
+        let err = square(&mut feature.two_bend_corner_override()).unwrap_err();
+        assert_eq!(err.message(), NO_CORNER_MSG);
         assert!(!feature.two_bend_corner_override().is_overridden());
     }
 
