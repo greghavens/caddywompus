@@ -216,11 +216,11 @@ fn an_angle_moves_the_second_line_and_a_closing_length_is_over_constrained() {
         let ([a, b, c], [ab, bc, _]) = triangle(&mut s);
         aligned(&mut s, a, b, true).expect("AB = 3");
         aligned(&mut s, b, c, true).expect("BC = 4");
+        let before = positions(&s);
         let angle = s
             .add_angular_dimension(ab, bc, text, true)
             .expect("angle at its measured 90 degrees");
         assert!((angle.value() - std::f64::consts::FRAC_PI_2).abs() <= TOL);
-        let before = positions(&s);
         assert_eq!(
             positions(&s),
             before,
