@@ -159,8 +159,7 @@ pub struct PrincipalCurvatures {
 /// outward normals — cw-math's own result, not a reference read-back.
 ///
 /// The reference's exact sphere parity stays OPEN pending a fixture — the open parity
-/// question and the recorded curvature observations are in the review registry, see
-/// `UNCERTAIN.md` item 22. This function is the single place that decides the sign.
+/// question is recorded in `UNCERTAIN.md` item 22. This function is the single place that decides the sign.
 #[inline]
 #[must_use]
 pub const fn surface_curvature_sign() -> f64 {
