@@ -2242,6 +2242,26 @@ impl TsplineBodies {
         &mut self.bodies
     }
 
+    /// Adds a blank body (no cage entities) with the next default name, as
+    /// a points-only `addFace` does, and returns its index.
+    pub(crate) fn add_blank_body(&mut self) -> usize {
+        let body = TsplineBody::new(
+            self.context.clone(),
+            &self.next_body_name(),
+            TsmSurface::primitive(),
+            Cage::new(),
+            Symmetry::none(),
+        );
+        self.bodies.push(body);
+        self.bodies.len() - 1
+    }
+
+    /// Removes the body at an index from the collection (a body a merge
+    /// absorbed); later bodies move down.
+    pub(crate) fn remove_body(&mut self, index: usize) -> TsplineBody {
+        self.bodies.remove(index)
+    }
+
     /// The manager of the collection's owner (§6.1) over its bodies.
     pub fn manager(&mut self) -> Manager<'_> {
         let owner = match self.context.owner() {
