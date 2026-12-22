@@ -24,6 +24,9 @@ pub struct GlobalPreferences {
     pub is_folded_model_sheet_generated: bool,
     pub is_flat_pattern_sheet_generated: bool,
     pub is_auto_dimension_enabled: bool,
+    /// Automatic creation breaks long uniform base views before dimensioning them.
+    #[serde(default = "on")]
+    pub is_auto_break_enabled: bool,
 }
 
 impl Default for GlobalPreferences {
@@ -38,6 +41,7 @@ impl Default for GlobalPreferences {
             is_folded_model_sheet_generated: true,
             is_flat_pattern_sheet_generated: true,
             is_auto_dimension_enabled: true,
+            is_auto_break_enabled: true,
         }
     }
 }
@@ -124,9 +128,6 @@ pub struct AutoDimensionPreferences {
     /// Tidy-up step 3: nest the view chains side by side in the drawing area.
     #[serde(default = "on")]
     pub is_auto_nest_views_enabled: bool,
-    /// Automatic creation breaks long uniform views of the sheet before dimensioning.
-    #[serde(default)]
-    pub is_auto_break_enabled: bool,
 }
 
 /// Where automatic creation nests the group of a sheet's views in the sheet's free space.
@@ -260,7 +261,6 @@ impl Default for AutoDimensionPreferences {
             is_auto_scale_views_enabled: true,
             view_fit_type: ViewFitTypes::ScaleDown,
             is_auto_nest_views_enabled: true,
-            is_auto_break_enabled: false,
         }
     }
 }
@@ -561,7 +561,7 @@ mod tests {
         assert!(!f.is_folded_model_isometric_view_added);
         assert!(f.is_bend_table_included);
         assert_eq!(f.bend_table_location, TableLocationTypes::TopRight);
-        assert!(!AutoDimensionPreferences::default().is_auto_break_enabled);
+        assert!(p.global_preferences.is_auto_break_enabled);
         // Preferences stored before the layout existed read back with the defaults.
         let mut stored = serde_json::to_value(&p).unwrap();
         stored
