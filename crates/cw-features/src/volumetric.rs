@@ -2,40 +2,38 @@
 //! `VolumetricModelFeatures`, `VolumetricCustomFeatures` and
 //! `VolumetricModelToMeshFeatures`, with their feature views and inputs.
 //!
-//! §19 is code-confirmed (the classes live in `VolumetricXLayer10`,
-//! DONE), so the defaults and failure codes below are the settled ones:
+//! §19 is confirmed, so the defaults and failure codes below are the settled ones:
 //!
 //! - Refinement presets (§19.3, RESOLVED): High=resolution 256, Medium=128,
 //!   Low=64; Custom uses 1024 when the input element size is missing or not
-//!   positive, else `sideResolutionForElementSize` clamped to [32, 1024]
-//!   (`1800b74f0`; the size converters are `elementSizeForSideResolution`
-//!   `1800b6840`). The computed element size needs the model's bounding box
-//!   (the AVK volume bounds), which the volume layer owns — not modelled here
+//!   positive, else the side resolution for the element size clamped to
+//!   [32, 1024] (the element size and the side resolution convert into each
+//!   other). The computed element size needs the model's bounding box
+//!   (the volume bounds), which the volume layer owns — not modelled here
 //!   (CF-204); the presets are recorded so the compute wiring (item 9) can
 //!   reach them.
 //! - Both enum setters fail out of range with **code 2** (InternalValidation)
 //!   — the §19 explicit override of the §24.7 general rule of code 3.
-//! - Code-confirmed input defaults (§19.3): refinementType Low, meshingApproach
+//! - Confirmed input defaults (§19.3): refinementType Low, meshingApproach
 //!   Advanced, isVolumetricModelRemoved true, isSmallShellsRemoved **false**,
 //!   isComputeSuspended false, elementSize unset (the input constructor
-//!   `FUN_18005b7f0` leaves it null), smallShellThreshold 0.02 (the input
+//!   leaves it null), smallShellThreshold 0.02 (the input
 //!   constructor creates `ValueInput.createByReal(0.02)`).
-//! - Failure sites: boundaryBody setter `180055a80` (null=code 2, wrong
-//!   kind=code 3); model creation helper `FUN_180055d30` (boundary body never
+//! - Failure sites: boundaryBody setter (null=code 2, wrong
+//!   kind=code 3); model creation helper (boundary body never
 //!   set 3, body component differs 3, body already has a volumetric model 3);
-//!   custom input ctor `18004da20` (null entity=code 3; a setter failure during
+//!   custom input constructor (null entity=code 3; a setter failure during
 //!   construction raises code 2, but a code-3 record the setter already made is
-//!   kept — the 1.2 logError rule); custom add `180050000`→`FUN_18004e2d0`
-//!   (null input 3, boundary body never set 3, direct-design mode 3 — custom
-//!   volumetric exists only in parametric designs, boundary body already
+//!   kept — the §1.2 last-error rule); custom add (null input 3, boundary
+//!   body never set 3, direct-design mode 3 — custom volumetric exists only in parametric designs, boundary body already
 //!   carries a custom feature 3, at most one custom per body); to-mesh
-//!   volumetricModel setter `18005af10` (null/wrong type=code 2, valid but not
-//!   rolled back=code 3); elementSize setter `18005bad0` (null 3, not
-//!   strictly > 0 → 3); smallShellThreshold setter `18005d0e0` (only 0 < value
-//!   < 1; 0/1/negatives/null → 3); the creation helper `FUN_18005bcc0`
+//!   volumetricModel setter (null/wrong type=code 2, valid but not
+//!   rolled back=code 3); elementSize setter (null 3, not
+//!   strictly > 0 → 3); smallShellThreshold setter (only 0 < value
+//!   < 1; 0/1/negatives/null → 3); the creation helper
 //!   re-checks the threshold against the closed range [0, 1] only when
-//!   isSmallShellsRemoved is true; the refinement edit `18005a560` requires
-//!   rollback and the getter `18005a990` reconstructs the resolution from the
+//!   isSmallShellsRemoved is true; the refinement edit requires
+//!   rollback and the getter reconstructs the resolution from the
 //!   size (64→Low, 128→Medium, 256→High, else Custom — the enum need not
 //!   round-trip; the getter fails code 2 for a missing worker and code 3 for a
 //!   missing model before conversion).
@@ -148,7 +146,7 @@ fn model_registered(model: u64, owner: ComponentId) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The volumetric mesh refinement types (§19.3): the target side resolution
-/// presets. The default is **Low** (code-confirmed).
+/// presets. The default is **Low** (confirmed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VolumetricMeshRefinementTypes {
     /// `VolumetricMeshRefinementHighType` (resolution 256).
@@ -186,7 +184,7 @@ impl VolumetricMeshRefinementTypes {
 }
 
 /// The volumetric meshing approach types (§19.3). The default is **Advanced**
-/// (code-confirmed).
+/// (confirmed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VolumetricMeshingApproachTypes {
     /// `VolumetricMeshingAdvancedType` (default).
@@ -234,7 +232,7 @@ pub enum VolumetricBoundaryBody {
 
 /// The entity a custom-feature input is built from (§19.2 `createInput`): a
 /// `VolumetricModel` (raw handle, CF-165) or a boundary body that already has a
-/// volumetric model. The input constructor (`18004da20`) dispatches the entity
+/// volumetric model. The input constructor dispatches the entity
 /// to the `volumetricModel` or the `boundaryBody` setter by runtime type; a
 /// null entity fails with code 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -252,7 +250,7 @@ pub enum VolumetricCustomEntity {
 
 /// The `VolumetricModelFeatureInput` (§19.1): constructed by
 /// [`VolumetricModelFeatures::create_input`](crate::VolumetricModelFeatures::create_input).
-/// The single field is `boundaryBody` (RW); the setter (`180055a80`) fails a
+/// The single field is `boundaryBody` (RW); the setter fails a
 /// null value with code **2** and a value that is not a BRepBody or MeshBody
 /// (or whose object path cannot be obtained) with code 3 — the kind check is
 /// unrepresentable here, the enum only carries the two valid kinds.
@@ -285,13 +283,13 @@ impl VolumetricModelFeatureInput {
         self.boundary_body.as_ref()
     }
 
-    /// `boundaryBody` (set, §19.1 RW) (`180055a80`): a null value fails with
-    /// code **2** (the code-confirmed override of the §24.7 general null rule).
+    /// `boundaryBody` (set, §19.1 RW): a null value fails with
+    /// code **2** (the confirmed override of the §24.7 general null rule).
     /// The wrong-kind rejection (code 3) is unrepresentable: the enum only
     /// carries the two valid kinds.
     ///
     /// # Errors
-    /// Code 2 for a null boundary body (`180055a80`).
+    /// Code 2 for a null boundary body.
     pub fn set_boundary_body(
         &mut self,
         boundary_body: Option<VolumetricBoundaryBody>,
@@ -306,7 +304,7 @@ impl VolumetricModelFeatureInput {
 
 /// The `VolumetricCustomFeatureInput` (§19.2): constructed by
 /// [`VolumetricCustomFeatures::create_input`](crate::VolumetricCustomFeatures::create_input)
-/// (the constructor `18004da20` dispatches the entity by runtime type; a null
+/// (the constructor dispatches the entity by runtime type; a null
 /// entity fails with code 3). Both fields are RW. The null rejection of the
 /// `volumetricModel` setter is a modelled reading (CF-208): §19 lists no code
 /// for it; the code 2 follows the §19 `volumetricModel` convention.
@@ -340,7 +338,7 @@ impl VolumetricCustomFeatureInput {
     }
 
     /// `boundaryBody` (set, §19.2 RW): the same setter shape as the model
-    /// input's (`180055a80`): a null value fails with code **2**.
+    /// input's: a null value fails with code **2**.
     ///
     /// # Errors
     /// Code 2 for a null boundary body.
@@ -380,7 +378,7 @@ impl VolumetricCustomFeatureInput {
 /// The `VolumetricModelToMeshFeatureInput` (§19.3): constructed by
 /// [`VolumetricModelToMeshFeatures::create_input`](crate::VolumetricModelToMeshFeatures::create_input).
 ///
-/// The code-confirmed defaults (§19.3, the input constructor `FUN_18005b7f0`):
+/// The confirmed defaults (§19.3, the input constructor):
 /// refinementType **Low**, meshingApproach **Advanced**,
 /// isVolumetricModelRemoved **true**, isSmallShellsRemoved **false**,
 /// isComputeSuspended **false**, elementSize **unset** (the constructor leaves
@@ -405,7 +403,7 @@ impl Default for VolumetricModelToMeshFeatureInput {
 }
 
 impl VolumetricModelToMeshFeatureInput {
-    /// The constructor shape (§19.3, `FUN_18005b7f0`): the code-confirmed
+    /// The constructor shape (§19.3): the confirmed
     /// defaults; the element size stays null and the threshold is `0.02`.
     #[must_use]
     pub const fn new() -> Self {
@@ -430,7 +428,7 @@ impl VolumetricModelToMeshFeatureInput {
 
     /// `volumetricModel` (set, §19.3 RW): a null value fails with code **2**
     /// (modelled reading, CF-208 — the code follows the §19 `volumetricModel`
-    /// convention; the feature-side setter `18005af10` uses code 2 for null or
+    /// convention; the feature-side setter uses code 2 for null or
     /// a wrong type).
     ///
     /// # Errors
@@ -461,14 +459,14 @@ impl VolumetricModelToMeshFeatureInput {
     }
 
     /// `elementSize` (get, §19.3): the stored ValueInput; **unset** on a fresh
-    /// input (the getter `18005bc30` returns the stored ValueInput without an
+    /// input (the getter returns the stored ValueInput without an
     /// error). Used only when the refinement type is Custom.
     #[must_use]
     pub const fn element_size(&self) -> Option<&ValueInput> {
         self.element_size.as_ref()
     }
 
-    /// `elementSize` (set, §19.3) (`18005bad0`): a null ValueInput fails with
+    /// `elementSize` (set, §19.3): a null ValueInput fails with
     /// code 3; a value that is not strictly > 0 fails with code 3. The
     /// positivity check runs on real values only — an expression cannot be
     /// evaluated at this layer (CF-208).
@@ -506,7 +504,7 @@ impl VolumetricModelToMeshFeatureInput {
     }
 
     /// `isVolumetricModelRemoved` (get, §19.3): **true** by default
-    /// (code-confirmed).
+    /// (confirmed).
     #[must_use]
     pub const fn is_volumetric_model_removed(&self) -> bool {
         self.is_volumetric_model_removed
@@ -518,7 +516,7 @@ impl VolumetricModelToMeshFeatureInput {
     }
 
     /// `isSmallShellsRemoved` (get, §19.3): **false** by default
-    /// (code-confirmed; the earlier notes that said true are superseded by
+    /// (confirmed; the earlier notes that said true are superseded by
     /// §19).
     #[must_use]
     pub const fn is_small_shells_removed(&self) -> bool {
@@ -531,18 +529,18 @@ impl VolumetricModelToMeshFeatureInput {
     }
 
     /// `smallShellThreshold` (get, §19.3): the stored ValueInput (unitless
-    /// fraction of the total mesh area); **0.02** by default (code-confirmed).
+    /// fraction of the total mesh area); **0.02** by default (confirmed).
     #[must_use]
     pub const fn small_shell_threshold(&self) -> &ValueInput {
         &self.small_shell_threshold
     }
 
-    /// `smallShellThreshold` (set, §19.3) (`18005d0e0`): accepts only
+    /// `smallShellThreshold` (set, §19.3): accepts only
     /// 0 < value < 1 — 0, 1, negatives and null fail with code 3. The range
     /// check runs on real values only — an expression cannot be evaluated at
     /// this layer (CF-208); at creation the evaluated value is re-checked
     /// against the closed range [0, 1] when isSmallShellsRemoved is true
-    /// (`FUN_18005bcc0`, see [`add_volumetric_model_to_mesh`]).
+    /// (see [`add_volumetric_model_to_mesh`]).
     ///
     /// # Errors
     /// Code 3 for a null value or a real outside the open range (0, 1).
@@ -617,7 +615,7 @@ pub struct VolumetricCustomState {
     boundary_body: VolumetricBoundaryBody,
     volumetric_model: Option<u64>,
     /// The role parameters allocated at `add` (none: §21.4 registers no
-    /// parameter field on `DcVolFieldCustomModel`). Kept for the house shape.
+    /// parameter field on the persisted custom model). Kept for the house shape.
     param_ids: Vec<crate::parameter::ParamId>,
 }
 
@@ -699,13 +697,13 @@ impl VolumetricModelToMeshState {
         self.volumetric_model
     }
 
-    /// Sets the volumetric model handle (the gated setter `18005af10`).
+    /// Sets the volumetric model handle (the gated setter).
     pub(crate) fn set_volumetric_model(&mut self, model: u64) {
         self.volumetric_model = Some(model);
     }
 
     /// The refinement type (§19.3). The feature-side getter reconstructs the
-    /// rounded resolution from the computed size (`18005a990`: 64→Low,
+    /// rounded resolution from the computed size (64→Low,
     /// 128→Medium, 256→High, else Custom); the reconstruction needs the worker
     /// and is not modelled (CF-204), so the stored type reads back as set.
     #[must_use]
@@ -713,7 +711,7 @@ impl VolumetricModelToMeshState {
         self.refinement_type
     }
 
-    /// Sets the refinement type (the gated edit `18005a560`, which requires
+    /// Sets the refinement type (the gated edit, which requires
     /// rollback).
     pub(crate) fn set_refinement_type(&mut self, refinement: VolumetricMeshRefinementTypes) {
         self.refinement_type = refinement;
@@ -847,7 +845,7 @@ impl<'a> VolumetricModelFeatures<'a> {
     }
 
     /// §19.1 `createInput` from the raw API: a null boundary body fails with
-    /// code **2** (the setter `180055a80` code-confirmed override).
+    /// code **2** (the setter's confirmed override).
     ///
     /// # Errors
     /// Code 2 for a null boundary body.
@@ -914,7 +912,7 @@ impl<'a> VolumetricCustomFeatures<'a> {
         Some(VolumetricCustomFeature::new(self.comp, id))
     }
 
-    /// §19.2 `createInput(entity)`: the constructor `18004da20` dispatches the
+    /// §19.2 `createInput(entity)`: the constructor dispatches the
     /// entity by runtime type — a `VolumetricModel` goes to the
     /// `volumetricModel` setter, a boundary body to the `boundaryBody` setter.
     /// The entity must be a VolumetricModel, or a boundary body that already
@@ -938,10 +936,10 @@ impl<'a> VolumetricCustomFeatures<'a> {
         input
     }
 
-    /// §19.2 `createInput` from the raw API: a null entity fails with code 3
-    /// (`18004da20`). A setter failure during construction raises code 2 so
+    /// §19.2 `createInput` from the raw API: a null entity fails with code 3.
+    /// A setter failure during construction raises code 2 so
     /// `createInput` returns null — except that a code-3 record the setter
-    /// already made is kept (the 1.2 logError rule); neither setter can fail
+    /// already made is kept (the §1.2 last-error rule); neither setter can fail
     /// on a non-null entity at this layer.
     ///
     /// # Errors
@@ -1025,7 +1023,7 @@ impl<'a> VolumetricModelToMeshFeatures<'a> {
     /// §19.3 `createInput` from the raw API: a null model fails with code
     /// **2** (modelled reading, CF-208 — §19 lists no code for this path; the
     /// code follows the §19 `volumetricModel` convention, the feature-side
-    /// setter `18005af10` uses code 2 for a null or wrongly typed value).
+    /// setter uses code 2 for a null or wrongly typed value).
     ///
     /// # Errors
     /// Code 2 for a null model.
@@ -1043,7 +1041,7 @@ impl<'a> VolumetricModelToMeshFeatures<'a> {
 // ---------------------------------------------------------------------------
 
 /// The to-mesh feature's provisional parameter roles (CF-202): §24.6 has no
-/// volumetric row; the names follow the persisted `DcVolFieldModelToMesh`
+/// volumetric row; the names follow the persisted to-mesh
 /// fields `paramElementSize` and `paramSmallMeshThreshold` (§21.4), in that
 /// source order. `paramResolution` is not allocated: it is not an API
 /// `ModelParameter` (§19.3 lists only `elementSize` and `smallShellThreshold`).
@@ -1068,7 +1066,7 @@ pub fn add_volumetric_model(
     }
 }
 
-/// The model-feature creation helper (`FUN_180055d30`, called from the
+/// The model-feature creation helper (called from the
 /// collection's `add`): the settled order is the boundary body never set (3),
 /// then the same-component resolution (an unregistered or foreign body fails
 /// with code 3 — the internal component/asset checks (2) stay unmodelled, CF-203),
@@ -1109,7 +1107,7 @@ fn create_volumetric_model(
     }
 
     // The request executes. Volumetric model features have no roles (§21.4:
-    // `DcVolFieldVolumetricModel` registers no parameter field). §19 records
+    // the persisted volumetric model registers no parameter field). §19 records
     // no direct-design rejection for this family (unlike custom), so the
     // house dual path applies: a direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
@@ -1147,7 +1145,7 @@ pub fn add_volumetric_custom(
     }
 }
 
-/// The custom-feature creation helper (`180050000`→`FUN_18004e2d0`): the
+/// The custom-feature creation helper: the
 /// settled order is the boundary body never set (3), then the direct-modeling
 /// mode (3), then the model-graph check (2: the body must already have a
 /// volumetric model — the modelled reading scans the model features' states
@@ -1201,7 +1199,7 @@ fn create_volumetric_custom(
     }
 
     // The request executes: parametric only (the gate above), and no roles
-    // (§21.4: `DcVolFieldCustomModel` registers no parameter field).
+    // (§21.4: the persisted custom model registers no parameter field).
     let id = comp.add_feature_with_roles(FeatureClass::VolumetricCustom, &[]);
 
     let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
@@ -1237,7 +1235,7 @@ pub fn add_volumetric_model_to_mesh(
     }
 }
 
-/// The to-mesh creation helper (`FUN_18005bcc0`, called by the collection's
+/// The to-mesh creation helper (called by the collection's
 /// `add`): the settled order resolves the input model first (§19.3's
 /// same-component condition is "only an internal sanity check (code 2)" — an
 /// unresolvable or foreign model fails with the internal-validation code; an
@@ -1266,7 +1264,7 @@ fn create_volumetric_model_to_mesh(
         ));
     }
 
-    // The creation-time threshold re-check (§19.3, `FUN_18005bcc0`): the closed
+    // The creation-time threshold re-check (§19.3): the closed
     // range [0, 1], only when isSmallShellsRemoved is true. The failure code is
     // a modelled reading (3, CF-208): the value is user-supplied, matching the
     // setter's code-3 rejections.
@@ -1463,7 +1461,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     }
 
     /// `refinementType` (§19.3, RW): null for a direct feature (§6.3). The real
-    /// getter (`18005a990`) reconstructs the rounded resolution from the
+    /// getter reconstructs the rounded resolution from the
     /// computed size (64→Low, 128→Medium, 256→High, else Custom — the enum need
     /// not round-trip) and fails with code 2 for a missing worker or code 3 for
     /// a missing model before conversion; the reconstruction is not modelled
@@ -1523,8 +1521,8 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     }
 
     /// `meshBody` (§19.3, RO): the mesh body the feature outputs. Unsettled at
-    /// this layer until the compute wiring (item 9) runs the worker
-    /// (`NaVF::VolFieldModelToMeshWorker`): the readback returns null (CF-205).
+    /// this layer until the compute wiring (item 9) runs the to-mesh
+    /// worker: the readback returns null (CF-205).
     #[must_use]
     pub fn mesh_body(&self) -> Option<u64> {
         None
@@ -1534,7 +1532,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
     // The gated setters (§19.3): associated functions over the component, the
     // house pattern for feature-side mutators (the web §20 precedent). §19.3
     // settles the six RW members as "need rollTo"; the argument checks run
-    // before the gate (§1.6 precedent; the `18005af10` order is settled: the
+    // before the gate (§1.6 precedent; the setter's order is settled: the
     // null/type check records code 2 before the gate's code 3). Finding 12:
     // the feature existence and class are validated before the mutation too —
     // a missing handle fails the shared gate (RollBackState::Missing, code 3)
@@ -1557,7 +1555,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         }
     }
 
-    /// `volumetricModel` (set, §19.3 RW) (`18005af10`): a null or wrongly
+    /// `volumetricModel` (set, §19.3 RW): a null or wrongly
     /// typed value fails with code **2** first; then the roll-back gate (code
     /// 3 when not editable); then the model resolution — an unresolvable or
     /// foreign model fails with code **2** (§19.3: the model must lie in the
@@ -1588,7 +1586,7 @@ impl<'a> VolumetricModelToMeshFeature<'a> {
         Ok(())
     }
 
-    /// `refinementType` (set, §19.3 RW) (`18005a560`): an out-of-range value
+    /// `refinementType` (set, §19.3 RW): an out-of-range value
     /// fails with code **2** first (the §19 override); then the roll-back gate
     /// (code 3 — "an edit of `refinementType` requires rollback"); then the
     /// store. The real edit runs the method-1 converter with 256, 128 or 64,
@@ -1788,7 +1786,7 @@ mod tests {
     fn boundary_body_setter_null_is_code_2() {
         let mut input = VolumetricModelFeatureInput::new();
         let err = input.set_boundary_body(None).unwrap_err();
-        // The code-confirmed override: null is code 2, not the §24.7 code 3.
+        // The confirmed override: null is code 2, not the §24.7 code 3.
         assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
         input.set_boundary_body(Some(body(1))).unwrap();
         assert_eq!(input.boundary_body(), Some(&body(1)));
@@ -2081,7 +2079,7 @@ mod tests {
         assert_eq!(VolumetricModelToMeshFeatures::new(&comp).count(), 1);
 
         // isSmallShellsRemoved true: the closed range [0, 1] re-check runs on
-        // real values (`FUN_18005bcc0`). The setter's open range (0, 1) blocks
+        // real values. The setter's open range (0, 1) blocks
         // the out-of-range reals, so the tests set the field directly.
         let mut comp2 = Component::new();
         let mut input2 = VolumetricModelToMeshFeatures::create_input(fresh_model(&comp2));
@@ -2200,7 +2198,7 @@ mod tests {
         .unwrap();
 
         // The null/type check runs before the gate (§1.6 precedent; the
-        // `18005af10` order is settled): a null model fails with code 2 even
+        // setter's order is settled): a null model fails with code 2 even
         // when not rolled back.
         let err =
             VolumetricModelToMeshFeature::set_volumetric_model(&mut comp, id, None).unwrap_err();
