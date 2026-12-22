@@ -205,6 +205,47 @@ pub fn role_units(role: &str) -> &'static str {
     }
 }
 
+/// The expression text a real input value becomes when it is written into a parameter of
+/// this role: the internal value (cm, rad, or a plain number) converted to the document's
+/// display unit for the role's quantity and written with the display precision and the
+/// unit text (in a millimetre document −2 cm reads `-20.00 mm`). Unitless roles are
+/// written as plain numbers with the general precision.
+#[must_use]
+pub fn format_role_value(
+    value: f64,
+    role: &str,
+    context: &UnitContext,
+    settings: &cw_units::DisplaySettings,
+) -> String {
+    let unit = match role_units(role) {
+        "cm" => Some(context.length),
+        "rad" => Some(context.angle),
+        _ => None,
+    };
+    let mut out = String::new();
+    match unit {
+        Some(unit) => cw_units::format_value_in(
+            value,
+            &unit,
+            &cw_units::FormatOptions::default(),
+            settings,
+            &mut out,
+        ),
+        None => {
+            // The internal-units form never fails to resolve.
+            let _ = cw_units::format_value(
+                value,
+                cw_units::INTERNAL_UNITS,
+                &cw_units::FormatOptions::default(),
+                settings,
+                context,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
 /// The component-scoped parameter registry: the monotonic `d1, d2, ...` name allocator and
 /// the parameter store. Numbers are never reused and never compacted (U-GEN4).
 #[derive(Debug)]
