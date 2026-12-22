@@ -384,8 +384,8 @@ described script in Fusion, update the code if needed and remove the `#[ignore]`
     `homogeneous_cache_is_authoritative`.
     **Checked (2026-12-21):** no confirmation found, and the question has no
     legacy counterpart: the legacy curve stores Cartesian points plus a separate weights
-    array — there are no homogeneous tuples to dehomogenise — and the modern API's `getData`
-    implementation is not in the corpus. The crate's homogeneous-authoritative model is a
+    array — there are no homogeneous tuples to dehomogenise — and how the modern API's `getData`
+    reports a projectively transformed surface is not determined. The crate's homogeneous-authoritative model is a
     design choice; the pinned behaviours (Cartesian getters reporting the projected values,
     rejection of a rebuild from them, the 1-ulp round-trip drift via `dehomogenize`) are the
     crate's own mechanism. The pin stays ignored.
