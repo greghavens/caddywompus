@@ -27,14 +27,13 @@
 //! - §11.1 `StitchFeature`: `stitchSurfaces` RW (setter needs rollTo);
 //!   `tolerance` a read-only `ModelParameter` (§21.1 property table;
 //!   ModelParameter edits are not gated, §21.1d); `operation` RW (setter
-//!   needs rollTo); there is **no** `setInputEntities` member (vtable §21.1c:
-//!   34 assemblyContext; 89 stitchSurfaces set; 90 stitchSurfaces get; 91
-//!   tolerance; 92 operation set; 93 operation get; 94 nativeObject; 95
-//!   createForAssemblyContext). §21.1d gates exactly two members: the
-//!   `operation` setter (`18053e840`) and the `stitchSurfaces` setter
-//!   (`18053f330`); the getters run no roll-back check (§21.1d: a member not
+//!   needs rollTo); there is **no** `setInputEntities` member (the §21.1c
+//!   member listing: assemblyContext, stitchSurfaces set/get, tolerance,
+//!   operation set/get, nativeObject, createForAssemblyContext). §21.1d gates
+//!   exactly two members: the `operation` setter and the `stitchSurfaces`
+//!   setter; the getters run no roll-back check (§21.1d: a member not
 //!   listed runs none, whatever the header says).
-//! - §21.2: the persisted `DcSurfaceStitchFeature` fields include
+//! - §21.2: the persisted stitch feature fields include
 //!   `stitchingTol` (the best evidence for the tolerance ModelParameter role
 //!   — CF-147), `isSolidOperation` and `booleanOperation` (where the
 //!   operation lands in the persisted data), `sourceBodiesRef` and
@@ -42,10 +41,10 @@
 //! - §11.1 doc bug: the input's `operation` doc refers to an `isSolid`
 //!   property, but the input class has no such property — the model has no
 //!   `isSolid` member either.
-//! - Divergences (settled precedents applied): the §21.1c vtable listing for
-//!   `StitchFeatureInput` (25..30) names no `targetBaseFeature` slot, but
+//! - Divergences (settled precedents applied): the §21.1c member listing for
+//!   `StitchFeatureInput` names no `targetBaseFeature` member, but
 //!   §11.1 and the §21.1 property table list the property RW — the model
-//!   stores the field. Line 138's `checkTargetBaseFeature` (the target must
+//!   stores the field. Line 138's target-base-feature check (the target must
 //!   be a `BaseFeature` and be active) is not modelled at `add`, following
 //!   the mirror/offset/patch precedent (CF-20 covers the edit-state
 //!   question).
@@ -363,7 +362,7 @@ impl<'a> StitchFeatures<'a> {
 
 /// The provisional role of the stitch tolerance parameter. §24.6 has no
 /// stitch row; §11.1 says the feature's `tolerance` is a `ModelParameter` and
-/// §21.2 names the persisted `DcSurfaceStitchFeature` field `stitchingTol` —
+/// §21.2 names the persisted stitch feature field `stitchingTol` —
 /// the best evidence for the role string the model allocates (capture item,
 /// CF-147).
 const STITCH_ROLES: &[&str] = &["stitchingTol"];
@@ -499,7 +498,7 @@ impl<'a> StitchFeature<'a> {
     // The gated setters (§11.1): associated functions over the component, the
     // house pattern for feature-side setters (offset §5.1 precedent). §21.1d
     // gates exactly these two members: the `stitchSurfaces` setter
-    // (`18053f330`) and the `operation` setter (`18053e840`).
+    // and the `operation` setter.
     // -----------------------------------------------------------------------
 
     /// `stitchSurfaces` (set [RB], §11.1): a null list fails with code 3
@@ -538,7 +537,7 @@ impl<'a> StitchFeature<'a> {
 
     /// `operation` (set [RB], §11.1) from the raw API integer: §11.1 documents
     /// no value filter for the stitch family (CF-148), so no value check runs
-    /// before the roll-back gate (§21.1d: `18053e840`).
+    /// before the roll-back gate (§21.1d).
     ///
     /// # Errors
     /// Code 3 for a feature that cannot be edited (§1.6).
