@@ -389,10 +389,12 @@ fn plane_torus(plane: &Plane, n: Vector3, t: &Torus) -> Result<SurfaceHits, Geom
     let o = plane.origin();
     // Plane perpendicular to the axis, tolerance-classified: the parallelism test is angular
     // only. The circles are centred at the plane origin's projection onto the axis and lie in
-    // the plane through that point carrying the cut's normal; a cut tilted within the angular
-    // tolerance puts that plane at a distance from the cut of the tilt times the plane origin's
-    // distance to the axis, so the angular test alone gives no point-tolerance bound on the
-    // offset — qualified separately from the axis-containing and Villarceau cases below.
+    // the plane through that point carrying the cut's normal; that plane sits at the offset
+    // |n · (c − o)| from the cut (n the unit cut normal, o the cut origin, c the projection of
+    // o onto the axis — the distance between the two parallel planes sharing the normal n),
+    // which a cut tilted within the angular tolerance can still carry, so the angular test
+    // alone gives no point-tolerance bound on the offset — qualified separately from the
+    // axis-containing and Villarceau cases below.
     if n.is_parallel_to_with(f.z, Tolerance::GLOBAL) {
         let hz = f.z.dot(o - f.origin);
         let center = f.origin + f.z * hz;
@@ -494,9 +496,10 @@ impl Plane {
     /// centre parallel to this plane, the offset within the classification tolerance; the
     /// perpendicular-to-axis branch classifies by angle alone: its circles are centred at the
     /// plane origin's projection onto the axis, in the plane through that point with this
-    /// plane's normal, and a cut tilted within the angular tolerance leaves that plane a
-    /// distance from this one of the tilt times the plane origin's distance to the axis — the
-    /// angular test alone gives no point-tolerance bound on the offset; the
+    /// plane's normal, and that plane sits at the offset |n · (c − o)| from this one (n this
+    /// plane's unit normal, o its origin, c the projection of o onto the axis) — a cut tilted
+    /// within the angular tolerance can still carry that offset, so the angular test alone
+    /// gives no point-tolerance bound on it; the
     /// tolerance-classified lines (the cylinder's axis-parallel branch and the
     /// cone's through-apex branch) can leave the plane — the parallelism or through-apex
     /// condition holds only within the tolerance — their distance from the plane growing along

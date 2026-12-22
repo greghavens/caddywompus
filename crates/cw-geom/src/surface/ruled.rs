@@ -910,7 +910,8 @@ impl EllipticalCone {
             return invalid("invalid argument for value");
         }
         // As `Cone::set_half_angle`: cw-geom takes the absolute value first, then normalises
-        // (this setter is not recorded; only its sign rule as for Cone is — UNCERTAIN item 6).
+        // (the elliptical cone follows the same rule; no readback is recorded for this
+        // setter — UNCERTAIN item 6).
         let h = cone_half_angle_reflect(value.abs());
         self.half_angle = h;
         self.core.ka = h.tan();

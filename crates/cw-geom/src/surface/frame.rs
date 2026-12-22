@@ -18,7 +18,8 @@ pub(crate) struct Frame {
 impl Frame {
     /// Frame about a unit axis, with the reference direction from
     /// [`surface_reference_direction`] (the axis must be unit: the rule's branch choice
-    /// depends on the input length).
+    /// depends on the input length; cw-geom's surface constructors and `set_axis` normalise
+    /// the axis with `unit3` first, so the rule sees the unit axis).
     #[inline]
     pub fn from_axis(origin: Point3, z: Vector3) -> Self {
         Self::from_axes(origin, z, surface_reference_direction(z))

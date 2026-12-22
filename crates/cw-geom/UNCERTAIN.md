@@ -29,7 +29,7 @@ needed and remove the `#[ignore]`.
    `−1 → −1`, `2 → π−2`, `±π/2 → ±π/2`; setter `−1 → +1`, `0 → 0`, `2 → π−2`. Current choice:
    every angle reflects onto `[−π/2, π/2]` by the triangle wave of period `2π` (beyond the
    recorded values this rule is derived, not confirmed; the elliptical cone follows the same
-   rule, but only its "sign rule as for Cone" is recorded), the setter takes the absolute value
+   rule, derived rather than recorded), the setter takes the absolute value
    first, and the slope derives from the normalised angle. A NaN angle is accepted as an
    argument but makes the cone unevaluable: evaluation fails with `NonFinite` and intersections
    report no hits (current choice). Where: `cone_half_angle_is_valid`, `cone_half_angle_reflect`,
@@ -93,10 +93,12 @@ needed and remove the `#[ignore]`.
 
 17. **Angular surface parameters run over `[0, 2π]` with the seam along the reference
     direction**, and the reference direction of a surface built from an axis is the arbitrary
-    perpendicular of the axis. Fusion's angular domain is `[−π, π]` with the seam at `±π`,
-    i.e. opposite the reference direction (angle 0 is the reference direction); our `[0, 2π]`
-    choice diverges and is kept. Where: `SURFACE_ANGLE_START`, `surface_reference_direction`.
-    Test: `surface_seams`.
+    perpendicular of the axis — of the unit axis: every constructor and setter that derives
+    the reference direction normalises the axis first, so a scaled oblique axis selects the
+    perpendicular of its unit direction, not of the raw argument. Fusion's angular domain is
+    `[−π, π]` with the seam at `±π`, i.e. opposite the reference direction (angle 0 is the
+    reference direction); our `[0, 2π]` choice diverges and is kept. Where:
+    `SURFACE_ANGLE_START`, `surface_reference_direction`. Test: `surface_seams`.
 18. **Which parameter is which**: for cylinders and cones `u` is the angle around the axis and
     `v` the signed distance along the axis (not along the slant); for spheres `u` is the
     longitude and `v` the latitude in `[−π/2, π/2]`; for tori `u` goes around the axis and `v`
@@ -244,9 +246,9 @@ ignored pending differential confirmation of that path.
     `TRACER_SECTION_KNOT_RANGE`. Test: `tracer_loop_order_and_start`.
 
 39. **Tracer fit tolerance**: a point's deviation is the distance to the returned projection
-    iterate where the projection converges — the Newton updates can leave the span and the
-    final return checks only the plane residual, so the iterate is not certified to be the
-    section's closest point — and the larger of its plane and surface distances otherwise,
+    iterate when the projection returns a point — the Newton updates can leave the span and
+    the final return checks only the plane residual, so the iterate is not certified to be
+    the section's closest point — and the larger of its plane and surface distances otherwise,
     a deviation that can understate the distance to their intersection. A
     traced section is accepted when the largest such sampled deviation is at most
     `TRACER_FIT_TOLERANCE` (1e-6 cm), measured at the midpoints of the fitted-curve spans and —

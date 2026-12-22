@@ -80,8 +80,9 @@ impl Frame3 {
 /// above the tolerance; for a nonzero sub-tolerance normal both cross products are at or below
 /// the tolerance and stay unnormalised, so the identity does not hold; a zero normal is the
 /// degenerate case — both cross products are zero, so `u = v = n = 0` and the derived frame is
-/// the zero frame. The returned frame vectors were confirmed by the differential harness
-/// for all six axis normals and a tilted normal (registry).
+/// the zero frame. The returned frame vectors are recorded by the `plane_rules` golden
+/// test, which names the inputs and results: the six axis normals read back their recorded
+/// `u`/`v` directions, and the tilted normal `(0.01, 0, 1)` reads back `u = unit(1, 0, −0.01)`.
 #[inline]
 fn axes_from_normal(normal: Vector3) -> (Vector3, Vector3) {
     let n = normalized_guarded3(normal);
@@ -319,9 +320,12 @@ impl Plane {
     /// the global tolerance.
     ///
     /// The direction is `normal × other normal` (unnormalised); the origin is the point of
-    /// the line closest to this plane's origin (returned origin and direction: recorded in
-    /// the registry). cw-geom constructs the origin by stepping from this plane's origin
-    /// along `normal × direction` by the factor that lands the point on `plane`.
+    /// the line closest to this plane's origin. Recorded readback (`plane_plane_line_origin`):
+    /// the plane `(3, 4, 0)/Z` against `(1, 5, 5)/X` reads back origin `(1, 4, 0)` and
+    /// direction `Y`; the same plane against `(0, 0, 1)/(0, 2, 2)` reads back origin
+    /// `(3, 1, 0)` and raw direction `(−1/√2, 0, 0)`, of length `1/√2`. cw-geom constructs
+    /// the origin by stepping from this plane's origin along `normal × direction` by the
+    /// factor that lands the point on `plane`.
     #[must_use]
     pub fn intersect_with_plane(&self, plane: &Plane) -> Option<InfiniteLine3D> {
         let n1 = self.unit_normal();

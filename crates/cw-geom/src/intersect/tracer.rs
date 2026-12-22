@@ -124,14 +124,16 @@ fn bisect_edge(
     Some(at(0.5 * (a + b)))
 }
 
-/// Newton-project `target` onto the section curve `{S(u, v) : n·(S − o) = 0}` and return the
-/// projected surface point with its parameters, or `None` when the iteration fails.
+/// Newton-project `target` onto the section curve `{S(u, v) : n·(S − o) = 0}` and return an
+/// approximate surface point on the section with its parameters, or `None` when the iteration
+/// fails.
 ///
 /// The projection solves the two-equation system: the plane constraint `F = 0`, and the
 /// closest-point condition that `S − target` is perpendicular to the section tangent
 /// `Fv·du − Fu·dv`. Newton starts at `uv`, the iteration's initial iterate: the result is
-/// the section point the iteration reaches from that start — callers pass a start inside
-/// the parameter region they mean.
+/// the approximate surface point the iteration reaches from that start — the iteration can
+/// exhaust its budget and return on the plane residual alone, so the point need not satisfy
+/// the closest-point condition — callers pass a start inside the parameter region they mean.
 fn project_onto_section<E: SurfaceEvaluator>(
     surface: &E,
     origin: Point3,
@@ -258,16 +260,16 @@ fn hermite_fit(points: &[Point3], closed: bool) -> Option<NurbsCurve3> {
 /// Trace the section of the plane `{o + s·n}` against `surface`, as one closed or open cubic
 /// NURBS curve per component, in the order their first crossing is found by the
 /// marching-squares scan. The fit error is the distance from a fitted point to the returned
-/// projection iterate where the projection converges; when the projection cannot converge it
-/// falls back to the larger of the point's distance to the plane and its distance to the
-/// surface (`distance`), which can understate the distance to their intersection.
+/// projection iterate when the projection returns a point; when the projection returns no
+/// point it falls back to the larger of the point's distance to the plane and its distance
+/// to the surface (`distance`), which can understate the distance to their intersection.
 ///
 /// # Errors
 /// [`GeomError::InternalValidation`] when the parameter range is unbounded (the tracer
 /// needs a finite box), a surface evaluation fails, an open chain ends away from the
 /// patch boundary (an incomplete trace), or the maximum sampled deviation of the final fit —
-/// measured as the distance to the returned projection iterate where the projection
-/// converges, falling back to the larger of the plane and surface distances otherwise —
+/// measured as the distance to the returned projection iterate when the projection returns
+/// a point, falling back to the larger of the plane and surface distances otherwise —
 /// exceeds [`TRACER_FIT_TOLERANCE`] (samples: span
 /// midpoints plus the conditional quarter-point re-checks); [`GeomError::Nurbs`] when a fit
 /// produces an invalid curve.
