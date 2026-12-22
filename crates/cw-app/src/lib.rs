@@ -7,6 +7,7 @@
 //! desktop shell that renders all of it.
 
 pub mod error;
+pub mod events;
 pub mod ids;
 
 pub use error::{AppError, AppResult, ErrorCode, last_error};
