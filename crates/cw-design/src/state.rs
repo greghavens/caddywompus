@@ -92,6 +92,9 @@ pub(crate) enum EntryData {
         /// The captured position overrides, by occurrence path.
         paths: Vec<(Vec<u64>, Transform)>,
     },
+    /// A user coordinate system feature; its record is in the construction store under
+    /// the same index.
+    Ucs,
     /// A construction plane, axis or point feature; its record is in the construction
     /// store under the same index.
     Construction {
@@ -138,6 +141,7 @@ impl Entry {
             EntryData::Snapshot { .. } => EntryKind::Snapshot,
             EntryData::Group { .. } => EntryKind::Group,
             EntryData::Construction { kind } => EntryKind::Construction(*kind),
+            EntryData::Ucs => EntryKind::UserCoordinateSystem,
         }
     }
 
@@ -566,6 +570,13 @@ impl State {
             EntryData::Occurrence { occurrence } => {
                 self.occurrence_name(*occurrence).unwrap_or_default()
             }
+            EntryData::Ucs => self
+                .construction
+                .ucs
+                .records
+                .get(&entry.index)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
             EntryData::Construction { .. } => self
                 .construction
                 .records
@@ -1596,6 +1607,11 @@ impl State {
                     *n = name.to_owned();
                 }
             }
+            EntryData::Ucs => {
+                if let Some(r) = self.construction.ucs.records.get_mut(&index) {
+                    r.name = name.to_owned();
+                }
+            }
             EntryData::Construction { .. } => {
                 if let Some(r) = self.construction.records.get_mut(&index) {
                     r.name = name.to_owned();
@@ -1842,6 +1858,7 @@ impl State {
             }
             EntryData::Sketch { .. } | EntryData::Snapshot { .. } => {}
             EntryData::Construction { .. } => self.forget_construction(index),
+            EntryData::Ucs => self.forget_ucs(index),
         }
         // Parameters owned by the entry go with it, unless something still references
         // them; the feature layer's mirrors of non-feature owners go too.
