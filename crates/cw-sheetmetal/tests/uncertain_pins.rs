@@ -752,19 +752,20 @@ fn hem_definition_member_modeling() {
             )
             .unwrap()
     );
-    let mut feature = features.add(input).unwrap();
+    let feature = features.add(input).unwrap();
 
     // The typed getters fail with the guard messages on another type.
-    let definition = feature.definition_mut();
-    assert_eq!(definition.flat_length().unwrap(), &ValueInput::Real(2.0));
+    let definition = feature.definition();
+    assert_eq!(definition.flat_length().unwrap(), ValueInput::Real(2.0));
     assert_eq!(
         definition.open_gap().unwrap_err().message(),
         "This hem feature is not an open hem"
     );
 
     // The members are stored values, not ModelParameters: no d<N> name exists.
-    // hemEdge get/set applies immediately (no timeline roll-back, no internal-error path).
-    assert!(definition.set_hem_edge(EdgeId::new(3)));
+    // hemEdge set needs the roll-back; there is no internal-error path.
+    assert!(feature.timeline_object().roll_to(true));
+    assert!(definition.set_hem_edge(EdgeId::new(3)).unwrap());
     assert_eq!(definition.hem_edge(), EdgeId::new(3));
 
     // A redefine replaces the members (kept: hemEdge).
@@ -783,8 +784,8 @@ fn hem_definition_member_modeling() {
     assert_eq!(feature.definition().hem_edge(), EdgeId::new(3));
 }
 
-/// SM-31 (map U-70): the hem redefine members apply immediately in this standalone
-/// model (no timeline roll-back). Whether a failed redefine leaves the old type and
+/// SM-31 (map U-70): the hem redefine members need the roll-back and are checked whole
+/// before anything is written. Whether a failed redefine leaves the old type and
 /// parameters unchanged, and whether the redefine path retains the input's parameter
 /// names, are unverified.
 #[test]
@@ -805,7 +806,8 @@ fn hem_redefine_residue_u70() {
             )
             .unwrap()
     );
-    let mut feature = features.add(input).unwrap();
+    let feature = features.add(input).unwrap();
+    assert!(feature.timeline_object().roll_to(true));
 
     // Modeled: a failed call changes nothing (checks run before storing).
     let err = feature
@@ -820,7 +822,7 @@ fn hem_redefine_residue_u70() {
     assert_eq!(feature.definition_type(), HemFeatureDefinitionTypes::Flat);
     assert_eq!(
         feature.definition().flat_length().unwrap(),
-        &ValueInput::Real(2.0)
+        ValueInput::Real(2.0)
     );
 
     // A successful redefine replaces type, parameters, flip and bend position, and
