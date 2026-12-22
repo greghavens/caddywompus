@@ -919,8 +919,9 @@ fn rip_u38_offset_lifecycle() {
             )
             .unwrap()
     );
-    let mut feature = features.add(input).unwrap();
+    let feature = features.add(input).unwrap();
     assert_eq!(feature.definition().point_one_offset(), None);
+    assert!(feature.timeline_object().roll_to(true));
 
     // Switch point one to an edge: the modeled edit writes the edge slot only;
     // the resolver then prefers the edge and the offset getter reads the stored
@@ -942,7 +943,7 @@ fn rip_u38_offset_lifecycle() {
     );
     assert_eq!(
         feature.definition().point_one_offset(),
-        Some(&ValueInput::Real(99.0))
+        Some(ValueInput::Real(99.0))
     );
 
     // Switch back to a vertex: the modeled edit writes the vertex slot only;
@@ -964,7 +965,7 @@ fn rip_u38_offset_lifecycle() {
     );
     assert_eq!(
         feature.definition().point_one_offset(),
-        Some(&ValueInput::Real(99.0))
+        Some(ValueInput::Real(99.0))
     );
 }
 
