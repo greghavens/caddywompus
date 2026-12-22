@@ -558,12 +558,10 @@ fn translate_entity(e: &SketchEntity, delta: Vector3) -> Result<SketchEntity, Sk
             if !geometry_is_finite(&geometry) {
                 return Err(out_of_range);
             }
-            Ok(SketchEntity::Curve(SketchCurve::fresh(
-                0,
-                c.kind,
-                geometry,
-                Vec::new(),
-            )))
+            let mut copy = SketchCurve::fresh(0, c.kind, geometry, Vec::new());
+            // The geometry is the source's, so its ellipse labelling carries over.
+            copy.ellipse_axes_swapped = c.ellipse_axes_swapped;
+            Ok(SketchEntity::Curve(copy))
         }
         // Text is not a §12.1 pattern input (points and curves only); the variant is copied
         // unchanged for exhaustiveness, as in `mirror_entity`.
