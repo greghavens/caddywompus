@@ -88,7 +88,10 @@ fn sides(points: &[Point3], params: &[f64], i: usize) -> Vec<(Vector3, f64)> {
     if i > 0 {
         out.push((points[i] - points[i - 1], params[i] - params[i - 1]));
     } else if is_closed(points) {
-        out.push((points[last] - points[last - 1], params[last] - params[last - 1]));
+        out.push((
+            points[last] - points[last - 1],
+            params[last] - params[last - 1],
+        ));
     }
     if i < last {
         out.push((points[i + 1] - points[i], params[i + 1] - params[i]));
@@ -99,7 +102,11 @@ fn sides(points: &[Point3], params: &[f64], i: usize) -> Vec<(Vector3, f64)> {
 /// `(1.5 − 0.5·cos θ)·|d|`, θ the angle between `v` and `d` (θ = 90° for a zero vector).
 fn side_length(v: Vector3, d: Vector3) -> f64 {
     let (lv, ld) = (v.length(), d.length());
-    let cos = if lv > 0.0 && ld > 0.0 { v.dot(d) / (lv * ld) } else { 0.0 };
+    let cos = if lv > 0.0 && ld > 0.0 {
+        v.dot(d) / (lv * ld)
+    } else {
+        0.0
+    };
     (1.5 - 0.5 * cos) * ld
 }
 
@@ -112,7 +119,11 @@ fn side_length(v: Vector3, d: Vector3) -> f64 {
 fn side_scale(t: Vector3, d: Vector3, dt: f64, kappa: Vector3) -> f64 {
     let a = (t - d * (1.0 / dt)) * (1.0 / dt);
     let lt = t.length();
-    let k = if lt > 0.0 { t.cross(a).length() / lt.powi(3) } else { 0.0 };
+    let k = if lt > 0.0 {
+        t.cross(a).length() / lt.powi(3)
+    } else {
+        0.0
+    };
     let big_k = (0.5 * dt / d.length()).max(k);
     let curvature = kappa.length();
     if curvature < 1e-6 {
@@ -150,7 +161,11 @@ fn derivative_targets(
 /// The handle-space tangent of `curve` (a fitted spline's curve on [0, 1]) at fit point
 /// `index` of `points`, the fit points on their own parameters (module docs); `None` for an
 /// index out of range.
-pub(crate) fn handle_tangent(points: &[Point3], curve: &NurbsCurve3, index: usize) -> Option<Vector3> {
+pub(crate) fn handle_tangent(
+    points: &[Point3],
+    curve: &NurbsCurve3,
+    index: usize,
+) -> Option<Vector3> {
     handle_tangent_on(points, &fit_parameters(points)?, curve, index)
 }
 
@@ -198,7 +213,10 @@ pub(crate) fn fitted_curve(points: &[Point3]) -> Option<NurbsCurve3> {
 
 /// The fitted spline through `points` under `conditions` (module docs); `None` for fewer
 /// than two points or an unsolvable fit.
-pub(crate) fn fitted_curve_with(points: &[Point3], conditions: &[FitCondition]) -> Option<NurbsCurve3> {
+pub(crate) fn fitted_curve_with(
+    points: &[Point3],
+    conditions: &[FitCondition],
+) -> Option<NurbsCurve3> {
     let params = fit_parameters(points)?;
     let n = points.len();
     let closed = is_closed(points);
@@ -243,7 +261,11 @@ pub(crate) fn fitted_curve_with(points: &[Point3], conditions: &[FitCondition]) 
     if closed {
         for order in 1..=4 {
             let mut row = row_at(1.0, order, &mut ders);
-            row.extend(row_at(0.0, order, &mut ders).into_iter().map(|(j, b)| (j, -b)));
+            row.extend(
+                row_at(0.0, order, &mut ders)
+                    .into_iter()
+                    .map(|(j, b)| (j, -b)),
+            );
             rows.push((row, [0.0; 3]));
         }
     }
@@ -293,8 +315,12 @@ pub(crate) fn piece_on_unit(curve: &NurbsCurve3, a: f64, b: f64) -> Option<Nurbs
     let part = curve.extract(a, b).ok()?;
     let knots: Vec<f64> = part.knots().iter().map(|k| (k - a) / (b - a)).collect();
     match part.weights() {
-        Some(w) => NurbsCurve3::create_rational(part.control_points(), part.degree(), &knots, w, false),
-        None => NurbsCurve3::create_non_rational(part.control_points(), part.degree(), &knots, false),
+        Some(w) => {
+            NurbsCurve3::create_rational(part.control_points(), part.degree(), &knots, w, false)
+        }
+        None => {
+            NurbsCurve3::create_non_rational(part.control_points(), part.degree(), &knots, false)
+        }
     }
     .ok()
 }
@@ -526,9 +552,18 @@ mod tests {
     #[test]
     fn a_closed_fitted_spline_repeats_its_derivatives_at_the_seam() {
         let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
-        let points = [p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0), p(0.0, 0.0)];
+        let points = [
+            p(0.0, 0.0),
+            p(2.0, 0.0),
+            p(2.0, 2.0),
+            p(0.0, 2.0),
+            p(0.0, 0.0),
+        ];
         assert!(is_closed(&points));
-        assert_eq!(fit_parameters(&points).expect("params"), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(
+            fit_parameters(&points).expect("params"),
+            vec![0.0, 0.25, 0.5, 0.75, 1.0]
+        );
         let c = fitted_curve(&points).expect("closed fit");
         assert_eq!(c.control_point_count(), 25);
         assert_eq!(c.knots().len(), 31);
@@ -540,7 +575,10 @@ mod tests {
         // The evaluator reads derivatives up to the third.
         for k in 1..=3 {
             let (d0, d1) = (derivative(&c, 0.0, k), derivative(&c, 1.0, k));
-            assert!((d0 - d1).length() <= 1e-7 * d0.length().max(1.0), "order {k}: {d0:?} {d1:?}");
+            assert!(
+                (d0 - d1).length() <= 1e-7 * d0.length().max(1.0),
+                "order {k}: {d0:?} {d1:?}"
+            );
         }
         // An open spline whose ends merely come near is not closed.
         assert!(!is_closed(&[p(0.0, 0.0), p(2.0, 0.0), p(0.0, 2e-6)]));
@@ -564,8 +602,16 @@ mod tests {
         let held = fitted_curve_with(
             &points,
             &[
-                FitCondition { index: 0, tangent: start, curvature: None },
-                FitCondition { index: 2, tangent: end, curvature: None },
+                FitCondition {
+                    index: 0,
+                    tangent: start,
+                    curvature: None,
+                },
+                FitCondition {
+                    index: 2,
+                    tangent: end,
+                    curvature: None,
+                },
             ],
         )
         .expect("conditioned fit");
@@ -627,8 +673,13 @@ mod tests {
         let head_v = handle_tangent(&[points[0], split], &head, 1).expect("head tangent");
         assert!(near(head_v * 0.124_171, 0.099_371, 0.051_132), "{head_v:?}");
         // The tail's fit points sit where they lie on it: (2,1) at (0.5 − 0.25)/0.75 = 1/3.
-        let tail_v = handle_tangent_on(&[split, points[1], points[2]], &[0.0, 1.0 / 3.0, 1.0], &tail, 0)
-            .expect("tail tangent");
+        let tail_v = handle_tangent_on(
+            &[split, points[1], points[2]],
+            &[0.0, 1.0 / 3.0, 1.0],
+            &tail,
+            0,
+        )
+        .expect("tail tangent");
         assert!(near(tail_v * 0.316_228, 0.302_209, 0.155_504), "{tail_v:?}");
     }
 
