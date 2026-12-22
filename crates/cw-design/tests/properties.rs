@@ -9,15 +9,23 @@ use cw_design::recompute::{ComputeInput, ComputeOutput, FeatureComputer};
 use cw_design::{Design, EntryKind};
 use cw_features::FeatureClass;
 
-/// Reports every box as the given cuboids, one body each.
-struct Boxes(Vec<([f64; 3], [f64; 3])>);
+/// Reports the n-th box entry it sees as the n-th cuboid, one body each.
+struct Boxes(Vec<([f64; 3], [f64; 3])>, Vec<u64>);
+
+fn boxes(cuboids: &[([f64; 3], [f64; 3])]) -> Box<Boxes> {
+    Box::new(Boxes(cuboids.to_vec(), Vec::new()))
+}
 
 impl FeatureComputer for Boxes {
     fn compute(&mut self, input: &ComputeInput<'_>) -> ComputeOutput {
         let mut out = ComputeOutput::default();
         if input.kind == EntryKind::Feature(FeatureClass::Box) {
-            let n = usize::try_from(input.entry.index()).unwrap_or(0) % self.0.len();
-            let (min, max) = self.0[n];
+            let e = input.entry.index();
+            let n = self.1.iter().position(|x| *x == e).unwrap_or_else(|| {
+                self.1.push(e);
+                self.1.len() - 1
+            });
+            let (min, max) = self.0[n % self.0.len()];
             out.bodies = 1;
             out.solids.push(BodySolid::cuboid(min, max));
         }
@@ -28,7 +36,7 @@ impl FeatureComputer for Boxes {
 #[test]
 fn the_extruded_rectangle_fixture_has_the_measured_mass_properties() {
     let mut d = Design::new_parametric();
-    d.set_computer(Box::new(Boxes(vec![([1.0, 2.0, 0.0], [3.0, 4.0, 4.0])])));
+    d.set_computer(boxes(&[([1.0, 2.0, 0.0], [3.0, 4.0, 4.0])]));
     feature(&mut d, FeatureClass::Box, &[]);
     let root = d.root_component_key();
     let p = d
