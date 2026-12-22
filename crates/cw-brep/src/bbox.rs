@@ -2,7 +2,7 @@
 //! `OrientedBoundingBox3D`.
 //!
 //! Both wrap the `cw-math` storage (`BoundingBox3`, `OrientedBoundingBox3`) and add the
-//! Fusion API semantics read off the decompiled `XLayer10` bodies: corner normalisation at
+//! Fusion API semantics read off the reference implementation: corner normalisation at
 //! creation, the ε containment rule of `BoundingBox3D`, `intersects` as the negation of
 //! `isDisjoint` (touching boxes intersect, no tolerance), and the right-angle and size
 //! validation of the oriented box.
