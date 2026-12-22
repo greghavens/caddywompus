@@ -125,30 +125,62 @@ impl<'a> Tokenizer<'a> {
     }
 
     #[inline]
+    fn f64x2(&mut self) -> Result<[f64; 2]> {
+        Ok([self.f64()?, self.f64()?])
+    }
+
+    #[inline]
     fn f64x3(&mut self) -> Result<[f64; 3]> {
         Ok([self.f64()?, self.f64()?, self.f64()?])
     }
 
     /// Reads a raw (untagged) signed integer of the stream's width, as the header stores them.
+    /// On an 8-byte stream the value must lie in the signed 32-bit range, as the kernel
+    /// requires; otherwise the read fails with [`ErrorKind::IntegerOutOfRange`].
     #[inline]
     pub fn raw_int(&mut self) -> Result<i64> {
         if self.format.width() == 8 {
-            let b = self.take_array()?;
-            Ok(match self.format.endian() {
-                Endian::Little => i64::from_le_bytes(b),
-                Endian::Big => i64::from_be_bytes(b),
-            })
+            let at = self.pos;
+            let v = self.i64()?;
+            if i32::try_from(v).is_err() {
+                self.pos = at;
+                return Err(SabError::new(ErrorKind::IntegerOutOfRange(v), at));
+            }
+            Ok(v)
         } else {
             Ok(i64::from(self.u32()?.cast_signed()))
         }
     }
 
     #[inline]
+    fn i64(&mut self) -> Result<i64> {
+        let b = self.take_array()?;
+        Ok(match self.format.endian() {
+            Endian::Little => i64::from_le_bytes(b),
+            Endian::Big => i64::from_be_bytes(b),
+        })
+    }
+
+    /// Reads a signed length prefix of the stream's integer width; a negative value fails.
+    #[inline]
+    fn wide_len(&mut self) -> Result<usize> {
+        let at = self.pos;
+        let len = self.raw_int()?;
+        usize::try_from(len).map_err(|_| SabError::new(ErrorKind::NegativeLength(len), at))
+    }
+
+    #[inline]
     fn str(&mut self, form: StrForm) -> Result<Str<'a>> {
         let len = match form {
             StrForm::Short => usize::from(self.u8()?),
-            StrForm::Medium => usize::from(self.u16()?),
-            StrForm::Long => self.u32()? as usize,
+            StrForm::Medium => {
+                let at = self.pos;
+                let len = self.u16()?.cast_signed();
+                usize::try_from(len).map_err(|_| {
+                    SabError::new(ErrorKind::NegativeLength(i64::from(len)), at)
+                })?
+            }
+            StrForm::Long => self.wide_len()?,
         };
         Ok(Str {
             form,
@@ -172,6 +204,9 @@ impl<'a> Tokenizer<'a> {
         };
         self.pos += 1;
         let token = match t {
+            tag::BYTE => self.u8().map(Token::Byte),
+            tag::CHAR => self.u8().map(Token::Char),
+            tag::SHORT => self.u16().map(|v| Token::Short(v.cast_signed())),
             tag::INT => self.raw_int().map(Token::Int),
             tag::FLOAT => self.f32().map(Token::Float),
             tag::DOUBLE => self.f64().map(Token::Double),
@@ -186,9 +221,15 @@ impl<'a> Tokenizer<'a> {
             tag::SUBTYPE_CLOSE => Ok(Token::SubtypeClose),
             tag::END_RECORD => Ok(Token::EndRecord),
             tag::STR_LONG => self.str(StrForm::Long).map(Token::Str),
+            tag::TEXT => self
+                .wide_len()
+                .and_then(|len| self.take(len))
+                .map(Token::Text),
             tag::POSITION => self.f64x3().map(Token::Position),
             tag::VECTOR => self.f64x3().map(Token::Vector),
             tag::ENUM => self.raw_int().map(Token::Enum),
+            tag::PARAM_POSITION => self.f64x2().map(Token::ParamPosition),
+            tag::INT64 => self.i64().map(Token::Int64),
             other => Err(SabError::new(ErrorKind::UnknownTag(other), start)),
         };
         match token {
@@ -210,14 +251,18 @@ impl<'a> Tokenizer<'a> {
         let Some(&t) = self.data.get(start) else {
             return Ok(None);
         };
-        let w = usize::from(self.format.width());
+        // Integers of 8-byte streams are range-checked, so only 4-byte ones skip unread.
+        let narrow = self.format.width() == 4;
         let fixed = match t {
-            tag::INT | tag::POINTER | tag::ENUM => Some(w),
+            tag::INT | tag::POINTER | tag::ENUM if narrow => Some(4),
+            tag::BYTE | tag::CHAR => Some(1),
+            tag::SHORT => Some(2),
             tag::FLOAT => Some(4),
-            tag::DOUBLE => Some(8),
+            tag::DOUBLE | tag::INT64 => Some(8),
             tag::TRUE | tag::FALSE | tag::SUBTYPE_OPEN | tag::SUBTYPE_CLOSE | tag::END_RECORD => {
                 Some(0)
             }
+            tag::PARAM_POSITION => Some(16),
             tag::POSITION | tag::VECTOR => Some(24),
             _ => None,
         };
