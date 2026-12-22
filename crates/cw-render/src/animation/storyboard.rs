@@ -303,6 +303,7 @@ impl Storyboard {
         self.reversing = true;
         let actors = self.actor_order.clone();
         for actor in actors {
+            self.reverse_in_place(view, &actor, l, next_id);
             self.reverse_visibility(view, &actor, l, next_id);
             self.reverse_transforms(&actor, l, next_id);
         }
@@ -366,6 +367,75 @@ impl Storyboard {
                 enabled: true,
             });
         }
+    }
+
+    /// Reverses a camera or annotation actor in place: its actions keep their ids and are
+    /// mirrored about `L`, each taking the value of its predecessor and the first one the
+    /// value the actor had before it (the design camera or the annotation's design
+    /// visibility). When the first action is not confined to the scratch zone, a new action
+    /// over `[−1, 0]` holds the last action's value; when it is, the first action takes the
+    /// last action's value instead and nothing is added.
+    fn reverse_in_place(
+        &mut self,
+        view: &dyn AssemblyView,
+        actor: &ActorKey,
+        l: f64,
+        next_id: &mut dyn FnMut() -> ActionId,
+    ) {
+        let initial = match actor {
+            ActorKey::Camera => view
+                .active_camera()
+                .map(|camera| ActionPayload::View { camera }),
+            ActorKey::Annotation(n) => Some(ActionPayload::Visibility {
+                visible: view.original_annotation_visibility(*n),
+            }),
+            ActorKey::Component(_) => return,
+        };
+        let ids: Vec<ActionId> = self
+            .actions
+            .iter()
+            .filter(|a| &a.actor == actor)
+            .map(|a| a.id)
+            .collect();
+        let Some(&first) = ids.first() else {
+            return;
+        };
+        let values: Vec<ActionPayload> = ids
+            .iter()
+            .filter_map(|id| self.action(*id).map(|a| a.payload.clone()))
+            .collect();
+        let last_value = values[values.len() - 1].clone();
+        let first_action = self.action(first).expect("listed").clone();
+        let scratch_only = first_action.start < 0.0 && first_action.end <= 0.0;
+        for (i, id) in ids.iter().enumerate() {
+            let value = if i == 0 {
+                if scratch_only {
+                    last_value.clone()
+                } else {
+                    initial.clone().unwrap_or_else(|| values[0].clone())
+                }
+            } else {
+                values[i - 1].clone()
+            };
+            let a = self.action_mut(*id).expect("listed");
+            a.payload = value;
+            let (s, e) = (l - a.end, l - a.start);
+            a.start = s;
+            a.end = e;
+        }
+        if !scratch_only {
+            let id = next_id();
+            self.add_action(Action {
+                id,
+                actor: actor.clone(),
+                payload: last_value,
+                start: -1.0,
+                end: 0.0,
+                instant: false,
+                enabled: true,
+            });
+        }
+        self.resort();
     }
 
     fn reverse_transforms(
@@ -534,6 +604,104 @@ mod tests {
         sb.add_action(fade(2, true, 4.0, 6.0));
         assert_eq!(sb.display_opacity_at(&a, &p, 5.0, 0.5), 0.25);
         assert_eq!(sb.display_opacity_at(&a, &p, 6.0, 0.5), 0.5);
+    }
+
+    #[test]
+    fn reverse_mirrors_components_camera_and_visibility() {
+        use cw_math::Point3 as P;
+        let (mut a, p) = assembly();
+        let pose = |x: f64| CameraPose {
+            eye: P::new(x, 0.0, 10.0),
+            target: P::ORIGIN,
+            up: Vector3::new(0.0, 1.0, 0.0),
+        };
+        a.camera = Some(pose(0.0));
+        let mut sb = Storyboard::new("id".into(), "S".into());
+        sb.add_action(mv(1, &p, Vector3::new(10.0, 0.0, 0.0), 0.0, 2.0));
+        sb.add_action(mv(2, &p, Vector3::new(0.0, 4.0, 0.0), 2.0, 5.0));
+        let cam = |id, x, s, e| Action {
+            id: ActionId(id),
+            actor: ActorKey::Camera,
+            payload: ActionPayload::View { camera: pose(x) },
+            start: s,
+            end: e,
+            instant: false,
+            enabled: true,
+        };
+        sb.add_action(cam(3, 1.0, 0.0, 2.0));
+        sb.add_action(cam(4, 2.0, 2.0, 5.0));
+        sb.add_action(Action {
+            id: ActionId(5),
+            actor: ActorKey::Component(p.clone()),
+            payload: ActionPayload::Visibility { visible: false },
+            start: 1.0,
+            end: 1.0,
+            instant: true,
+            enabled: true,
+        });
+        let mut next = 100;
+        let mut alloc = || {
+            next += 1;
+            ActionId(next)
+        };
+        sb.reverse(&a, &mut alloc);
+        assert_eq!(sb.playhead(), 0.0);
+        let key = ActorKey::Component(p.clone());
+        let moves: Vec<(ActionPayload, f64, f64)> = sb
+            .actor_actions(&key, AnimationActionType::None)
+            .iter()
+            .filter(|x| x.is_transform())
+            .map(|x| (x.payload.clone(), x.start, x.end))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                (
+                    ActionPayload::Rotation {
+                        matrix: Matrix4::from_translation(Vector3::new(10.0, 4.0, 0.0))
+                    },
+                    -1.0,
+                    0.0
+                ),
+                (
+                    ActionPayload::Move {
+                        translation: Vector3::new(0.0, -4.0, 0.0)
+                    },
+                    0.0,
+                    3.0
+                ),
+                (
+                    ActionPayload::Move {
+                        translation: Vector3::new(-10.0, 0.0, 0.0)
+                    },
+                    3.0,
+                    5.0
+                ),
+            ]
+        );
+        let cams: Vec<(u64, ActionPayload, f64, f64)> = sb
+            .actor_actions(&ActorKey::Camera, AnimationActionType::None)
+            .iter()
+            .map(|x| (x.id.0, x.payload.clone(), x.start, x.end))
+            .collect();
+        let view = |x| ActionPayload::View { camera: pose(x) };
+        assert_eq!(
+            cams,
+            vec![
+                (103, view(2.0), -1.0, 0.0),
+                (4, view(1.0), 0.0, 3.0),
+                (3, view(0.0), 3.0, 5.0),
+            ]
+        );
+        let vis: Vec<(bool, f64)> = sb
+            .actor_actions(&key, AnimationActionType::Visibility)
+            .iter()
+            .map(|x| match x.payload {
+                ActionPayload::Visibility { visible } => (visible, x.start),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(vis, vec![(false, 0.0), (true, 4.0)]);
     }
 
     #[test]
