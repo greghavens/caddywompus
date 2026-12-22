@@ -407,8 +407,8 @@ mod tests {
         assert_eq!(stored.body_selections, vec![8]);
         // The second step's side effects run even with populated boxes.
         assert_eq!(effects.tracking_cache_type, TRACKING_CACHE_TYPE);
-        // A populated list is preserved, even if incomplete (U-52): one stored
-        // face COG survives while the empty body list is filled.
+        // A populated list is preserved, even if incomplete: one stored face COG
+        // survives while the empty body list is filled.
         let mut stored = StoredGeometry {
             face_cogs: vec![[9.0, 9.0, 9.0]],
             ..Default::default()
