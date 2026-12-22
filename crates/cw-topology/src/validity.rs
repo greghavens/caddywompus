@@ -1240,23 +1240,43 @@ fn check_cone_apex(
 }
 
 /// Planar simplicity of a face's loops: every loop is checked against
-/// itself (no two non-adjacent boundary segments crossing or touching), and
-/// every pair of holes against each other (no crossing, touching or
-/// nesting).
+/// itself (no two non-adjacent boundary segments crossing or touching);
+/// every hole or unclassifiable loop must not properly cross an outer loop
+/// (a crossing loop lies partly outside it, whatever the containment sample
+/// found); and every pair of holes is checked against each other (no
+/// crossing, touching or nesting).
 fn check_planar_loops(
     topo: &Topology,
     plane: &cw_geom::Plane,
     loops: &[LoopId],
     problems: &mut Vec<TopologyError>,
 ) {
+    let mut outer_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
+    let mut inner_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
     let mut hole_polys: Vec<(LoopId, Vec<planar::Pt>)> = Vec::new();
     for &id in loops {
         let points = loop_points(topo, id, plane);
         if planar::polygon_self_intersects(&points) {
             problems.push(TopologyError::SelfIntersectingLoop { index: id.index() });
         }
-        if crate::loops::loop_type(topo, id) == LoopType::Hole {
-            hole_polys.push((id, points));
+        match crate::loops::loop_type(topo, id) {
+            LoopType::Hole => {
+                inner_polys.push((id, points.clone()));
+                hole_polys.push((id, points));
+            }
+            LoopType::Unknown => inner_polys.push((id, points)),
+            _ => outer_polys.push((id, points)),
+        }
+    }
+    for (inner, inner_points) in &inner_polys {
+        for (outer, outer_points) in &outer_polys {
+            let problem = TopologyError::InnerLoopOutsideOuter {
+                inner: inner.index(),
+                outer: outer.index(),
+            };
+            if planar::polygons_cross(inner_points, outer_points) && !problems.contains(&problem) {
+                problems.push(problem);
+            }
         }
     }
     for i in 0..hole_polys.len() {

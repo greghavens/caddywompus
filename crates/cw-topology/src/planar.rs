@@ -1,11 +1,11 @@
 //! Planar helpers for the loop checks: projection onto a face plane, signed
 //! area, point-in-polygon and segment intersection.
 //!
-//! The inner/outer loop rules work in the face plane's 2D coordinates: a point
+//! The planar loop rules work in the face plane's 2D coordinates: a point
 //! projects along the plane's U and V directions, loop winding is the sign of
 //! the shoelace area, containment is a ray-cast point-in-polygon (boundary
-//! counts as outside: touching loops are rejected), and crossing is a standard
-//! segment intersection test including collinear overlap.
+//! counts as outside), intersection is a standard segment test including
+//! touching and collinear overlap, and a proper crossing excludes both.
 
 use cw_geom::Plane;
 use cw_math::Point3;
@@ -140,6 +140,43 @@ pub fn segments_intersect(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         || (o4 == 0 && between(c.0, d.0, b.0) && between(c.1, d.1, b.1))
 }
 
+/// True when segments `ab` and `cd` cross properly: each strictly straddles
+/// the other's line, so they meet at one interior point of both. Touching
+/// and collinear overlap do not count. Non-finite coordinates count as
+/// crossing, so malformed geometry is flagged.
+#[must_use]
+pub fn segments_cross(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
+    let finite = |p: Pt| p.0.is_finite() && p.1.is_finite();
+    if !finite(a) || !finite(b) || !finite(c) || !finite(d) {
+        return true;
+    }
+    let orient = |p: Pt, q: Pt, r: Pt| {
+        let v = (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+        if v > 0.0 {
+            1
+        } else if v < 0.0 {
+            -1
+        } else {
+            0
+        }
+    };
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    o1 * o2 == -1 && o3 * o4 == -1
+}
+
+/// True when an edge of one closed polygon properly crosses an edge of the
+/// other.
+#[must_use]
+pub fn polygons_cross(a: &[Pt], b: &[Pt]) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    (0..a.len()).any(|i| {
+        let (a0, a1) = (a[i], a[(i + 1) % a.len()]);
+        (0..b.len()).any(|j| segments_cross(a0, a1, b[j], b[(j + 1) % b.len()]))
+    })
+}
 /// True when a closed polygon crosses or touches itself: two non-adjacent
 /// edges intersect, including at a shared point (a wire that revisits a
 /// vertex self-touches). Adjacent edges only meet at their shared junction.
