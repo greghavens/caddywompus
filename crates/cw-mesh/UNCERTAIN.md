@@ -166,16 +166,32 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
    matches. Compare: returned values on a known-thickness mesh under Wine
    (optional runtime differential). Isolated in `PolygonMesh`; test
    `wall_thickness_round_trips` (active regression).
-11. **`convexHull` vertex and triangle ordering** (register 49). Hull vertices
-    are float-rounded, the hull comes from `AMM::GEOM::create_3d_convex_hull`,
-    and the arrays are in hull-mesh id order. The id order and winding are
-    server-side: `create_3d_convex_hull` is an RPC dispatch tagged
-    "create_3d_convex_hull" and no hull kernel exists in any decompiled
-    bridge — a Wine-differential parity target. Settled: no vertices is
-    false (code 2 here) with both caller arrays untouched. The crate reproduces
-    the no-vertices failure and leaves the hull kernel a known gap. Compare:
-    record the original arrays on fixed fixtures. Isolated in `PolygonMesh`;
-    test `convex_hull_empty_fails_and_kernel_is_gap`.
+11. **`convexHull` vertex and triangle ordering** (register 49) —
+    **resolved 2026-12-22**. Confirmed from the decompiled chain (the
+    private registry holds the addresses): the hull kernel is local to the
+    mesh library and is a port of the GeometricTools incremental 3-D convex
+    hull (the decompiled constants match the upstream implementation,
+    single-threaded — the thread-count argument at the call site is 0, so
+    the output order is deterministic). Hull input: the input-mesh vertices
+    in ascending vertex-id order, widened to double, transformed by the
+    caller's matrix (null = identity), narrowed back to float and packed
+    densely. Output: vertices are emitted in ascending sparse-id order
+    (the kernel's input indices) widened to double as a flat xyz array;
+    triangles follow the hull-mesh triangle-storage order — a hash-map
+    bucket order over rotation-canonicalized keys (minimum vertex first,
+    cyclic order preserved, so winding survives) — remapped through a
+    compact old-id→new-index table. Any non-ok hull result is false
+    (code 2) with both caller arrays untouched; the internal codes are
+    library-level diagnostics. No vertices fails early with code 2.
+    Degenerate hulls (a point, a segment, or a planar polygon — the
+    planar case is a projected counterclockwise polygon ring ordered as
+    seen from the side its plane normal points to) are discarded by the
+    wrapper: they fail here as well. The crate ports the kernel (exact
+    integer predicates where the products fit, float fallback otherwise;
+    deterministic triangle order in place of the native bucket order;
+    lowest index kept among duplicate points) — divergences recorded in
+    the registry. Isolated in `PolygonMesh` / `hull`; test
+    `convex_hull_contract` (active regression).
 12. **`TextureImage` provenance** (register 50) —
     **resolved 2026-12-22**. Confirmed from the decompiled surfaces (the
     private registry holds the addresses): the class is a declared but

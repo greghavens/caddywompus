@@ -5,7 +5,7 @@
 //! executable statement of what must be compared against Fusion (under Wine)
 //! when the register rows are resolved; questions settled from decompiled
 //! evidence become active regression tests (2026-12-21 wave: items 2, 3 and 4;
-//! 2026-12-22: items 6, 8, 9, 10 and 12). Run the remaining pins with
+//! 2026-12-22: items 6, 8, 9, 10, 11 and 12). Run the remaining pins with
 //! `cargo test -p cw-mesh -- --ignored`.
 
 use std::path::PathBuf;
@@ -421,26 +421,81 @@ fn wall_thickness_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// UNCERTAIN 11: convex hull empty fails; kernel is a gap (register 49).
+// UNCERTAIN 11: convex hull (register 49) — resolved 2026-12-22. The kernel
+// is the GTE `ConvexHull3<float>` port (single-threaded). The wrapper widens
+// each vertex f32→f64, applies the caller's transform, narrows back to f32,
+// and fails with code 2 when there are no vertices. Degenerate hulls
+// (dimension below 3) are discarded with code 2. Vertices emit in ascending
+// sparse-id order widened to `double`; triangles remap through a compact
+// old-id→new-index table.
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn convex_hull_empty_fails_and_kernel_is_gap() {
+fn convex_hull_contract() {
     // No vertices: code 2 with both caller arrays untouched.
     let mesh = PolygonMesh::new();
     let err = mesh.convex_hull(None).expect_err("no vertices -> code 2");
     assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
-    // Non-empty input: the hull kernel is not reproduced, so the call fails
-    // with code 2 (a parity target until the differential run).
+
+    // Tetrahedron: 4 vertices / 4 triangles, outward winding.
     let mut mesh = PolygonMesh::new();
     mesh.add_node([0.0, 0.0, 0.0]);
     mesh.add_node([1.0, 0.0, 0.0]);
     mesh.add_node([0.0, 1.0, 0.0]);
-    mesh.add_face(PolygonFace::Triangle([0, 1, 2]));
-    let err = mesh
-        .convex_hull(None)
-        .expect_err("hull kernel not reproduced");
+    mesh.add_node([0.0, 0.0, 1.0]);
+    let (positions, triangles) = mesh.convex_hull(None).expect("tetrahedron hull");
+    // Ascending sparse-id order: the four input vertices, widened to double.
+    assert_eq!(
+        positions,
+        vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    );
+    // The remap is the identity here (all four vertices are hull vertices,
+    // ascending), so the kernel's triangle order passes through unchanged.
+    assert_eq!(triangles, vec![1, 3, 0, 1, 0, 2, 0, 3, 2, 1, 2, 3]);
+    // Outward winding: every face normal points away from the centroid.
+    let centroid = [0.25, 0.25, 0.25];
+    let p = |k: usize| [positions[k * 3], positions[k * 3 + 1], positions[k * 3 + 2]];
+    for tri in triangles.as_chunks::<3>().0 {
+        let (a, b, c) = (p(tri[0] as usize), p(tri[1] as usize), p(tri[2] as usize));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let mid = [
+            (a[0] + b[0] + c[0]) / 3.0 - centroid[0],
+            (a[1] + b[1] + c[1]) / 3.0 - centroid[1],
+            (a[2] + b[2] + c[2]) / 3.0 - centroid[2],
+        ];
+        assert!(
+            n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2] > 0.0,
+            "face winding points inward"
+        );
+    }
+
+    // The caller transform is applied before the hull (f32→f64 widen,
+    // transform, narrow back to f32): translate by (10, 0, 0).
+    let t = cw_math::Matrix4::from_translation(cw_math::Vector3::new(10.0, 0.0, 0.0));
+    let (positions, triangles) = mesh
+        .convex_hull(Some(&t))
+        .expect("translated tetrahedron hull");
+    assert_eq!(
+        positions,
+        vec![
+            10.0, 0.0, 0.0, 11.0, 0.0, 0.0, 10.0, 1.0, 0.0, 10.0, 0.0, 1.0
+        ]
+    );
+    assert_eq!(triangles, vec![1, 3, 0, 1, 0, 2, 0, 3, 2, 1, 2, 3]);
+
+    // Coplanar input: the degenerate hull is discarded, code 2.
+    let mut mesh = PolygonMesh::new();
+    mesh.add_node([0.0, 0.0, 0.0]);
+    mesh.add_node([1.0, 0.0, 0.0]);
+    mesh.add_node([0.0, 1.0, 0.0]);
+    mesh.add_node([1.0, 1.0, 0.0]);
+    let err = mesh.convex_hull(None).expect_err("coplanar -> code 2");
     assert_eq!(err.code(), GenericErrorCode::InternalValidationError);
 }
 

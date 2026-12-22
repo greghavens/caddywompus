@@ -8,6 +8,8 @@
 //! - [`enums`]: the §3.2 enumerations with their exact API-boundary ordinals;
 //! - [`mesh_data`]: `TriangleMesh`, `TriangleMeshList`, `PolygonMesh`,
 //!   `TextureImage` and the §9.2 tessellation calculator;
+//! - [`hull`]: the §9.5 `convexHull` 3-D hull kernel (GeometricTools
+//!   `ConvexHull3`/`ConvexHull2` port);
 //! - [`body`]: `MeshBody`, `MeshBodyList` and `MeshBodies` (§3.1, §3.3);
 //! - [`features`]: the §8 mesh feature classes (`MeshCombineFeatures`,
 //!   `MeshConvertFeatures`, `MeshReduceFeatures`, `MeshRemeshFeatures`,
@@ -28,6 +30,7 @@ pub mod body;
 pub mod enums;
 pub mod error;
 pub mod features;
+pub mod hull;
 pub mod mesh_data;
 pub mod readers;
 

@@ -540,30 +540,84 @@ impl PolygonMesh {
         ))
     }
 
-    /// The 3-D convex hull (§9.5 `convexHull`, preview).
+    /// The 3-D convex hull (§9.5 `convexHull`).
     ///
-    /// Applies `transform` (null means identity), then computes the hull and
-    /// writes a flat xyz `double[]` and a triangle `int[]` in the format
-    /// `MeshBodies.addByTriangleMeshData` accepts. The model side narrows every
-    /// live vertex to 32-bit floats and **fails (false) when there are no
-    /// vertices**; on failure both caller arrays stay untouched and data is
-    /// never returned with `false`. Hull orientation and the internal id order
-    /// come from `AMM::GEOM::create_3d_convex_hull`, itself an RPC dispatch
-    /// (UNCERTAIN-49 parity target).
+    /// Applies `transform` (null means identity) to each vertex — widened
+    /// f32→f64, transformed in f64, narrowed back to f32 (the native
+    /// consumer's exact sequence before invoking the hull kernel) — and
+    /// computes the hull with the ported GTE kernel ([`crate::hull`]). The
+    /// model side narrows every live vertex to 32-bit floats and **fails
+    /// (false) when there are no vertices**; on failure both caller arrays
+    /// stay untouched and data is never returned with `false`.
+    ///
+    /// Output contract: vertices are emitted in ascending sparse-id order
+    /// (the kernel's input indices = ascending vertex id), widened to
+    /// `double` as a flat xyz array; triangles follow the kernel's
+    /// deterministic order with indices remapped through the compact
+    /// old-id→new-index table. Degenerate hulls (dimension below 3 — a
+    /// point, segment or planar polygon) are discarded by the native
+    /// wrapper: they fail here as well.
     ///
     /// # Errors
-    /// Code 2 when there are no vertices, and for the unreproduced hull kernel
-    /// (known gap).
+    /// Code 2 when there are no vertices, and code 2 for a degenerate hull.
     pub fn convex_hull(
         &self,
-        _transform: Option<&cw_math::Matrix4>,
+        transform: Option<&cw_math::Matrix4>,
     ) -> Result<(Vec<f64>, Vec<i32>), MeshError> {
         if self.nodes.is_empty() {
             return Err(MeshError::internal("convexHull: no vertices"));
         }
-        Err(MeshError::internal(
-            "convexHull: AMM hull kernel not reproduced (known gap, section 14)",
-        ))
+
+        // Hull input: ascending vertex ids, widened f32→f64, transformed by
+        // the caller's matrix (null = identity), narrowed back to f32.
+        let points: Vec<[f32; 3]> = match transform {
+            Some(m) => self
+                .nodes
+                .iter()
+                .map(|n| {
+                    let q = m.transform_point(Point3::new(
+                        f64::from(n[0]),
+                        f64::from(n[1]),
+                        f64::from(n[2]),
+                    ));
+                    [q.x as f32, q.y as f32, q.z as f32]
+                })
+                .collect(),
+            None => self.nodes.clone(),
+        };
+
+        let hull = crate::hull::convex_hull_3(&points);
+        if hull.dimension != 3 {
+            return Err(MeshError::internal(
+                "convexHull: degenerate hull (dimension below 3) discarded",
+            ));
+        }
+
+        // Vertices: ascending sparse-id order, widened f32→f64; the compact
+        // old-id→new-index table remaps the triangle indices.
+        let mut positions = Vec::with_capacity(3 * hull.vertices.len());
+        let mut remap = vec![u32::MAX; points.len()];
+        for (new_id, &old_id) in hull.vertices.iter().enumerate() {
+            let p = &points[old_id as usize];
+            positions.push(f64::from(p[0]));
+            positions.push(f64::from(p[1]));
+            positions.push(f64::from(p[2]));
+            remap[old_id as usize] = new_id as u32;
+        }
+
+        let triangles = hull
+            .triangles
+            .iter()
+            .flat_map(|t| {
+                [
+                    remap[t[0] as usize] as i32,
+                    remap[t[1] as usize] as i32,
+                    remap[t[2] as usize] as i32,
+                ]
+            })
+            .collect();
+
+        Ok((positions, triangles))
     }
 }
 
