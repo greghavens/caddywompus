@@ -311,7 +311,11 @@ pub fn region_moments(
         .map(|(i, _)| i)?;
     let mut total = [0.0; 6];
     for (i, v) in per_loop.iter().enumerate() {
-        let sign = if (i == outer) == (v[0] >= 0.0) { 1.0 } else { -1.0 };
+        let sign = if (i == outer) == (v[0] >= 0.0) {
+            1.0
+        } else {
+            -1.0
+        };
         for (t, x) in total.iter_mut().zip(v) {
             *t += sign * x;
         }
@@ -385,15 +389,14 @@ mod tests {
     #[test]
     fn moving_the_measuring_plane_shifts_the_moments_by_the_parallel_axis_rule() {
         let m = region_moments(&PlaneFrame::XY, &rect(1.0, 2.0, 3.0, 4.0), 0.01).unwrap();
-        let shifted = PlaneFrame::from_axes([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
-            .unwrap();
+        let shifted =
+            PlaneFrame::from_axes([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
         let s = m.in_plane(&PlaneFrame::XY, &shifted);
         assert!(close(s.sx, 4.0, 1e-12) && close(s.sy, 4.0, 1e-12));
         assert!(close(s.sxx, 2.0 * 8.0 / 3.0, 1e-12));
         assert!(close(s.sxy, 4.0, 1e-12));
         // Turning the axes by 90°: x' = y, y' = −x.
-        let turned =
-            PlaneFrame::from_axes([0.0; 3], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]).unwrap();
+        let turned = PlaneFrame::from_axes([0.0; 3], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]).unwrap();
         let t = m.in_plane(&PlaneFrame::XY, &turned);
         assert!(close(t.sx, 12.0, 1e-12) && close(t.sy, -8.0, 1e-12));
         assert!(close(t.sxx, m.syy, 1e-12) && close(t.sxy, -m.sxy, 1e-12));
