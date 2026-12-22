@@ -1417,7 +1417,7 @@ mod tests {
         let id = add_split_body(&mut comp, &mut input).unwrap();
         let feature = SplitBodyFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
-        assert_eq!(feature.feature().unwrap().name(), "Split Body1");
+        assert_eq!(feature.feature().unwrap().name(), "Split1");
         // The stored state reads back through the gated members.
         comp.roll_to(id).unwrap();
         let feature = SplitBodyFeatures::new(&comp).item(0).unwrap();
@@ -1935,20 +1935,20 @@ mod tests {
         // The default names carry the per-class running numbers.
         assert_eq!(
             bodies.item(0).unwrap().feature().unwrap().name(),
-            "Split Body1"
+            "Split1"
         );
         assert_eq!(
             bodies.item(1).unwrap().feature().unwrap().name(),
-            "Split Body2"
+            "Split2"
         );
         assert_eq!(
             bodies
-                .item_by_name("Split Body2")
+                .item_by_name("Split2")
                 .unwrap()
                 .feature()
                 .unwrap()
                 .name(),
-            "Split Body2"
+            "Split2"
         );
         assert!(bodies.item_by_name("SplitFace1").is_none());
         assert_eq!(
