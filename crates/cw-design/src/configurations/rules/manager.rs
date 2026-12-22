@@ -585,12 +585,9 @@ impl RulesWorkspace {
                 .flatten();
             let id_for_issues;
             if let Some(pos) = existing {
-                // Merge: the name, comment and active state come from the request; the
-                // body, when given, replaces the whole body.
-                let old = &self.rules[pos];
-                if requested.body.is_empty() && !old.body.is_empty() && requested.name.is_empty() {
-                    rule.body.clone_from(&old.body);
-                }
+                // A typed rule carries every field: name, comment and active state are
+                // taken from it and its body replaces the whole body, under the same id
+                // and position.
                 rule.name = self.unique_name(&rule.name, Some(&rule.id));
                 let wanted = rule_block_ids(&rule);
                 let mut assigner = IdAssigner {
@@ -854,8 +851,7 @@ mod tests {
         let e = w
             .modify(
                 &ModifyInput {
-                    rules: vec![bad],
-                    delete_rule_ids: vec![r.rules[0].id.clone()],
+                    rules: vec![named("Y", vec![]), bad],
                     ..ModifyInput::default()
                 },
                 &Cols,
