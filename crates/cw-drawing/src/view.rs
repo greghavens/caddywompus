@@ -515,9 +515,9 @@ pub struct View {
     /// Gap (paper mm) left between the two halves of each break.
     #[serde(default)]
     pub(crate) break_gap: f64,
-    /// The design component the view shows (all visible bodies when unset).
+    /// The design components the view shows (all visible bodies when unset).
     #[serde(default)]
-    pub(crate) component: Option<String>,
+    pub(crate) components: Option<Vec<String>>,
     pub(crate) label: String,
 }
 
@@ -989,7 +989,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            component: None,
+            components: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "base view creation")
@@ -1028,7 +1028,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            component: None,
+            components: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "perspective view creation")
@@ -1104,7 +1104,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            component: None,
+            components: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "projected view creation")
@@ -1175,7 +1175,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            component: None,
+            components: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "auxiliary view creation")
@@ -1214,7 +1214,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
-            component: None,
+            components: None,
             label: String::new(),
         };
         self.insert_view(sheet, view, "flat pattern view creation")
@@ -1307,22 +1307,22 @@ impl Drawing {
         while let Some(parent) = root.parent.and_then(|p| self.view(p).ok()) {
             root = parent;
         }
-        let component = root.component.clone();
+        let components = root.components.clone();
         self.model_bodies()
             .into_iter()
-            .filter(|b| component.as_ref().is_none_or(|c| *c == b.component))
+            .filter(|b| components.as_ref().is_none_or(|c| c.contains(&b.component)))
             .map(|b| (b.body, b.transform))
             .collect()
     }
 
-    /// Restricts a view (and the views projected from it) to one design component, then
+    /// Restricts a view (and the views projected from it) to some design components, then
     /// recomputes it.
-    pub(crate) fn set_view_component(
+    pub(crate) fn set_view_components(
         &mut self,
         id: ViewId,
-        component: Option<String>,
+        components: Option<Vec<String>>,
     ) -> DrawingResult<()> {
-        self.view_mut(id)?.component = component;
+        self.view_mut(id)?.components = components;
         self.regenerate_view(id)
     }
 
