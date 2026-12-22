@@ -44,6 +44,32 @@ impl ProgramSpec {
     pub const fn default_auto_terminate(&self) -> bool {
         matches!(self.kind, ScriptKind::Script)
     }
+
+    /// The name of the module the program's entry file is executed in (see
+    /// [`sandbox_module_name`]).
+    #[must_use]
+    pub fn module_name(&self) -> String {
+        sandbox_module_name(self.entry.as_str())
+    }
+}
+
+/// The module name an interpreted program runs under: `__main__` followed directly by the
+/// entry file's full path, URL-encoded byte by byte over its UTF-8 form. The bytes `0-9`,
+/// `A-Z`, `a-z`, `-`, `_`, `.` and `~` stay; every other byte (separators, spaces, colons
+/// and each byte of a non-ASCII character) becomes `%` and two upper-case hex digits. The
+/// path is used as given, without separator conversion. So inside a program `__name__` is
+/// neither `"__main__"` nor the folder name.
+#[must_use]
+pub fn sandbox_module_name(entry: &str) -> String {
+    let mut name = String::from("__main__");
+    for byte in entry.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            name.push(char::from(byte));
+        } else {
+            name.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    name
 }
 
 /// The per-program runtime state a module can reach (`cw.autoTerminate`,
@@ -656,6 +682,24 @@ mod tests {
             },
             log,
         )
+    }
+
+    #[test]
+    fn module_names_encode_the_entry_path() {
+        assert_eq!(
+            sandbox_module_name("/p/My Tool/My Tool.py"),
+            "__main__%2Fp%2FMy%20Tool%2FMy%20Tool.py"
+        );
+        assert_eq!(
+            sandbox_module_name(r"C:\a+b\é~_-.ts"),
+            "__main__C%3A%5Ca%2Bb%5C%C3%A9~_-.ts"
+        );
+        let spec = ProgramSpec {
+            entry: EntryPath::new("/x/A/A.py"),
+            kind: ScriptKind::AddIn,
+            host_type: HostType::Python,
+        };
+        assert_eq!(spec.module_name(), "__main__%2Fx%2FA%2FA.py");
     }
 
     #[test]
