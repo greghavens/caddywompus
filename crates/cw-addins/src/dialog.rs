@@ -553,6 +553,203 @@ pub fn details(manager: &ScriptManager, entry: &EntryPath) -> Option<DialogDetai
     })
 }
 
+/// The New App dialog's language choice, numbered as the dialog numbers it (not the API
+/// enum): C++ 0, Python 1, TypeScript 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewProgramLanguage {
+    /// C++ (0).
+    Cpp = 0,
+    /// Python (1).
+    Python = 1,
+    /// TypeScript (2).
+    TypeScript = 2,
+}
+
+impl NewProgramLanguage {
+    /// The API language it creates.
+    #[must_use]
+    pub const fn api_language(self) -> ProgrammingLanguage {
+        match self {
+            Self::Cpp => ProgrammingLanguage::Cpp,
+            Self::Python => ProgrammingLanguage::Python,
+            Self::TypeScript => ProgrammingLanguage::TypeScript,
+        }
+    }
+}
+
+/// The New App dialog's target-OS dropdown, in its order.
+pub const NEW_PROGRAM_TARGETS: [OperatingSystem; 3] = [
+    OperatingSystem::WindowsAndMac,
+    OperatingSystem::Windows,
+    OperatingSystem::Mac,
+];
+
+/// The New App dialog. One instance serves a whole scripts-dialog session and nothing
+/// resets it, so reopening it (also after a failed create) shows the previous entries.
+///
+/// It starts as a Python script named `NewScript` in `<scripts folder>`, targeting Windows
+/// and Mac. Python is preselected whatever the default-language preferences say. The name
+/// follows the Script/Add-in choice (`NewScript` or `NewAddIn`) until the user edits it,
+/// and the folder follows it (the scripts or the add-ins folder, captured when the dialog
+/// is made) until the user types a folder or picks one. TypeScript is offered only when
+/// the TypeScript API is enabled (the text `true`); a TypeScript choice made while it was
+/// offered becomes Python when the dialog is shown without it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewProgramDialog {
+    is_add_in: bool,
+    language: NewProgramLanguage,
+    name: String,
+    name_edited: bool,
+    folder: String,
+    folder_edited: bool,
+    target: usize,
+    scripts_folder: String,
+    addins_folder: String,
+    typescript_offered: bool,
+}
+
+/// The default name of a new script.
+pub const NEW_SCRIPT_NAME: &str = "NewScript";
+/// The default name of a new add-in.
+pub const NEW_ADDIN_NAME: &str = "NewAddIn";
+
+impl NewProgramDialog {
+    /// The dialog for a session: `scripts_folder` and `addins_folder` are
+    /// `<defaultPathForScriptsAndAddIns>/Scripts` and `/AddIns`; `typescript_api_enabled`
+    /// is the catalog's text for the TypeScript-API option.
+    #[must_use]
+    pub fn new(scripts_folder: &str, addins_folder: &str, typescript_api_enabled: &str) -> Self {
+        Self {
+            is_add_in: false,
+            language: NewProgramLanguage::Python,
+            name: NEW_SCRIPT_NAME.to_owned(),
+            name_edited: false,
+            folder: scripts_folder.to_owned(),
+            folder_edited: false,
+            target: 0,
+            scripts_folder: scripts_folder.to_owned(),
+            addins_folder: addins_folder.to_owned(),
+            typescript_offered: typescript_api_enabled == "true",
+        }
+    }
+
+    /// The dialog for a manager's session, with its scripts and add-ins folders.
+    #[must_use]
+    pub fn for_manager(manager: &ScriptManager, typescript_api_enabled: &str) -> Self {
+        Self::new(
+            &manager.paths().user_scripts().to_string_lossy(),
+            &manager.paths().user_addins().to_string_lossy(),
+            typescript_api_enabled,
+        )
+    }
+
+    /// Shows the dialog again: only a hidden TypeScript choice is changed (to Python).
+    pub fn show(&mut self) {
+        if !self.typescript_offered && self.language == NewProgramLanguage::TypeScript {
+            self.language = NewProgramLanguage::Python;
+        }
+    }
+
+    /// Whether the TypeScript option is shown.
+    #[must_use]
+    pub const fn typescript_offered(&self) -> bool {
+        self.typescript_offered
+    }
+
+    /// The Script/Add-in choice.
+    #[must_use]
+    pub const fn is_add_in(&self) -> bool {
+        self.is_add_in
+    }
+
+    /// Chooses Script or Add-in; the name and folder follow unless the user edited them.
+    pub fn set_add_in(&mut self, is_add_in: bool) {
+        self.is_add_in = is_add_in;
+        if !self.name_edited {
+            let name = if is_add_in {
+                NEW_ADDIN_NAME
+            } else {
+                NEW_SCRIPT_NAME
+            };
+            name.clone_into(&mut self.name);
+        }
+        if !self.folder_edited {
+            self.folder.clone_from(if is_add_in {
+                &self.addins_folder
+            } else {
+                &self.scripts_folder
+            });
+        }
+    }
+
+    /// The language choice.
+    #[must_use]
+    pub const fn language(&self) -> NewProgramLanguage {
+        self.language
+    }
+
+    /// Chooses a language.
+    pub fn set_language(&mut self, language: NewProgramLanguage) {
+        self.language = language;
+    }
+
+    /// The name field.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The user types in the name field; it no longer follows the kind.
+    pub fn edit_name(&mut self, text: &str) {
+        text.clone_into(&mut self.name);
+        self.name_edited = true;
+    }
+
+    /// The folder field.
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The user types in the folder field, or picks a folder with the picker (which
+    /// writes the field the same way); it no longer follows the kind.
+    pub fn edit_folder(&mut self, text: &str) {
+        text.clone_into(&mut self.folder);
+        self.folder_edited = true;
+    }
+
+    /// The dropdown's target, see [`NEW_PROGRAM_TARGETS`].
+    #[must_use]
+    pub const fn target(&self) -> OperatingSystem {
+        NEW_PROGRAM_TARGETS[self.target]
+    }
+
+    /// Chooses a dropdown entry by index; an index outside the list is ignored.
+    pub fn set_target_index(&mut self, index: usize) {
+        if index < NEW_PROGRAM_TARGETS.len() {
+            self.target = index;
+        }
+    }
+
+    /// Create: builds the script input from the fields (as `createScriptInput` then the
+    /// target and folder setters) and adds the program as `addNew` does. The dialog keeps
+    /// its fields whether or not this succeeds.
+    ///
+    /// # Errors
+    /// Any failure of `createScriptInput`, the setters or `addNew`.
+    pub fn create(&self, manager: &mut ScriptManager) -> crate::AddinResult<EntryPath> {
+        let mut input = crate::create::ScriptInput::create(
+            manager,
+            Some(&self.name),
+            self.language.api_language().value(),
+            self.is_add_in,
+        )?;
+        input.set_target_operating_system(self.target().value())?;
+        input.set_target_folder(Some(&self.folder))?;
+        crate::create::add_new(manager, Some(&input), 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
