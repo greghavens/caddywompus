@@ -492,8 +492,10 @@ fn mesh_of(node: &Node) -> Option<PolygonMesh> {
     let coordinates = node.child("Vertices")?.floats()?;
     let indices = node.child("PolygonVertexIndex")?.ints()?;
     let points = coordinates
-        .chunks_exact(3)
-        .map(|c| Point3::new(c[0], c[1], c[2]))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[x, y, z]| Point3::new(x, y, z))
         .collect();
     let mut polygons = Vec::new();
     let mut current = Vec::new();
