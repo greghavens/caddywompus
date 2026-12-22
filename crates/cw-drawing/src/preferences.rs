@@ -195,6 +195,27 @@ impl IsometricCornerTypes {
             Self::BottomRight => (1, -1),
         }
     }
+
+    /// The sheet corner a view in this zone is nested toward.
+    #[must_use]
+    pub fn nest_corner(self) -> NestTargetTypes {
+        match self {
+            Self::TopRight => NestTargetTypes::UpperRight,
+            Self::TopLeft => NestTargetTypes::UpperLeft,
+            Self::BottomLeft => NestTargetTypes::LowerLeft,
+            Self::BottomRight => NestTargetTypes::LowerRight,
+        }
+    }
+}
+
+/// The order nesting scans candidate positions in for a corner target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NestDirectionTypes {
+    /// Along rows first.
+    #[default]
+    Horizontal,
+    /// Along columns first.
+    Vertical,
 }
 
 /// Bit of [`ViewLayoutPreferences`] projection sets: the view above the base view.
@@ -223,6 +244,13 @@ pub struct ViewLayoutPreferences {
     pub imperial_isometric_corner: IsometricCornerTypes,
     /// Where the views are nested.
     pub nest_target: NestTargetTypes,
+    /// The scan order of corner targets.
+    #[serde(default)]
+    pub nest_direction: NestDirectionTypes,
+    /// A corner the isometric view is always nested toward; `None` (the default) nests it
+    /// toward the corner of its own zone.
+    #[serde(default)]
+    pub forced_isometric_corner: Option<NestTargetTypes>,
 }
 
 impl Default for ViewLayoutPreferences {
@@ -233,6 +261,8 @@ impl Default for ViewLayoutPreferences {
             metric_isometric_corner: IsometricCornerTypes::TopRight,
             imperial_isometric_corner: IsometricCornerTypes::TopRight,
             nest_target: NestTargetTypes::MiddleCenter,
+            nest_direction: NestDirectionTypes::Horizontal,
+            forced_isometric_corner: None,
         }
     }
 }
@@ -572,6 +602,13 @@ mod tests {
         assert!(p.global_preferences.is_auto_break_enabled);
         assert!(!p.global_preferences.is_external_components_included);
         assert!(!p.global_preferences.is_mesh_bodies_included);
+        let l = p.view_layout_preferences;
+        assert_eq!(l.nest_direction, NestDirectionTypes::Horizontal);
+        assert_eq!(l.forced_isometric_corner, None);
+        assert_eq!(
+            IsometricCornerTypes::BottomRight.nest_corner(),
+            NestTargetTypes::LowerRight
+        );
         // Preferences stored before the layout existed read back with the defaults.
         let mut stored = serde_json::to_value(&p).unwrap();
         stored
