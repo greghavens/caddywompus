@@ -1598,6 +1598,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-pim"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "cw-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cw-render"
 version = "0.1.0"
 dependencies = [
