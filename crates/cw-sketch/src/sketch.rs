@@ -1342,7 +1342,7 @@ impl Sketch {
     /// splines, so spline splits are a registered divergence (empty result).
     ///
     /// `createConstraints` adds the verified boundary constraints: splitting an arc adds a
-    /// Concentric constraint between the original and the new piece (raw code `4`); splitting
+    /// Concentric constraint between the original and the new piece; splitting
     /// a line adds none (the reference only transfers existing constraints). A split at an
     /// endpoint, off the curve, or at an unknown id is a registered DT: endpoints and
     /// off-curve points are no-ops (empty result) — an arc pick must lie on
@@ -1526,7 +1526,7 @@ impl Sketch {
     /// verified: an end cut adds a Coincident constraint at the cut junction (the reference
     /// ties a point at the cut to the kept curve; the crate ties the kept curve to its
     /// cutter — it creates no point entity), a middle line cut adds a Collinear constraint
-    /// between the two pieces (raw code `2`), and a circle trim adds one Coincident per arc
+    /// between the two pieces, and a circle trim adds one Coincident per arc
     /// endpoint. The replacement geometry is built before the original is deleted. A
     /// non-finite pick is rejected before any edit. Boundary computation covers line targets
     /// bounded by line and circle curves, and circle targets bounded by line and circle
@@ -1663,7 +1663,7 @@ impl Sketch {
                 self.remove_entity_at(index);
                 if create_constraints {
                     // The middle cut ties the two pieces to each other with a collinear
-                    // constraint (raw code `2`, verified): the reference accepts the removed
+                    // constraint (checked): the reference accepts the removed
                     // gap between them. A cut that reached the curve's end leaves a single
                     // piece, which keeps the per-piece coincident stand-in — collinear needs
                     // two curves.
@@ -3864,7 +3864,7 @@ mod tests {
         assert_eq!(point_refs_of(&s, out[0]), vec![before[0]]);
         assert_eq!(point_refs_of(&s, out[1]), vec![before[1]]);
         // The middle cut ties the two pieces to each other with a collinear constraint
-        // (verified, raw code 2 — the reference accepts the removed gap between them),
+        // (checked — the reference accepts the removed gap between them),
         // not a per-piece coincident to the cutters.
         assert!(s.constraints().iter().any(|c| matches!(
             c,
@@ -4670,7 +4670,7 @@ mod tests {
     #[ignore = "needs differential confirmation"]
     #[test]
     fn scale_check_order_and_strings_unconfirmed() {
-        // Item 41: the §6.5-specific rejection strings follow the dominant spellings;
+        // Item 41: the §6.5-specific rejections use the crate's own messages;
         // the recorded check order is by check kind, while the crate checks per entry
         // within one pass (a mixed bad collection reports the first entry's failure).
     }
