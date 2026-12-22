@@ -5,9 +5,8 @@
 //! 1. The **global geometric tolerance** ([`Tolerance::GLOBAL`]): an equal-point tolerance of
 //!    `1e-10` cm and an equal-vector tolerance of `1e-12`. Every transient-geometry predicate
 //!    (point and vector `is_equal_to`, `is_parallel_to`, `is_perpendicular_to`, zero-length
-//!    tests, vector normalisation, matrix comparison) uses this pair; the shared dependency
-//!    is cw-math's own. Parity with Fusion is confirmed at the outcome level (UNCERTAIN.md
-//!    item 1): the values are `1e-10`/`1e-12` and never change at run time.
+//!    tests, vector normalisation, matrix comparison) uses this pair. The values are
+//!    `1e-10`/`1e-12` and never change at run time.
 //! 2. The **modelling-kernel tolerances** ([`kernel`], cw-math's own settings): `resabs`
 //!    (absolute positional tolerance, `1e-6` cm by default, per thread), `resnor`
 //!    (normal/angular tolerance and relative zero, `1e-10`, process-wide), `resfit` (fitting
@@ -24,8 +23,9 @@
 /// - `equal_point` is a distance (cm): two points are equal when the squared distance between
 ///   them is at most `equal_point²`.
 /// - `equal_vector` is dimensionless for unit vectors and a length for general vectors: two
-///   vectors are equal when the length of their difference is at most `equal_vector`; a vector
-///   is zero-length when its length is at most `equal_vector`.
+///   vectors are equal when the squared length of their difference is at most
+///   `equal_vector²`; a vector is zero-length when its squared length is at most
+///   `equal_vector²`. No square root is taken in either test.
 ///
 /// All comparisons are inclusive (`<=`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,12 +42,8 @@ impl Tolerance {
     /// Default equal-vector tolerance of the global geometric tolerance: `1e-12`.
     pub const DEFAULT_EQUAL_VECTOR: f64 = 1e-12;
 
-    /// The global geometric tolerance used by every transient-geometry predicate.
-    ///
-    /// Confirmed against the reference evidence (UNCERTAIN.md item 1): the reference equal-point
-    /// tolerance is 1e-10 and the equal-vector tolerance is 1e-12, and neither changes at run
-    /// time. This constant
-    /// is the single place to change if that ever diverges.
+    /// The global geometric tolerance used by every transient-geometry predicate: equal point
+    /// `1e-10`, equal vector `1e-12`. Neither value changes at run time.
     pub const GLOBAL: Tolerance = Tolerance {
         equal_point: Self::DEFAULT_EQUAL_POINT,
         equal_vector: Self::DEFAULT_EQUAL_VECTOR,
@@ -234,6 +230,8 @@ mod tests {
     fn global_tolerance_values() {
         assert_eq!(Tolerance::GLOBAL.equal_point, 1e-10);
         assert_eq!(Tolerance::GLOBAL.equal_vector, 1e-12);
+        assert_eq!(Tolerance::GLOBAL.equal_point.to_bits(), 0x3DDB_7CDF_D9D7_BDBB);
+        assert_eq!(Tolerance::GLOBAL.equal_vector.to_bits(), 0x3D71_9799_812D_EA11);
         assert_eq!(Tolerance::default(), Tolerance::GLOBAL);
         assert_eq!(Tolerance::with_equal_point(0.5), Tolerance::new(0.5, 1e-12));
     }
