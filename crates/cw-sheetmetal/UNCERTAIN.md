@@ -31,14 +31,42 @@ NaFusion10 stores only the linear unfold method (map §4.2); the toolkit's bend-
 custom-equation paths are not reached by any traced call path. No local call path exists.
 **Modeled:** the linear K-factor method only (rule K, default 0.44, spline factor 0.5 stored
 but unused on the compute path).
-**Needs:** a stored document with a bend-table unfold method, if one can be produced.
-**Pin:** `linear_method_only`.
+**Confirmed (2026-12-21, decompiled):** the Na-side unfold-method surface is
+`LinearUnfoldMethodData` only — `kDefaultKFactor` (18225bd20), `kDefaultSplineFactor`
+(18225bd18), `kFactor` (180a801c0), `splineFactor` (1813bea40); `createFromJson` (1813be680)
+accepts only `type` 0 or 1 and returns null for anything else, `toJson` (1813bea50) writes
+the linear record. No Na-side bend-table or custom-equation unfold class exists. The
+toolkit implementations exist in SMTK only — `BendTableComputeCache::computeKFactor`
+(1800d94a0), `computeKFactorFromParams` (1800d9590, fallback K 0.44, status 2/3 lookup
+failures and status 4 degeneracy all return the fallback, bilinear table interpolation,
+final K = (BA/θ − R)/T gated on θ ≥ 1.7453292519943294e-06, BA ≥ 1e-10, R ≥ 1e-10),
+`createBendTableData` (1800d9f30), `createBendTableDataFromCsv` (1800d9f90),
+`CustomEquationData::computeKFactor` (1800ce480), `LinearUnfoldData::computeKFactor`
+(1800d0650) — and no rule-API path reaches them, so a stored document cannot carry a
+bend-table method. The pin test `linear_method_only` runs active.
+**Needs:** nothing further; the differential fixture request (a stored document with a
+bend-table unfold method) is answered by the export surface — none can be produced.
+**Pin:** `linear_method_only` (active regression test, no longer ignored).
 
 ### SM-3 — relief-geometry corner cases
 The relief shape validation bounds are settled (§4.3, §6.10, §10.4, §12.6) but the relief
 *geometry* at corners (where reliefs of adjacent bends interact, remnant behavior at three
 bends) is not specified beyond the toolkit's replacement failure code 86.
 **Modeled:** validation only; no relief geometry.
+**Checked (2026-12-21, decompiled):** the corner/relief failure surface is the
+`SM_CORNER_*` and `SM_UNFOLDER_*` codes of `Na::SMTKErrorCodes::convertToString`
+(18001a330) with the user messages in `getErrorMessage` (18001c1f0) — `SM_CORNER_INVALID_
+RELIEF_GEOMETRY`, `SM_CORNER_MISSING_FLANGE`, `SM_CORNER_EDGES_DONT_MEET`,
+`SM_CORNER_DISCONNECTED_FACES`, `SM_UNFOLDER_CENTERLINE_ERROR` and
+`SM_UNFOLDER_REPLACEMENT_WARNING` (code 86) among them. The corner-relief implementation
+is `ST::CornerReliefReplaceImpl` (`initialize`, `compute_corner_relief_location`,
+`calculate_influence_radius`, `relief_was_modeled`,
+`adjust_center_pos_for_two_bend_relief`, `handle_vent_edge`) alongside
+`ST::JacobiCornerReliefReplaceImpl`; the `Na*Relief*::compute` classes (e.g.
+`NaBendReliefRemove::compute` 180001d20, `NaCornerReliefReplace::compute` 180002480,
+`NaJacobiReliefReplace::compute` 180002820) are thin delegates into SMTK. The exact
+geometric predicates behind the codes are not extracted; the measured corner fixtures
+still decide the item.
 **Needs:** measured corner fixtures (map §23 items 6, 18).
 **Pin:** `relief_geometry_unmodeled`.
 
@@ -47,6 +75,14 @@ The unfold alignment comes from the stationary entity (face or linear edge); fea
 birthday below 75 get an inverted alignment transform (legacy). The seam choice (which edge
 of a bend wall the unfold starts from) is not settled.
 **Modeled:** the flat layout places bends in input order; no seam claim.
+**Checked (2026-12-21, decompiled):** the alignment and seam logic sits in the unfold
+kernel, not the Fusion layer — `NaUnfold::set_alignment` (180013a40) delegates to
+`ST::Unfold::set_alignment` (18011afb0) after setting body, thickness and the stationary
+attribute, and `ST::Unfold::get_align_face` (1801119e0) delegates to `SMI_UNFOLD::
+get_align_face` in ASMUFLD232 (18002dd70 plus three further overloads); the kernel-side
+`SMI_UNFOLD::set_alignment` (180032ac0) takes the face, a `par_pos` and a `par_dir`. The
+seam choice is an ACIS-kernel decision; the alignment transform inputs come from the
+stationary entity as modeled.
 **Needs:** measure `flatBody` against known bends (map U-50 residue).
 **Pin:** `unfold_layout_order`.
 
@@ -55,6 +91,17 @@ Which values the geometry builders reject beyond the toolkit tests (zero or nega
 gap, rolled-hem angle above 2π), whether `radius` measures to the inside or outside of the
 curl, and how `length`/`setback` are measured on the body.
 **Modeled:** the toolkit value tests (§8.5) only.
+**Checked (2026-12-21, decompiled):** the builders fail with the `SM_HEM_*_INVALID_INPUTS`
+codes (0x7e flat .. 0x83 rolled) of `Na::SMTKErrorCodes::convertToString` (18001a330);
+`getErrorMessage` (18001c1f0) maps them to the per-kind messages naming the fields each
+kind adjusts — open: "Adjust the length or gap", teardrop: "length, gap, or radius",
+double: "length, gap, or setback", rolled: "radius or angle" (flat and rope carry the code
+with no dedicated message). The wire builders are `NaTagMgrFlangeProfile::tagHemWireBody`
+(18002ced0) and `tag_double_hem_wire` (18002d320), `tag_open_hem_wire` (18002dbc0),
+`tag_rolled_hem_wire` (18002e210), `tag_rope_hem_wire` (18002e4d0); the SMTK option
+builders run on `ManipulatorInfo` (e.g. `OpenHemOptionsImpl::vfunction3` 18008c880). The
+numeric thresholds and the inside/outside radius convention are not extracted from the
+builder bodies; the §8.5 boundary fixtures still decide the item.
 **Needs:** measure curl and straight portions at each §8.5 boundary.
 **Pin:** `hem_toolkit_tests_only`.
 
@@ -63,6 +110,15 @@ The toolkit accepts every angle whose magnitude differs from π by at least ε; 
 gets the open-hem test. Which angles the geometry builder rejects as too small or invalid is
 not settled.
 **Modeled:** the toolkit test (§6.11).
+**Checked (2026-12-21, decompiled):** the builder failure surface is `SM_FLANGE_ANGLE_TOO_
+SMALL` (SMRESULT 0x1a) and `SM_FLANGE_ANGLE_INVALID` (0x19) of
+`Na::SMTKErrorCodes::convertToString` (18001a330); `getErrorMessage` (18001c1f0) maps them
+to "Can't create Flange. Bend angle is too small. Adjust parameters, then try again." and
+"Can't create Flange because of a problem with the bend angle. Adjust parameters, then try
+again." The trim/extend path also reports "Cannot create flange because the angle is too
+sharp.\nAdjust the Angle value to create a bend that is less extreme." (string 18003c380,
+surfaced as `SM_TRIM_EXTEND_FAILED`). The numeric thresholds are not extracted; the angle
+sweep still decides the item.
 **Needs:** angle sweep against NaSheetmetal10.
 **Pin:** `flange_angle_toolkit_test_only`.
 

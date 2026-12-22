@@ -4,8 +4,8 @@
 //! question. When the oracle (real Fusion) confirms or refutes an item, unpin the test,
 //! fix the model if refuted, and move the item to the settled record.
 //!
-//! The pins for the geometry questions (SM-1, SM-2, SM-4, SM-5, SM-6), the relief-geometry
-//! question (SM-3) and the tolerance window (SM-7) land with their own modules.
+//! The geometry questions (SM-1..SM-6) and the tolerance window (SM-7) landed with the
+//! §9 resolution pass of 2026-12-21; SM-2 is settled and runs active, the rest stay ignored.
 
 use cw_features::extrude::{ProfileGeometry, ProfileShape};
 use cw_features::{Component, ExtentEntity, FeatureErrorCode, ValueInput};
@@ -1525,4 +1525,279 @@ fn sheet_metal_tol_window_values() {
     let guard2 = SheetMetalTol::new();
     assert_eq!(guard2.installed(), Tolerance::new(1e-4, 1e-4));
     assert_eq!(guard2.saved(), Tolerance::GLOBAL);
+}
+
+#[test]
+fn linear_method_only() {
+    // SM-2: settled by the decompiled surface (2026-12-21). The Na-side
+    // unfold-method surface is LinearUnfoldMethodData only — kDefaultKFactor
+    // (18225bd20), kDefaultSplineFactor (18225bd18), kFactor (180a801c0),
+    // splineFactor (1813bea40); createFromJson (1813be680) accepts only
+    // type 0 or 1 and returns null for anything else, and toJson (1813bea50)
+    // writes the linear record. The toolkit's bend-table and custom-equation
+    // paths exist in SMTK only (BendTableComputeCache::computeKFactor
+    // 1800d94a0, computeKFactorFromParams 1800d9590, createBendTableData
+    // 1800d9f30, createBendTableDataFromCsv 1800d9f90,
+    // CustomEquationData::computeKFactor 1800ce480, LinearUnfoldData::
+    // computeKFactor 1800d0650) and no rule-API path reaches them. The
+    // model: the linear K-factor method only — rule K, default 0.44, spline
+    // factor 0.5 stored but unused on the compute path.
+    use cw_sheetmetal::flatpattern::linear_unfold_k_factor;
+    use cw_sheetmetal::rules::{
+        DEFAULT_K_FACTOR, DEFAULT_SPLINE_FACTOR, LINEAR_UNFOLD_METHOD, SheetMetalRules,
+    };
+
+    // A built-in rule carries the linear method record.
+    let library = SheetMetalRules::library();
+    let rule = library.item(0).expect("ADSKRule1");
+    let method = rule.unfold_method().expect("linear method record");
+    assert_eq!(method.method_type, LINEAR_UNFOLD_METHOD);
+    assert_eq!(method.k_factor, DEFAULT_K_FACTOR);
+    assert_eq!(method.spline_factor, DEFAULT_SPLINE_FACTOR);
+    assert_eq!(rule.k_factor(), DEFAULT_K_FACTOR);
+
+    // The compute path receives only the K: both hooks are the identity and
+    // the spline factor never enters.
+    assert_eq!(linear_unfold_k_factor(rule.k_factor()), DEFAULT_K_FACTOR);
+    assert_eq!(linear_unfold_k_factor(0.7), 0.7);
+
+    // The setter stays on the linear method: K changes, type and spline
+    // factor do not.
+    rule.set_k_factor(0.6).expect("in range");
+    let method = rule.unfold_method().expect("linear method record");
+    assert_eq!(method.method_type, LINEAR_UNFOLD_METHOD);
+    assert_eq!(method.k_factor, 0.6);
+    assert_eq!(method.spline_factor, DEFAULT_SPLINE_FACTOR);
+    assert_eq!(rule.k_factor(), 0.6);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn relief_geometry_unmodeled() {
+    // SM-3: the relief shape validation bounds are settled (§4.3, §6.10,
+    // §10.4, §12.6) but the corner relief geometry — where reliefs of
+    // adjacent bends interact and the remnant behavior at three bends — is
+    // not modeled. Checked against the decompiled code (2026-12-21): the
+    // corner/relief failure surface is the SM_CORNER_* and SM_UNFOLDER_*
+    // codes of Na::SMTKErrorCodes::convertToString (18001a330) with the user
+    // messages in getErrorMessage (18001c1f0) — SM_CORNER_INVALID_RELIEF_
+    // GEOMETRY, SM_CORNER_MISSING_FLANGE, SM_CORNER_EDGES_DONT_MEET,
+    // SM_CORNER_DISCONNECTED_FACES and SM_UNFOLDER_REPLACEMENT_WARNING
+    // (code 86) among them. The corner relief implementation is
+    // ST::CornerReliefReplaceImpl (initialize, compute_corner_relief_location,
+    // calculate_influence_radius, relief_was_modeled,
+    // adjust_center_pos_for_two_bend_relief) alongside
+    // ST::JacobiCornerReliefReplaceImpl. The exact geometric predicates
+    // still need the measured corner fixtures (map §23 items 6, 18).
+    use cw_sheetmetal::enums::{BendReliefShapes, ThreeBendReliefShapes};
+    use cw_sheetmetal::error::failure;
+    use cw_sheetmetal::flanges::{EffectiveRuleValues, validate_rule_overrides};
+
+    // Validation only: the values pass or fail as values; no relief geometry
+    // exists in the model.
+    let mut values = EffectiveRuleValues {
+        bend_radius: 0.002,
+        relief_shape: BendReliefShapes::Tear,
+        ..Default::default()
+    };
+    assert_eq!(validate_rule_overrides(&values), None);
+    // Tear ignores width/depth; Round enforces depth >= width/2.
+    values.relief_shape = BendReliefShapes::Round;
+    values.relief_width = 0.001;
+    values.relief_depth = 0.0;
+    assert_eq!(
+        validate_rule_overrides(&values),
+        Some(failure::INVALID_ROUND_BENDRELIEF_DEPTH)
+    );
+    values.relief_depth = 0.0005;
+    assert_eq!(validate_rule_overrides(&values), None);
+    // Three-bend RoundWithRadius: radius >= 1e-5, no geometry modeled.
+    values.three_bend_shape = ThreeBendReliefShapes::RoundWithRadius;
+    values.three_bend_radius = 0.0;
+    assert_eq!(
+        validate_rule_overrides(&values),
+        Some(failure::INVALID_3BENDCORNERRELIEF_RADIUS)
+    );
+    values.three_bend_radius = 1e-4;
+    assert_eq!(validate_rule_overrides(&values), None);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn unfold_layout_order() {
+    // SM-4: the seam choice (which edge of a bend wall the unfold starts
+    // from) is not settled. Checked against the decompiled code (2026-12-21):
+    // the alignment and seam logic sits in the unfold kernel — NaUnfold::
+    // set_alignment (180013a40) delegates to ST::Unfold::set_alignment
+    // (18011afb0), and ST::Unfold::get_align_face (1801119e0) delegates to
+    // SMI_UNFOLD in ASMUFLD232 (set_alignment 180032ac0, get_align_face
+    // 18002dd70 plus three further overloads) — the ACIS kernel's choice,
+    // not a Fusion-layer rule. The model places bends in input order and
+    // makes no seam claim.
+    use cw_sheetmetal::flatpattern::{create_flat_pattern, flat_pattern_bend_allowance};
+    use cw_topology::{EdgeId, FaceId};
+    use std::f64::consts::PI;
+
+    // The layout records each bend's own (direction, angle) and looks them
+    // up per edge; no global ordering or seam state participates.
+    let mut pattern = create_flat_pattern(Some(FaceId::new(1)), None).unwrap();
+    pattern.record_bend_line(EdgeId::new(1), true, PI / 2.0);
+    pattern.record_bend_line(EdgeId::new(2), false, PI / 4.0);
+    assert_eq!(
+        pattern.get_bend_info(EdgeId::new(2)).unwrap(),
+        Some((false, PI / 4.0))
+    );
+    assert_eq!(
+        pattern.get_bend_info(EdgeId::new(1)).unwrap(),
+        Some((true, PI / 2.0))
+    );
+
+    // Each bend's allowance depends only on its own values: the recording
+    // order and the seam choice change nothing.
+    let allowance = flat_pattern_bend_allowance(PI / 2.0, 0.25, 0.44, 0.25);
+    assert!((allowance - 0.5654866776461628).abs() < 1e-12);
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn hem_toolkit_tests_only() {
+    // SM-5: which values the geometry builders reject beyond the toolkit
+    // tests, whether `radius` measures to the inside or outside of the curl,
+    // and how `length`/`setback` are measured on the body are not settled.
+    // Checked against the decompiled code (2026-12-21): the builders fail
+    // with the SM_HEM_*_INVALID_INPUTS codes (0x7e flat .. 0x83 rolled) of
+    // Na::SMTKErrorCodes::convertToString (18001a330), whose user messages
+    // name the fields each kind adjusts (getErrorMessage 18001c1f0: open —
+    // "length or gap", teardrop — "length, gap, or radius", double —
+    // "length, gap, or setback", rolled — "radius or angle"); the wire
+    // builders are NaTagMgrFlangeProfile::tagHemWireBody (18002ced0) and
+    // tag_{double,open,rolled,rope}_hem_wire (18002d320, 18002dbc0,
+    // 18002e210, 18002e4d0), and the SMTK option builders run on
+    // ManipulatorInfo (e.g. OpenHemOptionsImpl::vfunction3 18008c880). The
+    // numeric thresholds and measurement conventions still need the §8.5
+    // boundary fixtures.
+    use cw_math::tolerance::application_point_tolerance;
+    use cw_sheetmetal::enums::{BendPositionTypes, HemFeatureDefinitionTypes};
+    use cw_sheetmetal::hem::{HemComputeValues, hem_compute_check};
+
+    let eps = application_point_tolerance();
+
+    // The modeled toolkit boundary: no lower bound on the open-hem gap —
+    // gap 0 passes (whether the geometry builder still rejects it is the
+    // open question).
+    let open = HemComputeValues {
+        length: 1.0,
+        gap: 0.0,
+        radius: 0.0,
+        angle: 0.0,
+        setback: 0.0,
+    };
+    assert_eq!(
+        hem_compute_check(
+            HemFeatureDefinitionTypes::Open,
+            &open,
+            0.25,
+            BendPositionTypes::StartEdge,
+            eps
+        ),
+        None
+    );
+
+    // No upper bound on the rolled-hem angle: an angle above 2π passes.
+    let rolled = HemComputeValues {
+        length: 0.0,
+        gap: 0.0,
+        radius: 0.25,
+        angle: 2.0 * std::f64::consts::PI + 0.5,
+        setback: 0.0,
+    };
+    assert_eq!(
+        hem_compute_check(
+            HemFeatureDefinitionTypes::Rolled,
+            &rolled,
+            0.25,
+            BendPositionTypes::StartEdge,
+            eps
+        ),
+        None
+    );
+
+    // The base test overwrites a failing Open with code 125; Rope skips it.
+    let bad_position = HemComputeValues {
+        length: 1.0,
+        gap: 0.1,
+        radius: 0.25,
+        angle: 1.0,
+        setback: 0.0,
+    };
+    assert_eq!(
+        hem_compute_check(
+            HemFeatureDefinitionTypes::Open,
+            &bad_position,
+            0.25,
+            BendPositionTypes::Legacy,
+            eps
+        ),
+        Some("SM_COMPUTE_FLANGE_PROFILE")
+    );
+    // Rope skips the base test: the same values that pass the rope per-type
+    // test (gap 0.5 ≤ 2r, T + r < length, curl clears the sheet) return None
+    // even at a non-{3,4} bend position.
+    let rope_vals = HemComputeValues {
+        length: 2.0,
+        gap: 0.5,
+        radius: 0.25,
+        angle: 0.0,
+        setback: 0.0,
+    };
+    assert_eq!(
+        hem_compute_check(
+            HemFeatureDefinitionTypes::Rope,
+            &rope_vals,
+            0.25,
+            BendPositionTypes::Legacy,
+            eps
+        ),
+        None
+    );
+}
+
+#[test]
+#[ignore = "needs differential confirmation"]
+fn flange_angle_toolkit_test_only() {
+    // SM-6: which angles the geometry builder rejects as too small or invalid
+    // beyond the toolkit test is not settled. Checked against the decompiled
+    // code (2026-12-21): the builder failure surface is SM_FLANGE_ANGLE_TOO_
+    // SMALL (SMRESULT 0x1a) and SM_FLANGE_ANGLE_INVALID (0x19) of
+    // Na::SMTKErrorCodes::convertToString (18001a330), with the user messages
+    // in getErrorMessage (18001c1f0) — "Can't create Flange. Bend angle is
+    // too small. Adjust parameters, then try again." and "Can't create Flange
+    // because of a problem with the bend angle. Adjust parameters, then try
+    // again."; the trim/extend path also reports "Cannot create flange because
+    // the angle is too sharp." (string 18003c380). The numeric thresholds
+    // still need the angle sweep against NaSheetmetal10.
+    use cw_sheetmetal::flanges::{FlangeAngleOutcome, flange_angle_outcome};
+
+    // The toolkit test accepts every angle whose magnitude differs from π by
+    // at least ε — including the tiny angles the builder may still reject as
+    // too small (the open question).
+    assert_eq!(
+        flange_angle_outcome(0.0, 1, 0, 0.5),
+        FlangeAngleOutcome::Accepted
+    );
+    assert_eq!(
+        flange_angle_outcome(0.001, 1, 0, 0.5),
+        FlangeAngleOutcome::Accepted
+    );
+
+    // Full fold-back: only toolkit datum 3 with bend position 3 or 4, then
+    // the open-hem check with gap = 2 × bend radius.
+    assert_eq!(
+        flange_angle_outcome(std::f64::consts::PI, 3, 3, 0.5),
+        FlangeAngleOutcome::FoldBackOpenHem { gap: 1.0 }
+    );
+    assert_eq!(
+        flange_angle_outcome(std::f64::consts::PI, 1, 0, 0.5),
+        FlangeAngleOutcome::Rejected
+    );
 }
