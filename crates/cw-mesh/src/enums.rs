@@ -5,14 +5,14 @@
 //! (§3 preamble); [`TriangleMeshQualityOptions`] is the exception — its values are
 //! explicit because the value *is* the LOD exponent (§3.2).
 //!
-//! The input/feature enum setters check the ordinal range (registry B10);
+//! The input/feature enum setters check the ordinal range;
 //! negative values are refused too
 //! (§8.1 item 9). The accepted
 //! count per enum is stated on each variant set; [`valid_raw`] applies it.
 
 /// The unit a mesh file's unitless coordinates are in (§7.1 `MeshBodies.add`).
 ///
-/// The native layer turns the ordinal into a millimetres-per-file-unit factor
+/// Fusion turns the ordinal into a millimetres-per-file-unit factor
 /// (Conventions): Centimeter 10, Millimeter 1, Meter 1000, Inch 25.4, Foot 304.8.
 /// **Any other integer is treated as millimetres (factor 1), not rejected** (§7.1
 /// step 3) — see [`MeshUnits::millimetres_per_unit_from_raw`].
@@ -38,7 +38,7 @@ impl MeshUnits {
         self as i32
     }
 
-    /// The enum for a raw ordinal, or `None` when it is outside 0..=4. The native
+    /// The enum for a raw ordinal, or `None` when it is outside 0..=4. Fusion's
     /// import path does not reject other integers (it treats them as millimetres);
     /// see [`MeshUnits::millimetres_per_unit_from_raw`].
     #[must_use]
