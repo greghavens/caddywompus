@@ -1380,6 +1380,7 @@ impl Design {
                 reversed: f.reversed,
                 point_on_face: f.point_on_face,
                 centroid: f.centroid,
+                axial_extent: f.axial_extent,
                 edge_ids: f.edge_ids.clone(),
                 context: f.context.clone(),
             },
@@ -1488,6 +1489,7 @@ impl Design {
                 reversed,
                 point_on_face,
                 centroid,
+                axial_extent,
                 edge_ids,
                 context,
             } => ConstructionEntity::Face(FaceRef {
@@ -1497,6 +1499,7 @@ impl Design {
                 reversed: *reversed,
                 point_on_face: *point_on_face,
                 centroid: *centroid,
+                axial_extent: *axial_extent,
                 edge_ids: edge_ids.clone(),
                 context: context.clone(),
             }),
