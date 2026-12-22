@@ -2057,25 +2057,16 @@ mod tests {
 
     #[test]
     fn create_helix_wire_recorded_rejections() {
-        // Recorded: pitch 0, turns 0 and turns -1 raise 3. The parameter names
-        // are the crate's mapping of "raises 3" onto this layer's validation
-        // errors.
+        // Recorded: pitch 0, turns 0 and turns -1 raise 3. They are kernel refusals:
+        // code 3 without a parameter name.
         let mgr = TemporaryBRepManager::get();
         let start = Point3::new(1.0, 0.0, 0.0);
-        let cases = [
-            (0.0, 0.25, "pitch"),
-            (1.0, 0.0, "turns"),
-            (1.0, -1.0, "turns"),
-        ];
-        for (pitch, turns, param) in cases {
+        for (pitch, turns) in [(0.0, 0.25), (1.0, 0.0), (1.0, -1.0)] {
             let err = mgr
                 .create_helix_wire(Point3::ORIGIN, Vector3::Z, start, pitch, turns, 0.0)
                 .expect_err("the recorded case fails");
             assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-            assert_eq!(
-                err.message(),
-                &format!("a validation failure for `{param}`")
-            );
+            assert!(!err.message().starts_with("a validation failure"));
         }
     }
 
