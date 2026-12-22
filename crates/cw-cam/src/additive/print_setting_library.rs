@@ -340,7 +340,7 @@ impl PrintSettingQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::additive::print_setting_doc::NAMESPACE;
+    use crate::additive::print_setting_doc::tests::NAMESPACE;
     use crate::error::ErrorCode;
 
     struct M(&'static str);

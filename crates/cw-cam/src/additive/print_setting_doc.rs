@@ -14,8 +14,18 @@ use super::print_setting::{technology_from_feature_list, unique_strategy_name};
 use crate::error::{CamError, CamResult};
 use crate::xml::{self, Element};
 
-/// Namespace of print-setting documents.
-pub const NAMESPACE: &str = "http://www.autodesk.com/xml/2019/printsetting";
+/// Path every print-setting namespace URI ends with; the full URI is taken from the document
+/// being loaded and written back unchanged.
+pub const NAMESPACE_PATH: &str = "/xml/2019/printsetting";
+
+/// Whether a namespace URI is a print-setting namespace: an `http` URI whose path is
+/// [`NAMESPACE_PATH`].
+#[must_use]
+pub fn is_print_setting_namespace(uri: &str) -> bool {
+    uri.strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(host, path)| !host.is_empty() && format!("/{path}") == NAMESPACE_PATH)
+}
 /// Id of the body-preset options group.
 pub const BODY_OPTIONS_GROUP: &str = "prm_body_options";
 /// Id of the body-preset name parameter.
@@ -305,6 +315,8 @@ impl ProcessBlock {
 /// A print setting (`PrintSetting`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintSetting {
+    /// Namespace URI of the document the setting was loaded from.
+    pub namespace: String,
     /// Document id attribute (−1).
     pub id: i32,
     /// Setting uuid (`solution_uuid`; the API `id`).
@@ -499,10 +511,16 @@ impl PrintSetting {
             return Err(refuse());
         }
         let root = xml::parse(text).map_err(|_| refuse())?;
-        if root.name != "printsetting" || root.namespace.as_deref() != Some(NAMESPACE) {
+        if root.name != "printsetting"
+            || !root
+                .namespace
+                .as_deref()
+                .is_some_and(is_print_setting_namespace)
+        {
             return Err(refuse());
         }
         let mut s = PrintSetting {
+            namespace: root.namespace.clone().unwrap_or_default(),
             id: -1,
             solution_uuid: String::new(),
             workspace_uuid: String::new(),
@@ -885,7 +903,12 @@ impl PrintSetting {
     #[must_use]
     pub fn to_xml(&self) -> String {
         let mut o = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n");
-        let _ = writeln!(o, "<printsetting xmlns=\"{NAMESPACE}\" id=\"{}\">", self.id);
+        let _ = writeln!(
+            o,
+            "<printsetting xmlns=\"{}\" id=\"{}\">",
+            xml::escape(&self.namespace),
+            self.id
+        );
         o.push('\n');
         let header = [
             ("solution_uuid", self.solution_uuid.clone()),
@@ -993,9 +1016,25 @@ fn write_set(o: &mut String, element: &str, set: &ParameterSet) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::error::ErrorCode;
+
+    /// A print-setting namespace for tests.
+    pub(crate) const NAMESPACE: &str = "http://example.com/xml/2019/printsetting";
+
+    #[test]
+    fn namespaces_are_recognised_by_their_path() {
+        assert!(is_print_setting_namespace(NAMESPACE));
+        assert!(!is_print_setting_namespace(
+            "http://example.com/xml/2019/other"
+        ));
+        assert!(!is_print_setting_namespace("http:///xml/2019/printsetting"));
+        assert!(!is_print_setting_namespace("urn:x/xml/2019/printsetting"));
+        let text = "<printsetting xmlns=\"http://example.com/xml/2018/printsetting\">\
+                    <technology>SLS</technology></printsetting>";
+        assert!(PrintSetting::from_xml(text, None).is_err());
+    }
 
     fn doc(tech: &str, body: &str) -> String {
         format!(
