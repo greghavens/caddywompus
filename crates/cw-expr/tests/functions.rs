@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, compile_any, ev, kind};
-use cw_expr::{ErrorKind, Function, NoVariables, set_random_seed};
+use cw_expr::{ErrorKind, Function, NoVariables};
 
 const DEG: f64 = core::f64::consts::PI / 180.0;
 
@@ -149,14 +149,43 @@ fn if_and_logic() {
     assert_eq!(ev("if(1 > 2; 1; if(2 > 1; 2; 3))", "").unwrap(), 2.0);
 }
 
+/// The C runtime generator's draws from a seed: the state steps as `state * 214013 +
+/// 2531011` and each draw is bits 16 to 30 of the new state, over 32767.
+fn crt_draws(seed: u32, n: usize) -> Vec<f64> {
+    let mut state = seed;
+    (0..n)
+        .map(|_| {
+            state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+            f64::from((state >> 16) & 0x7fff) / 32767.0
+        })
+        .collect()
+}
+
 #[test]
 fn random_is_in_unit_interval() {
-    set_random_seed(42);
-    let e = compile_any("random()");
-    assert!(e.uses_random());
-    let draws: Vec<f64> = (0..10_000)
-        .map(|_| e.evaluate(&NoVariables).unwrap())
-        .collect();
+    // A fresh thread seeds its generator from the clock (whole seconds) on its first draw.
+    let (before, draws, after) = std::thread::spawn(|| {
+        let secs = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let e = compile_any("random()");
+        assert!(e.uses_random());
+        let before = secs();
+        let draws: Vec<f64> = (0..10_000)
+            .map(|_| e.evaluate(&NoVariables).unwrap())
+            .collect();
+        (before, draws, secs())
+    })
+    .join()
+    .unwrap();
+    // The sequence is the C runtime generator's from the seed of that second.
+    assert!(
+        (before..=after).any(|s| crt_draws(s as u32, draws.len()) == draws),
+        "the draws follow no clock seed between {before} and {after}"
+    );
     // A whole number from 0 to 32767 over 32767: the interval is closed.
     assert!(draws.iter().all(|v| (0.0..=1.0).contains(v)));
     assert!(
@@ -164,7 +193,7 @@ fn random_is_in_unit_interval() {
             .iter()
             .all(|v| (v * 32767.0 - (v * 32767.0).round()).abs() < 1e-6)
     );
-    // Spread over the interval, not a constant: every tenth of it is hit about equally.
+    // Spread over the interval: every tenth of it is hit about equally.
     let mut buckets = [0usize; 10];
     for v in &draws {
         buckets[((v * 10.0) as usize).min(9)] += 1;
@@ -175,16 +204,6 @@ fn random_is_in_unit_interval() {
     );
     let mean = draws.iter().sum::<f64>() / draws.len() as f64;
     assert!((mean - 0.5).abs() < 0.02, "{mean}");
-    let mut sorted = draws.clone();
-    sorted.sort_by(f64::total_cmp);
-    sorted.dedup();
-    assert!(sorted.len() > 8000);
-    // A seed makes the sequence reproducible (no other test of this binary draws numbers).
-    set_random_seed(42);
-    let again: Vec<f64> = (0..10_000)
-        .map(|_| e.evaluate(&NoVariables).unwrap())
-        .collect();
-    assert_eq!(again, draws);
     assert!(!compile_any("1 + 2").uses_random());
 }
 
