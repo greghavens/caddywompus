@@ -78,7 +78,8 @@ impl ThumbnailMesh {
 
 /// The edges between triangles of different faces, and the edges only one triangle uses.
 /// Positions are matched by value, so a mesh split at face borders still shows them.
-/// `face_segments` gives each face's triangle count in order; empty means one face.
+/// `face_segments` gives the source face of each triangle (as the mesh model stores
+/// it); when it does not cover every triangle the whole mesh is one face.
 #[must_use]
 pub fn feature_edges(
     positions: &[Point3],
@@ -87,11 +88,11 @@ pub fn feature_edges(
 ) -> Vec<[u32; 2]> {
     use std::collections::HashMap;
     // The face of each triangle.
-    let mut face_of = Vec::with_capacity(triangles.len());
-    for (f, &n) in face_segments.iter().enumerate() {
-        face_of.extend(std::iter::repeat_n(f, n as usize));
-    }
-    face_of.resize(triangles.len(), face_segments.len());
+    let face_of: Vec<usize> = if face_segments.len() == triangles.len() {
+        face_segments.iter().map(|&f| f as usize).collect()
+    } else {
+        vec![0; triangles.len()]
+    };
     // Weld positions by their exact bits.
     let key = |p: Point3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
     let mut weld: HashMap<[u64; 3], u32> = HashMap::new();
@@ -492,7 +493,8 @@ mod tests {
             triangles.push([base, base + 1, base + 2]);
             triangles.push([base, base + 2, base + 3]);
         }
-        let edges = feature_edges(&positions, &triangles, &[2; 6]);
+        let faces: Vec<u32> = (0..6).flat_map(|f| [f, f]).collect();
+        let edges = feature_edges(&positions, &triangles, &faces);
         ThumbnailMesh {
             positions,
             triangles,
@@ -518,7 +520,30 @@ mod tests {
         // Each face is split into two triangles; only the face borders count.
         assert_eq!(m.edges.len(), 12);
         // Without face information every border of the welded mesh is interior.
-        assert!(feature_edges(&m.positions, &m.triangles, &[12]).is_empty());
+        assert!(feature_edges(&m.positions, &m.triangles, &[]).is_empty());
+        assert!(feature_edges(&m.positions, &m.triangles, &[3; 12]).is_empty());
+        // A faceted kernel box carries its face of every triangle.
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::X,
+            Vector3::Y,
+            1.0,
+            2.0,
+            3.0,
+        )
+        .unwrap();
+        let body = cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap();
+        let mesh = crate::tess::tessellate_body(
+            &body,
+            &crate::atf::settings::TessellationSettings::mesh_export_defaults(),
+        )
+        .unwrap();
+        assert_eq!(
+            feature_edges(&mesh.positions, &mesh.triangles, &mesh.face_segments).len(),
+            12
+        );
     }
 
     #[test]
