@@ -2,13 +2,10 @@
 
 use std::borrow::Cow;
 
-use cw_units::{ComplexUnit, DisplaySettings, FormatOptions, format_value_in};
-
 use crate::ast::{Ast, BinOp, NodeId, NodeKind};
-use crate::compile::{Ann, Expression, Ty, binop_code, f1_of};
+use crate::compile::{Ann, Expression, Ty, binop_code, f1_of, rounding_factors};
 use crate::error::{ErrorKind, ExprError};
 use crate::functions::Function;
-use crate::lexer::char_index;
 use crate::policy;
 use crate::vm::{self, Rounding, VariableValues};
 
@@ -35,41 +32,39 @@ pub(crate) struct Walker<'a, V: VariableValues + ?Sized> {
     pub ast: &'a Ast,
     pub ann: &'a [Ann],
     pub vars: &'a V,
-    /// Display settings for numbers concatenated to text (defaults when `None`).
-    pub settings: Option<&'a DisplaySettings>,
+    pub version: u32,
 }
 
 impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
-    pub fn new(e: &'a Expression, vars: &'a V, settings: Option<&'a DisplaySettings>) -> Self {
+    pub fn new(e: &'a Expression, vars: &'a V) -> Self {
         Self {
             ast: &e.ast,
             ann: &e.ann,
             vars,
-            settings,
+            version: e.version,
         }
-    }
-
-    fn err(&self, kind: ErrorKind, id: NodeId) -> ExprError {
-        ExprError::at(
-            kind,
-            char_index(self.ast.source(), self.ast.node(id).start as usize),
-        )
     }
 
     pub fn eval(&self, id: NodeId) -> Result<Val<'a>, ExprError> {
         let v = self.eval_inner(id)?;
-        let v = match (self.ann[id as usize].wrap, v) {
+        let v = match (self.ann[id as usize].adopt, v) {
             (Some(u), v) => Val::Num(v.num() * u.conversion_factor() + u.offset()),
             (None, v) => v,
         };
         // As in the bytecode machine, a non-finite intermediate fails the evaluation.
-        if policy::NON_FINITE_IS_ERROR
-            && let Val::Num(x) = v
+        if let Val::Num(x) = v
             && !x.is_finite()
         {
-            return Err(self.err(ErrorKind::NonFiniteResult, id));
+            return Err(ExprError::new(ErrorKind::NonFiniteResult));
         }
         Ok(v)
+    }
+
+    fn fail(&self, id: NodeId) -> Result<(), ExprError> {
+        match self.ann[id as usize].fail {
+            Some(k) => Err(ExprError::new(k)),
+            None => Ok(()),
+        }
     }
 
     fn text_of(&self, id: NodeId, v: Val<'a>) -> Cow<'a, str> {
@@ -77,18 +72,11 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             Val::Text(s) => s,
             Val::Bool(b) => Cow::Borrowed(if b { "true" } else { "false" }),
             Val::Num(x) => {
-                let unit = match self.ann[id as usize].ty {
-                    Ty::Num { unit, .. } => unit,
-                    _ => ComplexUnit::UNITLESS,
-                };
                 let mut s = String::new();
-                let d = DisplaySettings::default();
-                format_value_in(
-                    x,
-                    &unit,
-                    &FormatOptions::default(),
-                    self.settings.unwrap_or(&d),
+                crate::format::write_concatenated_number(
                     &mut s,
+                    x,
+                    &self.ann[id as usize].ty.unit(),
                 );
                 Cow::Owned(s)
             }
@@ -107,22 +95,24 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             NodeKind::Constant(c) => Val::Num(c.value()),
             NodeKind::Bool(b) => Val::Bool(*b),
             NodeKind::Text(s) => Val::Text(Cow::Borrowed(s)),
-            NodeKind::Name => match (ann.var, ann.unit_operand) {
-                (Some(v), _) => {
-                    if ann.ty == Ty::Text {
-                        Val::Text(Cow::Borrowed(self.vars.text(v).unwrap_or_default()))
-                    } else {
-                        Val::Num(self.vars.number(v))
-                    }
+            NodeKind::Name => match ann.var {
+                Some(v) if ann.ty == Ty::Text => {
+                    Val::Text(Cow::Borrowed(self.vars.text(v).unwrap_or_default()))
                 }
-                (None, Some(u)) => Val::Num(u.conversion_factor()),
-                (None, None) => return Err(self.err(ErrorKind::InvalidVariable, id)),
+                Some(v) => Val::Num(self.vars.number(v)),
+                None => return Err(ExprError::new(ErrorKind::InvalidVariable)),
             },
+            NodeKind::Unit { unit, .. } => Val::Num(unit.conversion_factor()),
             NodeKind::Paren(a) => self.eval(*a)?,
-            NodeKind::Neg(a) => Val::Num(-self.eval(*a)?.num()),
-            NodeKind::Binary { op, lhs, rhs, .. } => {
+            NodeKind::Neg(a) => {
+                let v = self.eval(*a)?;
+                self.fail(id)?;
+                Val::Num(-v.num())
+            }
+            NodeKind::Binary { op, lhs, rhs } => {
                 let l = self.eval(*lhs)?;
                 let r = self.eval(*rhs)?;
+                self.fail(id)?;
                 self.binary(id, *op, *lhs, *rhs, l, r)?
             }
             NodeKind::Call { func, .. } => self.call(id, *func)?,
@@ -148,18 +138,12 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
             (BinOp::Ne, Val::Text(a), Val::Text(b)) => return Ok(Val::Bool(a != b)),
             _ => {}
         }
-        let (a, b) = (l.num(), r.num());
-        let guard = self.ann[id as usize].pow_guard;
-        if let Some(n) = guard
-            && op == BinOp::Pow
-            && b != n
-        {
-            return Err(self.err(ErrorKind::UnitsDontEval, id));
-        }
-        let v = vm::apply_binary(binop_code(op, guard), a, b);
+        let tolerant = policy::comparisons_use_tolerance(self.version);
+        let v = vm::apply_binary(binop_code(op, tolerant), l.num(), r.num())
+            .map_err(ExprError::new)?;
         Ok(
             if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) {
-                Val::Bool(vm::truthy(v))
+                Val::Bool(v != 0.0)
             } else {
                 Val::Num(v)
             },
@@ -168,56 +152,41 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
 
     fn call(&self, id: NodeId, func: Function) -> Result<Val<'a>, ExprError> {
         let args = self.ast.call_args(id);
-        let num = |i: usize| -> Result<f64, ExprError> { Ok(self.eval(args[i])?.num()) };
+        if func == Function::If {
+            let c = vm::truthy(self.eval(args[0])?.num(), true);
+            return self.eval(args[if c { 1 } else { 2 }]);
+        }
+        if func == Function::Random {
+            return Ok(Val::Num(vm::next_random()));
+        }
+        let mut vals = [0.0f64; 2];
+        for (k, &a) in args.iter().enumerate() {
+            vals[k] = self.eval(a)?.num();
+        }
+        self.fail(id)?;
+        let x = vals[0];
         Ok(match func {
-            Function::Pow => {
-                let (a, b) = (num(0)?, num(1)?);
-                if let Some(n) = self.ann[id as usize].pow_guard
-                    && b != n
-                {
-                    return Err(self.err(ErrorKind::UnitsDontEval, id));
-                }
-                Val::Num(a.powf(b))
-            }
-            Function::Floor | Function::Ceil | Function::Round | Function::Sign => {
+            Function::Pow => Val::Num(x.powf(vals[1])),
+            Function::Floor | Function::Ceil | Function::Round => {
                 let r = match func {
                     Function::Floor => Rounding::Floor,
                     Function::Ceil => Rounding::Ceil,
-                    Function::Round => Rounding::Round,
-                    _ => Rounding::Sign,
+                    _ => Rounding::Round,
                 };
-                let (f, o) = match self.ann[args[0] as usize].ty {
-                    Ty::Num { unit, .. } if !unit.is_unitless() => {
-                        let u = policy::rounding_unit(&unit);
-                        (u.conversion_factor(), u.offset())
-                    }
-                    _ => (1.0, 0.0),
-                };
-                Val::Num(vm::apply_rounding(r, num(0)?, f, o))
+                let (f, o) = rounding_factors(self.ann[args[0] as usize].ty, self.version);
+                Val::Num(vm::apply_rounding(r, x, f, o, self.version))
             }
+            Function::Sign => Val::Num(vm::from_bool(x > 0.0)),
             Function::Max | Function::Min => {
-                let mut m = num(0)?;
-                for i in 1..args.len() {
-                    let v = num(i)?;
-                    if (func == Function::Max && v > m) || (func == Function::Min && v < m) {
-                        m = v;
-                    }
-                }
-                Val::Num(m)
-            }
-            Function::If => {
-                let c = vm::truthy(num(0)?);
-                if policy::IF_EVALUATES_CHOSEN_BRANCH_ONLY {
-                    self.eval(args[if c { 1 } else { 2 }])?
+                let op = if func == Function::Max {
+                    vm::Op::Max
                 } else {
-                    let a = self.eval(args[1])?;
-                    let b = self.eval(args[2])?;
-                    if c { a } else { b }
-                }
+                    vm::Op::Min
+                };
+                Val::Num(vm::apply_binary(op, x, vals[1]).map_err(ExprError::new)?)
             }
-            Function::Not => Val::Bool(!vm::truthy(num(0)?)),
-            Function::Random => Val::Num(vm::next_random()),
-            f => Val::Num(vm::apply_f1(f1_of(f), num(0)?)),
+            Function::Not => Val::Bool(!vm::truthy(x, true)),
+            f => Val::Num(vm::apply_f1(f1_of(f), x).map_err(ExprError::new)?),
         })
     }
 }
@@ -234,24 +203,20 @@ pub enum Value {
 }
 
 impl Expression {
-    /// Evaluates an expression of any type. Numbers concatenated to text are formatted in
-    /// their unit with the given display settings.
+    /// Evaluates an expression of any type. Numbers joined to text are written in their own
+    /// unit with fixed settings (see [`crate::format::write_concatenated_number`]).
     ///
     /// # Errors
     /// As [`Expression::evaluate`].
-    pub fn evaluate_value<V: VariableValues + ?Sized>(
-        &self,
-        vars: &V,
-        settings: &DisplaySettings,
-    ) -> Result<Value, ExprError> {
+    pub fn evaluate_value<V: VariableValues + ?Sized>(&self, vars: &V) -> Result<Value, ExprError> {
         match self.result {
-            crate::ResultType::Text => {
-                match Walker::new(self, vars, Some(settings)).eval(self.ast.root)? {
-                    Val::Text(s) => Ok(Value::Text(s.into_owned())),
-                    _ => Err(ExprError::new(ErrorKind::UnitMismatch)),
-                }
+            crate::ResultType::Text => match Walker::new(self, vars).eval(self.ast.root)? {
+                Val::Text(s) => Ok(Value::Text(s.into_owned())),
+                _ => Err(ExprError::new(ErrorKind::UnitMismatch)),
+            },
+            crate::ResultType::Boolean => {
+                Ok(Value::Boolean(vm::truthy(self.evaluate(vars)?, false)))
             }
-            crate::ResultType::Boolean => Ok(Value::Boolean(vm::truthy(self.evaluate(vars)?))),
             crate::ResultType::Number(_) => Ok(Value::Number(self.evaluate(vars)?)),
         }
     }
@@ -260,12 +225,8 @@ impl Expression {
     ///
     /// # Errors
     /// [`ErrorKind::UnitMismatch`] when the expression is not text.
-    pub fn evaluate_text<V: VariableValues + ?Sized>(
-        &self,
-        vars: &V,
-        settings: &DisplaySettings,
-    ) -> Result<String, ExprError> {
-        match self.evaluate_value(vars, settings)? {
+    pub fn evaluate_text<V: VariableValues + ?Sized>(&self, vars: &V) -> Result<String, ExprError> {
+        match self.evaluate_value(vars)? {
             Value::Text(s) => Ok(s),
             _ => Err(ExprError::new(ErrorKind::UnitMismatch)),
         }
