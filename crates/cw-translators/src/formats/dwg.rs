@@ -4198,4 +4198,752 @@ mod tests {
             std::fs::write(dir.join(format!("empty_{}.dwg", v.acadver())), bytes).unwrap();
         }
     }
+
+    // -----------------------------------------------------------------------------------
+    // A reader of the files this module writes, for checking their structure.
+
+    fn le32(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+    }
+
+    fn le64(b: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+    }
+
+    /// The 2004 LZ77 variant, decompressed.
+    fn decompress18(src: &[u8]) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut pos = 0;
+        let mut next = || {
+            let b = src[pos];
+            pos += 1;
+            b
+        };
+        // A literal length, or 0 with the byte handed back as the next opcode.
+        fn lit_len(first: u8, next: &mut dyn FnMut() -> u8) -> (usize, Option<u8>) {
+            match first {
+                0 => {
+                    let mut total = 0x0f;
+                    loop {
+                        let b = next();
+                        if b == 0 {
+                            total += 0xff;
+                        } else {
+                            return (total + usize::from(b) + 3, None);
+                        }
+                    }
+                }
+                1..=0x0f => (usize::from(first) + 3, None),
+                _ => (0, Some(first)),
+            }
+        }
+        fn long_len(next: &mut dyn FnMut() -> u8) -> usize {
+            let b = next();
+            if b != 0 {
+                return usize::from(b);
+            }
+            let mut total = 0xff;
+            loop {
+                let b = next();
+                if b == 0 {
+                    total += 0xff;
+                } else {
+                    return total + usize::from(b);
+                }
+            }
+        }
+        let first = next();
+        let (n, mut op) = lit_len(first, &mut next);
+        for _ in 0..n {
+            out.push(next());
+        }
+        loop {
+            let op1 = match op.take() {
+                Some(o) => o,
+                None => next(),
+            };
+            if op1 == 0x11 {
+                return out;
+            }
+            let (len, offset, lits) = match op1 {
+                0x10 | 0x12..=0x1f | 0x20..=0x3f => {
+                    let len = match op1 {
+                        0x10 => long_len(&mut next) + 9,
+                        0x20 => long_len(&mut next) + 0x21,
+                        0x12..=0x1f => usize::from(op1 & 0x0f) + 2,
+                        _ => usize::from(op1) - 0x1e,
+                    };
+                    let a = next();
+                    let b = next();
+                    let mut offset = usize::from(a >> 2) | (usize::from(b) << 6);
+                    if op1 < 0x20 {
+                        offset += 0x3fff;
+                    }
+                    (len, offset, a & 3)
+                }
+                0x40..=0xff => {
+                    let b = next();
+                    let len = usize::from(op1 >> 4) - 1;
+                    let offset = (usize::from(b) << 2) | usize::from((op1 & 0x0c) >> 2);
+                    (len, offset, op1 & 3)
+                }
+                _ => panic!("opcode {op1:#x} where a match was expected"),
+            };
+            let start = out.len() - offset - 1;
+            for k in 0..len {
+                out.push(out[start + k]);
+            }
+            let n = if lits == 0 {
+                let b = next();
+                let (n, back) = lit_len(b, &mut next);
+                op = back;
+                n
+            } else {
+                usize::from(lits)
+            };
+            for _ in 0..n {
+                out.push(next());
+            }
+        }
+    }
+
+    /// A bit reader for objects.
+    struct Bits<'a> {
+        b: &'a [u8],
+        pos: usize,
+    }
+
+    impl Bits<'_> {
+        fn bit(&mut self) -> bool {
+            let v = self.b[self.pos / 8] & (0x80 >> (self.pos % 8)) != 0;
+            self.pos += 1;
+            v
+        }
+        fn bits(&mut self, n: u32) -> u64 {
+            (0..n).fold(0, |acc, _| (acc << 1) | u64::from(self.bit()))
+        }
+        fn rc(&mut self) -> u8 {
+            self.bits(8) as u8
+        }
+        fn rs(&mut self) -> u16 {
+            u16::from(self.rc()) | (u16::from(self.rc()) << 8)
+        }
+        fn rl(&mut self) -> u32 {
+            u32::from(self.rs()) | (u32::from(self.rs()) << 16)
+        }
+        fn bs(&mut self) -> u16 {
+            match self.bits(2) {
+                0 => self.rs(),
+                1 => u16::from(self.rc()),
+                2 => 0,
+                _ => 256,
+            }
+        }
+        fn ot(&mut self) -> u16 {
+            match self.bits(2) {
+                0 => u16::from(self.rc()),
+                1 => u16::from(self.rc()) + 0x1f0,
+                _ => self.rs(),
+            }
+        }
+        fn handle(&mut self) -> (u8, u64) {
+            let head = self.rc();
+            let v = (0..head & 0x0f).fold(0u64, |acc, _| (acc << 8) | u64::from(self.rc()));
+            (head >> 4, v)
+        }
+    }
+
+    /// A modular short at a position: its value and length in bytes.
+    fn read_modular_short(b: &[u8], at: usize) -> (usize, usize) {
+        let (mut v, mut shift, mut i) = (0usize, 0, at);
+        loop {
+            let w = u16::from_le_bytes([b[i], b[i + 1]]);
+            i += 2;
+            v |= usize::from(w & 0x7fff) << shift;
+            if w & 0x8000 == 0 {
+                return (v, i - at);
+            }
+            shift += 15;
+        }
+    }
+
+    /// A modular char at a position: its value (signed or not) and length in bytes.
+    fn read_modular_char(b: &[u8], at: usize, signed: bool) -> (i64, usize) {
+        let (mut v, mut shift, mut i) = (0i64, 0, at);
+        loop {
+            let c = b[i];
+            i += 1;
+            if c & 0x80 != 0 {
+                v |= i64::from(c & 0x7f) << shift;
+                shift += 7;
+                continue;
+            }
+            if signed {
+                v |= i64::from(c & 0x3f) << shift;
+                if c & 0x40 != 0 {
+                    v = -v;
+                }
+            } else {
+                v |= i64::from(c) << shift;
+            }
+            return (v, i - at);
+        }
+    }
+
+    /// The data sections of a file by name, after checking every page and map on the way.
+    type SectionData = Vec<(String, Vec<u8>)>;
+
+    fn read_r2004(file: &[u8]) -> SectionData {
+        let magic = magic_sequence(0x6c);
+        let mut h: Vec<u8> = file[0x80..0xec]
+            .iter()
+            .zip(&magic)
+            .map(|(a, b)| a ^ b)
+            .collect();
+        assert_eq!(&h[..11], b"AcFssFcAJMB");
+        let crc = le32(&h, 0x68);
+        h[0x68..0x6c].fill(0);
+        assert_eq!(crc32fast::hash(&h), crc, "file header CRC");
+        assert_eq!(
+            &file[file.len() - 0x6c..],
+            &file[0x80..0xec],
+            "second file header"
+        );
+        assert_eq!(le64(&h, 0x34) as usize, file.len() - 0x6c);
+        assert_eq!(le64(&h, 0x2c) as usize, file.len() - 0x6c - 0x100);
+
+        // A system page: its header checksum, then the decompressed data.
+        let system_page = |addr: usize, kind: u32| -> Vec<u8> {
+            let mut hdr = file[addr..addr + 0x14].to_vec();
+            assert_eq!(le32(&hdr, 0), kind, "system page type at {addr:#x}");
+            let size = le32(&hdr, 4) as usize;
+            let comp = le32(&hdr, 8) as usize;
+            assert_eq!(le32(&hdr, 12), 2);
+            let ck = le32(&hdr, 16);
+            hdr[16..20].fill(0);
+            let payload = &file[addr + 0x14..addr + 0x14 + comp];
+            assert_eq!(page_checksum(page_checksum(0, &hdr), payload), ck);
+            let data = decompress18(payload);
+            assert_eq!(data.len(), size);
+            data
+        };
+        let pm_id = le32(&h, 0x50);
+        let pm = system_page(le64(&h, 0x54) as usize + 0x100, 0x4163_0e3b);
+        let mut addr = 0x100usize;
+        let mut pages = std::collections::HashMap::new();
+        for e in pm.chunks(8) {
+            let (id, size) = (le32(e, 0), le32(e, 4) as usize);
+            pages.insert(id, (addr, size));
+            addr += size;
+        }
+        assert_eq!(addr, file.len() - 0x6c, "pages run up to the second header");
+        assert_eq!(pages[&pm_id].0, le64(&h, 0x54) as usize + 0x100);
+        let sm = system_page(pages[&le32(&h, 0x5c)].0, 0x4163_003b);
+        let count = le32(&sm, 0) as usize;
+        assert_eq!(le32(&sm, 8), 0x7400);
+        let mut at = 20;
+        let mut out = Vec::new();
+        for _ in 0..count {
+            let size = le64(&sm, at) as usize;
+            let npages = le32(&sm, at + 8) as usize;
+            let page_size = le32(&sm, at + 12) as usize;
+            let compressed = le32(&sm, at + 20) == 2;
+            let id = le32(&sm, at + 24);
+            let name_bytes = &sm[at + 32..at + 96];
+            let name: String = name_bytes
+                .iter()
+                .take_while(|&&c| c != 0)
+                .map(|&c| char::from(c))
+                .collect();
+            at += 96;
+            let mut data = Vec::new();
+            for _ in 0..npages {
+                let (pid, psize, start) = (le32(&sm, at), le32(&sm, at + 4), le64(&sm, at + 8));
+                at += 16;
+                let (paddr, _) = pages[&pid];
+                let mask = 0x4164_536b ^ paddr as u32;
+                let mut hdr: Vec<u8> = file[paddr..paddr + 32]
+                    .chunks(4)
+                    .flat_map(|w| (u32::from_le_bytes(w.try_into().unwrap()) ^ mask).to_le_bytes())
+                    .collect();
+                assert_eq!(le32(&hdr, 0), 0x4163_043b, "data page type");
+                assert_eq!(le32(&hdr, 4), id, "data page section id");
+                assert_eq!(le32(&hdr, 8), psize);
+                assert_eq!(le64(&hdr, 16), start);
+                let payload = &file[paddr + 32..paddr + 32 + psize as usize];
+                let data_ck = le32(&hdr, 28);
+                assert_eq!(page_checksum(0, payload), data_ck, "data page checksum");
+                let hdr_ck = le32(&hdr, 24);
+                hdr[24..28].fill(0);
+                assert_eq!(
+                    page_checksum(data_ck, &hdr),
+                    hdr_ck,
+                    "data page header checksum"
+                );
+                let mut page = if compressed {
+                    decompress18(payload)
+                } else {
+                    payload.to_vec()
+                };
+                assert_eq!(page.len(), page_size);
+                assert_eq!(data.len() as u64, start);
+                page.truncate(size - data.len().min(size));
+                data.extend(page);
+            }
+            assert_eq!(data.len(), size, "section {name} size");
+            out.push((name, data));
+        }
+        out
+    }
+
+    /// Reed–Solomon coded data: blocks of 255 bytes, interleaved or not; checks every
+    /// block's parity and returns the data bytes.
+    fn rs_decode(coded: &[u8], blocks: usize, rs: &Rs, interleave: bool) -> Vec<u8> {
+        let (k, r) = (rs.k, rs.parity_len());
+        let mut data = Vec::with_capacity(blocks * k);
+        for b in 0..blocks {
+            let word: Vec<u8> = if interleave {
+                (0..255).map(|j| coded[j * blocks + b]).collect()
+            } else {
+                let mut w = coded[b * k..(b + 1) * k].to_vec();
+                let base = blocks * k + b * r;
+                w.extend_from_slice(&coded[base..base + r]);
+                w
+            };
+            assert_eq!(
+                rs.parity(&word[..k]),
+                &word[k..],
+                "Reed–Solomon parity of block {b}"
+            );
+            data.extend_from_slice(&word[..k]);
+        }
+        data
+    }
+
+    fn read_r2007(file: &[u8]) -> SectionData {
+        let base = r2007::BASE;
+        let sys = Rs::system();
+        let head = rs_decode(&file[0x80..0x80 + 3 * 255], 3, &sys, true);
+        assert_eq!(
+            &file[file.len() - 0x400..],
+            &file[0x80..base],
+            "second file header"
+        );
+        let check = &file[0x80 + 0x3d8..0x80 + 0x400];
+        let (normal, mirrored, r1, r2) = (
+            le64(check, 0),
+            le64(check, 8),
+            le64(check, 16),
+            le64(check, 24),
+        );
+        assert_eq!(r2007::check_normal(r1, r2), normal, "check data");
+        assert_eq!(
+            r2007::check_mirrored(r1, r2, normal),
+            mirrored,
+            "check data"
+        );
+        let key = le64(&head, 8);
+        let mut seq = key.to_le_bytes().to_vec();
+        seq.extend_from_slice(&rotate_encode(key, key).to_le_bytes());
+        assert_eq!(
+            crc64_normal(update_seed1(0, 16), &seq),
+            le64(&head, 0),
+            "sequence CRC"
+        );
+        assert_eq!(
+            le32(&head, 0x18) as i32,
+            -0x110,
+            "the file header is stored uncompressed"
+        );
+        let mut h = head[0x20..0x130].to_vec();
+        assert_eq!(
+            crc64_normal(update_seed2(0, 0x110), &h),
+            le64(&head, 0x10),
+            "data CRC"
+        );
+        let stored = le64(&h, 0x108);
+        h[0x108..0x110].fill(0);
+        assert_eq!(
+            crc64_normal(update_seed2(0, 0x110), &h),
+            stored,
+            "file header CRC"
+        );
+        assert_eq!(le64(&h, 0x08) as usize, file.len());
+
+        // A system page: Reed–Solomon parity, the repeated copies and the CRC.
+        let system_page = |at: usize, len: usize, factor: usize, crc: u64| -> Vec<u8> {
+            let aligned = round_up(len, 8);
+            let blocks = (aligned * factor).div_ceil(239);
+            let data = rs_decode(&file[at..at + blocks * 255], blocks, &sys, true);
+            for c in 0..factor {
+                assert_eq!(
+                    &data[c * aligned..c * aligned + len],
+                    &data[..len],
+                    "copy {c}"
+                );
+            }
+            let data = data[..len].to_vec();
+            assert_eq!(
+                crc64_mirrored(update_seed1(0, len), &data),
+                crc,
+                "system page CRC"
+            );
+            data
+        };
+        let pm = system_page(
+            base + le64(&h, 0x38) as usize,
+            le64(&h, 0x50) as usize,
+            le64(&h, 0x18) as usize,
+            le64(&h, 0x80),
+        );
+        let mut addr = base;
+        let mut pages = std::collections::HashMap::new();
+        for e in pm.chunks(16) {
+            pages.insert(le64(e, 8), addr);
+            addr += le64(e, 0) as usize;
+        }
+        assert_eq!(
+            addr,
+            base + le64(&h, 0x48) as usize,
+            "pages run up to the second header"
+        );
+        assert_eq!(pages[&le64(&h, 0x40)], base + le64(&h, 0x38) as usize);
+        let sm = system_page(
+            pages[&le64(&h, 0xc0)],
+            le64(&h, 0xb0) as usize,
+            le64(&h, 0xd8) as usize,
+            le64(&h, 0xa8),
+        );
+        let data_rs = Rs::data();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < sm.len() {
+            let size = le64(&sm, at) as usize;
+            let encoding = le64(&sm, at + 48);
+            let npages = le64(&sm, at + 56) as usize;
+            let name_len = le64(&sm, at + 32) as usize;
+            at += 64;
+            let units: Vec<u16> = sm[at..at + name_len - 2]
+                .chunks(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let name = String::from_utf16(&units).unwrap();
+            at += name_len;
+            let mut data = Vec::new();
+            for _ in 0..npages {
+                let offset = le64(&sm, at);
+                let psize = le64(&sm, at + 8) as usize;
+                let id = le64(&sm, at + 16);
+                let len = le64(&sm, at + 24) as usize;
+                assert_eq!(
+                    le64(&sm, at + 32) as usize,
+                    len,
+                    "pages are stored uncompressed"
+                );
+                let (ck, crc) = (le64(&sm, at + 40), le64(&sm, at + 48));
+                at += 56;
+                let paddr = pages[&id];
+                let blocks = round_up(len, 8).div_ceil(251);
+                assert!(blocks * 255 <= psize);
+                let page = rs_decode(
+                    &file[paddr..paddr + blocks * 255],
+                    blocks,
+                    &data_rs,
+                    encoding == 4,
+                );
+                let page = &page[..len];
+                assert_eq!(u64::from(r21_checksum(0, page)), ck, "{name} page checksum");
+                assert_eq!(
+                    crc64_mirrored(update_seed1(0, len), page),
+                    crc,
+                    "{name} page CRC"
+                );
+                assert_eq!(data.len() as u64, offset);
+                data.extend_from_slice(page);
+            }
+            assert_eq!(data.len(), size, "section {name} size");
+            out.push((name, data));
+        }
+        out
+    }
+
+    fn section<'a>(sections: &'a SectionData, name: &str) -> &'a [u8] {
+        &sections
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("section {name} missing"))
+            .1
+    }
+
+    /// A sentinel-framed section (header, classes): sentinels, size and CRC.
+    fn check_framed(data: &[u8], start: &[u8; 16], end: &[u8; 16]) {
+        assert_eq!(&data[..16], start);
+        let size = le32(data, 16) as usize;
+        let crc_at = 20 + size;
+        let crc = u16::from_le_bytes([data[crc_at], data[crc_at + 1]]);
+        assert_eq!(crc16(0xc0c1, &data[16..crc_at]), crc, "section CRC");
+        assert_eq!(&data[crc_at + 2..crc_at + 18], end);
+    }
+
+    /// Reads a file back and checks its whole structure against the objects written.
+    fn check_file(file: &[u8], v: CadVersion, index: &[(u64, u16)]) {
+        assert_eq!(&file[..6], v.acadver().as_bytes());
+        assert_eq!(file[0x11], v.code());
+        let sections = if v == CadVersion::R2007 {
+            read_r2007(file)
+        } else {
+            read_r2004(file)
+        };
+        let mut names: Vec<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
+        names.retain(|n| !n.is_empty());
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "AcDb:AcDbObjects",
+                "AcDb:AppInfo",
+                "AcDb:AuxHeader",
+                "AcDb:Classes",
+                "AcDb:FileDepList",
+                "AcDb:Handles",
+                "AcDb:Header",
+                "AcDb:ObjFreeSpace",
+                "AcDb:Preview",
+                "AcDb:RevHistory",
+                "AcDb:SummaryInfo",
+                "AcDb:Template",
+            ]
+        );
+        check_framed(
+            section(&sections, "AcDb:Header"),
+            &HEADER_SENTINEL,
+            &HEADER_END_SENTINEL,
+        );
+        check_framed(
+            section(&sections, "AcDb:Classes"),
+            &CLASSES_SENTINEL,
+            &CLASSES_END_SENTINEL,
+        );
+        assert!(app_info_section().len() <= 251);
+
+        // The object map, run by run.
+        let map = section(&sections, "AcDb:Handles");
+        let objects = section(&sections, "AcDb:AcDbObjects");
+        assert_eq!(le32(objects, 0), 0x0dca);
+        let mut at = 0;
+        let mut found: Vec<(u64, usize)> = Vec::new();
+        loop {
+            let size = usize::from(u16::from_be_bytes([map[at], map[at + 1]]));
+            let crc = u16::from_be_bytes([map[at + size], map[at + size + 1]]);
+            assert_eq!(
+                crc16(0xc0c1, &map[at..at + size]),
+                crc,
+                "object map run CRC"
+            );
+            assert!(size <= 2032);
+            let (mut h, mut loc) = (0i64, 0i64);
+            let mut i = at + 2;
+            while i < at + size {
+                let (dh, n) = read_modular_char(map, i, true);
+                i += n;
+                let (dl, n) = read_modular_char(map, i, true);
+                i += n;
+                h += dh;
+                loc += dl;
+                found.push((h as u64, loc as usize));
+            }
+            at += size + 2;
+            if size == 2 {
+                break;
+            }
+        }
+        assert_eq!(at, map.len());
+        let handles: Vec<u64> = found.iter().map(|f| f.0).collect();
+        let written: Vec<u64> = index.iter().map(|o| o.0).collect();
+        assert_eq!(handles, written, "the object map lists every object once");
+
+        // Every object at its offset: size, CRC, type and handle.
+        for (&(h, loc), &(ih, ty_code)) in found.iter().zip(index) {
+            assert_eq!(h, ih);
+            let (size, n1) = read_modular_short(objects, loc);
+            let mut start = loc + n1;
+            if v != CadVersion::R2007 {
+                let (_, n2) = read_modular_char(objects, start, false);
+                start += n2;
+            }
+            let body = &objects[start..start + size];
+            let crc = u16::from_le_bytes([objects[start + size], objects[start + size + 1]]);
+            assert_eq!(
+                crc16(0xc0c1, &objects[loc..start + size]),
+                crc,
+                "CRC of object {h:#x}"
+            );
+            let mut bits = Bits { b: body, pos: 0 };
+            let t = if v == CadVersion::R2007 {
+                let t = bits.bs();
+                let bitsize = bits.rl() as usize;
+                assert!(bitsize <= size * 8);
+                t
+            } else {
+                bits.ot()
+            };
+            assert_eq!(t, ty_code, "type of object {h:#x}");
+            assert_eq!(bits.handle(), (0, h), "handle of object {h:#x}");
+        }
+    }
+
+    #[test]
+    fn dwg_files_read_back_for_every_release() {
+        let mut empty = CadDatabase::new();
+        empty.measurement = 0;
+        for v in ALL {
+            for db in [sample(), empty.clone()] {
+                let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+                check_file(&file, v, &index);
+                let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+                assert_eq!(count(ty::LAYER), db.layers.len());
+                assert_eq!(count(ty::BLOCK_HEADER), db.blocks.len() + 2);
+                assert_eq!(count(ty::BLOCK), db.blocks.len() + 2);
+                assert_eq!(count(ty::ENDBLK), db.blocks.len() + 2);
+                assert_eq!(count(ty::LAYOUT), 2);
+                for t in [
+                    ty::BLOCK_CONTROL,
+                    ty::LAYER_CONTROL,
+                    ty::STYLE_CONTROL,
+                    ty::LTYPE_CONTROL,
+                    ty::VIEW_CONTROL,
+                    ty::UCS_CONTROL,
+                    ty::VPORT_CONTROL,
+                    ty::APPID_CONTROL,
+                    ty::DIMSTYLE_CONTROL,
+                    ty::STYLE,
+                    ty::APPID,
+                    ty::DIMSTYLE,
+                    ty::VPORT,
+                    ty::MLINESTYLE,
+                    ty::PLACEHOLDER,
+                    ty::DICTIONARYWDFLT,
+                ] {
+                    assert_eq!(count(t), 1, "objects of type {t:#x}");
+                }
+                assert_eq!(count(ty::LTYPE), 3 + db.extra_linetypes().len());
+                assert_eq!(count(ty::DICTIONARY), 8);
+            }
+        }
+    }
+
+    #[test]
+    fn dwg_sample_has_every_entity_kind() {
+        let (_, index) = write_indexed(&sample(), CadVersion::R2018, stamp()).unwrap();
+        let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
+        assert_eq!(count(ty::LINE), 3);
+        assert_eq!(count(ty::CIRCLE), 2);
+        assert_eq!(count(ty::ARC), 1);
+        assert_eq!(count(ty::ELLIPSE), 1);
+        assert_eq!(count(ty::SPLINE), 2);
+        assert_eq!(count(ty::LWPOLYLINE), 2);
+        assert_eq!(count(ty::POLYLINE_3D), 1);
+        assert_eq!(count(ty::VERTEX_3D), 3);
+        assert_eq!(count(ty::POLYLINE_PFACE), 1);
+        assert_eq!(count(ty::VERTEX_PFACE), 5);
+        assert_eq!(count(ty::VERTEX_PFACE_FACE), 3);
+        assert_eq!(count(ty::SEQEND), 2);
+        assert_eq!(count(ty::POINT), 1);
+        assert_eq!(count(ty::INSERT), 2);
+    }
+
+    #[test]
+    fn dwg_writes_are_deterministic_for_a_moment() {
+        for v in ALL {
+            let a = write_indexed(&sample(), v, stamp()).unwrap().0;
+            let b = write_indexed(&sample(), v, stamp()).unwrap().0;
+            assert_eq!(a, b);
+        }
+        assert!(write_dwg(&sample(), CadVersion::R2013).is_ok());
+    }
+
+    #[test]
+    fn dwg_compression_round_trips() {
+        let mut texts: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"abcd".to_vec(),
+            vec![0; 0x7400],
+            (0..5000u32).map(|i| (i * 7 % 251) as u8).collect(),
+            (0..20000u32)
+                .map(|i| (mix(u64::from(i / 3)) & 0xff) as u8)
+                .collect(),
+        ];
+        // Long literal runs between long matches far back.
+        let mut mixed = Vec::new();
+        for k in 0..40u64 {
+            mixed.extend((0..300).map(|i| (mix(k * 1000 + i) & 0xff) as u8));
+            mixed.extend_from_within(..200.min(mixed.len()));
+        }
+        texts.push(mixed);
+        for t in &texts {
+            assert_eq!(&decompress18(&compress18(t)), t);
+            assert_eq!(&decompress18(&compress18_literal(t)), t);
+        }
+        assert!(compress18(&vec![0; 0x7400]).len() < 0x200);
+    }
+
+    #[test]
+    fn dwg_object_map_runs_are_bounded() {
+        let map: Vec<(u64, u32)> = (1..3000u64).map(|h| (h, h as u32 * 40)).collect();
+        let data = object_map_section(&map);
+        let (mut at, mut runs) = (0, 0);
+        loop {
+            let size = usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
+            assert!(size <= 2032);
+            at += size + 2;
+            runs += 1;
+            if size == 2 {
+                break;
+            }
+        }
+        assert_eq!(at, data.len());
+        assert!(runs > 2);
+    }
+
+    #[test]
+    fn dwg_rejects_databases_it_cannot_write() {
+        let bad = |db: &CadDatabase| write_dwg(db, CadVersion::R2018).is_err();
+        let mut db = sample();
+        db.entities[0].layer = 99;
+        assert!(bad(&db));
+        let mut db = sample();
+        db.blocks[0].entities.push(CadEntity::new(
+            0,
+            CadKind::Insert {
+                block: 0,
+                position: Point3::ORIGIN,
+                scale: [1.0; 3],
+                rotation: 0.0,
+                normal: Vector3::new(0.0, 0.0, 1.0),
+            },
+        ));
+        assert!(bad(&db), "a block inserting itself");
+        let mut db = sample();
+        db.layers[2].name = "HIDDEN".into();
+        assert!(bad(&db), "layer names differing only in case");
+        let mut db = sample();
+        if let CadKind::Spline { knots, .. } = &mut db.entities[5].kind {
+            knots.pop();
+        }
+        assert!(bad(&db), "a spline with a knot missing");
+        let mut db = sample();
+        if let CadKind::PolyfaceMesh { faces, .. } = &mut db.entities[10].kind {
+            faces.push([1, 2, 9, 0]);
+        }
+        assert!(bad(&db), "a face naming a missing vertex");
+        let mut db = sample();
+        db.entities.push(CadEntity::new(
+            0,
+            CadKind::Point(Point3::new(f64::NAN, 0.0, 0.0)),
+        ));
+        assert!(bad(&db), "a coordinate that is not finite");
+        let mut db = sample();
+        db.layers.clear();
+        assert!(bad(&db));
+    }
 }
