@@ -133,7 +133,7 @@ at 1e6 — 16 cells of matrix per point) and benches CUDA/wgpu groups when those
 compiled and a device is present.
 
 **No benchmark numbers have been recorded yet.** The machine is shared (a long-running
-decompile job plus other agents), so measurements taken now would be noise; per the project
+compute job plus other agents), so measurements taken now would be noise; per the project
 rules the benches are wired and **pending a quiet-machine run** rather than filled with
 fabricated numbers. Two threshold constants are documented in the bench file
 (`SERIAL_BATCH_THRESHOLD`, `GPU_BATCH_THRESHOLD`) as **provisional, unmeasured**: replace them
