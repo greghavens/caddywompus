@@ -16,6 +16,10 @@
 //!   files ([`archive_method_for_extension`]). [`ArchiveBuilder`] adds Fusion's member order:
 //!   breadth first through the folder tree, folders before files, in creation order.
 //!
+//!
+//! This crate is the ZIP layer only: what the members hold (manifests, streams, blobs,
+//! previews and the design itself) is read and written by `cw-f3d`.
+//!
 //! ```
 //! use cw_zip::{ArchiveBuilder, Clock, DosDateTime, WriterOptions, ZipArchive};
 //!
