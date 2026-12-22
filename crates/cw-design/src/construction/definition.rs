@@ -374,6 +374,9 @@ pub enum AxisDef {
 }
 
 /// How a construction point is defined.
+// Value types that mirror the API definitions; references carry their geometry inline,
+// so boxing variants is not worth the ergonomic cost.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PointDef {
     /// At a point entity or a fixed position (`ConstructionPointPointDefinition`).
