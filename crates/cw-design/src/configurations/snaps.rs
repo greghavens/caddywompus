@@ -216,6 +216,27 @@ impl Design {
         })
     }
 
+    /// A snap's geometry must lie in the occurrence the joint side uses.
+    fn snap_geometry_check(&self, joint: u64, aspect: FeatureAspect, g: &JointGeometry) -> DesignResult<()> {
+        let r = self
+            .state()
+            .assemblies
+            .joints
+            .get(&joint)
+            .ok_or_else(|| DesignError::deleted("the joint was deleted"))?;
+        let path = if aspect == FeatureAspect::JointSnapOne {
+            &r.occurrence_one
+        } else {
+            &r.occurrence_two
+        };
+        if g.context() != *path {
+            return Err(DesignError::bad_call(
+                "the geometry is not in the occurrence the column targets",
+            ));
+        }
+        Ok(())
+    }
+
     /// `ConfigurationJointSnaps.add(name, jointGeometry)`: a new snap at the front of
     /// the list. An empty name means `New Snap` (made unique with ` (n)`); submitting a
     /// name and geometry identical to an existing snap returns that snap.
@@ -227,6 +248,7 @@ impl Design {
     pub fn add_config_snap(&mut self, k: &ConfigColumnKey, name: &str, geometry: &JointGeometry) -> DesignResult<JointSnapKey> {
         api(|| {
             let (j, a, snaps) = self.snap_column(k)?;
+            self.snap_geometry_check(j, a, geometry)?;
             let side = SideSpec::Geometry(self.geometry_spec(geometry)?);
             if let Some(s) = snaps
                 .iter()
@@ -339,6 +361,7 @@ impl Design {
             if self.snap_gate(&k.column)? != k.id {
                 return Err(DesignError::bad_call("only the joint's current snap can change"));
             }
+            self.snap_geometry_check(j, a, geometry)?;
             let side = SideSpec::Geometry(self.geometry_spec(geometry)?);
             let r = &self.state().assemblies.joints[&j];
             let mut redefine = RedefineJoint {
