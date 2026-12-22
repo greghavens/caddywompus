@@ -606,6 +606,8 @@ struct NamePlan {
     class: Option<usize>,
     first_class: Option<usize>,
     class_conflict: bool,
+    /// Name and class of every net folded in, in order.
+    touched: Vec<(String, usize)>,
 }
 
 impl NamePlan {
@@ -621,6 +623,11 @@ impl NamePlan {
         at: usize,
     ) -> Result<Vec<Conflict>, EcadError> {
         let mut found = Vec::new();
+        if let Some(c) = class
+            && level > LEVEL_NONE
+        {
+            self.touched.push((name.to_owned(), c));
+        }
         if self.first_class.is_none() {
             self.first_class = class;
         }
@@ -1101,7 +1108,7 @@ impl Schematic {
             }
         }
         let path = expand_path_indexed(points, bend);
-        self.route_paths(sheet, &[path], given, class, policy)
+        self.route_paths(sheet, &[path], &[], given, class, policy)
     }
 
     /// The name and class checks shared by `addByPath` and `addByPins`: the given
