@@ -173,7 +173,7 @@ pub fn orientation_in_range(
 }
 
 /// Angular tolerance (radians) of orientation equality.
-pub const ORIENTATION_EPS_RAD: f64 = 1e-6;
+pub const ORIENTATION_EPS_RAD: f64 = 1e-9;
 
 /// Whether two orientations (radians) are equal (`isEqual`): the tilts differ by less than
 /// [`ORIENTATION_EPS_RAD`], and then either the tilt is within it of 0 or π (the turn does not
