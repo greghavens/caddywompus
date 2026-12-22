@@ -48,7 +48,7 @@ use crate::body::{FaceKind, FaceRef};
 use crate::error::SheetMetalError;
 use crate::geometry::{FlatLayout, FlatLine, flat_layout};
 use crate::rules;
-use crate::timeline::Timeline;
+use crate::timeline::{NameClass, Timeline};
 use crate::value::api;
 
 /// The null-stationary-face message of `createFlatPattern`.
@@ -70,7 +70,8 @@ const NO_BENDS_FOUND_MSG: &str = "the flat pattern has no bends";
 /// `getBendInfo` with an edge that is not one of the pattern's bend lines.
 const BEND_EDGE_MUST_BE_FROM_BEND_LINES_BODY_MSG: &str =
     "the edge is not one of this flat pattern's bend lines";
-/// The flat pattern's name.
+/// The base word of a flat pattern's name; flat patterns are numbered on their own
+/// counter from 1, and the name cannot be changed.
 const DEFAULT_FLAT_PATTERN_NAME: &str = "FlatPattern";
 
 // Branch thresholds of the compensation formulas, kept as exact literals so the
@@ -174,8 +175,9 @@ impl FlatPattern {
                 Some(line_body(&layout.extent_lines)?),
             )
         };
+        let number = timeline.take_name_number(NameClass::FlatPattern);
         Ok(Self {
-            name: DEFAULT_FLAT_PATTERN_NAME.to_owned(),
+            name: format!("{DEFAULT_FLAT_PATTERN_NAME}{number}"),
             stationary_face,
             layout,
             flat_identity: Rc::new(()),
@@ -630,7 +632,7 @@ mod tests {
         let pattern = component
             .create_flat_pattern(Some(top_face(&timeline)))
             .unwrap();
-        assert_eq!(pattern.name(), DEFAULT_FLAT_PATTERN_NAME);
+        assert_eq!(pattern.name(), "FlatPattern1");
         // Straight legs of 5.5 and 1.5 plus the quarter-turn allowance.
         let bb = pattern.flat_body().bounding_box();
         assert_near(bb.min.x, 0.0);
