@@ -25,9 +25,10 @@ use crate::health::{DefaultCatalog, MessageCatalog, error_or_warning_message};
 use crate::journal::{BulbTarget, Op, ParamEdit, Seed, Transaction, UserParamSource};
 use crate::params::{ParamOwner, ParamStore, is_text, request_error};
 use crate::recompute::{
-    DEP_INPUT, DefaultComputer, FeatureComputer, compute_all, compute_minimum, would_cycle,
+    DEP_INPUT, DefaultComputer, FeatureComputer, compute_all, compute_minimum,
+    compute_time_in_theory, sort_entries, would_cycle,
 };
-use crate::state::{EntryData, State};
+use crate::state::{EntryData, Node, State};
 use crate::types::{
     DesignIntent, DesignType, Entity, EntryKey, EntryKind, HealthState, OccurrenceKey, ParamKey,
     ParameterValueType, SketchDimensionKind, Transform, ValueInput, VisibilityFlag,
@@ -1923,6 +1924,84 @@ impl Design {
         })
     }
 
+    /// The minimum compute: recomputes the nodes still flagged edited and everything
+    /// that depends on them. A direct design clears the flags and computes nothing.
+    ///
+    /// # Errors
+    /// A dependency cycle among the entries to compute.
+    pub fn compute_minimum(&mut self) -> DesignResult<()> {
+        let mut events = Vec::new();
+        let result = compute_minimum(&mut self.state, self.computer.as_mut(), &mut events);
+        self.events.deliver(&events);
+        result
+    }
+
+    /// The nodes still flagged for recompute: timeline entries and parameters, entries
+    /// first in timeline order, then parameters.
+    #[must_use]
+    pub fn edited_nodes(&self) -> Vec<EditedNode> {
+        let mut entries = Vec::new();
+        let mut params = Vec::new();
+        for node in &self.state.edited {
+            match node {
+                Node::Entry(index) => entries.push(EditedNode::Entry(self.state.entry_key(*index))),
+                Node::Param(index) => params.push(EditedNode::Parameter(self.state.param_key(*index))),
+            }
+        }
+        entries.extend(params);
+        entries
+    }
+
+    /// Whether the dependency sort of the entries is current: the entries sort without
+    /// a cycle.
+    #[must_use]
+    pub fn sort_is_current(&self) -> bool {
+        sort_entries(&self.state).is_ok()
+    }
+
+    /// The seconds the last compute of the entry took; `None` before its first compute.
+    ///
+    /// # Errors
+    /// A stale or foreign key.
+    pub fn entry_compute_time(&self, key: EntryKey) -> DesignResult<Option<f64>> {
+        let index = self.entry_index(key)?;
+        Ok(self
+            .state
+            .results
+            .get(&index)
+            .filter(|r| r.computations > 0)
+            .map(|r| r.compute_seconds))
+    }
+
+    /// The entries the last compute computed, in compute order.
+    #[must_use]
+    pub fn last_computed_entries(&self) -> Vec<EntryKey> {
+        self.state
+            .last_computed
+            .iter()
+            .filter(|i| self.state.entry(**i).is_some())
+            .map(|i| self.state.entry_key(*i))
+            .collect()
+    }
+
+    /// The predicted serial and parallel compute times in seconds with `cores` workers,
+    /// from the last compute times; `None` for a direct design. Nothing is computed.
+    #[must_use]
+    pub fn compute_time_in_theory(&self, cores: usize) -> Option<(f64, f64)> {
+        compute_time_in_theory(&self.state, cores)
+    }
+
+    /// Whether nodes that project faces are computed as early as their inputs allow.
+    #[must_use]
+    pub const fn compute_earliest_for_project_face(&self) -> bool {
+        self.state.compute_earliest_for_project_face
+    }
+
+    /// Sets whether nodes that project faces are computed as early as their inputs allow.
+    pub fn set_compute_earliest_for_project_face(&mut self, on: bool) {
+        self.state.compute_earliest_for_project_face = on;
+    }
+
     /// `Design.findEntityByToken`: the entries whose feature carries the token.
     ///
     /// # Errors
@@ -2584,4 +2663,13 @@ impl Design {
         }
         self.state.params.record(key.index).map(|r| r.number)
     }
+}
+
+/// A node still flagged for recompute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditedNode {
+    /// A timeline entry.
+    Entry(EntryKey),
+    /// A parameter.
+    Parameter(ParamKey),
 }
