@@ -159,7 +159,7 @@ pub fn add_hidden_thread_for_hole(comp: &mut Component, hole: FeatureId) -> Opti
     // mode whose designation table carries the string wins (CF-37).
     let thread_type = crate::thread::family_for_designation(&tapped.designation, is_tapered)?;
     let mut info =
-        ThreadInfo::create(is_tapered, true, thread_type, &tapped.designation, "", true).ok()?;
+        ThreadInfo::for_tapped_hole(is_tapered, true, thread_type, &tapped.designation).ok()?;
     // The flags the stored state takes from the hole, extracted before the
     // mutable feature allocation.
     let (is_modeled, is_full_length, thread_length, thread_offset) = (

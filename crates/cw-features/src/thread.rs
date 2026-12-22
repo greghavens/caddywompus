@@ -389,6 +389,32 @@ impl ThreadInfo {
         Ok(info)
     }
 
+    /// The info of a tapped hole's thread: the designation's first class of
+    /// the gender. The tapped record names no class, so the hidden thread
+    /// takes the first one the tables list for that designation and gender.
+    pub(crate) fn for_tapped_hole(
+        is_tapered: bool,
+        is_internal: bool,
+        thread_type: &str,
+        thread_designation: &str,
+    ) -> Result<Self, FeatureError> {
+        let class = resolve_family(thread_type, is_tapered)
+            .and_then(|family| find_designation(family, thread_designation))
+            .and_then(|(_, designation)| {
+                entries_of_designation(designation)
+                    .find(|&entry| entry_gender(entry) == gender_bit(is_internal))
+            })
+            .map_or("", |entry| THREAD_ENTRIES[entry].class);
+        Self::create(
+            is_tapered,
+            is_internal,
+            thread_type,
+            thread_designation,
+            class,
+            true,
+        )
+    }
+
     /// Runs the table lookup into this info. An unknown family or designation
     /// changes nothing; a designation whose class does not match has already
     /// written the keys, the gender and the designation (so the pitch follows it)
