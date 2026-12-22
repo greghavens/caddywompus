@@ -1,9 +1,10 @@
 //! Differential-confirmation pins for the open choices of `UNCERTAIN.md`.
 //!
-//! Every test here is `#[ignore = "needs differential confirmation"]`: it
-//! pins the behaviour the crate implements today, and its doc comment states
-//! what to compare against Fusion (the register row of the area feature map).
-//! Run with `cargo test -p cw-tspline -- --ignored`.
+//! Unconfirmed tests here are `#[ignore = "needs differential confirmation"]`:
+//! they pin the behaviour the crate implements today, and their doc comments
+//! state what to compare against Fusion (the register row of the area feature
+//! map). Confirmed tests stand as active regressions. Run the open ones with
+//! `cargo test -p cw-tspline -- --ignored`.
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_tspline::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
@@ -517,7 +518,6 @@ fn handles_stay_valid_after_edit() {
 /// for them — is open. The crate raises code 2 when the stored reference has
 /// no target. Query it in a direct design under Wine.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn parent_form_feature_code_2() {
     let mut collection = collection();
     create_box(&mut collection);
