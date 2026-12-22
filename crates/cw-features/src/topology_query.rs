@@ -1,10 +1,9 @@
 //! Read-only queries on registered body topology that the feature checks use:
-//! face adjacency through shared edges, tangent face chains, free edges and
-//! edge end points. These read the shape; they build nothing.
+//! face adjacency through shared edges, tangent face chains and free edges.
+//! These read the shape; they build nothing.
 
 use std::collections::BTreeSet;
 
-use cw_math::Point3;
 use cw_math::eval::SurfaceEvaluator;
 use cw_topology::{EdgeId, FaceId, Topology};
 
@@ -98,15 +97,4 @@ pub(crate) fn faces_connected(topo: &Topology, faces: &[FaceId]) -> bool {
 /// edge of an open sheet).
 pub(crate) fn is_free_edge(topo: &Topology, edge: EdgeId) -> bool {
     topo.edge_coedges(edge).len() == 1
-}
-
-/// The start and end points of `edge`.
-pub(crate) fn edge_end_points(topo: &Topology, edge: EdgeId) -> Option<(Point3, Point3)> {
-    let e = topo.edge(edge)?;
-    Some((topo.vertex(e.start)?.point, topo.vertex(e.end)?.point))
-}
-
-/// Whether `edge` is closed (it starts and ends on the same vertex).
-pub(crate) fn is_closed_edge(topo: &Topology, edge: EdgeId) -> bool {
-    topo.edge(edge).is_some_and(cw_topology::Edge::is_closed)
 }
