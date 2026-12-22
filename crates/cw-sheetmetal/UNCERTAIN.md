@@ -618,6 +618,13 @@ validation runs on the stored record, which is what the model checks.
 **Modeled:** arbitrary edge ids pass the resolution and the recompute leaves the stored
 kind untouched; the verified validation literals and conditions are recorded at the
 `add`/setter doc sites.
+**Checked (2026-12-21, decompiled):** the recompute trace body (1810e8c10) is dumped and
+carries the full error family inline — `"CORNER_INVALID_EDGE_SELECTION"`,
+`"CORNER_NO_SHEET_METAL_DATA"`, `"CORNER_BEND_TYPE_CHANGED"`, `"CORNER_INVALID_BEND_TYPE"`,
+`"CORNER_UNKNOWN_BEND_TYPE"`, `"CORNER_DETERMINE_BEND_TYPE_FAILED"`,
+`"CORNER_INITIALIZATION_FAILED"` and `"CORNER_INVALID_CONTEXT"` — matching the traced
+classification flow; the edge-path resolution itself needs real bodies and stays
+unmodeled.
 **Needs:** measured fixtures with real bodies (§23 items 5, 18) and an oracle capture of
 the edge-switch recompute.
 **Pin:** `corner_geometry_checks_unmodeled`.
@@ -630,9 +637,15 @@ support gate always passes, a null overlap is rejected with "Invalid overlap arg
 (code 3) and the input delegation applies whatever value it is given.
 **Modeled:** the unconditional path (null overlap rejected, value stored, trace
 recorded); the state-machine expectation is not enforced.
-**Needs:** oracle measurement of a symmetric-gap input switched to Overlap with a stale
-overlap value, and of the feature-side switchers' state checks.
-**Pin:** `corner_alignment_state_machine`.
+**Confirmed (2026-12-21, decompiled):** the dumped feature-side switcher bodies confirm the
+unconditional path — `setToOverlapAlignmentType` (1806efb40) runs the support gate
+(`"Feature not supported"`, line 0xc0, code 3), the null-overlap rejection (`"Invalid overlap
+argument"`, line 0xc1, code 3) and the input delegation (1806ef3f0 → vfunction30) with **no**
+state consultation; `setToSymmetricGapAlignmentType` (1806efe10) is the same shape without
+the overlap argument (lines 0xae–0xb1). The pin test `corner_alignment_state_machine` runs
+active.
+**Needs:** nothing further.
+**Pin:** `corner_alignment_state_machine` (active regression test, no longer ignored).
 
 ### SM-39 — join geometry, body resolution and compute context unmodeled
 The join's body-level behavior needs real bodies: the `createInput` same-body check
@@ -649,6 +662,13 @@ angle sign) and the created parameters are unsettled (U-41).
 **Modeled:** arbitrary edge ids pass the factory and `add`; the modelable compute
 passes (radius, the Tear depth substitution, the toolkit relief check) are free
 functions; the verified literals are recorded at the factory/add/setter doc sites.
+**Checked (2026-12-21, decompiled):** the body-resolution literals are confirmed —
+`"Could not determine parent bodies of the input edges"` (180b06f10), `"edgeOne and
+edgeTwo must belong to different bodies"` (180b06f48), `"JOIN_BY_BEND_EDGE_REFERENCE_LOST"`
+(1821b9438), `"JOIN_BY_BEND_BODY_SPLIT"` (1821b9460) and `"SM_BEND_SAME_BODY"` (18003bd88),
+with the compute-failure pair `"SM_BEND_JUNCTION_INTERSECTION_FAILED"` (18003bbe8) and
+`"SM_BEND_GEOMETRY_ELIMINATES_PLATE"` (18003bcb0) in the NaSheetmetal table; the checks
+need real bodies and stay unmodeled.
 **Needs:** the U-41 fixture (two flat plates in one component with measured edge
 positions: body names, entity tokens, bend face geometry, parameters, relief
 readback) and persistent-token resolution through recompute (§23 items 5, 18).
@@ -664,6 +684,12 @@ and depth ≥ width/2; kind 1 needs width ≠ 0 and depth ≠ 0).
 **Modeled:** the check takes the kind explicitly; the mapping function models
 Tear → 1 (the suggestion) with Straight → 0 and Round → 2 by the internal enum
 order.
+**Checked (2026-12-21, decompiled):** the compute body (1810f78a0) is dumped and confirms
+the depth-substitution branch: the relief shape is read via `getReliefShapeOverride` (with
+a rule width/depth/remnant fallback), and when the shape equals 1 the depth is replaced
+with 0.001 before `set_bend_relief` — matching the kind-1 check's "depth ≠ 0" requirement.
+The ReliefType argument itself passes through a stack slot the decompilation does not track,
+so the full shape → kind mapping stays invisible.
 **Needs:** oracle capture of the mapping register or measured relief geometry for
 each shape.
 **Pin:** `join_toolkit_kind_mapping`.
@@ -700,6 +726,15 @@ curve-path resolution failure (§1.10) is likewise geometric.
 modelable compute steps (§12.6 steps 4–8: angles with the resabs floor, K factor,
 radius, relief bounds, corner-relief size) are free functions; the verified
 literals are recorded at the factory/setter/add doc sites.
+**Checked (2026-12-21, decompiled):** every literal is confirmed in the dumped string
+tables — `"The stationary face must be on a sheet metal body."` (180b02360), `"The
+stationary face for a fold must be planar."` (180b02398), `"BEND_LINE_OUTSIDE_FACE_ERROR"`
+(1822bc890) and the compute-failure family `"FOLD_INVALID_BEND_LINE"` (1821bdbc8),
+`"FOLD_LOST_STATIONARY_FACE"` (18222e0c8), `"FOLD_UNEXPECTED_SPLIT_DETECTED"`
+(18222e0e8), `"FOLD_RELIEF_BODY_FAILURE"` (18222e288), `"FOLD_INSUFFICIENT_REMNANT_ERROR"`
+(18222e2a8), `"CORNER_RELIEF_WIRE_FAILURE"` (18222e1c0) — but no dumped body maps a throw
+site for the stationary-face or bend-line checks, so the check order stays per the
+registry trace.
 **Needs:** a measured fold fixture (sheet-metal body, planar stationary face,
 bend lines at known positions, computed bend geometry) and persistent-token
 resolution through recompute (§23 items 5, 18).
@@ -716,6 +751,12 @@ behave as documented, and how the pairing (`UnfoldFeature.refoldFeature`, often
 grouped rather than guaranteed; `RefoldFeature.unfoldFeature` never null)
 survives suppression and reopening. The model stands the pairing in with an
 explicit link (`UnfoldFeatures::link_refold`) for the group mechanism.
+**Checked (2026-12-21, decompiled):** bare `"Unfold"` (1821be768) and `"Refold"`
+(1821b9fd0) strings do exist in the NaFusion table, but they sit in the
+DesignCapture metadata cluster next to the `DcUnfoldFeature`/`DcRefoldFeature` class
+names and the icon paths (`"Unfold/16x16"`, `"Refold/16x16"`), so they read as feature
+metadata, not timeline instance names; the `UnfoldRefoldGroupModeName` symbol
+(18292c772, mangled) is confirmed too. No timeline-naming measurement exists.
 **Needs:** a measured unfold fixture (default names, the group name in the
 timeline, pairing after suppression/reopen).
 **Pin:** `unfold_refold_naming_and_grouping`.
@@ -745,6 +786,19 @@ mark_deformable direction, the unfold-all discard, the refold birthday = 0 when
 unassociated, `hasValidInputsForRefold`'s REFOLD_NO_BODY_INPUT →
 REFOLD_NO_TARGET_COMPONENT order) are free functions; the verified literals are
 recorded at the factory/setter/add doc sites.
+**Checked (2026-12-21, decompiled):** every literal is confirmed in the dumped string
+tables — `"Invalid bend face"` (180b19908), `"Invalid bend face argument"` (180b19ca8),
+`"One or more bend faces are invalid for unfold: ..."` (180b19d50), `"The stationary
+face for unfold must be planar."` (180b1a320), `"Each bend face for unfold must be
+cylindrical (inner or outer bend wall on sheet metal)."` (180b1a350), `"All bend faces
+must be on the same sheet metal body."` (180b1a538), `"Stationary face must be on a
+sheet metal body"` (180b1a718), `"Each bend face must belong to the same component ..."`
+(180b1a750), `"Each bend face must be associated with a valid body."` (180b1a7b8),
+`"Each bend face must be on a sheet metal body."` (180b1a7f0) — and the compute-failure
+family `"UNFOLD_FEATURE_NO_STATIONARY_FACE"` (1821be788), `"UNFOLD_FEATURE_BENDFACE_REF_LOST"`
+(1822bb070), `"UNFOLD_NO_BENDS_FOR_STATIONARAY"` (1822bafb8), `"NoStationaryEntity"`
+(18003ae80), `"RefoldComputeError"` (18003ac28) — but no dumped body maps a throw site
+for the setter checks, so their order stays per the registry trace.
 **Needs:** a measured unfold fixture (sheet-metal body, planar stationary face,
 known bend faces, computed flat layout) and refold pairing through recompute.
 **Pin:** `unfold_geometry_checks_unmodeled`.
@@ -774,6 +828,18 @@ the one-per-component refusal literal, the FlatPatternComponent rejection
 ("createFlatPattern not allowed for FlatPatternComponent", 1807106c0), the
 product holding the pattern and `deleteMe` dropping it, and the default name
 (unmeasured).
+**Checked (2026-12-21, decompiled):** the factory body itself is dumped (1801fc030) and
+confirms the modeled order — null stationary face throws `"Invalid argument
+stationaryFace"` (line 0x765, code 3) first, then the existing-pattern lookup throws
+`"Flat pattern already exists for component, you may want to use flatPattern instead
+of createFlatPattern"` (line 0x76b, code 3), then the body-type check throws `"Body of
+selected face is not sheetmetal type"` (line 0x771, code 3), then the smData null check
+(code 2, line 0x774) and the stationary-face validity check; the FlatPatternComponent
+refusal literal (180afe2e8) and the update failures `"FlatPatternUpdateNULLAsset"`
+(1822a28d0), `"FlatPatternUpdateNULLDocument"` (1822a2930), `"FlatPatternUpdateInvalidAsset"`
+(1822a29a0), `"ErrorsInFlatDuringSaveMain"` (1801f0000) are confirmed in the dumped
+tables. The default name, the timeline behavior (U-49) and the automatic-update tail
+stay unmeasured, so the pin stands.
 **Needs:** a measured fixture (default name, timeline object after create/edit/
 delete, out-of-date flats after a parameter edit).
 **Pin:** `flat_pattern_creation_and_lifecycle`.
@@ -801,6 +867,16 @@ is not passed), the compensation branches (S = 2(R + T); C applied a second
 time above π, `bendAllowanceFromCompensation` 1800ce1b0, no fallback), the
 convention fix K = (BA/θ − R)/T and `convertToKFactor` 1800ce8d0 (kinds 1–4,
 fallback 0.44 when θ or T < 1e-10 or unknown kind).
+**Checked (2026-12-21, decompiled):** the stationary-face literals are confirmed —
+`"Body of selected face is not sheetmetal type"` (1809a1ae8) and `"stationaryFace is
+not valid, a side face may have been selected."` (1809a1b40) — and the former now has a
+dumped throw site: it is the body-type check inside the flat-pattern factory body
+(1801fc030, line 0x771, code 3), not a standalone geometry pass; `"Invalid input
+bendEdge"` (180afb280) is confirmed in the table with no dumped throw site; the
+compute-failure family `"FLATPATTERN_ERROR"` (1821b6740), `"FLATPATTERN_COLLISION"`
+(18222dae0), `"FLATPATTERN_ALIGNMENT_LOST_EDGE_REF"` (1821b72c0),
+`"FLATPATTERN_FEATURE_NO_ALIGN_FACE"` (1821b7e48) and the warning
+`"FLATPATTERN_USING_CACHE_ALIGN_FACE"` (1822bab18) are confirmed in the NaFusion table.
 **Needs:** measured flat-pattern fixtures (bodies, faces, multi-bend layouts,
 both bend directions, ruled/lofted transitions, cosmetic bends beyond the
 single §22.1 fixture).

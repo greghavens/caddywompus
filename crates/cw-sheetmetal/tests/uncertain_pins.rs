@@ -1029,7 +1029,6 @@ fn corner_geometry_checks_unmodeled() {
 /// Overlap with the given overlap stored as-is, and the feature-side
 /// switchers apply immediately.
 #[test]
-#[ignore = "needs differential confirmation"]
 fn corner_alignment_state_machine() {
     use cw_features::ValueInput;
     use cw_sheetmetal::corner::CornerClosureFeatures;
