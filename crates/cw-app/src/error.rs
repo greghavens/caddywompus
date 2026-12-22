@@ -240,21 +240,18 @@ mod tests {
 
     #[test]
     fn exact_save_codes_survive_the_sink() {
-        let _ = api(|| -> AppResult<()> {
-            Err(AppError::new(ErrorCode::FileReadOnly, "read only"))
-        });
+        let _ =
+            api(|| -> AppResult<()> { Err(AppError::new(ErrorCode::FileReadOnly, "read only")) });
         assert_eq!(last_error(), (202, "read only".to_owned()));
         let _ = api(|| -> AppResult<()> { Err(AppError::new(ErrorCode::DiskFull, "full")) });
         assert_eq!(last_error(), (201, "full".to_owned()));
         // A plain code-200 error with another message reads back as 200.
-        let _ = api(|| -> AppResult<()> {
-            Err(AppError::new(ErrorCode::CloseCancelled, "cancelled"))
-        });
+        let _ =
+            api(|| -> AppResult<()> { Err(AppError::new(ErrorCode::CloseCancelled, "cancelled")) });
         assert_eq!(last_error(), (200, "cancelled".to_owned()));
         // The class code of a wrong value kind.
-        let _ = api(|| -> AppResult<()> {
-            Err(AppError::new(ErrorCode::ValueNotOfType, "not real"))
-        });
+        let _ =
+            api(|| -> AppResult<()> { Err(AppError::new(ErrorCode::ValueNotOfType, "not real")) });
         assert_eq!(last_error(), (100, "not real".to_owned()));
     }
 }

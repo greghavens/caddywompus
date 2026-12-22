@@ -273,7 +273,14 @@ mod tests {
         assert_eq!(SELECTION_FILTERS.len(), 54);
         assert!(is_selection_filter("PMI"));
         assert!(is_selection_filter("UserCoordinateSystems"));
-        for bad in ["InvalidFilter", "BRepBodies", "All", "Meshes", "SketchArcs", "solidbodies"] {
+        for bad in [
+            "InvalidFilter",
+            "BRepBodies",
+            "All",
+            "Meshes",
+            "SketchArcs",
+            "solidbodies",
+        ] {
             assert!(!is_selection_filter(bad), "{bad}");
         }
         let mut sorted = SELECTION_FILTERS.to_vec();

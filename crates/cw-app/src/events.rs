@@ -97,7 +97,10 @@ impl<A> Event<A> {
     /// The number of live connected handlers.
     #[must_use]
     pub fn handler_count(&self) -> usize {
-        self.handlers.iter().filter(|w| w.strong_count() > 0).count()
+        self.handlers
+            .iter()
+            .filter(|w| w.strong_count() > 0)
+            .count()
     }
 
     fn prune(&mut self) {

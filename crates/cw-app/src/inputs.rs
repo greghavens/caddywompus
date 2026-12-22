@@ -282,19 +282,12 @@ impl SliderData {
     #[must_use]
     pub fn is_value_valid(&self, handle: usize, v: f64) -> bool {
         const TOL: f64 = 1e-6;
-        let narrow = |x: f64| -> f64 {
-            if self.integer {
-                x
-            } else {
-                f64::from(x as f32)
-            }
-        };
+        let narrow = |x: f64| -> f64 { if self.integer { x } else { f64::from(x as f32) } };
         let v = narrow(v);
         let (lo, hi) = (narrow(self.minimum), narrow(self.maximum));
         match handle.checked_sub(1).and_then(|p| self.values.get(p)) {
             Some(prev) => {
-                if v.partial_cmp(&narrow(*prev)) != Some(std::cmp::Ordering::Greater)
-                    && !v.is_nan()
+                if v.partial_cmp(&narrow(*prev)) != Some(std::cmp::Ordering::Greater) && !v.is_nan()
                 {
                     return false;
                 }
@@ -307,8 +300,7 @@ impl SliderData {
         }
         match self.values.get(handle + 1) {
             Some(next) => {
-                if v.partial_cmp(&narrow(*next)) != Some(std::cmp::Ordering::Less) && !v.is_nan()
-                {
+                if v.partial_cmp(&narrow(*next)) != Some(std::cmp::Ordering::Less) && !v.is_nan() {
                     return false;
                 }
             }
@@ -503,13 +495,25 @@ fn check_id(id: &str) -> AppResult<()> {
     if is_valid_id(id) {
         Ok(())
     } else {
-        Err(AppError::bad_call("the id has characters that are not allowed"))
+        Err(AppError::bad_call(
+            "the id has characters that are not allowed",
+        ))
     }
 }
 
 fn limit_ok(v: f64, min: Limit, max: Limit) -> bool {
-    let low = !min.on || if min.inclusive { v >= min.value } else { v > min.value };
-    let high = !max.on || if max.inclusive { v <= max.value } else { v < max.value };
+    let low = !min.on
+        || if min.inclusive {
+            v >= min.value
+        } else {
+            v > min.value
+        };
+    let high = !max.on
+        || if max.inclusive {
+            v <= max.value
+        } else {
+            v < max.value
+        };
     low && high
 }
 
@@ -587,13 +591,7 @@ impl CommandInputs {
             .ok_or_else(|| AppError::deleted("the input was deleted"))
     }
 
-    fn push(
-        &mut self,
-        parent: Option<InputId>,
-        id: &str,
-        name: &str,
-        kind: InputKind,
-    ) -> InputId {
+    fn push(&mut self, parent: Option<InputId>, id: &str, name: &str, kind: InputKind) -> InputId {
         self.inputs.push(CommandInput {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -1095,7 +1093,12 @@ impl CommandInputs {
     /// # Errors
     /// Code 3 for a bad id, a parent (tabs cannot nest in groups or tabs), or no name and
     /// no icon.
-    pub fn add_tab_input(&mut self, id: &str, name: &str, resource_folder: &str) -> AppResult<InputId> {
+    pub fn add_tab_input(
+        &mut self,
+        id: &str,
+        name: &str,
+        resource_folder: &str,
+    ) -> AppResult<InputId> {
         api(|| {
             check_id(id)?;
             if name.is_empty() && resource_folder.is_empty() {
@@ -1123,7 +1126,9 @@ impl CommandInputs {
     pub fn add_nested_tab_input(&mut self, parent: InputId, id: &str) -> AppResult<InputId> {
         api(|| {
             let _ = (parent, id);
-            Err(AppError::bad_call("a tab cannot be added under a group or tab"))
+            Err(AppError::bad_call(
+                "a tab cannot be added under a group or tab",
+            ))
         })
     }
 
@@ -1287,7 +1292,9 @@ impl CommandInputs {
                     ..
                 } => {
                     *expression = text.to_owned();
-                    match evaluate(text, unit_type, &ctx).filter(|v| (*minimum..=*maximum).contains(v)) {
+                    match evaluate(text, unit_type, &ctx)
+                        .filter(|v| (*minimum..=*maximum).contains(v))
+                    {
                         Some(v) => {
                             *value = v;
                             *valid = true;
@@ -1385,7 +1392,12 @@ impl CommandInputs {
     ///
     /// # Errors
     /// Code 3 for an input that is not a value input.
-    pub fn set_limit_inclusive(&mut self, id: InputId, maximum_side: bool, inclusive: bool) -> AppResult<bool> {
+    pub fn set_limit_inclusive(
+        &mut self,
+        id: InputId,
+        maximum_side: bool,
+        inclusive: bool,
+    ) -> AppResult<bool> {
         api(|| match &mut self.get_mut(id)?.kind {
             InputKind::Value {
                 minimum, maximum, ..
@@ -1697,9 +1709,10 @@ impl CommandInputs {
     /// Code 3 when the group may not collapse.
     pub fn set_expanded(&mut self, id: InputId, expanded: bool) -> AppResult<bool> {
         api(|| {
-            let nested = self.get_mut(id)?.parent.is_some_and(|p| {
-                matches!(self.inputs[p.0].kind, InputKind::Group { .. })
-            });
+            let nested = self
+                .get_mut(id)?
+                .parent
+                .is_some_and(|p| matches!(self.inputs[p.0].kind, InputKind::Group { .. }));
             match &mut self.get_mut(id)?.kind {
                 InputKind::Group {
                     is_expanded,
@@ -1869,9 +1882,7 @@ impl CommandInputs {
     #[must_use]
     pub fn value(&self, id: InputId) -> Option<f64> {
         match self.get(id).map(|i| &i.kind) {
-            Some(InputKind::Value { value, .. } | InputKind::Spinner { value, .. }) => {
-                Some(*value)
-            }
+            Some(InputKind::Value { value, .. } | InputKind::Spinner { value, .. }) => Some(*value),
             _ => None,
         }
     }
@@ -1924,7 +1935,9 @@ mod tests {
     fn root_view_flattens_and_ids_repeat() {
         let mut c = inputs();
         let g = c.add_group_input(None, "group", "Group").unwrap();
-        let child = c.add_string_value_input(Some(g), "same", "Child", "").unwrap();
+        let child = c
+            .add_string_value_input(Some(g), "same", "Child", "")
+            .unwrap();
         assert_eq!(c.count(), 2);
         assert_eq!(c.item_by_id("same").unwrap(), Some(child));
         c.add_string_value_input(None, "same", "A", "").unwrap();
@@ -1938,7 +1951,10 @@ mod tests {
         assert_eq!(last_error().0, 3);
         assert_eq!(c.item_by_id("missing").unwrap(), None);
         assert!(c.item(4).is_err());
-        assert!(c.add_bool_value_input(None, "a.b", "x", true, "", false).is_err());
+        assert!(
+            c.add_bool_value_input(None, "a.b", "x", true, "", false)
+                .is_err()
+        );
         // Deleting the group deletes its child.
         c.delete(g).unwrap();
         assert_eq!(c.count(), 2);
@@ -1976,7 +1992,10 @@ mod tests {
         c.set_expression(p, "1+").unwrap();
         assert_eq!(c.value(p), Some(0.5));
         assert!(!c.are_valid());
-        assert!(c.add_value_input(None, "u", "U", "badxx", &ValueInput::by_real(1.0)).is_err());
+        assert!(
+            c.add_value_input(None, "u", "U", "badxx", &ValueInput::by_real(1.0))
+                .is_err()
+        );
     }
 
     #[test]
@@ -1992,21 +2011,37 @@ mod tests {
             }
             _ => panic!(),
         }
-        assert!(c.add_slider_list_input(None, "t", "T", false, "cm", &[1.0, 2.0, 2.0], false).is_err());
-        assert!(c.add_slider_list_input(None, "t", "T", true, "", &[], false).is_err());
-        assert!(c.add_slider_list_input(None, "t", "T", true, "", &[1.0], true).is_err());
+        assert!(
+            c.add_slider_list_input(None, "t", "T", false, "cm", &[1.0, 2.0, 2.0], false)
+                .is_err()
+        );
+        assert!(
+            c.add_slider_list_input(None, "t", "T", true, "", &[], false)
+                .is_err()
+        );
+        assert!(
+            c.add_slider_list_input(None, "t", "T", true, "", &[1.0], true)
+                .is_err()
+        );
         // Handle 0 must stay below handle 1 and on the list.
         assert!(c.set_slider_value(s, 0, 5.0).unwrap());
         assert!(c.set_slider_value(s, 0, 7.0).is_err());
         assert!(c.set_slider_value(s, 0, 4.0).is_err());
-        let r = c.add_slider_input(None, "r", "R", true, "", 2.0, 8.0, true).unwrap();
+        let r = c
+            .add_slider_input(None, "r", "R", true, "", 2.0, 8.0, true)
+            .unwrap();
         match &c.get(r).unwrap().kind {
             InputKind::Slider(d) => assert_eq!(d.values, [2.0, 8.0]),
             _ => panic!(),
         }
-        assert!(c.add_slider_input(None, "q", "Q", true, "", 2.0, 2.0, false).is_err());
+        assert!(
+            c.add_slider_input(None, "q", "Q", true, "", 2.0, 2.0, false)
+                .is_err()
+        );
         assert!(c.set_slider_spin_step(r, 0.0).is_err());
-        let one = c.add_slider_input(None, "o", "O", false, "cm", 0.0, 1.0, false).unwrap();
+        let one = c
+            .add_slider_input(None, "o", "O", false, "cm", 0.0, 1.0, false)
+            .unwrap();
         assert!(c.set_slider_value(one, 1, 0.5).is_err());
         // Down to min − 1e-6 passes, further below fails.
         assert!(c.set_slider_value(one, 0, -0.000_000_5).unwrap());
@@ -2017,13 +2052,26 @@ mod tests {
     #[test]
     fn spinner_rules() {
         let mut c = inputs();
-        assert!(c.add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 0.0, 2.0).is_err());
-        assert!(c.add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 1.0, 10.0).is_err());
-        assert!(c.add_spinner_input(None, "i", "I", true, "", 5.0, 5.0, 1.0, 5.0).is_err());
-        let i = c.add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 1.0, 2.0).unwrap();
+        assert!(
+            c.add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 0.0, 2.0)
+                .is_err()
+        );
+        assert!(
+            c.add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 1.0, 10.0)
+                .is_err()
+        );
+        assert!(
+            c.add_spinner_input(None, "i", "I", true, "", 5.0, 5.0, 1.0, 5.0)
+                .is_err()
+        );
+        let i = c
+            .add_spinner_input(None, "i", "I", true, "", 1.0, 5.0, 1.0, 2.0)
+            .unwrap();
         assert!(c.set_spinner_value(i, 6.0).is_err());
         assert!(c.set_spinner_value(i, 5.0).unwrap());
-        let f = c.add_spinner_input(None, "f", "F", false, "mm", 0.0, 10.0, 0.1, 1.0).unwrap();
+        let f = c
+            .add_spinner_input(None, "f", "F", false, "mm", 0.0, 10.0, 0.1, 1.0)
+            .unwrap();
         c.set_expression(f, "20 mm").unwrap();
         assert_eq!(c.value(f), Some(2.0));
         c.set_expression(f, "200 mm").unwrap();
@@ -2047,9 +2095,18 @@ mod tests {
         assert!(items.delete(2).is_err());
         items.add_separator(-1).unwrap();
         assert!(!items.item(3).unwrap().is_selected);
-        let r = c.add_list_input(None, "r", "R", ListKind::RadioGroup).unwrap();
-        assert!(c.list_items_mut(r).unwrap().add("x", false, "icon", -1).is_err());
-        let b = c.add_list_input(None, "b", "B", ListKind::ButtonRow(true)).unwrap();
+        let r = c
+            .add_list_input(None, "r", "R", ListKind::RadioGroup)
+            .unwrap();
+        assert!(
+            c.list_items_mut(r)
+                .unwrap()
+                .add("x", false, "icon", -1)
+                .is_err()
+        );
+        let b = c
+            .add_list_input(None, "b", "B", ListKind::ButtonRow(true))
+            .unwrap();
         let row = c.list_items_mut(b).unwrap();
         row.add("ignored", true, "i", -1).unwrap();
         row.add("ignored", true, "i", -1).unwrap();
@@ -2131,8 +2188,20 @@ mod tests {
         let t2 = c.add_tab_input("t2", "Two", "").unwrap();
         assert!(c.add_nested_tab_input(outer, "t3").is_err());
         c.activate_tab(t2).unwrap();
-        assert!(matches!(c.get(t1).unwrap().kind, InputKind::Tab { is_active: false, .. }));
-        assert!(matches!(c.get(t2).unwrap().kind, InputKind::Tab { is_active: true, .. }));
+        assert!(matches!(
+            c.get(t1).unwrap().kind,
+            InputKind::Tab {
+                is_active: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            c.get(t2).unwrap().kind,
+            InputKind::Tab {
+                is_active: true,
+                ..
+            }
+        ));
         assert!(c.add_image_input(None, "img", "I", "missing.png").is_err());
         let sep = c.add_separator_input(Some(outer), "sep").unwrap();
         assert_eq!(c.get(sep).unwrap().parent, Some(outer));

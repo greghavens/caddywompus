@@ -198,7 +198,10 @@ impl PartialEq for ValueInput {
 }
 
 fn not_of_type(what: &str) -> AppError {
-    AppError::new(ErrorCode::ValueNotOfType, format!("the value is not {what}"))
+    AppError::new(
+        ErrorCode::ValueNotOfType,
+        format!("the value is not {what}"),
+    )
 }
 
 impl ValueInput {
@@ -728,7 +731,9 @@ mod tests {
     #[test]
     fn named_values_iteration_order_matches_the_recorded_run() {
         let mut nv = NamedValues::create();
-        for name in ["d", "b", "aa", "c", "z", "x", "alpha", "beta", "q", "Y", "d"] {
+        for name in [
+            "d", "b", "aa", "c", "z", "x", "alpha", "beta", "q", "Y", "d",
+        ] {
             nv.add(name, ValueInput::by_string(name)).unwrap();
         }
         assert_eq!(nv.count(), 10);
