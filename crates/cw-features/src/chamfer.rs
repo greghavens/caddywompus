@@ -440,7 +440,7 @@ pub enum LegacyChamferSetting {
 /// **left** of the edge and `distanceTwo` along the face on the **right** (relative
 /// to the edge direction); the distance-and-angle distance lies along the right
 /// face and the angle leans toward the left face. **The angle cannot be negative**
-/// (a geometry convention, not an API check). In the reference kernel the two
+/// (a geometry convention, not an API check). In the kernel the two
 /// distances swap when the edge is reversed (reversing swaps the chamfer's two
 /// range values and nothing else).
 #[derive(Clone, Debug)]
