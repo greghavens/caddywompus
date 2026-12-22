@@ -42,6 +42,14 @@ fn scratch_dir(tag: &str) -> PathBuf {
 
 // ---------------------------------------------------------------------------
 // UNCERTAIN 1: import failure error texts are the crate's own (register 01).
+// Settled 2026-12-22 from the decompiled add_raw throw-sites (registry holds
+// the addresses): the failure codes split in two — code 3 for an unsupported
+// extension or bad filename parameter, code 2 for content/validation/execute
+// failures. The native throw-site texts are request-internal strings, not
+// user-facing file-naming texts, and the binding surfaces carry no
+// import-failure texts, so the crate's own texts are what is observed. The
+// exact native user-facing text mapping stays a Wine getLastError differential
+// target, so the pin stands ignored.
 // ---------------------------------------------------------------------------
 
 #[test]

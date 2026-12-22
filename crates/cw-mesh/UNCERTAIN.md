@@ -10,13 +10,18 @@ feature map; items 25 and 26 are new and are proposed as register rows 89 and
 
 ## Import (§7.1)
 
-1. **Import failure error texts** (register 01). The codes are settled: an
-   unreadable file, an STL that passes neither content test, and any parser
-   failure all fail the import with code 2 (`InternalValidationError`). The
-   Python/JS binding texts and codes for these cases are not recorded. The
-   crate's own texts are used (the read failure names the file). Compare:
-   `getLastError` from the original under Wine for each failing case. Isolated
-   in `readers` (`add_mesh_file`); test `import_failure_error_texts_are_crate_own`.
+1. **Import failure error texts** (register 01) — **pin stands, annotated
+   2026-12-22**. Settled from the decompiled `add_raw` throw-sites (the private
+   registry holds the addresses and verbatim strings): the failure codes split in
+   two — code 3 for an unsupported extension or a bad filename parameter, code 2
+   (`InternalValidationError`) for content, validation and execute failures. The
+   native throw-site texts are request-internal strings, not user-facing
+   file-naming texts, and the binding surfaces carry no import-failure texts or
+   codes, so the crate's own texts (the read failure names the file) are what is
+   observed. The exact native user-facing text mapping stays the Wine
+   `getLastError` differential remainder. Isolated in `readers`
+   (`add_mesh_file`); test `import_failure_error_texts_are_crate_own` (pin
+   stands, annotated settled divergence).
 2. **Format detection is extension-only** (register 22) — **resolved 2026-12-21**.
    §7.1 step 2 decides the
    reader from the filename extension (lower-cased, exactly four characters
