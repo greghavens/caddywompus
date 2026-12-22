@@ -2,7 +2,7 @@
 //!
 //! Each test was resolved against the reference evidence recorded in the review registry
 //! (December 2026 pass): most are confirmed or confirmed-divergent (model kept) and run
-//! un-pinned. The tests that remain `#[ignore]` cover items the static evidence could not
+//! un-pinned. The tests that remain `#[ignore]` cover items the recorded evidence could not
 //! answer (UNCERTAIN.md items 20, 21, 26).
 
 mod common;
@@ -42,7 +42,7 @@ fn vector_transform_ignores_translation() {
 
 #[test]
 fn matrix_transform_by_order() {
-    // Confirmed: the reference transform pre-multiplies self = M·self (assembly-verified).
+    // Confirmed: the reference transform pre-multiplies self = M·self.
     // "Apply T, then R" gives (0,1,0). Item 5.
     let mut m = Matrix4::from_translation(Vector3::X);
     m.transform_by(

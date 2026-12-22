@@ -1,24 +1,22 @@
 # cw-math: behaviour confirmed against Fusion (register)
 
 Each item below is a choice this crate made where Fusion's exact behaviour had to be confirmed.
-All 26 items were resolved in a static reading pass (December 2026) against the evidence
-recorded in the review registry: the API-layer module, the script wrapper module, the kernel
-library, the sphere-related modules and the bounding-box type module. Module names, addresses
-and internal symbol names live in the review registry; this register keeps the behavioural
-contracts.
+All 26 items were resolved in a static reading pass (December 2026) against the recorded
+evidence in the review registry. Module names, addresses and internal symbol names live in the
+review registry; this register keeps the behavioural contracts.
 
 Status vocabulary:
 
-- **Confirmed** — the bodies match the model. The test is un-pinned and runs as an active
-  regression.
-- **Confirmed-divergent** — the bodies settled Fusion's behaviour and it differs from the model.
-  The model is kept as the crate's contract; the divergence is recorded here and the test runs as
-  an active regression.
-- **Mechanism confirmed** — the mechanism is settled from the bodies but a specific value Fusion
-  produces is not recoverable; cw-math's choice is a valid instance of the mechanism. The test is
-  un-pinned with the caveat recorded.
-- **Pinned** — the cited bodies did not answer the pin's assertion. The `#[ignore]` stands and
-  the annotation records what was checked and where.
+- **Confirmed** — the recorded evidence matches the model. The test is un-pinned and runs as an
+  active regression.
+- **Confirmed-divergent** — the recorded evidence settled Fusion's behaviour and it differs from
+  the model. The model is kept as the crate's contract; the divergence is recorded here and the
+  test runs as an active regression.
+- **Mechanism confirmed** — the mechanism is settled from the recorded evidence but a specific
+  value Fusion produces is not recoverable; cw-math's choice is a valid instance of the
+  mechanism. The test is un-pinned with the caveat recorded.
+- **Pinned** — the recorded evidence did not answer the pin's assertion. The `#[ignore]` stands
+  and the annotation records what was checked and where.
 
 Dispositions (one per item): CONFIRMED ×8 (1, 2, 4, 5, 6, 14, 15, 25);
 CONFIRMED-DIVERGENT ×14 (3, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 22, 23, 24); MECHANISM
@@ -55,8 +53,8 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    CONFIRMED. No storage path rejects non-finite input, and both infinities are preserved as
    given. The reference normalise divides only when |v| exceeds the equal-vector tolerance: a
    NaN length fails the guard and the vector is returned unchanged, but an infinite length passes
-   it and scales the
-   vector — an infinite component can become NaN (inf · 0) while finite components are zeroed.
+   it and scales the vector — an infinite component can become NaN (inf · 0) while finite
+   components are zeroed.
    The test asserts storage and normalisation separately.
 
 ## Matrices
