@@ -93,14 +93,13 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
    `SINGULAR_DETERMINANT_TOLERANCE`, `is_singular_determinant`. Test:
    `matrix_singular_threshold`.
    CONFIRMED-DIVERGENT. Fusion never rejects a singular matrix: the reference invert copies all
-   16 result cells (inf/NaN included) and returns true; the reference singular test is not a
-   determinant test. The kernel inverse's internal path structure (branch conditions, pivot
-   behavior and guard value) and the singular test's predicate are identified in the review
-   registry. cw-math's absolute `|det| <= 1e-12` rejection is stricter; kept (the cw-compute
-   consumers keep compiling unchanged).
+   16 result cells (inf/NaN included) and returns true. The kernel inverse's internal path
+   structure (branch conditions, pivot behavior and guard value) and the singular test's
+   predicate are identified in the review registry. cw-math's absolute `|det| <= 1e-12`
+   rejection is stricter; kept (the cw-compute consumers keep compiling unchanged).
 
 10. **Non-orthogonal coordinate systems** are accepted as given by the coordinate-system
-    setter, and the align-coordinate-systems operation uses the general inverse of the "from"
+    setter, and the align-coordinate-systems operation uses the inverse of the "from"
     frame (it fails only when that frame is singular). Test: `non_orthogonal_coordinate_systems`.
     CONFIRMED-DIVERGENT. The reference coordinate-system setter null-checks its arguments with
     no axis validation (validation sequencing in the review registry); the coordinate-system getters
@@ -132,9 +131,9 @@ CONFIRMED ×1 (13); PINNED ×3 (20, 21, 26). Items 20, 21 and 26 keep their `#[i
     `rotate_to_fallback_uses_unnormalised_from`.
     MECHANISM CONFIRMED (one disposition — not also a divergence), exact axis not recoverable.
     The reference rotation builder takes (from, to, hint): for antiparallel vectors the
-    hint is preferred subject to validity conditions, else an arbitrary perpendicular of
-    `from`, then a π rotation about that axis (hint-validity branch conditions and the
-    fallback normalisation threshold in the review registry). The perpendicular helper's body
+    rotation is a π rotation about an arbitrary perpendicular of `from` (hint-validity branch
+    conditions, the preference sequence and the fallback normalisation threshold in the review
+    registry). The perpendicular helper's body
     is not recoverable from the available evidence (evidence-coverage notes in the review
     registry).
     Any perpendicular maps from→to under a π rotation but yields a different full matrix;
