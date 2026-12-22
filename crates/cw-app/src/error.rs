@@ -153,6 +153,7 @@ impl From<cw_design::DesignError> for AppError {
             cw_design::ErrorCode::InternalValidation => ErrorCode::InternalValidation,
             cw_design::ErrorCode::BadApiCall => ErrorCode::BadApiCall,
             cw_design::ErrorCode::ObjectDeleted => ErrorCode::ObjectDeleted,
+            cw_design::ErrorCode::OperationFailed => ErrorCode::OperationFailed,
             cw_design::ErrorCode::Expression => ErrorCode::Expression,
         };
         Self::new(code, e.message())
