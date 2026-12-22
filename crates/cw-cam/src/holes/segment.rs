@@ -23,6 +23,10 @@ pub enum TemplateError {
     AttributeMissing(String),
     /// An attribute that must not be negative holds a minus sign.
     AttributeNegative(String),
+    /// An attribute does not hold a number of the expected kind.
+    AttributeInvalid(String),
+    /// A numeric attribute is not finite.
+    AttributeOutOfRange(String),
     /// An enumeration attribute holds an unknown name.
     UnrecognizedEnumValue {
         /// The attribute.
@@ -37,6 +41,142 @@ pub enum TemplateError {
     /// A number the standard conversions refuse (`invalid stoi argument`, `stoul argument out
     /// of range` and so on).
     Number(String),
+}
+
+impl std::fmt::Display for TemplateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TemplateError::AttributeMissing(a) => write!(f, "Required attribute '{a}' was missing"),
+            TemplateError::AttributeNegative(a) => write!(f, "Attribute '{a}' cannot be negative"),
+            TemplateError::AttributeInvalid(a) => write!(f, "Attribute '{a}' was invalid"),
+            TemplateError::AttributeOutOfRange(a) => write!(f, "Attribute '{a}' was out of range."),
+            TemplateError::UnrecognizedEnumValue { attribute, value } => {
+                write!(f, "Unrecognized value for the '{attribute}' attribute: '{value}'.")
+            }
+            TemplateError::Invalid(m) | TemplateError::Number(m) => f.write_str(m),
+            TemplateError::VersionTooNew(v) => write!(f, "Unsupported hole template version {v}"),
+        }
+    }
+}
+
+/// `Format::getDouble` on a wide string: `wcstod` in the C locale must consume the whole text
+/// (an underflow to zero is refused); when it stops early, the text is read again by a stream
+/// with every comma taken as a decimal point, which must reach the end.
+#[must_use]
+pub fn format_get_double(text: &str) -> Option<f64> {
+    if text.is_empty() {
+        return None;
+    }
+    let (v, used) = crate::sim::format::strtod_prefix(text);
+    if used == 0 {
+        return None;
+    }
+    if used == text.len() {
+        let underflow = v == 0.0 && strtod_underflows(text);
+        return if underflow { None } else { Some(v) };
+    }
+    stream_read_double(&text.replace(',', "."))
+}
+
+/// Whether a full decimal number reads as zero only because it is too small (`ERANGE`).
+fn strtod_underflows(text: &str) -> bool {
+    let t = text.trim_start_matches(is_c_space).trim_start_matches(['+', '-']);
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("inf") || lower.starts_with("nan") {
+        return false;
+    }
+    let mantissa = lower
+        .strip_prefix("0x")
+        .map_or_else(|| lower.split('e').next(), |h| h.split('p').next())
+        .unwrap_or("");
+    mantissa.chars().any(|c| c.is_ascii_hexdigit() && c != '0')
+}
+
+/// `wistringstream >> double`, then `fail()` refuses and `eof()` is required: leading white
+/// space, then a decimal number that must end the text.
+fn stream_read_double(text: &str) -> Option<f64> {
+    let t = text.trim_start_matches(is_c_space);
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut digits = i - int_start;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        let f = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        digits += i - f;
+    }
+    if digits == 0 {
+        return None;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        let e = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == e {
+            return None;
+        }
+        i = j;
+    }
+    if i != b.len() {
+        return None;
+    }
+    let v: f64 = t.parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// `Format::getInt` on a wide string: an optional `-` or `+`, then decimal digits to the end,
+/// within the 32-bit range.
+#[must_use]
+pub fn format_get_int(text: &str) -> Option<i32> {
+    let (neg, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let limit: u64 = if neg { 1 << 31 } else { (1 << 31) - 1 };
+    let mut v: u64 = 0;
+    for c in digits.bytes() {
+        v = v * 10 + u64::from(c - b'0');
+        if v > limit {
+            return None;
+        }
+    }
+    let v = v as i64;
+    Some((if neg { -v } else { v }) as i32)
+}
+
+/// `InvalidHoleTemplateException::extractDoubleAttribute`: a required, finite number.
+pub fn extract_double_attribute(e: &Element, name: &str) -> Result<f64, TemplateError> {
+    let text = e.get(name).ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
+    let v = format_get_double(text).ok_or_else(|| TemplateError::AttributeInvalid(name.into()))?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(TemplateError::AttributeOutOfRange(name.into()))
+    }
+}
+
+/// `InvalidHoleTemplateException::extractIntAttribute`: a required 32-bit integer.
+pub fn extract_int_attribute(e: &Element, name: &str) -> Result<i32, TemplateError> {
+    let text = e.get(name).ok_or_else(|| TemplateError::AttributeMissing(name.into()))?;
+    format_get_int(text).ok_or_else(|| TemplateError::AttributeInvalid(name.into()))
 }
 
 impl From<NumberError> for TemplateError {
@@ -335,34 +475,70 @@ impl ConeDefinitionType {
 /// The segment errors (`SegmentSignatureErrorType`), by their stored numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SegmentError {
-    /// The top (or only) radius is invalid.
-    TopRadius = 1,
-    /// The bottom radius is invalid.
-    BottomRadius = 2,
+    /// The height (and, for a cylinder, the full height) fails the length check.
+    Height = 0x0,
+    /// The top (or only) radius of a top/bottom segment fails the length check.
+    TopRadius = 0x1,
+    /// The bottom radius fails the non-negative check.
+    BottomRadius = 0x2,
     /// PMI notes are flagged but empty.
-    EmptyPmiNotes = 3,
-    /// The height is invalid.
-    Height = 4,
-    /// The half angle is invalid.
-    HalfAngle = 5,
+    EmptyPmiNotes = 0x3,
+    /// The cylinder radius fails the length check.
+    CylinderRadius = 0x6,
+    /// The geometric thread signature is invalid.
+    Thread = 0x7,
+    /// The PMI diameter fails the length check.
+    PmiDiameter = 0x8,
+    /// The PMI diameter tolerance is invalid.
+    PmiDiameterTolerance = 0x9,
+    /// The PMI height fails the length check.
+    PmiHeight = 0xa,
+    /// The PMI height tolerance is invalid.
+    PmiHeightTolerance = 0xb,
+    /// The PMI thread signature is invalid.
+    PmiThread = 0xc,
+    /// The thread depth fails the length check.
+    ThreadDepth = 0xd,
+    /// The PMI thread depth fails the length check.
+    PmiThreadDepth = 0xe,
+    /// The PMI thread depth tolerance is invalid.
+    PmiThreadDepthTolerance = 0xf,
+    /// The half angle of a half-angle definition is invalid.
+    HalfAngle = 0x10,
+    /// The full angle of a full-angle definition is invalid.
+    FullAngle = 0x11,
+    /// The half angle is out of its range.
+    HalfAngleRange = 0x12,
+    /// The full angle is out of its range.
+    FullAngleRange = 0x13,
     /// The radial change does not fit the radii.
-    RadialChange = 6,
-    /// The thread depth is invalid.
-    ThreadDepth = 7,
-    /// The thread signature is invalid.
-    Thread = 8,
-    /// The minor radius is invalid.
-    MinorRadius = 9,
-    /// The major radius is invalid.
-    MajorRadius = 10,
-    /// The top angle is invalid.
-    TopAngle = 11,
-    /// The sweep angle is invalid.
-    SweepAngle = 12,
-    /// The fillet or chamfer cannot be built between its neighbours.
-    Construction = 13,
-    /// The full height is invalid.
-    FullHeight = 14,
+    RadialChange = 0x14,
+    /// The PMI top diameter fails the length check.
+    PmiTopDiameter = 0x15,
+    /// The PMI top diameter tolerance is invalid.
+    PmiTopDiameterTolerance = 0x16,
+    /// The torus minor radius fails the length check.
+    MinorRadius = 0x17,
+    /// The torus major radius fails the non-negative check.
+    MajorRadius = 0x18,
+    /// The torus top angle is invalid.
+    TopAngle = 0x19,
+    /// The torus axis angle is invalid.
+    AxisAngle = 0x1a,
+    /// The torus sweep angle is invalid.
+    SweepAngle = 0x1b,
+    /// The torus top angle is out of its range.
+    TopAngleRange = 0x1c,
+    /// The torus sweep angle is out of its range.
+    SweepAngleRange = 0x1d,
+    /// The torus top and bottom angles do not agree.
+    TopBottomAngles = 0x1e,
+    /// The convex torus intersects itself.
+    ConvexSelfIntersecting = 0x1f,
+    /// The fillet cannot be built between its neighbours.
+    FilletConstruction = 0x20,
+    /// The chamfer cannot be built between its neighbours.
+    ChamferConstruction = 0x21,
 }
 
 /// The top and bottom radii of a segment whose radius may change, with its radial change.
