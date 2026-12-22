@@ -577,7 +577,8 @@ impl<'a> RecordIndex<'a> {
         self.entities.get(usize::try_from(pointer).ok()?)
     }
 
-    /// The history record a pointer value refers to; `None` for -1 (null) or out of range.
+    /// The history record a pointer value refers to, looked up in the crate's history index;
+    /// `None` for -1 (null) or out of range.
     pub fn history(&self, pointer: i64) -> Option<&Record<'a>> {
         self.history.get(usize::try_from(pointer).ok()?)
     }

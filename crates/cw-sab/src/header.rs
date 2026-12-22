@@ -88,9 +88,10 @@ pub struct Header<'a> {
     pub kernel_version: Str<'a>,
     /// Local time of the save in `ctime` style without the newline, or empty.
     pub save_date: Str<'a>,
-    /// Millimetres per model unit: 10.0 for bodies without history (Fusion's model unit is
-    /// the centimetre); the recovered history bodies store 100.0, and the kernel's
-    /// minor-version × 10.0 rule behind that value is registry-backed (UNCERTAIN item 3).
+    /// Millimetres per model unit: the recovered corpus stores 10.0 for bodies without
+    /// history (Fusion's model unit is the centimetre) and 100.0 for the recovered history
+    /// bodies; the kernel's minor-version × 10.0 rule behind that value is registry-backed
+    /// (UNCERTAIN item 3).
     pub units: f64,
     /// Absolute (distance) resolution at save time.
     pub resabs: f64,

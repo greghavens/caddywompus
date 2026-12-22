@@ -32,7 +32,10 @@ fn legacy_magic_format_and_markers() {
 }
 
 /// Compare: the header units value of `.smbh` members saved by the current build, with and
-/// without history-heavy designs.
+/// without history-heavy designs. The ignore string below states the settled divergence: the
+/// × 10.0 history multiplier and the 10.0 ordinary-body value are registry-backed
+/// relationships (UNCERTAIN item 3), not observations across kernels; the recovered corpus
+/// stores 100.0 for history bodies and 10.0 for ordinary ones (kernel 229.10).
 #[test]
 #[ignore = "settled with divergence — re-checked 2026-12-22: the true units value is the kernel minor version × 10.0 for history bodies (samples by kernel 229.10 store 100.0, the crate rule says 30.0) and 10.0 for ordinary bodies; the 227.2.x→20.0/else-30.0 rule is a coarse approximation that only holds for 226.x/227.x-era kernels, pin stands"]
 fn history_units_value() {
