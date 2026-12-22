@@ -75,10 +75,7 @@ enum Shape {
 /// radii `a` and `b`, and its derivative.
 fn on_ellipse(c: Point3, u: Vector3, v: Vector3, a: f64, b: f64, angle: f64) -> (Point3, Vector3) {
     let (s, k) = angle.sin_cos();
-    (
-        c + u * (a * k) + v * (b * s),
-        u * (-a * s) + v * (b * k),
-    )
+    (c + u * (a * k) + v * (b * s), u * (-a * s) + v * (b * k))
 }
 
 /// The eccentric angle of `p` on the ellipse with centre `c`, unit axes `u`, `v` and radii
@@ -180,7 +177,14 @@ impl Shape {
             Self::Arc(a) => {
                 let u = a.reference_vector();
                 let v = a.normal().cross(u);
-                on_ellipse(a.center(), u, v, a.radius(), a.radius(), a.start_angle() + t)
+                on_ellipse(
+                    a.center(),
+                    u,
+                    v,
+                    a.radius(),
+                    a.radius(),
+                    a.start_angle() + t,
+                )
             }
             Self::Circle(c) => {
                 let u = c.reference_vector();
@@ -366,8 +370,7 @@ fn crossings(target: &Shape, cutter: &Shape) -> Vec<f64> {
             let mut out = Vec::new();
             for wa in sa.windows(2) {
                 for wb in sb.windows(2) {
-                    let Some((s, u)) = segment_crossing(wa[0].1, wa[1].1, wb[0].1, wb[1].1)
-                    else {
+                    let Some((s, u)) = segment_crossing(wa[0].1, wa[1].1, wb[0].1, wb[1].1) else {
                         continue;
                     };
                     let t0 = wa[0].0 + (wa[1].0 - wa[0].0) * s;
@@ -384,7 +387,12 @@ fn crossings(target: &Shape, cutter: &Shape) -> Vec<f64> {
 
 /// The geometry of the target between `t0` and `t1`; on a closed curve `t1` may pass the
 /// end of the domain, and the piece then runs through the seam.
-fn piece(original: &CurveGeometry, shape: &Shape, t0: f64, t1: f64) -> Result<CurveGeometry, SketchError> {
+fn piece(
+    original: &CurveGeometry,
+    shape: &Shape,
+    t0: f64,
+    t1: f64,
+) -> Result<CurveGeometry, SketchError> {
     let (lo, hi) = shape.domain();
     Ok(match shape {
         Shape::Line(_) => CurveGeometry::Line(SketchLine::new(shape.point(t0), shape.point(t1))),
@@ -400,8 +408,15 @@ fn piece(original: &CurveGeometry, shape: &Shape, t0: f64, t1: f64) -> Result<Cu
             .map_err(|_| failed())?,
         ),
         Shape::Circle(c) => CurveGeometry::Arc(
-            Arc3D::create_by_center(c.center(), c.normal(), c.reference_vector(), c.radius(), t0, t1)
-                .map_err(|_| failed())?,
+            Arc3D::create_by_center(
+                c.center(),
+                c.normal(),
+                c.reference_vector(),
+                c.radius(),
+                t0,
+                t1,
+            )
+            .map_err(|_| failed())?,
         ),
         Shape::Ellipse(e) => CurveGeometry::EllipticalArc(
             EllipticalArc3D::create(
@@ -441,7 +456,10 @@ fn piece(original: &CurveGeometry, shape: &Shape, t0: f64, t1: f64) -> Result<Cu
 }
 
 /// A spline piece in the original's kind.
-fn spline_geometry(original: &CurveGeometry, sub: &NurbsCurve3) -> Result<CurveGeometry, SketchError> {
+fn spline_geometry(
+    original: &CurveGeometry,
+    sub: &NurbsCurve3,
+) -> Result<CurveGeometry, SketchError> {
     let degree = u32::try_from(sub.degree()).map_err(|_| failed())?;
     Ok(match original {
         CurveGeometry::Conic { .. } => {
@@ -486,7 +504,10 @@ fn piece_kind(kind: CurveKind) -> CurveKind {
 
 /// True for the kinds that case (a) modifies in place.
 fn modified_in_place(kind: CurveKind) -> bool {
-    matches!(kind, CurveKind::Line | CurveKind::Arc | CurveKind::EllipticalArc)
+    matches!(
+        kind,
+        CurveKind::Line | CurveKind::Arc | CurveKind::EllipticalArc
+    )
 }
 
 /// One planned replacement: the piece geometry and the cutters at its two ends.
@@ -498,7 +519,12 @@ struct Piece {
 impl Sketch {
     /// The target curve with new geometry and the sketch points of the original that
     /// still sit on its defining points.
-    fn trimmed_curve(&self, original: &SketchCurve, kind: CurveKind, geometry: CurveGeometry) -> SketchCurve {
+    fn trimmed_curve(
+        &self,
+        original: &SketchCurve,
+        kind: CurveKind,
+        geometry: CurveGeometry,
+    ) -> SketchCurve {
         let feats = features(&geometry);
         let refs = original
             .point_refs
@@ -546,7 +572,9 @@ impl Sketch {
             let cutter = Shape::of(&c.curve).ok_or_else(unsupported)?;
             boundaries.extend(crossings(&shape, &cutter).into_iter().map(|t| (t, c.id)));
         }
-        let index = self.entity_index(curve_id).ok_or(SketchError::InvalidArgument("curve"))?;
+        let index = self
+            .entity_index(curve_id)
+            .ok_or(SketchError::InvalidArgument("curve"))?;
         let zero_length = matches!(&original.curve, CurveGeometry::Line(l) if l.direction().dot(l.direction()) <= 0.0);
         if boundaries.is_empty() || zero_length {
             // Case (e): no intersections — deleted, empty collection.
@@ -641,8 +669,17 @@ impl Sketch {
                 });
             }
         } else {
-            let below = bounds.iter().rev().find(|(t, _)| *t <= pick).copied().unwrap_or(first);
-            let above = bounds.iter().find(|(t, _)| *t >= pick).copied().unwrap_or(last);
+            let below = bounds
+                .iter()
+                .rev()
+                .find(|(t, _)| *t <= pick)
+                .copied()
+                .unwrap_or(first);
+            let above = bounds
+                .iter()
+                .find(|(t, _)| *t >= pick)
+                .copied()
+                .unwrap_or(last);
             let mut out = Vec::new();
             if below.0 > lo + tol {
                 out.push(Piece {
@@ -705,14 +742,18 @@ impl Sketch {
         }
         if create_constraints {
             match (out.as_slice(), kind) {
-                ([l, r], CurveKind::Line) => self.constraints.push(GeometricConstraint::Collinear {
-                    first: *l,
-                    second: *r,
-                }),
-                ([l, r], CurveKind::Arc) => self.constraints.push(GeometricConstraint::Concentric {
-                    first: *l,
-                    second: *r,
-                }),
+                ([l, r], CurveKind::Line) => {
+                    self.constraints.push(GeometricConstraint::Collinear {
+                        first: *l,
+                        second: *r,
+                    })
+                }
+                ([l, r], CurveKind::Arc) => {
+                    self.constraints.push(GeometricConstraint::Concentric {
+                        first: *l,
+                        second: *r,
+                    })
+                }
                 _ => {
                     for (id, cs) in out.iter().zip(&cutters) {
                         for c in cs {
