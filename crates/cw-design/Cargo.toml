@@ -1,0 +1,20 @@
+[package]
+name = "cw-design"
+description = "The design foundation: Design and Document, the timeline with groups and snapshots, parameters, the recompute engine, local events and .c3d/.f3d persistence."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cw-c3d = { path = "../cw-c3d" }
+cw-expr = { path = "../cw-expr" }
+cw-f3d = { path = "../cw-f3d" }
+cw-features = { path = "../cw-features" }
+cw-units = { path = "../cw-units" }
+# The persisted design payload (journal and structure snapshot) is JSON; the same serde
+# versions cw-f3d already uses, so the lock file gains no new package.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[lints]
+workspace = true

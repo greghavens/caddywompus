@@ -1486,6 +1486,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-design"
+version = "0.1.0"
+dependencies = [
+ "cw-c3d",
+ "cw-expr",
+ "cw-f3d",
+ "cw-features",
+ "cw-units",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cw-expr"
 version = "0.1.0"
 dependencies = [
