@@ -428,17 +428,23 @@ impl Drawing {
         })
     }
 
-    /// The sheets a PDF export writes, in sheet order for every mode but a range (which
-    /// keeps its own order).
+    /// The sheets a PDF export writes, always in sheet order. `Selected` names no sheets,
+    /// which exports every sheet like `All`; `Current` is the active sheet; a range lists its
+    /// sheets once each, skipping numbers past the current sheet count.
     pub fn pdf_export_sheets(&self, options: &PdfExportOptions) -> DrawingResult<Vec<SheetId>> {
         let ids = self.sheet_ids();
         Ok(match options.sheets_to_export {
-            PDFSheetsExport::All => ids,
-            PDFSheetsExport::Current | PDFSheetsExport::Selected => vec![self.active_sheet()],
-            PDFSheetsExport::Range => parse_sheet_range(&options.sheet_range, ids.len())?
-                .into_iter()
-                .map(|i| ids[i])
-                .collect(),
+            PDFSheetsExport::All | PDFSheetsExport::Selected => ids,
+            PDFSheetsExport::Current => vec![self.active_sheet()],
+            PDFSheetsExport::Range => {
+                let mut picked: Vec<usize> = parse_sheet_range(&options.sheet_range, usize::MAX)?
+                    .into_iter()
+                    .filter(|i| *i < ids.len())
+                    .collect();
+                picked.sort_unstable();
+                picked.dedup();
+                picked.into_iter().map(|i| ids[i]).collect()
+            }
         })
     }
 
@@ -546,6 +552,29 @@ mod tests {
         assert_eq!(o.sheets_to_export(), PDFSheetsExport::Range);
         assert!(o.set_sheets_to_export(4).is_err());
         assert_eq!(d.pdf_export_sheets(&o).unwrap().len(), 2);
+        // Ranges come out in sheet order and skip sheets deleted since.
+        let ids = d.sheet_ids();
+        o.set_sheet_range(&d, Some("3,1-2")).unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), ids);
+        let mut gone = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        gone.add_sheet(&SheetInput::default()).unwrap();
+        let last = gone.add_sheet(&SheetInput::default()).unwrap();
+        let mut g = gone.create_pdf_export_options(file.to_str()).unwrap();
+        g.set_sheet_range(&gone, Some("3,1")).unwrap();
+        gone.delete_sheet(last).unwrap();
+        assert_eq!(
+            gone.pdf_export_sheets(&g).unwrap(),
+            vec![gone.sheet_ids()[0]]
+        );
+        o.set_sheet_range(&d, Some("2")).unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), vec![ids[1]]);
+        o.set_sheets_to_export(PDFSheetsExport::Selected.to_raw())
+            .unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), ids);
+        o.set_sheets_to_export(PDFSheetsExport::Current.to_raw())
+            .unwrap();
+        assert_eq!(d.pdf_export_sheets(&o).unwrap(), vec![d.active_sheet()]);
+        o.set_sheet_range(&d, Some("1,3")).unwrap();
         assert!(d.execute_export(None).is_err());
         assert!(
             d.execute_export(Some(&DrawingExportOptions::Pdf(o.clone())))
