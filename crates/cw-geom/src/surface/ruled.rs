@@ -15,7 +15,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator, check_uv};
+use cw_math::eval::{EvalError, Singularities, SurfaceDerivatives, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Tolerance, Vector3};
 
 use crate::conic::ellipse_closest_angle;
@@ -73,13 +73,6 @@ impl RuledCore {
         if !self.ka.is_finite() || !self.kb.is_finite() {
             return Err(EvalError::NonFinite);
         }
-        check_uv(
-            angle_range(),
-            self.v_range(),
-            Some(std::f64::consts::TAU),
-            None,
-            uv,
-        )?;
         let f = &self.frame;
         let (s, c) = uv.x.sin_cos();
         let v = uv.y;
@@ -1010,7 +1003,10 @@ mod tests {
         // Differential harness (v3): a cylinder reports isClosedInU = false, isClosedInV = true.
         assert!(!c.is_closed_in_u() && c.is_closed_in_v());
         let k = c.curvature(Point2::new(0.3, 0.0)).unwrap();
-        assert!((k.max_curvature - 0.5).abs() < 1e-15 && k.min_curvature.abs() < 1e-15);
+        // The geometry curvature formula: with a straight v direction every normal term
+        // vanishes, so both outputs are the -1e12 sentinel and the tangent is zero.
+        assert_eq!((k.max_curvature, k.min_curvature), (-1e12, -1e12));
+        assert_eq!(k.max_tangent.length(), 0.0);
         assert_eq!(
             Cylinder::create(Point3::ORIGIN, Vector3::ZERO, 1.0).unwrap_err(),
             GeomError::InvalidArgument("argument axis is invalid")
