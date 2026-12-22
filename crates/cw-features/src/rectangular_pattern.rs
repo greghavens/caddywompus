@@ -11,28 +11,29 @@
 //!   instead, but then the collection must hold **exactly one** entry. The
 //!   same-kind validation runs in `createInput` (the §9.1 circular-pattern
 //!   precedent) and in the `inputEntities` feature setter.
-//! - §4.5 direction entities: a linear edge, a construction axis, a sketch
-//!   line or an existing RectangularPatternFeature. When a pattern feature is
-//!   used, **both** direction-entity getters return that same feature (the
-//!   rule is modelled for direction one; the direction-two-only case is a
-//!   capture item, `UNCERTAIN.md`). `distanceOne`/`distanceTwo` may be
-//!   negative to reverse the direction along that axis. With
-//!   `ExtentPatternDistanceType` the value is the span from the first to the
-//!   last instance; with `SpacingPatternDistanceType` it is the gap between
-//!   neighbouring instances.
-//! - §4.5 direction vectors (`directionOne`, `directionTwo`: Vector3D
-//!   read-only, the positive direction): the vectors resolve from the entities
-//!   in world space — the default direction-two rule (round 3, the
-//!   reference behaviour, priority order: adjacent planar faces perpendicular
-//!   to direction one →
-//!   cylinder/cone axes perpendicular to direction one → work planes
-//!   perpendicular to direction one → the kernel perpendicular vector;
-//!   zero-length result raises code 2; both entities parallel → direction two
-//!   is replaced by the perpendicular vector of direction one; a sketch-line
-//!   sign points away from the other entity) — geometry resolution is not
-//!   modelled at this layer (the circular `PatternAxis` precedent). The state
-//!   carries `Option<Vector3D>` slots the compute layer fills; the readbacks
-//!   return null until resolved (capture item, `UNCERTAIN.md`).
+//! - §4.5 direction entities: a linear edge (read as a line in the sense of
+//!   its first co-edge), a construction axis (its infinite line), a sketch line
+//!   (start to end, in world space) or an existing RectangularPatternFeature,
+//!   which is only ever direction one. Setting a pattern feature as either
+//!   direction moves it into the direction-one slot and clears direction two;
+//!   while direction one is a pattern feature, both direction-entity getters
+//!   return it. `distanceOne`/`distanceTwo` may be negative to reverse the
+//!   direction along that axis. With `ExtentPatternDistanceType` the value is
+//!   the span from the first to the last instance; with
+//!   `SpacingPatternDistanceType` it is the gap between neighbouring instances.
+//! - §4.5 direction vectors (`directionOne`, `directionTwo`: world-space unit
+//!   vectors): the input getters resolve them from the direction entities and
+//!   the registered geometry; `add` stores them and the feature getters return
+//!   the stored vectors. With only direction one set, direction two follows the
+//!   default rule: an adjacent planar face whose normal is perpendicular to
+//!   direction one, then an adjacent cylinder or cone whose axis is, then a
+//!   registered work plane whose normal is (each giving direction one × that
+//!   vector), then the fallback perpendicular. A pattern feature as direction
+//!   one lends its own two directions. With both set, a sketch line points away
+//!   from the other entity's line, and parallel directions replace direction
+//!   two by the fallback perpendicular of direction one. A zero-length
+//!   direction, or an unset direction one, reads as code 2. Entities without
+//!   registered geometry resolve to no vector.
 //! - §4.5 `RectangularPatternFeatureInput` (the input constructor):
 //!   `quantityTwo` and `distanceTwo` start **unset**, and their input getters
 //!   return null **without raising an error** until `setDirectionTwo` or the
@@ -46,8 +47,9 @@
 //!   itself, and it is 0 whenever the count is below 2. With direction two
 //!   unset the measured result is three coincident rows (§22.1).
 //! - §4.5 `setDirectionTwo(directionTwoEntity or null, quantityTwo,
-//!   distanceTwo)` defines all of direction two in one call and returns
-//!   bool (the false path is unsettled — capture item, `UNCERTAIN.md`).
+//!   distanceTwo)` defines all of direction two in one call and always returns
+//!   true: the two values may be null and are stored as null, a null entity
+//!   clears direction two, and a pattern entity follows the slot rule above.
 //! - §4.5 construction-geometry input (`ConstructionGeometryPatternType`, 4)
 //!   with more than one input entity fails with code 3, and the pattern
 //!   geometry is validated **first** (failure: code 3 with the validator's text —
@@ -77,17 +79,16 @@
 //!   zero-based ids **along the first direction first**; quantity edits can
 //!   change ids and break index/id equality (§22.1: nine coincident bodies
 //!   for the unset-direction-two case — a 3 × 3 grid).
-//! - §24.6 is silent on the rectangular-pattern roles. The shared pattern base
-//!   data confirms `countU`; the rectangular-pattern data confirms `countV`; the two
-//!   spacing parameters (§22.1 run 20261221T144608Z params d5/d6 = U spacing,
-//!   V spacing) get the provisional roles `distanceU`/`distanceV` (capture
-//!   item, `UNCERTAIN.md`). The model allocates `countU`, `countV`,
-//!   `distanceU`, `distanceV` in that order (§22.1 d3–d6).
+//! - The role parameters, in allocation order: `countU`, `CountV` (both
+//!   unitless), `uSpaceDistance` and `vSpaceDistance` (both lengths).
 //! - §6.3 state pattern: the state readbacks return null for a direct feature;
 //!   the role parameters are allocated on both design kinds (the shared add
 //!   body allocates them), but the §4.5 ModelParameter readbacks settle null
 //!   when non-parametric — the state-gated readbacks below model that.
 
+use cw_geom::{Curve3D, Surface};
+use cw_math::eval::CurveEvaluator;
+use cw_math::{Point3, Tolerance, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId};
 
 use crate::assembly::OccurrenceId;
@@ -96,7 +97,7 @@ use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::{PlaneId, ValueInput, Vector3D};
 use crate::feature::{Feature, FeatureClass, FeatureId};
-use crate::loft::{ConstructionPointId, SketchCurveId};
+use crate::loft::{ConstructionPointId, PathEntity, SketchCurveId};
 use crate::parameter::ModelParameter;
 use crate::path_pattern::PatternDistanceType;
 use crate::pattern_elements::PatternElements;
@@ -309,8 +310,7 @@ impl RectangularPatternFeatureInput {
 
     /// A fully-set input for test construction: two BRep faces, one linear-edge
     /// direction one, quantity one 3, distance one 2, extent distance type, and
-    /// direction two set (count 2, distance 1). The direction vectors stay
-    /// null (compute-layer resolution, §4.5).
+    /// direction two set (count 2, distance 1).
     #[must_use]
     pub fn default_input() -> Self {
         let mut input = Self::new();
@@ -325,7 +325,11 @@ impl RectangularPatternFeatureInput {
             .unwrap();
         input.set_quantity_one(ValueInput::Real(3.0));
         input.set_distance_one(ValueInput::Real(2.0));
-        input.set_direction_two(None, ValueInput::Real(2.0), ValueInput::Real(1.0));
+        input.set_direction_two(
+            None,
+            Some(ValueInput::Real(2.0)),
+            Some(ValueInput::Real(1.0)),
+        );
         input
     }
 
@@ -355,7 +359,8 @@ impl RectangularPatternFeatureInput {
         self.direction_one_entity
     }
 
-    /// `directionOneEntity` (set, §4.5): null fails with code 3.
+    /// `directionOneEntity` (set, §4.5): null fails with code 3. A pattern
+    /// feature clears direction two.
     pub fn set_direction_one_entity(
         &mut self,
         entity: Option<RectangularDirectionEntity>,
@@ -363,14 +368,16 @@ impl RectangularPatternFeatureInput {
         let Some(entity) = entity else {
             return Err(FeatureError::NullArgument("directionOneEntity"));
         };
+        if matches!(entity, RectangularDirectionEntity::ExistingPattern(_)) {
+            self.direction_two_entity = None;
+        }
         self.direction_one_entity = Some(entity);
         Ok(())
     }
 
     /// `directionTwoEntity` (get, §4.5): null while unset (or after a null
-    /// `setDirectionTwo` — the default second direction applies). When a
-    /// pattern feature is used as direction one, both direction-entity getters
-    /// return that same feature (§4.5).
+    /// `setDirectionTwo` — the default second direction applies). While a
+    /// pattern feature is direction one, this returns that same feature.
     #[must_use]
     pub const fn direction_two_entity(&self) -> Option<RectangularDirectionEntity> {
         if let Some(RectangularDirectionEntity::ExistingPattern(id)) = self.direction_one_entity {
@@ -380,26 +387,47 @@ impl RectangularPatternFeatureInput {
     }
 
     /// `directionTwoEntity` (set, §4.5): null resets direction two to the
-    /// default second direction (§4.5).
+    /// default second direction. A pattern feature is only ever direction
+    /// one: it moves into the direction-one slot and direction two is cleared.
     pub const fn set_direction_two_entity(&mut self, entity: Option<RectangularDirectionEntity>) {
-        self.direction_two_entity = entity;
+        if let Some(RectangularDirectionEntity::ExistingPattern(id)) = entity {
+            self.direction_one_entity = Some(RectangularDirectionEntity::ExistingPattern(id));
+            self.direction_two_entity = None;
+        } else {
+            self.direction_two_entity = entity;
+        }
     }
 
-    /// `directionOne` (get, §4.5): Vector3D read-only, the positive direction.
-    /// The vector resolves from the direction entity in world space — geometry
-    /// resolution is not modelled at this layer (the circular `PatternAxis`
-    /// precedent), so the readback stays null (capture item, `UNCERTAIN.md`).
-    #[must_use]
-    pub const fn direction_one(&self) -> Option<Vector3D> {
-        None
+    /// `directionOne` (get, §4.5): the world-space unit vector of direction
+    /// one, resolved from the direction entities and the geometry `comp`
+    /// holds; `None` when that geometry is not registered.
+    ///
+    /// # Errors
+    /// Code 2 while direction one is unset or when a direction has zero
+    /// length; code 3 when both directions are set and one is not an edge,
+    /// axis or sketch line.
+    pub fn direction_one(&self, comp: &Component) -> Result<Option<Vector3D>, FeatureError> {
+        resolve_directions(
+            comp,
+            self.direction_one_entity,
+            self.direction_two_entity,
+        )
+        .map(|(one, _)| one)
     }
 
-    /// `directionTwo` (get, §4.5): Vector3D read-only, the positive direction.
-    /// Resolution rules are not modelled at this layer (capture item,
-    /// `UNCERTAIN.md`).
-    #[must_use]
-    pub const fn direction_two(&self) -> Option<Vector3D> {
-        None
+    /// `directionTwo` (get, §4.5): the world-space unit vector of direction
+    /// two, by the default rule when direction two is unset; `None` when the
+    /// geometry is not registered.
+    ///
+    /// # Errors
+    /// As [`Self::direction_one`].
+    pub fn direction_two(&self, comp: &Component) -> Result<Option<Vector3D>, FeatureError> {
+        resolve_directions(
+            comp,
+            self.direction_one_entity,
+            self.direction_two_entity,
+        )
+        .map(|(_, two)| two)
     }
 
     /// `quantityOne` (get, §4.5): null while unset.
@@ -531,18 +559,18 @@ impl RectangularPatternFeatureInput {
     }
 
     /// `setDirectionTwo(directionTwoEntity or null, quantityTwo, distanceTwo)`
-    /// (§4.5): defines all of direction two in one call. The bool return is
-    /// unsettled — the model returns true; the false path is a capture item
-    /// (`UNCERTAIN.md`).
+    /// (§4.5): defines all of direction two in one call and always returns
+    /// true. Null values are stored as null (`add` then uses count 3 and
+    /// distance 0); the entity follows the `directionTwoEntity` setter.
     pub fn set_direction_two(
         &mut self,
         direction_two_entity: Option<RectangularDirectionEntity>,
-        quantity_two: ValueInput,
-        distance_two: ValueInput,
+        quantity_two: Option<ValueInput>,
+        distance_two: Option<ValueInput>,
     ) -> bool {
-        self.direction_two_entity = direction_two_entity;
-        self.quantity_two = Some(quantity_two);
-        self.distance_two = Some(distance_two);
+        self.set_direction_two_entity(direction_two_entity);
+        self.quantity_two = quantity_two;
+        self.distance_two = distance_two;
         true
     }
 
@@ -589,12 +617,12 @@ pub struct RectangularPatternState {
     suppressed_element_ids: Vec<u64>,
     /// The `patternEntityType` the entities report (§4.5).
     pattern_entity_type: PatternEntityTypes,
-    /// The direction vectors: `None` until the compute layer resolves them from
-    /// the direction entities (§4.5; capture item, `UNCERTAIN.md`).
+    /// The direction vectors resolved at `add`: `None` when the direction
+    /// geometry is not registered.
     direction_one_vector: Option<Vector3D>,
     direction_two_vector: Option<Vector3D>,
-    /// The §24.6 role parameters (`countU`, `countV`, the provisional
-    /// `distanceU`/`distanceV`), in allocation order.
+    /// The role parameters (`countU`, `CountV`, `uSpaceDistance`,
+    /// `vSpaceDistance`), in allocation order.
     param_ids: Vec<crate::parameter::ParamId>,
 }
 
@@ -759,24 +787,21 @@ impl RectangularPatternState {
         self.pattern_entity_type
     }
 
-    /// The direction-one vector (§4.5): null until the compute layer resolves
-    /// it from the direction entity.
+    /// The direction-one vector (§4.5) stored at `add`: null when the direction
+    /// geometry is not registered.
     #[must_use]
     pub const fn direction_one_vector(&self) -> Option<Vector3D> {
         self.direction_one_vector
     }
 
-    /// The direction-two vector (§4.5): null until the compute layer resolves
-    /// it (the default direction-two rule included).
+    /// The direction-two vector (§4.5) stored at `add`: null when the direction
+    /// geometry is not registered.
     #[must_use]
     pub const fn direction_two_vector(&self) -> Option<Vector3D> {
         self.direction_two_vector
     }
 
-    /// Stores the resolved direction vectors (the compute-layer path; §4.5
-    /// geometry resolution is not modelled at this layer). The compute layer
-    /// has not landed yet, so this hook is unused for now.
-    #[allow(dead_code)]
+    /// Stores the resolved direction vectors.
     pub(crate) fn set_direction_vectors(&mut self, one: Option<Vector3D>, two: Option<Vector3D>) {
         self.direction_one_vector = one;
         self.direction_two_vector = two;
@@ -793,14 +818,269 @@ impl RectangularPatternState {
 // The §24.6 role parameters
 // ---------------------------------------------------------------------------
 
-/// The §24.6 rectangular-pattern role parameters: `countU` (confirmed by
-/// the shared pattern-base data) and `countV` (confirmed by the
-/// rectangular-pattern data), then the two spacing parameters
-/// with the provisional roles `distanceU`/`distanceV` (§24.6 silent; §22.1 run
-/// 20261221T144608Z params d5/d6 = U spacing, V spacing confirm the positions
-/// but not the role names — capture item, `UNCERTAIN.md`). The order follows
-/// §22.1 (d3–d6 = U count, V count, U spacing, V spacing).
-const RECTANGULAR_PATTERN_ROLES: &[&str] = &["countU", "countV", "distanceU", "distanceV"];
+/// The rectangular-pattern role parameters, in allocation order: the two
+/// counts, then the two spacings (lengths).
+const RECTANGULAR_PATTERN_ROLES: &[&str] =
+    &["countU", "CountV", "uSpaceDistance", "vSpaceDistance"];
+
+// ---------------------------------------------------------------------------
+// Direction resolution (§4.5)
+// ---------------------------------------------------------------------------
+
+/// A direction entity read as a line: the point it starts from and its
+/// direction (not normalised).
+#[derive(Clone, Copy, Debug)]
+struct DirectionLine {
+    origin: Point3,
+    direction: Vector3,
+}
+
+impl DirectionLine {
+    /// The distance from `point` to the infinite line.
+    fn distance_to(&self, point: Point3) -> f64 {
+        let w = point - self.origin;
+        match self.direction.try_normalized() {
+            Some(d) => (w - d * w.dot(d)).length(),
+            None => w.length(),
+        }
+    }
+
+    /// The point the line ends at (its origin plus its direction).
+    fn end(&self) -> Point3 {
+        self.origin + self.direction
+    }
+}
+
+/// The failure of a direction that is not straight or has no length.
+const NOT_A_DIRECTION: FeatureError =
+    FeatureError::InternalValidation("a pattern direction has no straight, non-zero direction");
+
+/// The line a direction entity reads as: an edge in the sense of its first
+/// co-edge, an axis as its infinite line, a sketch line from start to end.
+/// `None` when the geometry is not registered (and for a pattern feature,
+/// which lends its stored vectors instead).
+fn entity_line(
+    comp: &Component,
+    entity: RectangularDirectionEntity,
+) -> Result<Option<DirectionLine>, FeatureError> {
+    match entity {
+        RectangularDirectionEntity::BRepEdge(edge) => {
+            let Some((_, body)) = comp.edge_owner(edge) else {
+                return Ok(None);
+            };
+            let topo = body.topology();
+            let Some(e) = topo.edge(edge) else {
+                return Ok(None);
+            };
+            if !matches!(e.curve, Curve3D::Line(_) | Curve3D::InfiniteLine(_)) {
+                return Err(NOT_A_DIRECTION);
+            }
+            let (Some(start), Some(end)) = (topo.vertex(e.start), topo.vertex(e.end)) else {
+                return Ok(None);
+            };
+            let forward = topo
+                .edge_coedges(edge)
+                .first()
+                .and_then(|c| topo.coedge(*c))
+                .is_none_or(|c| c.forward);
+            let (from, to) = if forward {
+                (start.point, end.point)
+            } else {
+                (end.point, start.point)
+            };
+            Ok(Some(DirectionLine {
+                origin: from,
+                direction: to - from,
+            }))
+        }
+        RectangularDirectionEntity::ConstructionAxis(axis) => {
+            Ok(comp.axis_geometry(axis).map(|line| DirectionLine {
+                origin: line.origin(),
+                direction: line.direction(),
+            }))
+        }
+        RectangularDirectionEntity::SketchLine(curve) => {
+            let Some(geometry) = crate::paths::registered_curve(&PathEntity::SketchCurve(curve))
+            else {
+                return Ok(None);
+            };
+            if !matches!(geometry, Curve3D::Line(_)) {
+                return Err(NOT_A_DIRECTION);
+            }
+            let Ok((Some(start), Some(end))) = geometry.end_points() else {
+                return Err(NOT_A_DIRECTION);
+            };
+            Ok(Some(DirectionLine {
+                origin: start,
+                direction: end - start,
+            }))
+        }
+        RectangularDirectionEntity::ExistingPattern(_) => Ok(None),
+    }
+}
+
+/// The unit vector of a direction; code 2 for a zero-length one.
+fn unit(direction: Vector3) -> Result<Vector3, FeatureError> {
+    direction.try_normalized().ok_or(NOT_A_DIRECTION)
+}
+
+/// The fallback perpendicular of a direction: (−y, x, 0) when x or y is at
+/// least 1/64 in size, otherwise (z, 0, −x), falling back to (−y, x, 0) when
+/// that has no length; normalised.
+fn fallback_perpendicular(d: Vector3) -> Vector3 {
+    const SMALL: f64 = 1.0 / 64.0;
+    let in_plane = Vector3::new(-d.y, d.x, 0.0);
+    let candidate = if d.x.abs() >= SMALL || d.y.abs() >= SMALL {
+        in_plane
+    } else {
+        Vector3::new(d.z, 0.0, -d.x)
+    };
+    let candidate = if candidate.try_normalized().is_some() {
+        candidate
+    } else {
+        in_plane
+    };
+    candidate.try_normalized().unwrap_or(candidate)
+}
+
+/// The default direction two for the unit direction one `d1`: an adjacent
+/// planar face of `edge` whose normal is perpendicular to `d1`, then an
+/// adjacent cylinder or cone whose axis is, then a registered work plane whose
+/// normal is (each giving `d1 ×` that vector), then the fallback
+/// perpendicular.
+fn default_direction_two(comp: &Component, edge: Option<EdgeId>, d1: Vector3) -> Vector3 {
+    let across = |v: Vector3| {
+        v.try_normalized()
+            .filter(|n| n.is_perpendicular_to_with(d1, Tolerance::GLOBAL))
+            .and_then(|n| d1.cross(n).try_normalized())
+    };
+    if let Some(edge) = edge
+        && let Some((_, body)) = comp.edge_owner(edge)
+    {
+        let topo = body.topology();
+        let surfaces: Vec<&Surface> = topo
+            .edge_faces(edge)
+            .into_iter()
+            .filter_map(|f| topo.face(f).map(|face| &face.surface))
+            .collect();
+        let planar = surfaces.iter().find_map(|s| match s {
+            Surface::Plane(plane) => across(plane.normal()),
+            _ => None,
+        });
+        if let Some(v) = planar {
+            return v;
+        }
+        let axial = surfaces.iter().find_map(|s| match s {
+            Surface::Cylinder(c) => across(c.axis()),
+            Surface::Cone(c) => across(c.axis()),
+            _ => None,
+        });
+        if let Some(v) = axial {
+            return v;
+        }
+    }
+    if let Some(v) = comp
+        .plane_geometries_by_id()
+        .into_iter()
+        .find_map(|(_, plane)| across(plane.normal()))
+    {
+        return v;
+    }
+    fallback_perpendicular(d1)
+}
+
+/// The two directions a pattern feature used as direction one lends: its own
+/// stored directions. When its first direction spans nothing (spacing ×
+/// (count − 1) is zero) its second direction becomes direction one; when the
+/// direction it lends as direction two spans nothing, the default rule
+/// applies.
+fn pattern_directions(comp: &Component, pattern: FeatureId) -> (Option<Vector3>, Option<Vector3>) {
+    let Some(state) = comp.rectangular_pattern_state(pattern) else {
+        return (None, None);
+    };
+    let extent = |distance: f64, count: i64| {
+        RectangularPatternState::instance_spacing(distance, count, state.pattern_distance_type)
+            * (count - 1) as f64
+    };
+    let to_vector = |v: Vector3D| Vector3::new(v.x, v.y, v.z);
+    let u = state.direction_one_vector.map(to_vector);
+    let v = state.direction_two_vector.map(to_vector);
+    let u_spans = extent(state.distance_one, state.quantity_one) != 0.0;
+    let v_spans = extent(state.distance_two, state.quantity_two) != 0.0;
+    let one = if u_spans { u } else { v };
+    let two = match one {
+        Some(_) if u_spans && v_spans => v,
+        Some(d1) => Some(default_direction_two(comp, None, d1)),
+        None => None,
+    };
+    (one, two)
+}
+
+/// Resolves `directionOne` and `directionTwo` in world space (§4.5).
+///
+/// # Errors
+/// Code 2 while direction one is unset, or for a direction that is not
+/// straight or has no length; code 3 when both are set and direction two is a
+/// pattern feature.
+fn resolve_directions(
+    comp: &Component,
+    one: Option<RectangularDirectionEntity>,
+    two: Option<RectangularDirectionEntity>,
+) -> Result<(Option<Vector3D>, Option<Vector3D>), FeatureError> {
+    let to_3d = |v: Vector3| Vector3D {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+    };
+    let Some(one) = one else {
+        return Err(FeatureError::InternalValidation(
+            "the pattern has no first direction",
+        ));
+    };
+    if let RectangularDirectionEntity::ExistingPattern(pattern) = one {
+        let (a, b) = pattern_directions(comp, pattern);
+        return Ok((a.map(to_3d), b.map(to_3d)));
+    }
+    let edge_of = |entity: RectangularDirectionEntity| match entity {
+        RectangularDirectionEntity::BRepEdge(edge) => Some(edge),
+        _ => None,
+    };
+    let Some(two) = two else {
+        let Some(line) = entity_line(comp, one)? else {
+            return Ok((None, None));
+        };
+        let d1 = unit(line.direction)?;
+        let d2 = default_direction_two(comp, edge_of(one), d1);
+        return Ok((Some(to_3d(d1)), Some(to_3d(d2))));
+    };
+    if matches!(two, RectangularDirectionEntity::ExistingPattern(_)) {
+        return Err(FeatureError::InvalidArgument("directionTwoEntity"));
+    }
+    let line_one = entity_line(comp, one)?;
+    let line_two = entity_line(comp, two)?;
+    // A sketch line points away from the other entity's line: it is reversed
+    // when its start is farther than its end from that line.
+    let oriented = |entity: RectangularDirectionEntity,
+                    line: Option<DirectionLine>,
+                    other: Option<DirectionLine>|
+     -> Result<Option<Vector3>, FeatureError> {
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        let d = unit(line.direction)?;
+        let reversed = matches!(entity, RectangularDirectionEntity::SketchLine(_))
+            && other.is_some_and(|o| o.distance_to(line.origin) > o.distance_to(line.end()));
+        Ok(Some(if reversed { -d } else { d }))
+    };
+    let d1 = oriented(one, line_one, line_two)?;
+    let mut d2 = oriented(two, line_two, line_one)?;
+    if let (Some(a), Some(b)) = (d1, d2)
+        && a.is_parallel_to_with(b, Tolerance::GLOBAL)
+    {
+        d2 = Some(fallback_perpendicular(a));
+    }
+    Ok((d1.map(to_3d), d2.map(to_3d)))
+}
 
 // ---------------------------------------------------------------------------
 // The creation routine (§4.5)
@@ -916,7 +1196,16 @@ fn create_rectangular_pattern(
         None => 0.0,
     };
 
-    // The request executes: the §24.6 role parameters are allocated in the
+    // The directions resolve from the registered geometry; a direction that
+    // cannot be read leaves no stored vector.
+    let directions = resolve_directions(
+        comp,
+        input.direction_one_entity,
+        input.direction_two_entity,
+    )
+    .unwrap_or((None, None));
+
+    // The request executes: the role parameters are allocated in the
     // fixed source order. A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::RectangularPattern, RECTANGULAR_PATTERN_ROLES)
@@ -949,6 +1238,7 @@ fn create_rectangular_pattern(
             distance_two,
         );
         state.set_param_ids(param_ids);
+        state.set_direction_vectors(directions.0, directions.1);
         comp.set_rectangular_pattern_state(id, state);
     }
 
@@ -1155,51 +1445,46 @@ impl<'a> RectangularPatternFeature<'a> {
         state.direction_two_entity
     }
 
-    /// `directionOne` (get, §4.5): Vector3D read-only, the positive direction.
-    /// Null until the compute layer resolves the vector from the direction
-    /// entity (geometry resolution is not modelled at this layer — capture
-    /// item, `UNCERTAIN.md`).
+    /// `directionOne` (get, §4.5): the unit vector stored at `add`; null for a
+    /// direct feature or when the direction geometry was not registered.
     #[must_use]
     pub fn direction_one(&self) -> Option<Vector3D> {
         self.state().and_then(|s| s.direction_one_vector)
     }
 
-    /// `directionTwo` (get, §4.5): Vector3D read-only, the positive direction.
-    /// Null until the compute layer resolves it (the default direction-two rule
-    /// included — capture item, `UNCERTAIN.md`).
+    /// `directionTwo` (get, §4.5): the unit vector stored at `add`; null for a
+    /// direct feature or when the direction geometry was not registered.
     #[must_use]
     pub fn direction_two(&self) -> Option<Vector3D> {
         self.state().and_then(|s| s.direction_two_vector)
     }
 
     /// `quantityOne -> ModelParameter` (§4.5): **null when non-parametric**.
-    /// Role `countU` (confirmed by the shared pattern-base data).
+    /// Role `countU`.
     #[must_use]
     pub fn quantity_one_param(&self) -> Option<&'a ModelParameter> {
         self.param_with_role("countU")
     }
 
     /// `quantityTwo -> ModelParameter` (§4.5): **null when non-parametric**.
-    /// Role `countV` (confirmed by the rectangular-pattern data).
+    /// Role `CountV`.
     #[must_use]
     pub fn quantity_two_param(&self) -> Option<&'a ModelParameter> {
-        self.param_with_role("countV")
+        self.param_with_role("CountV")
     }
 
     /// `distanceOne -> ModelParameter` (§4.5): **null when non-parametric**. A
-    /// negative value reverses direction. Role `distanceU` (provisional —
-    /// capture item, `UNCERTAIN.md`).
+    /// negative value reverses direction. Role `uSpaceDistance`.
     #[must_use]
     pub fn distance_one_param(&self) -> Option<&'a ModelParameter> {
-        self.param_with_role("distanceU")
+        self.param_with_role("uSpaceDistance")
     }
 
     /// `distanceTwo -> ModelParameter` (§4.5): **null when non-parametric**. A
-    /// negative value reverses direction. Role `distanceV` (provisional —
-    /// capture item, `UNCERTAIN.md`).
+    /// negative value reverses direction. Role `vSpaceDistance`.
     #[must_use]
     pub fn distance_two_param(&self) -> Option<&'a ModelParameter> {
-        self.param_with_role("distanceV")
+        self.param_with_role("vSpaceDistance")
     }
 
     /// `isSymmetricInDirectionOne` (get, §4.5): null for a direct feature
@@ -1508,7 +1793,7 @@ mod tests {
             PatternDistanceType::ExtentPatternDistanceType,
         )
         .unwrap();
-        input.set_direction_two(None, ValueInput::Real(2.0), ValueInput::Real(1.0));
+        input.set_direction_two(None, Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0)));
         input
     }
 
@@ -1536,9 +1821,12 @@ mod tests {
         assert!(input.direction_one_entity().is_none());
         assert!(input.quantity_one().is_none());
         assert!(input.distance_one().is_none());
-        // The direction vectors resolve at the compute layer: null here.
-        assert!(input.direction_one().is_none());
-        assert!(input.direction_two().is_none());
+        // Direction one is unset: reading either vector is code 2.
+        let comp = Component::new();
+        let err = input.direction_one(&comp).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
+        let err = input.direction_two(&comp).unwrap_err();
+        assert_eq!(err.code(), FeatureErrorCode::InternalValidationError);
 
         // §4.5 null order (argument order): entities, directionOneEntity,
         // quantityOne, distanceOne (code 3 each).
@@ -1691,26 +1979,22 @@ mod tests {
         );
         // The role units: the counts are unitless, the distances cm (§24.6).
         assert_eq!(role_units("countU"), "");
-        assert_eq!(role_units("countV"), "");
-        assert_eq!(role_units("distanceU"), "cm");
-        assert_eq!(role_units("distanceV"), "cm");
+        assert_eq!(role_units("CountV"), "");
+        assert_eq!(role_units("uSpaceDistance"), "cm");
+        assert_eq!(role_units("vSpaceDistance"), "cm");
     }
 
     #[test]
     fn set_direction_two_defines_all_of_direction_two() {
         let mut input = RectangularPatternFeatureInput::new();
         // §4.5: setDirectionTwo defines all of direction two in one call and
-        // returns bool (the false path unsettled — modelled true).
-        assert!(input.set_direction_two(
-            Some(direction_one()),
-            ValueInput::Real(2.0),
-            ValueInput::Real(1.0),
-        ));
+        // always returns true.
+        assert!(input.set_direction_two(Some(direction_one()), Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0))));
         assert_eq!(input.direction_two_entity(), Some(direction_one()));
         assert_eq!(input.quantity_two(), Some(ValueInput::Real(2.0)));
         assert_eq!(input.distance_two(), Some(ValueInput::Real(1.0)));
         // A null entity resets direction two to the default (§4.5).
-        input.set_direction_two(None, ValueInput::Real(2.0), ValueInput::Real(1.0));
+        input.set_direction_two(None, Some(ValueInput::Real(2.0)), Some(ValueInput::Real(1.0)));
         assert!(input.direction_two_entity().is_none());
         // The standalone directionTwoEntity setter accepts null (reset).
         input.set_direction_two_entity(Some(direction_one()));
@@ -1760,7 +2044,7 @@ mod tests {
         let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
         assert_eq!(feature.id(), id);
         // The role parameters are allocated in the fixed source order: the two
-        // confirmed counts first, then the two provisional spacing roles.
+        // two counts first, then the two spacings.
         let f = feature.feature().unwrap();
         assert_eq!(f.parameters().len(), 4);
         assert_eq!(f.class(), FeatureClass::RectangularPattern);
@@ -1770,7 +2054,7 @@ mod tests {
             .filter_map(|pid| comp.param(*pid))
             .map(|p| p.role())
             .collect();
-        assert_eq!(roles, vec!["countU", "countV", "distanceU", "distanceV"]);
+        assert_eq!(roles, vec!["countU", "CountV", "uSpaceDistance", "vSpaceDistance"]);
         // The state readbacks.
         assert_eq!(feature.input_entities().unwrap().len(), 2);
         assert_eq!(feature.direction_one_entity(), Some(direction_one()));
@@ -1800,17 +2084,17 @@ mod tests {
         assert!(
             feature
                 .quantity_two_param()
-                .is_some_and(|p| p.role() == "countV")
+                .is_some_and(|p| p.role() == "CountV")
         );
         assert!(
             feature
                 .distance_one_param()
-                .is_some_and(|p| p.role() == "distanceU")
+                .is_some_and(|p| p.role() == "uSpaceDistance")
         );
         assert!(
             feature
                 .distance_two_param()
-                .is_some_and(|p| p.role() == "distanceV")
+                .is_some_and(|p| p.role() == "vSpaceDistance")
         );
     }
 
@@ -2050,7 +2334,7 @@ mod tests {
         let mut comp = Component::new();
         let mut input = full_input();
         input.set_quantity_one(ValueInput::Real(1e18));
-        input.set_direction_two(None, ValueInput::Real(1e18), ValueInput::Real(1.0));
+        input.set_direction_two(None, Some(ValueInput::Real(1e18)), Some(ValueInput::Real(1.0)));
         add_rectangular_pattern(&mut comp, &input).unwrap();
         let feature = RectangularPatternFeatures::new(&comp).item(0).unwrap();
         let elements = feature.pattern_elements().unwrap();
