@@ -18,6 +18,7 @@ use cw_topology::{EdgeId, FaceId};
 
 use crate::bbox::OrientedBoundingBox3D;
 use crate::body::{BRepBody, BRepEntity, BooleanType, FaceRef};
+use crate::conventions::KERNEL_POINT_TOL;
 use crate::error::BRepError;
 use crate::kernel;
 
@@ -201,7 +202,7 @@ impl TemporaryBRepManager {
                 kernel::boolean_union(target_body.topology(), tool_copy.topology())?
             }
         };
-        *target_body.topology_mut() = result;
+        target_body.replace_topology(result);
         let points: Vec<Point3> = target_body
             .topology()
             .parts()
@@ -217,19 +218,17 @@ impl TemporaryBRepManager {
     /// `createBox(box)` (§8): the temporary solid box from the oriented box
     /// (block then transform, done here in one construction).
     /// The faces are added in the recorded order (+height, −height, −width, −length,
-    /// +width, +length). With the other two dimensions 1, a zero length or width
-    /// raises 3; zero height returns the collapsed zero-volume body (a planar sheet —
-    /// the topology is pinned in `UNCERTAIN.md`). A dimension below the global point
-    /// tolerance makes the box's edges coincide under it, which the crate's edge
-    /// validity rejects (also pinned in `UNCERTAIN.md`).
+    /// +width, +length). A length or width at or below the kernel point tolerance
+    /// (1e-6 cm, boundary included) raises 3 on `box` before anything is built. The
+    /// height is not checked: exactly zero builds the double-sided bottom sheet (zero
+    /// volume) and any positive height builds the six-face solid, however small.
     ///
     /// # Errors
-    /// A validation failure for `box` (code 3) when the length or the width is zero;
-    /// a geometry rejection (code 3) of an edge curve for a sub-tolerance dimension.
-    /// A negative size cannot reach this layer: the oriented box rejects it at
-    /// creation (and at every setter) with its own message.
+    /// A validation failure for `box` (code 3) when the length or the width is at most
+    /// the kernel point tolerance. A negative size cannot reach this layer: the oriented
+    /// box rejects it at creation (and at every setter) with its own message.
     pub fn create_box(&self, obb: &OrientedBoundingBox3D) -> Result<BRepBody, BRepError> {
-        if obb.length() == 0.0 || obb.width() == 0.0 {
+        if obb.length() <= KERNEL_POINT_TOL || obb.width() <= KERNEL_POINT_TOL {
             return Err(BRepError::validation("box"));
         }
         kernel::build_box(obb.storage())
@@ -292,72 +291,67 @@ impl TemporaryBRepManager {
     /// `createCylinderOrCone(pointOne, pointOneRadius, pointTwo, pointTwoRadius)` (§8):
     /// the temporary solid between the two end circles — a cylinder when the radii are
     /// equal, a cone (frustum) otherwise; the recorded face order is side, bottom, top
-    /// with two single-co-edge outer loops on the side (§16.1a, unit cylinder 0→2Z).
+    /// with two single-co-edge outer loops on the side (§16.1a, unit cylinder 0→2Z). It
+    /// is the elliptical primitive with equal major and minor radii.
     ///
-    /// The recorded radius rules (§8): the first radius 0 or −1 with the second radius
-    /// 1 at separation 3 fails with code 2 — the first radius must be finite and
-    /// strictly positive. Reversing the pair to (1, 0) produces a pointed cone of
-    /// volume π (§16.1a), so the second radius may be 0; a negative second radius is
-    /// not recorded and fails with code 2 like the other radius rejections (the
-    /// non-negative-radius assertions of §15.2 cover the geometry layer).
-    ///
-    /// Coincident points return null (§8) — `Ok(None)` here; the comparison is exact
-    /// coordinate equality, and a sub-tolerance separation is not recorded. The §8 row
-    /// names a validation failure for `pointOne`/`pointTwo` without recording its
-    /// trigger; the non-finite coordinates map to it (the `createSphere` `center` row
-    /// and the finite-coordinate rule).
+    /// The kernel refuses, and no body is produced, when the points are closer than the
+    /// kernel point tolerance (strictly — coincident points included), when the first
+    /// radius is below that tolerance, or when the second radius is below its negative;
+    /// each refusal is an internal error, code 2 (the documented "null" for coincident
+    /// points is the scripting layer's view of that failure). A second radius between
+    /// the negative tolerance and zero is taken by its magnitude, and a second radius of
+    /// 0 builds the pointed cone (recorded: `(1, 0)` at separation 3, volume π).
+    /// Non-finite points map to a validation failure for `pointOne`/`pointTwo`.
     ///
     /// # Errors
     /// A validation failure for `pointOne` or `pointTwo` (code 3) for a non-finite
-    /// point; an internal error (code 2) for a first radius that is not finite and
-    /// strictly positive or a second radius that is not finite and non-negative.
+    /// point; an internal error (code 2) for the kernel refusals above.
     pub fn create_cylinder_or_cone(
         &self,
         point_one: Point3,
         point_one_radius: f64,
         point_two: Point3,
         point_two_radius: f64,
-    ) -> Result<Option<BRepBody>, BRepError> {
+    ) -> Result<BRepBody, BRepError> {
         if !point_one.x.is_finite() || !point_one.y.is_finite() || !point_one.z.is_finite() {
             return Err(BRepError::validation("pointOne"));
         }
         if !point_two.x.is_finite() || !point_two.y.is_finite() || !point_two.z.is_finite() {
             return Err(BRepError::validation("pointTwo"));
         }
-        if point_one == point_two {
-            return Ok(None);
+        if !((point_two - point_one).length() >= KERNEL_POINT_TOL) {
+            return Err(BRepError::internal("the two end points coincide"));
         }
-        if !(point_one_radius.is_finite() && point_one_radius > 0.0) {
+        if !(point_one_radius.is_finite() && point_one_radius >= KERNEL_POINT_TOL) {
             return Err(BRepError::internal("invalid pointOneRadius"));
         }
-        if !(point_two_radius.is_finite() && point_two_radius >= 0.0) {
+        if !(point_two_radius.is_finite() && point_two_radius >= -KERNEL_POINT_TOL) {
             return Err(BRepError::internal("invalid pointTwoRadius"));
         }
-        kernel::build_cylinder_or_cone(point_one, point_one_radius, point_two, point_two_radius)
-            .map(Some)
+        kernel::build_cylinder_or_cone(
+            point_one,
+            point_one_radius,
+            point_two,
+            point_two_radius.abs(),
+        )
     }
 
     /// `createEllipticalCylinderOrCone(pointOne, pointOneMajorRadius,
     /// pointOneMinorRadius, pointTwo, pointTwoMajorRadius, majorAxisDirection)` (§8):
-    /// the temporary elliptical solid between the two end ellipses. The recorded rule:
-    /// the minor radius at point two is derived so that minor/major is the same as at
-    /// point one; `majorAxisDirection` should be perpendicular to the axis — whether a
-    /// tilted direction is projected or rejected is open (`UNCERTAIN.md` item 12); the
-    /// crate passes it through and the geometry factories reject it (code 3).
-    ///
-    /// The radius rules are not recorded for this method (unlike the circular
-    /// primitive); the crate delegates them to the geometry factories. The end
-    /// ellipses are built first, so every invalid radius — non-finite, ≤ 0, or a
-    /// minor larger than the major — raises code 3 from the ellipse factory, and a
-    /// second major radius of 0 has no pointed-cone counterpart here
-    /// (`UNCERTAIN.md` item 23). Non-finite points map to a validation failure for
-    /// `pointOne`/`pointTwo` (code 3), as for the circular primitive. Coincident or
-    /// sub-tolerance points leave a tolerance-zero axis, which the factories reject
-    /// (code 3).
+    /// the temporary elliptical solid between the two end ellipses. The minor radius at
+    /// point two keeps the minor/major ratio of point one (the recorded rule).
+    /// `majorAxisDirection` is projected onto the plane across the axis, so a tilted
+    /// direction builds the same body as its projection. A minor radius larger than the
+    /// major is accepted (the larger radius then lies across the projected direction),
+    /// and a second major radius of 0 builds the pointed elliptical cone. Non-finite
+    /// points map to a validation failure for `pointOne`/`pointTwo` (code 3), as for the
+    /// circular primitive.
     ///
     /// # Errors
     /// A validation failure for `pointOne` or `pointTwo` (code 3) for a non-finite
-    /// point; the factories' own rejections propagated through `From<GeomError>`.
+    /// point; an internal error (code 2) when the points are closer than the kernel
+    /// point tolerance, a first radius is below it, the second major radius is below its
+    /// negative, or the direction has nothing left across the axis.
     pub fn create_elliptical_cylinder_or_cone(
         &self,
         point_one: Point3,
@@ -1394,8 +1388,7 @@ mod tests {
         // reproducible (the createBox divergence).
         let body = TemporaryBRepManager::get()
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 1.0)
-            .expect("the cylinder builds")
-            .expect("distinct points give a body");
+            .expect("the cylinder builds");
         assert!(body.is_transient() && body.is_temporary());
         assert_eq!(body.faces().len(), 3);
         // The recorded order: side, bottom, top.
@@ -1477,8 +1470,7 @@ mod tests {
         // the face order stays side, bottom, top.
         let body = TemporaryBRepManager::get()
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 2.0)
-            .expect("the frustum builds")
-            .expect("distinct points give a body");
+            .expect("the frustum builds");
         assert_eq!(body.faces().len(), 3);
         let side = body.face(body.faces()[0]).expect("the face resolves");
         match &side.surface {
@@ -1503,8 +1495,7 @@ mod tests {
         // its placement is registered in UNCERTAIN.md.
         let body = TemporaryBRepManager::get()
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 0.0)
-            .expect("the pointed cone builds")
-            .expect("distinct points give a body");
+            .expect("the pointed cone builds");
         // Side and base only — the apex is a point, not a disk.
         assert_eq!(body.faces().len(), 2);
         let side = body.face(body.faces()[0]).expect("the face resolves");
@@ -1572,18 +1563,64 @@ mod tests {
     }
 
     #[test]
-    fn create_cylinder_or_cone_coincident_points_return_null() {
-        // §8: coincident points give null. The comparison is exact coordinate
-        // equality; a sub-tolerance separation is not recorded.
-        let body = TemporaryBRepManager::get()
-            .create_cylinder_or_cone(
-                Point3::new(1.0, 2.0, 3.0),
+    fn create_cylinder_or_cone_kernel_refusals_are_internal_errors() {
+        // The kernel refuses points closer than its point tolerance (strictly —
+        // identical points and 1e-15 apart alike), a first radius below the
+        // tolerance and a second radius below its negative: code 2, never a null.
+        let mgr = TemporaryBRepManager::get();
+        let code = |r: Result<BRepBody, BRepError>| r.expect_err("the kernel refuses").code();
+        let internal = crate::error::GenericErrorCode::InternalValidationError;
+        let p = Point3::new(1.0, 2.0, 3.0);
+        assert_eq!(code(mgr.create_cylinder_or_cone(p, 1.0, p, 2.0)), internal);
+        assert_eq!(
+            code(mgr.create_cylinder_or_cone(
+                Point3::ORIGIN,
                 1.0,
-                Point3::new(1.0, 2.0, 3.0),
-                2.0,
-            )
-            .expect("coincident points do not raise");
-        assert!(body.is_none());
+                Point3::new(0.0, 0.0, 1e-15),
+                1.0
+            )),
+            internal
+        );
+        assert_eq!(
+            code(mgr.create_cylinder_or_cone(
+                Point3::ORIGIN,
+                1e-7,
+                Point3::new(0.0, 0.0, 1.0),
+                1.0
+            )),
+            internal
+        );
+        assert_eq!(
+            code(mgr.create_cylinder_or_cone(
+                Point3::ORIGIN,
+                1.0,
+                Point3::new(0.0, 0.0, 1.0),
+                -1.0
+            )),
+            internal
+        );
+        // Just past the tolerance builds: a 2e-6 tall cylinder.
+        let thin = mgr
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2e-6), 1.0)
+            .expect("a separation of 2e-6 builds");
+        assert_eq!(thin.faces().len(), 3);
+        assert!((thin.bounding_box().max.z - 2e-6).abs() < 1e-18);
+        // A second radius between the negative tolerance and zero is taken by its
+        // magnitude: the top circle has radius 5e-7.
+        let narrow = mgr
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 1.0), -5e-7)
+            .expect("a second radius of -5e-7 builds");
+        assert_eq!(narrow.faces().len(), 3);
+        let top_radius = narrow
+            .edges()
+            .iter()
+            .filter_map(|e| narrow.edge(*e))
+            .find_map(|edge| match &edge.curve {
+                Curve3D::Circle(c) if c.center().z == 1.0 => Some(c.radius()),
+                _ => None,
+            })
+            .expect("the top circle");
+        assert!((top_radius - 5e-7).abs() < 1e-20);
     }
 
     #[test]
@@ -1738,85 +1775,99 @@ mod tests {
     }
 
     #[test]
-    fn create_elliptical_cylinder_or_cone_rejects_a_tilted_major_axis() {
-        // The factories check the direction against the axis under the global
-        // tolerance and reject rather than project (UNCERTAIN.md item 12: whether
-        // Fusion projects or rejects is open).
-        let err = TemporaryBRepManager::get()
-            .create_elliptical_cylinder_or_cone(
+    fn create_elliptical_cylinder_or_cone_projects_a_tilted_major_axis() {
+        // The direction is projected across the axis: (1, 0, 1) on a +Z axis builds
+        // the same body as (1, 0, 0). A direction along the axis, or a zero one,
+        // leaves nothing after the projection: an internal error.
+        let mgr = TemporaryBRepManager::get();
+        let build = |dir: Vector3| {
+            mgr.create_elliptical_cylinder_or_cone(
                 Point3::ORIGIN,
                 2.0,
                 1.0,
                 Point3::new(0.0, 0.0, 2.0),
                 2.0,
-                Vector3::new(1.0, 0.0, 1.0),
+                dir,
             )
-            .expect_err("the tilted direction fails");
-        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "argument majorAxis is invalid");
+        };
+        let tilted = build(Vector3::new(1.0, 0.0, 1.0)).expect("the tilted direction builds");
+        let straight = build(Vector3::X).expect("the perpendicular direction builds");
+        assert_eq!(tilted, straight);
+        let bb = tilted.bounding_box();
+        assert!((bb.min - Point3::new(-2.0, -1.0, 0.0)).length() < 1e-12);
+        assert!((bb.max - Point3::new(2.0, 1.0, 2.0)).length() < 1e-12);
+        for dir in [Vector3::Z, Vector3::ZERO] {
+            let err = build(dir).expect_err("nothing is left across the axis");
+            assert_eq!(
+                err.code(),
+                crate::error::GenericErrorCode::InternalValidationError
+            );
+        }
     }
 
     #[test]
-    fn create_elliptical_cylinder_or_cone_radius_edge_cases_delegate_to_the_factories() {
-        // Not recorded (§8 lists no radius rules for this method, unlike the circular
-        // primitive): the crate builds the end ellipses first, so every invalid radius
-        // raises code 3 from the ellipse factory (UNCERTAIN.md item 23).
+    fn create_elliptical_cylinder_or_cone_radius_cases() {
         let mgr = TemporaryBRepManager::get();
-        // A second major radius of 0 has no pointed-cone counterpart.
-        let err = mgr
-            .create_elliptical_cylinder_or_cone(
-                Point3::ORIGIN,
-                2.0,
-                1.0,
-                Point3::new(0.0, 0.0, 2.0),
-                0.0,
-                Vector3::X,
-            )
-            .expect_err("major2 = 0 fails");
-        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
-        assert_eq!(err.message(), "argument majorRadius is invalid");
-        // A minor larger than the major fails the ellipse factory.
-        let err = mgr
-            .create_elliptical_cylinder_or_cone(
-                Point3::ORIGIN,
-                1.0,
-                2.0,
-                Point3::new(0.0, 0.0, 2.0),
-                1.0,
-                Vector3::X,
-            )
-            .expect_err("minor > major fails");
-        assert_eq!(err.message(), "argument minorRadius is invalid");
-        // A non-positive or non-finite first major radius fails the same factory.
-        for r1 in [0.0, -1.0, f64::NAN] {
-            let err = mgr
-                .create_elliptical_cylinder_or_cone(
-                    Point3::ORIGIN,
-                    r1,
-                    1.0,
-                    Point3::new(0.0, 0.0, 2.0),
-                    2.0,
-                    Vector3::X,
-                )
-                .expect_err("major1 fails");
-            assert_eq!(
-                err.code(),
-                crate::error::GenericErrorCode::BadApiCallError,
-                "r1 {r1}"
-            );
+        let top = Point3::new(0.0, 0.0, 2.0);
+        // A second major radius of 0: the pointed elliptical cone — side and base,
+        // a degenerate apex edge at pointTwo.
+        let pointed = mgr
+            .create_elliptical_cylinder_or_cone(Point3::ORIGIN, 2.0, 1.0, top, 0.0, Vector3::X)
+            .expect("major2 = 0 builds the pointed cone");
+        assert_eq!(pointed.faces().len(), 2);
+        assert_eq!(pointed.edges().len(), 2);
+        assert_eq!(pointed.vertices().len(), 2);
+        let apex = pointed
+            .edges()
+            .iter()
+            .filter_map(|e| pointed.edge(*e))
+            .find(|e| e.is_degenerate())
+            .expect("the apex edge");
+        assert_eq!(
+            pointed.vertex(apex.start).expect("the apex vertex").point,
+            top
+        );
+        assert!(matches!(
+            pointed.face(pointed.faces()[0]).expect("the side").surface,
+            Surface::EllipticalCone(_)
+        ));
+        let bb = pointed.bounding_box();
+        assert!((bb.min - Point3::new(-2.0, -1.0, 0.0)).length() < 1e-12);
+        assert!((bb.max - Point3::new(2.0, 1.0, 2.0)).length() < 1e-12);
+
+        // A minor larger than the major: accepted, the larger radius lies across the
+        // direction — x spans ±1 and y spans ±2.
+        let swapped = mgr
+            .create_elliptical_cylinder_or_cone(Point3::ORIGIN, 1.0, 2.0, top, 1.0, Vector3::X)
+            .expect("minor > major builds");
+        let bb = swapped.bounding_box();
+        assert!((bb.min - Point3::new(-1.0, -2.0, 0.0)).length() < 1e-12);
+        assert!((bb.max - Point3::new(1.0, 2.0, 2.0)).length() < 1e-12);
+        match &swapped.face(swapped.faces()[0]).expect("the side").surface {
+            Surface::EllipticalCylinder(ec) => {
+                assert_eq!(ec.major_radius(), 2.0);
+                assert_eq!(ec.minor_radius(), 1.0);
+                assert!((ec.major_axis() - Vector3::Y).length() < 1e-12);
+            }
+            _ => panic!("the side is an elliptical cylinder"),
         }
-        // Coincident points leave a tolerance-zero axis, which the factories reject.
-        let err = mgr
-            .create_elliptical_cylinder_or_cone(
-                Point3::ORIGIN,
-                2.0,
-                1.0,
-                Point3::ORIGIN,
-                2.0,
-                Vector3::X,
-            )
-            .expect_err("coincident points fail");
-        assert_eq!(err.code(), crate::error::GenericErrorCode::BadApiCallError);
+
+        // Kernel refusals: coincident points, first radii below the tolerance, a
+        // second major radius below its negative — code 2 each.
+        let internal = crate::error::GenericErrorCode::InternalValidationError;
+        for (p2, a1, b1, a2) in [
+            (Point3::ORIGIN, 2.0, 1.0, 2.0),
+            (top, 0.0, 1.0, 2.0),
+            (top, -1.0, 1.0, 2.0),
+            (top, f64::NAN, 1.0, 2.0),
+            (top, 2.0, 0.0, 2.0),
+            (top, 2.0, 1.0, -1.0),
+        ] {
+            let err = mgr
+                .create_elliptical_cylinder_or_cone(Point3::ORIGIN, a1, b1, p2, a2, Vector3::X)
+                .expect_err("the kernel refuses");
+            assert_eq!(err.code(), internal, "{p2:?} {a1} {b1} {a2}");
+        }
     }
 
     #[test]
@@ -2522,8 +2573,7 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 1.0,
             )
-            .expect("the cylinder builds")
-            .expect("a cylinder is not degenerate");
+            .expect("the cylinder builds");
         let side = cyl.faces()[0]; // the recorded face order: side, bottom, top
         let out = mgr
             .create_silhouette_curves(&cyl, side, Vector3::X, true)
@@ -2555,8 +2605,7 @@ mod tests {
                 Point3::new(0.0, 0.0, 2.0),
                 1.0,
             )
-            .expect("the cylinder builds")
-            .expect("a cylinder is not degenerate");
+            .expect("the cylinder builds");
         let side = cyl.faces()[0];
         let pos = mgr
             .create_silhouette_curves(&cyl, side, Vector3::X, true)
@@ -2675,8 +2724,7 @@ mod tests {
         let mgr = TemporaryBRepManager::get();
         let cone = mgr
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.5)
-            .expect("the cone builds")
-            .expect("a cone is not degenerate");
+            .expect("the cone builds");
         let out = mgr
             .create_silhouette_curves(&cone, cone.faces()[0], Vector3::X, true)
             .expect("the cone call builds");
