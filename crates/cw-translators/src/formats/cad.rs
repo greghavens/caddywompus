@@ -378,6 +378,239 @@ pub fn from_ocs(p: Point3, normal: Vector3) -> Point3 {
     Point3::new(v.x, v.y, v.z)
 }
 
+// ---------------------------------------------------------------------------------------
+// The style objects of a new drawing, shared by the DXF and DWG writers.
+
+/// The materials every drawing has.
+pub const DEFAULT_MATERIALS: [&str; 3] = ["ByBlock", "ByLayer", "Global"];
+
+/// The properties of a default material: ambient colour from the object, a white
+/// diffuse colour, specular gloss 0.5, opaque, refraction index 1, and every map a file
+/// map without a file at blend 1 with planar projection, tiling and no transform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialDef {
+    /// The ambient colour's factor (its colour comes from the object).
+    pub ambient_factor: f64,
+    /// The diffuse colour as a colour value (method 0xc2 and RGB).
+    pub diffuse_color: u32,
+    /// The diffuse colour's factor.
+    pub diffuse_factor: f64,
+    /// The specular colour's factor (its colour comes from the object).
+    pub specular_factor: f64,
+    /// The specular gloss.
+    pub gloss: f64,
+    /// The opacity (1 opaque).
+    pub opacity: f64,
+    /// The refraction index.
+    pub refraction_index: f64,
+    /// Each map's blend factor.
+    pub map_blend: f64,
+    /// The channels in use (diffuse, specular, reflection, opacity, bump, refraction).
+    pub channel_flags: u32,
+}
+
+/// The values of the default materials.
+pub const DEFAULT_MATERIAL: MaterialDef = MaterialDef {
+    ambient_factor: 1.0,
+    diffuse_color: 0xc2ff_ffff,
+    diffuse_factor: 1.0,
+    specular_factor: 1.0,
+    gloss: 0.5,
+    opacity: 1.0,
+    refraction_index: 1.0,
+    map_blend: 1.0,
+    channel_flags: 63,
+};
+
+/// An annotation scale: paper units to drawing units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleDef {
+    /// The name shown to the user.
+    pub name: &'static str,
+    /// Paper units.
+    pub paper_units: f64,
+    /// Drawing units.
+    pub drawing_units: f64,
+    /// Whether the scale is the unit scale.
+    pub unit_scale: bool,
+}
+
+/// The scale list of a new drawing; further entries extend it.
+pub const DEFAULT_SCALES: &[ScaleDef] = &[ScaleDef {
+    name: "1:1",
+    paper_units: 1.0,
+    drawing_units: 1.0,
+    unit_scale: true,
+}];
+
+/// The drawing variables kept in the variables dictionary: the current annotation scale,
+/// multileader style and table style.
+pub const DEFAULT_VARIABLES: &[(&str, &str)] = &[
+    ("CANNOSCALE", "1:1"),
+    ("CMLEADERSTYLE", "Standard"),
+    ("CTABLESTYLE", "Standard"),
+];
+
+/// The values of a multileader style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MLeaderStyleDef {
+    /// The name (also its description).
+    pub name: &'static str,
+    /// Content type: 2 multiline text.
+    pub content_type: i16,
+    /// Draw order of the multileader: 1 leader first.
+    pub mleader_order: i16,
+    /// Draw order of the leader: 0 head first.
+    pub leader_order: i16,
+    /// The most points a leader takes.
+    pub max_points: i32,
+    /// Leader type: 1 straight lines.
+    pub leader_type: i16,
+    /// Leader line weight (−2 ByBlock).
+    pub line_weight: i32,
+    /// Landing on.
+    pub landing: bool,
+    /// Landing gap.
+    pub landing_gap: f64,
+    /// Dog-leg on.
+    pub dogleg: bool,
+    /// Landing distance.
+    pub landing_distance: f64,
+    /// Arrow head size.
+    pub arrow_size: f64,
+    /// Text attachment on the left and right: 1 middle of the top line.
+    pub attachment: i16,
+    /// Text angle type: 1 horizontal.
+    pub text_angle_type: i16,
+    /// Text height.
+    pub text_height: f64,
+    /// Alignment space.
+    pub align_space: f64,
+    /// Overall scale.
+    pub scale: f64,
+    /// Break gap size.
+    pub break_size: f64,
+    /// Top and bottom attachment for vertical attachment: 9 centre.
+    pub vertical_attachment: i16,
+}
+
+/// The multileader style of a new drawing.
+pub const STANDARD_MLEADER_STYLE: MLeaderStyleDef = MLeaderStyleDef {
+    name: "Standard",
+    content_type: 2,
+    mleader_order: 1,
+    leader_order: 0,
+    max_points: 2,
+    leader_type: 1,
+    line_weight: -2,
+    landing: true,
+    landing_gap: 2.0,
+    dogleg: true,
+    landing_distance: 8.0,
+    arrow_size: 4.0,
+    attachment: 1,
+    text_angle_type: 1,
+    text_height: 4.0,
+    align_space: 4.0,
+    scale: 1.0,
+    break_size: 3.75,
+    vertical_attachment: 9,
+};
+
+/// The values of a table style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableStyleDef {
+    /// The name.
+    pub name: &'static str,
+    /// Horizontal cell margin.
+    pub horizontal_margin: f64,
+    /// Vertical cell margin.
+    pub vertical_margin: f64,
+    /// Text height of the data rows.
+    pub data_height: f64,
+    /// Text height of the title row.
+    pub title_height: f64,
+}
+
+/// The table style of a new drawing, metric or imperial.
+#[must_use]
+pub fn standard_table_style(metric: bool) -> TableStyleDef {
+    if metric {
+        TableStyleDef {
+            name: "Standard",
+            horizontal_margin: 1.5,
+            vertical_margin: 1.5,
+            data_height: 4.5,
+            title_height: 6.0,
+        }
+    } else {
+        TableStyleDef {
+            name: "Standard",
+            horizontal_margin: 0.06,
+            vertical_margin: 0.06,
+            data_height: 0.18,
+            title_height: 0.25,
+        }
+    }
+}
+
+/// The values of a visual style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualStyleDef {
+    /// The name (the dictionary key).
+    pub name: &'static str,
+    /// The style type: 4 two-dimensional wireframe.
+    pub style_type: i32,
+    /// Face lighting model: 0 invisible faces.
+    pub face_lighting_model: i32,
+    /// Face lighting quality: 1 per vertex.
+    pub face_lighting_quality: i32,
+    /// Face colour mode: 0 none.
+    pub face_color_mode: i32,
+    /// Face opacity.
+    pub face_opacity: f64,
+    /// Face specular amount.
+    pub face_specular: f64,
+    /// Edge model: 1 isolines.
+    pub edge_model: i32,
+    /// Edge style flags.
+    pub edge_style: i32,
+    /// Crease angle (degrees).
+    pub edge_crease_angle: f64,
+    /// Edge opacity.
+    pub edge_opacity: f64,
+    /// Edge width (pixels).
+    pub edge_width: i32,
+    /// Edge overhang (pixels).
+    pub edge_overhang: i32,
+    /// Edge jitter level.
+    pub edge_jitter: i32,
+    /// Silhouette width (pixels).
+    pub silhouette_width: i32,
+    /// Display settings flags: 1 materials and textures off, lights on.
+    pub display_settings: i32,
+}
+
+/// The visual styles of a new drawing.
+pub const DEFAULT_VISUAL_STYLES: &[VisualStyleDef] = &[VisualStyleDef {
+    name: "2dWireframe",
+    style_type: 4,
+    face_lighting_model: 0,
+    face_lighting_quality: 1,
+    face_color_mode: 0,
+    face_opacity: 0.6,
+    face_specular: 30.0,
+    edge_model: 1,
+    edge_style: 0,
+    edge_crease_angle: 1.0,
+    edge_opacity: 1.0,
+    edge_width: 1,
+    edge_overhang: 6,
+    edge_jitter: 2,
+    silhouette_width: 5,
+    display_settings: 1,
+}];
+
 #[cfg(test)]
 mod tests {
     use super::*;
