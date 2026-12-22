@@ -38,10 +38,13 @@ use crate::enums::{
 use crate::error::{SheetMetalError, failure};
 use crate::geometry;
 use crate::overrides::{
-    BendRadiusOverride, BendReliefOverride, ThreeBendCornerOverride, TwoBendCornerOverride,
+    BendRadiusOverride, BendReliefOverride, OverrideHost, ThreeBendCornerOverride,
+    TwoBendCornerOverride,
 };
 use crate::rules::{RuleBinding, SheetMetalRule};
-use crate::parameters::ParameterStore;
+use crate::parameters::{
+    Display, Numbers, ParameterStore, Quantity, Scope, SheetMetalParameter, Slot, normalize,
+};
 use crate::timeline::{
     BodySet, CANNOT_BE_EDITED_MSG, ComputeStep, NameClass, Timeline, TimelineObject,
 };
@@ -114,6 +117,10 @@ const RADIUS_OVERRIDE_UNSET_MSG: &str = "an active bend radius override needs it
 const RADIUS_OVERRIDE_NOT_POSITIVE_MSG: &str = "the bend radius override must be greater than zero";
 /// Refusal: a base flange needs at least one profile.
 const NO_PROFILES_MSG: &str = "a base flange needs at least one profile";
+/// Turning on an override a flange kind does not take (code 3): a base flange takes none, a
+/// contour flange only the bend radius.
+const BASE_NO_OVERRIDES_MSG: &str = "a base flange takes no rule overrides";
+const CONTOUR_RADIUS_ONLY_MSG: &str = "a contour flange takes only a bend radius override";
 /// Refusal: the second distance needs a value.
 const DISTANCE_TWO_NULL_MSG: &str = "the second distance needs a value";
 /// `distanceTwo` set outside a two-sided direction.
@@ -193,8 +200,14 @@ fn check_parallel(geometry: &[ProfileGeometry]) -> Result<(), SheetMetalError> {
 
 /// The value of a length member, or `message` (code 3) when it does not evaluate to a
 /// finite length.
-fn length_of(value: &ValueInput, message: &'static str) -> Result<f64, SheetMetalError> {
-    value::evaluate(value, value::LENGTH).ok_or(SheetMetalError::BadApi(message))
+fn length_of(
+    scope: &Scope,
+    value: &ValueInput,
+    message: &'static str,
+) -> Result<f64, SheetMetalError> {
+    scope
+        .evaluate(value, value::LENGTH)
+        .ok_or(SheetMetalError::BadApi(message))
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,6 +1104,134 @@ struct FlangeRecord {
     /// definitions and overrides became feature-side copies.
     definition: FlangeFeatureInput,
     timeline: TimelineObject,
+    /// The parameters that hold the flange's values and its override values.
+    numbers: Numbers,
+}
+
+impl FlangeRecord {
+    /// Brings the flange's parameters in line with its definition, and the feature-side
+    /// copy of the input with the definition.
+    fn reconcile(&mut self) {
+        let timeline = self.timeline.timeline();
+        let entry = self.timeline.entry();
+        self.numbers
+            .reconcile(&timeline, entry, flange_slots(&mut self.definition));
+        self.input = self.definition.clone().materialized();
+    }
+}
+
+/// A flange value a parameter holds.
+fn flange_slot<'a>(
+    role: &'static str,
+    ordinal: usize,
+    rank: Option<u32>,
+    value: &'a mut ValueInput,
+) -> Slot<'a> {
+    let (quantity, display) = if role == "FlangeAngle" {
+        (Quantity::Angle, Display::Radians)
+    } else {
+        (Quantity::Length, Display::Millimetres)
+    };
+    Slot {
+        role,
+        ordinal,
+        quantity,
+        display,
+        rank,
+        value,
+    }
+}
+
+/// The flange values parameters hold, in creation order. A base flange holds none. A
+/// contour flange holds its distance, its second distance when two-sided, then an active
+/// bend-radius override. An edge flange holds the widths or offsets of each partial-width
+/// edge in edge order, then its height and angle, the to-object offset when one is given
+/// (never listed), then its active overrides; it lists the height and angle first.
+fn flange_slots(input: &mut FlangeFeatureInput) -> Vec<Slot<'_>> {
+    match input {
+        FlangeFeatureInput::Base(_) => Vec::new(),
+        FlangeFeatureInput::Contour(contour) => {
+            let ContourFlangeInput {
+                direction,
+                distance,
+                distance_two,
+                bend_radius_override,
+                ..
+            } = contour;
+            let mut slots = vec![flange_slot("AlongDistance", 0, Some(0), distance)];
+            if *direction == FlangeDirections::TwoSides
+                && let Some(two) = distance_two.as_mut()
+            {
+                slots.push(flange_slot("AgainstDistance", 0, Some(1), two));
+            }
+            let mut rank = 2;
+            slots.extend(bend_radius_override.slots(&mut rank));
+            slots
+        }
+        FlangeFeatureInput::Edge(edge) => {
+            let EdgeFlangeInput {
+                edge_definitions,
+                extent,
+                distance,
+                angle,
+                to_entity_offset,
+                bend_radius_override,
+                bend_relief_override,
+                two_bend_corner_override,
+                three_bend_corner_override,
+                ..
+            } = edge;
+            let mut slots = Vec::new();
+            let mut rank = 2;
+            let next = |rank: &mut u32| {
+                let current = *rank;
+                *rank += 1;
+                Some(current)
+            };
+            for (index, def) in edge_definitions.iter_mut().enumerate() {
+                let FlangeEdgeDefinition {
+                    width,
+                    width_value,
+                    first,
+                    second,
+                    ..
+                } = def;
+                let (one, two) = match width {
+                    FlangeWidthTypes::FullEdge => continue,
+                    FlangeWidthTypes::Symmetric => {
+                        if let Some(value) = width_value.as_mut() {
+                            slots.push(flange_slot("EdgeWidth", index, next(&mut rank), value));
+                        }
+                        continue;
+                    }
+                    FlangeWidthTypes::TwoSided => ("EdgeWidth_1", "EdgeWidth_2"),
+                    FlangeWidthTypes::TwoOffsets => ("EdgeOffset_1", "EdgeOffset_2"),
+                };
+                if let Some(value) = first.as_mut() {
+                    slots.push(flange_slot(one, index, next(&mut rank), value));
+                }
+                if let Some(value) = second.as_mut() {
+                    slots.push(flange_slot(two, index, next(&mut rank), value));
+                }
+            }
+            if *extent == FlangeExtentTypes::Distance
+                && let Some(value) = distance.as_mut()
+            {
+                slots.push(flange_slot("FlangeHeight", 0, Some(0), value));
+            }
+            slots.push(flange_slot("FlangeAngle", 0, Some(1), angle));
+            if *extent == FlangeExtentTypes::ToObject
+                && let Some(value) = to_entity_offset.as_mut()
+            {
+                slots.push(flange_slot("ToObjectOffset", 0, None, value));
+            }
+            slots.extend(bend_radius_override.slots(&mut rank));
+            slots.extend(bend_relief_override.slots(&mut rank));
+            slots.extend(two_bend_corner_override.slots(&mut rank));
+            slots.extend(three_bend_corner_override.slots(&mut rank));
+            slots
+        }
+    }
 }
 
 /// The collection state the feature handles see: the records, the naming counters and the
@@ -1151,6 +1292,203 @@ impl FlangeFeature {
         self.record.borrow().input.clone()
     }
 
+    /// The parameter of `role` and `ordinal`, when the flange holds one.
+    fn parameter(&self, role: &'static str, ordinal: usize) -> Option<SheetMetalParameter> {
+        let record = self.record.borrow();
+        record
+            .numbers
+            .parameter(&record.timeline.timeline(), role, ordinal)
+    }
+
+    /// `distance` (§6.7, §6.8): the contour flange's one-sided, symmetric or first distance,
+    /// or the edge flange's height; null for a base flange and a to-object edge flange.
+    #[must_use]
+    pub fn distance(&self) -> Option<SheetMetalParameter> {
+        match self.definition_type() {
+            FlangeFeatureDefinitionTypes::Contour => self.parameter("AlongDistance", 0),
+            FlangeFeatureDefinitionTypes::Edge => self.parameter("FlangeHeight", 0),
+            _ => None,
+        }
+    }
+
+    /// `distanceTwo` (§6.7): the second distance of a two-sided contour flange; null
+    /// otherwise.
+    #[must_use]
+    pub fn distance_two(&self) -> Option<SheetMetalParameter> {
+        self.parameter("AgainstDistance", 0)
+    }
+
+    /// `angle` (§6.8): the edge flange's angle; null for the other kinds.
+    #[must_use]
+    pub fn angle(&self) -> Option<SheetMetalParameter> {
+        self.parameter("FlangeAngle", 0)
+    }
+
+    /// `toEntityOffset` (§6.8): the offset of a to-object edge flange given one; null
+    /// otherwise. It is not listed among the design's parameters.
+    #[must_use]
+    pub fn to_entity_offset(&self) -> Option<SheetMetalParameter> {
+        self.parameter("ToObjectOffset", 0)
+    }
+
+    /// `width` of edge definition `index` (§6.9): the symmetric width; null for the other
+    /// width types.
+    #[must_use]
+    pub fn edge_width(&self, index: usize) -> Option<SheetMetalParameter> {
+        self.parameter("EdgeWidth", index)
+    }
+
+    /// `distanceOne` / `distanceTwo` of edge definition `index` (§6.9): the two-sided
+    /// widths; null for the other width types.
+    #[must_use]
+    pub fn edge_distances(
+        &self,
+        index: usize,
+    ) -> (Option<SheetMetalParameter>, Option<SheetMetalParameter>) {
+        (
+            self.parameter("EdgeWidth_1", index),
+            self.parameter("EdgeWidth_2", index),
+        )
+    }
+
+    /// `offsetOne` / `offsetTwo` of edge definition `index` (§6.9): the two offsets; null
+    /// for the other width types.
+    #[must_use]
+    pub fn edge_offsets(
+        &self,
+        index: usize,
+    ) -> (Option<SheetMetalParameter>, Option<SheetMetalParameter>) {
+        (
+            self.parameter("EdgeOffset_1", index),
+            self.parameter("EdgeOffset_2", index),
+        )
+    }
+
+    /// An override edit (§5.1): needs the roll-back; the changed definition is validated as
+    /// `add` validates an input before anything is written, then the parameters follow.
+    fn edit_definition(
+        &self,
+        change: impl FnOnce(&mut FlangeFeatureInput),
+    ) -> Result<(), SheetMetalError> {
+        let object = self.record.borrow().timeline.clone();
+        object.edit_gate(CANNOT_BE_EDITED_MSG)?;
+        let mut candidate = self.record.borrow().definition.clone();
+        change(&mut candidate);
+        normalize(flange_slots(&mut candidate));
+        let rule = effective_rule(self.shared.borrow().active_rule.rule());
+        let timeline = object.timeline();
+        let scope = timeline.scope(Some(rule.thickness().value()?));
+        timeline.with_bodies(|bodies| validate_input(&candidate, &rule, bodies, &scope))?;
+        let mut record = self.record.borrow_mut();
+        record.definition = candidate;
+        record.reconcile();
+        Ok(())
+    }
+
+    /// `bendRadiusOverride` (§5.6): the feature's override, a live view whose changes edit
+    /// the feature (they need the roll-back). A base flange refuses turning it on.
+    #[must_use]
+    pub fn bend_radius_override(&self) -> BendRadiusOverride {
+        let (read, write) = (self.clone(), self.clone());
+        let mut view = BendRadiusOverride::hosted(OverrideHost::new(
+            self.timeline_object().timeline(),
+            move || match &read.record.borrow().definition {
+                FlangeFeatureInput::Contour(c) => c.bend_radius_override.clone(),
+                FlangeFeatureInput::Edge(e) => e.bend_radius_override.clone(),
+                FlangeFeatureInput::Base(_) => BendRadiusOverride::feature(),
+            },
+            move |change| {
+                write.edit_definition(|definition| match definition {
+                    FlangeFeatureInput::Contour(c) => change(&mut c.bend_radius_override),
+                    FlangeFeatureInput::Edge(e) => change(&mut e.bend_radius_override),
+                    FlangeFeatureInput::Base(_) => {}
+                })
+            },
+        ));
+        if self.definition_type() == FlangeFeatureDefinitionTypes::Base {
+            view.set_refusal(Some(BASE_NO_OVERRIDES_MSG));
+        }
+        view
+    }
+
+    /// The refusal of an override an edge flange alone takes, for this flange's kind.
+    fn edge_only_refusal(&self) -> Option<&'static str> {
+        match self.definition_type() {
+            FlangeFeatureDefinitionTypes::Edge => None,
+            FlangeFeatureDefinitionTypes::Contour => Some(CONTOUR_RADIUS_ONLY_MSG),
+            _ => Some(BASE_NO_OVERRIDES_MSG),
+        }
+    }
+
+    /// `bendReliefOverride` (§5.6): a live view of an edge flange's override; the other
+    /// kinds refuse turning it on.
+    #[must_use]
+    pub fn bend_relief_override(&self) -> BendReliefOverride {
+        let (read, write) = (self.clone(), self.clone());
+        let mut view = BendReliefOverride::hosted(OverrideHost::new(
+            self.timeline_object().timeline(),
+            move || match &read.record.borrow().definition {
+                FlangeFeatureInput::Edge(e) => e.bend_relief_override.clone(),
+                _ => BendReliefOverride::feature(),
+            },
+            move |change| {
+                write.edit_definition(|definition| {
+                    if let FlangeFeatureInput::Edge(e) = definition {
+                        change(&mut e.bend_relief_override);
+                    }
+                })
+            },
+        ));
+        view.set_refusal(self.edge_only_refusal());
+        view
+    }
+
+    /// `twoBendCornerOverride` (§5.6): a live view of an edge flange's override; the other
+    /// kinds refuse turning it on.
+    #[must_use]
+    pub fn two_bend_corner_override(&self) -> TwoBendCornerOverride {
+        let (read, write) = (self.clone(), self.clone());
+        let mut view = TwoBendCornerOverride::hosted(OverrideHost::new(
+            self.timeline_object().timeline(),
+            move || match &read.record.borrow().definition {
+                FlangeFeatureInput::Edge(e) => e.two_bend_corner_override.clone(),
+                _ => TwoBendCornerOverride::feature(),
+            },
+            move |change| {
+                write.edit_definition(|definition| {
+                    if let FlangeFeatureInput::Edge(e) = definition {
+                        change(&mut e.two_bend_corner_override);
+                    }
+                })
+            },
+        ));
+        view.set_refusal(self.edge_only_refusal());
+        view
+    }
+
+    /// `threeBendCornerOverride` (§5.6): a live view of an edge flange's override; the
+    /// other kinds refuse turning it on.
+    #[must_use]
+    pub fn three_bend_corner_override(&self) -> ThreeBendCornerOverride {
+        let (read, write) = (self.clone(), self.clone());
+        let mut view = ThreeBendCornerOverride::hosted(OverrideHost::new(
+            self.timeline_object().timeline(),
+            move || match &read.record.borrow().definition {
+                FlangeFeatureInput::Edge(e) => e.three_bend_corner_override.clone(),
+                _ => ThreeBendCornerOverride::feature(),
+            },
+            move |change| {
+                write.edit_definition(|definition| {
+                    if let FlangeFeatureInput::Edge(e) = definition {
+                        change(&mut e.three_bend_corner_override);
+                    }
+                })
+            },
+        ));
+        view.set_refusal(self.edge_only_refusal());
+        view
+    }
+
     /// §6.6 `changeFlangeType(input)`: replaces this flange's type and all its settings
     /// with the given input, then recomputes. Build the input with the
     /// `create*Input` factories. The feature keeps its identity and its timeline position
@@ -1176,18 +1514,21 @@ impl FlangeFeature {
                 .edit_gate(CANNOT_BE_EDITED_MSG)?;
             let shared = self.shared.borrow_mut();
             let timeline = self.record.borrow().timeline.timeline();
-            timeline.with_bodies(|bodies| {
-                validate_input(&input, &effective_rule(shared.active_rule.rule()), bodies)
-            })?;
+            let mut input = input;
+            normalize(flange_slots(&mut input));
+            let rule = effective_rule(shared.active_rule.rule());
+            let scope = timeline.scope(Some(rule.thickness().value()?));
+            timeline.with_bodies(|bodies| validate_input(&input, &rule, bodies, &scope))?;
             let kind = input.definition_type();
             // The feature keeps its number and takes the new kind's base word (§22.1: the
-            // second flange becomes `BaseFlange2`).
+            // second flange becomes `BaseFlange2`). Values of roles the new kind keeps stay
+            // in their parameters; the rest are deleted or created.
             let mut record = self.record.borrow_mut();
             let name = kind_name(kind, record.number);
             record.kind = kind;
-            record.definition = input.clone();
-            record.input = input.materialized();
+            record.definition = input;
             record.name = name;
+            record.reconcile();
             Ok(true)
         })
     }
@@ -1261,13 +1602,12 @@ impl EffectiveRuleValues {
     pub(crate) fn apply_bend_radius(
         &mut self,
         override_: &BendRadiusOverride,
+        scope: &Scope,
     ) -> Result<(), &'static str> {
         if override_.is_overridden() {
-            let value = override_
-                .bend_radius_value()
-                .or_else(|| override_.bend_radius());
+            let value = override_.stored_radius();
             self.bend_radius = value
-                .and_then(|value| value::evaluate(&value, value::LENGTH))
+                .and_then(|value| scope.evaluate(&value, value::LENGTH))
                 .ok_or(failure::BEND_RADIUS_TOO_SMALL)?;
         }
         Ok(())
@@ -1279,6 +1619,7 @@ impl EffectiveRuleValues {
     pub(crate) fn apply_bend_relief(
         &mut self,
         override_: &BendReliefOverride,
+        scope: &Scope,
     ) -> Result<(), &'static str> {
         if !override_.is_overridden() {
             return Ok(());
@@ -1286,16 +1627,16 @@ impl EffectiveRuleValues {
         self.relief_shape = override_.shape();
         let read = |value: Option<ValueInput>, failure: &'static str| {
             value
-                .and_then(|value| value::evaluate(&value, value::LENGTH))
+                .and_then(|value| scope.evaluate(&value, value::LENGTH))
                 .ok_or(failure)
         };
-        if let Some(width) = override_.width_value().or_else(|| override_.width()) {
+        if let Some(width) = override_.stored_width() {
             self.relief_width = read(Some(width), failure::RELIEF_WIDTH_TOO_SMALL)?;
         }
-        if let Some(depth) = override_.depth_value().or_else(|| override_.depth()) {
+        if let Some(depth) = override_.stored_depth() {
             self.relief_depth = read(Some(depth), failure::RELIEF_DEPTH_NEGATIVE)?;
         }
-        if let Some(remnant) = override_.remnant_value().or_else(|| override_.remnant()) {
+        if let Some(remnant) = override_.stored_remnant() {
             self.relief_remnant = read(Some(remnant), failure::RELIEF_REMNANT_NEGATIVE)?;
         }
         Ok(())
@@ -1306,13 +1647,14 @@ impl EffectiveRuleValues {
     pub(crate) fn apply_two_bend(
         &mut self,
         override_: &TwoBendCornerOverride,
+        scope: &Scope,
     ) -> Result<(), &'static str> {
         if !override_.is_overridden() {
             return Ok(());
         }
         self.two_bend_shape = override_.shape();
-        if let Some(size) = override_.size_value().or_else(|| override_.size()) {
-            self.two_bend_size = value::evaluate(&size, value::LENGTH)
+        if let Some(size) = override_.stored_size() {
+            self.two_bend_size = scope.evaluate(&size, value::LENGTH)
                 .ok_or(failure::CORNER_RELIEF_SIZE_TOO_SMALL)?;
         }
         Ok(())
@@ -1323,13 +1665,14 @@ impl EffectiveRuleValues {
     pub(crate) fn apply_three_bend(
         &mut self,
         override_: &ThreeBendCornerOverride,
+        scope: &Scope,
     ) -> Result<(), &'static str> {
         if !override_.is_overridden() {
             return Ok(());
         }
         self.three_bend_shape = override_.shape();
-        if let Some(radius) = override_.radius_value().or_else(|| override_.radius()) {
-            self.three_bend_radius = value::evaluate(&radius, value::LENGTH)
+        if let Some(radius) = override_.stored_radius() {
+            self.three_bend_radius = scope.evaluate(&radius, value::LENGTH)
                 .ok_or(failure::THREE_BEND_RELIEF_RADIUS_TOO_SMALL)?;
         }
         Ok(())
@@ -1347,13 +1690,14 @@ pub(crate) fn effective_rule(active: Option<&SheetMetalRule>) -> SheetMetalRule 
 fn edge_effective_values(
     rule: &SheetMetalRule,
     input: &EdgeFlangeInput,
+    scope: &Scope,
 ) -> Result<EffectiveRuleValues, SheetMetalError> {
     let mut values = EffectiveRuleValues::from_rule(rule)?;
     values
-        .apply_bend_radius(input.bend_radius_override())
-        .and_then(|()| values.apply_bend_relief(input.bend_relief_override()))
-        .and_then(|()| values.apply_two_bend(input.two_bend_corner_override()))
-        .and_then(|()| values.apply_three_bend(input.three_bend_corner_override()))
+        .apply_bend_radius(input.bend_radius_override(), scope)
+        .and_then(|()| values.apply_bend_relief(input.bend_relief_override(), scope))
+        .and_then(|()| values.apply_two_bend(input.two_bend_corner_override(), scope))
+        .and_then(|()| values.apply_three_bend(input.three_bend_corner_override(), scope))
         .map_err(SheetMetalError::BadApi)?;
     Ok(values)
 }
@@ -1446,16 +1790,20 @@ pub(crate) fn kind_name(kind: FlangeFeatureDefinitionTypes, number: u32) -> Stri
 /// add with code 3 `FLANGE_PROFILE_REJECTED`). The angle is evaluated first — a real in
 /// radians, a string with bare numbers in degrees — so `"180 deg"` meets the same test as
 /// π; an angle that does not evaluate fails with code 3.
-fn edge_angle_check(input: &EdgeFlangeInput) -> Result<(), SheetMetalError> {
-    let angle = value::evaluate(input.angle(), value::ANGLE)
+fn edge_angle_check(input: &EdgeFlangeInput, scope: &Scope) -> Result<(), SheetMetalError> {
+    let angle = scope.evaluate(input.angle(), value::ANGLE)
         .ok_or(SheetMetalError::BadApi(ANGLE_NOT_ANGLE_MSG))?;
     flange_angle_check(angle).map_or(Ok(()), |id| Err(SheetMetalError::BadApi(id)))
 }
 
 /// A positive finite width: `message` when the evaluated value is not above zero, the
 /// not-a-length message when it does not evaluate (a NaN or infinite real included).
-fn positive_width(value: &ValueInput, message: &'static str) -> Result<(), SheetMetalError> {
-    let width = length_of(value, EDGE_VALUE_NOT_LENGTH_MSG)?;
+fn positive_width(
+    scope: &Scope,
+    value: &ValueInput,
+    message: &'static str,
+) -> Result<(), SheetMetalError> {
+    let width = length_of(scope, value, EDGE_VALUE_NOT_LENGTH_MSG)?;
     if width <= 0.0 {
         return Err(SheetMetalError::BadApi(message));
     }
@@ -1466,7 +1814,11 @@ fn positive_width(value: &ValueInput, message: &'static str) -> Result<(), Sheet
 /// one edge, then the extent gates (with the distance or offset evaluated as a length), then
 /// each edge definition in list order (the edge, then its widths, each value evaluated as a
 /// finite length). A duplicate edge fails at add in either orientation.
-fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), SheetMetalError> {
+fn validate_edge_input(
+    input: &EdgeFlangeInput,
+    bodies: &BodySet,
+    scope: &Scope,
+) -> Result<(), SheetMetalError> {
     // The factory accepts an empty edge array; add needs at least one.
     if input.edge_definitions().is_empty() {
         return Err(SheetMetalError::BadApi(NO_EDGES_MSG));
@@ -1477,7 +1829,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
             let Some(distance) = input.distance() else {
                 return Err(SheetMetalError::BadApi(DISTANCE_UNSET_MSG));
             };
-            length_of(distance, DISTANCE_NOT_LENGTH_MSG)?;
+            length_of(scope, distance, DISTANCE_NOT_LENGTH_MSG)?;
         }
         FlangeExtentTypes::ToObject => {
             if input.to_entity().is_none() {
@@ -1487,7 +1839,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
                 return Err(SheetMetalError::BadApi(TO_OBJECT_SINGLE_EDGE_MSG));
             }
             if let Some(offset) = input.to_entity_offset() {
-                length_of(offset, DISTANCE_NOT_LENGTH_MSG)?;
+                length_of(scope, offset, DISTANCE_NOT_LENGTH_MSG)?;
             }
         }
     }
@@ -1519,7 +1871,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
             .edge_ends(edge)
             .map_or(0.0, |(a, b)| (b - a).length() / 2.0);
         let fits = |value: &ValueInput| {
-            length_of(value, EDGE_VALUE_NOT_LENGTH_MSG).map(|w| w <= half + 1e-7)
+            length_of(scope, value, EDGE_VALUE_NOT_LENGTH_MSG).map(|w| w <= half + 1e-7)
         };
         match def.width_type() {
             FlangeWidthTypes::FullEdge => {}
@@ -1527,7 +1879,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
                 let Some(width) = def.width_value() else {
                     return Err(SheetMetalError::BadApi(SYMMETRIC_WIDTH_UNSET_MSG));
                 };
-                positive_width(width, SYMMETRIC_WIDTH_MSG)?;
+                positive_width(scope, width, SYMMETRIC_WIDTH_MSG)?;
                 if !fits(width)? {
                     return Err(SheetMetalError::BadApi(WIDTH_TOO_WIDE_MSG));
                 }
@@ -1537,7 +1889,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
                     return Err(SheetMetalError::BadApi(TWO_SIDED_UNSET_MSG));
                 };
                 for value in [one, two] {
-                    positive_width(value, TWO_SIDED_WIDTH_MSG)?;
+                    positive_width(scope, value, TWO_SIDED_WIDTH_MSG)?;
                 }
                 if !fits(one)? || !fits(two)? {
                     return Err(SheetMetalError::BadApi(WIDTH_TOO_WIDE_MSG));
@@ -1548,7 +1900,7 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
                     return Err(SheetMetalError::BadApi(TWO_OFFSETS_UNSET_MSG));
                 };
                 for value in [one, two] {
-                    length_of(value, EDGE_VALUE_NOT_LENGTH_MSG)?;
+                    length_of(scope, value, EDGE_VALUE_NOT_LENGTH_MSG)?;
                 }
             }
         }
@@ -1559,21 +1911,24 @@ fn validate_edge_input(input: &EdgeFlangeInput, bodies: &BodySet) -> Result<(), 
 /// The contour-input add-time validation: at least one profile (a list emptied after the
 /// factory fails here), the distances evaluated as lengths, and an active bend-radius
 /// override with a positive radius.
-fn validate_contour_input(contour: &ContourFlangeInput) -> Result<(), SheetMetalError> {
+fn validate_contour_input(
+    contour: &ContourFlangeInput,
+    scope: &Scope,
+) -> Result<(), SheetMetalError> {
     if contour.profiles().is_empty() {
         return Err(SheetMetalError::BadApi(PROFILES_EMPTY_MSG));
     }
-    length_of(contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
+    length_of(scope, contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
     if let Some(distance_two) = contour.distance_two() {
-        length_of(distance_two, DISTANCE_NOT_LENGTH_MSG)?;
+        length_of(scope, distance_two, DISTANCE_NOT_LENGTH_MSG)?;
     }
     // A contour input always has its first distance: the factory sets it.
     let override_ = contour.bend_radius_override();
     if override_.is_overridden() {
-        let Some(radius) = override_.bend_radius_value() else {
+        let Some(radius) = override_.stored_radius() else {
             return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_UNSET_MSG));
         };
-        let radius = length_of(&radius, DISTANCE_NOT_LENGTH_MSG)?;
+        let radius = length_of(scope, &radius, DISTANCE_NOT_LENGTH_MSG)?;
         if radius <= 0.0 {
             return Err(SheetMetalError::BadApi(RADIUS_OVERRIDE_NOT_POSITIVE_MSG));
         }
@@ -1590,6 +1945,7 @@ fn validate_input(
     input: &FlangeFeatureInput,
     rule: &SheetMetalRule,
     bodies: &BodySet,
+    scope: &Scope,
 ) -> Result<(), SheetMetalError> {
     match input {
         FlangeFeatureInput::Base(base) => {
@@ -1597,11 +1953,11 @@ fn validate_input(
                 return Err(SheetMetalError::BadApi(NO_PROFILES_MSG));
             }
         }
-        FlangeFeatureInput::Contour(contour) => validate_contour_input(contour)?,
+        FlangeFeatureInput::Contour(contour) => validate_contour_input(contour, scope)?,
         FlangeFeatureInput::Edge(edge) => {
-            validate_edge_input(edge, bodies)?;
-            edge_angle_check(edge)?;
-            let values = edge_effective_values(rule, edge)?;
+            validate_edge_input(edge, bodies, scope)?;
+            edge_angle_check(edge, scope)?;
+            let values = edge_effective_values(rule, edge, scope)?;
             if let Some(failure) = validate_rule_overrides(&values) {
                 return Err(SheetMetalError::BadApi(failure));
             }
@@ -1634,8 +1990,9 @@ impl ComputeStep for FlangeStep {
             .map_or_else(SheetMetalRule::fail_safe, |shared| {
                 effective_rule(shared.borrow().active_rule.rule())
             });
-        validate_input(&input, &rule, bodies)?;
         let thickness = rule.thickness().value()?;
+        let scope = parameters.scope(Some(thickness));
+        validate_input(&input, &rule, bodies, &scope)?;
         match &input {
             FlangeFeatureInput::Base(base) => {
                 for profile in &base.geometry {
@@ -1646,9 +2003,9 @@ impl ComputeStep for FlangeStep {
                 }
                 Ok(())
             }
-            FlangeFeatureInput::Edge(edge) => edge_flange_step(bodies, edge, &rule),
+            FlangeFeatureInput::Edge(edge) => edge_flange_step(bodies, edge, &rule, &scope),
             FlangeFeatureInput::Contour(contour) => {
-                contour_flange_step(bodies, contour, &rule, thickness)
+                contour_flange_step(bodies, contour, &rule, thickness, &scope)
             }
         }
     }
@@ -1661,8 +2018,9 @@ fn contour_flange_step(
     contour: &ContourFlangeInput,
     rule: &SheetMetalRule,
     thickness: f64,
+    scope: &Scope,
 ) -> Result<(), SheetMetalError> {
-    let distance = length_of(contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
+    let distance = length_of(scope, contour.distance(), DISTANCE_NOT_LENGTH_MSG)?;
     let (from, to) = match contour.direction() {
         FlangeDirections::OneSide => (0.0, distance),
         FlangeDirections::Symmetric => (-distance.abs(), distance.abs()),
@@ -1670,12 +2028,12 @@ fn contour_flange_step(
             let two = contour
                 .distance_two()
                 .ok_or(SheetMetalError::BadApi(DISTANCE_NOT_LENGTH_MSG))?;
-            (-length_of(two, DISTANCE_NOT_LENGTH_MSG)?, distance)
+            (-length_of(scope, two, DISTANCE_NOT_LENGTH_MSG)?, distance)
         }
     };
     let mut effective = EffectiveRuleValues::from_rule(rule)?;
     effective
-        .apply_bend_radius(contour.bend_radius_override())
+        .apply_bend_radius(contour.bend_radius_override(), scope)
         .map_err(SheetMetalError::BadApi)?;
     for profile in &contour.geometry {
         let key = bodies.new_key();
@@ -1706,11 +2064,14 @@ const TARGET_PARALLEL_MSG: &str = "the flange runs parallel to its to-object tar
 const TARGET_BEHIND_MSG: &str = "the to-object target lies too close to the edge for the flange";
 
 /// The width span of an edge definition, from its evaluated values.
-fn width_span(def: &FlangeEdgeDefinition) -> Result<geometry::WidthSpan, SheetMetalError> {
+fn width_span(
+    def: &FlangeEdgeDefinition,
+    scope: &Scope,
+) -> Result<geometry::WidthSpan, SheetMetalError> {
     let value = |v: Option<&ValueInput>| -> Result<f64, SheetMetalError> {
         v.map_or(
             Err(SheetMetalError::BadApi(EDGE_VALUE_NOT_LENGTH_MSG)),
-            |v| length_of(v, EDGE_VALUE_NOT_LENGTH_MSG),
+            |v| length_of(scope, v, EDGE_VALUE_NOT_LENGTH_MSG),
         )
     };
     Ok(match def.width {
@@ -1769,9 +2130,10 @@ fn edge_flange_step(
     bodies: &mut BodySet,
     input: &EdgeFlangeInput,
     rule: &SheetMetalRule,
+    scope: &Scope,
 ) -> Result<(), SheetMetalError> {
-    let values = edge_effective_values(rule, input)?;
-    let angle = value::evaluate(input.angle(), value::ANGLE)
+    let values = edge_effective_values(rule, input, scope)?;
+    let angle = scope.evaluate(input.angle(), value::ANGLE)
         .ok_or(SheetMetalError::BadApi(ANGLE_NOT_ANGLE_MSG))?;
     let first = input
         .edge_definitions()
@@ -1784,7 +2146,7 @@ fn edge_flange_step(
     let spans = input
         .edge_definitions()
         .iter()
-        .map(|def| Ok((def.edge(), width_span(def)?)))
+        .map(|def| Ok((def.edge(), width_span(def, scope)?)))
         .collect::<Result<Vec<_>, SheetMetalError>>()?;
     let mut flange = geometry::EdgeFlangeGeometry {
         angle,
@@ -1802,14 +2164,14 @@ fn edge_flange_step(
             let distance = input
                 .distance()
                 .ok_or(SheetMetalError::BadApi(DISTANCE_NOT_LENGTH_MSG))?;
-            flange.distance = length_of(distance, DISTANCE_NOT_LENGTH_MSG)?;
+            flange.distance = length_of(scope, distance, DISTANCE_NOT_LENGTH_MSG)?;
         }
         FlangeExtentTypes::ToObject => {
             let entity = input
                 .to_entity()
                 .ok_or(SheetMetalError::Compute(TARGET_UNRESOLVED_MSG))?;
             let offset = match input.to_entity_offset() {
-                Some(offset) => length_of(offset, DISTANCE_NOT_LENGTH_MSG)?,
+                Some(offset) => length_of(scope, offset, DISTANCE_NOT_LENGTH_MSG)?,
                 None => 0.0,
             };
             // The tip moves linearly with the distance: try two distances and solve for
@@ -1980,8 +2342,12 @@ impl FlangeFeatures {
     pub fn add(&mut self, input: FlangeFeatureInput) -> Result<FlangeFeature, SheetMetalError> {
         api(|| {
             let rule = effective_rule(self.shared.borrow().active_rule.rule());
+            // The flange computes with the values its parameters will hold.
+            let mut input = input;
+            normalize(flange_slots(&mut input));
+            let scope = self.timeline.scope(Some(rule.thickness().value()?));
             self.timeline
-                .with_bodies(|bodies| validate_input(&input, &rule, bodies))?;
+                .with_bodies(|bodies| validate_input(&input, &rule, bodies, &scope))?;
             let definition = input.clone();
             let input = input.materialized();
             let step = Rc::new(FlangeStep {
@@ -2001,10 +2367,14 @@ impl FlangeFeatures {
                 input,
                 definition,
                 timeline,
+                numbers: Numbers::default(),
             }));
             let _ = step.record.set(Rc::downgrade(&record));
             shared.records.push(Rc::clone(&record));
+            // The rule enters the design before the flange's values become parameters.
+            shared.active_rule.enter_design(&self.timeline)?;
             drop(shared);
+            record.borrow_mut().reconcile();
             Ok(self.handle(record))
         })
     }
