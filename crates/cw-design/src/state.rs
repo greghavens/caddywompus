@@ -179,6 +179,10 @@ pub(crate) struct State {
     pub direct_features: Vec<FeatureId>,
     /// Bodies kept from a deleted history or a direct design.
     pub baked_bodies: u32,
+    /// The bodies a base feature holds, by entry index (the base feature that wraps the
+    /// bodies of a direct design when it becomes parametric). An empty base feature has
+    /// none.
+    pub held_bodies: HashMap<u64, u32>,
     pub params: ParamStore,
     /// The last parameter number consumed.
     pub param_counter: u64,
@@ -243,9 +247,10 @@ fn internal_literal(value: f64, role: &str) -> String {
 /// The role of sketch dimension parameters.
 pub(crate) const SKETCH_DIMENSION_ROLE: &str = "SketchDimension";
 
-/// The classes whose default compute produces a body.
+/// The classes whose default compute adds a body. A base feature holds the bodies put
+/// into it (none when empty); features that only change existing bodies (fillet,
+/// chamfer, hole, draft, thread, face edits) add none.
 pub(crate) const BODY_CLASSES: &[FeatureClass] = &[
-    FeatureClass::BaseFeature,
     FeatureClass::Box,
     FeatureClass::Cylinder,
     FeatureClass::Sphere,
@@ -257,6 +262,11 @@ pub(crate) const BODY_CLASSES: &[FeatureClass] = &[
     FeatureClass::Loft,
     FeatureClass::Pipe,
     FeatureClass::Form,
+    FeatureClass::Thicken,
+    FeatureClass::BoundaryFill,
+    FeatureClass::Patch,
+    FeatureClass::Offset,
+    FeatureClass::CopyPasteBodies,
 ];
 
 impl State {
@@ -284,6 +294,7 @@ impl State {
             marker: 0,
             direct_features: Vec::new(),
             baked_bodies: 0,
+            held_bodies: HashMap::new(),
             param_counter: 0,
             occurrences: BTreeMap::new(),
             deps: Vec::new(),
@@ -1028,12 +1039,25 @@ impl State {
                 self.marker = 0;
                 self.deps.clear();
                 self.results.clear();
+                self.held_bodies.clear();
                 self.edited.clear();
                 self.component = Component::new_direct();
                 self.catch_up_counter();
             }
             DesignType::Parametric => {
                 let populated = self.baked_bodies > 0 || !self.direct_features.is_empty();
+                let held = self.baked_bodies
+                    + u32::try_from(
+                        self.direct_features
+                            .iter()
+                            .filter(|f| {
+                                self.component
+                                    .feature(**f)
+                                    .is_some_and(|f| BODY_CLASSES.contains(&f.class()))
+                            })
+                            .count(),
+                    )
+                    .unwrap_or(u32::MAX);
                 self.direct_features.clear();
                 self.component = Component::new();
                 self.catch_up_counter();
@@ -1044,13 +1068,14 @@ impl State {
                     // A populated direct design starts its history with one base feature
                     // holding the existing bodies.
                     let fid = self.component.add_feature(FeatureClass::BaseFeature);
-                    self.insert_at_marker(
+                    let entry = self.insert_at_marker(
                         EntryData::Feature {
                             fid,
                             class: FeatureClass::BaseFeature,
                         },
                         events,
                     )?;
+                    self.held_bodies.insert(entry, held);
                     self.baked_bodies = 0;
                 }
             }
@@ -1331,6 +1356,7 @@ impl State {
         self.deps
             .retain(|d| d.supplier != index && d.consumer != index);
         self.results.remove(&index);
+        self.held_bodies.remove(&index);
         self.edited.remove(&Node::Entry(index));
         events.push(DesignEvent::EntryDeleted {
             entry: self.entry_key(index),
