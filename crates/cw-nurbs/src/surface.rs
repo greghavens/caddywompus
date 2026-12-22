@@ -121,7 +121,7 @@ impl Axis {
     }
 }
 
-/// A NURBS surface (Fusion's `NurbsSurface`).
+/// A NURBS surface (API `NurbsSurface`).
 ///
 /// `count_u × count_v` control points stored U-major (see [`surface_point_index`]), a degree
 /// and knot vector per direction, and optionally one weight per control point. The control
@@ -149,7 +149,7 @@ pub struct NurbsSurface {
     pub(crate) hw: Vec<Homogeneous>,
 }
 
-/// The full definition of a surface, as Fusion's `getData` returns it.
+/// The full definition of a surface, as API `getData` returns it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NurbsSurfaceData {
     /// Degree in U.
@@ -174,7 +174,7 @@ pub struct NurbsSurfaceData {
     pub properties_v: NurbsSurfaceProperties,
 }
 
-/// Validates a surface definition in Fusion's order.
+/// Validates a surface definition in API order.
 #[allow(clippy::too_many_arguments)]
 fn validate(
     degree_u: usize,
@@ -258,7 +258,7 @@ fn kernel_knots_ok(knots: &[f64], degree: usize) -> bool {
 impl NurbsSurface {
     // ----- construction -----
 
-    /// Fusion's `NurbsSurface.create`.
+    /// API `NurbsSurface.create`.
     ///
     /// `weights` is one per control point when the properties carry the Rational flag (both
     /// directions must agree), empty otherwise. A direction whose properties carry the
@@ -266,7 +266,7 @@ impl NurbsSurface {
     /// effect: closure and periodicity are decided from the geometry.
     ///
     /// # Errors
-    /// In Fusion's order: `invalid argument knotsU` / `knotsV` (no knots), `degreeU` /
+    /// In this order: `invalid argument knotsU` / `knotsV` (no knots), `degreeU` /
     /// `degreeV` (below 1), `controlPointCountU` / `controlPointCountV` (a knot count other
     /// than `count + degree + 1`, or `count` for a periodic direction), `controlPoints` (not
     /// `count_u · count_v` points), `PropertiesV` (the Rational flags of the two directions
@@ -383,7 +383,7 @@ impl NurbsSurface {
 
     // ----- data access -----
 
-    /// Fusion's `getData`.
+    /// API `getData`.
     #[must_use]
     pub fn get_data(&self) -> NurbsSurfaceData {
         NurbsSurfaceData {
@@ -400,7 +400,7 @@ impl NurbsSurface {
         }
     }
 
-    /// Fusion's `set`: replaces the whole definition (same arguments and rules as
+    /// API `set`: replaces the whole definition (same arguments and rules as
     /// [`create`](Self::create)). On failure the surface is unchanged. Returns `true`.
     ///
     /// # Errors
@@ -703,7 +703,7 @@ impl NurbsSurface {
         })
     }
 
-    /// Fusion's periodic test for `dir`.
+    /// The periodic test for `dir`.
     ///
     /// The first and last control rows must match (squared difference at most `1e-12`, the
     /// weight counted as a fourth coordinate), neither boundary row may be collapsed, and at
@@ -772,7 +772,7 @@ impl NurbsSurface {
         })
     }
 
-    /// Singular parameters in `dir`: none (Fusion reports no singularities for NURBS
+    /// Singular parameters in `dir`: none (no singularities are reported for NURBS
     /// surfaces).
     #[must_use]
     pub fn singular_parameters(&self, _dir: Direction) -> ([f64; 2], usize) {
@@ -1020,7 +1020,7 @@ impl NurbsSurface {
         }
     }
 
-    /// Fusion's `transformBy`: the projective row of `m` is ignored and the weights are kept.
+    /// API `transformBy`: the projective row of `m` is ignored and the weights are kept.
     ///
     /// The three upper columns `X`, `Y`, `Z` are each divided by their length
     /// `√((y² + x²) + z²)` when it exceeds `1e-12`. The scale `s` is the length of the first
@@ -1089,9 +1089,10 @@ impl NurbsSurface {
             let rows = [x, y, z].map(|c| c.map(|v| v * s));
             let lens = rows.map(len);
             let dot = |a: [f64; 3], b: [f64; 3]| (a[1] * b[1] + a[0] * b[0]) + a[2] * b[2];
-            let orthogonal = [(0, 1), (0, 2), (1, 2)]
-                .iter()
-                .all(|&(i, j)| dot(rows[i], rows[j]).abs() <= 1e-10 * lens[i] * lens[j]);
+            let orthogonal = [(0, 1), (0, 2), (1, 2)].iter().all(|&(i, j)| {
+                let d = dot(rows[i], rows[j]);
+                d * d < 1e-20 * (lens[i] * lens[i]) * (lens[j] * lens[j])
+            });
             let equal = [(0, 1), (0, 2), (1, 2)]
                 .iter()
                 .all(|&(i, j)| (lens[i] - lens[j]).abs() <= 1e-11);
