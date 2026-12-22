@@ -428,6 +428,8 @@ fn remove_freedoms(
         }
     };
     match c {
+        // A limit removes nothing.
+        Constraint2D::AngleLimit { .. } => {}
         Constraint2D::DirectionAngle { .. }
         | Constraint2D::Perpendicular { .. }
         | Constraint2D::Parallel { .. } => {
