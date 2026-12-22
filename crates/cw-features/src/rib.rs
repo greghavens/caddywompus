@@ -114,9 +114,7 @@ pub fn is_one_chain(curves: &[RibCurve]) -> bool {
             None => {
                 // The first curve's free end is decided by the second.
                 tail = Some(match curves.get(i + 1) {
-                    Some(n)
-                        if same_point(c.start, n.start) || same_point(c.start, n.end) =>
-                    {
+                    Some(n) if same_point(c.start, n.start) || same_point(c.start, n.end) => {
                         c.start
                     }
                     _ => c.end,
@@ -521,10 +519,9 @@ fn create_rib(comp: &mut Component, input: &RibFeatureInput) -> Result<FeatureId
     } else {
         comp.add_feature_without_timeline(FeatureClass::Rib, &RIB_ROLES)
     };
-    let params: Vec<ParamId> = comp
-        .feature(id)
-        .map(|f| f.parameters().to_vec())
-        .ok_or(FeatureError::InternalValidation("the fresh rib is not live"))?;
+    let params: Vec<ParamId> = comp.feature(id).map(|f| f.parameters().to_vec()).ok_or(
+        FeatureError::InternalValidation("the fresh rib is not live"),
+    )?;
     let zero = ValueInput::Real(0.0);
     let values = [
         &input.thickness,
@@ -794,7 +791,10 @@ impl<'a> RibFeature<'a> {
     ///
     /// # Errors
     /// Code 3 for a feature that cannot be edited.
-    pub fn set_to_next_extent(comp: &mut Component, feature: FeatureId) -> Result<bool, FeatureError> {
+    pub fn set_to_next_extent(
+        comp: &mut Component,
+        feature: FeatureId,
+    ) -> Result<bool, FeatureError> {
         Self::gated(comp, feature, |s| {
             s.extent_type = RibWebExtentTypes::ToNextRibWebExtentType;
         })?;
@@ -867,7 +867,9 @@ pub fn compute_rib(
 ) -> Result<RibComputed, FeatureError> {
     let state = comp
         .rib_state(feature)
-        .ok_or(FeatureError::InternalValidation("the rib has no stored state"))?
+        .ok_or(FeatureError::InternalValidation(
+            "the rib has no stored state",
+        ))?
         .clone();
     let thickness = param_value(comp, state.thickness)?;
     let depth = (state.extent_type == RibWebExtentTypes::DistanceRibWebExtentType)
@@ -1058,7 +1060,11 @@ mod tests {
         );
 
         comp.set_parameter_expression(draft, "0.02", &ctx).unwrap();
-        let handle = RibFeature::new(&comp, id).draft_angle().unwrap().name().to_owned();
+        let handle = RibFeature::new(&comp, id)
+            .draft_angle()
+            .unwrap()
+            .name()
+            .to_owned();
         let computed = compute_rib(&mut comp, id, None).unwrap();
         assert_eq!(computed.health, FeatureHealthState::ErrorFeatureHealthState);
         assert_eq!(
@@ -1067,7 +1073,11 @@ mod tests {
         );
         comp.set_parameter_expression(draft, "0", &ctx).unwrap();
         assert!(RibFeature::new(&comp, id).draft_angle().is_none());
-        assert_eq!(comp.param(draft).unwrap().name(), handle, "the handle stays valid");
+        assert_eq!(
+            comp.param(draft).unwrap().name(),
+            handle,
+            "the handle stays valid"
+        );
         assert_eq!(
             compute_rib(&mut comp, id, None).unwrap().health,
             FeatureHealthState::HealthyFeatureHealthState
@@ -1076,7 +1086,10 @@ mod tests {
         comp.set_parameter_expression(radius, "0.02", &ctx).unwrap();
         assert!(RibFeature::new(&comp, id).fillet_radius().is_some());
         let computed = compute_rib(&mut comp, id, None).unwrap();
-        assert_eq!(computed.health, FeatureHealthState::HealthyFeatureHealthState);
+        assert_eq!(
+            computed.health,
+            FeatureHealthState::HealthyFeatureHealthState
+        );
         assert_eq!(computed.fillet_radius, Some(0.02));
         comp.set_parameter_expression(radius, "0", &ctx).unwrap();
         assert!(RibFeature::new(&comp, id).fillet_radius().is_none());
