@@ -197,7 +197,10 @@ fn a_linked_cylindrical_joint_slides_by_the_value_ratio() {
     let slide = d.joint_value(&j, 1).unwrap();
     assert!((rotation - 1.000_073_661_392_750_8).abs() < 1e-9, "{rotation}");
     assert!((slide - 2.500_184_153_481_877).abs() < 1e-9, "{slide}");
-    let (p1, p2) = d.motion_link_values(&link).unwrap();
+    let (p1, p2) = d.motion_link_values(&link).unwrap().unwrap();
+    // Reversal is refused on a link of one joint's two motions.
+    assert_eq!(code(d.set_motion_link_is_reversed(&link, true)), 3);
+    assert_eq!(code(d.set_motion_link_data(&link, JointMotionType::CylindricalRotate, Some("2"), JointMotionType::CylindricalSlide, Some("5"), false)), 3);
     assert_eq!(d.parameter_role(p1).unwrap().as_deref(), Some("Value1"));
     assert_eq!(d.parameter_role(p2).unwrap().as_deref(), Some("Value2"));
 }
