@@ -253,12 +253,8 @@ fn oriented_box_rules() {
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, 0.0, 1.0, 1.0).is_ok());
     assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, -1.0, 1.0, 1.0).is_err());
     // Non-finite sizes: cw-math rejects +inf and NaN where the reference accepts +inf.
-    assert!(
-        OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::INFINITY, 1.0, 1.0).is_err()
-    );
-    assert!(
-        OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::NAN, 1.0, 1.0).is_err()
-    );
+    assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::INFINITY, 1.0, 1.0).is_err());
+    assert!(OrientedBoundingBox3::new(c, Vector3::X, Vector3::Y, f64::NAN, 1.0, 1.0).is_err());
     assert!(
         OrientedBoundingBox3::new(c, Vector3::X, Vector3::new(1e-13, 1.0, 0.0), 1.0, 1.0, 1.0)
             .is_ok()
