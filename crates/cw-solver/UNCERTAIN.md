@@ -158,12 +158,21 @@ internally is unverified.
 
 ## U-SOL-5 — Offset phase
 
-**Resolved (2026-12-21):** the `(1,0,1)` triple is produced only behind the
-legacy-offset gate: `solveWithOffsets` checks `hasLegacyOffsets`
-(36227/36422) before binding the offset solver
-(`OffsetAssociation::offsetConstraint`, 36769), and the offset triple is set
-via `updateSolveStatus(true,false,true)` (36717). The crate has no legacy
-offsets and no offset solver, so no modelled path can produce `(1,0,1)`.
+**Resolved (2026-12-21), refined on review:** `(1,0,1)` is written on
+DISTINCT paths — the exclusive-gate reading was too strong.
+`solveWithMultiCons` writes `(1,0,1)` directly at TWO sites of its own body:
+35407 (on the branch taken when the collection built while walking the
+entered set is empty and the legacy-offset check at 35398 did NOT fire) and
+35513 (on the branch where that collection is non-empty, immediately before
+the iteration over the entered set that checks offset-constraint types
+0x10000/0x20000). `solveWithOffsets` enters offset processing through EITHER
+the legacy-offset check (`hasLegacyOffsets`, 36227/36422) OR a populated
+offset-association collection (36422), and only then binds the offset solver
+(`OffsetAssociation::offsetConstraint`, 36769) and sets the triple via
+`updateSolveStatus(true,false,true)` (36717). The crate has no offsets and no
+offset solver, so no modelled path can produce `(1,0,1)`; the active
+regression keeps the crate-level claim honest, and a future offset
+implementation must model both entry families.
 **Modelled:** the triple is defined for parity with the observed shape, but no
 solve path in this crate produces it; every modelled path ends at `(0,0,0)`,
 success or failure, and records its local transition sequence separately.

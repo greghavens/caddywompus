@@ -340,11 +340,15 @@ fn pin_min_movement_replay_shape() {
     assert!(s.system_mut().min_movement_solve_for_equal_cons(0.0002));
 }
 
-/// U-SOL-5 (resolved): the offset triple (1,0,1) is confirmed behind the
-/// legacy-offset gate in `solveWithOffsets` (`hasLegacyOffsets`
-/// check 36227/36422, offset status set 36717, offset binding 36769), which
-/// this crate does not model; every modelled solve path ends at CLEAN, success
-/// or failure, and records its local transition sequence separately.
+/// U-SOL-5 (resolved, refined on review): the offset triple (1,0,1) is
+/// written on DISTINCT paths — `solveWithMultiCons` has two direct writes
+/// (35407/35513, the second immediately before the offset-constraint-type
+/// iteration), and `solveWithOffsets` enters offset processing through the
+/// legacy-offset check (36227/36422) OR a populated offset-association
+/// collection (36422) before binding (36769) and setting the triple (36717).
+/// This crate models no offsets, so every modelled solve path ends at CLEAN,
+/// success or failure, and records its local transition sequence separately;
+/// the regression below keeps that crate-level claim honest.
 #[test]
 fn pin_offset_phase_never_produced_by_modelled_paths() {
     let mut s = two_body_solver(10.0);
