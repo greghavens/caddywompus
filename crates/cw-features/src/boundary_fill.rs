@@ -2,24 +2,24 @@
 //! `BoundaryFillFeatureInput`, `BoundaryFillFeature` and the cell classes
 //! `BRepCells`/`BRepCell` (§15.3).
 //!
-//! Settled from the disassembly (§15.1–15.4, §24.7, §28):
+//! Settled behaviour (§15.1–15.4, §24.7, §28):
 //!
-//! - the input constructor `18036be30` sets the operation to 3 (NewBody)
+//! - the input constructor sets the operation to 3 (NewBody)
 //!   and `isRemoveTools` false (U-BF3);
-//! - `createInput(tools, operation)` `180372520`: null tools fail with
+//! - `createInput(tools, operation)`: null tools fail with
 //!   code 3; the operation is stored through the input setter, so an
 //!   operation above 4 makes `createInput` fail with code **2** (not 3),
 //!   returning null (§15.2);
 //! - the input `tools`/`creationOccurrence` setters store the value and then
 //!   discard the computed cell list and the pending sculpt request
-//!   (`FUN_18036_cba0`, U-BF3); nothing recomputes at that moment — the cell
+//!   (U-BF3); nothing recomputes at that moment — the cell
 //!   list is rebuilt lazily when `bRepCells` is counted or indexed, so cell
 //!   selections made before changing the tools are lost;
-//! - cell generation `18036ea90` creates the sculpt request and starts the
-//!   transaction (§15.1, `18089b3f0` + first step `18089c240`);
+//! - cell generation creates the sculpt request and starts the
+//!   transaction (§15.1, then runs its first step);
 //!   `add(input)` commits it and creates the feature; `cancel()`
-//!   `18036ca70` ends without committing and returns true even without a
-//!   request; destruction (`18036c420`, `18089b110`) aborts a
+//!   ends without committing and returns true even without a
+//!   request; destruction aborts a
 //!   still-open transaction;
 //! - `BRepCells.item` with an index at or above the count fails with code 3;
 //!   a missing source object or a null result is code 2 (§15.3);
@@ -28,13 +28,13 @@
 //! - the feature `tools` setter [RB] clears all current selections; the
 //!   feature `tools`/`bRepCells` getters and every feature setter are
 //!   roll-back gated (§15.4, §1.6, §24.7); `applyCellChanges` with nothing
-//!   pending is a throw site;
-//! - the modeling class is `Na::DesignCapture::DcSculptFeature` with the
+//!   pending is a failure site;
+//! - the modeling class is the sculpt feature, with the
 //!   default-name string key `SculptFeatureName` (U-BF4); the class carries
 //!   no §24.6 role parameters.
 //!
 //! The real cell generation is the compute layer's selective-boolean request
-//! (§15.3, `SMI_SELECTIVE_BOOLEAN`); this layer settles the protocol and
+//! (§15.3); this layer settles the protocol and
 //! models the cells as placeholders (UNCERTAIN CF-59/CF-60).
 
 use crate::assembly::OccurrenceId;
@@ -122,7 +122,7 @@ impl<T> BRepCell<T> {
 #[derive(Debug)]
 enum BRepCellsSource<'a> {
     /// The input side (§15.2): lazy — counting or indexing rebuilds the cell
-    /// list when the stored count is zero (`18036f550`, `18036f5e0`).
+    /// list when the stored count is zero.
     Input(&'a mut BoundaryFillFeatureInput),
     /// The feature side (§15.4): the committed cells of a feature whose
     /// marker is immediately before it.
@@ -133,7 +133,7 @@ enum BRepCellsSource<'a> {
 }
 
 /// `BRepCells` (§15.3): `item(index)`, `count`. Reading the collection from an
-/// input wrapper (`18036c960`, `18036bc20`) triggers the lazy generation
+/// input wrapper triggers the lazy generation
 /// when the stored cell count is zero; from a feature wrapper it reads the
 /// committed cells. There is no `itemByName` (the sub-collection pattern,
 /// §1.2).
@@ -229,11 +229,11 @@ impl<'a> BRepCells<'a> {
 // The pending sculpt request (§15.1)
 // ---------------------------------------------------------------------------
 
-/// The state of the pending sculpt request (§15.1): generation `18036ea90`
-/// creates the request and starts the transaction (`18089b3f0`); `add`
-/// commits it (the shared end routine `18089c1c0` destroys the request
-/// before committing), `cancel()` `18036ca70` aborts it, and destruction
-/// (`18036c420`, `18089b110`) aborts a still-open transaction on the
+/// The state of the pending sculpt request (§15.1): generation
+/// creates the request and starts the transaction; `add`
+/// commits it (the shared end routine destroys the request
+/// before committing), `cancel()` aborts it, and destruction
+/// aborts a still-open transaction on the
 /// recorded asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SculptRequest {
@@ -251,7 +251,7 @@ pub enum SculptRequest {
 // ---------------------------------------------------------------------------
 
 /// `BoundaryFillFeatureInput` (§15.2): the settled defaults are the
-/// constructor's `18036be30` (operation 3 NewBody, `isRemoveTools` false,
+/// constructor's (operation 3 NewBody, `isRemoveTools` false,
 /// U-BF3).
 #[derive(Clone, Debug)]
 pub struct BoundaryFillFeatureInput {
@@ -275,7 +275,7 @@ pub struct BoundaryFillFeatureInput {
 }
 
 impl BoundaryFillFeatureInput {
-    /// The constructor `18036be30` (§15.2): operation 3 (NewBody),
+    /// The constructor (§15.2): operation 3 (NewBody),
     /// `isRemoveTools` false, no tools, no cells, no request (U-BF3).
     #[must_use]
     pub fn new() -> Self {
@@ -298,8 +298,8 @@ impl BoundaryFillFeatureInput {
 
     /// `tools(value)` (§15.2): a null collection fails with code 3 (§24.7);
     /// otherwise the setter stores the collection and then discards the
-    /// computed cell list and the pending sculpt request (`FUN_18036_cba0`,
-    /// U-BF3). Nothing recomputes at that moment: the cell list is rebuilt the
+    /// computed cell list and the pending sculpt request
+    /// (U-BF3). Nothing recomputes at that moment: the cell list is rebuilt the
     /// next time `bRepCells` is counted or indexed (§15.2).
     pub fn set_tools(&mut self, tools: Option<Vec<BoundaryFillTool>>) -> Result<(), FeatureError> {
         let Some(tools) = tools else {
@@ -373,7 +373,7 @@ impl BoundaryFillFeatureInput {
         self.is_remove_tools = remove;
     }
 
-    /// `cancel()` (§15.1, `18036ca70`): cancels a live sculpt request if
+    /// `cancel()` (§15.1): cancels a live sculpt request if
     /// present and ends without committing. The normal return is **true even
     /// without a request**.
     pub fn cancel(&mut self) -> bool {
@@ -383,7 +383,7 @@ impl BoundaryFillFeatureInput {
         true
     }
 
-    /// `bRepCells()` (§15.2): the collection wrapper `18036c960`. Cell
+    /// `bRepCells()` (§15.2): the collection wrapper. Cell
     /// generation is lazy: counting or indexing the wrapper rebuilds the list
     /// when the stored cell count is zero (§15.3).
     pub fn b_rep_cells(&mut self) -> BRepCells<'_> {
@@ -404,7 +404,7 @@ impl BoundaryFillFeatureInput {
     }
 
     /// The discard the `tools`/`creationOccurrence` setters run after storing
-    /// (§15.2, `FUN_18036_cba0`, U-BF3): the computed cell list and the
+    /// (§15.2, U-BF3): the computed cell list and the
     /// pending sculpt request. A committed request is not pending and stays.
     fn discard_cells_and_request(&mut self) {
         self.cells = None;
@@ -413,13 +413,13 @@ impl BoundaryFillFeatureInput {
         }
     }
 
-    /// The lazy builder `18036ea90` (§15.2, §15.3): invoked by the
-    /// cell-source callbacks (`18036f550` count, `18036f5e0` index)
+    /// The lazy builder (§15.2, §15.3): invoked by the
+    /// cell-source callbacks (count and index)
     /// when the stored cell count is zero. A failed generation on the count
     /// path gives code **2** (§15.1).
     ///
     /// The real generation is the compute layer's selective-boolean request
-    /// (§15.3, `SMI_SELECTIVE_BOOLEAN`); at this layer the protocol is settled
+    /// (§15.3); at this layer the protocol is settled
     /// and the cells are a placeholder: tools that define no closed region
     /// fail generation, and each tool yields one cell bounded by that tool
     /// (UNCERTAIN CF-59 — the per-tool mapping, the cell order and the
@@ -453,7 +453,7 @@ impl Default for BoundaryFillFeatureInput {
 }
 
 impl Drop for BoundaryFillFeatureInput {
-    /// §15.1: destruction (`18036c420`, `18089b110`) destroys any
+    /// §15.1: destruction destroys any
     /// remaining request and aborts a still-open transaction on the recorded
     /// asset. A committed request survives the input; a pending one is
     /// aborted — the feature is never created and the model stays healthy
@@ -608,7 +608,7 @@ impl<'a> BoundaryFillFeature<'a> {
         Ok(BRepCells::for_feature(self.comp, self.feature))
     }
 
-    /// `operation()` (§15.4): the read path is ungated — the throw-site list
+    /// `operation()` (§15.4): the read path is ungated — the failure-site list
     /// gates `BoundaryFillFeature.operation` (a setter; §1.6, §24.7), and the
     /// §15.4 table leaves the getter unmarked.
     #[must_use]
@@ -654,7 +654,7 @@ impl<'a> BoundaryFillFeature<'a> {
         Ok(())
     }
 
-    /// `operation(value)` (§15.4): gated (the throw-site list, §24.7; the
+    /// `operation(value)` (§15.4): gated (the failure-site list, §24.7; the
     /// header leaves the gate unmarked, §1.6).
     pub fn set_operation(
         comp: &mut Component,
@@ -705,7 +705,7 @@ impl<'a> BoundaryFillFeature<'a> {
     }
 
     /// `applyCellChanges()` (§15.4): commits cell-selection edits to the
-    /// feature. Gated; "applyCellChanges with nothing pending" is a throw site
+    /// feature. Gated; "applyCellChanges with nothing pending" is a failure site
     /// (§24.7) — modeled as code 3 (UNCERTAIN CF-61).
     pub fn apply_cell_changes(
         comp: &mut Component,
@@ -858,7 +858,7 @@ fn create_boundary_fill(
     if input.cells.is_none() {
         input.generate_cells()?;
     }
-    // The modeling class `Na::DesignCapture::DcSculptFeature` takes its default
+    // The modeling class (the sculpt feature) takes its default
     // name from the string key `SculptFeatureName` (U-BF4); the class carries
     // no §24.6 role parameters.
     let id = comp.add_feature(FeatureClass::BoundaryFill);
@@ -917,7 +917,7 @@ mod tests {
         add_boundary_fill(comp, &mut input).unwrap()
     }
 
-    /// §15.2/U-BF3: the constructor defaults are the settled `18036be30`
+    /// §15.2/U-BF3: the constructor defaults are the settled
     /// shape: operation 3 (NewBody), `isRemoveTools` false.
     #[test]
     fn input_defaults_are_the_constructor_settled() {
@@ -1175,7 +1175,7 @@ mod tests {
     }
 
     /// §15.4/§24.7: `applyCellChanges` commits selection edits; "applyCellChanges
-    /// with nothing pending" is a throw site (modeled code 3, CF-61).
+    /// with nothing pending" is a failure site (modeled code 3, CF-61).
     #[test]
     fn apply_cell_changes_commits_and_rejects_nothing_pending() {
         let mut comp = Component::new();
