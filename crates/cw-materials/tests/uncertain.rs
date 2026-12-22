@@ -248,8 +248,9 @@ fn under(base: &str, tag: &str, name: &str) -> PathBuf {
 /// working folder stat required; preferred Mats optional (clears
 /// the preferred state on a miss and continues); fallback Mats required; both exported
 /// files stat; both open, and a second-open failure unloads the first and clears the
-/// opened-library state. The stat check is type-classified (status >= 2: file, directory
-/// or resolved symlink pass; not-found and unknown fail) — see UNCERTAIN.md U-MIG-4.
+/// opened-library state. The stat check is type-classified (file, directory or resolved
+/// symlink pass; not-found and unknown fail; the native classes and threshold are
+/// recorded in the private registry) — see UNCERTAIN.md U-MIG-4.
 #[test]
 fn texture_probe_decoded_order_holds() {
     let working = Path::new("/base").join("5.0.0");

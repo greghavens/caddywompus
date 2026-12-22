@@ -16,8 +16,7 @@
 //! only on the bytes. Finalization runs for every input except the empty one
 //! (pinned by the synthetic vectors below).
 //!
-//! The implementation is a transcription of the native hash routine; the
-//! provenance evidence is held in the private registry.
+//! The implementation's provenance is recorded in the private registry.
 
 /// Primary seed supplied at Fusion's hash call sites.
 pub const PRIMARY_SEED: u32 = 33;

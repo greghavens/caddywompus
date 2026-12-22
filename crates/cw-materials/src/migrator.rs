@@ -35,9 +35,9 @@ pub const HISTORY_FILE_NAME: &str = "MaterialLibraryHistory.xml";
 pub const FALLBACK_FIRST_ID: &str = "15050701";
 
 /// Total number of compiled-in fallback identifiers. The binary assigns 21
-/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the native loop walks exactly
-/// the compiled-in id count (the bound's write-site analysis is recorded in the private
-/// registry); the feature
+/// (`15050701` + 20 hashes). Resolved (UNCERTAIN.md U-MIG-1): the search covers exactly
+/// the compiled-in id count (the native bound/count identity and its write-site analysis
+/// are recorded in the private registry); the feature
 /// map §9.4 "20" is a recorded divergence, the binary is authoritative.
 pub const FALLBACK_ID_COUNT: usize = 21;
 
@@ -563,10 +563,10 @@ pub enum MigrationState {
 ///    library state is cleared and the probe fails; when both open the probe succeeds.
 ///
 /// The stat check behind all five sites is the type-classified status of the stat hook:
-/// unknown/error (including access-denied on a reparse point), not found, regular file,
-/// directory, symlink/mount point (reopened following the link, so the final
-/// status is the target's) or sharing violation. Every site requires status >= 2:
-/// file, directory and resolved symlink all pass, directory-ness is never required, and
+/// the status word classifies the stat outcome into native status classes (the full
+/// classification, including the reparse-point reopen, is recorded in the private
+/// registry). Every site requires the status to clear the same threshold: file,
+/// directory and resolved symlink all pass, directory-ness is never required, and
 /// a sharing violation passes (its class clears the same threshold). This port's
 /// `Env::stat_ok` bool models that pass/fail outcome.
 ///
@@ -967,21 +967,15 @@ fn in_process(command: &str, base: &Path, paths: &MigratorPaths<'_>, env: &mut d
 
 /// The gate (§9.6). Every step must succeed; the first
 /// failure returns `None`, producing a silent exit with status 1 before any
-/// platform action. The steps:
-///
-/// 1. read + parse the history file;
-/// 2. initialise the asset-library manager;
-/// 3. read + parse `ReducedLibraryContent.xml` under the current tag's folder
-///    — the filter set;
-/// 4. stat the preferred Mats folder `<current>\assetlibrary_base.fbm/1/Mats`
-///    (status >= 2 required);
-/// 5. stat the fallback Mats folder `<current>\assetlibrary_base.fbm/Mats`
-///    (status >= 2 required).
+/// platform action. The steps — history read+parse, manager init, content-root
+/// build, filter-file read (the current tag's `ReducedLibraryContent.xml` — the
+/// filter set), preferred Mats-folder stat, fallback Mats-folder stat — are
+/// exactly the steps the function body implements; the native step order and
+/// the status threshold are recorded in the private registry.
 ///
 /// Both Mats folders are REQUIRED here — unlike [`texture_probe`], which treats the
-/// preferred folder as optional. On success the gate hands the parsed history and the
-/// filter ids to the command body (the handoff mechanics are recorded in the private
-/// registry).
+/// preferred folder as optional. On success the gate's result feeds the command
+/// body (the handoff mechanics are recorded in the private registry).
 fn gate(
     base: &Path,
     paths: &MigratorPaths<'_>,
