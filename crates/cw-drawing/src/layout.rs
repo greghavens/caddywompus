@@ -1186,8 +1186,9 @@ impl Drawing {
     }
 
     /// Steps the scale of a sheet's views along [`sheet_scale_list`](Self::sheet_scale_list)
-    /// (all views keep their places relative to the first root view, scaled with it). When
-    /// the padded views fit the free space they step up while they still fit; otherwise the
+    /// (all views keep their places relative to the first root view, scaled with it; an
+    /// isometric base view nested on its own keeps its scale). When the group of padded
+    /// views (see [`nest_entries`](Self::nest_entries)) has a place in the free space they step up while they still fit; otherwise the
     /// fit option decides: scale down steps down until they fit or the list ends, none
     /// leaves them, and move-to-bigger-sheet moves the sheet to the smallest bigger standard
     /// size of the drawing's standard where they fit (the largest when none does). Returns
@@ -1196,7 +1197,6 @@ impl Drawing {
         &mut self,
         sheet: SheetId,
         fit: ViewFitTypes,
-        target: NestTargetTypes,
     ) -> DrawingResult<bool> {
         let Some(first) = self
             .sheet(sheet)?
@@ -1213,7 +1213,7 @@ impl Drawing {
             return Ok(false);
         }
         let fits_at = |d: &Drawing, s: f64| -> DrawingResult<bool> {
-            Ok(d.nest_offset(sheet, s / s0, target)?.is_none_or(|(_, f)| f))
+            d.group_fits(sheet, s / s0)
         };
         let list = self.sheet_scale_list(sheet)?;
         if fits_at(self, s0)? {
@@ -1280,6 +1280,13 @@ impl Drawing {
     /// break windows and its dimensions so that their offsets from the first root view's
     /// centre scale with it.
     fn rescale_sheet_views(&mut self, sheet: SheetId, k: f64) -> DrawingResult<()> {
+        let (_, isos) = self.nest_entries(sheet)?;
+        let mut fixed = Vec::new();
+        for (v, _) in isos {
+            if self.view(v)?.parent().is_none() {
+                fixed.push(v);
+            }
+        }
         let anchor = self
             .sheet(sheet)?
             .content
@@ -1292,6 +1299,9 @@ impl Drawing {
         {
             let s = self.sheet_mut(sheet)?;
             for v in &mut s.content.views {
+                if fixed.contains(&v.id) {
+                    continue;
+                }
                 let old = v.center;
                 let new = anchor + (old - anchor) * k;
                 let horizontal = v.breaks_horizontal();
