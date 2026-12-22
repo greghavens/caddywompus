@@ -182,8 +182,7 @@ impl Shell {
             ui.set_width(560.0);
             // Header: colour bar, warning icon, title and close button.
             ui.horizontal(|ui| {
-                let (bar, _) =
-                    ui.allocate_exact_size(egui::vec2(4.0, 20.0), egui::Sense::hover());
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 20.0), egui::Sense::hover());
                 ui.painter().rect_filled(bar, 0.0, WARNING);
                 ui.label(egui::RichText::new("⚠").color(WARNING));
                 ui.label(egui::RichText::new(DIALOG_TITLE).strong().size(16.0));
@@ -288,4 +287,3 @@ impl Shell {
         }
     }
 }
-
