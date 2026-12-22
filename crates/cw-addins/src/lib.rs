@@ -7,3 +7,7 @@
 //! events programs subscribe to, and exposes the script-management objects (`Scripts`,
 //! `Script`, `ScriptInput`, `APIPreferences`) together with the object, error and collection
 //! conventions every language binding shares.
+
+pub mod error;
+
+pub use error::{AddinError, AddinResult, ErrorCode, last_error};

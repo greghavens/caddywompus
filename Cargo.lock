@@ -1463,6 +1463,9 @@ dependencies = [
 [[package]]
 name = "cw-addins"
 version = "0.1.0"
+dependencies = [
+ "cw-features",
+]
 
 [[package]]
 name = "cw-brep"
