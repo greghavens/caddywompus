@@ -323,20 +323,25 @@ fn the_header_integers_must_pass_the_kernel_checks() {
 
 #[test]
 fn the_full_version_must_be_one_the_kernel_reads() {
-    for (ints, full) in [
-        // Newer than the current kernel.
-        ([23209, 0, 1, 4], 2_320_902),
-        ([23300, 0, 1, 2], 2_330_001),
-        // Between the old releases and 208.
-        ([800, 0, 1, 0], 80_000),
-        ([20799, 0, 1, 0], 2_079_900),
-        // Too old.
-        ([104, 0, 1, 0], 10_400),
-        // Without a record count, 1.05 is too old as well.
-        ([105, 0, 1, 0], 10_500),
+    // Each failure has its own code: too old, then the old range the kernel does not read,
+    // then newer than the kernel.
+    for (ints, kind, code) in [
+        ([23209, 0, 1, 4], ErrorKind::SaveVersionTooNew(2_320_902), 65005),
+        ([23300, 0, 1, 2], ErrorKind::SaveVersionTooNew(2_330_001), 65005),
+        ([800, 0, 1, 0], ErrorKind::IncompatibleSaveVersion(80_000), 65006),
+        ([20799, 0, 1, 0], ErrorKind::IncompatibleSaveVersion(2_079_900), 65006),
+        ([104, 0, 1, 0], ErrorKind::SaveVersionTooOld(10_400), 65003),
+        ([1, 0, 1, 0], ErrorKind::SaveVersionTooOld(100), 65003),
+        // Without a record count, 1.05 fails the header: it wrote no end marker.
+        (
+            [105, 0, 1, 0],
+            ErrorKind::BadHeader("no record count before version 1.06"),
+            58000,
+        ),
     ] {
         let e = Header::parse(&raw_header(b"ASM BinaryFile4", Format::LE4, ints)).unwrap_err();
-        assert_eq!(e.kind, ErrorKind::UnsupportedVersion(full), "{ints:?}");
+        assert_eq!(e.kind, kind, "{ints:?}");
+        assert_eq!(e.kind.restore_code(), Some(code), "{ints:?}");
     }
     for ints in [
         [23200, 0, 1, 3],
@@ -394,12 +399,9 @@ fn magics_without_a_digit_detect_their_integer_format() {
         back.extend_from_slice(&w.to_le_bytes());
     }
     let e = Header::parse(&back).unwrap_err();
-    // 4-byte: (21900, 0, 1, 0), whose block then starts with the word 3: not a string.
-    assert!(matches!(
-        e.kind,
-        ErrorKind::BadHeaderToken { .. } | ErrorKind::UnknownTag(_)
-    ));
-    assert_eq!(e.offset, 31);
+    // 4-byte: (21900, 0, 1, 0), whose block then starts with the byte 3, the tag of a short
+    // integer: the product id's string read fails with the integer mismatch.
+    assert_eq!((e.kind, e.offset), (ErrorKind::MissingInteger, 31));
     // An 8-byte value whose high word is set reads as -1 and fails the check, so the 4-byte
     // reading stands here too.
     let mut high = b"ACIS BinaryFile".to_vec();
