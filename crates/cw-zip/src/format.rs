@@ -60,13 +60,6 @@ pub const FLAG_UTF8: u16 = 1 << 11;
 /// to 3: encryption, the method options and the data descriptor).
 pub const LOCAL_FLAG_MASK: u16 = 0x000f;
 
-/// Optional signature at the start of a data descriptor.
-pub const DATA_DESCRIPTOR_SIGNATURE: u32 = 0x0807_4b50;
-/// Length of a data descriptor without its optional signature: CRC-32, compressed size, size.
-pub const DATA_DESCRIPTOR_LEN: usize = 12;
-/// Longest data descriptor a reader looks at: the signature and the three fields.
-pub const DATA_DESCRIPTOR_MAX_LEN: usize = 4 + DATA_DESCRIPTOR_LEN;
-
 /// MS-DOS "directory" attribute, set in the low byte of the external attributes of directories.
 pub const DOS_DIRECTORY_ATTRIBUTE: u32 = 0x10;
 /// Unix mode written for directories by default (`drwxrwxr-x`).
