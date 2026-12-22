@@ -187,7 +187,9 @@ impl PlaneFrame {
     /// The unit normal.
     #[must_use]
     pub fn normal(&self) -> [f64; 3] {
-        va(unit_guarded(v3(self.u_direction).cross(v3(self.v_direction))))
+        va(unit_guarded(
+            v3(self.u_direction).cross(v3(self.v_direction)),
+        ))
     }
 
     pub(crate) fn o(&self) -> Point3 {
@@ -379,8 +381,7 @@ pub fn is_rigid(m: &Transform) -> bool {
         return false;
     }
     let tol = 1e-9;
-    if m[12].abs() > tol || m[13].abs() > tol || m[14].abs() > tol || (m[15] - 1.0).abs() > tol
-    {
+    if m[12].abs() > tol || m[13].abs() > tol || m[14].abs() > tol || (m[15] - 1.0).abs() > tol {
         return false;
     }
     let col = |j: usize| Vector3::new(m[j], m[4 + j], m[8 + j]);
@@ -650,9 +651,9 @@ impl CurveGeometry {
     #[must_use]
     pub fn center(&self) -> Option<[f64; 3]> {
         match self {
-            Self::Arc { center, .. } | Self::Circle { center, .. } | Self::Ellipse { center, .. } => {
-                Some(*center)
-            }
+            Self::Arc { center, .. }
+            | Self::Circle { center, .. }
+            | Self::Ellipse { center, .. } => Some(*center),
             _ => None,
         }
     }
@@ -1268,7 +1269,11 @@ pub(crate) fn plane_at_angle(
 /// The coordinate system of a plane tangent to a cylinder through the face point `q` with
 /// face normal `r`: the normal is the face normal, U = N × A and V = N × U, the origin is
 /// `q` itself.
-pub(crate) fn tangent_plane_cylinder(axis: &AxisLine, q: [f64; 3], r: [f64; 3]) -> Option<PlaneFrame> {
+pub(crate) fn tangent_plane_cylinder(
+    axis: &AxisLine,
+    q: [f64; 3],
+    r: [f64; 3],
+) -> Option<PlaneFrame> {
     let a = axis.d();
     let n = unit(v3(r))?;
     let u = unit(n.cross(a))?;
@@ -1410,7 +1415,10 @@ pub(crate) fn chain_fraction_of(curves: &[Curve3D], p: [f64; 3]) -> Option<f64> 
 /// with the unit tangent as normal, turned about the tangent so that its U direction lines
 /// up with the part of `orientation` perpendicular to the tangent (when given and not
 /// parallel to the tangent).
-pub(crate) fn path_plane(position: &PathPosition, orientation: Option<[f64; 3]>) -> Option<PlaneFrame> {
+pub(crate) fn path_plane(
+    position: &PathPosition,
+    orientation: Option<[f64; 3]>,
+) -> Option<PlaneFrame> {
     let base = PlaneFrame::from_normal(position.point, position.tangent)?;
     let Some(o) = orientation else {
         return Some(base);
@@ -1589,8 +1597,13 @@ mod tests {
     fn plane_at_angle_rotates_the_reference_normal_right_handed() {
         // The recorded result of a 0.5 rad angle about X from the XY plane: the parameter
         // holds the angle as shown in degrees to one decimal, 28.6°.
-        let f = plane_at_angle(&AxisLine::X, [0.0; 3], [0.0, 0.0, 1.0], 28.6f64.to_radians())
-            .unwrap();
+        let f = plane_at_angle(
+            &AxisLine::X,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            28.6f64.to_radians(),
+        )
+        .unwrap();
         let n = f.normal();
         assert!(n[0].abs() < 1e-15);
         assert!((n[1] - (-0.4786918579406068)).abs() < 1e-12);
@@ -1628,9 +1641,16 @@ mod tests {
         assert!(close(at(3.0).tangent, [1.0, 0.0, 0.0]));
         assert!(close(at(6.0).point, [3.0, 3.0, 0.0]));
         assert!(close(at(8.0).point, [3.0, 5.0, 0.0]));
-        assert!(close(chain_position(&chain, 0.5).unwrap().point, [3.0, 0.5, 0.0]));
+        assert!(close(
+            chain_position(&chain, 0.5).unwrap().point,
+            [3.0, 0.5, 0.0]
+        ));
         // A closed circle starts and ends at its reference point.
-        let c = vec![Curve3D::Circle(circle([7.0, 0.0, 0.0], [0.0, 0.0, 1.0], 2.0))];
+        let c = vec![Curve3D::Circle(circle(
+            [7.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            2.0,
+        ))];
         let start = chain_position(&c, 0.0).unwrap();
         assert!(close(start.point, [9.0, 0.0, 0.0]));
         assert!(close(start.tangent, [0.0, 1.0, 0.0]));
