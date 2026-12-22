@@ -1,12 +1,14 @@
 //! The program manifest (`<Name>.manifest`, JSON) and its reader.
 //!
-//! The reader works in a fixed order: the entry file must open; the manifest must read and
-//! parse as JSON; `product` must be present and equal `Fusion` or `Fusion360`
-//! compared without regard to case (same length, every UTF-16 unit equal after
-//! upper-casing); then the optional keys are taken, each only when present and of the
-//! expected JSON type; finally the entry extension must be one of the three entry kinds.
-//! The `id` is kept verbatim and is never used as a key, so programs with empty, missing
-//! or equal ids coexist.
+//! The reader works in a fixed order: the entry file must open (a Python entry is also
+//! scanned for legacy author and description lines); the manifest must read and parse as
+//! JSON; `product` must be present and equal `Fusion` or `Fusion360` compared
+//! without regard to case (same length, every UTF-16 unit equal after upper-casing); then
+//! the optional keys are taken. A key of the wrong JSON type never rejects a program: it
+//! reads as empty (strings) or false (flags). A non-empty `supportedOS` must contain the
+//! host's operating-system word. Finally the entry extension must be one of the three
+//! entry kinds. The `id` is kept verbatim and is never used as a key, so programs with
+//! empty, missing or equal ids coexist.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -29,6 +31,8 @@ pub enum ManifestRejection {
     MissingProduct(PathBuf),
     /// `product` names another product.
     OtherProduct(String),
+    /// A non-empty `supportedOS` without the host's operating-system word.
+    UnsupportedOs(String),
     /// The entry extension is not an entry kind.
     UnexpectedEntryType(PathBuf),
 }
@@ -50,6 +54,9 @@ impl fmt::Display for ManifestRejection {
             }
             Self::OtherProduct(product) => {
                 write!(f, "the manifest is for another product ({product})")
+            }
+            Self::UnsupportedOs(text) => {
+                write!(f, "the program supports other operating systems ({text})")
             }
             Self::UnexpectedEntryType(path) => {
                 write!(f, "{} is not a script entry file", path.display())
@@ -130,6 +137,31 @@ pub fn is_product_accepted(product: &str) -> bool {
         .any(|name| equals_ignoring_case(product, name))
 }
 
+/// What the reader needs to know besides the files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderSettings {
+    /// The user's language id: the key looked up in a description map (a decimal locale
+    /// number such as `1033`).
+    pub language: String,
+    /// The operating-system word a non-empty `supportedOS` must contain. The host mirrors
+    /// the reference build, whose word is `windows`, so the same programs are accepted.
+    pub os_word: String,
+}
+
+impl Default for ReaderSettings {
+    fn default() -> Self {
+        Self {
+            language: DEFAULT_LANGUAGE.to_owned(),
+            os_word: DEFAULT_OS_WORD.to_owned(),
+        }
+    }
+}
+
+/// The default language id (US English).
+pub const DEFAULT_LANGUAGE: &str = "1033";
+/// The default operating-system word.
+pub const DEFAULT_OS_WORD: &str = "windows";
+
 /// A manifest as the reader keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -137,21 +169,21 @@ pub struct Manifest {
     pub content: String,
     /// The parsed top-level object.
     pub object: Map<String, Value>,
-    /// The program kind from `type`.
+    /// The program kind (see [`ScriptKind::from_reader`]).
     pub kind: ScriptKind,
-    /// `id`, verbatim; empty when absent.
+    /// `id`, verbatim; empty when absent or not a string.
     pub id: String,
-    /// `author`; empty when absent.
+    /// The author: a non-empty manifest string, else the legacy header's, else empty.
     pub author: String,
-    /// `version`; empty when absent.
+    /// `version`; empty when absent or not a string.
     pub version: String,
-    /// The description for the reader's language.
+    /// The description (see [`Manifest::read`]).
     pub description: String,
-    /// `runOnStartup`; false when absent.
+    /// `runOnStartup`: true only for a JSON `true`.
     pub run_on_startup: bool,
-    /// `supportedOS`, as written; empty when absent.
+    /// `supportedOS`, as written; empty when absent or not a string.
     pub supported_os: String,
-    /// `editEnabled`; true when absent.
+    /// `editEnabled`: true when absent, otherwise true only for a JSON `true`.
     pub edit_enabled: bool,
     /// `iconFilename` resolved against the program folder; empty when absent.
     pub icon_filename: String,
@@ -166,19 +198,67 @@ pub struct Manifest {
     pub extra_sources: String,
 }
 
-/// Picks the description: a string as is; a locale map gives the entry for `language`,
-/// then the `""` entry; anything else is empty.
+/// The legacy metadata a Python entry file carries in its own lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyHeader {
+    /// The author text, if a line carried one.
+    pub author: Option<String>,
+    /// The description text, if a line carried one.
+    pub description: Option<String>,
+}
+
+/// The marker of a legacy author line.
+pub const LEGACY_AUTHOR: &str = "Author-";
+/// The marker of a legacy description line.
+pub const LEGACY_DESCRIPTION: &str = "Description-";
+
+/// Scans a Python entry file's bytes for legacy metadata. Lines are split on line feeds
+/// only (a carriage return stays), and each byte becomes one character. A line holding the
+/// author marker anywhere gives the author; otherwise a line holding the description
+/// marker gives the description. The value is everything after the first `-` of the line,
+/// untrimmed. A later hit overwrites an earlier one, and the scan stops after two hits.
 #[must_use]
-pub fn localized_description(value: Option<&Value>, language: &str) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Object(map)) => map
-            .get(language)
-            .and_then(Value::as_str)
-            .or_else(|| map.get("").and_then(Value::as_str))
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
+pub fn scan_legacy_header(bytes: &[u8]) -> LegacyHeader {
+    let mut header = LegacyHeader::default();
+    let mut hits = 0;
+    for line in bytes.split(|&byte| byte == b'\n') {
+        if hits == 2 {
+            break;
+        }
+        let text: String = line.iter().map(|&byte| char::from(byte)).collect();
+        let value = || {
+            text.split_once('-')
+                .map(|(_, rest)| rest.to_owned())
+                .unwrap_or_default()
+        };
+        if text.contains(LEGACY_AUTHOR) {
+            header.author = Some(value());
+            hits += 1;
+        } else if text.contains(LEGACY_DESCRIPTION) {
+            header.description = Some(value());
+            hits += 1;
+        }
+    }
+    header
+}
+
+/// Picks the description from a `description` value. Only a locale map is read: when it
+/// has the language key, that entry is used if it is a non-empty string (otherwise the
+/// fallback stays and the `""` entry is not consulted); without the language key the `""`
+/// entry is used under the same rule. Any other value leaves the fallback.
+#[must_use]
+pub fn localized_description(value: Option<&Value>, language: &str, fallback: &str) -> String {
+    let Some(Value::Object(map)) = value else {
+        return fallback.to_owned();
+    };
+    let chosen = if map.contains_key(language) {
+        map.get(language)
+    } else {
+        map.get("")
+    };
+    match chosen {
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        _ => fallback.to_owned(),
     }
 }
 
@@ -186,22 +266,20 @@ fn string_key(object: &Map<String, Value>, key: &str) -> Option<String> {
     object.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn bool_key(object: &Map<String, Value>, key: &str) -> Option<bool> {
-    object.get(key).and_then(Value::as_bool)
-}
-
 fn resolve_in(folder: &Path, relative: &str) -> String {
     folder.join(relative).to_string_lossy().into_owned()
 }
 
 impl Manifest {
-    /// Parses manifest text for a program in `folder`, for a user whose language id is
-    /// `language`. Checks the product but not the entry file.
+    /// Parses manifest text for a program in `folder`. `in_addin_folder` decides the kind
+    /// when `type` is absent; `header` is the legacy metadata of a Python entry.
     pub fn parse(
         text: &str,
         folder: &Path,
-        language: &str,
         manifest_path: &Path,
+        settings: &ReaderSettings,
+        in_addin_folder: bool,
+        header: &LegacyHeader,
     ) -> Result<Self, ManifestRejection> {
         let Ok(Value::Object(object)) = serde_json::from_str::<Value>(text) else {
             return Err(ManifestRejection::NotJson(manifest_path.to_path_buf()));
@@ -211,18 +289,31 @@ impl Manifest {
                 manifest_path.to_path_buf(),
             ));
         };
-        let product_text = product.as_str().unwrap_or_default();
-        if !is_product_accepted(product_text) {
+        if !is_product_accepted(product.as_str().unwrap_or_default()) {
             return Err(ManifestRejection::OtherProduct(match product {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
             }));
         }
-        let kind = ScriptKind::from_manifest_type(
-            object
-                .get(keys::TYPE)
-                .map(|value| value.as_str().unwrap_or_default()),
+        let supported_os = string_key(&object, keys::SUPPORTED_OS).unwrap_or_default();
+        if !supported_os.is_empty() && !supported_os.contains(settings.os_word.as_str()) {
+            return Err(ManifestRejection::UnsupportedOs(supported_os));
+        }
+        let header_author = header.author.clone().unwrap_or_default();
+        let author = match object.get(keys::AUTHOR) {
+            Some(Value::String(text)) if !text.is_empty() => text.clone(),
+            _ => header_author,
+        };
+        let header_description = header.description.clone().unwrap_or_default();
+        let description = localized_description(
+            object.get(keys::DESCRIPTION),
+            &settings.language,
+            &header_description,
         );
+        let flag = |key: &str, absent: bool| match object.get(key) {
+            None => absent,
+            Some(value) => value.as_bool().unwrap_or(false),
+        };
         let help_filename = string_key(&object, keys::HELP_FILENAME)
             .filter(|name| name.ends_with(".html"))
             .map(|name| resolve_in(folder, &name))
@@ -251,40 +342,58 @@ impl Manifest {
         };
         Ok(Self {
             content: text.to_owned(),
-            kind,
+            kind: ScriptKind::from_reader(object.get(keys::TYPE), in_addin_folder),
             id: string_key(&object, keys::ID).unwrap_or_default(),
-            author: string_key(&object, keys::AUTHOR).unwrap_or_default(),
+            author,
             version: string_key(&object, keys::VERSION).unwrap_or_default(),
-            description: localized_description(object.get(keys::DESCRIPTION), language),
-            run_on_startup: bool_key(&object, keys::RUN_ON_STARTUP).unwrap_or(false),
-            supported_os: string_key(&object, keys::SUPPORTED_OS).unwrap_or_default(),
-            edit_enabled: bool_key(&object, keys::EDIT_ENABLED).unwrap_or(true),
+            description,
+            run_on_startup: flag(keys::RUN_ON_STARTUP, false),
+            supported_os,
+            edit_enabled: flag(keys::EDIT_ENABLED, true),
             icon_filename,
             help_filename,
             libraries,
-            dynamic_load: bool_key(&object, keys::DYNAMIC_LOAD),
+            dynamic_load: object.get(keys::DYNAMIC_LOAD).and_then(Value::as_bool),
             extra_sources,
             object,
         })
     }
 
-    /// Reads the manifest of the program whose entry file is `entry`: the entry must open,
-    /// `<stem>.manifest` beside it must read and parse, the product must be accepted, and
-    /// the entry extension must be an entry kind.
-    pub fn read_for_entry(entry: &Path, language: &str) -> Result<Self, ManifestRejection> {
-        if std::fs::File::open(entry).is_err() {
+    /// Reads the manifest of the program whose entry file is `entry`, in the reader's
+    /// order: the entry must open (a Python entry is scanned for legacy metadata); the
+    /// manifest beside it must read and parse; the product must be accepted; the optional
+    /// keys are taken (a non-empty `supportedOS` without the OS word rejects the
+    /// program); the entry extension must be an entry kind.
+    pub fn read(
+        entry: &Path,
+        settings: &ReaderSettings,
+        in_addin_folder: bool,
+    ) -> Result<Self, ManifestRejection> {
+        let Ok(bytes) = std::fs::read(entry) else {
             return Err(ManifestRejection::EntryUnreadable(entry.to_path_buf()));
-        }
+        };
+        let extension = entry
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        let header = if extension == "py" {
+            scan_legacy_header(&bytes)
+        } else {
+            LegacyHeader::default()
+        };
         let manifest_path = manifest_path_for(entry);
         let folder = entry.parent().unwrap_or_else(|| Path::new(""));
         let Ok(text) = std::fs::read_to_string(&manifest_path) else {
             return Err(ManifestRejection::ManifestUnreadable(manifest_path));
         };
-        let manifest = Self::parse(&text, folder, language, &manifest_path)?;
-        let extension = entry
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default();
+        let manifest = Self::parse(
+            &text,
+            folder,
+            &manifest_path,
+            settings,
+            in_addin_folder,
+            &header,
+        )?;
         if !is_entry_extension(extension) {
             return Err(ManifestRejection::UnexpectedEntryType(entry.to_path_buf()));
         }
@@ -301,17 +410,18 @@ pub fn manifest_path_for(entry: &Path) -> PathBuf {
     entry.with_file_name(name)
 }
 
-/// The kind a manifest file declares, read on its own: unknown when the file cannot be
-/// read or parsed or has no `type`.
+/// The stand-alone kind probe of a manifest file (see
+/// [`ScriptKind::probe_manifest_type`]): unknown when the file cannot be read or parsed or
+/// has no `type`.
 #[must_use]
-pub fn kind_of_manifest_file(manifest_path: &Path) -> ScriptKind {
+pub fn probe_manifest_file(manifest_path: &Path) -> ScriptKind {
     let Ok(text) = std::fs::read_to_string(manifest_path) else {
         return ScriptKind::Unknown;
     };
     let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&text) else {
         return ScriptKind::Unknown;
     };
-    ScriptKind::from_manifest_type(
+    ScriptKind::probe_manifest_type(
         object
             .get(keys::TYPE)
             .map(|value| value.as_str().unwrap_or_default()),
@@ -322,12 +432,21 @@ pub fn kind_of_manifest_file(manifest_path: &Path) -> ScriptKind {
 mod tests {
     use super::*;
 
+    fn settings() -> ReaderSettings {
+        ReaderSettings {
+            language: "1031".to_owned(),
+            os_word: "windows".to_owned(),
+        }
+    }
+
     fn parse(text: &str) -> Result<Manifest, ManifestRejection> {
         Manifest::parse(
             text,
             Path::new("/progs/Demo"),
-            "de-DE",
             Path::new("/progs/Demo/Demo.manifest"),
+            &settings(),
+            false,
+            &LegacyHeader::default(),
         )
     }
 
@@ -361,7 +480,7 @@ mod tests {
     #[test]
     fn defaults_for_a_minimal_manifest() {
         let manifest = parse(r#"{"product": "Fusion"}"#).unwrap();
-        assert_eq!(manifest.kind, ScriptKind::Unknown);
+        assert_eq!(manifest.kind, ScriptKind::Script);
         assert_eq!(manifest.id, "");
         assert_eq!(manifest.author, "");
         assert_eq!(manifest.version, "");
@@ -383,7 +502,7 @@ mod tests {
             "type": "addin",
             "id": "6ab966cb-52d4-4448-b36d-b7e41d7e8756",
             "author": "Someone",
-            "description": {"": "Default text", "de-DE": "Deutscher Text"},
+            "description": {"": "Default text", "1031": "Deutscher Text"},
             "version": "1.1.932",
             "runOnStartup": true,
             "supportedOS": "windows|mac|linux",
@@ -400,6 +519,7 @@ mod tests {
         assert_eq!(manifest.content, text);
         assert_eq!(manifest.kind, ScriptKind::AddIn);
         assert_eq!(manifest.id, "6ab966cb-52d4-4448-b36d-b7e41d7e8756");
+        assert_eq!(manifest.author, "Someone");
         assert_eq!(manifest.description, "Deutscher Text");
         assert!(manifest.run_on_startup);
         assert!(!manifest.edit_enabled);
@@ -413,33 +533,160 @@ mod tests {
     }
 
     #[test]
-    fn description_falls_back_to_the_empty_key() {
-        let map = serde_json::json!({"": "fallback", "fr-FR": "texte"});
-        assert_eq!(localized_description(Some(&map), "en-US"), "fallback");
-        assert_eq!(localized_description(Some(&map), "fr-FR"), "texte");
-        let no_default = serde_json::json!({"fr-FR": "texte"});
-        assert_eq!(localized_description(Some(&no_default), "en-US"), "");
-        assert_eq!(localized_description(None, "en-US"), "");
-    }
-
-    #[test]
-    fn help_needs_html_and_dynamic_load_needs_a_boolean() {
+    fn wrong_types_are_never_rejected() {
         let manifest = parse(
-            r#"{"product": "Fusion", "helpFilename": "help.htm", "dynamicLoad": "yes",
-                "sourcewindows": "only.vcxproj"}"#,
+            r#"{"product": "Fusion", "type": 3, "id": 5, "version": 1.0,
+                "runOnStartup": "true", "editEnabled": 1, "supportedOS": 3,
+                "author": 7, "dynamicLoad": "yes"}"#,
         )
         .unwrap();
-        assert_eq!(manifest.help_filename, "");
+        assert_eq!(manifest.kind, ScriptKind::Script);
+        assert_eq!(manifest.id, "");
+        assert_eq!(manifest.version, "");
+        assert!(!manifest.run_on_startup);
+        assert!(!manifest.edit_enabled);
+        assert_eq!(manifest.supported_os, "");
+        assert_eq!(manifest.author, "");
         assert_eq!(manifest.dynamic_load, None);
-        assert_eq!(manifest.extra_sources, "only.vcxproj");
     }
 
     #[test]
-    fn type_values_decide_the_kind() {
-        let script = parse(r#"{"product": "Fusion", "type": "script"}"#).unwrap();
-        assert_eq!(script.kind, ScriptKind::Script);
-        let addin = parse(r#"{"product": "Fusion", "type": ""}"#).unwrap();
-        assert_eq!(addin.kind, ScriptKind::AddIn);
+    fn supported_os_must_name_the_os_word_when_present() {
+        assert!(parse(r#"{"product": "Fusion", "supportedOS": "windows|mac"}"#).is_ok());
+        assert!(parse(r#"{"product": "Fusion", "supportedOS": ""}"#).is_ok());
+        assert_eq!(
+            parse(r#"{"product": "Fusion", "supportedOS": "mac"}"#),
+            Err(ManifestRejection::UnsupportedOs("mac".to_owned()))
+        );
+        assert!(parse(r#"{"product": "Fusion", "supportedOS": "Windows"}"#).is_err());
+    }
+
+    #[test]
+    fn description_rules() {
+        let map = serde_json::json!({"": "fallback", "1036": "texte", "1031": ""});
+        assert_eq!(localized_description(Some(&map), "1033", "h"), "fallback");
+        assert_eq!(localized_description(Some(&map), "1036", "h"), "texte");
+        // The language key exists but is empty: the fallback stays, "" is not consulted.
+        assert_eq!(localized_description(Some(&map), "1031", "h"), "h");
+        let no_default = serde_json::json!({"1036": "texte"});
+        assert_eq!(localized_description(Some(&no_default), "1033", ""), "");
+        // A plain string is not read.
+        let plain = serde_json::json!("plain text");
+        assert_eq!(localized_description(Some(&plain), "1033", "h"), "h");
+        assert_eq!(localized_description(None, "1033", ""), "");
+    }
+
+    #[test]
+    fn legacy_header_lines() {
+        let header = scan_legacy_header(b"#Author-Jane Doe\r\n#Description-Does things\n");
+        assert_eq!(header.author.as_deref(), Some("Jane Doe\r"));
+        assert_eq!(header.description.as_deref(), Some("Does things"));
+        // The value starts after the first '-' anywhere on the line.
+        let header = scan_legacy_header(b"# my-tool Author-X\n");
+        assert_eq!(header.author.as_deref(), Some("tool Author-X"));
+        // A later hit overwrites; two hits end the scan.
+        let header = scan_legacy_header(b"Author-A\nAuthor-B\nDescription-C\n");
+        assert_eq!(header.author.as_deref(), Some("B"));
+        assert_eq!(header.description, None);
+        // Bytes widen one to one.
+        let header = scan_legacy_header("Author-é".as_bytes());
+        assert_eq!(header.author.as_deref(), Some("\u{c3}\u{a9}"));
+    }
+
+    #[test]
+    fn manifest_overrides_the_header_only_with_non_empty_strings() {
+        let header = LegacyHeader {
+            author: Some("Header Author".to_owned()),
+            description: Some("Header text".to_owned()),
+        };
+        let read = |text: &str| {
+            Manifest::parse(
+                text,
+                Path::new("/p"),
+                Path::new("/p/p.manifest"),
+                &settings(),
+                false,
+                &header,
+            )
+            .unwrap()
+        };
+        let kept = read(r#"{"product": "Fusion", "author": "", "description": "x"}"#);
+        assert_eq!(kept.author, "Header Author");
+        assert_eq!(kept.description, "Header text");
+        let replaced =
+            read(r#"{"product": "Fusion", "author": "M", "description": {"": "D"}}"#);
+        assert_eq!(replaced.author, "M");
+        assert_eq!(replaced.description, "D");
+    }
+
+    #[test]
+    fn kind_follows_the_reader_rule() {
+        let in_addins = |text: &str| {
+            Manifest::parse(
+                text,
+                Path::new("/p"),
+                Path::new("/p/p.manifest"),
+                &settings(),
+                true,
+                &LegacyHeader::default(),
+            )
+            .unwrap()
+            .kind
+        };
+        assert_eq!(
+            in_addins(r#"{"product": "Fusion"}"#),
+            ScriptKind::AddIn
+        );
+        assert_eq!(
+            in_addins(r#"{"product": "Fusion", "type": "AddIn"}"#),
+            ScriptKind::Script
+        );
+        assert_eq!(
+            parse(r#"{"product": "Fusion", "type": "addin"}"#)
+                .unwrap()
+                .kind,
+            ScriptKind::AddIn
+        );
+    }
+
+    #[test]
+    fn read_checks_the_entry_and_scans_python_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Old");
+        std::fs::create_dir_all(&folder).unwrap();
+        let entry = folder.join("Old.py");
+        std::fs::write(&entry, "#Author-Legacy\n#Description-Old style\n").unwrap();
+        std::fs::write(
+            folder.join("Old.manifest"),
+            r#"{"product": "Fusion"}"#,
+        )
+        .unwrap();
+        let manifest = Manifest::read(&entry, &settings(), false).unwrap();
+        assert_eq!(manifest.author, "Legacy");
+        assert_eq!(manifest.description, "Old style");
+        assert!(matches!(
+            Manifest::read(&folder.join("Missing.py"), &settings(), false),
+            Err(ManifestRejection::EntryUnreadable(_))
+        ));
+        let other = folder.join("Old.txt");
+        std::fs::write(&other, "x").unwrap();
+        std::fs::write(
+            folder.join("Old.manifest"),
+            r#"{"product": "Fusion"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            Manifest::read(&other, &settings(), false),
+            Err(ManifestRejection::UnexpectedEntryType(_))
+        ));
+        assert_eq!(
+            probe_manifest_file(&folder.join("Old.manifest")),
+            ScriptKind::Unknown
+        );
+        assert_eq!(
+            probe_manifest_file(&folder.join("None.manifest")),
+            ScriptKind::Unknown
+        );
     }
 
     #[test]
