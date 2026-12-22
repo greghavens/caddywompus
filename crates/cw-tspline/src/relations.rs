@@ -208,17 +208,14 @@ fn face_loop(cage: &Cage, a: u32, shared: u32) -> Vec<u32> {
     for start in starts.into_iter().flatten() {
         let mut face = a;
         let mut crossing = start;
-        loop {
-            let Some(next) = cage
-                .raw_edge(crossing)
-                .expect("live")
-                .faces()
-                .into_iter()
-                .map(|f| f.index())
-                .find(|&f| f != face)
-            else {
-                break;
-            };
+        while let Some(next) = cage
+            .raw_edge(crossing)
+            .expect("live")
+            .faces()
+            .into_iter()
+            .map(|f| f.index())
+            .find(|&f| f != face)
+        {
             if result.contains(&next) {
                 break;
             }
