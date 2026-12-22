@@ -75,6 +75,12 @@ impl TestHost {
 }
 
 impl AssemblyView for TestHost {
+    fn active_camera(&self) -> Option<crate::animation::CameraPose> {
+        self.assembly.active_camera()
+    }
+    fn original_annotation_visibility(&self, annotation: u64) -> bool {
+        self.assembly.original_annotation_visibility(annotation)
+    }
     fn resolves(&self, path: &OccurrencePath) -> bool {
         self.assembly.resolves(path)
     }
