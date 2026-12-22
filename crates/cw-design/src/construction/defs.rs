@@ -4,7 +4,7 @@
 //! fixed definitions of entities without history.
 
 use super::compute::Mode;
-use super::definition::{AxisDef, Definition, PlaneDef, PointDef, RefSpec, Value};
+use super::definition::{AxisDef, Definition, PlaneDef, PointDef, RefSpec, RequestKind, Value, request_pair};
 use super::entity::{ConstructionKey, ConstructionKind, Target};
 use super::geometry::{AxisLine, PlaneFrame};
 use super::input::{AxisSetting, ConstructionInput, PlaneSetting, PointSetting};
@@ -296,6 +296,36 @@ impl Design {
                 Some(Value::Param(p)) => Some(self.state.param_key(*p)),
                 _ => None,
             })
+        })
+    }
+
+    /// The `creationType` the timeline feature of a parametric entity persists, or `None`
+    /// for an entity without history and an origin entity.
+    ///
+    /// # Errors
+    /// As [`Design::construction_definition`].
+    pub fn construction_creation_type(&self, k: &ConstructionKey) -> DesignResult<Option<u32>> {
+        api(|| {
+            let Some(i) = self.user_index(k)? else {
+                return Ok(None);
+            };
+            let r = self.record(i)?;
+            Ok(if r.parametric { r.definition.creation_type() } else { None })
+        })
+    }
+
+    /// The requests the entity's definition submits: the design-capture request that
+    /// creates and recomputes its timeline feature (`None` for an input that only exists
+    /// without history) and the direct request every input runs first.
+    ///
+    /// # Errors
+    /// As [`Design::construction_definition`]; code 3 for an origin entity.
+    pub fn construction_requests(&self, k: &ConstructionKey) -> DesignResult<(Option<RequestKind>, RequestKind)> {
+        api(|| {
+            let Some(i) = self.user_index(k)? else {
+                return Err(DesignError::bad_call("origin construction geometry is not made by a request"));
+            };
+            Ok(request_pair(&self.record(i)?.definition))
         })
     }
 
@@ -640,7 +670,7 @@ impl Design {
 
     fn set_fixed(&mut self, k: &ConstructionKey, kind: ConstructionKind, def: Definition) -> DesignResult<bool> {
         let Some(index) = self.user_index(k)? else {
-            return Err(DesignError::bad_call(m::ORIGIN_NOT_DELETABLE));
+            return Err(DesignError::bad_call("origin construction geometry cannot be moved"));
         };
         let r = self.record(index)?;
         if r.kind != kind {
