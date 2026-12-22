@@ -52,7 +52,7 @@ pub fn compress(text: &[u8], member: &str, stamp: &LocalTime) -> Result<Vec<u8>>
     let mut z = cw_zip::ZipWriter::new(
         Vec::new(),
         cw_zip::WriterOptions {
-            modified,
+            clock: cw_zip::Clock::Fixed(modified),
             ..cw_zip::WriterOptions::default()
         },
     );
