@@ -4,9 +4,7 @@
 //! the kernel operations on temporary bodies.
 //!
 //! Source of truth: the B-Rep construction feature map (§§2, 5, 7, 8 and the §15.2
-//! catalogue) cross-checked against the reference implementation. Where a
-//! behaviour is left open the crate registers it in `UNCERTAIN.md` with an ignored pin
-//! test in `tests/uncertain.rs`.
+//! catalogue).
 //!
 //! Units: lengths in centimetres, angles in radians everywhere (§2.1).
 
@@ -18,6 +16,7 @@ pub mod coordinate_system;
 pub mod error;
 pub mod manager;
 
+mod extent;
 mod file_io;
 mod kernel;
 
