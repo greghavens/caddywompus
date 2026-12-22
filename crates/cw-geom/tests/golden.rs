@@ -721,7 +721,7 @@ fn surface_setters() {
 fn line_surface_intersections() {
     let ray = Line3D::create(p3(-10.0, 0.0, 0.5), p3(10.0, 0.0, 0.5)).unwrap();
     let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
-    let h = ray.intersect_with_surface(&t);
+    let h = ray.intersect_with_surface(&t).unwrap();
     assert_eq!(h.len(), 4);
     let x = 0.75_f64.sqrt();
     let expect = [-3.0 - x, -3.0 + x, 3.0 - x, 3.0 + x];
@@ -731,13 +731,17 @@ fn line_surface_intersections() {
     let ec = Surface::EllipticalCylinder(
         EllipticalCylinder::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap(),
     );
-    let h = ray.intersect_with_surface(&ec);
+    let h = ray.intersect_with_surface(&ec).unwrap();
     assert_eq!(h.len(), 2);
     close3(h[0], p3(-2.0, 0.0, 0.5));
     let short = Line3D::create(p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)).unwrap();
-    assert!(short.intersect_with_surface(&ec).is_empty());
+    assert!(short.intersect_with_surface(&ec).unwrap().is_empty());
     assert_eq!(
-        short.as_infinite_line().intersect_with_surface(&ec).len(),
+        short
+            .as_infinite_line()
+            .intersect_with_surface(&ec)
+            .unwrap()
+            .len(),
         2
     );
 }
