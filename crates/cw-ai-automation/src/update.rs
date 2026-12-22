@@ -8,7 +8,8 @@
 //!
 //! The design layer exposes the light bulb, the timeline controls, the parameters and
 //! undo/redo; it has no feature-definition edit API, so the parametric feature types
-//! fail with the pin's absence after identification and modification validation.
+//! report that the edit is unavailable after identification and modification
+//! validation.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -744,12 +745,8 @@ fn timeline_update(
                                 .unwrap_or_else(|_| name.to_owned())
                         })
                         .unwrap_or_default();
-                    // groupIndex: the group's position among the groups (pin: the
-                    // design layer reports groups by count, not by timeline index).
-                    let group_index = design
-                        .timeline_groups_count()
-                        .map(|count| count.saturating_sub(1) as i64)
-                        .unwrap_or(-1);
+                    // groupIndex: the new group's timeline index.
+                    let group_index = design.entry_item_index(key).unwrap_or(-1);
                     json!({
                         "success": true,
                         "action": action,
@@ -1361,7 +1358,7 @@ mod tests {
             value["error"],
             "at least one modification is required for a feature edit"
         );
-        // With a modification: the edit-API pin.
+        // With a modification: the edit is unavailable in the design layer.
         let value = run(
             &mut design,
             &json!({"featureType": "extrude", "featureName": "Box1", "modifications": {"newOperation": "Cut"}}),
