@@ -12,7 +12,8 @@ use cw_sab::{Header, Item, SabFile, Token, Tokenizer, Writer};
 
 /// A synthetic stream of about 1.5 MB.
 fn synthetic() -> Vec<u8> {
-    let header = Header::fusion("ASM 227.3.1.65535 NT", "Sun Dec 20 18:30:00 2026", 2, false).unwrap();
+    let header =
+        Header::fusion("ASM 227.3.1.65535 NT", "Sun Dec 20 18:30:00 2026", 2, false).unwrap();
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
